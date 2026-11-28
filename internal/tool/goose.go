@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/coipond/coi/internal/config"
 )
 
 // gooseSessionID matches goose's session IDs (<yyyymmdd>_<n>). It also keeps
@@ -138,7 +140,7 @@ func (g *GooseTool) SetPermissionMode(mode string) {
 // mode when it resumes a session.
 func (g *GooseTool) GetContainerEnv(_ string) map[string]string {
 	mode := "auto"
-	if g.permissionMode == "interactive" {
+	if g.permissionMode == string(config.PermissionModeInteractive) {
 		mode = "approve"
 	}
 	return map[string]string{"GOOSE_MODE": mode}

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/coipond/coi/internal/config"
 )
 
 // CodexTool implements Tool for OpenAI Codex CLI (https://developers.openai.com/codex/cli)
@@ -96,7 +98,7 @@ func (c *CodexTool) BuildCommand(sessionID string, resume bool, resumeSessionID 
 		}
 	}
 
-	if c.permissionMode == "interactive" {
+	if c.permissionMode == string(config.PermissionModeInteractive) {
 		cmd = append(cmd, "-s", "workspace-write", "-a", "on-request")
 	} else {
 		cmd = append(cmd, "--dangerously-bypass-approvals-and-sandbox")

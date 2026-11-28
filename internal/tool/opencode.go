@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/coipond/coi/internal/config"
 )
 
 // opencodeSessionID matches opencode's session IDs ("ses_" + base62). It also
@@ -59,7 +61,7 @@ func (c *OpencodeTool) SessionsDirName() string { return "sessions-opencode" }
 // approves every request that is not explicitly denied.
 func (c *OpencodeTool) BuildCommand(sessionID string, resume bool, resumeSessionID string) []string {
 	cmd := []string{c.Binary()}
-	if c.permissionMode != "interactive" {
+	if c.permissionMode != string(config.PermissionModeInteractive) {
 		cmd = append(cmd, "--auto")
 	}
 	if resume {
@@ -131,7 +133,7 @@ func (c *OpencodeTool) SetSessionDiscoveryOutput(output string) {
 // user before each action (human-in-the-loop).
 func (c *OpencodeTool) GetSandboxSettings() map[string]interface{} {
 	var settings map[string]interface{}
-	if c.permissionMode == "interactive" {
+	if c.permissionMode == string(config.PermissionModeInteractive) {
 		settings = map[string]interface{}{
 			"permission": map[string]interface{}{
 				"*": "ask",
