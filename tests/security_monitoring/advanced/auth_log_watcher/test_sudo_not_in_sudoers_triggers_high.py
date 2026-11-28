@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from support.monitoring import (
+    append_sudoers_line,
     cleanup_container,
     get_container_name_from_workspace,
     get_threat_events,
@@ -82,25 +83,7 @@ process_spawn_rate_threshold = 9999
         time.sleep(5)
 
         # Write the suspicious line into the container's auth.log.
-        def append_sudoers_line():
-            subprocess.run(
-                [
-                    "incus",
-                    "exec",
-                    container_name,
-                    "--",
-                    "bash",
-                    "-c",
-                    "mkdir -p /var/log && "
-                    "echo 'Jun  5 12:00:01 coi sudo: hacker is not in the sudoers file. This incident will be reported.'"
-                    " >> /var/log/auth.log",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-
-        append_sudoers_line()
+        append_sudoers_line(container_name)
 
         # Poll until the HIGH auth threat appears. The window is generous for CI
         # load, and the line is re-appended periodically so a monitoring-daemon
@@ -116,7 +99,7 @@ process_spawn_rate_threshold = 9999
             if auth_events:
                 break
             if i and i % 5 == 0:
-                append_sudoers_line()
+                append_sudoers_line(container_name)
             time.sleep(1)
 
         assert len(auth_events) > 0, (
