@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -347,32 +348,16 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					// Extract actual exit code if available, otherwise use 1
-					exitCode := 1
-					if exitErr, ok := err.(*container.ExitError); ok {
-						exitCode = exitErr.ExitCode
-					}
-					return &ExitCodeError{Code: exitCode}
+					return &ExitCodeError{Code: captureExitCode(err)}
 				}
 				return nil
 			}
 
 			// Handle JSON format (default)
-			exitCode := 0
-			stderr := ""
-			if err != nil {
-				// Extract actual exit code if available, otherwise use 1
-				exitCode = 1
-				if exitErr, ok := err.(*container.ExitError); ok {
-					exitCode = exitErr.ExitCode
-				}
-				stderr = err.Error()
-			}
-
 			result := map[string]interface{}{
 				"stdout":    output,
-				"stderr":    stderr,
-				"exit_code": exitCode,
+				"stderr":    captureStderr(err),
+				"exit_code": captureExitCode(err),
 			}
 			jsonOutput, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Println(string(jsonOutput))
@@ -568,6 +553,36 @@ var containerInfoCmd = &cobra.Command{
 		fmt.Print(output)
 		return nil
 	},
+}
+
+// captureExitCode maps an ExecArgsCapture error to the reported exit status.
+// ClassifyIncusErr may wrap the *container.ExitError in a sentinel join, so
+// match with errors.As to keep the command's real exit code; a failure that
+// carries no exit status reports ExitGeneric. nil reports success.
+func captureExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *container.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode
+	}
+	return ExitGeneric
+}
+
+// captureStderr returns the stderr text exec --capture reports for an
+// ExecArgsCapture error. When the error carries a *container.ExitError its
+// message alone is reported, so a sentinel wrapped around it by
+// ClassifyIncusErr does not prefix the captured output.
+func captureStderr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var exitErr *container.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.Error()
+	}
+	return err.Error()
 }
 
 func init() {
