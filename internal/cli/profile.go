@@ -585,6 +585,8 @@ func printProfileTopLevel(p *config.ProfileConfig) {
 }
 
 // printProfileContainer prints its section of a profile's config, if present.
+// It prints every key HasContainerConfig counts, so a profile that sets only
+// some of them never shows an empty [container] header.
 func printProfileContainer(p *config.ProfileConfig) {
 	if p.Container.HasContainerConfig() {
 		fmt.Println()
@@ -595,14 +597,38 @@ func printProfileContainer(p *config.ProfileConfig) {
 		if p.Container.Persistent != nil {
 			fmt.Printf("persistent = %v\n", *p.Container.Persistent)
 		}
-		if p.Container.Docker != nil {
-			fmt.Printf("docker = %v\n", *p.Container.Docker)
+		if p.Container.ShutdownTimeout != 0 {
+			fmt.Printf("shutdown_timeout = %d\n", p.Container.ShutdownTimeout)
+		}
+		if p.Container.ReadyTimeout != 0 {
+			fmt.Printf("ready_timeout = %d\n", p.Container.ReadyTimeout)
 		}
 		if p.Container.StoragePool != "" {
 			fmt.Printf("storage_pool = %q\n", p.Container.StoragePool)
 		}
+		if p.Container.Alias != "" {
+			fmt.Printf("alias = %q\n", p.Container.Alias)
+		}
+		if p.Container.StaleBaseCheck != "" {
+			fmt.Printf("stale_base_check = %q\n", p.Container.StaleBaseCheck)
+		}
+		if p.Container.SessionName != "" {
+			fmt.Printf("session_name = %q\n", p.Container.SessionName)
+		}
+		if p.Container.Docker != nil {
+			fmt.Printf("docker = %v\n", *p.Container.Docker)
+		}
 		if p.Container.KeepOnFailedSave != nil {
 			fmt.Printf("keep_on_failed_save = %v\n", *p.Container.KeepOnFailedSave)
+		}
+		if p.Container.Build.HasBuildConfig() {
+			fmt.Println("[container.build]")
+			if p.Container.Build.Script != "" {
+				fmt.Printf("script = %q\n", p.Container.Build.Script)
+			}
+			if len(p.Container.Build.Commands) > 0 {
+				fmt.Printf("commands = [%s]\n", formatStringSlice(p.Container.Build.Commands))
+			}
 		}
 	}
 }
