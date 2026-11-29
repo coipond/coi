@@ -18,6 +18,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/tool/credentials"
 )
 
@@ -159,7 +160,7 @@ func (c *ClaudeTool) BuildCommand(sessionID string, resume bool, resumeSessionID
 	cmd := []string{c.Binary(), "--verbose"}
 
 	// Only add bypass permissions when not in interactive mode
-	if c.permissionMode != "interactive" {
+	if c.permissionMode != string(config.PermissionModeInteractive) {
 		cmd = append(cmd, "--permission-mode", "bypassPermissions")
 	}
 
@@ -264,7 +265,7 @@ func (c *ClaudeTool) GetSandboxSettings() map[string]interface{} {
 	settings := map[string]interface{}{}
 
 	// Only inject bypass permission settings when not in interactive mode
-	if c.permissionMode != "interactive" {
+	if c.permissionMode != string(config.PermissionModeInteractive) {
 		settings["allowDangerouslySkipPermissions"] = true
 		settings["bypassPermissionsModeAccepted"] = true
 		settings["skipDangerousModePermissionPrompt"] = true
