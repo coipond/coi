@@ -118,3 +118,33 @@ func TestListImageOutdated_NoImageListWithoutImageKeys(t *testing.T) {
 		t.Errorf("image list without a container that has both image keys; calls:\n%s", b)
 	}
 }
+
+func TestListCommand_JSONShowsImageOutdated(t *testing.T) {
+	fakeIncusCases(t, "none", "", "",
+		`  *"image list"*) echo '[{"fingerprint":"newfp","aliases":[{"name":"list-img"}]}]' ;;
+  *"list "*"--format=json"*) echo '[{"name":"coi-a-1","status":"Stopped","config":{"user.coi.image":"list-img","volatile.base_image":"oldfp"}},{"name":"coi-b-1","status":"Running","config":{"user.coi.image":"list-img","volatile.base_image":"newfp"}}]' ;;
+`)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "list", "--format", "json"); err != nil {
+			t.Error(err)
+		}
+	})
+	var parsed struct {
+		Containers []struct {
+			Name          string `json:"name"`
+			ImageOutdated bool   `json:"image_outdated"`
+		} `json:"active_containers"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := map[string]bool{"coi-a-1": true, "coi-b-1": false}
+	if len(parsed.Containers) != len(want) {
+		t.Fatalf("got %d containers, want %d: %s", len(parsed.Containers), len(want), out)
+	}
+	for _, c := range parsed.Containers {
+		if c.ImageOutdated != want[c.Name] {
+			t.Errorf("%s image_outdated = %v, want %v", c.Name, c.ImageOutdated, want[c.Name])
+		}
+	}
+}
