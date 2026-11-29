@@ -153,6 +153,10 @@ type ContainerInfo struct {
 	BaseImage     string
 	ImageAlias    string
 	ImageOutdated bool
+	// StateReason and StateReasonAt are why and when (UTC, RFC 3339) coi
+	// last stopped or froze the container; "" when it did not.
+	StateReason   string
+	StateReasonAt string
 }
 
 // markOutdatedImages sets ImageOutdated on each container whose image alias
@@ -206,6 +210,8 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)
+		stateReason, _ := config[container.StateReasonConfigKey].(string)
+		stateReasonAt, _ := config[container.StateReasonAtConfigKey].(string)
 
 		// Parse created_at time
 		createdTime := ""
@@ -237,6 +243,9 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			Managed:       managed != "",
 			BaseImage:     baseImage,
 			ImageAlias:    imageAlias,
+
+			StateReason:   stateReason,
+			StateReasonAt: stateReasonAt,
 		})
 	}
 
@@ -558,6 +567,8 @@ func outputJSON(containers []ContainerInfo, sessions []SessionInfo,
 			"pool":            c.Pool,
 			"alias":           c.Alias,
 			"published_ports": append([]string{}, c.Ports...), // non-nil: stable JSON shape ([] not null)
+			"state_reason":    c.StateReason,
+			"state_reason_at": c.StateReasonAt,
 		}
 		if ws, ok := workspaces[c.Name]; ok {
 			item["workspace"] = ws
@@ -639,6 +650,9 @@ func outputText(containers []ContainerInfo, sessions []SessionInfo,
 			// Show workspace if we have it from session metadata
 			if workspace, ok := workspaces[c.Name]; ok && workspace != "" {
 				fmt.Printf("    Workspace: %s\n", workspace)
+			}
+			if c.StateReason != "" {
+				fmt.Printf("    Reason: %s (%s)\n", c.StateReason, c.StateReasonAt)
 			}
 		}
 	}
