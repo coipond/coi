@@ -752,7 +752,7 @@ install_opencode() {
 # binary unpacked by hand, which upstream's `opencode upgrade` cannot place.
 # The mise install is not activated in the global config: its binary is also
 # called `opencode`, which belongs to the v1 install when that is selected.
-# /usr/local/bin/opencode2 runs it through `mise exec` instead, and handles
+# /usr/local/bin/opencode2 runs the newest installed 2.x instead, and handles
 # `opencode2 upgrade [version]` itself (upstream's fails with "Could not
 # detect the installation method"): it installs the newest 2.x, or the given
 # version, and removes the other installed versions.
@@ -784,7 +784,7 @@ install_opencode2() {
     fi
 
     cat > /usr/local/bin/opencode2 << 'OPENCODE2_EOF'
-#!/bin/sh
+#!/bin/bash
 # OpenCode v2, installed by coi with mise (#964).
 tool=aqua:anomalyco/opencode
 if [ "${1:-}" = upgrade ]; then
@@ -802,9 +802,17 @@ if [ "${1:-}" = upgrade ]; then
     for v in $(mise ls --installed --json "$tool" | jq -r '.[].version'); do
         [ "$v" = "$keep" ] || mise uninstall --yes "$tool@$v" || exit
     done
-    exec mise exec "$tool@2" -- opencode --version
+    exec "$0" --version
 fi
-exec mise exec "$tool@2" -- opencode "$@"
+dir=$(mise where "$tool@2" 2>/dev/null) ||
+    { mise install --yes "$tool@2" && dir=$(mise where "$tool@2"); } || exit
+# Run it through a symlink named opencode2, as opencode2: the process is then
+# called opencode2 (coi checks for a running tool with pgrep -x).
+link=${XDG_DATA_HOME:-$HOME/.local/share}/coi/opencode2
+if [ "$(readlink "$link" 2>/dev/null)" != "$dir/opencode" ]; then
+    mkdir -p "${link%/*}" && ln -sfn "$dir/opencode" "$link.$$" && mv -fT "$link.$$" "$link" || exit
+fi
+exec -a opencode2 "$link" "$@"
 OPENCODE2_EOF
     chmod 755 /usr/local/bin/opencode2
 
