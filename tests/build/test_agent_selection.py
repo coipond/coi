@@ -298,20 +298,22 @@ def test_slim_build_installs_only_selected_agents(coi_binary, workspace_dir):
 
 def test_default_build_installs_opencode2_not_v1(coi_binary, workspace_dir):
     """A real `coi build` with no agents list installs OpenCode v2 as opencode2,
-    in its own directory, and no OpenCode v1 (opt-in). Same image backup/restore
+    with mise (#964), and no OpenCode v1 (opt-in). Same image backup/restore
     as the slim build test; runs only where coi-default + incus exist
     (core-build)."""
     with _rebuilt_coi_default(coi_binary, workspace_dir, None):
         out = _probe(
             coi_binary,
             workspace_dir,
-            'echo "V2:$(opencode2 --version)"; readlink -f /usr/local/bin/opencode2; '
+            'echo "V2:$(opencode2 --version)"; mise ls --installed aqua:anomalyco/opencode; '
             "command -v opencode >/dev/null 2>&1 && echo HAVE:opencode || echo MISS:opencode",
         )
         assert re.search(r"^V2:opencode v2\.\d+\.\d+$", out, re.MULTILINE), (
             f"opencode2 must be OpenCode v2:\n{out}"
         )
-        assert "/.opencode2/bin/opencode" in out, f"opencode2 must have its own directory:\n{out}"
+        assert re.search(r"^aqua:anomalyco/opencode\s+2\.\d+\.\d+$", out, re.MULTILINE), (
+            f"opencode2 must be installed with mise:\n{out}"
+        )
         assert "MISS:opencode" in out.splitlines(), (
             f"OpenCode v1 must not be installed by default:\n{out}"
         )

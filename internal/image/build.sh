@@ -17,10 +17,10 @@ set -euo pipefail
 CODE_USER="code"
 CODE_UID=1000
 OPENCODE_FALLBACK_VERSION="v1.19.3"
-OPENCODE2_FALLBACK_VERSION="2.1.0"
-# coi's sandbox context reaches OpenCode v2 through `instructions`, which v2
-# reads from 2.0.30 on.
-OPENCODE2_MIN_VERSION="2.0.30"
+# OpenCode v2 is installed with mise from its GitHub releases (#964), which
+# start at 2.2.0. coi's sandbox context reaches v2 through `instructions`,
+# which v2 reads from 2.0.30 on, so every release qualifies.
+OPENCODE2_FALLBACK_VERSION="2.4.3"
 # goose is pinned: build.sh checks each release tarball against its sha256.
 # Renovate bumps GOOSE_VERSION; update both hashes from the release assets.
 GOOSE_VERSION="v1.59.2"
@@ -747,72 +747,35 @@ install_opencode() {
 }
 
 #######################################
-# Print the newest stable OpenCode v2.x version (MAJOR.MINOR.PATCH) of the
-# npm package @opencode/cli-linux-<arch>. coi installs v2 from npm: GitHub
-# release assets (with SHA256SUMS) exist only from 2.2.0 on, not for
-# OPENCODE2_FALLBACK_VERSION, and the repo's latest release is v1. The
-# abbreviated registry document lists every version. If the lookup fails or
-# finds nothing from OPENCODE2_MIN_VERSION on, prints
-# OPENCODE2_FALLBACK_VERSION.
-#######################################
-opencode2_npm_version() {
-    local arch="$1" version
-    version="$(curl -fsSL --max-time 60 \
-        -H 'Accept: application/vnd.npm.install-v1+json' \
-        "https://registry.npmjs.org/@opencode/cli-linux-${arch}" 2>/dev/null |
-        jq -r '.versions | keys[]' 2>/dev/null |
-        grep -E '^2\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
-    if [[ -z "$version" ]]; then
-        log "WARNING: could not list opencode v2 versions, using $OPENCODE2_FALLBACK_VERSION" >&2
-        version="$OPENCODE2_FALLBACK_VERSION"
-    elif [[ "$(printf '%s\n' "$OPENCODE2_MIN_VERSION" "$version" | sort -V | head -n 1)" != "$OPENCODE2_MIN_VERSION" ]]; then
-        log "WARNING: newest opencode v2 $version is below $OPENCODE2_MIN_VERSION, using $OPENCODE2_FALLBACK_VERSION" >&2
-        version="$OPENCODE2_FALLBACK_VERSION"
-    fi
-    echo "$version"
-}
-
-#######################################
-# Install OpenCode v2 as opencode2 (a default agent). It gets its own
-# directory: the v1 install and upstream's v2 installer both use
-# ~/.opencode/bin/opencode.
+# Install OpenCode v2 as opencode2 (a default agent), with mise from its
+# GitHub releases (#964): `mise upgrade`-style updates work, unlike for a
+# binary unpacked by hand, which upstream's `opencode upgrade` cannot place.
+# The mise install is not activated in the global config: its binary is also
+# called `opencode`, which belongs to the v1 install when that is selected.
+# /usr/local/bin/opencode2 runs it through `mise exec` instead, and handles
+# `opencode2 upgrade [version]` itself (upstream's fails with "Could not
+# detect the installation method"): it installs the newest 2.x, or the given
+# version, and removes the other installed versions.
 #######################################
 install_opencode2() {
     log "Installing opencode2..."
 
-    local OPENCODE_ARCH
-    if ! OPENCODE_ARCH="$(opencode_asset_arch)"; then
-        log "ERROR: unsupported CPU architecture '$(uname -m)' for opencode2."
-        exit 1
-    fi
-
-    local OPENCODE2_VERSION
-    OPENCODE2_VERSION="$(opencode2_npm_version "$OPENCODE_ARCH")"
-    local INSTALL_DIR="/home/$CODE_USER/.opencode2/bin"
-    local OPENCODE2_PATH="$INSTALL_DIR/opencode"
-
-    mkdir -p "$INSTALL_DIR"
-    chown "$CODE_USER:$CODE_USER" "$INSTALL_DIR"
-
-    local version attempt installed=""
-    for version in "$OPENCODE2_VERSION" "$OPENCODE2_FALLBACK_VERSION"; do
-        local TARBALL_URL="https://registry.npmjs.org/@opencode/cli-linux-${OPENCODE_ARCH}/-/cli-linux-${OPENCODE_ARCH}-${version}.tgz"
+    local tool="aqua:anomalyco/opencode" version attempt installed=""
+    for version in 2 "$OPENCODE2_FALLBACK_VERSION"; do
         for attempt in 1 2 3; do
-            if curl -fsSL "$TARBALL_URL" | tar xz -C "$INSTALL_DIR" --strip-components=2 package/bin/opencode; then
-                chmod +x "$OPENCODE2_PATH"
-                chown "$CODE_USER:$CODE_USER" "$OPENCODE2_PATH"
+            if su - "$CODE_USER" -c "mise install --yes $tool@$version"; then
                 installed=1
                 break 2
             fi
             if [ "$attempt" -lt 3 ]; then
-                log "opencode2 $version download failed (attempt $attempt/3), retrying in 10s..."
+                log "opencode2 $version install failed (attempt $attempt/3), retrying in 10s..."
                 sleep 10
             fi
         done
         if [ "$version" = "$OPENCODE2_FALLBACK_VERSION" ]; then
             break
         fi
-        log "WARNING: opencode2 $version download failed, falling back to $OPENCODE2_FALLBACK_VERSION"
+        log "WARNING: opencode2 $version install failed, falling back to $OPENCODE2_FALLBACK_VERSION"
     done
 
     if [ -z "$installed" ]; then
@@ -820,14 +783,37 @@ install_opencode2() {
         exit 1
     fi
 
-    if [[ ! -x "$OPENCODE2_PATH" ]]; then
-        log "ERROR: opencode2 binary not found at $OPENCODE2_PATH after installation."
+    cat > /usr/local/bin/opencode2 << 'OPENCODE2_EOF'
+#!/bin/sh
+# OpenCode v2, installed by coi with mise (#964).
+tool=aqua:anomalyco/opencode
+if [ "${1:-}" = upgrade ]; then
+    target=${2:-2}
+    target=${target#v}
+    case "$target" in
+        2 | 2.*) ;;
+        *)
+            echo "usage: opencode2 upgrade [2.x version]" >&2
+            exit 2
+            ;;
+    esac
+    mise install --yes "$tool@$target" || exit
+    keep=$(mise latest --installed "$tool@$target") || exit
+    for v in $(mise ls --installed --json "$tool" | jq -r '.[].version'); do
+        [ "$v" = "$keep" ] || mise uninstall --yes "$tool@$v" || exit
+    done
+    exec mise exec "$tool@2" -- opencode --version
+fi
+exec mise exec "$tool@2" -- opencode "$@"
+OPENCODE2_EOF
+    chmod 755 /usr/local/bin/opencode2
+
+    if ! su - "$CODE_USER" -c 'opencode2 --version' | grep -q '^opencode v2\.'; then
+        log "ERROR: opencode2 does not run OpenCode v2 after installation."
         exit 1
     fi
 
-    ln -sf "$OPENCODE2_PATH" /usr/local/bin/opencode2
-
-    log "opencode2 $(opencode2 --version 2>/dev/null || echo 'installed')"
+    log "opencode2 $(su - "$CODE_USER" -c 'opencode2 --version')"
 }
 
 #######################################
