@@ -38,7 +38,7 @@
 
 ### Next major
 
-- [Breaking] **`coi list` rejects positional arguments (exit 2)** — `coi list foo` ignored `foo`, listed every container and exited 0. It is now a usage error that names the argument and exits 2. Use the flags (`--all`, `--running`, `--stopped`, `--status`) to filter.
+- [Breaking] **`coi list` rejects positional arguments (exit 2)** — `coi list foo` ignored `foo`, listed every container and exited 0. It is now a usage error that names the argument and exits 2. Use `--running`, `--stopped` or `--status` to filter.
 
 ## 0.17.0 (2026-11-25)
 
