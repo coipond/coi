@@ -68,7 +68,17 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 					fmt.Sprintf("stop it (coi shutdown %s) and launch again", st.result.ContainerName)); err != nil {
 					return nil, err
 				}
+				// Also for an explicit --container: the egress rules rely on
+				// the keys, and coi does not change a running container's NIC
+				// (applying port_isolation re-plugs eth0 mid-session).
+				if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+					nicSecurityRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
+					return nil, err
+				}
 				st.opts.Logger("Container already running, reusing...")
+				if st.opts.Persistent && st.opts.ContainerName == "" {
+					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
+				}
 				// A RUNNING container's kernel-surface settings cannot be
 				// changed (nesting is rejected, the deny list is racy), so
 				// only surface a config mismatch instead of applying it. Skip
@@ -111,6 +121,13 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 						fmt.Sprintf("unset the listed keys (incus config unset %s <key>) or launch without --container", st.result.ContainerName)); err != nil {
 						return nil, err
 					}
+					if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+						nicSecurityRemedy(st.result.ContainerName, true)); err != nil {
+						return nil, err
+					}
+				}
+				if st.opts.ContainerName == "" {
+					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
 				}
 				if err := restartStoppedContainer(st.result, &st.opts, st.result.ContainerName); err != nil {
 					return nil, err
@@ -214,7 +231,7 @@ func (st *setupState) saveStoppedLeftover() error {
 		return nil
 	}
 	st.opts.Logger("Found stopped leftover container of the resumed session, saving its session data first...")
-	if err := saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger); err != nil {
+	if err := saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger, st.sessionDebug); err != nil {
 		return fmt.Errorf("failed to save session data from stopped container %s, leaving it in place (retry, or delete it with 'coi kill %s' to resume from the older saved copy): %w",
 			st.result.ContainerName, st.result.ContainerName, err)
 	}
@@ -248,4 +265,12 @@ func newestSessionForContainer(sessionsDirs []string, containerName string) (str
 		}
 	}
 	return newestDir, newest, newestMetadata
+}
+
+// sessionDebug writes msg to the session log only, as sessionDebug does for
+// cleanup's save.
+func (st *setupState) sessionDebug(msg string) {
+	if st.result.Logger != nil {
+		st.result.Logger.Println("[setup] " + msg)
+	}
 }

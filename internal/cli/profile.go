@@ -148,7 +148,7 @@ func (a *App) profileInfoRunE(cmd *cobra.Command, args []string) error {
 	printProfileTool(p)
 	printProfileBuild(p)
 	printProfileMounts(p)
-	printProfileNetwork(p)
+	printProfileNetwork(p, a.profileToolName(p))
 	if p.Limits != nil {
 		printLimits(p.Limits)
 	}
@@ -202,7 +202,8 @@ func printLimits(l *config.LimitsConfig) {
 			fmt.Printf("swap = %q\n", l.Memory.Swap)
 		}
 	}
-	if l.Disk.Read != "" || l.Disk.Write != "" || l.Disk.Max != "" || l.Disk.Size != "" || l.Disk.TmpfsSize != "" {
+	if l.Disk.Read != "" || l.Disk.Write != "" || l.Disk.Max != "" || l.Disk.Size != "" || l.Disk.TmpfsSize != "" ||
+		l.Disk.TmpMaxSize != "" || l.Disk.TmpMaxAge != "" {
 		fmt.Println()
 		fmt.Println("[limits.disk]")
 		if l.Disk.Read != "" {
@@ -219,6 +220,12 @@ func printLimits(l *config.LimitsConfig) {
 		}
 		if l.Disk.TmpfsSize != "" {
 			fmt.Printf("tmpfs_size = %q\n", l.Disk.TmpfsSize)
+		}
+		if l.Disk.TmpMaxSize != "" {
+			fmt.Printf("tmp_max_size = %q\n", l.Disk.TmpMaxSize)
+		}
+		if l.Disk.TmpMaxAge != "" {
+			fmt.Printf("tmp_max_age = %q\n", l.Disk.TmpMaxAge)
 		}
 	}
 	if l.Runtime.MaxDuration != "" || l.Runtime.MaxProcesses != nil {
@@ -578,6 +585,8 @@ func printProfileTopLevel(p *config.ProfileConfig) {
 }
 
 // printProfileContainer prints its section of a profile's config, if present.
+// It prints every key HasContainerConfig counts, so a profile that sets only
+// some of them never shows an empty [container] header.
 func printProfileContainer(p *config.ProfileConfig) {
 	if p.Container.HasContainerConfig() {
 		fmt.Println()
@@ -588,11 +597,38 @@ func printProfileContainer(p *config.ProfileConfig) {
 		if p.Container.Persistent != nil {
 			fmt.Printf("persistent = %v\n", *p.Container.Persistent)
 		}
-		if p.Container.Docker != nil {
-			fmt.Printf("docker = %v\n", *p.Container.Docker)
+		if p.Container.ShutdownTimeout != 0 {
+			fmt.Printf("shutdown_timeout = %d\n", p.Container.ShutdownTimeout)
+		}
+		if p.Container.ReadyTimeout != 0 {
+			fmt.Printf("ready_timeout = %d\n", p.Container.ReadyTimeout)
 		}
 		if p.Container.StoragePool != "" {
 			fmt.Printf("storage_pool = %q\n", p.Container.StoragePool)
+		}
+		if p.Container.Alias != "" {
+			fmt.Printf("alias = %q\n", p.Container.Alias)
+		}
+		if p.Container.StaleBaseCheck != "" {
+			fmt.Printf("stale_base_check = %q\n", p.Container.StaleBaseCheck)
+		}
+		if p.Container.SessionName != "" {
+			fmt.Printf("session_name = %q\n", p.Container.SessionName)
+		}
+		if p.Container.Docker != nil {
+			fmt.Printf("docker = %v\n", *p.Container.Docker)
+		}
+		if p.Container.KeepOnFailedSave != nil {
+			fmt.Printf("keep_on_failed_save = %v\n", *p.Container.KeepOnFailedSave)
+		}
+		if p.Container.Build.HasBuildConfig() {
+			fmt.Println("[container.build]")
+			if p.Container.Build.Script != "" {
+				fmt.Printf("script = %q\n", p.Container.Build.Script)
+			}
+			if len(p.Container.Build.Commands) > 0 {
+				fmt.Printf("commands = [%s]\n", formatStringSlice(p.Container.Build.Commands))
+			}
 		}
 	}
 }
@@ -688,16 +724,27 @@ func printProfileMounts(p *config.ProfileConfig) {
 	}
 }
 
+// profileToolName returns the tool the profile runs: its own [tool] name, else
+// the configured one.
+func (a *App) profileToolName(p *config.ProfileConfig) string {
+	if p.Tool != nil && p.Tool.Name != "" {
+		return p.Tool.Name
+	}
+	return a.cfg.Tool.Name
+}
+
 // printProfileNetwork prints its section of a profile's config, if present.
-func printProfileNetwork(p *config.ProfileConfig) {
+// allowed_domains includes the api_domains of toolName when the profile adds
+// them.
+func printProfileNetwork(p *config.ProfileConfig, toolName string) {
 	if p.Network != nil {
 		fmt.Println()
 		fmt.Println("[network]")
 		if p.Network.Mode != "" {
 			fmt.Printf("mode = %q\n", string(p.Network.Mode))
 		}
-		if len(p.Network.AllowedDomains) > 0 {
-			fmt.Printf("allowed_domains = [%s]\n", formatStringSlice(p.Network.AllowedDomains))
+		if domains := p.AllowedDomainsFor(toolName); len(domains) > 0 {
+			fmt.Printf("allowed_domains = [%s]\n", formatStringSlice(domains))
 		}
 	}
 }

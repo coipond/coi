@@ -18,6 +18,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/tool/credentials"
 )
 
@@ -96,6 +97,15 @@ type ToolWithConfigDirFiles interface {
 	AlwaysSetupConfig() bool
 }
 
+// ToolWithSQLiteWALFiles is implemented by a tool whose config files include
+// SQLite DBs in WAL mode (omp's agent.db).
+type ToolWithSQLiteWALFiles interface {
+	// SQLiteWALFiles returns those DBs, as paths inside the config directory.
+	// On resume, coi removes the container's "<db>-wal" and "<db>-shm" before
+	// pushing a DB the host has.
+	SQLiteWALFiles() []string
+}
+
 // ClaudeTool implements Tool for Claude Code
 type ClaudeTool struct {
 	effortLevel    string // "low", "medium", "high", "xhigh", "max", "auto" — empty means unset (user controls interactively)
@@ -150,7 +160,7 @@ func (c *ClaudeTool) BuildCommand(sessionID string, resume bool, resumeSessionID
 	cmd := []string{c.Binary(), "--verbose"}
 
 	// Only add bypass permissions when not in interactive mode
-	if c.permissionMode != "interactive" {
+	if c.permissionMode != string(config.PermissionModeInteractive) {
 		cmd = append(cmd, "--permission-mode", "bypassPermissions")
 	}
 
@@ -255,7 +265,7 @@ func (c *ClaudeTool) GetSandboxSettings() map[string]interface{} {
 	settings := map[string]interface{}{}
 
 	// Only inject bypass permission settings when not in interactive mode
-	if c.permissionMode != "interactive" {
+	if c.permissionMode != string(config.PermissionModeInteractive) {
 		settings["allowDangerouslySkipPermissions"] = true
 		settings["bypassPermissionsModeAccepted"] = true
 		settings["skipDangerousModePermissionPrompt"] = true
@@ -621,6 +631,7 @@ type ContextInfo struct {
 	WorkspacePath      string      // Mount point inside container (e.g., "/workspace")
 	HomeDir            string      // Home directory inside container (e.g., "/home/code")
 	Persistent         bool        // Whether the container persists between sessions
+	MemoryCleared      bool        // [tool] memory = "fresh" removed the tool's memory in this reused container
 	NetworkMode        string      // "restricted", "open", "allowlist", or ""
 	AllowedPorts       []int       // Egress destination-port allowlist (empty = all ports)
 	DNSServers         []string    // Pinned DNS resolvers, :53 restricted to these (empty = unrestricted)
@@ -639,6 +650,8 @@ type ContextInfo struct {
 	CPULimit           string      // e.g., "2" or "0-3", empty = unlimited
 	MemoryLimit        string      // e.g., "2GiB", empty = unlimited
 	MaxDuration        string      // e.g., "2h", empty = unlimited
+	TmpMaxSize         string      // [limits.disk] tmp_max_size in effect, e.g. "4GiB"; "0" = off, empty = not reported
+	TmpMaxAge          string      // [limits.disk] tmp_max_age in effect, e.g. "7d"; "0" = off, empty = not reported
 	ToolName           string      // e.g., "claude", "aider"
 	ContainerName      string      // Incus container name
 	ProfileContext     string      // User-provided profile context content (from profile CONTEXT.md)
@@ -717,6 +730,7 @@ type contextTemplateData struct {
 	HasResourceLimits     bool
 	MaxDuration           string
 	HasMaxDuration        bool
+	TmpCleanup            string // e.g., "files unused for 7d are deleted; ..."
 	ToolName              string
 	ContainerName         string
 	ProfileContext        string
@@ -755,6 +769,11 @@ func RenderContextFileContent(info ContextInfo) string {
 
 	if info.Persistent {
 		data.PersistenceDesc = "Persistent (survives between sessions)"
+		if info.MemoryCleared {
+			data.PersistenceDesc += " — reused container, started without your history and memory of earlier sessions; " +
+				"what they installed and set up (packages, runtimes, files outside the workspace, tool settings, credentials) " +
+				"is still here: check before installing it again"
+		}
 	}
 
 	switch info.NetworkMode {
@@ -912,6 +931,17 @@ func RenderContextFileContent(info ContextInfo) string {
 		data.MaxDuration = info.MaxDuration
 		data.HasMaxDuration = true
 	}
+
+	// /tmp cleanup
+	var tmpParts []string
+	if info.TmpMaxAge != "" && info.TmpMaxAge != "0" {
+		tmpParts = append(tmpParts, "files unused for "+info.TmpMaxAge+" are deleted")
+	}
+	if info.TmpMaxSize != "" && info.TmpMaxSize != "0" {
+		tmpParts = append(tmpParts, "once /tmp holds over "+info.TmpMaxSize+
+			", the least recently used files are deleted (those used in the last hour are kept)")
+	}
+	data.TmpCleanup = strings.Join(tmpParts, "; ")
 
 	// Profile context
 	if info.ProfileContext != "" {

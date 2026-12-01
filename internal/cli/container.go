@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -110,6 +112,11 @@ var containerStartCmd = &cobra.Command{
 		if err := app.isolateStartedContainer(cmd, name); err != nil {
 			return stopUnisolated(name, err)
 		}
+		if isCoiContainerName(name) {
+			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: Failed to clear the stop reason: %v\n", err)
+			}
+		}
 
 		fmt.Fprintf(os.Stderr, "Container %s started\n", name)
 		return nil
@@ -207,11 +214,21 @@ var containerStopCmd = &cobra.Command{
 
 		if coiContainer {
 			cleanupContainerFirewall(name, containerIP)
+			recordUserStop(cmd.Context(), name, "")
 		}
 
 		fmt.Fprintf(os.Stderr, "Container %s stopped\n", name)
 		return nil
 	},
+}
+
+// recordUserStop records "user" as the stop reason of name. A container
+// Incus deleted on the stop (ephemeral) is not an error.
+func recordUserStop(ctx context.Context, name, indent string) {
+	err := container.SetStateReason(ctx, name, container.StateReasonUser)
+	if err != nil && !container.IsNotFoundErr(err) {
+		fmt.Fprintf(os.Stderr, "%sWarning: Failed to record the stop reason: %v\n", indent, err)
+	}
 }
 
 // containerDeleteCmd deletes a container
@@ -331,32 +348,16 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					// Extract actual exit code if available, otherwise use 1
-					exitCode := 1
-					if exitErr, ok := err.(*container.ExitError); ok {
-						exitCode = exitErr.ExitCode
-					}
-					return &ExitCodeError{Code: exitCode}
+					return &ExitCodeError{Code: captureExitCode(err)}
 				}
 				return nil
 			}
 
 			// Handle JSON format (default)
-			exitCode := 0
-			stderr := ""
-			if err != nil {
-				// Extract actual exit code if available, otherwise use 1
-				exitCode = 1
-				if exitErr, ok := err.(*container.ExitError); ok {
-					exitCode = exitErr.ExitCode
-				}
-				stderr = err.Error()
-			}
-
 			result := map[string]interface{}{
 				"stdout":    output,
-				"stderr":    stderr,
-				"exit_code": exitCode,
+				"stderr":    captureStderr(err),
+				"exit_code": captureExitCode(err),
 			}
 			jsonOutput, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Println(string(jsonOutput))
@@ -552,6 +553,36 @@ var containerInfoCmd = &cobra.Command{
 		fmt.Print(output)
 		return nil
 	},
+}
+
+// captureExitCode maps an ExecArgsCapture error to the reported exit status.
+// ClassifyIncusErr may wrap the *container.ExitError in a sentinel join, so
+// match with errors.As to keep the command's real exit code; a failure that
+// carries no exit status reports ExitGeneric. nil reports success.
+func captureExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *container.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode
+	}
+	return ExitGeneric
+}
+
+// captureStderr returns the stderr text exec --capture reports for an
+// ExecArgsCapture error. When the error carries a *container.ExitError its
+// message alone is reported, so a sentinel wrapped around it by
+// ClassifyIncusErr does not prefix the captured output.
+func captureStderr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var exitErr *container.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.Error()
+	}
+	return err.Error()
 }
 
 func init() {

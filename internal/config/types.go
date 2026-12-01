@@ -74,6 +74,12 @@ type Config struct {
 	ProfileContextFile string                   `toml:"-"` // Set by ApplyProfile, read by session setup
 
 	pendingProfiles map[string]pendingProfile // Listed by LoadOnDemand, not read yet
+
+	// addsToolAPIDomains is set once a profile that adds the tool's
+	// api_domains is applied; addedAPIDomains are the hosts it added for the
+	// current tool.
+	addsToolAPIDomains bool
+	addedAPIDomains    []string
 }
 
 // PromptEntry is one entry in the [prompts] registry. It is a union that
@@ -193,6 +199,13 @@ type ContainerConfig struct {
 	// trusted profile narrowed); an untrusted `docker = false` is honored
 	// because it only tightens.
 	Docker *bool `toml:"docker"`
+
+	// KeepOnFailedSave keeps a stopped non-persistent container whose session
+	// save failed (e.g. host disk full) instead of deleting it, so the
+	// conversation since the last saved copy can still be saved with
+	// `coi shell --resume=<session id>` (the id coi prints). Off by default:
+	// kept containers use disk and memory until removed.
+	KeepOnFailedSave *bool `toml:"keep_on_failed_save"`
 }
 
 // IsDockerEnabled reports whether Docker/nested-container support should be
@@ -215,7 +228,14 @@ func (c *ContainerConfig) HasContainerConfig() bool {
 		c.StaleBaseCheck != "" ||
 		c.SessionName != "" ||
 		c.Docker != nil ||
+		c.KeepOnFailedSave != nil ||
 		c.Build.HasBuildConfig()
+}
+
+// IsKeepOnFailedSaveEnabled reports whether [container] keep_on_failed_save
+// is on. Defaults to false when unset.
+func (c *ContainerConfig) IsKeepOnFailedSaveEnabled() bool {
+	return c != nil && c.KeepOnFailedSave != nil && *c.KeepOnFailedSave
 }
 
 // ShutdownTimeoutSeconds returns the graceful-shutdown window in seconds,
@@ -674,6 +694,17 @@ type ProfileConfig struct {
 	// synthesized "default" profile, or a profile inheriting them from it), so
 	// ApplyProfile does not add them a second time.
 	mountsFromConfig bool
+	// networkFromConfig marks Network as a copy of the config's own network
+	// (the synthesized "default" profile, or a profile inheriting it), so
+	// ReapplyProfileNetwork does not undo a workspace overlay with it;
+	// ownNetwork is the network the inheriting profiles set themselves, which
+	// it re-merges.
+	networkFromConfig bool
+	ownNetwork        *NetworkConfig
+	// addsToolAPIDomains makes ApplyProfile add the configured tool's
+	// api_domains to allowed_domains (the built-in "hardened" profile and the
+	// profiles inheriting it).
+	addsToolAPIDomains bool
 
 	// Extended fields — previously Config-only, now available in profiles
 	Paths      *PathsConfig      `toml:"paths"`
@@ -1001,12 +1032,14 @@ type MemoryLimits struct {
 
 // DiskLimits contains disk I/O and disk-size resource limits
 type DiskLimits struct {
-	Read      string `toml:"read"`       // I/O rate: "10MiB/s", "1000iops", "" (unlimited)
-	Write     string `toml:"write"`      // I/O rate: "5MiB/s", "1000iops", "" (unlimited)
-	Max       string `toml:"max"`        // combined read+write I/O rate limit
-	Priority  int    `toml:"priority"`   // 0-10
-	Size      string `toml:"size"`       // whole-container rootfs quota: "20GiB", "" (unlimited). Requires a quota-capable pool (btrfs/zfs/lvm); rejected on a dir pool (#728).
-	TmpfsSize string `toml:"tmpfs_size"` // opt-in RAM-backed /tmp of this size (systemd tmpfs mount): "2GiB", "1024MiB", "" (unset = /tmp stays disk-backed; use [limits.disk] size to bound total disk — #728)
+	Read       string `toml:"read"`         // I/O rate: "10MiB/s", "1000iops", "" (unlimited)
+	Write      string `toml:"write"`        // I/O rate: "5MiB/s", "1000iops", "" (unlimited)
+	Max        string `toml:"max"`          // combined read+write I/O rate limit
+	Priority   int    `toml:"priority"`     // 0-10
+	Size       string `toml:"size"`         // whole-container rootfs quota: "20GiB", "" (unlimited). Requires a quota-capable pool (btrfs/zfs/lvm); rejected on a dir pool (#728).
+	TmpfsSize  string `toml:"tmpfs_size"`   // opt-in RAM-backed /tmp of this size (systemd tmpfs mount): "2GiB", "1024MiB", "" (unset = /tmp stays disk-backed; use [limits.disk] size to bound total disk — #728)
+	TmpMaxSize string `toml:"tmp_max_size"` // above this, the least recently used files in /tmp are removed: "4GiB", "0" (off), "" (unset = 4GiB)
+	TmpMaxAge  string `toml:"tmp_max_age"`  // files in /tmp unused this long are removed: "7d", "12h", "0" (off), "" (unset = 7d)
 }
 
 // RuntimeLimits contains time-based and process limits
@@ -1039,6 +1072,8 @@ type MonitoringConfig struct {
 	AuditLogRetentionDays     int                 `toml:"audit_log_retention_days"`     // How long to keep audit logs
 	ForensicsOnKill           *bool               `toml:"forensics_on_kill"`            // Copy the container for forensics before an auto-kill deletes it (opt-in; default: false)
 	ReverseShellOneLiners     *string             `toml:"reverse_shell_one_liners"`     // Severity for interpreter one-liner reverse-shell matches (python -c, perl -e, ...): "critical" (default, auto-kill), "warn" (audit only), or "off" (do not flag). #842
+	RejectedBurstThreshold    int                 `toml:"rejected_burst_threshold"`     // Firewall-rejected attempts are WARNING; to this many distinct destinations within rejected_burst_window_sec, HIGH (default 10)
+	RejectedBurstWindowSec    int                 `toml:"rejected_burst_window_sec"`    // Window for rejected_burst_threshold (default 60)
 	NFT                       NFTMonitoringConfig `toml:"nft"`                          // nftables network monitoring
 }
 

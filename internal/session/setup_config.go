@@ -82,6 +82,18 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 	stateDir := filepath.Join(homeDir, configDirName)
 	essentialFiles, stateFile := toolHostFiles(hostCLIConfigPath, homeDir, tcf)
 
+	// A saved session's WAL would be replayed over the fresh DB.
+	stale := map[string][]string{}
+	if sw, ok := tcf.(tool.ToolWithSQLiteWALFiles); ok && hostCLIConfigPath != "" {
+		for _, db := range sw.SQLiteWALFiles() {
+			if _, err := os.Stat(filepath.Join(hostCLIConfigPath, db)); err == nil {
+				containerDB := filepath.Join(stateDir, db)
+				dir := filepath.Dir(containerDB)
+				stale[dir] = append(stale[dir], containerDB+"-wal", containerDB+"-shm")
+			}
+		}
+	}
+	madeDirs := map[string]bool{stateDir: len(stale[stateDir]) == 0}
 	// Copy essential config files from host — only those that exist on host
 	for _, f := range essentialFiles {
 		if hostCLIConfigPath == "" {
@@ -91,11 +103,16 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 			logger(fmt.Sprintf("  - Refreshing %s", filepath.Base(f.ContainerPath)))
 			// A file in a subdir (goose's chatgpt_codex/tokens.json) may be new
 			// to the saved session, and PushFile does not create its parent.
-			if dir := filepath.Dir(f.ContainerPath); dir != stateDir {
-				if err := mgr.ExecArgs([]string{"mkdir", "-p", dir}, container.ExecCommandOptions{}); err != nil {
-					logger(fmt.Sprintf("  - Warning: Failed to create %s: %v", dir, err))
+			if dir := filepath.Dir(f.ContainerPath); !madeDirs[dir] {
+				args := []string{"mkdir", "-p", dir}
+				if rm := stale[dir]; len(rm) > 0 {
+					args = append([]string{"sh", "-c", `mkdir -p "$1" && shift && rm -f "$@"`, "sh", dir}, rm...)
+				}
+				if err := mgr.ExecArgs(args, container.ExecCommandOptions{}); err != nil {
+					logger(fmt.Sprintf("  - Warning: Failed to prepare %s: %v", dir, err))
 					continue
 				}
+				madeDirs[dir] = true
 			}
 			if err := mgr.PushFile(f.HostPath, f.ContainerPath); err != nil {
 				logger(fmt.Sprintf("  - Warning: Failed to copy %s: %v", filepath.Base(f.ContainerPath), err))
@@ -226,11 +243,13 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 // code user, root only for a /root home): the paths sit in a dir the agent
 // controls, and root would follow a planted symlink out of it. Paths are
 // coi-controlled (home + config dir + fixed names), so no shell-quoting is
-// needed. Saved sessions on the host are not touched.
-func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, logger func(string)) error {
+// needed. Saved sessions on the host are not touched. It reports whether it
+// ran the removal (false for a tool without memory paths), not whether any
+// path existed: rm -rf of a missing path succeeds.
+func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, logger func(string)) (bool, error) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
-		return nil
+		return false, nil
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
 	args := make([]string, 0, len(tmp.MemoryPaths()))
@@ -238,14 +257,14 @@ func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, lo
 		args = append(args, filepath.Join(dir, p))
 	}
 	if len(args) == 0 {
-		return nil
+		return false, nil
 	}
 	logger(fmt.Sprintf("Starting %s without memory of earlier sessions ([tool] memory = \"fresh\")", t.Name()))
 	uid := homeFileOwner(homeDir)
 	if _, err := mgr.ExecCommand("rm -rf -- "+strings.Join(args, " "), container.ExecCommandOptions{User: &uid, Capture: true}); err != nil {
-		return fmt.Errorf("failed to clear %s memory: %w", t.Name(), err)
+		return false, fmt.Errorf("failed to clear %s memory: %w", t.Name(), err)
 	}
-	return nil
+	return true, nil
 }
 
 // toolSessionLive reports whether the tool may still run in the container:

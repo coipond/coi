@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -103,6 +104,22 @@ func IncusExecContext(ctx context.Context, args ...string) error {
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	return runIncus(cmd)
+}
+
+// incusExecWithCause is IncusExec that also puts Incus's message in the
+// error, so a caller that reports the error says why the command failed.
+func incusExecWithCause(args ...string) error {
+	cmd := execIncusCommand(buildIncusCommand(args...))
+	var stderr bytes.Buffer
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	if err := runIncus(cmd); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 // IncusExec executes an Incus command
@@ -650,6 +667,13 @@ func startWithIsolationFallback(containerName string) error {
 // rather than predating the key.
 const ManagedConfigKey = "user.coi.managed"
 
+// BaseImageConfigKey is the key where Incus records the fingerprint of the
+// image an instance was created from.
+const BaseImageConfigKey = "volatile.base_image"
+
+// ImageAliasConfigKey records the image alias coi created the container from.
+const ImageAliasConfigKey = "user.coi.image"
+
 // LaunchContainer launches an ephemeral container on the given storage pool.
 // An empty pool means "use Incus's default pool".
 // Uses init+configure+start (not launch) so security flags are set before first boot.
@@ -773,7 +797,7 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 	if pool != "" {
 		args = append(args, "-s", pool)
 	}
-	args = append(args, "-c", ManagedConfigKey+"=true")
+	args = append(args, "-c", ManagedConfigKey+"=true", "-c", ImageAliasConfigKey+"="+imageAlias)
 	for _, kv := range initConfig {
 		args = append(args, "-c", kv)
 	}
@@ -860,14 +884,12 @@ func IsolateUIDNamespace(containerName string) error {
 //
 // eth0 is inherited from the default profile, so it is first overridden onto the
 // instance (Incus refuses `config device set` on a profile-supplied device).
-// Returns an error if any key cannot be set; callers treat it as non-fatal so
-// unmanaged/static/macvlan NICs degrade to nft-only enforcement.
+// Returns an error if any key cannot be set. Restricted/allowlist callers
+// abort on it; open mode degrades to a warning.
 func EnableNICSecurity(containerName string) error {
-	const nic = "eth0"
-	keys := []string{
-		"security.ipv4_filtering=true",
-		"security.mac_filtering=true",
-		"security.port_isolation=true",
+	keys := make([]string, len(nicSecurityKeys))
+	for i, k := range nicSecurityKeys {
+		keys[i] = k + "=true"
 	}
 	// Not an `incus init -d eth0,...` override: a key Incus rejects (e.g. on a
 	// macvlan NIC) would abort the creation, but this hardening is non-fatal.
@@ -876,6 +898,7 @@ func EnableNICSecurity(containerName string) error {
 	// overridden reports "already exists"), fall back to a plain override,
 	// ignored on failure, and set the keys on the instance device: that
 	// `config device set` surfaces any real problem.
+	const nic = nicSecurityDevice
 	if IncusExecQuiet(append([]string{"config", "device", "override", containerName, nic}, keys...)...) == nil {
 		return nil
 	}
@@ -884,6 +907,65 @@ func EnableNICSecurity(containerName string) error {
 		return fmt.Errorf("failed to set %s on %s: %w", strings.Join(keys, " "), nic, err)
 	}
 	return nil
+}
+
+// nicSecurityDevice and nicSecurityKeys are the NIC and the keys
+// EnableNICSecurity sets.
+const nicSecurityDevice = "eth0"
+
+var nicSecurityKeys = []string{
+	"security.ipv4_filtering",
+	"security.mac_filtering",
+	"security.port_isolation",
+}
+
+// ReconcileNICSecurity brings a STOPPED reused container's eth0 to the keys
+// EnableNICSecurity sets at creation. A persistent container created by an
+// older coi, or one where the creation-time hardening failed, lacks them, and
+// in-container root can then send from a second source IP that no saddr-keyed
+// nft rule matches. Reads the expanded devices (a profile-inherited eth0 counts)
+// and writes only when a key is not effective. Returns whether it wrote, and an
+// error when the keys cannot be set or are still not effective after the
+// write.
+func ReconcileNICSecurity(containerName string) (changed bool, err error) {
+	missing, err := MissingNICSecurityKeys(containerName)
+	if err != nil {
+		return false, err
+	}
+	if len(missing) == 0 {
+		return false, nil
+	}
+	if err := EnableNICSecurity(containerName); err != nil {
+		return false, err
+	}
+	if missing, err = MissingNICSecurityKeys(containerName); err != nil {
+		return true, err
+	}
+	if len(missing) > 0 {
+		return true, fmt.Errorf("%s on %s not in effect after setting them", strings.Join(missing, ", "), nicSecurityDevice)
+	}
+	return true, nil
+}
+
+// MissingNICSecurityKeys lists the anti-spoofing keys that are not true on the
+// container's expanded eth0. A container without eth0 is an error: the
+// anti-spoofing cannot be checked.
+func MissingNICSecurityKeys(containerName string) ([]string, error) {
+	devices, err := instanceDevices(containerName, true)
+	if err != nil {
+		return nil, fmt.Errorf("read devices of %s: %w", containerName, err)
+	}
+	nic, ok := devices[nicSecurityDevice]
+	if !ok {
+		return nil, fmt.Errorf("%s has no %s device", containerName, nicSecurityDevice)
+	}
+	var missing []string
+	for _, k := range nicSecurityKeys {
+		if !incusTruthy(nic[k]) {
+			missing = append(missing, k)
+		}
+	}
+	return missing, nil
 }
 
 // DisableIPv6AtBoot disables IPv6 inside the container from the kernel's first
@@ -1080,48 +1162,99 @@ func DeleteImageAlias(aliasName string) error {
 }
 
 // knownImages remembers aliases ImageExists has already found in this
-// process, so a launch that checks the same image twice (the CLI's auto-build
-// check, then session setup) pays for one image list, not two. Only positive
+// process, with their fingerprints, so a launch that checks the same image
+// twice (the CLI's auto-build check, then session setup) and then compares a
+// reused container with it pays for one image list, not three. Only positive
 // answers are cached: a missing image may be built moments later.
 var knownImages sync.Map
 
 // ImageExists checks if an image with the given alias exists
 func ImageExists(aliasName string) (bool, error) {
-	if _, ok := knownImages.Load(aliasName); ok {
-		return true, nil
-	}
-	exists, err := imageExistsUncached(aliasName)
-	if exists {
-		knownImages.Store(aliasName, struct{}{})
-	}
+	_, exists, err := lookupImage(aliasName)
 	return exists, err
 }
 
-func imageExistsUncached(aliasName string) (bool, error) {
+// ImageFingerprint returns the fingerprint of the image with the given alias,
+// or "" when no image has that alias.
+func ImageFingerprint(aliasName string) (string, error) {
+	fingerprint, _, err := lookupImage(aliasName)
+	return fingerprint, err
+}
+
+// lookupImage returns whether an image has the given alias, and its
+// fingerprint, from knownImages when it was found before.
+func lookupImage(aliasName string) (string, bool, error) {
+	if cached, ok := knownImages.Load(aliasName); ok {
+		fingerprint, _ := cached.(string)
+		return fingerprint, true, nil
+	}
+	fingerprints, err := ImageFingerprints()
+	if err != nil {
+		return "", false, err
+	}
+	fingerprint, exists := fingerprints[aliasName]
+	if exists {
+		knownImages.Store(aliasName, fingerprint)
+	}
+	return fingerprint, exists, nil
+}
+
+// ImageFingerprints returns the fingerprint of every local image by alias,
+// from one image list.
+func ImageFingerprints() (map[string]string, error) {
 	output, err := IncusOutput("image", "list", "--format=json")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	var images []struct {
-		Aliases []struct {
+		Fingerprint string `json:"fingerprint"`
+		Aliases     []struct {
 			Name string `json:"name"`
 		} `json:"aliases"`
 	}
 
 	if err := json.Unmarshal([]byte(output), &images); err != nil {
-		return false, err
+		return nil, err
 	}
 
+	fingerprints := map[string]string{}
 	for _, img := range images {
 		for _, alias := range img.Aliases {
-			if alias.Name == aliasName {
-				return true, nil
-			}
+			fingerprints[alias.Name] = img.Fingerprint
 		}
 	}
+	return fingerprints, nil
+}
 
-	return false, nil
+// OutdatedImageAlias returns the image alias containerName was created from
+// when that alias now names another image (e.g. `coi build --force` rebuilt
+// it), else "". A container without the alias key, a missing alias or an
+// unknown base image is never outdated.
+func OutdatedImageAlias(containerName string) string {
+	ctx := context.Background()
+	alias, err := ConfigGet(ctx, containerName, ImageAliasConfigKey)
+	if err != nil || alias == "" {
+		return ""
+	}
+	base, err := ConfigGet(ctx, containerName, BaseImageConfigKey)
+	if err != nil || base == "" {
+		return ""
+	}
+	if !IsImageOutdated(base, alias, ImageFingerprint) {
+		return ""
+	}
+	return alias
+}
+
+// IsImageOutdated reports whether an instance created from the image with
+// fingerprint base, under alias, runs an older image than alias names now.
+func IsImageOutdated(base, alias string, fingerprint func(string) (string, error)) bool {
+	if base == "" || alias == "" {
+		return false
+	}
+	current, err := fingerprint(alias)
+	return err == nil && current != "" && current != base
 }
 
 // ListContainers lists all containers matching a name pattern

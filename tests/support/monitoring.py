@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -92,6 +93,27 @@ def wait_for_container_running(name, timeout=60):
     return False
 
 
+def append_sudoers_line(container_name):
+    """Write a HIGH auth-log threat (sudo "not in the sudoers file") to the
+    container's /var/log/auth.log."""
+    subprocess.run(
+        [
+            "incus",
+            "exec",
+            container_name,
+            "--",
+            "bash",
+            "-c",
+            "mkdir -p /var/log && "
+            "echo 'Jun  5 12:00:01 coi sudo: hacker is not in the sudoers file. "
+            "This incident will be reported.' >> /var/log/auth.log",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
 def get_threat_events(container_name, nft=False):
     """Get threat events from audit log. With nft, also from the nft monitor's
     log (<container>-nft.jsonl), which sees a packet the firewall rejects."""
@@ -141,15 +163,16 @@ def poll_network_threats(container_name, max_wait=45, match=None):
     )
 
 
-def hold_script(container_name, script, *args):
+def hold_script(container_name, script, *args, prefix=()):
     """Run python3 script args... in the container in the background, to hold
     sockets open while the monitor polls. Returns the Popen; terminate it.
+    prefix wraps the python3 command, e.g. `docker run -i ... <image>`.
 
     The script goes in on stdin, not as `python3 -c`: the process monitor flags
     a `python3 -c` command line that names a socket or tcp/udp as a reverse
     shell (critical, auto-kill)."""
     holder = subprocess.Popen(
-        ["incus", "exec", container_name, "--", "python3", "-", *args],
+        ["incus", "exec", container_name, "--", *prefix, "python3", "-", *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -189,6 +212,74 @@ def find_container_cgroup_path(container_name: str) -> str | None:
     if path.endswith(".scope"):
         path = os.path.dirname(path)
     return path if os.path.isdir(path) else None
+
+
+def wait_for_frozen(container_name, max_wait=45):
+    """Poll until the container is Frozen (auto-paused), up to max_wait
+    seconds. Returns whether it froze."""
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        if get_container_state(container_name) == "Frozen":
+            return True
+        time.sleep(1)
+    return get_container_state(container_name) == "Frozen"
+
+
+def container_io_stat(container_name, workspace=None):
+    """The container cgroup's io.stat, and the mount holding workspace when
+    given, for a failure message about an I/O threshold."""
+    mount = ""
+    if workspace is not None:
+        result = subprocess.run(
+            ["findmnt", "-T", str(workspace), "-o", "TARGET,SOURCE,FSTYPE"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        mount = f"\n--- workspace mount ---\n{result.stdout or result.stderr}"
+    path = find_container_cgroup_path(container_name)
+    if path is None:
+        return "\n(container cgroup not found)" + mount
+    try:
+        stat = Path(path, "io.stat").read_text()
+    except OSError as e:
+        stat = f"(unreadable: {e})"
+    return f"\n--- {path}/io.stat ---\n{stat or '(empty)'}" + mount
+
+
+def start_direct_read(container_name, path):
+    """Start `dd iflag=direct` of path in the container, in the background (the
+    monitor may freeze the container mid-read). direct_read_output reports it.
+
+    Ubuntu 26.04's dd is uutils', which fails such a read on GitHub's runners
+    on AWS with "IO error: Invalid input" (their root disk takes no O_DIRECT
+    buffer it gets), so the read never happens; GNU dd, gnudd there, works."""
+    log = tempfile.TemporaryFile(mode="w+")  # noqa: SIM115 - closed with the process
+    proc = subprocess.Popen(
+        [
+            "incus",
+            "exec",
+            container_name,
+            "--",
+            "sh",
+            "-c",
+            # iflag=direct bypasses the page cache, so the read reaches the disk
+            'exec "$(command -v gnudd || echo dd)" if="$1" of=/dev/null bs=1M iflag=direct',
+            "sh",
+            path,
+        ],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    proc.log = log
+    return proc
+
+
+def direct_read_output(proc):
+    """The exit status and output of a start_direct_read, for a failure message."""
+    status = "still running" if proc.poll() is None else f"exit {proc.returncode}"
+    proc.log.seek(0)
+    return f"\n--- dd ({status}) ---\n{proc.log.read() or '(no output)'}"
 
 
 def cleanup_container(name, coi_binary):
@@ -693,11 +784,14 @@ def is_metadata_threat(event):
     )
 
 
-def wait_for_threats(container_name, match, max_wait=45, nft=False):
+def wait_for_threats(container_name, match, max_wait=45, nft=False, action=None):
     """Poll the audit log until a threat event satisfies match; return those.
-    nft as in get_threat_events."""
+    nft as in get_threat_events. action, if given, runs before each poll
+    (e.g. repeat an access the monitor may not watch yet)."""
     deadline = time.monotonic() + max_wait
     while time.monotonic() < deadline:
+        if action is not None:
+            action()
         found = [e for e in get_threat_events(container_name, nft) if match(e)]
         if found:
             return found

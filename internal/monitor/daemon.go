@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/coipond/coi/internal/tool/credentials"
 )
 
 // Daemon runs the monitoring loop in the background
@@ -40,7 +42,8 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	detector := NewDetector(cfg.FileReadThresholdMB, cfg.FileReadRateMBPerSec).
 		WithProcessCountThreshold(cfg.ProcessCountThreshold).
 		WithProcessSpawnRateThreshold(cfg.ProcessSpawnRateThreshold).
-		WithReverseShellOneLinerPolicy(cfg.ReverseShellOneLinerPolicy)
+		WithReverseShellOneLinerPolicy(cfg.ReverseShellOneLinerPolicy).
+		WithRejectedBurst(cfg.RejectedBurstThreshold, time.Duration(cfg.RejectedBurstWindowSec)*time.Second)
 	responder := NewResponder(cfg.ContainerName, cfg.AutoPauseOnHigh, cfg.AutoKillOnCritical,
 		auditLog, cfg.OnThreat)
 	responder.SetForensicsOnKill(cfg.ForensicsOnKill)
@@ -76,6 +79,12 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 		default: // drop if buffer full rather than blocking
 		}
 	}, cfg.OnError)
+	userFileWatcher := NewUserFileWatcher(cfg.ContainerName, cfg.CodeUser, credentials.CredentialPaths(), func(t ThreatEvent) {
+		select {
+		case fileThreatCh <- t:
+		default: // drop if buffer full rather than blocking
+		}
+	}, cfg.OnError)
 
 	daemon := &Daemon{
 		ctx:          daemonCtx,
@@ -94,6 +103,9 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	go logWatcher.Run(daemonCtx)
 	go procWatcher.Run(daemonCtx)
 	go fileWatcher.Run(daemonCtx)
+	if cfg.CodeUser != "" {
+		go userFileWatcher.Run(daemonCtx)
+	}
 
 	// Start monitoring loop in background
 	go daemon.run()

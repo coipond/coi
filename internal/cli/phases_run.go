@@ -188,6 +188,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				return nil, fmt.Errorf("failed to check if container exists: %w", err)
 			}
 			s.wasRestarted = containerExists && a.persistent
+			if s.wasRestarted {
+				session.WarnOutdatedImage(s.containerName, stderrLogFn)
+			}
 
 			// Mount/socket config is parsed and trust-gated BEFORE launch so the
 			// pre-start hook below can attach every disk device to the stopped
@@ -303,8 +306,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				// isolate the bridge port (no L2 reach to sibling containers). The
 				// shell path applies this; coi run must too, or a restricted/allowlist
 				// run can bypass its own egress allowlist (#726 follow-up). Must be set
-				// before first boot; non-fatal on unmanaged/static NICs.
+				// before first boot. Fails closed in restricted/allowlist mode.
 				if err := container.EnableNICSecurity(s.containerName); err != nil {
+					if err := session.NICSecurityError(a.cfg.Network.Mode, err); err != nil {
+						return err
+					}
 					logFn(fmt.Sprintf("Warning: NIC security hardening not applied: %v", err))
 				}
 				// Restricted/allowlist: kill IPv6 from the kernel's first instant so
@@ -353,6 +359,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 					logFn("Reconciled docker/kernel-hardening settings to the current config (any manual security.nesting/syscalls overrides were reset)")
 				}
 				if err := session.ReconcileLimits(s.containerName, a.cfg.Incus.Project, &a.cfg.Limits, logFn); err != nil {
+					return err
+				}
+				if err := session.ReconcileNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
 					return err
 				}
 				// A persistent container from an older coi lacks the keys.
@@ -865,9 +874,10 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 // sizeTmpfsAndRemapUser applies an explicit [limits.disk] tmpfs_size the same
 // way the shell path does, so a profile's /tmp sizing applies to `coi run` too,
 // and a restarted persistent container gets the current size or loses one no
-// longer set — the container is running now (#728/#769). A fresh container
-// also gets its code user remapped.
+// longer set — the container is running now (#728/#769). Both also get the
+// /tmp cleanup limits. A fresh container also gets its code user remapped.
 func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.LimitsConfig, wasRestarted bool, logFn func(string)) error {
+	session.ApplyTmpCleanup(mgr, limitsCfg, logFn)
 	if wasRestarted {
 		session.ReapplyTmpfsSizing(mgr, limitsCfg, logFn)
 		return nil

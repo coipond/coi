@@ -772,6 +772,33 @@ func TestRenderContextFileContent_SudoUnavailable(t *testing.T) {
 	}
 }
 
+func TestRenderContextFileContent_MemoryCleared(t *testing.T) {
+	const reset = "started without your history and memory of earlier sessions"
+	cases := []struct {
+		name          string
+		persistent    bool
+		memoryCleared bool
+		want          bool
+	}{
+		{"reused with fresh memory", true, true, true},
+		{"persistent, memory kept", true, false, false},
+		{"ephemeral", false, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			content := RenderContextFileContent(ContextInfo{Persistent: c.persistent, MemoryCleared: c.memoryCleared})
+			if got := strings.Contains(content, reset); got != c.want {
+				t.Errorf("memory reset note = %v, want %v:\n%s", got, c.want, content)
+			}
+			if c.want && !strings.Contains(content, "- **Mode**: Persistent (survives between sessions) — reused container, "+reset+
+				"; what they installed and set up (packages, runtimes, files outside the workspace, tool settings, credentials) "+
+				"is still here: check before installing it again\n") {
+				t.Errorf("unexpected Mode line:\n%s", content)
+			}
+		})
+	}
+}
+
 func TestRenderContextFileContent_Persistent(t *testing.T) {
 	info := ContextInfo{
 		WorkspacePath: "/workspace",
@@ -965,6 +992,29 @@ func TestRenderContextFileContent_WithMaxDuration(t *testing.T) {
 	}
 	if !strings.Contains(content, "2h") {
 		t.Error("Expected '2h' in session timeout")
+	}
+}
+
+func TestRenderContextFileContent_TmpCleanup(t *testing.T) {
+	for _, tt := range []struct {
+		size, age string
+		want      []string // "" = no /tmp cleanup line
+	}{
+		{"4GiB", "7d", []string{"files unused for 7d are deleted; once /tmp holds over 4GiB, the least recently used files are deleted"}},
+		{"0", "12h", []string{"files unused for 12h are deleted —"}},
+		{"1GiB", "0", []string{"cleanup**: once /tmp holds over 1GiB"}},
+		{"0", "0", nil},
+		{"", "", nil},
+	} {
+		content := RenderContextFileContent(ContextInfo{WorkspacePath: "/workspace", HomeDir: "/home/code", TmpMaxSize: tt.size, TmpMaxAge: tt.age})
+		if got := strings.Contains(content, "/tmp cleanup"); got != (tt.want != nil) {
+			t.Errorf("(%q, %q): /tmp cleanup line present = %v, want %v", tt.size, tt.age, got, tt.want != nil)
+		}
+		for _, w := range tt.want {
+			if !strings.Contains(content, w) {
+				t.Errorf("(%q, %q): content missing %q", tt.size, tt.age, w)
+			}
+		}
 	}
 }
 

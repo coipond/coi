@@ -1,6 +1,5 @@
 """Test detector behavior at threshold boundaries."""
 
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -9,19 +8,16 @@ import pytest
 
 from support.monitoring import (
     cleanup_container,
+    container_io_stat,
+    direct_read_output,
     get_container_name_from_workspace,
-    get_container_state,
     get_threat_events,
+    start_direct_read,
     wait_for_container_running,
+    wait_for_frozen,
 )
 
 
-@pytest.mark.skipif(
-    os.environ.get("GITHUB_ACTIONS") == "true",
-    reason="cgroup io.stat does not track bind-mount I/O on GitHub Actions runners; "
-    "reads from /workspace are served from the host page cache and not attributed "
-    "to the container's cgroup, so the security monitor sees 0 bytes read.",
-)
 def test_file_read_above_threshold_triggers(
     test_workspace, enable_monitoring_low_thresholds, coi_binary
 ):
@@ -71,33 +67,13 @@ def test_file_read_above_threshold_triggers(
     # Use Popen (non-blocking) because the security monitor may freeze the
     # container mid-read, which would cause a blocking subprocess.run to
     # hang until timeout.
-    dd_proc = subprocess.Popen(
-        [
-            "incus",
-            "exec",
-            container_name,
-            "--",
-            "dd",
-            "if=/workspace/data250mb.bin",
-            "of=/dev/null",
-            "bs=1M",
-            "iflag=direct",  # Bypass cache to ensure actual I/O
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    dd_proc = start_direct_read(container_name, "/workspace/data250mb.bin")
 
     # Poll for the container to be frozen.  The security monitor (1s poll
     # interval) will detect the >50MB delta and freeze the container either
     # during or shortly after the dd read completes.
-    paused = False
-    for _ in range(30):
-        time.sleep(1)
-        state = get_container_state(container_name)
-        if state == "Frozen":
-            paused = True
-            dd_proc.kill()
-            break
+    paused = wait_for_frozen(container_name)
+    dd_proc.kill()
 
     # Close stderr and print debug log BEFORE assertions
     proc.terminate()
@@ -108,7 +84,11 @@ def test_file_read_above_threshold_triggers(
         print(stderr_file.read_text())
     print("=== End Debug Log ===\n")
 
-    assert paused, "Container should be paused on 250MB read (above threshold)"
+    assert paused, (
+        "Container should be paused on 250MB read (above threshold)"
+        + container_io_stat(container_name, test_workspace)
+        + direct_read_output(dd_proc)
+    )
 
     # Verify HIGH threat logged
     events = get_threat_events(container_name)

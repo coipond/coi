@@ -1540,6 +1540,24 @@ def exec_in(coi_binary, container_name, cmd, user=None, timeout=60):
     return result.returncode, result.stdout + result.stderr
 
 
+def import_nested_docker_image(coi_binary, container_name):
+    """Wait for Docker in the container and import the image `coi-usr` offline
+    (symlinks to /usr, no registry pull); run it with `-v /usr:/usr:ro`.
+    Returns (returncode, combined output)."""
+    return exec_in(
+        coi_binary,
+        container_name,
+        """
+set -e
+timeout 90 sh -c 'until docker info >/dev/null 2>&1; do sleep 1; done'
+mkdir -p ~/rootfs && cd ~/rootfs
+ln -sfn usr/bin bin && ln -sfn usr/lib lib && ln -sfn usr/lib64 lib64
+tar -c bin lib lib64 | docker import - coi-usr >/dev/null
+""",
+        timeout=180,
+    )
+
+
 def container_cat(coi_binary, container_name, path, user=None):
     """Return (ok, content) of a file in the container; ok is False when cat fails."""
     rc, out = exec_in(coi_binary, container_name, f"cat {path}", user=user)
@@ -1798,14 +1816,14 @@ def start_background_shell(
     return name, result
 
 
-def launch_recorded_tool(coi_binary, workspace_dir, env, marker, *extra_args):
+def launch_recorded_tool(coi_binary, workspace_dir, env, marker, *extra_args, marker_timeout=60):
     """Start `coi shell --background` in slot 1 and return what a recorder
     `[tool] binary` wrote at launch.
 
     The recorder writes `key=value` lines to marker (a Path in the workspace);
-    a stale marker is removed first. Waits up to 60 s for it, as the tool starts
-    inside tmux after the container is ready. extra_args are appended to the
-    argv (e.g. "--resume"). Returns the lines as a dict.
+    a stale marker is removed first. Waits up to marker_timeout seconds for it,
+    as the tool starts inside tmux after the container is ready. extra_args are
+    appended to the argv (e.g. "--resume"). Returns the lines as a dict.
     """
     if marker.exists():
         marker.unlink()
@@ -1813,7 +1831,7 @@ def launch_recorded_tool(coi_binary, workspace_dir, env, marker, *extra_args):
         coi_binary, workspace_dir, env, slot=1, debug=False, timeout=180, extra_args=extra_args
     )
 
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + marker_timeout
     while time.monotonic() < deadline and not marker.exists():
         time.sleep(1)
     assert marker.exists(), f"the tool was not launched (no marker). coi stderr:\n{result.stderr}"
