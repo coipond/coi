@@ -137,6 +137,9 @@ type SetupResult struct {
 	// list is replaced by the effective one (which drops .git/* for a
 	// worktree); the grants report's fallback lists the same protections.
 	worktreeWritableHooks bool
+	// memoryCleared is set when [tool] memory = "fresh" removed the tool's
+	// memory for a new session in a reused container; the context says so.
+	memoryCleared bool
 	// nestedGitScan is the nested git walk Setup started early, consumed by
 	// the security mounts.
 	nestedGitScan NestedGitScan
@@ -519,6 +522,9 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 		if err := ReconcileLimits(result.ContainerName, opts.IncusProject, opts.LimitsConfig, opts.Logger); err != nil {
 			return err
 		}
+		if err := ReconcileNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
+			return err
+		}
 	}
 	// Decide the shift flag the same way a fresh launch does (issue
 	// #685). The old `!opts.DisableShift` ignored both cases that turn
@@ -624,6 +630,7 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 		args = append(args, "-s", opts.StoragePool)
 	}
 	args = append(args, "-c", container.ManagedConfigKey+"=true",
+		"-c", container.ImageAliasConfigKey+"="+image,
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
 	if opts.WorkspacePath != "" {
 		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
@@ -769,8 +776,12 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Harden the bridge NIC against egress-isolation bypass: anti-spoof the
 	// source IP/MAC (so saddr-keyed nft rules can't be dodged) and isolate the
 	// bridge port (so the container can't reach sibling containers at L2).
-	// Non-fatal: unmanaged/static/macvlan NICs degrade to nft-only enforcement.
+	// Fail closed in restricted/allowlist mode: without it a second source IP
+	// bypasses every egress rule. Open mode degrades to a warning.
 	if err := container.EnableNICSecurity(result.ContainerName); err != nil {
+		if err := NICSecurityError(networkMode(opts.Network.Config), err); err != nil {
+			return err
+		}
 		opts.Logger(fmt.Sprintf("Warning: NIC security hardening not applied: %v", err))
 	}
 
@@ -887,10 +898,17 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 	}
 
 	var cpuLimit, memoryLimit, maxDuration string
+	tmpMaxSize, tmpMaxAge := container.DefaultTmpMaxSize, container.DefaultTmpMaxAge
 	if opts.LimitsConfig != nil {
 		cpuLimit = opts.LimitsConfig.CPU.Count
 		memoryLimit = opts.LimitsConfig.Memory.Limit
 		maxDuration = opts.LimitsConfig.Runtime.MaxDuration
+		if s := opts.LimitsConfig.Disk.TmpMaxSize; s != "" {
+			tmpMaxSize = s
+		}
+		if a := opts.LimitsConfig.Disk.TmpMaxAge; a != "" {
+			tmpMaxAge = a
+		}
 	}
 
 	// Read profile context file content if configured
@@ -909,6 +927,7 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 		WorkspacePath:      result.ContainerWorkspacePath,
 		HomeDir:            result.HomeDir,
 		Persistent:         opts.Persistent,
+		MemoryCleared:      result.memoryCleared,
 		NetworkMode:        networkMode,
 		AllowedPorts:       allowedPorts,
 		DNSServers:         dnsServers,
@@ -925,6 +944,8 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 		CPULimit:           cpuLimit,
 		MemoryLimit:        memoryLimit,
 		MaxDuration:        maxDuration,
+		TmpMaxSize:         tmpMaxSize,
+		TmpMaxAge:          tmpMaxAge,
 		ToolName:           toolName,
 		ContainerName:      result.ContainerName,
 		ProfileContext:     profileContext,

@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from support.monitoring import (
+    append_sudoers_line,
     cleanup_container,
     get_container_name_from_workspace,
     get_container_state,
@@ -66,25 +67,7 @@ process_spawn_rate_threshold = 9999
         # the LogWatcher polls auth.log, so re-appending survives a monitoring
         # daemon startup race. A frozen container can't exec, so re-append only
         # while it is still Running.
-        def append_sudoers_line():
-            subprocess.run(
-                [
-                    "incus",
-                    "exec",
-                    container_name,
-                    "--",
-                    "bash",
-                    "-c",
-                    "mkdir -p /var/log && "
-                    "echo 'Jun  5 12:00:01 coi sudo: hacker is not in the sudoers file. "
-                    "This incident will be reported.' >> /var/log/auth.log",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-
-        append_sudoers_line()
+        append_sudoers_line(container_name)
 
         # Poll until the container is actually FROZEN. Do NOT break on the
         # action="paused" audit event: responder.go writes that event
@@ -98,7 +81,7 @@ process_spawn_rate_threshold = 9999
             if state == "Frozen":
                 break
             if i and i % 8 == 0 and state == "Running":
-                append_sudoers_line()
+                append_sudoers_line(container_name)
             time.sleep(1)
 
         final_state = get_container_state(container_name)
