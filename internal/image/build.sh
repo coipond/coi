@@ -750,8 +750,10 @@ install_opencode() {
 # Install OpenCode v2 as opencode2 (a default agent), with mise from its
 # GitHub releases (#964): `mise upgrade`-style updates work, unlike for a
 # binary unpacked by hand, which upstream's `opencode upgrade` cannot place.
-# The mise install is not activated in the global config: its binary is also
-# called `opencode`, which belongs to the v1 install when that is selected.
+# It gets its own mise data dir (~/.local/share/coi/opencode2-mise) and is
+# not in the global mise config: its binary is also called `opencode`, which
+# belongs to the v1 install when that is selected, and mise makes a shim for
+# each installed binary in its data dir; the default shims dir is on PATH.
 # /usr/local/bin/opencode2 runs the newest installed 2.x instead, and handles
 # `opencode2 upgrade [version]` itself (upstream's fails with "Could not
 # detect the installation method"): it installs the newest 2.x, or the given
@@ -763,7 +765,7 @@ install_opencode2() {
     local tool="aqua:anomalyco/opencode" version attempt installed=""
     for version in 2 "$OPENCODE2_FALLBACK_VERSION"; do
         for attempt in 1 2 3; do
-            if su - "$CODE_USER" -c "mise install --yes $tool@$version"; then
+            if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --yes $tool@$version"; then
                 installed=1
                 break 2
             fi
@@ -785,7 +787,9 @@ install_opencode2() {
 
     cat > /usr/local/bin/opencode2 << 'OPENCODE2_EOF'
 #!/bin/bash
-# OpenCode v2, installed by coi with mise (#964).
+# OpenCode v2, installed by coi with mise (#964), in its own mise data dir:
+# a shim named opencode in the default one would shadow OpenCode v1.
+export MISE_DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/coi/opencode2-mise
 tool=aqua:anomalyco/opencode
 if [ "${1:-}" = upgrade ]; then
     target=${2:-2}

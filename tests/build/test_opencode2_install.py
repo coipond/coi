@@ -61,6 +61,12 @@ esac
 """
 
 
+def sh_function_body(name):
+    text = BUILD_SH.read_text()
+    start = text.index(f"\n{name}() {{")
+    return text[start : text.index("\n}\n", start)]
+
+
 def _setup(tmp_path, installable):
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir(parents=True, exist_ok=True)
@@ -135,6 +141,12 @@ def test_install_opencode2_installs_newest_v2_with_mise(tmp_path):
     assert "opencode2 opencode v2.9.0" in result.stdout
     log = (tmp_path / "mise.log").read_text()
     assert "use" not in log.split(), f"must not activate opencode globally:\n{log}"
+    # Its own mise data dir: a shim named opencode in the default one (on
+    # PATH) would shadow OpenCode v1, or be found when v1 is not installed.
+    datadir = "MISE_DATA_DIR=$HOME/.local/share/coi/opencode2-mise"
+    assert sh_function_body("install_opencode2").count(datadir.replace("$", "\\$")) == 1
+    wrapper = (tmp_path / "bin" / "opencode2").read_text()
+    assert "export MISE_DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/coi/opencode2-mise" in wrapper
 
 
 def test_install_opencode2_falls_back_when_install_fails(tmp_path):

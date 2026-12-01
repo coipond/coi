@@ -17,7 +17,9 @@ import subprocess
 COMMAND = (
     "opencode2 upgrade 2.2.0 >/dev/null && "
     'echo "PINNED=$(opencode2 --version)" && '
-    'echo "INSTALLED=$(mise ls --installed aqua:anomalyco/opencode | wc -l)" && '
+    'echo "INSTALLED=$(MISE_DATA_DIR=~/.local/share/coi/opencode2-mise mise ls --installed '
+    '| wc -l)" && '
+    "{ command -v opencode || echo NO_OPENCODE; } && "
     "opencode2 upgrade >/dev/null && "
     'echo "LATEST=$(opencode2 --version)"'
 )
@@ -35,6 +37,7 @@ def test_opencode2_upgrade(coi_binary, cleanup_containers, workspace_dir):
     assert result.returncode == 0, f"opencode2 upgrade failed:\n{out}"
     assert "PINNED=opencode v2.2.0" in out, out
     assert "INSTALLED=1" in out, f"upgrade must remove the other versions:\n{out}"
+    assert "NO_OPENCODE" in out, f"an upgrade must not put an `opencode` command on PATH:\n{out}"
     latest = re.search(r"^LATEST=opencode v(2\.\d+\.\d+)$", out, re.MULTILINE)
     assert latest, out
     assert latest.group(1) != "2.2.0", f"upgrade must install the newest 2.x:\n{out}"

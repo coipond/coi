@@ -305,7 +305,8 @@ def test_default_build_installs_opencode2_not_v1(coi_binary, workspace_dir):
         out = _probe(
             coi_binary,
             workspace_dir,
-            'echo "V2:$(opencode2 --version)"; mise ls --installed aqua:anomalyco/opencode; '
+            'echo "V2:$(opencode2 --version)"; '
+            "MISE_DATA_DIR=~/.local/share/coi/opencode2-mise mise ls --installed; "
             "command -v opencode >/dev/null 2>&1 && echo HAVE:opencode || echo MISS:opencode",
         )
         assert re.search(r"^V2:opencode v2\.\d+\.\d+$", out, re.MULTILINE), (
