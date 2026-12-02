@@ -404,6 +404,7 @@ func (c *ClaudeTool) GetContainerEnv(_ string) map[string]string {
 // --append-system-prompt, and the initial user prompt as the trailing
 // positional argument Claude Code runs on start. Both are passed as
 // `"$(cat <file>)"` so arbitrary content stays in the file, never on the line.
+// In print mode the prompt goes in on stdin instead (see stdinPrompt).
 func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	cmd := c.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 	// Resume-latest with no id: BuildCommand emits bare `claude --resume`, which opens Claude's
@@ -430,10 +431,22 @@ func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	if spec.SystemPromptFile != "" {
 		cmd = append(cmd, "--append-system-prompt", catSubst(spec.SystemPromptFile))
 	}
-	if spec.PromptFile != "" {
+	if spec.PromptFile != "" && spec.Print {
+		cmd = append(cmd, stdinPrompt(spec.PromptFile))
+	} else if spec.PromptFile != "" {
 		cmd = append(cmd, catSubst(spec.PromptFile))
 	}
 	return cmd, nil
+}
+
+// stdinPrompt returns a bash `< <(...)` redirect that feeds `claude -p` the
+// file at path on stdin, which it reads as the prompt when no positional is
+// given. A positional starting with "-" is parsed as options, and one argv
+// string is capped at 128 KiB. Input piped into the caller follows after a
+// newline when it starts within 3s: the wait and join claude -p applies to
+// stdin next to a positional prompt.
+func stdinPrompt(path string) string {
+	return `< <(cat ` + path + `; IFS= read -r -d '' -n 1 -t 3 c && { printf '\n%s' "$c"; cat; })`
 }
 
 // removeArg returns cmd with the first occurrence of arg removed. Used to drop

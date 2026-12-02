@@ -17,11 +17,10 @@ from support.helpers import write_trusted_coi_config, write_workspace_container_
 
 PROMPT_MARKER = ".coi-prompt-received"
 
-# claude's headless argv ends with the prompt text: record it, then exit with
+# claude's headless run gets the prompt on stdin: record it, then exit with
 # the given code.
 FAKE_CLAUDE = f"""#!/bin/sh
-for arg; do last="$arg"; done
-printf '%s' "$last" > /workspace/{PROMPT_MARKER}
+cat > /workspace/{PROMPT_MARKER}
 exit {{code}}
 """
 
@@ -55,6 +54,33 @@ def test_run_prompt_agent_exit_code(coi_binary, cleanup_containers, workspace_di
     assert "Agent exited with code 3" in output
     received = (Path(workspace_dir) / PROMPT_MARKER).read_text()
     assert received == "fail on purpose", f"the stub should get the prompt, got {received!r}"
+
+
+def test_run_prompt_leading_dash_and_piped_stdin(
+    coi_binary, cleanup_containers, workspace_dir, dummy_image
+):
+    """A claude prompt that is a claude flag (`--version`) reaches the agent as
+    the prompt, not as an option, and input piped into coi follows it after a
+    newline."""
+    write_workspace_container_config(workspace_dir, image=dummy_image)
+    binary = _write_stub(workspace_dir, 0)
+    env = write_trusted_coi_config(f'[tool]\nname = "claude"\nbinary = "{binary}"\n')
+    env.pop("COI_USE_DUMMY", None)
+
+    result = subprocess.run(
+        [coi_binary, "run", "--workspace", workspace_dir, "--prompt=--version"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        input="piped data\n",
+        env=env,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, f"want exit 0, got {result.returncode}. output:\n{output}"
+    received = (Path(workspace_dir) / PROMPT_MARKER).read_text()
+    assert received == "--version\npiped data\n", (
+        f"the stub should get the prompt, then the piped input, got {received!r}"
+    )
 
 
 def test_run_prompt_unsupported_tool(coi_binary, workspace_dir):
