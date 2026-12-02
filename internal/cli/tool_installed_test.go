@@ -120,7 +120,7 @@ func TestBuildPromptRunScript_Guarded(t *testing.T) {
 		t.Errorf("missing tool: stdout=%q stderr=%q exit=%d, want the hint on stderr and exit 127", stdout, stderr, code)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte("#!/bin/sh\necho \"ran $*\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte("#!/bin/sh\necho \"ran $* $(cat)\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	script, err = buildPromptRunScript(claude("agent"), "sid", promptPath)
