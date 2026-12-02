@@ -734,8 +734,8 @@ func (a *App) startRunTimeoutMonitor(ctx context.Context, containerName string) 
 // propagates its exit code (#701). It seeds the agent's auth/context/model env
 // (which the lean run pipeline otherwise skips), stages the prompt into a
 // container file so arbitrary text never touches the command line, builds the
-// tool's headless (print-mode) launch command, and execs it through `bash -lc`
-// so the "$(cat <file>)" prompt substitution expands.
+// tool's headless (print-mode) launch command, and execs it through `bash -c`,
+// which feeds the prompt file to the agent.
 func (a *App) runPromptPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "run-prompt",
@@ -747,8 +747,9 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 				}
 			}()
 
-			// The tool was resolved and validated (claude-only, non-interactive)
-			// in resolvePromptMode; reuse it rather than rebuilding.
+			// The tool was resolved and validated (a prompt-mode tool,
+			// non-interactive) in resolvePromptMode; reuse it rather than
+			// rebuilding.
 			t := s.promptTool
 			if t == nil {
 				return nil, fmt.Errorf("internal error: prompt tool was not resolved before run-prompt phase")
@@ -834,8 +835,8 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 			}
 
 			// incus exec as the run user; route through a non-login shell so the
-			// argv's "$(cat <prompt-file>)" substitution expands without sourcing
-			// profile scripts (whose stdout would pollute the agent's output).
+			// command's prompt-file redirect works without sourcing profile
+			// scripts (whose stdout would pollute the agent's output).
 			// HOME is pinned to the resolved home so it matches where the tool
 			// config was seeded (matters for a no-code-user/root image). Model and
 			// effort reach the agent via SeedToolConfigForRun (container-level env

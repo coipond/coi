@@ -1,8 +1,14 @@
 package tool
 
 import (
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCatSubst(t *testing.T) {
@@ -38,8 +44,8 @@ func TestClaudeBuildCommandLaunch_PromptAndSystem(t *testing.T) {
 }
 
 // Print mode (#701) adds -p so Claude runs to completion and exits, and drops
-// --verbose so the fire-and-forget output stays clean. The prompt stays the
-// trailing positional.
+// --verbose so the fire-and-forget output stays clean. The prompt goes in on
+// stdin, not as a positional.
 func TestClaudeBuildCommandLaunch_PrintMode(t *testing.T) {
 	c := NewClaude().(ToolWithPrompt)
 	cmd, err := c.BuildCommandLaunch(LaunchSpec{
@@ -60,8 +66,100 @@ func TestClaudeBuildCommandLaunch_PrintMode(t *testing.T) {
 	if !strings.Contains(joined, "--permission-mode bypassPermissions") {
 		t.Errorf("print mode must keep bypass permissions: %q", joined)
 	}
-	if last := cmd[len(cmd)-1]; last != `"$(cat /run/p)"` {
-		t.Errorf("prompt must be the trailing positional, got %q", cmd)
+	if last := cmd[len(cmd)-1]; last != stdinPrompt("/run/p") {
+		t.Errorf("prompt must go in on stdin, got %q", cmd)
+	}
+	if strings.Contains(joined, "$(cat /run/p)") {
+		t.Errorf("print mode must not pass the prompt as a positional: %q", joined)
+	}
+}
+
+// runClaudePrintLaunch runs the print-mode launch for prompt through `bash -c`
+// as `coi run --prompt` does, with a stub claude on PATH, and returns the
+// stub's argv and stdin.
+func runClaudePrintLaunch(t *testing.T, prompt string, stdin io.Reader) (argv, gotStdin string) {
+	t.Helper()
+	dir := t.TempDir()
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + dir + "/argv\ncat > " + dir + "/stdin\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promptPath := filepath.Join(dir, "p.prompt")
+	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := NewClaude().(ToolWithPrompt).BuildCommandLaunch(LaunchSpec{
+		SessionID:  "sid-1",
+		PromptFile: promptPath,
+		Print:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	run := exec.CommandContext(ctx, "bash", "-c", strings.Join(cmd, " "))
+	run.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	run.Stdin = stdin
+	run.WaitDelay = time.Second
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("launch failed: %v: %s", err, out)
+	}
+	rawArgv, err := os.ReadFile(filepath.Join(dir, "argv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStdin, err := os.ReadFile(filepath.Join(dir, "stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(rawArgv), string(rawStdin)
+}
+
+// A print-mode prompt reaches claude byte-exact on stdin: one starting with
+// "-" is not parsed as options, and one of 128 KiB or more is not refused
+// with "Argument list too long".
+func TestClaudeBuildCommandLaunch_PrintModePromptOnStdin(t *testing.T) {
+	prompts := map[string]string{
+		"version flag": "--version",
+		"list item":    "- fix the lint errors",
+		"front matter": "---\ntitle: nightly\n---\nUpdate deps\n",
+		"over 128 KiB": strings.Repeat("a", 200*1024),
+	}
+	for name, prompt := range prompts {
+		t.Run(name, func(t *testing.T) {
+			argv, stdin := runClaudePrintLaunch(t, prompt, nil)
+			if stdin != prompt {
+				t.Errorf("stdin = %.40q (%d bytes), want the prompt (%d bytes)", stdin, len(stdin), len(prompt))
+			}
+			if !strings.HasSuffix(argv, "\n-p\n") {
+				t.Errorf("argv must end with -p and carry no prompt, got %.200q", argv)
+			}
+		})
+	}
+}
+
+// Input piped into the run follows the prompt after a newline, as claude -p
+// joins piped stdin with a positional prompt.
+func TestClaudeBuildCommandLaunch_PrintModeKeepsPipedStdin(t *testing.T) {
+	_, stdin := runClaudePrintLaunch(t, "summarize this", strings.NewReader("piped\ndata\n"))
+	if want := "summarize this\npiped\ndata\n"; stdin != want {
+		t.Errorf("stdin = %q, want %q", stdin, want)
+	}
+}
+
+// An open stdin that sends nothing does not block the run: the prompt is
+// sent alone after 3s, as claude -p does.
+func TestClaudeBuildCommandLaunch_PrintModeSilentStdin(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	defer func() { _ = r.Close() }()
+	_, stdin := runClaudePrintLaunch(t, "run alone", r)
+	if stdin != "run alone" {
+		t.Errorf("stdin = %q, want only the prompt", stdin)
 	}
 }
 

@@ -3,7 +3,7 @@ Integration tests for `coi run` headless prompt mode (#701), using the dummy
 tool image (installed as `claude` in the container) so no real agent auth is
 needed. These exercise the full pipeline: launch → seed tool config/context →
 stage the prompt file → build the headless (print-mode) launch command → exec it
-through `bash -lc` → propagate the exit code.
+through `bash -c` → propagate the exit code.
 
 They require Incus (they build/boot a container), so they are skipped where the
 dummy image can't be built. Do NOT set COI_USE_DUMMY here: the dummy is installed
@@ -81,7 +81,7 @@ def test_run_prompt_shell_metacharacters(
     coi_binary, cleanup_containers, workspace_dir, dummy_image
 ):
     """A prompt containing shell metacharacters must not corrupt the launch: the
-    file-based "$(cat ...)" staging keeps arbitrary text off the command line, so
+    staged prompt file keeps arbitrary text off the command line, so
     the run still completes cleanly (exit 0) rather than the shell trying to
     execute the embedded substitution/backticks."""
     write_workspace_container_config(workspace_dir, image=dummy_image)
