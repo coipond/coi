@@ -37,6 +37,10 @@
 - [Bug Fix] **Sensitive-file monitoring detects access when coi runs as root or has `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE` and `CAP_DAC_READ_SEARCH`** — the fanotify watcher asked for delete and move events, which the kernel refuses for its kind of watch, so no file was ever watched: reads of `/etc/shadow` and writes to `/etc/sudoers` or root's `authorized_keys` raised no threat. They are now detected. Reads of `/etc/shadow` by `sudo`, `su` and PAM's `unix_chkpwd` raise none, so `sudo` in the container does not pause it; `sudoedit` (`sudo -e`) reads are still flagged. Without `CAP_SYS_ADMIN` the session log says sensitive file monitoring is disabled, and with it but without the other two, the log says no sensitive file could be marked.
 - [Bug Fix] **omp keeps its sessions in the workspace and gets the sandbox context and your credentials** — coi set only `OMP_SESSION_DIR`, which omp does not read, so omp wrote its sessions to `~/.omp/agent/sessions` in the container, and an ephemeral container lost them. coi now also sets `PI_CODING_AGENT_SESSION_DIR`, so sessions go to `<workspace>/.omp-sessions` and `coi shell --resume` continues them. The sandbox context is now linked to `~/.omp/agent/APPEND_SYSTEM.md`, where omp reads it (it was `~/.omp/APPEND_SYSTEM.md`). coi now copies `config.yml`, `models.yml`, `agent.db` with its `agent.db-wal` (credentials) and `AGENTS.md` from your host `~/.omp/agent` instead of `settings.json`, `models.json`, `auth.json` and `AGENTS.md` from `~/.omp`, which omp does not read.
 
+### Next major
+
+- [Breaking] **`coi list` rejects positional arguments (exit 2)** — `coi list foo` ignored `foo`, listed every container and exited 0. It is now a usage error that names the argument and exits 2. Use `--running`, `--stopped` or `--status` to filter.
+
 ## 0.17.0 (2026-11-25)
 
 ### Features

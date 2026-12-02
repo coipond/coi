@@ -2,11 +2,23 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestListRejectsPositionalArgs(t *testing.T) {
+	err := executeWithProfiles(t, nil, "", "list", "foo")
+	var ece *ExitCodeError
+	if !errors.As(err, &ece) || ece.Code != ExitUsage {
+		t.Fatalf("coi list foo = %v, want an ExitCodeError with code %d", err, ExitUsage)
+	}
+	if !strings.Contains(ece.Message, `"foo"`) {
+		t.Errorf("message = %q, want it to name the argument", ece.Message)
+	}
+}
 
 func TestResolveStatusFilter(t *testing.T) {
 	tests := []struct {

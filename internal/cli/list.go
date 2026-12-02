@@ -44,6 +44,7 @@ Examples:
   coi list --stopped
   coi list --status frozen
 `,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: listCommand,
 }
 

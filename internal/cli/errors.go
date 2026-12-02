@@ -6,6 +6,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/spf13/cobra"
 )
 
 // Process exit codes. Codes 1 and 2 predate this list; the named codes let the
@@ -35,6 +36,17 @@ func (e *ExitCodeError) Error() string {
 		return e.Message
 	}
 	return fmt.Sprintf("exit code %d", e.Code)
+}
+
+// usageArgs wraps a positional-argument validator so its error exits with
+// ExitUsage; cobra's own validators return plain errors, which exit 1.
+func usageArgs(validate cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd, args); err != nil {
+			return &ExitCodeError{Code: ExitUsage, Message: err.Error()}
+		}
+		return nil
+	}
 }
 
 // ExitCodeFor maps an error to a process exit code. An explicit ExitCodeError
