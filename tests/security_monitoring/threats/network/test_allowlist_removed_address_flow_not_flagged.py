@@ -47,7 +47,7 @@ def _peer(coi_binary, container_name):
     return peers[0]
 
 
-def test_allowlist_expired_flow_not_flagged(test_workspace, coi_binary):
+def test_allowlist_removed_address_flow_not_flagged(test_workspace, coi_binary):
     config_path = Path.home() / ".coi" / "config.toml"
     backup = config_path.read_text() if config_path.exists() else None
 
