@@ -371,9 +371,9 @@ func (f *NftManager) RemoveRules() error {
 // rejected. That window is gone: there is nothing to tear down.
 //
 // Dynamic (DNS-learned) addresses are not touched here — the resolver/refresher
-// path (installNames → syncResolved → AllowDynamicIPs) owns them, and re-adding
-// an element refreshes its timeout rather than replacing it, so an address that
-// is still in use never expires out from under an open connection.
+// path (installNames → syncResolved → AllowDynamicIPs) owns them. They are
+// installed without a timeout (see dynamicElementLifetimeInterval), so an
+// address that is still in use never expires out from under an open connection.
 //
 // This method is retained on the nftRuler interface as the static-entry re-sync
 // primitive; a regression test pins that setup does not fall back to it.

@@ -3,8 +3,9 @@ not be flagged after the address leaves the dynamic nft set. The firewall keeps
 the flow open (ct state established), so it is not a violation. A new socket to
 the same address must still be flagged.
 
-The test empties the dynamic sets instead of waiting for the element timeout
-(TTL + refresh interval + 10 minutes)."""
+DNS-learned elements have no timeout. An address leaves the set when a new
+firewall setup for the running container rebuilds it and DNS no longer returns
+that address. The test empties the dynamic sets to get the same state."""
 
 import subprocess
 import time
@@ -75,7 +76,7 @@ file_read_rate_mb_per_sec = 1000
         assert holders[0].poll() is None, "the keep-alive connection must open"
         peer = _peer(coi_binary, container_name)
 
-        # Expire every dynamic element, as the timeout would.
+        # Remove every dynamic element, as a rebuild without the address would.
         ident = container_ipv4(container_name).replace(".", "_")
         for prefix in ("coi_d_", "coi_dp_"):
             subprocess.run(
@@ -93,10 +94,10 @@ file_read_rate_mb_per_sec = 1000
         flagged = [e for e in get_threat_events(container_name) if peer in e.get("description", "")]
         assert not flagged, f"the held flow to {peer} must not be flagged, got: {flagged}"
 
-        # Positive control: a new socket to the expired address is flagged.
+        # Positive control: a new socket to the removed address is flagged.
         holders.append(hold_connect(container_name, peer, 80, proto="udp"))
         threats = poll_network_threats(container_name, match=f"{peer}:80")
-        assert threats, "a new socket to an expired address must still be flagged"
+        assert threats, "a new socket to a removed address must still be flagged"
     finally:
         for h in holders:
             h.terminate()
