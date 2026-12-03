@@ -189,9 +189,13 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 		}
 	}
 
-	// Fix ownership of the saved session's files and the dirs made above
+	// Fix ownership of the saved session's files, the dirs made above and an
+	// existing state file: a push sets the owner only of a file it creates.
 	if homeDir != "/root" {
-		chownCmd := fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir)
+		chownCmd := joinCmds([]string{
+			fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir),
+			healExistingCmd(stateFile.ContainerPath, homeDir, ""),
+		})
 		if _, err := mgr.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
 			logger(fmt.Sprintf("Warning: Failed to set %s directory ownership: %v", configDirName, err))
 		}
@@ -340,13 +344,15 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 	settingsPath := filepath.Join(stateDir, sandboxTarget)
 
 	// One exec creates the config dir and the essential files' dirs, and hands
-	// what the dir already holds to the session user; the pushes below set
-	// their own owner.
+	// what the dir already holds, and an existing state file beside it, to the
+	// session user. A push sets the owner only of a file it creates, so after
+	// this every file is owned correctly, even if setup aborts.
 	logger(fmt.Sprintf("Creating %s directory in container...", configDirName))
-	prepare := seedDirsCmd([]string{stateDir}, essentialFiles, homeDir)
-	if homeDir != "/root" {
-		prepare += fmt.Sprintf(" && chown -R %d:%d %s", container.CodeUID, container.CodeUID, shellEscape(stateDir))
-	}
+	prepare := joinCmds([]string{
+		seedDirsCmd([]string{stateDir}, essentialFiles, homeDir),
+		healExistingCmd(stateDir, homeDir, ""),
+		healExistingCmd(stateFile.ContainerPath, homeDir, ""),
+	})
 	if _, err := mgr.ExecCommand(prepare, container.ExecCommandOptions{Capture: true}); err != nil {
 		return copied, fmt.Errorf("failed to create %s directory: %w", configDirName, err)
 	}

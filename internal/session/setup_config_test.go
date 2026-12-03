@@ -10,6 +10,25 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
+// fakePushIncus is fakeLimitsIncus that also keeps a copy of each pushed
+// file (pushedContent reads it): a merged file is pushed from a temp file
+// removed right after.
+func fakePushIncus(t *testing.T, name string) (logPath string) {
+	t.Helper()
+	return fakeLimitsIncusCases(t, name, "", "", `  *"file push "*) for a; do src=$dst; dst=$a; done; mkdir -p "$d/pushed/$(dirname "${dst#*/}")" && cp "$src" "$d/pushed/${dst#*/}" ;;
+`)
+}
+
+// pushedContent returns what fakePushIncus received for containerPath.
+func pushedContent(t *testing.T, logPath, containerPath string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(logPath), "pushed", containerPath))
+	if err != nil {
+		t.Fatalf("%s not pushed: %v", containerPath, err)
+	}
+	return string(b)
+}
+
 // incusCallsOf returns the logged incus execs and file pushes, without the
 // leading --project flags.
 func incusCallsOf(t *testing.T, logPath string) []string {
@@ -29,11 +48,11 @@ func incusCallsOf(t *testing.T, logPath string) []string {
 	return calls
 }
 
-// TestSetupCLIConfig_Claude_IncusCalls: claude seeded from a host with
-// settings.json, CLAUDE.md and ~/.claude.json costs one exec (config dir and
-// its ownership) and one push per file, each pushed with the code user as
-// owner. The merged settings.json and .claude.json are pushed only as merged.
-func TestSetupCLIConfig_Claude_IncusCalls(t *testing.T) {
+// writeClaudeHostFiles writes settings.json and CLAUDE.md into a host
+// ~/.claude and ~/.claude.json beside it, all mode 0644, and returns the
+// ~/.claude path.
+func writeClaudeHostFiles(t *testing.T) string {
+	t.Helper()
 	host := t.TempDir()
 	hostDir := filepath.Join(host, ".claude")
 	if err := os.Mkdir(hostDir, 0o700); err != nil {
@@ -44,12 +63,63 @@ func TestSetupCLIConfig_Claude_IncusCalls(t *testing.T) {
 		filepath.Join(hostDir, "CLAUDE.md"):     "# notes\n",
 		filepath.Join(host, ".claude.json"):     `{"numStartups": 3}`,
 	} {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return hostDir
+}
+
+// assertClaudePushes checks that calls hold exactly one push of each claude
+// file, owned by owner: CLAUDE.md with the host mode, settings.json and
+// .claude.json with mode 0600 and merged with the sandbox settings.
+func assertClaudePushes(t *testing.T, logPath, name, home string, owner int, calls []string) {
+	t.Helper()
+	modes := map[string]string{
+		home + "/.claude/CLAUDE.md":     "0644",
+		home + "/.claude/settings.json": "0600",
+		home + "/.claude.json":          "0600",
+	}
+	pushes := 0
+	for _, c := range calls {
+		if !strings.HasPrefix(c, "file push ") {
+			continue
+		}
+		pushes++
+		dest := strings.TrimPrefix(c[strings.LastIndex(c, " ")+1:], name)
+		mode, ok := modes[dest]
+		if !ok {
+			t.Errorf("unexpected push %q", c)
+			continue
+		}
+		delete(modes, dest)
+		if want := fmt.Sprintf("file push --uid %[1]d --gid %[1]d --mode %[2]s ", owner, mode); !strings.HasPrefix(c, want) {
+			t.Errorf("push %q, want it to start with %q", c, want)
+		}
+	}
+	if len(modes) != 0 || pushes != 3 {
+		t.Errorf("want one push per file, missing %v; calls:\n%s", modes, strings.Join(calls, "\n"))
+	}
+	for path, hostKey := range map[string]string{
+		home + "/.claude/settings.json": `"theme"`,
+		home + "/.claude.json":          `"numStartups"`,
+	} {
+		got := pushedContent(t, logPath, path)
+		if !strings.Contains(got, hostKey) || !strings.Contains(got, "\n") {
+			t.Errorf("%s = %q, want the host file merged with the sandbox settings", path, got)
+		}
+	}
+}
+
+// TestSetupCLIConfig_Claude_IncusCalls: claude seeded from a host with
+// settings.json, CLAUDE.md and ~/.claude.json costs one exec (config dir and
+// ownership of what exists) and one push per file, each pushed with the code
+// user as owner. The merged settings.json and .claude.json are pushed only as
+// merged.
+func TestSetupCLIConfig_Claude_IncusCalls(t *testing.T) {
+	hostDir := writeClaudeHostFiles(t)
 	const name = "coi-test-cli-config-1"
-	logPath := fakeLimitsIncus(t, name, "")
+	logPath := fakePushIncus(t, name)
 
 	copied, err := setupCLIConfig(container.NewManager(name), hostDir, "/home/code", toolWithConfigDirFiles(t, "claude"), func(string) {})
 	if err != nil {
@@ -63,21 +133,59 @@ func TestSetupCLIConfig_Claude_IncusCalls(t *testing.T) {
 	if len(calls) != 4 {
 		t.Fatalf("incus calls = %d, want 4:\n%s", len(calls), strings.Join(calls, "\n"))
 	}
-	chown := fmt.Sprintf("chown -R %[1]d:%[1]d '/home/code/.claude'", container.CodeUID)
-	if !strings.HasPrefix(calls[0], "exec "+name+" ") || !strings.Contains(calls[0], chown) {
-		t.Errorf("first call = %q, want the config dir exec with its chown -R", calls[0])
-	}
-	owner := fmt.Sprintf("--uid %[1]d --gid %[1]d ", container.CodeUID)
-	pushed := map[string]bool{}
-	for _, c := range calls[1:] {
-		if !strings.HasPrefix(c, "file push "+owner) {
-			t.Errorf("call %q is not a push owned by the code user", c)
+	for _, want := range []string{
+		healExistingCmd("/home/code/.claude", "/home/code", ""),
+		healExistingCmd("/home/code/.claude.json", "/home/code", ""),
+	} {
+		if !strings.HasPrefix(calls[0], "exec "+name+" ") || !strings.Contains(calls[0], want) {
+			t.Errorf("first call = %q, want the config dir exec with %q", calls[0], want)
 		}
-		pushed[c[strings.LastIndex(c, " ")+1:]] = true
 	}
-	for _, dest := range []string{"/home/code/.claude/settings.json", "/home/code/.claude/CLAUDE.md", "/home/code/.claude.json"} {
-		if !pushed[name+dest] {
-			t.Errorf("%s not pushed once; calls:\n%s", dest, strings.Join(calls, "\n"))
-		}
+	assertClaudePushes(t, logPath, name, "/home/code", container.CodeUID, calls[1:])
+}
+
+// TestSetupCLIConfig_Claude_RootHome: with a /root home the pushes give the
+// files to root, not to the host file's uid, and no chown -R runs.
+func TestSetupCLIConfig_Claude_RootHome(t *testing.T) {
+	hostDir := writeClaudeHostFiles(t)
+	const name = "coi-test-cli-config-root"
+	logPath := fakePushIncus(t, name)
+
+	if _, err := setupCLIConfig(container.NewManager(name), hostDir, "/root", toolWithConfigDirFiles(t, "claude"), func(string) {}); err != nil {
+		t.Fatalf("setupCLIConfig: %v", err)
+	}
+	calls := incusCallsOf(t, logPath)
+	if len(calls) != 4 || strings.Contains(calls[0], "chown -R") {
+		t.Fatalf("want one exec without chown, then 3 pushes:\n%s", strings.Join(calls, "\n"))
+	}
+	assertClaudePushes(t, logPath, name, "/root", 0, calls[1:])
+}
+
+// TestInjectCredentials_Claude_IncusCalls: on resume claude's host files cost
+// one push each (settings.json and .claude.json only as merged, never the host
+// copy first), then one exec that fixes the owner of the config dir and of an
+// existing ~/.claude.json, which a push onto an existing file does not change.
+func TestInjectCredentials_Claude_IncusCalls(t *testing.T) {
+	hostDir := writeClaudeHostFiles(t)
+	const name = "coi-test-inject-1"
+	logPath := fakePushIncus(t, name)
+
+	copied, err := injectCredentials(container.NewManager(name), hostDir, "/home/code", toolWithConfigDirFiles(t, "claude"), func(string) {})
+	if err != nil {
+		t.Fatalf("injectCredentials: %v", err)
+	}
+	if len(copied) != 3 {
+		t.Errorf("copied = %+v, want settings.json, CLAUDE.md and .claude.json", copied)
+	}
+
+	calls := incusCallsOf(t, logPath)
+	if len(calls) != 4 {
+		t.Fatalf("incus calls = %d, want 4:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+	assertClaudePushes(t, logPath, name, "/home/code", container.CodeUID, calls[:3])
+	last := calls[3]
+	if want := healExistingCmd("/home/code/.claude.json", "/home/code", ""); !strings.HasPrefix(last, "exec "+name+" ") ||
+		!strings.Contains(last, fmt.Sprintf("chown -R %[1]d:%[1]d /home/code/.claude", container.CodeUID)) || !strings.Contains(last, want) {
+		t.Errorf("last call = %q, want the config dir chown -R and %q", last, want)
 	}
 }

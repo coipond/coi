@@ -12,7 +12,8 @@ import (
 // seedHostFile pushes a single host file into the container (pushHomeFile): a
 // missing host file logs and skips (the user may not have signed into that
 // provider yet). The caller creates the destination directory first
-// (seedDirsCmd), once for all files.
+// (seedDirsCmd), once for all files, and fixes a destination that already
+// exists (healExistingCmd).
 // This is the ONE file-seeding primitive shared by the generic
 // [[credentials]] entries and the builtin tools' setupCLIConfig essential-
 // file loop, so the two copy paths cannot drift. A push failure degrades to a
@@ -33,9 +34,9 @@ func seedHostFile(mgr container.ContainerManager, hostPath, destPath, homeDir, m
 }
 
 // pushHomeFile pushes hostPath to destPath owned by the session user
-// (homeFileOwner) with mode, or the host file's mode when mode is "". The push
-// sets both, so the file is owned correctly even if setup aborts right after
-// it, with no chown or chmod exec.
+// (homeFileOwner) with mode, or the host file's mode when mode is "". Incus
+// sets both only when the push creates the file; an existing destination
+// keeps its owner and mode (healExistingCmd fixes them first).
 func pushHomeFile(mgr container.ContainerManager, hostPath, destPath, homeDir, mode string) error {
 	if mode == "" {
 		info, err := os.Stat(hostPath)
@@ -80,7 +81,41 @@ func seedDirsCmd(dirs []string, entries []CredentialEntry, homeDir string) strin
 			cmds = append(cmds, homeMkdirCmd(d, homeDir))
 		}
 	}
-	return strings.Join(cmds, " && ")
+	return joinCmds(cmds)
+}
+
+// joinCmds chains the non-empty cmds with &&.
+func joinCmds(cmds []string) string {
+	var out []string
+	for _, c := range cmds {
+		if c != "" {
+			out = append(out, c)
+		}
+	}
+	return strings.Join(out, " && ")
+}
+
+// healExistingCmd is a shell command that gives path, when it exists, the
+// session user as owner (chown -R, unless the home is /root) and mode (when
+// set): what a push gives a file it creates, but not one that is already
+// there. It succeeds when path does not exist; "" when there is no path or
+// nothing to set.
+func healExistingCmd(path, homeDir, mode string) string {
+	if path == "" {
+		return ""
+	}
+	p := shellEscape(path)
+	var fix []string
+	if homeDir != "/root" {
+		fix = append(fix, fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, p))
+	}
+	if mode != "" {
+		fix = append(fix, fmt.Sprintf("chmod %s %s", shellEscape(mode), p))
+	}
+	if len(fix) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("if [ -e %s ]; then %s || exit 1; fi", p, strings.Join(fix, " && "))
 }
 
 // SetupCredentials copies each configured credential entry (catalog bundle or
@@ -104,14 +139,22 @@ func SetupCredentials(mgr container.ContainerManager, homeDir string, cc *Creden
 
 // setupCredentials seeds each entry and returns the ones actually copied in
 // (ContainerPath resolved to the absolute destination), so the grants report
-// lists exactly what landed. One exec creates every destination dir first.
+// lists exactly what landed. One exec first creates every destination dir and
+// fixes the owner and mode of destinations that already exist (a refresh on
+// --resume or a reused container), so the pushes need no exec of their own.
 func setupCredentials(mgr container.ContainerManager, homeDir string, entries []CredentialEntry, logger func(string)) ([]CredentialEntry, error) {
 	resolved := make([]CredentialEntry, len(entries))
 	for i, entry := range entries {
 		entry.ContainerPath = credentialDestPath(entry, homeDir)
 		resolved[i] = entry
 	}
-	if cmd := seedDirsCmd(nil, resolved, homeDir); cmd != "" {
+	cmds := []string{seedDirsCmd(nil, resolved, homeDir)}
+	for _, entry := range resolved {
+		if _, err := os.Stat(entry.HostPath); err == nil {
+			cmds = append(cmds, healExistingCmd(entry.ContainerPath, homeDir, entry.Mode))
+		}
+	}
+	if cmd := joinCmds(cmds); cmd != "" {
 		if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true}); err != nil {
 			return nil, fmt.Errorf("failed to create credential directories: %w", err)
 		}
