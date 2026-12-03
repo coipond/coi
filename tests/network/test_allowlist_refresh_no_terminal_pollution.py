@@ -29,6 +29,7 @@ import pexpect
 from support.helpers import (
     TerminalEmulator,
     calculate_container_name,
+    session_log_path,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -68,18 +69,10 @@ def _assert_no_leak(text, where):
         )
 
 
-def _session_log_path(container_name):
-    return os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
-
-
-def _session_stderr_log_path(container_name):
-    return os.path.expanduser(f"~/.coi/logs/{container_name}.stderr.log")
-
-
 def _read_both_logs(container_name):
     """Return (stdout_log, stderr_log) contents, '' for any not yet created."""
-    out_path = _session_log_path(container_name)
-    err_path = _session_stderr_log_path(container_name)
+    out_path = session_log_path(container_name)
+    err_path = session_log_path(container_name, "stderr")
     out = Path(out_path).read_text() if os.path.exists(out_path) else ""
     err = Path(err_path).read_text() if os.path.exists(err_path) else ""
     return out, err
@@ -123,7 +116,7 @@ def test_setup_diagnostics_not_in_terminal_but_in_log(
         # (so they're not merely suppressed/lost).
         container_name = _container_name_from_output(output)
         assert container_name, f"could not find container name in:\n{output}"
-        log_path = _session_log_path(container_name)
+        log_path = session_log_path(container_name)
         deadline = time.time() + 20
         while not os.path.exists(log_path) and time.time() < deadline:
             time.sleep(0.5)
@@ -181,7 +174,7 @@ def test_background_refresh_does_not_pollute_attached_terminal(
         wait_for_prompt(child, timeout=120)
 
         container_name = calculate_container_name(workspace_dir, 1)
-        log_path = _session_log_path(container_name)
+        log_path = session_log_path(container_name)
 
         # Wait for at least one background refresh to actually fire (interval=1m,
         # TTL-capped). The refresh goroutine logs this marker to the session log.
