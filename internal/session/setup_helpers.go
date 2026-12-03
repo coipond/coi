@@ -10,6 +10,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/tool"
 	"github.com/coipond/coi/internal/vmhost"
 )
 
@@ -380,6 +381,29 @@ func RemountMovedWorkspace(mgr WorkspaceRemounter, workspacePath string, preserv
 		logger(fmt.Sprintf("Mounted git worktree common dir (read-write): %s", layout.CommonDir))
 	}
 	return cwp, true, nil
+}
+
+// withStateSettings returns the entries to merge into a tool's state config
+// file: the sandbox settings plus, for a tool implementing
+// tool.ToolWithStateSettings, the entries it derives from the state file's
+// content. The sandbox settings map is not modified.
+func withStateSettings(t tool.Tool, stateContent []byte, sandboxSettings map[string]interface{}) map[string]interface{} {
+	st, ok := t.(tool.ToolWithStateSettings)
+	if !ok {
+		return sandboxSettings
+	}
+	extra := st.StateSettings(stateContent)
+	if len(extra) == 0 {
+		return sandboxSettings
+	}
+	merged := make(map[string]interface{}, len(sandboxSettings)+len(extra))
+	for k, v := range sandboxSettings {
+		merged[k] = v
+	}
+	for k, v := range extra {
+		merged[k] = v
+	}
+	return merged
 }
 
 // mergeJSONSettings merges settings into existing JSON content with one-level deep merge.

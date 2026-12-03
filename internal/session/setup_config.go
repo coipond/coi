@@ -168,7 +168,7 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 				if err != nil {
 					logger(fmt.Sprintf("Warning: Failed to read host %s: %v", stateConfigFilename, err))
 				} else {
-					merged, parseErr, err := mergeJSONSettings(hostContent, sandboxSettings)
+					merged, parseErr, err := mergeJSONSettings(hostContent, withStateSettings(tcf, hostContent, sandboxSettings))
 					if parseErr != nil {
 						logger(fmt.Sprintf("Warning: Host %s has invalid JSON, overwriting with sandbox settings: %v", stateConfigFilename, parseErr))
 					}
@@ -426,7 +426,7 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 			if err != nil {
 				logger(fmt.Sprintf("Warning: Failed to read host %s: %v", stateConfigFilename, err))
 			} else {
-				merged, parseErr, err := mergeJSONSettings(hostContent, sandboxSettings)
+				merged, parseErr, err := mergeJSONSettings(hostContent, withStateSettings(tcf, hostContent, sandboxSettings))
 				if parseErr != nil {
 					logger(fmt.Sprintf("Warning: Host %s has invalid JSON, overwriting with sandbox settings: %v", stateConfigFilename, parseErr))
 				}

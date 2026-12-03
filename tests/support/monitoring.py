@@ -214,6 +214,43 @@ def find_container_cgroup_path(container_name: str) -> str | None:
     return path if os.path.isdir(path) else None
 
 
+def container_read_bytes(container_name):
+    """Total bytes the container's cgroup has read (rbytes summed over the
+    devices in io.stat), or None when the cgroup cannot be read."""
+    path = find_container_cgroup_path(container_name)
+    if path is None:
+        return None
+    try:
+        stat = Path(path, "io.stat").read_text()
+    except OSError:
+        return None
+    total = 0
+    for field in stat.split():
+        if field.startswith("rbytes="):
+            total += int(field.split("=", 1)[1])
+    return total
+
+
+def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait=120):
+    """Wait until the container's startup reads are over: at least min_wait
+    seconds, then until its cgroup has read under 5 MB a second for quiet_secs
+    seconds in a row, up to max_wait seconds. A test that measures an I/O
+    threshold calls this first, so the tool loading at startup (Claude Code's
+    binary alone is ~400 MB) is not mistaken for the I/O under test."""
+    deadline = time.monotonic() + max_wait
+    time.sleep(min_wait)
+    quiet = 0
+    last = container_read_bytes(container_name)
+    while quiet < quiet_secs and time.monotonic() < deadline:
+        time.sleep(1)
+        now = container_read_bytes(container_name)
+        if now is not None and last is not None and now - last < 5 * 1024 * 1024:
+            quiet += 1
+        else:
+            quiet = 0
+        last = now
+
+
 def wait_for_frozen(container_name, max_wait=45):
     """Poll until the container is Frozen (auto-paused), up to max_wait
     seconds. Returns whether it froze."""
