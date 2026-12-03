@@ -135,7 +135,8 @@ func TestCollector_AwaitPermitsTimeout(t *testing.T) {
 	}
 }
 
-// No permit check (open mode, coi monitor) or a stopped monitor: no wait.
+// No permit check (open mode) or wait (one-shot coi monitor), or a stopped
+// monitor: no wait.
 func TestCollector_AwaitPermitsNoWait(t *testing.T) {
 	c := NewCollector("c", "", "/ws", nil)
 	if err := c.awaitPermits(t.Context()); err != nil {
@@ -152,4 +153,25 @@ func TestCollector_AwaitPermitsNoWait(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("a stopped monitor waited %s", elapsed)
 	}
+}
+
+// A poll whose wait timed out says so in the snapshot errors (session log).
+func TestCollector_CollectReportsPermitsTimeout(t *testing.T) {
+	prev := permitsReadyTimeout
+	permitsReadyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { permitsReadyTimeout = prev })
+	t.Setenv("PATH", t.TempDir())
+
+	c := NewCollector("c", "", "", nil)
+	c.SetPermittedDestinationReady(make(chan struct{}))
+	snapshot, err := c.Collect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range snapshot.Errors {
+		if strings.HasPrefix(e, "network: firewall rules not read after") {
+			return
+		}
+	}
+	t.Fatalf("no permit timeout in snapshot errors: %q", snapshot.Errors)
 }

@@ -102,7 +102,12 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 // the returned channel is closed once the first refresh has finished (nil
 // without a check).
 func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
-	permits := a.newEgressPermits(containerName, network.GetContainerIP)
+	return runEgressPermits(ctx, a.newEgressPermits(containerName, network.GetContainerIP))
+}
+
+// runEgressPermits starts the background refresh of permits (nil: no check)
+// for startEgressPermits.
+func runEgressPermits(ctx context.Context, permits *network.EgressPermits) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
 	if permits == nil {
 		return nil, nil, func() {}
 	}
