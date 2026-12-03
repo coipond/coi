@@ -63,7 +63,7 @@ def test_cpu_count_limit_is_enforced(coi_binary, workspace_dir, cleanup_containe
 
 
 def test_memory_limit_is_enforced(coi_binary, workspace_dir, cleanup_containers):
-    """With [limits.memory] max = "512MiB", the container's visible RAM is capped.
+    """With [limits.memory] limit = "512MiB", the container's visible RAM is capped.
 
     incus applies limits.memory as the container cgroup's memory.max (on the host),
     and LXCFS reflects that limit in the container's /proc/meminfo `MemTotal`. We
@@ -78,7 +78,7 @@ def test_memory_limit_is_enforced(coi_binary, workspace_dir, cleanup_containers)
     swap controller, which is flaky on GitHub Actions runners, so we assert the
     applied limit rather than trigger a kill.)
     """
-    _write_limits_config(workspace_dir, '[limits.memory]\nmax = "512MiB"\n')
+    _write_limits_config(workspace_dir, '[limits.memory]\nlimit = "512MiB"\n')
 
     # 1 GiB = 1048576 kB. The 512 MiB limit is far below it and the CI host's RAM
     # is far above it, so MemTotal < 1 GiB cleanly distinguishes enforced from not.
@@ -95,7 +95,7 @@ def test_memory_limit_is_enforced(coi_binary, workspace_dir, cleanup_containers)
     )
     combined = result.stdout + result.stderr
     assert "MEM_LIMITED" in combined, (
-        "limits.memory max=512MiB must cap the container's visible RAM (LXCFS MemTotal "
+        "limits.memory limit=512MiB must cap the container's visible RAM (LXCFS MemTotal "
         "~512 MiB, well below the host total), not leave it at the host memory. "
         f"Got:\n{combined}"
     )
