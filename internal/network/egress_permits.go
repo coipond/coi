@@ -427,7 +427,7 @@ func (p *EgressPermits) Start(ctx context.Context, interval time.Duration) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			p.refresh()
+			p.Refresh()
 			select {
 			case <-ctx.Done():
 				return
@@ -437,7 +437,8 @@ func (p *EgressPermits) Start(ctx context.Context, interval time.Duration) {
 	}()
 }
 
-func (p *EgressPermits) refresh() {
+// Refresh reads the rules now; a failed or empty read keeps the last ones.
+func (p *EgressPermits) Refresh() {
 	rules, err := readContainerEgressRules(p.containerIP)
 	if err != nil || len(rules) == 0 {
 		return // keep the last good snapshot (or the configured hosts)

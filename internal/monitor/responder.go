@@ -28,7 +28,16 @@ type Responder struct {
 	paused        bool
 	killed        bool
 	recentThreats map[string]time.Time // threat key -> last alert time
-	dedupeWindow  time.Duration
+	// alertQueue holds alerts in arrival order, to prune recentThreats in O(1)
+	// amortized; an entry whose ts is not its key's last alert is stale.
+	alertQueue   []recentAlert
+	dedupeWindow time.Duration
+}
+
+// recentAlert is one queued alert of Responder.
+type recentAlert struct {
+	key string
+	ts  time.Time
 }
 
 // NewResponder creates a new threat responder
@@ -76,6 +85,18 @@ func (r *Responder) reportError(err error) {
 	}
 }
 
+// pruneRecentThreats drops the alerts that can no longer deduplicate a threat
+// at now. The caller holds r.mu.
+func (r *Responder) pruneRecentThreats(now time.Time) {
+	for len(r.alertQueue) > 0 && now.Sub(r.alertQueue[0].ts) >= r.dedupeWindow {
+		old := r.alertQueue[0]
+		r.alertQueue = r.alertQueue[1:]
+		if r.recentThreats[old.key].Equal(old.ts) {
+			delete(r.recentThreats, old.key)
+		}
+	}
+}
+
 // Handle processes a threat and takes appropriate action
 func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 	r.mu.Lock()
@@ -103,16 +124,9 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 			return r.logThreat(threat)
 		}
 	}
+	r.pruneRecentThreats(now)
 	r.recentThreats[threatKey] = now
-
-	// Clean up old entries from the map periodically
-	if len(r.recentThreats) > 100 {
-		for key, ts := range r.recentThreats {
-			if now.Sub(ts) > r.dedupeWindow*2 {
-				delete(r.recentThreats, key)
-			}
-		}
-	}
+	r.alertQueue = append(r.alertQueue, recentAlert{threatKey, now})
 
 	// Check if already paused (for high-level threats that would pause)
 	alreadyPaused := r.paused
