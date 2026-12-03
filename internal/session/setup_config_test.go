@@ -189,3 +189,20 @@ func TestInjectCredentials_Claude_IncusCalls(t *testing.T) {
 		t.Errorf("last call = %q, want the config dir chown -R and %q", last, want)
 	}
 }
+
+// TestInjectCredentials_Claude_RootHome: with a /root home the resume pushes
+// give the files to root, not to the host file's uid, and no chown runs.
+func TestInjectCredentials_Claude_RootHome(t *testing.T) {
+	hostDir := writeClaudeHostFiles(t)
+	const name = "coi-test-inject-root"
+	logPath := fakePushIncus(t, name)
+
+	if _, err := injectCredentials(container.NewManager(name), hostDir, "/root", toolWithConfigDirFiles(t, "claude"), func(string) {}); err != nil {
+		t.Fatalf("injectCredentials: %v", err)
+	}
+	calls := incusCallsOf(t, logPath)
+	if len(calls) != 3 {
+		t.Fatalf("want 3 pushes and no exec:\n%s", strings.Join(calls, "\n"))
+	}
+	assertClaudePushes(t, logPath, name, "/root", 0, calls)
+}
