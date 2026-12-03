@@ -542,9 +542,11 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	// is still mid-teardown (sshd killed by init, container not yet fully stopped).
 	// On a transient SFTP/connection error we wait up to 5 s for the container to
 	// fully stop, then retry. A stopped container's pull still uses SFTP:
-	// incus serves it from the mounted rootfs, not from inside the stopping
-	// container, so the retry no longer races the shutdown. The bounded pull
-	// skips a socket only because its SFTP open fails with a status reply.
+	// once stopped, incus serves it from the mounted rootfs, not from inside
+	// the stopping container, so the retry does not race the shutdown (if the
+	// container is still not stopped after 5 s, the retry can race it). On a
+	// stopped container the bounded pull skips a socket only because its SFTP
+	// open fails with a status reply.
 	var pullErr error
 	for attempt := 0; attempt < 3 && !pulled; attempt++ {
 		if attempt > 0 {
