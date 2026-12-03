@@ -80,11 +80,7 @@ func TestSetupCredentials_NoHostFiles(t *testing.T) {
 // cannot be fixed is a warning for that file; the exec does not fail and
 // every entry is still copied.
 func TestSetupCredentials_HealFailureWarns(t *testing.T) {
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "chown"), []byte("#!/bin/sh\ncase \"$*\" in *bad*) echo denied >&2; exit 1;; esac\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	failChownOnPath(t, "*bad*")
 	hostDir, home := t.TempDir(), t.TempDir()
 	var entries []CredentialEntry
 	for _, name := range []string{"good", "bad"} {
