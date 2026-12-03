@@ -95,7 +95,6 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 		allowedCIDRs = []string{}
 	}
 
-	// Rate an attempt the firewall rejects as the session monitor does.
 	var permitted monitor.PermittedDestinationFunc
 	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
 		pctx, cancel := context.WithCancel(ctx)
