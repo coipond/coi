@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -363,5 +364,54 @@ func TestForensicCopiesToPrune(t *testing.T) {
 	got = forensicCopiesToPrune(many, "c")
 	if len(got) != 3 || got[2] != "c-forensics-1700000003" {
 		t.Errorf("expected the 3 oldest pruned, got %v", got)
+	}
+}
+
+// An alert past the dedupe window leaves the dedupe state on the next insert,
+// so it does not grow with every distinct threat of the session.
+func TestResponderPrunesExpiredAlerts(t *testing.T) {
+	responder := NewResponder("test-container", false, false, nil, nil)
+	responder.dedupeWindow = 50 * time.Millisecond
+
+	threat := func(title string) ThreatEvent {
+		return ThreatEvent{Timestamp: time.Now(), Level: ThreatLevelWarning, Category: "network", Title: title}
+	}
+	for i := range 20 {
+		if err := responder.Handle(context.Background(), threat(fmt.Sprintf("old %d", i))); err != nil {
+			t.Fatalf("Handle failed: %v", err)
+		}
+	}
+	time.Sleep(60 * time.Millisecond)
+	if err := responder.Handle(context.Background(), threat("new")); err != nil {
+		t.Fatalf("Handle failed: %v", err)
+	}
+	if err := responder.Handle(context.Background(), threat("new")); err != nil {
+		t.Fatalf("Handle failed: %v", err)
+	}
+
+	responder.mu.Lock()
+	defer responder.mu.Unlock()
+	if len(responder.recentThreats) != 1 || len(responder.alertQueue) != 1 {
+		t.Fatalf("want only the new alert kept, got %d keys, %d queued", len(responder.recentThreats), len(responder.alertQueue))
+	}
+}
+
+// Pruning keeps the alerts inside the dedupe window: A, B, A alerts twice, and
+// the second A is deduplicated.
+func TestResponderDeduplicationKeptWithPruning(t *testing.T) {
+	var alerted []string
+	responder := NewResponder("test-container", false, false, nil, func(threat ThreatEvent) {
+		alerted = append(alerted, threat.Title)
+	})
+	responder.dedupeWindow = time.Hour
+
+	for _, title := range []string{"A", "B", "A"} {
+		threat := ThreatEvent{Timestamp: time.Now(), Level: ThreatLevelWarning, Category: "network", Title: title}
+		if err := responder.Handle(context.Background(), threat); err != nil {
+			t.Fatalf("Handle failed: %v", err)
+		}
+	}
+	if len(alerted) != 2 || alerted[0] != "A" || alerted[1] != "B" {
+		t.Fatalf("want alerts A, B, got %v", alerted)
 	}
 }

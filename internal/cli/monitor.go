@@ -13,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/monitor"
+	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -94,10 +95,15 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 		allowedCIDRs = []string{}
 	}
 
-	// Create collector
-	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
-	detector := monitor.NewDetector(a.cfg.Monitoring.FileReadThresholdMB, a.cfg.Monitoring.FileReadRateMBPerSec).
-		WithReverseShellOneLinerPolicy(config.StringVal(a.cfg.Monitoring.ReverseShellOneLiners))
+	var permitted monitor.PermittedDestinationFunc
+	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
+		pctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		permitted = monitorPermitted(pctx, permits, monitorWatch > 0)
+	}
+
+	collector := newMonitorCollector(containerName, allowedCIDRs, permitted)
+	detector := newMonitorDetector(a.cfg)
 
 	// Watch mode or one-shot
 	if monitorWatch > 0 {
@@ -125,6 +131,46 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// egressPermitSource is the part of network.EgressPermits coi monitor uses.
+type egressPermitSource interface {
+	Refresh()
+	Start(ctx context.Context, interval time.Duration)
+	Permits(proto, ip string, port int) bool
+}
+
+// monitorPermitted readies permits for coi monitor: their rules are read now
+// for a one-shot collection, or kept fresh until ctx is done in watch mode.
+func monitorPermitted(ctx context.Context, permits egressPermitSource, watch bool) monitor.PermittedDestinationFunc {
+	if watch {
+		permits.Start(ctx, 5*time.Second)
+	} else {
+		permits.Refresh()
+	}
+	return permits.Permits
+}
+
+// monitorContainerIP looks up the container's IPv4 once, without waiting for a
+// DHCP lease: a running container already has one.
+func monitorContainerIP(containerName string) (string, error) {
+	return network.GetContainerIPWithRetries(containerName, 1)
+}
+
+// newMonitorCollector builds the collector of coi monitor. permitted (nil:
+// no verdict) marks the connections the firewall rejects.
+func newMonitorCollector(containerName string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc) *monitor.Collector {
+	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
+	collector.SetPermittedDestination(permitted)
+	return collector
+}
+
+// newMonitorDetector builds the detector of coi monitor from cfg's
+// [monitoring] settings.
+func newMonitorDetector(cfg *config.Config) *monitor.Detector {
+	return monitor.NewDetector(cfg.Monitoring.FileReadThresholdMB, cfg.Monitoring.FileReadRateMBPerSec).
+		WithReverseShellOneLinerPolicy(config.StringVal(cfg.Monitoring.ReverseShellOneLiners)).
+		WithRejectedBurst(cfg.Monitoring.RejectedBurstThreshold, time.Duration(cfg.Monitoring.RejectedBurstWindowSec)*time.Second)
 }
 
 // resolveMonitorContainer resolves the container name using the following strategy:
