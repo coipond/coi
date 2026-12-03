@@ -147,11 +147,10 @@ def test_tool_spec_command_and_prompt_staging(coi_binary, workspace_dir, cleanup
         spec = _spec(coi_binary, container, workspace_dir, sid, prompt_file)
 
         assert isinstance(spec.get("command"), list) and spec["command"], spec
-        # Dummy override replaces the binary; the prompt goes in on stdin.
         assert spec["command"][0] == "dummy", spec["command"]
         assert spec["command"][-1] == f"</home/code/.coi/runs/{sid}.prompt", spec["command"]
 
-        # Claude embeds the prompt in argv, so no out-of-band prompt field.
+        # Claude takes the prompt in the command (stdin), so no out-of-band field.
         assert "prompt" not in spec, spec
 
         # Env is tool-derived only (model), no secrets.

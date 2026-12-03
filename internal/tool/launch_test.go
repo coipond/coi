@@ -39,7 +39,6 @@ func TestClaudeBuildCommandLaunch_PromptAndSystem(t *testing.T) {
 	if !strings.Contains(joined, `--append-system-prompt "$(cat /run/s)"`) {
 		t.Errorf("missing system prompt: %q", joined)
 	}
-	// The user prompt goes in on stdin.
 	if last := cmd[len(cmd)-1]; last != "</run/p" {
 		t.Errorf("prompt must be the trailing stdin redirect, got last=%q in %q", last, joined)
 	}

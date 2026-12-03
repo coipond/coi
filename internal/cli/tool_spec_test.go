@@ -27,7 +27,6 @@ func TestBuildToolSpecCommand_ClaudeNative(t *testing.T) {
 	if !strings.Contains(joined, `--append-system-prompt "$(cat /run/s)"`) {
 		t.Errorf("missing system prompt: %q", joined)
 	}
-	// Initial prompt goes in on stdin from the staged file.
 	if argv[len(argv)-1] != "</run/p" {
 		t.Errorf("prompt must be the trailing stdin redirect: %q", joined)
 	}

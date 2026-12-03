@@ -121,9 +121,9 @@ func (a *App) toolSpecCommand(cmd *cobra.Command) error {
 		return &ExitCodeError{Code: 2, Message: "--session-id is required"}
 	}
 	// The session id is a caller-supplied value that becomes a filename
-	// component and is joined into the shell-run launch command (referenced via
-	// "$(cat …/<id>.prompt)"); reject anything that isn't a safe token so it
-	// can't break or inject the command.
+	// component and is joined into the shell-run launch command (referenced as
+	// "<…/<id>.prompt" or "$(cat …/<id>.prompt)"); reject anything that isn't a
+	// safe token so it can't break or inject the command.
 	if err := session.ValidateSessionID(toolSpecSessionID); err != nil {
 		return &ExitCodeError{Code: 2, Message: err.Error()}
 	}
