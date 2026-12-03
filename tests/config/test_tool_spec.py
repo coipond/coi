@@ -12,7 +12,7 @@ These assert the end-to-end contract with the dummy tool against a real
 container:
 
 1. `coi tool spec --json` prints {command, env} where command is the tool's argv
-   (dummy-overridden binary) with the prompt embedded via "$(cat …)".
+   (dummy-overridden binary) with the prompt fed on stdin from the staged file.
 2. The prompt is staged into the container at ~/.coi/runs/<id>.prompt verbatim.
 3. The profile's [tool.claude] model is emitted in env (model/effort only), and
    secrets are absent.
@@ -134,7 +134,7 @@ def _spec(
 
 def test_tool_spec_command_and_prompt_staging(coi_binary, workspace_dir, cleanup_containers):
     """Core: spec prints {command, env}; the prompt is staged verbatim and
-    referenced by argv via "$(cat …)"; env carries the profile model only."""
+    fed to claude on stdin ("<file"); env carries the profile model only."""
     _write_config(workspace_dir, model="coi-test-spec-opus")
     prompt_file = os.path.join(workspace_dir, "prompt.txt")
     prompt_text = "hello 'single' \"double\" $(whoami) && echo pwned\nline2\n"
@@ -147,10 +147,9 @@ def test_tool_spec_command_and_prompt_staging(coi_binary, workspace_dir, cleanup
         spec = _spec(coi_binary, container, workspace_dir, sid, prompt_file)
 
         assert isinstance(spec.get("command"), list) and spec["command"], spec
-        # Dummy override replaces the binary; the prompt is the trailing cat-subst.
+        # Dummy override replaces the binary; the prompt goes in on stdin.
         assert spec["command"][0] == "dummy", spec["command"]
-        staged_ref = f'"$(cat /home/code/.coi/runs/{sid}.prompt)"'
-        assert spec["command"][-1] == staged_ref, spec["command"]
+        assert spec["command"][-1] == f"</home/code/.coi/runs/{sid}.prompt", spec["command"]
 
         # Claude embeds the prompt in argv, so no out-of-band prompt field.
         assert "prompt" not in spec, spec
@@ -212,7 +211,8 @@ def test_tool_spec_without_prompt(coi_binary, workspace_dir, cleanup_containers)
 def test_tool_spec_codex_tool_agnostic(coi_binary, workspace_dir, cleanup_containers):
     """A different tool (codex) produces a spec through the same API with no
     caller changes — coi owns the per-tool command shape. Codex embeds the
-    prompt as a trailing positional."""
+    prompt as a trailing positional after "--"; one of 128 KiB or more (one
+    argument's limit) comes back out-of-band."""
     _write_config(workspace_dir, tool="codex")
     prompt_file = os.path.join(workspace_dir, "p.txt")
     with open(prompt_file, "w") as f:
@@ -223,8 +223,19 @@ def test_tool_spec_codex_tool_agnostic(coi_binary, workspace_dir, cleanup_contai
         sid = "spec-codex-1"
         spec = _spec(coi_binary, container, workspace_dir, sid, prompt_file)
         assert spec["command"][0] == "dummy", spec["command"]
-        assert spec["command"][-1] == f'"$(cat /home/code/.coi/runs/{sid}.prompt)"', spec["command"]
+        assert spec["command"][-2:] == [
+            "--",
+            f'"$(cat /home/code/.coi/runs/{sid}.prompt)"',
+        ], spec["command"]
+        assert "prompt" not in spec, spec
         assert "codex please" in _cat_in_container(container, f"/home/code/.coi/runs/{sid}.prompt")
+
+        with open(prompt_file, "w") as f:
+            f.write("a" * (200 * 1024))
+        sid = "spec-codex-2"
+        spec = _spec(coi_binary, container, workspace_dir, sid, prompt_file)
+        assert not any(a == "--" or ".prompt" in a for a in spec["command"]), spec["command"]
+        assert spec.get("prompt") == f"/home/code/.coi/runs/{sid}.prompt", spec
     finally:
         _teardown(coi_binary, child, container)
 

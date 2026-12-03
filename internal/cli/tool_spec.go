@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,16 +49,17 @@ owning the terminal, streaming, input, and lifecycle.
 coi builds the command from the profile's tool via the tool.Tool abstraction
 (session id, resume, model, permission), so it is correct for any supported
 tool (claude/codex/…). The prompt (and optional system prompt) are staged into
-the container as files and referenced via "$(cat <file>)", keeping arbitrary
-prompt content off the command line. Only tool-derived env is emitted: model
-and effort settings, goose's GOOSE_MODE, plus the session-dir redirects to the
-workspace for pi and omp. Secrets and auth stay with the caller, which adds its
-own --env when it execs.
+the container as files and referenced from the command ("<file" on stdin for
+claude, "$(cat <file>)" otherwise), keeping arbitrary prompt content off the
+command line. Only tool-derived env is emitted: model and effort settings,
+goose's GOOSE_MODE, plus the session-dir redirects to the workspace for pi and
+omp. Secrets and auth stay with the caller, which adds its own --env when it
+execs.
 
 Tools that can't embed the initial prompt in their launch command (e.g.
-opencode) instead get a "prompt" field: the in-container path to the staged
-prompt file, for the orchestrator to deliver out-of-band after launch (e.g.
-tmux load-buffer + paste-buffer).
+opencode, or codex with a prompt of 128 KiB or more) instead get a "prompt"
+field: the in-container path to the staged prompt file, for the orchestrator
+to deliver out-of-band after launch (e.g. tmux load-buffer + paste-buffer).
 
 Resume strategies (at most one): --continue[=<id>] discovers coi's host-side
 session store and resumes if found, else starts fresh; --resume-id <id> asserts
@@ -93,11 +95,12 @@ func init() {
 // Secrets/auth are deliberately absent — the caller adds those itself.
 //
 // Prompt is set only for tools that can't embed the initial prompt in their
-// launch command (they don't implement ToolWithPrompt, e.g. opencode). It is the
+// launch command (they don't implement ToolWithPrompt, e.g. opencode, or the
+// prompt is too large for it, e.g. codex at 128 KiB or more). It is the
 // in-container path to the staged prompt file — the same file embedding tools
-// reference via "$(cat …)" in Command — so the orchestrator delivers it
-// out-of-band after launch (e.g. `tmux load-buffer <prompt>` + `paste-buffer`,
-// which is file-based and safe for arbitrary content). Empty when the prompt is
+// reference in Command — so the orchestrator delivers it out-of-band after
+// launch (e.g. `tmux load-buffer <prompt>` + `paste-buffer`, which is
+// file-based and safe for arbitrary content). Empty when the prompt is
 // embedded in Command, or when no prompt was given.
 type toolSpecResult struct {
 	Command []string          `json:"command"`
@@ -188,11 +191,11 @@ func (a *App) toolSpecCommand(cmd *cobra.Command) error {
 
 	// Stage prompt / system prompt as in-container files so their (arbitrary)
 	// content never touches the launch command line.
-	promptPath, err := a.stageSpecFile(mgr, toolSpecPromptFile, filepath.Join(runsDir, toolSpecSessionID+".prompt"), uid)
+	promptPath, promptSize, err := a.stageSpecFile(mgr, toolSpecPromptFile, filepath.Join(runsDir, toolSpecSessionID+".prompt"), uid)
 	if err != nil {
 		return err
 	}
-	systemPromptPath, err := a.stageSpecFile(mgr, toolSpecSystemPromptFile, filepath.Join(runsDir, toolSpecSessionID+".sys"), uid)
+	systemPromptPath, _, err := a.stageSpecFile(mgr, toolSpecSystemPromptFile, filepath.Join(runsDir, toolSpecSessionID+".sys"), uid)
 	if err != nil {
 		return err
 	}
@@ -201,6 +204,7 @@ func (a *App) toolSpecCommand(cmd *cobra.Command) error {
 		SessionID:        toolSpecSessionID,
 		PromptFile:       promptPath,
 		SystemPromptFile: systemPromptPath,
+		PromptSize:       promptSize,
 	}
 
 	// Apply the resume strategy resolved above.
@@ -277,19 +281,20 @@ func ensureContainerRunsDir(mgr container.ContainerManager, homeDir string, uid 
 }
 
 // stageSpecFile copies a host prompt file into the container at destPath and
-// returns destPath; an empty hostPath returns "" (no file, no path emitted).
-func (a *App) stageSpecFile(mgr container.ContainerManager, hostPath, destPath string, uid int) (string, error) {
+// returns destPath and the content's size; an empty hostPath returns "" (no
+// file, no path emitted).
+func (a *App) stageSpecFile(mgr container.ContainerManager, hostPath, destPath string, uid int) (string, int, error) {
 	if hostPath == "" {
-		return "", nil
+		return "", 0, nil
 	}
 	content, err := os.ReadFile(hostPath)
 	if err != nil {
-		return "", fmt.Errorf("failed to read %q: %w", hostPath, err)
+		return "", 0, fmt.Errorf("failed to read %q: %w", hostPath, err)
 	}
 	if err := mgr.CreateFileWithOwner(destPath, string(content), uid, uid, "0600"); err != nil {
-		return "", fmt.Errorf("failed to stage prompt file in container: %w", err)
+		return "", 0, fmt.Errorf("failed to stage prompt file in container: %w", err)
 	}
-	return destPath, nil
+	return destPath, len(content), nil
 }
 
 // buildToolLaunchArgv returns the launch argv for the tool and, when the tool
@@ -300,7 +305,8 @@ func (a *App) stageSpecFile(mgr container.ContainerManager, hostPath, destPath s
 // prompt is surfaced rather than silently dropped. A system prompt on a tool
 // without one is still rejected loudly (those tools have no such concept).
 // A print-mode spec on a ToolWithHeadlessPrompt (opencode) uses the tool's
-// headless form instead, which carries the prompt itself.
+// headless form instead, which carries the prompt itself. A prompt too large
+// for the tool's command (tool.ErrPromptOutOfBand, codex) goes out-of-band too.
 //
 // It does NOT apply the COI_USE_DUMMY test override: `coi run --prompt` runs the
 // tool by its real binary name (the dummy test image installs the stub AS
@@ -314,6 +320,11 @@ func buildToolLaunchArgv(t tool.Tool, spec tool.LaunchSpec) (argv []string, outO
 		}
 	} else if twp, ok := t.(tool.ToolWithPrompt); ok {
 		argv, err = twp.BuildCommandLaunch(spec)
+		if errors.Is(err, tool.ErrPromptOutOfBand) {
+			outOfBandPrompt = spec.PromptFile
+			spec.PromptFile = ""
+			argv, err = twp.BuildCommandLaunch(spec)
+		}
 		if err != nil {
 			return nil, "", err
 		}

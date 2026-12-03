@@ -1,5 +1,7 @@
 package tool
 
+import "errors"
+
 // LaunchSpec carries the session-specific dynamics an external orchestrator
 // supplies when it asks coi for a tool's launch spec (`coi tool spec`, #751).
 // The tool owns the translation into its CLI; the caller owns only these
@@ -17,6 +19,9 @@ type LaunchSpec struct {
 	ResumeSessionID  string
 	PromptFile       string // in-container path; empty = no initial prompt
 	SystemPromptFile string // in-container path; empty = no system prompt
+	// PromptSize is the byte size of PromptFile's content; 0 = unknown. A tool
+	// that passes the prompt as an argument checks it against maxArgLen.
+	PromptSize int
 	// Print requests a headless "run to completion and exit" launch (fire and
 	// forget) rather than an interactive session — for Claude, this adds `-p`
 	// (`--print`) so the agent runs the prompt, prints its response, and exits
@@ -51,6 +56,16 @@ type ToolWithHeadlessPrompt interface {
 	// on what the tool can't express.
 	BuildHeadlessCommand(spec LaunchSpec) ([]string, error)
 }
+
+// maxArgLen is the most bytes one argv string can hold on Linux:
+// MAX_ARG_STRLEN (131072) less its NUL. A longer one fails the exec with
+// "Argument list too long".
+const maxArgLen = 131071
+
+// ErrPromptOutOfBand is returned by BuildCommandLaunch when the prompt can't
+// ride in the command (too large for one argument). The caller builds the
+// launch without it and delivers the staged prompt file out-of-band.
+var ErrPromptOutOfBand = errors.New("prompt too large for the launch command; deliver it out-of-band")
 
 // catSubst returns a `"$(cat <path>)"` token whose value the container shell
 // expands to the file's contents at launch. path is a coi-controlled file

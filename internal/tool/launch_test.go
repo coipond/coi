@@ -2,6 +2,8 @@ package tool
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -37,9 +39,9 @@ func TestClaudeBuildCommandLaunch_PromptAndSystem(t *testing.T) {
 	if !strings.Contains(joined, `--append-system-prompt "$(cat /run/s)"`) {
 		t.Errorf("missing system prompt: %q", joined)
 	}
-	// The user prompt must be the trailing positional arg.
-	if last := cmd[len(cmd)-1]; last != `"$(cat /run/p)"` {
-		t.Errorf("prompt must be the trailing positional, got last=%q in %q", last, joined)
+	// The user prompt goes in on stdin.
+	if last := cmd[len(cmd)-1]; last != "</run/p" {
+		t.Errorf("prompt must be the trailing stdin redirect, got last=%q in %q", last, joined)
 	}
 }
 
@@ -79,21 +81,29 @@ func TestClaudeBuildCommandLaunch_PrintMode(t *testing.T) {
 // stub's argv and stdin.
 func runClaudePrintLaunch(t *testing.T, prompt string, stdin io.Reader) (argv, gotStdin string) {
 	t.Helper()
-	dir := t.TempDir()
-	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + dir + "/argv\ncat > " + dir + "/stdin\n"
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	promptPath := filepath.Join(dir, "p.prompt")
-	if err := os.WriteFile(promptPath, []byte(prompt), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd, err := NewClaude().(ToolWithPrompt).BuildCommandLaunch(LaunchSpec{
-		SessionID:  "sid-1",
-		PromptFile: promptPath,
-		Print:      true,
-	})
+	argv, gotStdin, err := runLaunch(t, NewClaude().(ToolWithPrompt), LaunchSpec{SessionID: "sid-1", Print: true}, prompt, stdin)
 	if err != nil {
+		t.Fatal(err)
+	}
+	return argv, gotStdin
+}
+
+// runLaunch stages prompt in a file, runs tl's launch for spec through
+// `bash -c` as an orchestrator does, with a stub for the tool binary on PATH,
+// and returns the stub's argv (one per line) and stdin.
+func runLaunch(t *testing.T, tl ToolWithPrompt, spec LaunchSpec, prompt string, stdin io.Reader) (argv, gotStdin string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	spec.PromptFile = filepath.Join(dir, "p.prompt")
+	if err := os.WriteFile(spec.PromptFile, []byte(prompt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := tl.BuildCommandLaunch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + dir + "/argv\ncat > " + dir + "/stdin\n"
+	if err := os.WriteFile(filepath.Join(dir, cmd[0]), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -103,7 +113,7 @@ func runClaudePrintLaunch(t *testing.T, prompt string, stdin io.Reader) (argv, g
 	run.Stdin = stdin
 	run.WaitDelay = time.Second
 	if out, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("launch failed: %v: %s", err, out)
+		return "", "", fmt.Errorf("launch failed: %w: %s", err, out)
 	}
 	rawArgv, err := os.ReadFile(filepath.Join(dir, "argv"))
 	if err != nil {
@@ -113,20 +123,83 @@ func runClaudePrintLaunch(t *testing.T, prompt string, stdin io.Reader) (argv, g
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(rawArgv), string(rawStdin)
+	return string(rawArgv), string(rawStdin), nil
+}
+
+// launchPrompts are prompts a positional argument breaks: "-" starts options,
+// and Linux refuses one argv string of 128 KiB or more.
+var launchPrompts = map[string]string{
+	"version flag": "--version",
+	"list item":    "- fix the lint errors",
+	"front matter": "---\ntitle: nightly\n---\nUpdate deps\n",
+	"over 128 KiB": strings.Repeat("a", 200*1024),
+}
+
+// The interactive launch (`coi tool spec`) feeds claude the prompt on stdin,
+// byte-exact, with no positional prompt in argv.
+func TestClaudeBuildCommandLaunch_PromptOnStdin(t *testing.T) {
+	for name, prompt := range launchPrompts {
+		t.Run(name, func(t *testing.T) {
+			argv, stdin, err := runLaunch(t, NewClaude().(ToolWithPrompt), LaunchSpec{SessionID: "sid-1"}, prompt, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stdin != prompt {
+				t.Errorf("stdin = %.40q (%d bytes), want the prompt (%d bytes)", stdin, len(stdin), len(prompt))
+			}
+			if !strings.HasSuffix(argv, "\n--session-id\nsid-1\n") {
+				t.Errorf("argv must end with the session id and carry no prompt, got %.200q", argv)
+			}
+		})
+	}
+}
+
+// codex takes the prompt as the argument after "--", so one starting with "-"
+// is not parsed as options.
+func TestCodexBuildCommandLaunch_DashPromptAfterSeparator(t *testing.T) {
+	for _, spec := range []LaunchSpec{
+		{SessionID: "sid-1"},
+		{Resume: true, ResumeSessionID: "sess-abc"},
+		{Resume: true},
+	} {
+		for _, prompt := range []string{"--version", "- fix the lint errors", "---\ntitle: nightly\n---\nUpdate deps"} {
+			argv, _, err := runLaunch(t, NewCodex().(ToolWithPrompt), spec, prompt, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(argv, "\n--\n"+prompt+"\n") {
+				t.Errorf("spec %+v: prompt %q must follow --, got %q", spec, prompt, argv)
+			}
+		}
+	}
+}
+
+// A codex prompt up to maxArgLen bytes runs as the argument; one more byte
+// fails the exec, so BuildCommandLaunch hands it out-of-band instead.
+func TestCodexBuildCommandLaunch_PromptSizeLimit(t *testing.T) {
+	c := NewCodex().(ToolWithPrompt)
+	prompt := strings.Repeat("a", maxArgLen)
+	argv, _, err := runLaunch(t, c, LaunchSpec{SessionID: "sid-1", PromptSize: len(prompt)}, prompt, nil)
+	if err != nil {
+		t.Fatalf("a %d-byte prompt must run: %v", len(prompt), err)
+	}
+	if !strings.HasSuffix(argv, "\n"+prompt+"\n") {
+		t.Errorf("the prompt must reach codex intact")
+	}
+	if _, _, err := runLaunch(t, c, LaunchSpec{SessionID: "sid-1"}, prompt+"a", nil); err == nil || !strings.Contains(err.Error(), "Argument list too long") {
+		t.Errorf("a %d-byte argument must fail the exec, got %v", maxArgLen+1, err)
+	}
+	_, err = c.BuildCommandLaunch(LaunchSpec{SessionID: "sid-1", PromptFile: "/run/p", PromptSize: maxArgLen + 1})
+	if !errors.Is(err, ErrPromptOutOfBand) {
+		t.Errorf("a %d-byte prompt must return ErrPromptOutOfBand, got %v", maxArgLen+1, err)
+	}
 }
 
 // A print-mode prompt reaches claude byte-exact on stdin: one starting with
 // "-" is not parsed as options, and one of 128 KiB or more is not refused
 // with "Argument list too long".
 func TestClaudeBuildCommandLaunch_PrintModePromptOnStdin(t *testing.T) {
-	prompts := map[string]string{
-		"version flag": "--version",
-		"list item":    "- fix the lint errors",
-		"front matter": "---\ntitle: nightly\n---\nUpdate deps\n",
-		"over 128 KiB": strings.Repeat("a", 200*1024),
-	}
-	for name, prompt := range prompts {
+	for name, prompt := range launchPrompts {
 		t.Run(name, func(t *testing.T) {
 			argv, stdin := runClaudePrintLaunch(t, prompt, nil)
 			if stdin != prompt {
@@ -244,8 +317,8 @@ func TestCodexBuildCommandLaunch_Prompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last := cmd[len(cmd)-1]; last != `"$(cat /run/p)"` {
-		t.Errorf("prompt must be the trailing positional, got %q", cmd)
+	if got := cmd[len(cmd)-2:]; got[0] != "--" || got[1] != `"$(cat /run/p)"` {
+		t.Errorf("prompt must be the trailing positional after --, got %q", cmd)
 	}
 }
 
