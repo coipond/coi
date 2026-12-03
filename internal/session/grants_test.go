@@ -59,6 +59,10 @@ func (f *fakeGrantsManager) PushFile(src, _ string) error {
 	return nil
 }
 
+func (f *fakeGrantsManager) PushFileWithOwner(src, dest string, _, _ int, _ string) error {
+	return f.PushFile(src, dest)
+}
+
 func (f *fakeGrantsManager) Chown(string, int, int) error { return nil }
 
 func TestClassifyDisks(t *testing.T) {
@@ -526,8 +530,8 @@ func TestGrantsRender_LeftoversUnchecked(t *testing.T) {
 }
 
 // setupCredentials returns only the entries actually pushed: a missing host
-// file and a failed push are left out, and on a fatal error the ones copied
-// before it are still returned.
+// file and a failed push are left out, and a failed mkdir (run before any
+// push) copies nothing.
 func TestSetupCredentials_ReturnsCopied(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string) string {

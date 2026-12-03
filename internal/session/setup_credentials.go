@@ -4,50 +4,83 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/coipond/coi/internal/container"
 )
 
-// seedHostFile copies a single host file into the container: a missing host
-// file logs and skips (the user may not have signed into that provider yet),
-// the destination directory is created (homeMkdirCmd), and the pushed file is
-// chowned to the container's code user (unless running as root) with an
-// optional chmod.
+// seedHostFile pushes a single host file into the container (pushHomeFile): a
+// missing host file logs and skips (the user may not have signed into that
+// provider yet). The caller creates the destination directory first
+// (seedDirsCmd), once for all files.
 // This is the ONE file-seeding primitive shared by the generic
 // [[credentials]] entries and the builtin tools' setupCLIConfig essential-
-// file loop, so the two copy paths cannot drift. Directory-creation failure
-// is returned (nothing can be pushed there); push/chown/chmod failures
-// degrade to warnings so one bad file doesn't kill the session. copied is
-// true when the file was pushed into the container.
-func seedHostFile(mgr container.ContainerManager, hostPath, destPath, homeDir, mode string, logger func(string)) (copied bool, err error) {
+// file loop, so the two copy paths cannot drift. A push failure degrades to a
+// warning so one bad file doesn't kill the session. It reports whether the
+// file was pushed into the container.
+func seedHostFile(mgr container.ContainerManager, hostPath, destPath, homeDir, mode string, logger func(string)) bool {
 	if _, err := os.Stat(hostPath); err != nil {
 		logger(fmt.Sprintf("  - Skipping %s (not found on host)", hostPath))
-		return false, nil
-	}
-
-	destDir := filepath.Dir(destPath)
-	if _, err := mgr.ExecCommand(homeMkdirCmd(destDir, homeDir), container.ExecCommandOptions{Capture: true}); err != nil {
-		return false, fmt.Errorf("failed to create %s: %w", destDir, err)
+		return false
 	}
 
 	logger(fmt.Sprintf("  - Copying %s -> %s", hostPath, destPath))
-	if err := mgr.PushFile(hostPath, destPath); err != nil {
+	if err := pushHomeFile(mgr, hostPath, destPath, homeDir, mode); err != nil {
 		logger(fmt.Sprintf("  - Warning: Failed to copy %s: %v", hostPath, err))
-		return false, nil
+		return false
 	}
+	return true
+}
 
-	if homeDir != "/root" {
-		if err := mgr.Chown(destPath, container.CodeUID, container.CodeUID); err != nil {
-			logger(fmt.Sprintf("  - Warning: Failed to chown %s: %v", destPath, err))
+// pushHomeFile pushes hostPath to destPath owned by the session user
+// (homeFileOwner) with mode, or the host file's mode when mode is "". The push
+// sets both, so the file is owned correctly even if setup aborts right after
+// it, with no chown or chmod exec.
+func pushHomeFile(mgr container.ContainerManager, hostPath, destPath, homeDir, mode string) error {
+	if mode == "" {
+		info, err := os.Stat(hostPath)
+		if err != nil {
+			return err
+		}
+		mode = fmt.Sprintf("%04o", info.Mode().Perm())
+	}
+	owner := homeFileOwner(homeDir)
+	return mgr.PushFileWithOwner(hostPath, destPath, owner, owner, mode)
+}
+
+// pushMergedHostFile writes merged to destPath, owned by the session user
+// with mode 0600; with no merged content, or when that write fails, it pushes
+// the host file itself (pushHomeFile). One push either way: the host file is
+// never pushed first only to be overwritten.
+func pushMergedHostFile(mgr container.ContainerManager, hostPath, destPath, homeDir string, merged []byte, logger func(string)) error {
+	if merged != nil {
+		owner := homeFileOwner(homeDir)
+		err := mgr.CreateFileWithOwner(destPath, string(merged), owner, owner, "0600")
+		if err == nil {
+			return nil
+		}
+		logger(fmt.Sprintf("Warning: Failed to write merged %s, copying the host file: %v", filepath.Base(destPath), err))
+	}
+	return pushHomeFile(mgr, hostPath, destPath, homeDir, "")
+}
+
+// seedDirsCmd is one shell command that creates dirs and the destination dirs
+// of the entries whose host file exists (homeMkdirCmd), each once.
+func seedDirsCmd(dirs []string, entries []CredentialEntry, homeDir string) string {
+	for _, e := range entries {
+		if _, err := os.Stat(e.HostPath); err == nil {
+			dirs = append(dirs, filepath.Dir(e.ContainerPath))
 		}
 	}
-
-	if mode != "" {
-		if err := mgr.ExecArgs([]string{"chmod", mode, destPath}, container.ExecCommandOptions{}); err != nil {
-			logger(fmt.Sprintf("  - Warning: Failed to chmod %s to %s: %v", destPath, mode, err))
+	seen := map[string]bool{}
+	var cmds []string
+	for _, d := range dirs {
+		if !seen[d] {
+			seen[d] = true
+			cmds = append(cmds, homeMkdirCmd(d, homeDir))
 		}
 	}
-	return true, nil
+	return strings.Join(cmds, " && ")
 }
 
 // SetupCredentials copies each configured credential entry (catalog bundle or
@@ -70,18 +103,22 @@ func SetupCredentials(mgr container.ContainerManager, homeDir string, cc *Creden
 }
 
 // setupCredentials seeds each entry and returns the ones actually copied in
-// (ContainerPath resolved to the absolute destination), even on error, so the
-// grants report lists exactly what landed.
+// (ContainerPath resolved to the absolute destination), so the grants report
+// lists exactly what landed. One exec creates every destination dir first.
 func setupCredentials(mgr container.ContainerManager, homeDir string, entries []CredentialEntry, logger func(string)) ([]CredentialEntry, error) {
-	var copied []CredentialEntry
-	for _, entry := range entries {
-		dest := credentialDestPath(entry, homeDir)
-		ok, err := seedHostFile(mgr, entry.HostPath, dest, homeDir, entry.Mode, logger)
-		if err != nil {
-			return copied, err
+	resolved := make([]CredentialEntry, len(entries))
+	for i, entry := range entries {
+		entry.ContainerPath = credentialDestPath(entry, homeDir)
+		resolved[i] = entry
+	}
+	if cmd := seedDirsCmd(nil, resolved, homeDir); cmd != "" {
+		if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true}); err != nil {
+			return nil, fmt.Errorf("failed to create credential directories: %w", err)
 		}
-		if ok {
-			entry.ContainerPath = dest
+	}
+	var copied []CredentialEntry
+	for _, entry := range resolved {
+		if seedHostFile(mgr, entry.HostPath, entry.ContainerPath, homeDir, entry.Mode, logger) {
 			copied = append(copied, entry)
 		}
 	}

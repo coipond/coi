@@ -30,6 +30,10 @@ func (f *fakeOpsManager) PushFile(src, dest string) error {
 	return f.fakeDirsManager.PushFile(src, dest)
 }
 
+func (f *fakeOpsManager) PushFileWithOwner(src, dest string, _, _ int, _ string) error {
+	return f.PushFile(src, dest)
+}
+
 // writeOmpHostFiles writes the named files into <hostDir>/agent, each holding
 // its own name.
 func writeOmpHostFiles(t *testing.T, hostDir string, names ...string) {
