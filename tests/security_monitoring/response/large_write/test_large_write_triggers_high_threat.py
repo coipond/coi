@@ -12,6 +12,7 @@ from support.monitoring import (
     get_container_state,
     get_threat_events,
     wait_for_container_running,
+    wait_for_reads_to_settle,
 )
 
 
@@ -39,8 +40,20 @@ def test_large_write_triggers_high_threat(
         proc.terminate()
         pytest.fail(f"Container {container_name} did not start")
 
-    # Wait for monitoring baseline to stabilize (15s to ensure startup I/O settles)
-    time.sleep(15)
+    # Let startup I/O finish before the write under test. The tool loading at
+    # startup (Claude Code reads its ~400 MB binary) is above the 50 MB read
+    # threshold: when that read lands after the monitor's first sample, it
+    # raises a HIGH read threat and freezes the container, and the write below
+    # would then never reach the disk. That read threat is not what this test
+    # measures, so unfreeze and let the reads settle again; a later HIGH
+    # threat is still recorded in the audit log ("logged (already paused)").
+    wait_for_reads_to_settle(container_name)
+    if get_container_state(container_name) == "Frozen":
+        subprocess.run([coi_binary, "unfreeze", container_name], check=True, timeout=30)
+        if not wait_for_container_running(container_name):
+            proc.terminate()
+            pytest.fail(f"Container {container_name} did not resume after unfreeze")
+        wait_for_reads_to_settle(container_name, min_wait=2)
 
     # Write a large file (200MB) - potential data exfiltration
     # Use bs=50M count=4 so writes clearly exceed the 50MB threshold
