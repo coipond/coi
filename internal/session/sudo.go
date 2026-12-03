@@ -53,6 +53,16 @@ func reportSudoRestore(out string, logger func(string)) {
 // effectiveDockerKeys is container.EffectiveDockerKeys, a seam for tests.
 var effectiveDockerKeys = container.EffectiveDockerKeys
 
+// dockerSudoRemedy is the refuseDockerWithoutSudo remedy for a running
+// container. A normal launch reconciles the keys on the next restart; an
+// explicit --container never does.
+func dockerSudoRemedy(containerName string, explicit bool) string {
+	if explicit {
+		return fmt.Sprintf("stop it (coi container stop %s) and turn the listed keys off on it (incus config set %s <key>=false, or 1024 for ip_unprivileged_port_start) or in the Incus profile that sets them, or launch without --container", containerName, containerName)
+	}
+	return fmt.Sprintf("stop it (coi container stop %s) and launch again", containerName)
+}
+
 // refuseDockerWithoutSudo fails a no-sudo session that would use a container
 // coi does not reconcile (a running one, or a stopped one named with
 // --container) while it is still set up for Docker: the docker socket (group

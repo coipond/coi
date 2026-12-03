@@ -13,7 +13,7 @@ import (
 //
 //	coi_s_<ip>  static  — literal IPs and CIDRs from allowed_domains. Permanent.
 //	coi_d_<ip>  dynamic — addresses learned from DNS answers Coi itself served.
-//	                      Each element carries a timeout.
+//	                      Permanent (see dynamicElementLifetimeInterval).
 //
 // Four rules reference the sets (an L4 rule and a rate-limited ICMP rule per
 // set) and never change for the life of the container. Updating the allowlist
@@ -25,11 +25,13 @@ import (
 // handle had been deleted, one sudo-nft exec at a time. With sets there are no
 // rules to swap — an added element takes effect atomically, immediately.
 //
-// Dynamic elements carry a timeout rather than being replaced wholesale so that
-// an address rotating out of DNS keeps working for a grace period. Large cloud
-// frontends (every Google API endpoint, for instance) round-robin over a pool
-// far bigger than any single answer, so a strict replace would keep evicting
-// addresses that are still perfectly live and still in use by an open session.
+// The refresher only adds dynamic elements, never replaces the set, so that
+// an address rotating out of DNS keeps working. Large cloud frontends (every
+// Google API endpoint, for instance) round-robin over a pool far bigger than
+// any single answer, so a strict replace would keep evicting addresses that
+// are still perfectly live and still in use by an open session. The constants
+// below apply only to a finite lifetime. A new allowlist setup for the
+// container still deletes the sets and rebuilds them from a fresh resolution.
 const (
 	// dnsElementGrace is the safety margin an element is given ON TOP OF the
 	// refresh interval, so it never expires in the gap before the refresher

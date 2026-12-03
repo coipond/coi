@@ -76,9 +76,11 @@ func (c *Collector) currentAllowedCIDRs() []string {
 }
 
 // keepPermittedFlows clears the allowlist flag on a flow the previous poll did
-// not flag. Its address can leave the dynamic nft set (element timeout) while
-// the firewall keeps the flow open (ct state established), so that is not a
-// violation. A new flow to the same address has a new key and is still flagged.
+// not flag. DNS-learned elements never time out, but a new firewall setup for
+// the running container rebuilds the dynamic nft set from a fresh resolution,
+// so an address the name no longer returns leaves the set while the firewall
+// keeps the flow open (ct state established). That is not a violation. A new
+// flow to the same address has a new key and is still flagged.
 func (c *Collector) keepPermittedFlows(stats *NetworkStats) {
 	permitted := make(map[string]bool, len(stats.Connections))
 	for i := range stats.Connections {

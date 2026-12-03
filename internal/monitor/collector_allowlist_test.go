@@ -57,8 +57,8 @@ func TestCollector_KeepPermittedFlows(t *testing.T) {
 		t.Fatalf("allowlisted flow flagged: %+v", got.Connections)
 	}
 
-	expired := []string{"1.1.1.1/32"}
-	got := poll(c, expired, held, fresh)
+	removed := []string{"1.1.1.1/32"}
+	got := poll(c, removed, held, fresh)
 	if got.SuspiciousCount != 1 || got.Connections[0].Suspicious || !got.Connections[1].Suspicious {
 		t.Fatalf("want only the new flow flagged, got %+v", got.Connections)
 	}
@@ -66,7 +66,7 @@ func TestCollector_KeepPermittedFlows(t *testing.T) {
 	// Closing states keep the exemption: the flow is the same. The new flow,
 	// flagged on the previous poll too, never becomes permitted.
 	held.State = "TIME_WAIT"
-	if got := poll(c, expired, held, fresh); got.SuspiciousCount != 1 || got.Connections[0].Suspicious {
+	if got := poll(c, removed, held, fresh); got.SuspiciousCount != 1 || got.Connections[0].Suspicious {
 		t.Errorf("want only the new flow flagged, got %+v", got.Connections)
 	}
 
@@ -86,14 +86,14 @@ func TestCollector_KeepPermittedFlows(t *testing.T) {
 	// A C2 port is still flagged.
 	c2 := Connection{Protocol: "tcp", LocalAddr: "10.0.0.2:40002", RemoteAddr: "2.2.2.2:4444", State: "ESTABLISHED"}
 	poll(c, []string{"2.2.2.2/32"}, c2)
-	if got := poll(c, expired, c2); got.SuspiciousCount != 1 {
+	if got := poll(c, removed, c2); got.SuspiciousCount != 1 {
 		t.Errorf("C2 port flow must stay flagged: %+v", got.Connections)
 	}
 
 	// A flow gone for one poll loses its exemption.
 	poll(c, []string{"2.2.2.2/32"}, held)
-	poll(c, expired)
-	if got := poll(c, expired, held); got.SuspiciousCount != 1 {
+	poll(c, removed)
+	if got := poll(c, removed, held); got.SuspiciousCount != 1 {
 		t.Errorf("reused flow after a gap must be flagged: %+v", got.Connections)
 	}
 }
