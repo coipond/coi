@@ -51,7 +51,7 @@ func TestSetupCredentials_OneMkdirExec(t *testing.T) {
 	if strings.Contains(calls[0], ".absent-dir") {
 		t.Errorf("call 0 = %q makes the dir of an absent host file", calls[0])
 	}
-	heal := fmt.Sprintf("if [ -e '/home/code/.config/tool/token' ]; then chown -R %[1]d:%[1]d '/home/code/.config/tool/token' && chmod '0600' '/home/code/.config/tool/token' || exit 1; fi", container.CodeUID)
+	heal := fmt.Sprintf("if [ -e '/home/code/.config/tool/token' ]; then { chown -R %[1]d:%[1]d '/home/code/.config/tool/token' && chmod '0600' '/home/code/.config/tool/token'; } 2>/dev/null || echo 'coi:heal-failed /home/code/.config/tool/token'; fi", container.CodeUID)
 	if !strings.Contains(calls[0], heal) {
 		t.Errorf("call 0 = %q, want it to fix an existing destination: %q", calls[0], heal)
 	}
@@ -73,6 +73,42 @@ func TestSetupCredentials_NoHostFiles(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(logPath); len(b) != 0 {
 		t.Errorf("incus calls = %q, want none", b)
+	}
+}
+
+// TestSetupCredentials_HealFailureWarns: an existing destination whose owner
+// cannot be fixed is a warning for that file; the exec does not fail and
+// every entry is still copied.
+func TestSetupCredentials_HealFailureWarns(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "chown"), []byte("#!/bin/sh\ncase \"$*\" in *bad*) echo denied >&2; exit 1;; esac\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	hostDir, home := t.TempDir(), t.TempDir()
+	var entries []CredentialEntry
+	for _, name := range []string{"good", "bad"} {
+		p := filepath.Join(hostDir, name)
+		if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, CredentialEntry{HostPath: p, ContainerPath: name})
+	}
+	if err := os.WriteFile(filepath.Join(home, "bad"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	copied, err := setupCredentials(fakeShellManager{}, home, entries, func(s string) { logs = append(logs, s) })
+	if err != nil || len(copied) != 2 {
+		t.Fatalf("setupCredentials: copied = %+v, err = %v, want both copied", copied, err)
+	}
+	want := "  - Warning: Failed to set owner or mode of existing " + filepath.Join(home, "bad")
+	if !strings.Contains(strings.Join(logs, "\n"), want) {
+		t.Errorf("logs = %q, want %q", logs, want)
+	}
+	if got, _ := os.ReadFile(filepath.Join(home, "good")); string(got) != "good" {
+		t.Errorf("good = %q, want it copied", got)
 	}
 }
 

@@ -98,9 +98,26 @@ func joinCmds(cmds []string) string {
 // healExistingCmd is a shell command that gives path, when it exists, the
 // session user as owner (chown -R, unless the home is /root) and mode (when
 // set): what a push gives a file it creates, but not one that is already
-// there. It succeeds when path does not exist; "" when there is no path or
-// nothing to set.
+// there. It succeeds when path does not exist and fails the script when the
+// fix fails; "" when there is no path or nothing to set.
 func healExistingCmd(path, homeDir, mode string) string {
+	return healCmd(path, homeDir, mode, false)
+}
+
+// healFailedMarker starts each line healOrWarnCmd prints for a path it could
+// not fix, followed by the path.
+const healFailedMarker = "coi:heal-failed "
+
+// healOrWarnCmd is healExistingCmd that does not fail the script: a path it
+// cannot fix (EPERM on a read-only mount, an immutable file) prints a
+// healFailedMarker line instead (healFailures), so one bad file does not stop
+// the others.
+func healOrWarnCmd(path, homeDir, mode string) string {
+	return healCmd(path, homeDir, mode, true)
+}
+
+// healCmd is the command of healExistingCmd and, with warn, healOrWarnCmd.
+func healCmd(path, homeDir, mode string, warn bool) string {
 	if path == "" {
 		return ""
 	}
@@ -115,7 +132,22 @@ func healExistingCmd(path, homeDir, mode string) string {
 	if len(fix) == 0 {
 		return ""
 	}
+	if warn {
+		return fmt.Sprintf("if [ -e %s ]; then { %s; } 2>/dev/null || echo %s; fi",
+			p, strings.Join(fix, " && "), shellEscape(healFailedMarker+path))
+	}
 	return fmt.Sprintf("if [ -e %s ]; then %s || exit 1; fi", p, strings.Join(fix, " && "))
+}
+
+// healFailures returns the paths healOrWarnCmd reported in out.
+func healFailures(out string) []string {
+	var paths []string
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(line, healFailedMarker); ok {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 // SetupCredentials copies each configured credential entry (catalog bundle or
@@ -142,6 +174,8 @@ func SetupCredentials(mgr container.ContainerManager, homeDir string, cc *Creden
 // lists exactly what landed. One exec first creates every destination dir and
 // fixes the owner and mode of destinations that already exist (a refresh on
 // --resume or a reused container), so the pushes need no exec of their own.
+// Only a failed mkdir fails it: a destination it cannot fix is a warning, and
+// every file is still pushed.
 func setupCredentials(mgr container.ContainerManager, homeDir string, entries []CredentialEntry, logger func(string)) ([]CredentialEntry, error) {
 	resolved := make([]CredentialEntry, len(entries))
 	for i, entry := range entries {
@@ -151,12 +185,16 @@ func setupCredentials(mgr container.ContainerManager, homeDir string, entries []
 	cmds := []string{seedDirsCmd(nil, resolved, homeDir)}
 	for _, entry := range resolved {
 		if _, err := os.Stat(entry.HostPath); err == nil {
-			cmds = append(cmds, healExistingCmd(entry.ContainerPath, homeDir, entry.Mode))
+			cmds = append(cmds, healOrWarnCmd(entry.ContainerPath, homeDir, entry.Mode))
 		}
 	}
 	if cmd := joinCmds(cmds); cmd != "" {
-		if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true}); err != nil {
+		out, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true})
+		if err != nil {
 			return nil, fmt.Errorf("failed to create credential directories: %w", err)
+		}
+		for _, p := range healFailures(out) {
+			logger(fmt.Sprintf("  - Warning: Failed to set owner or mode of existing %s", p))
 		}
 	}
 	var copied []CredentialEntry
