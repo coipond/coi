@@ -35,7 +35,30 @@ func ValidateNetworkHosts(hosts []HostEntry) error {
 
 // ShellConfig contains shell session configuration
 type ShellConfig struct {
-	UseTmux *bool `toml:"use_tmux"` // Use tmux for session management (default: true)
+	Tmux TmuxConfig `toml:"tmux"`
+}
+
+// TmuxConfig is [shell.tmux]: how coi runs the tool's tmux session.
+type TmuxConfig struct {
+	// Enabled runs the tool inside a tmux session (default: true).
+	Enabled *bool `toml:"enabled"`
+	// RightClickMenu keeps tmux's right-click menu (split, swap, kill,
+	// zoom...) in the tool's tmux session (default: false). Off, coi unbinds
+	// it: a right-click goes to a program that tracks the mouse and otherwise
+	// does nothing. Mouse mode stays on either way, so the wheel scrolls.
+	RightClickMenu *bool `toml:"right_click_menu"`
+}
+
+// TmuxEnabled reports the effective [shell.tmux] enabled: true unless it is
+// set to false.
+func (s ShellConfig) TmuxEnabled() bool {
+	return s.Tmux.Enabled == nil || *s.Tmux.Enabled
+}
+
+// TmuxRightClickMenuEnabled reports the effective [shell.tmux]
+// right_click_menu: false unless it is set to true.
+func (s ShellConfig) TmuxRightClickMenuEnabled() bool {
+	return s.Tmux.RightClickMenu != nil && *s.Tmux.RightClickMenu
 }
 
 // DetectionConfig holds source URLs and local directories for threat-detection databases.

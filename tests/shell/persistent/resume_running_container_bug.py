@@ -178,12 +178,12 @@ def test_resume_running_container_succeeds(coi_binary, cleanup_containers, works
     # Phase 3: Resume — should reuse running container (currently fails)  #
     # ------------------------------------------------------------------ #
 
-    # Run with [shell] use_tmux = false so it runs directly (no tmux detach;
-    # the --tmux flag was removed — tmux mode is config-driven).
+    # Run with [shell.tmux] enabled = false so it runs directly (no tmux
+    # detach; tmux mode is config-driven).
     # The bug causes an immediate error exit; a successful resume would start
     # an interactive session that we'd then kill via timeout.
     with (Path(workspace_dir) / ".coi" / "config.toml").open("a") as f:
-        f.write("\n[shell]\nuse_tmux = false\n")
+        f.write("\n[shell.tmux]\nenabled = false\n")
     proc = subprocess.Popen(
         [coi_binary, "shell", f"--resume={session_id}"],
         stdin=subprocess.PIPE,

@@ -233,7 +233,7 @@ def test_full_profile_is_valid(validator):
             },
         },
         "timezone": {"mode": "fixed", "name": "Europe/Warsaw"},
-        "shell": {"use_tmux": True},
+        "shell": {"tmux": {"enabled": True, "right_click_menu": False}},
     }
     validator.validate(profile)
 
@@ -441,7 +441,8 @@ def test_unknown_key_in_nested_section_rejected(validator, profile):
         {"network": {"allow_local_network_access": 1}},
         {"limits": {"runtime": {"auto_stop": "true"}}},
         {"limits": {"runtime": {"stop_graceful": 0}}},
-        {"shell": {"use_tmux": "yes"}},
+        {"shell": {"tmux": {"enabled": "yes"}}},
+        {"shell": {"tmux": {"right_click_menu": 1}}},
         {"mounts": [{"host": "~/x", "container": "/x", "readonly": "true"}]},
         # Integers expected — strings/booleans supplied
         {"limits": {"cpu": {"priority": "5"}}},

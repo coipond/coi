@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,77 +64,6 @@ func TestDetectRunScript_DirectoryIsError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "directory") {
 		t.Errorf("error should mention directory, got: %v", err)
-	}
-}
-
-func TestRemovedFlagHint_ImageAndPersistent(t *testing.T) {
-	for _, flag := range []string{"--image", "--persistent"} {
-		err := removedFlagHint(nil, errors.New("unknown flag: "+flag))
-		if err == nil {
-			t.Fatalf("%s: want non-nil error", flag)
-		}
-		msg := err.Error()
-		if !strings.Contains(msg, "flag was removed") || !strings.Contains(msg, "[container]") {
-			t.Errorf("%s: want migration hint pointing at [container] config, got: %s", flag, msg)
-		}
-	}
-}
-
-func TestRemovedFlagHint_OtherFlagsUntouched(t *testing.T) {
-	orig := errors.New("unknown flag: --bogus")
-	err := removedFlagHint(nil, orig)
-	if err != orig {
-		t.Errorf("unrelated flag errors must pass through unchanged, got: %v", err)
-	}
-	if removedFlagHint(nil, nil) != nil {
-		t.Error("nil error must stay nil")
-	}
-}
-
-func TestRemovedFlagHint_NoFalsePositiveOnPrefixCollision(t *testing.T) {
-	// Regression: substring matching told users "--image was removed" for
-	// flags that merely share the prefix. Exact-token matching must pass
-	// these through unchanged.
-	for _, flag := range []string{
-		"--images", "--image-tag", "--imagestore",
-		"--persistent-home", "--persistently",
-		"--tmux-session", "--tooling", "--timeouts", "--compression-level",
-	} {
-		orig := errors.New("unknown flag: " + flag)
-		if err := removedFlagHint(nil, orig); err != orig {
-			t.Errorf("%s: must NOT trigger the migration hint, got: %v", flag, err)
-		}
-	}
-	// But the exact tokens (with typical message shapes) still do.
-	for _, msg := range []string{
-		"unknown flag: --image",
-		"unknown flag: --persistent",
-		"unknown flag: --tmux",
-		"unknown flag: --tool",
-		"unknown flag: --compression",
-		"unknown flag: --timeout",
-		"flag needs an argument: --image",
-	} {
-		if err := removedFlagHint(nil, errors.New(msg)); err.Error() == msg {
-			t.Errorf("%q: expected the migration hint to be appended", msg)
-		}
-	}
-}
-
-func TestRemovedFlagHint_PointsAtTheRightConfigKey(t *testing.T) {
-	cases := map[string]string{
-		"--tmux":        "[shell] use_tmux",
-		"--tool":        "[tool] name",
-		"--compression": "[container.build] compression",
-		"--timeout":     "[container] shutdown_timeout",
-		"--image":       "[container] image",
-		"--persistent":  "[container] persistent",
-	}
-	for flag, want := range cases {
-		err := removedFlagHint(nil, errors.New("unknown flag: "+flag))
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: hint must point at %q, got: %v", flag, want, err)
-		}
 	}
 }
 

@@ -27,7 +27,7 @@ type shellState struct {
 	absWorkspace string
 
 	// After validate-env
-	useTmux bool // determined from [shell] use_tmux config (default true)
+	useTmux bool // determined from [shell.tmux] enabled config (default true)
 
 	// After configure-session
 	sessionID    string
@@ -127,18 +127,15 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 	}
 }
 
-// validateEnvPhase determines the effective tmux mode ([shell] use_tmux,
+// validateEnvPhase determines the effective tmux mode ([shell.tmux] enabled,
 // default true) and verifies that Incus is available and at the minimum
 // required version.
 func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "validate-env",
 		RunFn: func(_ context.Context) (session.Teardown, error) {
-			// Tmux mode is config-driven: [shell] use_tmux (default true).
-			s.useTmux = true
-			if a.cfg.Shell.UseTmux != nil {
-				s.useTmux = *a.cfg.Shell.UseTmux
-			}
+			// Tmux mode is config-driven: [shell.tmux] enabled (default true).
+			s.useTmux = a.cfg.Shell.TmuxEnabled()
 
 			// Both are independent incus round trips: run them side by side.
 			versionErr := make(chan error, 1)

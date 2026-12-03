@@ -91,7 +91,7 @@ func TestStarterConfigCoversAllSections(t *testing.T) {
 		"[container]", "[defaults]", "[paths]", "[incus]", "[network]",
 		"[tool]", "[git]", "[ssh]", "[security]", "[limits.cpu]",
 		"[limits.memory]", "[limits.disk]", "[limits.runtime]",
-		"[monitoring]", "[shell]", "[timezone]", "[detection]",
+		"[monitoring]", "[shell.tmux]", "[timezone]", "[detection]",
 	}
 	for _, s := range sections {
 		if !strings.Contains(text, s) {

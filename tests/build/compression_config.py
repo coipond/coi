@@ -6,7 +6,7 @@ config/profiles, not flags).
 Currently covered:
 - the default-image path is covered by unit tests (see the note below)
 - coi build --profile <name> with compression in the profile's build section
-- the removed --compression flag fails with the config migration hint
+- the removed --compression flag fails as an unknown flag
 """
 
 import subprocess
@@ -98,7 +98,7 @@ echo "Custom build completed" > /tmp/build_marker.txt
 
 
 def test_build_compression_flag_removed(coi_binary):
-    """The removed --compression flag fails with the config migration hint."""
+    """The removed --compression flag fails as an unknown flag."""
     result = subprocess.run(
         [coi_binary, "build", "--compression", "none"],
         capture_output=True,
@@ -106,7 +106,6 @@ def test_build_compression_flag_removed(coi_binary):
         timeout=30,
     )
     assert result.returncode != 0, "removed --compression flag must fail"
-    assert "flag was removed" in result.stderr, f"want migration hint, got:\n{result.stderr}"
-    assert "[container.build] compression" in result.stderr, (
-        f"hint must point at the build config key, got:\n{result.stderr}"
+    assert "unknown flag: --compression" in result.stderr, (
+        f"want unknown-flag error, got:\n{result.stderr}"
     )

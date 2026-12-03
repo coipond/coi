@@ -238,8 +238,9 @@
 # dns_query_threshold = 100
 # log_dns_queries = true
 
-[shell]
-# use_tmux = true                # run the tool inside a tmux session
+[shell.tmux]
+# enabled = true                 # run the tool inside a tmux session
+# right_click_menu = false       # true: right-click opens tmux's menu (split, swap, kill, zoom...)
 
 [timezone]
 # mode = "host"                  # host | fixed | utc
