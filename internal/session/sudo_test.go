@@ -155,7 +155,7 @@ func (runningFake) ListDevices() ([]string, error) { return nil, nil }
 
 // A no-sudo session refuses to attach to a running container that still has
 // Docker (nesting), also with an explicit --container, whose remedy also
-// unsets the keys; with sudo, or without Docker, the attach goes ahead.
+// turns the keys off; with sudo, or without Docker, the attach goes ahead.
 func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 	orig := effectiveDockerKeys
 	t.Cleanup(func() { effectiveDockerKeys = orig })
@@ -179,8 +179,9 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 	violations = []string{"security.nesting=true"}
 	_, err := newState(true).phaseReconcileExisting(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") ||
-		!strings.Contains(err.Error(), "coi container stop c1") || !strings.Contains(err.Error(), "incus config unset c1") {
-		t.Errorf("want a refusal naming nesting, coi container stop and the unset, got %v", err)
+		!strings.Contains(err.Error(), "coi container stop c1") || !strings.Contains(err.Error(), "incus config set c1 <key>=false") ||
+		!strings.Contains(err.Error(), "Incus profile") {
+		t.Errorf("want a refusal naming nesting, coi container stop and turning the keys off, got %v", err)
 	}
 
 	ws := t.TempDir()

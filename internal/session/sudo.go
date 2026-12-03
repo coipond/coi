@@ -58,7 +58,7 @@ var effectiveDockerKeys = container.EffectiveDockerKeys
 // explicit --container never does.
 func dockerSudoRemedy(containerName string, explicit bool) string {
 	if explicit {
-		return fmt.Sprintf("stop it (coi container stop %s) and unset the listed keys (incus config unset %s <key>), or launch without --container", containerName, containerName)
+		return fmt.Sprintf("stop it (coi container stop %s) and turn the listed keys off on it (incus config set %s <key>=false, or 1024 for ip_unprivileged_port_start) or in the Incus profile that sets them, or launch without --container", containerName, containerName)
 	}
 	return fmt.Sprintf("stop it (coi container stop %s) and launch again", containerName)
 }
