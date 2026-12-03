@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -59,5 +60,35 @@ func TestMonitorEgressPermits_NoIPDoesNotWait(t *testing.T) {
 	}
 	if n := strings.Count(string(data), "\n"); n != 1 {
 		t.Fatalf("want one incus call, got %d:\n%s", n, data)
+	}
+}
+
+// fakeEgressPermits records how coi monitor readies its permit rules.
+type fakeEgressPermits struct {
+	refreshed, started int
+}
+
+func (f *fakeEgressPermits) Refresh() { f.refreshed++ }
+
+func (f *fakeEgressPermits) Start(context.Context, time.Duration) { f.started++ }
+
+func (f *fakeEgressPermits) Permits(_, ip string, _ int) bool { return ip == "10.0.0.20" }
+
+// A one-shot coi monitor reads the permit rules before it collects; watch mode
+// leaves the first read to Start. Either way the check is the permits' own.
+func TestMonitorPermitted_ReadsRules(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		f := &fakeEgressPermits{}
+		permitted := monitorPermitted(t.Context(), f, watch)
+		wantRefreshed, wantStarted := 1, 0
+		if watch {
+			wantRefreshed, wantStarted = 0, 1
+		}
+		if f.refreshed != wantRefreshed || f.started != wantStarted {
+			t.Errorf("watch=%t: refreshed %d, started %d; want %d, %d", watch, f.refreshed, f.started, wantRefreshed, wantStarted)
+		}
+		if permitted == nil || !permitted("udp", "10.0.0.20", 8080) || permitted("udp", "10.0.0.1", 8080) {
+			t.Errorf("watch=%t: permitted is not the permits' check", watch)
+		}
 	}
 }

@@ -95,18 +95,12 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 		allowedCIDRs = []string{}
 	}
 
-	// Rate an attempt the firewall rejects as the session monitor does: read
-	// its rules before a one-shot collection, and in watch mode keep them fresh.
+	// Rate an attempt the firewall rejects as the session monitor does.
 	var permitted monitor.PermittedDestinationFunc
 	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
-		if monitorWatch > 0 {
-			pctx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			permits.Start(pctx, 5*time.Second)
-		} else {
-			permits.Refresh()
-		}
-		permitted = permits.Permits
+		pctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		permitted = monitorPermitted(pctx, permits, monitorWatch > 0)
 	}
 
 	collector := newMonitorCollector(containerName, allowedCIDRs, permitted)
@@ -138,6 +132,24 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// egressPermitSource is the part of network.EgressPermits coi monitor uses.
+type egressPermitSource interface {
+	Refresh()
+	Start(ctx context.Context, interval time.Duration)
+	Permits(proto, ip string, port int) bool
+}
+
+// monitorPermitted readies permits for coi monitor: their rules are read now
+// for a one-shot collection, or kept fresh until ctx is done in watch mode.
+func monitorPermitted(ctx context.Context, permits egressPermitSource, watch bool) monitor.PermittedDestinationFunc {
+	if watch {
+		permits.Start(ctx, 5*time.Second)
+	} else {
+		permits.Refresh()
+	}
+	return permits.Permits
 }
 
 // monitorContainerIP looks up the container's IPv4 once, without waiting for a

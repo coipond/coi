@@ -395,3 +395,23 @@ func TestResponderPrunesExpiredAlerts(t *testing.T) {
 		t.Fatalf("want only the new alert kept, got %d keys, %d queued", len(responder.recentThreats), len(responder.alertQueue))
 	}
 }
+
+// Pruning keeps the alerts inside the dedupe window: A, B, A alerts twice, and
+// the second A is deduplicated.
+func TestResponderDeduplicationKeptWithPruning(t *testing.T) {
+	var alerted []string
+	responder := NewResponder("test-container", false, false, nil, func(threat ThreatEvent) {
+		alerted = append(alerted, threat.Title)
+	})
+	responder.dedupeWindow = time.Hour
+
+	for _, title := range []string{"A", "B", "A"} {
+		threat := ThreatEvent{Timestamp: time.Now(), Level: ThreatLevelWarning, Category: "network", Title: title}
+		if err := responder.Handle(context.Background(), threat); err != nil {
+			t.Fatalf("Handle failed: %v", err)
+		}
+	}
+	if len(alerted) != 2 || alerted[0] != "A" || alerted[1] != "B" {
+		t.Fatalf("want alerts A, B, got %v", alerted)
+	}
+}
