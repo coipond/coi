@@ -100,17 +100,26 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 // monitors consult it in either enforcing mode, so it is not built in open mode.
 // The rules are refreshed in the background until the returned stop is called.
 func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, func()) {
-	if a.cfg.Network.Mode == config.NetworkModeOpen {
+	permits := a.newEgressPermits(containerName)
+	if permits == nil {
 		return nil, func() {}
 	}
-	containerIP, err := network.GetContainerIP(containerName)
-	if err != nil || containerIP == "" {
-		return nil, func() {}
-	}
-	permits := network.NewEgressPermits(containerIP, a.cfg.Network.Hosts, a.cfg.Network.AllowedPorts)
 	pctx, cancel := context.WithCancel(ctx)
 	permits.Start(pctx, 5*time.Second)
 	return permits.Permits, cancel
+}
+
+// newEgressPermits returns the firewall-permit checker of containerName, or nil
+// in open mode or when the container has no IP.
+func (a *App) newEgressPermits(containerName string) *network.EgressPermits {
+	if a.cfg.Network.Mode == config.NetworkModeOpen {
+		return nil
+	}
+	containerIP, err := network.GetContainerIP(containerName)
+	if err != nil || containerIP == "" {
+		return nil
+	}
+	return network.NewEgressPermits(containerIP, a.cfg.Network.Hosts, a.cfg.Network.AllowedPorts)
 }
 
 // startExplicitPortPermits returns the check both monitors share for "did the

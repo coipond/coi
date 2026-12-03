@@ -94,10 +94,21 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 		allowedCIDRs = []string{}
 	}
 
-	// Create collector
-	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
-	detector := monitor.NewDetector(a.cfg.Monitoring.FileReadThresholdMB, a.cfg.Monitoring.FileReadRateMBPerSec).
-		WithReverseShellOneLinerPolicy(config.StringVal(a.cfg.Monitoring.ReverseShellOneLiners))
+	// Rate an attempt the firewall rejects as the session monitor does: read
+	// its rules before the first collection, and in watch mode keep them fresh.
+	var permitted monitor.PermittedDestinationFunc
+	if permits := a.newEgressPermits(containerName); permits != nil {
+		permits.Refresh()
+		if monitorWatch > 0 {
+			pctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			permits.Start(pctx, 5*time.Second)
+		}
+		permitted = permits.Permits
+	}
+
+	collector := newMonitorCollector(containerName, allowedCIDRs, permitted)
+	detector := newMonitorDetector(a.cfg)
 
 	// Watch mode or one-shot
 	if monitorWatch > 0 {
@@ -125,6 +136,22 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// newMonitorCollector builds the collector of coi monitor. permitted (nil:
+// no verdict) marks the connections the firewall rejects.
+func newMonitorCollector(containerName string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc) *monitor.Collector {
+	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
+	collector.SetPermittedDestination(permitted)
+	return collector
+}
+
+// newMonitorDetector builds the detector of coi monitor from cfg's
+// [monitoring] settings.
+func newMonitorDetector(cfg *config.Config) *monitor.Detector {
+	return monitor.NewDetector(cfg.Monitoring.FileReadThresholdMB, cfg.Monitoring.FileReadRateMBPerSec).
+		WithReverseShellOneLinerPolicy(config.StringVal(cfg.Monitoring.ReverseShellOneLiners)).
+		WithRejectedBurst(cfg.Monitoring.RejectedBurstThreshold, time.Duration(cfg.Monitoring.RejectedBurstWindowSec)*time.Second)
 }
 
 // resolveMonitorContainer resolves the container name using the following strategy:
