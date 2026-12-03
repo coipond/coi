@@ -40,6 +40,10 @@ func (f *fakeDirsManager) PushFile(src, dest string) error {
 	return f.fakeAutoCtxManager.PushFile(src, dest)
 }
 
+func (f *fakeDirsManager) PushFileWithOwner(src, dest string, _, _ int, _ string) error {
+	return f.PushFile(src, dest)
+}
+
 // TestInjectCredentials_Goose_CreatesTokenSubdir verifies that on resume a host
 // token in a subdir the saved session lacks (the user signed in after the last
 // session) is pushed, not skipped.

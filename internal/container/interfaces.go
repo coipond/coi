@@ -40,6 +40,7 @@ type ContainerFiles interface {
 	GetWorkspacePath() string
 	GetWorkspaceSource() string
 	PushFile(source, destination string) error
+	PushFileWithOwner(source, destination string, uid, gid int, mode string) error
 	PullFile(containerPath, localPath string) error
 	PullDirectory(containerPath, localPath string) error
 	PushDirectory(localPath, containerPath string) error

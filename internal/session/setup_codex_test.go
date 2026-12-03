@@ -40,6 +40,10 @@ func (f *fakeCodexSetupManager) CreateFile(path, content string) error {
 	return f.fakeAutoCtxManager.CreateFile(path, content)
 }
 
+func (f *fakeCodexSetupManager) CreateFileWithOwner(path, content string, _, _ int, _ string) error {
+	return f.CreateFile(path, content)
+}
+
 func toolWithConfigDirFiles(t *testing.T, name string) tool.ToolWithConfigDirFiles {
 	t.Helper()
 	c, err := tool.Get(name)

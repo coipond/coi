@@ -96,6 +96,10 @@ func (f *fakeAutoCtxManager) PushFile(src, dest string) error {
 	return nil
 }
 
+func (f *fakeAutoCtxManager) PushFileWithOwner(src, dest string, _, _ int, _ string) error {
+	return f.PushFile(src, dest)
+}
+
 func (f *fakeAutoCtxManager) Chown(_ string, _, _ int) error { return nil }
 
 // fakeAutoCtxTool implements tool.ToolWithAutoContextFile with Claude's

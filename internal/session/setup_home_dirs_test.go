@@ -74,8 +74,16 @@ func (fakeShellManager) PushFile(src, dest string) error {
 	return os.WriteFile(dest, data, 0o600)
 }
 
+func (f fakeShellManager) PushFileWithOwner(src, dest string, _, _ int, _ string) error {
+	return f.PushFile(src, dest)
+}
+
 func (fakeShellManager) CreateFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+func (f fakeShellManager) CreateFileWithOwner(path, content string, _, _ int, _ string) error {
+	return f.CreateFile(path, content)
 }
 
 func (fakeShellManager) Chown(string, int, int) error { return nil }
@@ -101,7 +109,8 @@ func TestSeedHostFile_ChownsCreatedDirs(t *testing.T) {
 
 // TestSetupCLIConfig_ChownsCreatedConfigDir: claude seeded from a host
 // ~/.claude without ~/.claude.json, into an image without ~/.claude, must not
-// leave a root-owned ~/.claude (that branch has no recursive chown).
+// leave a root-owned ~/.claude: the created dir is chowned, then the recursive
+// chown of what it holds runs in the same exec.
 func TestSetupCLIConfig_ChownsCreatedConfigDir(t *testing.T) {
 	home := t.TempDir()
 	hostDir := filepath.Join(t.TempDir(), ".claude")
@@ -116,7 +125,14 @@ func TestSetupCLIConfig_ChownsCreatedConfigDir(t *testing.T) {
 	if _, err := setupCLIConfig(fakeShellManager{}, hostDir, home, toolWithConfigDirFiles(t, "claude"), func(string) {}); err != nil {
 		t.Fatalf("setupCLIConfig: %v", err)
 	}
-	assertChownCalls(t, logPath, filepath.Join(home, ".claude"))
+	dir := filepath.Join(home, ".claude")
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("chown never ran: %v", err)
+	}
+	if want := fmt.Sprintf("%[1]d:%[1]d %[2]s\n-R %[1]d:%[1]d %[2]s\n", container.CodeUID, dir); string(log) != want {
+		t.Errorf("chown calls = %q, want %q", log, want)
+	}
 }
 
 // TestHomeMkdirCmd_ExplicitOwner: each dir HomeMkdirCmd creates goes to the

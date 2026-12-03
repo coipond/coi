@@ -94,6 +94,9 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 		}
 	}
 	madeDirs := map[string]bool{stateDir: len(stale[stateDir]) == 0}
+	sandboxSettings := tcf.GetSandboxSettings()
+	settingsPath := filepath.Join(stateDir, tcf.SandboxSettingsFileName())
+	var settingsFile *CredentialEntry
 	// Copy essential config files from host — only those that exist on host
 	for _, f := range essentialFiles {
 		if hostCLIConfigPath == "" {
@@ -114,7 +117,12 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 				}
 				madeDirs[dir] = true
 			}
-			if err := mgr.PushFile(f.HostPath, f.ContainerPath); err != nil {
+			if len(sandboxSettings) > 0 && f.ContainerPath == settingsPath {
+				// Pushed once below, merged with the sandbox settings.
+				settingsFile = &f
+				continue
+			}
+			if err := pushHomeFile(mgr, f.HostPath, f.ContainerPath, homeDir, ""); err != nil {
 				logger(fmt.Sprintf("  - Warning: Failed to copy %s: %v", filepath.Base(f.ContainerPath), err))
 			} else {
 				copied = append(copied, f)
@@ -123,15 +131,18 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 	}
 
 	// Inject sandbox settings into the tool's sandbox target file
-	sandboxSettings := tcf.GetSandboxSettings()
 	if len(sandboxSettings) > 0 {
 		sandboxTarget := tcf.SandboxSettingsFileName()
-		settingsPath := filepath.Join(stateDir, sandboxTarget)
 		logger(fmt.Sprintf("Refreshing sandbox settings in %s...", sandboxTarget))
 
-		// Read existing file from container (may have been modified in-container)
+		// The host file when there is one, else the container's (may have been
+		// modified in-container)
 		var existingContent []byte
-		if content, err := readContainerFile(mgr, settingsPath); err == nil {
+		if settingsFile != nil {
+			if content, err := os.ReadFile(settingsFile.HostPath); err == nil {
+				existingContent = content
+			}
+		} else if content, err := readContainerFile(mgr, settingsPath); err == nil {
 			existingContent = content
 		}
 
@@ -141,8 +152,20 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 		}
 		if err != nil {
 			logger(fmt.Sprintf("Warning: Failed to merge sandbox settings: %v", err))
-		} else if err := mgr.CreateFile(settingsPath, string(merged)); err != nil {
-			logger(fmt.Sprintf("Warning: Failed to write %s: %v", sandboxTarget, err))
+			merged = nil
+		}
+		switch {
+		case settingsFile != nil:
+			if err := pushMergedHostFile(mgr, settingsFile.HostPath, settingsPath, homeDir, merged, logger); err != nil {
+				logger(fmt.Sprintf("Warning: Failed to write %s: %v", sandboxTarget, err))
+			} else {
+				copied = append(copied, *settingsFile)
+			}
+		case merged != nil:
+			owner := homeFileOwner(homeDir)
+			if err := mgr.CreateFileWithOwner(settingsPath, string(merged), owner, owner, "0600"); err != nil {
+				logger(fmt.Sprintf("Warning: Failed to write %s: %v", sandboxTarget, err))
+			}
 		}
 	}
 
@@ -153,48 +176,27 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 
 		if _, err := os.Stat(stateConfigPath); err == nil {
 			logger(fmt.Sprintf("Copying %s for session resume...", stateConfigFilename))
-			stateJsonDest := stateFile.ContainerPath
-			pushErr := mgr.PushFile(stateConfigPath, stateJsonDest)
-			if pushErr != nil {
-				logger(fmt.Sprintf("Warning: Failed to copy %s: %v", stateConfigFilename, pushErr))
+			var merged []byte
+			if len(sandboxSettings) > 0 {
+				logger(fmt.Sprintf("Injecting sandbox settings into %s...", stateConfigFilename))
+				merged = mergedStateConfig(tcf, stateConfigPath, sandboxSettings, logger)
+			}
+			if err := pushMergedHostFile(mgr, stateConfigPath, stateFile.ContainerPath, homeDir, merged, logger); err != nil {
+				logger(fmt.Sprintf("Warning: Failed to copy %s: %v", stateConfigFilename, err))
 			} else {
 				copied = append(copied, stateFile)
-			}
-			if pushErr == nil && len(sandboxSettings) > 0 {
-				// Inject sandbox settings into state config too
-				logger(fmt.Sprintf("Injecting sandbox settings into %s...", stateConfigFilename))
-				// Read from host file (we just pushed it, so host is source of truth)
-				hostContent, err := os.ReadFile(stateConfigPath)
-				if err != nil {
-					logger(fmt.Sprintf("Warning: Failed to read host %s: %v", stateConfigFilename, err))
-				} else {
-					merged, parseErr, err := mergeJSONSettings(hostContent, withStateSettings(tcf, hostContent, sandboxSettings))
-					if parseErr != nil {
-						logger(fmt.Sprintf("Warning: Host %s has invalid JSON, overwriting with sandbox settings: %v", stateConfigFilename, parseErr))
-					}
-					if err != nil {
-						logger(fmt.Sprintf("Warning: Failed to merge settings into %s: %v", stateConfigFilename, err))
-					} else if err := mgr.CreateFile(stateJsonDest, string(merged)); err != nil {
-						logger(fmt.Sprintf("Warning: Failed to write %s: %v", stateConfigFilename, err))
-					}
-				}
 			}
 		}
 	}
 
-	// Fix ownership recursively (matching setupCLIConfig pattern)
+	// Fix ownership of the saved session's files, the dirs made above and an
+	// existing state file: a push sets the owner only of a file it creates.
 	if homeDir != "/root" {
-		chownCmd := fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir)
-		if _, err := mgr.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
+		chown := appendCmdOps(nil,
+			fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir),
+			healExistingCmd(stateFile.ContainerPath, homeDir, ""))
+		if err := runGuestOps(mgr, chown, container.ExecCommandOptions{}); err != nil {
 			logger(fmt.Sprintf("Warning: Failed to set %s directory ownership: %v", configDirName, err))
-		}
-
-		// Also fix state config file ownership if it was copied
-		if stateConfigFilename != "" && hostCLIConfigPath != "" {
-			stateJsonDest := filepath.Join(homeDir, stateConfigFilename)
-			if err := mgr.Chown(stateJsonDest, container.CodeUID, container.CodeUID); err != nil {
-				logger(fmt.Sprintf("Warning: Failed to set %s ownership: %v", stateConfigFilename, err))
-			}
 		}
 	}
 
@@ -330,43 +332,50 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 // setupCLIConfig copies tool config directory and injects sandbox settings. It
 // returns the host files it copied in (the tool's essential config files and
 // state file, e.g. Claude's .credentials.json and .claude.json), even on error,
-// for the grants report.
+// for the grants report. Each file lands in one push, owned by the session
+// user: a file merged with sandbox settings is pushed only as merged.
 func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir string, tcf tool.ToolWithConfigDirFiles, logger func(string)) (copied []CredentialEntry, err error) {
 	configDirName := tcf.ConfigDirName()
 	stateDir := filepath.Join(homeDir, configDirName)
+	essentialFiles, stateFile := toolHostFiles(hostCLIConfigPath, homeDir, tcf)
+	sandboxSettings := tcf.GetSandboxSettings()
+	sandboxTarget := tcf.SandboxSettingsFileName()
+	settingsPath := filepath.Join(stateDir, sandboxTarget)
 
-	// Create config directory in container
+	// A push sets the owner only of a file it creates, so after this every
+	// file is owned correctly, even if setup aborts.
 	logger(fmt.Sprintf("Creating %s directory in container...", configDirName))
-	if _, err := mgr.ExecCommand(homeMkdirCmd(stateDir, homeDir), container.ExecCommandOptions{Capture: true}); err != nil {
+	prepare := appendCmdOps(seedDirOps([]string{stateDir}, essentialFiles, homeDir),
+		healExistingCmd(stateDir, homeDir, ""),
+		healExistingCmd(stateFile.ContainerPath, homeDir, ""))
+	if err := runGuestOps(mgr, prepare, container.ExecCommandOptions{}); err != nil {
 		return copied, fmt.Errorf("failed to create %s directory: %w", configDirName, err)
 	}
 
-	essentialFiles, stateFile := toolHostFiles(hostCLIConfigPath, homeDir, tcf)
-	sandboxTarget := tcf.SandboxSettingsFileName()
-
 	logger(fmt.Sprintf("Copying essential CLI config files from %s", hostCLIConfigPath))
+	var settingsFile *CredentialEntry
 	for _, f := range essentialFiles {
+		if len(sandboxSettings) > 0 && f.ContainerPath == settingsPath {
+			// Pushed once below, merged with the sandbox settings.
+			if _, err := os.Stat(f.HostPath); err == nil {
+				settingsFile = &f
+			}
+			continue
+		}
 		// Same seeding primitive as [[credentials]] entries (see
 		// setup_credentials.go), so the builtin-tool and generic copy paths
-		// cannot drift. The per-file chown is new here but strictly safer:
-		// files are correctly owned even if setup aborts before the
-		// recursive config-dir chown below.
-		ok, err := seedHostFile(mgr, f.HostPath, f.ContainerPath, homeDir, "", logger)
-		if err != nil {
-			return copied, err
-		}
-		if ok {
+		// cannot drift.
+		if seedHostFile(mgr, f.HostPath, f.ContainerPath, homeDir, "", logger) {
 			copied = append(copied, f)
 		}
 	}
 
+	owner := homeFileOwner(homeDir)
+
 	// Get sandbox settings from tool and merge into sandbox target file if needed
-	sandboxSettings := tcf.GetSandboxSettings()
 	if len(sandboxSettings) > 0 {
-		settingsPath := filepath.Join(stateDir, sandboxTarget)
 		logger(fmt.Sprintf("Merging sandbox settings into %s...", sandboxTarget))
 
-		// Read host file if it exists (just copied in the essential files loop)
 		var existingContent []byte
 		if hostCLIConfigPath != "" {
 			hostFilePath := filepath.Join(hostCLIConfigPath, sandboxTarget)
@@ -382,8 +391,11 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 		if err != nil {
 			return copied, fmt.Errorf("failed to merge sandbox settings: %w", err)
 		}
-		if err := mgr.CreateFile(settingsPath, string(merged)); err != nil {
+		if err := mgr.CreateFileWithOwner(settingsPath, string(merged), owner, owner, "0600"); err != nil {
 			return copied, fmt.Errorf("failed to write %s: %w", sandboxTarget, err)
+		}
+		if settingsFile != nil {
+			copied = append(copied, *settingsFile)
 		}
 		logger(fmt.Sprintf("%s config copied and sandbox settings merged into %s", tcf.Name(), sandboxTarget))
 	} else {
@@ -394,13 +406,6 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 	// This is a sibling file next to the config directory — only some tools use it
 	stateConfigFilename := tcf.StateConfigFileName()
 	if stateConfigFilename == "" {
-		// Fix ownership of config directory and return
-		if homeDir != "/root" {
-			chownCmd := fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir)
-			if _, err := mgr.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
-				return copied, fmt.Errorf("failed to set %s directory ownership: %w", configDirName, err)
-			}
-		}
 		return copied, nil
 	}
 
@@ -411,51 +416,16 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 		logger(fmt.Sprintf("Found %s (size: %d bytes), copying to container...", stateConfigFilename, info.Size()))
 		stateJsonDest := stateFile.ContainerPath
 
-		// Push the file to container
-		if err := mgr.PushFile(stateConfigPath, stateJsonDest); err != nil {
+		var merged []byte
+		if len(sandboxSettings) > 0 {
+			logger(fmt.Sprintf("Injecting sandbox settings into %s...", stateConfigFilename))
+			merged = mergedStateConfig(tcf, stateConfigPath, sandboxSettings, logger)
+		}
+		if err := pushMergedHostFile(mgr, stateConfigPath, stateJsonDest, homeDir, merged, logger); err != nil {
 			return copied, fmt.Errorf("failed to copy %s: %w", stateConfigFilename, err)
 		}
 		logger(fmt.Sprintf("%s copied to %s", stateConfigFilename, stateJsonDest))
 		copied = append(copied, stateFile)
-
-		// Inject sandbox settings if tool provides them
-		if len(sandboxSettings) > 0 {
-			logger(fmt.Sprintf("Injecting sandbox settings into %s...", stateConfigFilename))
-			// Read from host file (we just pushed it, so host is source of truth)
-			hostContent, err := os.ReadFile(stateConfigPath)
-			if err != nil {
-				logger(fmt.Sprintf("Warning: Failed to read host %s: %v", stateConfigFilename, err))
-			} else {
-				merged, parseErr, err := mergeJSONSettings(hostContent, withStateSettings(tcf, hostContent, sandboxSettings))
-				if parseErr != nil {
-					logger(fmt.Sprintf("Warning: Host %s has invalid JSON, overwriting with sandbox settings: %v", stateConfigFilename, parseErr))
-				}
-				if err != nil {
-					logger(fmt.Sprintf("Warning: Failed to merge settings into %s: %v", stateConfigFilename, err))
-				} else if err := mgr.CreateFile(stateJsonDest, string(merged)); err != nil {
-					logger(fmt.Sprintf("Warning: Failed to write %s: %v", stateConfigFilename, err))
-				} else {
-					logger(fmt.Sprintf("Successfully injected sandbox settings into %s", stateConfigFilename))
-				}
-			}
-		}
-
-		// Fix ownership if running as non-root user
-		if homeDir != "/root" {
-			if err := mgr.Chown(stateJsonDest, container.CodeUID, container.CodeUID); err != nil {
-				return copied, fmt.Errorf("failed to set %s ownership: %w", stateConfigFilename, err)
-			}
-		}
-
-		// Fix ownership of entire config directory recursively
-		if homeDir != "/root" {
-			logger(fmt.Sprintf("Fixing ownership of entire %s directory to %d:%d", configDirName, container.CodeUID, container.CodeUID))
-			chownCmd := fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir)
-			if _, err := mgr.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
-				return copied, fmt.Errorf("failed to set %s directory ownership: %w", configDirName, err)
-			}
-		}
-
 		logger(fmt.Sprintf("%s setup complete", stateConfigFilename))
 	} else if os.IsNotExist(err) {
 		// Host file doesn't exist, but we may still need to create it in the container
@@ -467,19 +437,10 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 			merged, _, err := mergeJSONSettings(nil, sandboxSettings)
 			if err != nil {
 				logger(fmt.Sprintf("Warning: Failed to build JSON from settings: %v", err))
+			} else if err := mgr.CreateFileWithOwner(stateJsonDest, string(merged), owner, owner, "0600"); err != nil {
+				logger(fmt.Sprintf("Warning: Failed to create %s: %v", stateConfigFilename, err))
 			} else {
-				if err := mgr.CreateFile(stateJsonDest, string(merged)); err != nil {
-					logger(fmt.Sprintf("Warning: Failed to create %s: %v", stateConfigFilename, err))
-				} else {
-					logger(fmt.Sprintf("Created %s with sandbox settings", stateConfigFilename))
-				}
-
-				// Fix ownership if running as non-root user
-				if homeDir != "/root" {
-					if err := mgr.Chown(stateJsonDest, container.CodeUID, container.CodeUID); err != nil {
-						logger(fmt.Sprintf("Warning: Failed to set %s ownership: %v", stateConfigFilename, err))
-					}
-				}
+				logger(fmt.Sprintf("Created %s with sandbox settings", stateConfigFilename))
 			}
 		} else {
 			logger(fmt.Sprintf("%s not found at %s and no sandbox settings needed, skipping", stateConfigFilename, stateConfigPath))
@@ -489,4 +450,25 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 	}
 
 	return copied, nil
+}
+
+// mergedStateConfig returns the host state config file (e.g. .claude.json)
+// merged with the sandbox settings, or nil (after a warning) when it cannot be
+// read or merged, so the caller pushes the host file as it is.
+func mergedStateConfig(tcf tool.ToolWithConfigDirFiles, hostPath string, sandboxSettings map[string]interface{}, logger func(string)) []byte {
+	name := filepath.Base(hostPath)
+	hostContent, err := os.ReadFile(hostPath)
+	if err != nil {
+		logger(fmt.Sprintf("Warning: Failed to read host %s: %v", name, err))
+		return nil
+	}
+	merged, parseErr, err := mergeJSONSettings(hostContent, withStateSettings(tcf, hostContent, sandboxSettings))
+	if parseErr != nil {
+		logger(fmt.Sprintf("Warning: Host %s has invalid JSON, overwriting with sandbox settings: %v", name, parseErr))
+	}
+	if err != nil {
+		logger(fmt.Sprintf("Warning: Failed to merge settings into %s: %v", name, err))
+		return nil
+	}
+	return merged
 }
