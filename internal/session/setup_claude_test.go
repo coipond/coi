@@ -80,3 +80,34 @@ func TestClaudeSandboxSettings_InteractiveMode(t *testing.T) {
 		t.Error("interactive mode should not include 'allowDangerouslySkipPermissions'")
 	}
 }
+
+// TestClaudeStateSettings_SuppressAutocompactDialog verifies that the state
+// file merge marks Claude Code's autocompact announcement as seen for the
+// copied account, so the blocking startup dialog does not reappear in every
+// fresh container, and that the sandbox settings map is left untouched.
+func TestClaudeStateSettings_SuppressAutocompactDialog(t *testing.T) {
+	ct := tool.NewClaude()
+	sandbox := ct.GetSandboxSettings()
+	host := []byte(`{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"acct-1"}}`)
+
+	merged, parseErr, err := mergeJSONSettings(host, withStateSettings(ct, host, sandbox))
+	if parseErr != nil || err != nil {
+		t.Fatalf("mergeJSONSettings: parseErr=%v err=%v", parseErr, err)
+	}
+	var state map[string]interface{}
+	if err := json.Unmarshal(merged, &state); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"lowerAutoWindowAskedOf", "lowerAutoWindowToldTo"} {
+		ids, _ := state[key].([]interface{})
+		if len(ids) != 1 || ids[0] != "acct-1" {
+			t.Errorf("%s = %v, want [acct-1]", key, state[key])
+		}
+	}
+	if state["hasCompletedOnboarding"] != true || state["hasSeenEffortPrompt"] != true {
+		t.Errorf("existing state or sandbox settings lost: %v", state)
+	}
+	if _, ok := sandbox["lowerAutoWindowAskedOf"]; ok {
+		t.Error("withStateSettings modified the sandbox settings map")
+	}
+}

@@ -97,6 +97,15 @@ type ToolWithConfigDirFiles interface {
 	AlwaysSetupConfig() bool
 }
 
+// ToolWithStateSettings is implemented by a tool whose state config file
+// (StateConfigFileName) needs entries derived from that file's own contents,
+// such as per-account "already shown" markers for startup dialogs. coi merges
+// the returned entries into the copied state file alongside
+// GetSandboxSettings(). Return nil when there is nothing to add.
+type ToolWithStateSettings interface {
+	StateSettings(stateContent []byte) map[string]interface{}
+}
+
 // ToolWithSQLiteWALFiles is implemented by a tool whose config files include
 // SQLite DBs in WAL mode (omp's agent.db).
 type ToolWithSQLiteWALFiles interface {
@@ -300,6 +309,59 @@ func (c *ClaudeTool) GetSandboxSettings() map[string]interface{} {
 		settings["env"] = env
 	}
 
+	return settings
+}
+
+// claudeDialogMarkerKeys are the ~/.claude.json lists in which Claude Code
+// records the IDs it has already shown the autocompact-window announcement to
+// ("Autocompact now defaults to 400k tokens"): the dialog itself and its
+// one-line follow-up notice. Dismissing the dialog with Esc adds the current
+// ID to both. The dialog blocks startup until answered, which stalls
+// unattended runs, and ephemeral containers get a fresh copy of the host's
+// state file every session, so it would come back each time.
+var claudeDialogMarkerKeys = []string{"lowerAutoWindowAskedOf", "lowerAutoWindowToldTo"}
+
+// StateSettings implements ToolWithStateSettings: it marks the autocompact
+// announcement as seen for the account in the state file. Claude Code keys the
+// markers by the account UUID, falling back to the device ID (userID) when no
+// account is logged in, so both are added. The autocompact window itself is
+// left alone; the user can still change it with /autocompact.
+func (c *ClaudeTool) StateSettings(stateContent []byte) map[string]interface{} {
+	var state map[string]interface{}
+	if json.Unmarshal(stateContent, &state) != nil {
+		return nil
+	}
+	var ids []string
+	if account, ok := state["oauthAccount"].(map[string]interface{}); ok {
+		if uuid, ok := account["accountUuid"].(string); ok && uuid != "" {
+			ids = append(ids, uuid)
+		}
+	}
+	if userID, ok := state["userID"].(string); ok && userID != "" {
+		ids = append(ids, userID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	settings := map[string]interface{}{}
+	for _, key := range claudeDialogMarkerKeys {
+		existing, _ := state[key].([]interface{})
+		merged := append([]interface{}{}, existing...)
+		for _, id := range ids {
+			seen := false
+			for _, e := range existing {
+				if e == id {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				merged = append(merged, id)
+			}
+		}
+		settings[key] = merged
+	}
 	return settings
 }
 
