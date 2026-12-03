@@ -13,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/monitor"
+	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -95,14 +96,15 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Rate an attempt the firewall rejects as the session monitor does: read
-	// its rules before the first collection, and in watch mode keep them fresh.
+	// its rules before a one-shot collection, and in watch mode keep them fresh.
 	var permitted monitor.PermittedDestinationFunc
-	if permits := a.newEgressPermits(containerName); permits != nil {
-		permits.Refresh()
+	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
 		if monitorWatch > 0 {
 			pctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			permits.Start(pctx, 5*time.Second)
+		} else {
+			permits.Refresh()
 		}
 		permitted = permits.Permits
 	}
@@ -136,6 +138,12 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// monitorContainerIP looks up the container's IPv4 once, without waiting for a
+// DHCP lease: a running container already has one.
+func monitorContainerIP(containerName string) (string, error) {
+	return network.GetContainerIPWithRetries(containerName, 1)
 }
 
 // newMonitorCollector builds the collector of coi monitor. permitted (nil:

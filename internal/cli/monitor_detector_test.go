@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,5 +35,29 @@ func TestMonitorDetector_RejectedBurst(t *testing.T) {
 		if len(threats) != 1 || threats[0].Level != want {
 			t.Fatalf("attempt %d: want one %s, got %+v", i+1, want, threats)
 		}
+	}
+}
+
+// coi monitor asks Incus for the container's IP once: with none (stopped, no
+// lease yet) it goes on without the firewall-permit check instead of waiting.
+func TestMonitorEgressPermits_NoIPDoesNotWait(t *testing.T) {
+	logPath := fakeIncusLog(t)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	a := &App{cfg: cfg}
+
+	start := time.Now()
+	if permits := a.newEgressPermits("c1", monitorContainerIP); permits != nil {
+		t.Fatal("want no permits without an IP")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("lookup took %s", elapsed)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "\n"); n != 1 {
+		t.Fatalf("want one incus call, got %d:\n%s", n, data)
 	}
 }

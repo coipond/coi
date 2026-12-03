@@ -100,7 +100,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 // monitors consult it in either enforcing mode, so it is not built in open mode.
 // The rules are refreshed in the background until the returned stop is called.
 func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, func()) {
-	permits := a.newEgressPermits(containerName)
+	permits := a.newEgressPermits(containerName, network.GetContainerIP)
 	if permits == nil {
 		return nil, func() {}
 	}
@@ -110,12 +110,12 @@ func (a *App) startEgressPermits(ctx context.Context, containerName string) (fun
 }
 
 // newEgressPermits returns the firewall-permit checker of containerName, or nil
-// in open mode or when the container has no IP.
-func (a *App) newEgressPermits(containerName string) *network.EgressPermits {
+// in open mode or when getIP finds no IP for the container.
+func (a *App) newEgressPermits(containerName string, getIP func(string) (string, error)) *network.EgressPermits {
 	if a.cfg.Network.Mode == config.NetworkModeOpen {
 		return nil
 	}
-	containerIP, err := network.GetContainerIP(containerName)
+	containerIP, err := getIP(containerName)
 	if err != nil || containerIP == "" {
 		return nil
 	}
