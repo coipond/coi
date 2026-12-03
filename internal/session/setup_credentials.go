@@ -12,7 +12,7 @@ import (
 // seedHostFile pushes a single host file into the container (pushHomeFile): a
 // missing host file logs and skips (the user may not have signed into that
 // provider yet). The caller creates the destination directory first
-// (seedDirsCmd), once for all files, and fixes a destination that already
+// (seedDirOps), once for all files, and fixes a destination that already
 // exists (healExistingCmd).
 // This is the ONE file-seeding primitive shared by the generic
 // [[credentials]] entries and the builtin tools' setupCLIConfig essential-
@@ -51,8 +51,7 @@ func pushHomeFile(mgr container.ContainerManager, hostPath, destPath, homeDir, m
 
 // pushMergedHostFile writes merged to destPath, owned by the session user
 // with mode 0600; with no merged content, or when that write fails, it pushes
-// the host file itself (pushHomeFile). One push either way: the host file is
-// never pushed first only to be overwritten.
+// the host file itself (pushHomeFile).
 func pushMergedHostFile(mgr container.ContainerManager, hostPath, destPath, homeDir string, merged []byte, logger func(string)) error {
 	if merged != nil {
 		owner := homeFileOwner(homeDir)
@@ -65,41 +64,40 @@ func pushMergedHostFile(mgr container.ContainerManager, hostPath, destPath, home
 	return pushHomeFile(mgr, hostPath, destPath, homeDir, "")
 }
 
-// seedDirsCmd is one shell command that creates dirs and the destination dirs
-// of the entries whose host file exists (homeMkdirCmd), each once.
-func seedDirsCmd(dirs []string, entries []CredentialEntry, homeDir string) string {
+// seedDirOps creates dirs and the destination dirs of the entries whose host
+// file exists (homeMkdirCmd), each once.
+func seedDirOps(dirs []string, entries []CredentialEntry, homeDir string) []guestOp {
 	for _, e := range entries {
 		if _, err := os.Stat(e.HostPath); err == nil {
 			dirs = append(dirs, filepath.Dir(e.ContainerPath))
 		}
 	}
 	seen := map[string]bool{}
-	var cmds []string
+	var ops []guestOp
 	for _, d := range dirs {
 		if !seen[d] {
 			seen[d] = true
-			cmds = append(cmds, homeMkdirCmd(d, homeDir))
+			ops = append(ops, guestCmd(homeMkdirCmd(d, homeDir)))
 		}
 	}
-	return joinCmds(cmds)
+	return ops
 }
 
-// joinCmds chains the non-empty cmds with &&.
-func joinCmds(cmds []string) string {
-	var out []string
+// appendCmdOps appends a guestCmd for each non-empty cmd.
+func appendCmdOps(ops []guestOp, cmds ...string) []guestOp {
 	for _, c := range cmds {
 		if c != "" {
-			out = append(out, c)
+			ops = append(ops, guestCmd(c))
 		}
 	}
-	return strings.Join(out, " && ")
+	return ops
 }
 
 // healExistingCmd is a shell command that gives path, when it exists, the
 // session user as owner (chown -R, unless the home is /root) and mode (when
 // set): what a push gives a file it creates, but not one that is already
-// there. It succeeds when path does not exist and fails the script when the
-// fix fails; "" when there is no path or nothing to set.
+// there. It succeeds when path does not exist and fails when the fix fails;
+// "" when there is no path or nothing to set.
 func healExistingCmd(path, homeDir, mode string) string {
 	return healCmd(path, homeDir, mode, false)
 }
@@ -136,7 +134,7 @@ func healCmd(path, homeDir, mode string, warn bool) string {
 		return fmt.Sprintf("if [ -e %s ]; then { %s; } 2>/dev/null || echo %s; fi",
 			p, strings.Join(fix, " && "), shellEscape(healFailedMarker+path))
 	}
-	return fmt.Sprintf("if [ -e %s ]; then %s || exit 1; fi", p, strings.Join(fix, " && "))
+	return fmt.Sprintf("if [ -e %s ]; then %s; fi", p, strings.Join(fix, " && "))
 }
 
 // healFailures returns the paths healOrWarnCmd reported in out.
@@ -173,7 +171,7 @@ func SetupCredentials(mgr container.ContainerManager, homeDir string, cc *Creden
 // (ContainerPath resolved to the absolute destination), so the grants report
 // lists exactly what landed. One exec first creates every destination dir and
 // fixes the owner and mode of destinations that already exist (a refresh on
-// --resume or a reused container), so the pushes need no exec of their own.
+// --resume or a reused container).
 // Only a failed mkdir fails it: a destination it cannot fix is a warning, and
 // every file is still pushed.
 func setupCredentials(mgr container.ContainerManager, homeDir string, entries []CredentialEntry, logger func(string)) ([]CredentialEntry, error) {
@@ -182,14 +180,14 @@ func setupCredentials(mgr container.ContainerManager, homeDir string, entries []
 		entry.ContainerPath = credentialDestPath(entry, homeDir)
 		resolved[i] = entry
 	}
-	cmds := []string{seedDirsCmd(nil, resolved, homeDir)}
+	ops := seedDirOps(nil, resolved, homeDir)
 	for _, entry := range resolved {
 		if _, err := os.Stat(entry.HostPath); err == nil {
-			cmds = append(cmds, healOrWarnCmd(entry.ContainerPath, homeDir, entry.Mode))
+			ops = appendCmdOps(ops, healOrWarnCmd(entry.ContainerPath, homeDir, entry.Mode))
 		}
 	}
-	if cmd := joinCmds(cmds); cmd != "" {
-		out, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true})
+	if len(ops) > 0 {
+		out, err := runGuestOpsOutput(mgr, ops, container.ExecCommandOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("failed to create credential directories: %w", err)
 		}

@@ -30,18 +30,28 @@ func pushedContent(t *testing.T, logPath, containerPath string) string {
 }
 
 // incusCallsOf returns the logged incus execs and file pushes, without the
-// leading --project flags.
+// leading --project flags. A multi-line argument (a guest script) spans log
+// lines: each call starts with --project.
 func incusCallsOf(t *testing.T, logPath string) []string {
 	t.Helper()
 	b, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatalf("incus never ran: %v", err)
 	}
-	var calls []string
+	var logged []string
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.HasPrefix(line, "--project ") || len(logged) == 0 {
+			logged = append(logged, line)
+		} else {
+			logged[len(logged)-1] += "\n" + line
+		}
+	}
+	var calls []string
+	for _, call := range logged {
 		for _, op := range []string{"exec ", "file push "} {
-			if i := strings.Index(line, op); i >= 0 {
-				calls = append(calls, line[i:])
+			if i := strings.Index(call, op); i >= 0 {
+				calls = append(calls, call[i:])
+				break
 			}
 		}
 	}
