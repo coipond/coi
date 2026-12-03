@@ -153,9 +153,18 @@ func (runningFake) Exists() (bool, error)          { return true, nil }
 func (runningFake) Running() (bool, error)         { return true, nil }
 func (runningFake) ListDevices() ([]string, error) { return nil, nil }
 
+// runningSourceFake is a running container whose workspace device has the
+// given source.
+type runningSourceFake struct {
+	runningFake
+	source string
+}
+
+func (f runningSourceFake) GetWorkspaceSource() string { return f.source }
+
 // A no-sudo session refuses to attach to a running container that still has
-// Docker (nesting), also with an explicit --container; with sudo, or without
-// Docker, the attach goes ahead.
+// Docker (nesting), also with an explicit --container, whose remedy also
+// turns the keys off; with sudo, or without Docker, the attach goes ahead.
 func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 	orig := effectiveDockerKeys
 	t.Cleanup(func() { effectiveDockerKeys = orig })
@@ -178,8 +187,26 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 
 	violations = []string{"security.nesting=true"}
 	_, err := newState(true).phaseReconcileExisting(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") || !strings.Contains(err.Error(), "coi shutdown c1") {
-		t.Errorf("want a refusal naming nesting and coi shutdown, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") ||
+		!strings.Contains(err.Error(), "coi container stop c1") || !strings.Contains(err.Error(), "incus config set c1 <key>=false") ||
+		!strings.Contains(err.Error(), "Incus profile") {
+		t.Errorf("want a refusal naming nesting, coi container stop and turning the keys off, got %v", err)
+	}
+
+	ws := t.TempDir()
+	persistent := &setupState{
+		opts: SetupOptions{
+			Persistent:    true,
+			WorkspacePath: ws,
+			Logger:        func(string) {},
+			Security:      SecurityOptions{Docker: true, NoSudo: true},
+		},
+		result: &SetupResult{Manager: runningSourceFake{source: ws}, ContainerName: "c1"},
+	}
+	_, err = persistent.phaseReconcileExisting(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "coi container stop c1) and launch again") ||
+		strings.Contains(err.Error(), "--container") {
+		t.Errorf("persistent: want a refusal naming coi container stop and a relaunch, got %v", err)
 	}
 
 	violations = nil
