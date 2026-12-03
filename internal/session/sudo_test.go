@@ -178,8 +178,8 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 
 	violations = []string{"security.nesting=true"}
 	_, err := newState(true).phaseReconcileExisting(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") || !strings.Contains(err.Error(), "coi shutdown c1") {
-		t.Errorf("want a refusal naming nesting and coi shutdown, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") || !strings.Contains(err.Error(), "coi container stop c1") {
+		t.Errorf("want a refusal naming nesting and coi container stop, got %v", err)
 	}
 
 	violations = nil

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -189,5 +190,34 @@ func TestNamedIdentityKeysPorts(t *testing.T) {
 	}
 	if AllocateHostPort("/a", "proj", 1, 0) == AllocateHostPort("/a", "", 1, 0) {
 		t.Error("named identity must allocate a different port neighborhood than the path identity (hash inputs differ)")
+	}
+}
+
+// runningElsewhereFake is a running container whose workspace device has
+// another source.
+type runningElsewhereFake struct {
+	runningFake
+	source string
+}
+
+func (f runningElsewhereFake) GetWorkspaceSource() string { return f.source }
+
+// TestPhaseReconcileExisting_RunningOtherWorkspace pins the refusal to attach
+// to a running persistent container that has another workspace mounted, and
+// that its remedy keeps the container (coi shutdown deletes it).
+func TestPhaseReconcileExisting_RunningOtherWorkspace(t *testing.T) {
+	other := t.TempDir()
+	st := &setupState{
+		opts: SetupOptions{
+			Persistent:    true,
+			WorkspacePath: t.TempDir(),
+			Logger:        func(string) {},
+		},
+		result: &SetupResult{Manager: runningElsewhereFake{source: other}, ContainerName: "c1"},
+	}
+	_, err := st.phaseReconcileExisting(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "different workspace mounted ("+other+")") ||
+		!strings.Contains(err.Error(), "coi container stop c1") {
+		t.Errorf("want a refusal naming the other workspace and coi container stop, got %v", err)
 	}
 }
