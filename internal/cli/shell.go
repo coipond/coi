@@ -815,7 +815,7 @@ func monitorGateway(containerName string) func() string {
 }
 
 // startMonitoringDaemon starts the background security monitor
-func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, cfg *config.Config, allowedCIDRs []string, permitted, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
+func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
 	// Get home directory for audit log
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -855,6 +855,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		NetworkMode:                cfg.Network.Mode,
 		AllowedCIDRsProvider:       allowedCIDRsProvider,
 		PermittedDestination:       permitted,
+		PermittedDestinationReady:  permitsReady,
 		ExplicitPortPermit:         portPermitted,
 		Gateway:                    monitorGateway(containerName),
 		AllowedDomains:             cfg.Network.AllowedDomains,

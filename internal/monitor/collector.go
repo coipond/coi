@@ -18,6 +18,7 @@ type Collector struct {
 	allowedCIDRs      []string
 	allowedCIDRsFn    func() []string
 	permitted         PermittedDestinationFunc
+	permittedReady    <-chan struct{} // nil once waited for
 	portPermitted     PermittedDestinationFunc
 	gateway           func() string
 	filesystemMonitor *FilesystemMonitor
@@ -50,6 +51,40 @@ func (c *Collector) SetNetworkMode(mode config.NetworkMode) {
 // DaemonConfig.PermittedDestination).
 func (c *Collector) SetPermittedDestination(fn PermittedDestinationFunc) {
 	c.permitted = fn
+}
+
+// SetPermittedDestinationReady supplies the channel closed once the
+// firewall-permit check has read the rules (see
+// DaemonConfig.PermittedDestinationReady).
+func (c *Collector) SetPermittedDestinationReady(ready <-chan struct{}) {
+	c.permittedReady = ready
+}
+
+// permitsReadyTimeout bounds the first poll's wait for the firewall-permit
+// check, so a hung rule read cannot hold monitoring back. Same-package tests
+// shorten it.
+var permitsReadyTimeout = 5 * time.Second
+
+// awaitPermits waits, on the first call only, until the firewall-permit check
+// has read the rules, at most permitsReadyTimeout. Before that read it knows
+// only the configured hosts, so a port the firewall accepts (any gateway port
+// in restricted mode) would be flagged. It returns an error on timeout; the
+// poll then goes on with the configured hosts.
+func (c *Collector) awaitPermits(ctx context.Context) error {
+	ready := c.permittedReady
+	if ready == nil {
+		return nil
+	}
+	c.permittedReady = nil
+	timer := time.NewTimer(permitsReadyTimeout)
+	defer timer.Stop()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+	case <-timer.C:
+		return fmt.Errorf("firewall rules not read after %s, checking against the configured hosts", permitsReadyTimeout)
+	}
+	return nil
 }
 
 // SetExplicitPortPermit supplies the explicit port-permit check (see
@@ -132,6 +167,11 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if err := c.awaitPermits(ctx); err != nil {
+			mu.Lock()
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("network: %v", err))
+			mu.Unlock()
+		}
 		networkStats, err := CollectNetworkStats(ctx, c.containerName, c.containerIP, c.networkMode, c.currentAllowedCIDRs(), c.permitted, c.portPermitted, c.gateway)
 		mu.Lock()
 		defer mu.Unlock()

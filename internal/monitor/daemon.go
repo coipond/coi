@@ -119,6 +119,7 @@ func newDaemonCollector(cfg DaemonConfig) *Collector {
 	collector.SetNetworkMode(cfg.NetworkMode)
 	collector.SetAllowedCIDRsProvider(cfg.AllowedCIDRsProvider)
 	collector.SetPermittedDestination(cfg.PermittedDestination)
+	collector.SetPermittedDestinationReady(cfg.PermittedDestinationReady)
 	collector.SetExplicitPortPermit(cfg.ExplicitPortPermit)
 	collector.SetGateway(cfg.Gateway)
 	return collector

@@ -215,3 +215,22 @@ func TestHostEntriesPermit(t *testing.T) {
 		}
 	}
 }
+
+// Ready closes once the first refresh has finished, also when it read
+// nothing, so a monitor waiting on it never waits for a failed read.
+func TestEgressPermits_ReadyAfterFirstRefresh(t *testing.T) {
+	fakeNftSudoFailing(t, nftFakeFailures{list: true})
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	select {
+	case <-p.Ready():
+		t.Fatal("ready before any refresh")
+	default:
+	}
+	p.Refresh()
+	select {
+	case <-p.Ready():
+	default:
+		t.Fatal("not ready after a failed refresh")
+	}
+	p.Refresh() // a later refresh must not close it again
+}

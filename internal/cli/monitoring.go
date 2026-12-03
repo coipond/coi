@@ -52,10 +52,10 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	}
 
 	nftEnabled := config.BoolVal(a.cfg.Monitoring.NFT.Enabled) && a.cfg.Network.SudoAllowed()
-	permitted, stopPermits := a.startEgressPermits(ctx, containerName)
+	permitted, permitsReady, stopPermits := a.startEgressPermits(ctx, containerName)
 	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved)
 
-	if err := startMonitoringDaemon(ctx, containerName, workspacePath, a.cfg, allowedCIDRs, permitted, portPermitted, log, mon); err != nil {
+	if err := startMonitoringDaemon(ctx, containerName, workspacePath, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start security monitor: %v\n", err)
 	}
 
@@ -98,15 +98,17 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 // (also one added later with `coi hosts add`) is not reported as a
 // private-network leak and auto-paused, while other ports on that host are. Both
 // monitors consult it in either enforcing mode, so it is not built in open mode.
-// The rules are refreshed in the background until the returned stop is called.
-func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, func()) {
+// The rules are refreshed in the background until the returned stop is called;
+// the returned channel is closed once the first refresh has finished (nil
+// without a check).
+func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
 	permits := a.newEgressPermits(containerName, network.GetContainerIP)
 	if permits == nil {
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
 	pctx, cancel := context.WithCancel(ctx)
 	permits.Start(pctx, 5*time.Second)
-	return permits.Permits, cancel
+	return permits.Permits, permits.Ready(), cancel
 }
 
 // newEgressPermits returns the firewall-permit checker of containerName, or nil
