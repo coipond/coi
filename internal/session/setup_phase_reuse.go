@@ -65,7 +65,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				// Also for an explicit --container: without sudo, Docker on
 				// a running container would still hand out root.
 				if err := refuseDockerWithoutSudo(st.result.ContainerName, hardeningPolicyFrom(&st.opts),
-					fmt.Sprintf("stop it (coi container stop %s) and launch again", st.result.ContainerName)); err != nil {
+					dockerSudoRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
 				// Also for an explicit --container: the egress rules rely on
