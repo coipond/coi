@@ -153,6 +153,15 @@ func (runningFake) Exists() (bool, error)          { return true, nil }
 func (runningFake) Running() (bool, error)         { return true, nil }
 func (runningFake) ListDevices() ([]string, error) { return nil, nil }
 
+// runningSourceFake is a running container whose workspace device has the
+// given source.
+type runningSourceFake struct {
+	runningFake
+	source string
+}
+
+func (f runningSourceFake) GetWorkspaceSource() string { return f.source }
+
 // A no-sudo session refuses to attach to a running container that still has
 // Docker (nesting), also with an explicit --container, whose remedy also
 // turns the keys off; with sudo, or without Docker, the attach goes ahead.
@@ -192,7 +201,7 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 			Logger:        func(string) {},
 			Security:      SecurityOptions{Docker: true, NoSudo: true},
 		},
-		result: &SetupResult{Manager: runningElsewhereFake{source: ws}, ContainerName: "c1"},
+		result: &SetupResult{Manager: runningSourceFake{source: ws}, ContainerName: "c1"},
 	}
 	_, err = persistent.phaseReconcileExisting(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "coi container stop c1) and launch again") ||

@@ -193,15 +193,6 @@ func TestNamedIdentityKeysPorts(t *testing.T) {
 	}
 }
 
-// runningElsewhereFake is a running container whose workspace device has
-// another source.
-type runningElsewhereFake struct {
-	runningFake
-	source string
-}
-
-func (f runningElsewhereFake) GetWorkspaceSource() string { return f.source }
-
 // TestPhaseReconcileExisting_RunningOtherWorkspace pins the refusal to attach
 // to a running persistent container that has another workspace mounted, and
 // that its remedy keeps the container (coi shutdown deletes it).
@@ -213,7 +204,7 @@ func TestPhaseReconcileExisting_RunningOtherWorkspace(t *testing.T) {
 			WorkspacePath: t.TempDir(),
 			Logger:        func(string) {},
 		},
-		result: &SetupResult{Manager: runningElsewhereFake{source: other}, ContainerName: "c1"},
+		result: &SetupResult{Manager: runningSourceFake{source: other}, ContainerName: "c1"},
 	}
 	_, err := st.phaseReconcileExisting(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "different workspace mounted ("+other+")") ||
