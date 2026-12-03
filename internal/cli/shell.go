@@ -43,7 +43,7 @@ var shellCmd = &cobra.Command{
 By default, runs Claude Code. Other tools can be configured via the tool.name config option.
 
 Sessions run in tmux by default for monitoring and detach/reattach support.
-Set [shell] use_tmux = false in config (or a profile) to run without tmux
+Set [shell.tmux] enabled = false in config (or a profile) to run without tmux
 (direct mode) — like all config-shaped settings, this has no CLI flag.
 
 Tmux mode (default):
@@ -667,7 +667,7 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	// Ctrl+C still works in the tool; exec bash avoids nested shells.
 	createCmd := buildTmuxNewSessionCmd(l.session, l.workspacePath, l.cliCmd, containerEnv)
 	prepOut, prepErr := result.Manager.ExecCommand(
-		buildTmuxPrepScript(l.session, createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv)),
+		buildTmuxPrepScript(l.session, createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv), buildTmuxOptionCmds(a.cfg.Shell)),
 		container.ExecCommandOptions{Capture: true, User: userPtr, Cwd: l.workspacePath},
 	)
 	l.existing = strings.Contains(prepOut, tmuxPrepExisting)
@@ -727,11 +727,37 @@ const (
 	tmuxPrepEnvFailed = "coi:tmux-env-failed"
 )
 
+// tmuxRightClickMenuKeys are the root-table bindings that open tmux's
+// right-click pane menu: a plain right-click, and Alt+right-click, which
+// opens it even over a program that tracks the mouse.
+var tmuxRightClickMenuKeys = []string{"MouseDown3Pane", "M-MouseDown3Pane"}
+
+// buildTmuxOptionCmds returns the tmux commands that apply the [shell.tmux]
+// options to the container's tmux server. Key bindings are server-wide, and
+// the server in a coi container only runs coi's sessions. With the menu
+// disabled, the right-click bindings are removed: tmux then passes a
+// right-click to a pane whose program tracks the mouse, and otherwise ignores
+// it. Turning the menu on (right_click_menu = true) adds nothing: the image's
+// default bindings apply, and in a persistent container where coi already
+// removed them they come back when the tmux server restarts, since coi does
+// not rebind keys the user may have changed.
+func buildTmuxOptionCmds(cfg config.ShellConfig) []string {
+	if cfg.TmuxRightClickMenuEnabled() {
+		return nil
+	}
+	cmds := make([]string, 0, len(tmuxRightClickMenuKeys))
+	for _, k := range tmuxRightClickMenuKeys {
+		cmds = append(cmds, "tmux unbind-key -q -n "+k)
+	}
+	return cmds
+}
+
 // buildTmuxPrepScript returns one shell script that reuses the named tmux
 // session or creates it with createCmd, then runs the set-environment
-// commands. It prints tmuxPrepExisting or tmuxPrepCreated (nothing if the
-// create failed) and tmuxPrepEnvFailed if any env command failed.
-func buildTmuxPrepScript(sessionName, createCmd string, envCmds []string) string {
+// commands and the option commands. It prints tmuxPrepExisting or
+// tmuxPrepCreated (nothing if the create failed) and tmuxPrepEnvFailed if any
+// env command failed. A failed option command does not fail the launch.
+func buildTmuxPrepScript(sessionName, createCmd string, envCmds, optionCmds []string) string {
 	var b strings.Builder
 	// "=" makes the target an exact name: a bare name also matches any
 	// session it prefixes (e.g. a user's "coi-<container>-dev").
@@ -739,6 +765,9 @@ func buildTmuxPrepScript(sessionName, createCmd string, envCmds []string) string
 		shellQuote("="+sessionName), tmuxPrepExisting, createCmd, tmuxPrepCreated)
 	for _, c := range envCmds {
 		fmt.Fprintf(&b, "%s || echo %s\n", c, tmuxPrepEnvFailed)
+	}
+	for _, c := range optionCmds {
+		fmt.Fprintf(&b, "%s || true\n", c)
 	}
 	return b.String()
 }

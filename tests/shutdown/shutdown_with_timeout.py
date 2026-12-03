@@ -6,7 +6,7 @@ Tests that:
 1. Launch a container
 2. Shutdown with a custom shutdown_timeout from config
 3. Verify the timeout value is shown in output
-4. The removed --timeout flag fails with the migration hint
+4. The removed --timeout flag fails as an unknown flag
 """
 
 import subprocess
@@ -61,7 +61,7 @@ def test_shutdown_with_timeout(coi_binary, cleanup_containers, workspace_dir):
 
 
 def test_shutdown_timeout_flag_removed(coi_binary):
-    """The removed --timeout flag fails with the config migration hint."""
+    """The removed --timeout flag fails as an unknown flag."""
     result = subprocess.run(
         [coi_binary, "shutdown", "--timeout=5", "whatever"],
         capture_output=True,
@@ -69,7 +69,6 @@ def test_shutdown_timeout_flag_removed(coi_binary):
         timeout=30,
     )
     assert result.returncode != 0, "removed --timeout flag must fail"
-    assert "flag was removed" in result.stderr, f"want migration hint, got:\n{result.stderr}"
-    assert "[container] shutdown_timeout" in result.stderr, (
-        f"hint must point at the config key, got:\n{result.stderr}"
+    assert "unknown flag: --timeout" in result.stderr, (
+        f"want unknown-flag error, got:\n{result.stderr}"
     )

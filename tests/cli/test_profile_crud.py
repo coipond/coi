@@ -71,7 +71,9 @@ def test_profile_create_rejects_removed_flags(coi_binary, tmp_path):
     )
 
     assert result.returncode != 0, "removed flag must fail on profile create as well"
-    assert "flag was removed" in result.stderr, f"want migration hint, got:\n{result.stderr}"
+    assert "unknown flag: --persistent" in result.stderr, (
+        f"want unknown-flag error, got:\n{result.stderr}"
+    )
     assert not (home_coi / "profiles" / "test-persist").exists()
 
 

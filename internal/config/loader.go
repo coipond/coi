@@ -222,12 +222,15 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	if err != nil {
 		return err
 	}
-	if md.IsDefined("network", "logging") {
-		warnRemovedNetworkLogging(path)
-	}
 
 	// Detect pre-0.8.0 layouts and refuse to load with an actionable error.
 	if err := checkDeprecatedConfigFields(path); err != nil {
+		return err
+	}
+
+	// Refuse keys coi does not know, like a profile's schema validation does,
+	// so a typo or a renamed key fails loudly instead of being ignored.
+	if err := rejectUnknownConfigKeys(md); err != nil {
 		return err
 	}
 
@@ -1037,7 +1040,6 @@ func (c *Config) readPendingProfile(profileName string) error {
 	if err := md.PrimitiveDecode(doc, &rawMap); err != nil {
 		return fmt.Errorf("failed to re-read profile %q for schema validation: %w", profileName, err)
 	}
-	DropRemovedProfileKeys(rawMap, profileConfigPath)
 	if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
 		return fmt.Errorf("profile %q at %s failed schema validation: %w",
 			profileName, profileConfigPath, schemaErr)

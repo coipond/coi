@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
@@ -343,45 +342,6 @@ func (a *App) defaultProfileFallbackName(cmd *cobra.Command) (string, error) {
 	return name, nil
 }
 
-// removedFlagConfig maps each removed, config-shaped CLI flag to the config
-// setting that replaces it. Everything config-shaped goes via config/profiles;
-// flags are only for per-invocation choices.
-var removedFlagConfig = map[string]string{
-	"--image":       `[container] image = "..."`,
-	"--persistent":  `[container] persistent = true`,
-	"--tmux":        `[shell] use_tmux = false`,
-	"--tool":        `[tool] name = "opencode"`,
-	"--compression": `[container.build] compression = "none"`,
-	"--timeout":     `[container] shutdown_timeout = 30`,
-}
-
-// removedFlagRe matches the removed flags as EXACT tokens inside a
-// flag-error message ("unknown flag: --image", "flag needs an argument:
-// --image"). The boundary check prevents false hints for flags that merely
-// share the prefix (--images, --image-tag, --persistent-home): the token must
-// be followed by end-of-string, whitespace, or '=' — never by more flag-name
-// characters. Commands that legitimately keep one of these names (e.g.
-// `coi image publish --compression`) never reach this path because their
-// flag exists and parses.
-var removedFlagRe = regexp.MustCompile(`(--image|--persistent|--tmux|--tool|--compression|--timeout)($|[\s=])`)
-
-// removedFlagHint upgrades the bare "unknown flag" error for a removed,
-// config-shaped flag into an actionable migration message pointing at the
-// replacement config setting (settable globally, per project, or per profile).
-func removedFlagHint(cmd *cobra.Command, err error) error {
-	if err == nil {
-		return nil
-	}
-	msg := err.Error()
-	if m := removedFlagRe.FindStringSubmatch(msg); m != nil {
-		return fmt.Errorf("%s\n\nThe %s flag was removed — config-shaped settings live in config, not flags.\n"+
-			"Set it in ~/.coi/config.toml, ./.coi/config.toml, or a profile (--profile <name>):\n"+
-			"  %s",
-			msg, m[1], removedFlagConfig[m[1]])
-	}
-	return err
-}
-
 // Execute runs the root command
 func Execute() error {
 	// Reset app state so that repeated calls (e.g. in tests) start clean.
@@ -405,9 +365,7 @@ func init() {
 	rootCmd.SetVersionTemplate(rootVersionTemplate)
 
 	// Global flags available to all commands.
-	// NOTE: --image and --persistent were removed on purpose — anything
-	// config-shaped goes via config/profiles ([container] image / persistent).
-	// removedFlagHint below turns their unknown-flag errors into a migration hint.
+	// Anything config-shaped goes via config/profiles, not flags.
 	rootCmd.PersistentFlags().StringVarP(&app.workspace, "workspace", "w", ".", "Workspace directory to mount")
 	rootCmd.PersistentFlags().IntVar(&app.slot, "slot", 0, "Slot number for parallel sessions (0 = auto-allocate)")
 	rootCmd.PersistentFlags().StringVar(&app.resume, "resume", "", "Resume from session ID (omit value to auto-detect)")
@@ -415,8 +373,6 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&app.continueSession, "continue", "", "Alias for --resume")
 	rootCmd.PersistentFlags().Lookup("continue").NoOptDefVal = "auto"
 	rootCmd.PersistentFlags().StringVar(&app.profile, "profile", "", "Use named profile")
-
-	rootCmd.SetFlagErrorFunc(removedFlagHint)
 
 	// Prevent cobra from double-printing errors — main.go handles error output.
 	rootCmd.SilenceErrors = true

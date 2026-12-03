@@ -107,7 +107,7 @@ func ExtractErrors(err error) []ValidationIssue {
 	if !errors.As(err, &ve) {
 		return []ValidationIssue{{Path: "", Message: err.Error()}}
 	}
-	return flattenOutputUnit(ve.BasicOutput())
+	return flattenOutputUnit(ve.DetailedOutput())
 }
 
 func flattenOutputUnit(u *jsonschema.OutputUnit) []ValidationIssue {

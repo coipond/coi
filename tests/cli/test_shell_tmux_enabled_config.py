@@ -1,22 +1,22 @@
 """
-Test for [shell] use_tmux config option in coi shell.
+Test for the [shell.tmux] enabled config option in coi shell.
 
 Tests that:
-1. use_tmux = false in config causes shell to run in direct mode (no tmux)
-2. the removed --tmux flag fails with the config migration hint
-3. use_tmux = true (default) causes shell to use tmux mode
+1. enabled = false in config causes shell to run in direct mode (no tmux)
+2. the removed --tmux flag fails as an unknown flag
+3. enabled = true (default) causes shell to use tmux mode
 
-Tmux mode is config-driven only (0.10): the former --tmux flag was removed —
-config-shaped settings live in config/profiles, not flags.
+Tmux mode is config-driven only: config-shaped settings live in
+config/profiles, not flags.
 """
 
 import subprocess
 from pathlib import Path
 
 
-def test_use_tmux_false_config_runs_direct_mode(coi_binary, workspace_dir, cleanup_containers):
+def test_tmux_disabled_config_runs_direct_mode(coi_binary, workspace_dir, cleanup_containers):
     """
-    When use_tmux = false in [shell] config, coi shell should run in Direct mode.
+    When [shell.tmux] enabled = false, coi shell should run in Direct mode.
 
     --background is a tmux concept and is not used here. Instead, we run in
     direct mode and feed "exit" to bash via stdin so the session terminates.
@@ -24,8 +24,8 @@ def test_use_tmux_false_config_runs_direct_mode(coi_binary, workspace_dir, clean
     config_dir = Path(workspace_dir) / ".coi"
     config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("""
-[shell]
-use_tmux = false
+[shell.tmux]
+enabled = false
 """)
 
     result = subprocess.run(
@@ -38,16 +38,16 @@ use_tmux = false
 
     combined = result.stdout + result.stderr
     assert "Mode: Direct" in combined, (
-        f"Expected 'Mode: Direct' with use_tmux=false config. Output:\n{combined}"
+        f"Expected 'Mode: Direct' with [shell.tmux] enabled = false. Output:\n{combined}"
     )
     assert (
         "Mode: Interactive (tmux)" not in combined and "Mode: Background (tmux)" not in combined
-    ), f"Expected no tmux mode with use_tmux=false config. Output:\n{combined}"
+    ), f"Expected no tmux mode with [shell.tmux] enabled = false. Output:\n{combined}"
 
 
-def test_tmux_flag_removed_with_hint(coi_binary, workspace_dir, cleanup_containers):
+def test_tmux_flag_is_unknown(coi_binary, workspace_dir, cleanup_containers):
     """
-    The removed --tmux flag must fail with the config migration hint.
+    The removed --tmux flag fails as an unknown flag.
     """
     result = subprocess.run(
         [coi_binary, "shell", "--workspace", workspace_dir, "--tmux=false"],
@@ -57,21 +57,20 @@ def test_tmux_flag_removed_with_hint(coi_binary, workspace_dir, cleanup_containe
     )
 
     assert result.returncode != 0, "removed --tmux flag must fail"
-    assert "flag was removed" in result.stderr, f"want migration hint, got:\n{result.stderr}"
-    assert "[shell] use_tmux" in result.stderr, (
-        f"hint must point at [shell] use_tmux, got:\n{result.stderr}"
+    assert "unknown flag: --tmux" in result.stderr, (
+        f"want unknown-flag error, got:\n{result.stderr}"
     )
 
 
-def test_use_tmux_true_config_default(coi_binary, workspace_dir, cleanup_containers):
+def test_tmux_enabled_config_default(coi_binary, workspace_dir, cleanup_containers):
     """
-    use_tmux = true (explicit or default) should behave as before — tmux mode.
+    [shell.tmux] enabled = true (explicit or default) runs in tmux mode.
     """
     config_dir = Path(workspace_dir) / ".coi"
     config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text("""
-[shell]
-use_tmux = true
+[shell.tmux]
+enabled = true
 """)
 
     result = subprocess.run(
@@ -84,5 +83,5 @@ use_tmux = true
     combined = result.stdout + result.stderr
     assert result.returncode == 0, f"Shell should start successfully. Output:\n{combined}"
     assert "Direct" not in combined, (
-        f"Expected tmux mode (not direct) with use_tmux=true. Output:\n{combined}"
+        f"Expected tmux mode (not direct) with [shell.tmux] enabled = true. Output:\n{combined}"
     )

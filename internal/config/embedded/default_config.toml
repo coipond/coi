@@ -160,8 +160,9 @@ rate_limit_per_second = 100
 dns_query_threshold = 100
 log_dns_queries = true
 
-[shell]
-use_tmux = true
+[shell.tmux]
+enabled = true
+right_click_menu = false
 
 [timezone]
 mode = "host"

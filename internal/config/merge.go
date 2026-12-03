@@ -805,7 +805,8 @@ func mergeTimezoneInto(dst *TimezoneConfig, src *TimezoneConfig) {
 }
 
 func mergeShellInto(dst *ShellConfig, src *ShellConfig) {
-	mergePtr(&dst.UseTmux, src.UseTmux)
+	mergePtr(&dst.Tmux.Enabled, src.Tmux.Enabled)
+	mergePtr(&dst.Tmux.RightClickMenu, src.Tmux.RightClickMenu)
 }
 
 func mergeDetectionInto(dst *DetectionConfig, src *DetectionConfig) {

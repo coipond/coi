@@ -201,7 +201,7 @@ func TestBuildTmuxPrepScript_Exec(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"A": "1"}
-	script := buildTmuxPrepScript("coi-x", buildTmuxNewSessionCmd("coi-x", "/w", "claude", env), buildTmuxSetEnvironmentCmds("coi-x", env))
+	script := buildTmuxPrepScript("coi-x", buildTmuxNewSessionCmd("coi-x", "/w", "claude", env), buildTmuxSetEnvironmentCmds("coi-x", env), nil)
 
 	run := func(extra ...string) (string, string, error) {
 		_ = os.Remove(log)

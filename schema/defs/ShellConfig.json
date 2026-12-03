@@ -3,9 +3,20 @@
   "additionalProperties": false,
   "description": "Shell session behaviour",
   "properties": {
-    "use_tmux": {
-      "type": "boolean",
-      "description": "Run the tool inside a tmux session (default: true)"
+    "tmux": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How coi runs the tool's tmux session",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run the tool inside a tmux session (default: true)"
+        },
+        "right_click_menu": {
+          "type": "boolean",
+          "description": "Keep tmux's right-click menu (split, swap, kill, zoom...) in the tool's tmux session (default: false). Off, a right-click goes to a program that tracks the mouse; mouse mode and wheel scrolling stay on"
+        }
+      }
     }
   }
 }

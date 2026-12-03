@@ -14,7 +14,7 @@ import (
 // The prep script finds the session by exact name: a bare tmux target also
 // matches any session it prefixes, like a user's "coi-<container>-dev".
 func TestBuildTmuxPrepScript_ExactSessionName(t *testing.T) {
-	script := buildTmuxPrepScript("coi-x-1", "true", nil)
+	script := buildTmuxPrepScript("coi-x-1", "true", nil, nil)
 	if !strings.Contains(script, "has-session -t '=coi-x-1'") {
 		t.Errorf("prep script does not match exactly:\n%s", script)
 	}
