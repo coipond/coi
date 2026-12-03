@@ -64,7 +64,9 @@ func TestShellTmux_ConfigFileMerge(t *testing.T) {
 }
 
 // TestShellTmux_UseTmuxRemoved: [shell] use_tmux is gone ([shell.tmux]
-// enabled replaces it), so the schema rejects it as an unknown key.
+// enabled replaces it): it no longer decodes into ShellConfig, so the loader
+// reports it as an unknown key (TestConfigFile_UnknownKeysRejected covers
+// that error).
 func TestShellTmux_UseTmuxRemoved(t *testing.T) {
 	var shell ShellConfig
 	md, err := toml.Decode("use_tmux = false\n", &shell)

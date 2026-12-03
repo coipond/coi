@@ -21,15 +21,15 @@ func loadTestConfigFile(t *testing.T, body string) error {
 
 func TestConfigFile_UnknownKeysRejected(t *testing.T) {
 	cases := map[string]string{
-		"[shell]\nuse_tmux = false\n":         "shell.use_tmux",
-		"[container]\nimagee = \"x\"\n":       "container.imagee",
-		"[shell.tmux]\nmouse = true\n":        "shell.tmux.mouse",
-		"bogus = 1\n[tool]\nnmae = \"x\"\n":   "bogus, tool.nmae",
-		"[network.logging]\nenabled = true\n": "network.logging",
+		"[shell]\nuse_tmux = false\n":                       "shell.use_tmux",
+		"[container]\nimagee = \"x\"\n":                     "container.imagee",
+		"[shell.tmux]\nmouse = true\n":                      "shell.tmux.mouse",
+		"bogus = 1\n[tool]\nbogus2 = \"x\"\n":               "bogus, tool.bogus2",
+		"[network.logging]\nenabled = true\npath = \"x\"\n": "network.logging",
 	}
 	for body, want := range cases {
 		err := loadTestConfigFile(t, body)
-		if err == nil || !strings.Contains(err.Error(), "unknown key(s): "+want) {
+		if err == nil || !strings.HasSuffix(err.Error(), "unknown key(s): "+want) {
 			t.Errorf("%q: want unknown-key error naming %q, got %v", body, want, err)
 		}
 	}

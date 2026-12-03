@@ -13,13 +13,18 @@ import (
 // or the removed [network.logging] section. Profiles get the same strictness
 // from schema validation.
 func rejectUnknownConfigKeys(md toml.MetaData) error {
-	undecoded := md.Undecoded()
-	if len(undecoded) == 0 {
-		return nil
+	// Undecoded lists an unknown table and then every key under it; name the
+	// table once.
+	var unknown []string
+	for _, key := range md.Undecoded() {
+		name := key.String()
+		if len(unknown) > 0 && strings.HasPrefix(name, unknown[len(unknown)-1]+".") {
+			continue
+		}
+		unknown = append(unknown, name)
 	}
-	unknown := make([]string, len(undecoded))
-	for i, key := range undecoded {
-		unknown[i] = key.String()
+	if len(unknown) == 0 {
+		return nil
 	}
 	return fmt.Errorf("unknown key(s): %s", strings.Join(unknown, ", "))
 }
