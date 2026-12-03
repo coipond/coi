@@ -216,3 +216,65 @@ func TestInjectCredentials_Claude_RootHome(t *testing.T) {
 	}
 	assertClaudePushes(t, logPath, name, "/root", 0, calls)
 }
+
+// failChownOnPath puts a `chown` on PATH that fails for arguments matching
+// the shell pattern and succeeds (doing nothing) otherwise.
+func failChownOnPath(t *testing.T, pattern string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in " + pattern + ") echo denied >&2; exit 1;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "chown"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// writeHostCredentials writes a host ~/.claude holding .credentials.json and
+// returns its path.
+func writeHostCredentials(t *testing.T) string {
+	t.Helper()
+	hostDir := filepath.Join(t.TempDir(), ".claude")
+	if err := os.Mkdir(hostDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostDir, ".credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return hostDir
+}
+
+// TestSetupCLIConfig_StateFileChownFails: an existing ~/.claude.json whose
+// owner cannot be fixed fails setup, as a failed config dir chown does.
+func TestSetupCLIConfig_StateFileChownFails(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failChownOnPath(t, "*-R*.claude.json*")
+
+	_, err := setupCLIConfig(fakeShellManager{}, writeHostCredentials(t), home, toolWithConfigDirFiles(t, "claude"), func(string) {})
+	if err == nil {
+		t.Fatal("setupCLIConfig succeeded, want the failed chown of the existing state file to fail it")
+	}
+}
+
+// TestInjectCredentials_StateFileChownFails: on resume a failed chown of an
+// existing ~/.claude.json is a warning, not an ignored step.
+func TestInjectCredentials_StateFileChownFails(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failChownOnPath(t, "*-R*.claude.json*")
+
+	var logs []string
+	if _, err := injectCredentials(fakeShellManager{}, writeHostCredentials(t), home, toolWithConfigDirFiles(t, "claude"), func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatalf("injectCredentials: %v", err)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "Warning: Failed to set .claude directory ownership") {
+		t.Errorf("logs = %q, want the ownership warning", logs)
+	}
+}
