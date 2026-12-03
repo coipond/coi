@@ -23,24 +23,13 @@ from pathlib import Path
 
 from support.helpers import (
     calculate_container_name,
-    exit_tool_to_bash,
+    exit_tool_and_poweroff,
     get_container_list,
-    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
     write_trusted_coi_config,
 )
-
-
-def _exit_cli_poweroff_and_close(child):
-    """Exit the dummy CLI to bash FIRST, then poweroff. Sending poweroff while the
-    interactive CLI is focused would be eaten as CLI input, leaving the container
-    running (so the next --resume attaches to a live tmux session instead of
-    restarting the stopped one)."""
-    assert exit_tool_to_bash(child), "the tool should exit to bash"
-    poweroff_session(child)
-    time.sleep(3)
 
 
 def _close(child):
@@ -75,7 +64,8 @@ def test_shell_resume_after_removed_protected_path(coi_binary, cleanup_container
         ".husky must be materialized as a protected dir by the first shell session"
     )
 
-    _exit_cli_poweroff_and_close(child)
+    exit_tool_and_poweroff(child)
+    time.sleep(3)
 
     # Container is kept (persistent) and stopped.
     assert container_name in get_container_list(), (

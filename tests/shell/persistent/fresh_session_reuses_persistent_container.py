@@ -15,19 +15,13 @@ import time
 
 from support.helpers import (
     calculate_container_name,
-    exit_tool_to_bash,
+    exit_tool_and_poweroff,
     get_container_list,
-    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
     write_workspace_container_config,
 )
-
-
-def _exit_and_poweroff(child):
-    assert exit_tool_to_bash(child), "the tool should exit to bash"
-    poweroff_session(child)
 
 
 def test_fresh_session_reuses_stopped_persistent_container(
@@ -42,7 +36,7 @@ def test_fresh_session_reuses_stopped_persistent_container(
     child = spawn_coi(coi_binary, ["shell"], cwd=workspace_dir, env=env, timeout=120)
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
-    _exit_and_poweroff(child)
+    exit_tool_and_poweroff(child)
     time.sleep(3)
 
     # === Phase 2: fresh `coi shell` (NO --resume) must reuse the stopped box ===
@@ -56,7 +50,7 @@ def test_fresh_session_reuses_stopped_persistent_container(
 
     containers = get_container_list()
 
-    _exit_and_poweroff(child2)
+    exit_tool_and_poweroff(child2)
     time.sleep(3)
     for name in (slot1, slot2):
         subprocess.run(
