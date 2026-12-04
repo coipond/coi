@@ -1,7 +1,6 @@
 """Test large write detection for data exfiltration prevention."""
 
 import subprocess
-import time
 
 import pytest
 
@@ -12,8 +11,18 @@ from support.monitoring import (
     get_container_state,
     get_threat_events,
     wait_for_container_running,
+    wait_for_frozen,
     wait_for_reads_to_settle,
+    wait_for_threats,
 )
+
+
+def _is_write_threat(event):
+    return (
+        event.get("level") == "high"
+        and event.get("category") == "filesystem"
+        and "write" in event.get("title", "").lower()
+    )
 
 
 def test_large_write_triggers_high_threat(
@@ -79,40 +88,12 @@ def test_large_write_triggers_high_threat(
     except Exception:
         pass  # Expected if monitoring pauses/stops the container
 
-    # Give dd a moment to start writing before polling
-    time.sleep(2)
-
-    # Poll for HIGH threat event or Frozen state instead of blind sleep
-    write_threat_found = False
-    for _ in range(30):
-        time.sleep(1)
-        events = get_threat_events(container_name)
-        write_threats = [
-            e
-            for e in events
-            if e.get("level") == "high"
-            and e.get("category") == "filesystem"
-            and "write" in e.get("title", "").lower()
-        ]
-        if len(write_threats) > 0:
-            write_threat_found = True
-            break
-        # Container may be paused/frozen on HIGH threat
-        state = get_container_state(container_name)
-        if state == "Frozen":
-            # Give one more second for audit log flush
-            time.sleep(1)
-            events = get_threat_events(container_name)
-            write_threats = [
-                e
-                for e in events
-                if e.get("level") == "high"
-                and e.get("category") == "filesystem"
-                and "write" in e.get("title", "").lower()
-            ]
-            if len(write_threats) > 0:
-                write_threat_found = True
-            break
+    # A HIGH threat auto-pauses the container, so a frozen container can
+    # write no more: wait for it (also covers dd starting), then for the
+    # audit log flush.
+    wait_for_frozen(container_name, max_wait=32)
+    write_threats = wait_for_threats(container_name, _is_write_threat, max_wait=2)
+    write_threat_found = bool(write_threats)
 
     proc.terminate()
 
