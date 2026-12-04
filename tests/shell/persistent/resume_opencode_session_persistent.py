@@ -151,12 +151,7 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
         resumed = False
 
     # Get output for debugging
-    if hasattr(child2.logfile_read, "get_raw_output"):
-        output2 = child2.logfile_read.get_raw_output()
-    elif hasattr(child2.logfile_read, "get_display_stripped"):
-        output2 = child2.logfile_read.get_display_stripped()
-    else:
-        output2 = ""
+    output2 = child_output(child2)
 
     # For opencode the "Resuming session" line comes from coi's own setup log
     # ("[setup] Resuming session - using restored opencode config"), printed

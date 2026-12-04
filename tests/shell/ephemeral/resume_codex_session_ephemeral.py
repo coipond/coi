@@ -23,6 +23,7 @@ from pathlib import Path
 
 from support.helpers import (
     calculate_container_name,
+    child_output,
     make_workspace_writable,
     poweroff_and_wait,
     spawn_coi,
@@ -102,7 +103,7 @@ def _poweroff(child, coi_binary, container_name):
     """Power off from the bash pane, which saves the session, and return coi's output."""
     time.sleep(3)
     poweroff_and_wait(child, coi_binary, container_name)
-    return child.logfile_read.get_raw_output() if child.logfile_read else ""
+    return child_output(child)
 
 
 def test_resume_codex_session_discovery(coi_binary, cleanup_containers, workspace_dir):
