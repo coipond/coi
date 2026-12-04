@@ -31,16 +31,17 @@ func init() {
 
 var auditCmd = &cobra.Command{
 	Use:   "audit [container]",
-	Short: "Stream threat-event audit records from a sandbox session",
-	Long: `Stream threat-event audit records from a sandbox session as JSON lines.
+	Short: "Stream policy decisions and threat events from a sandbox session",
+	Long: `Stream audit records (policy decisions and threat events) from a sandbox
+session as JSON lines.
 
 Default mode reads the host-side audit log (~/.coi/audit/<container>.jsonl):
 coi's policy decisions, written when coi sets up the container (trust gate,
 refused untrusted config, protected paths, network policy), and, with
-monitoring enabled, the security monitor daemon's threat events and snapshots.
-With --follow, the command spawns an
-in-container collector that emits live events from auditd (when present),
-syslog/auth.log, periodic ss snapshots, and periodic ps snapshots.
+monitoring enabled, the security monitor daemon's threat events and
+snapshots. With --follow, the command spawns an in-container collector that
+emits live events from auditd (when present), syslog/auth.log, periodic ss
+snapshots, and periodic ps snapshots.
 
 Event shape (one JSON object per line):
   {"ts":"...","sessionId":"...","container":"...","type":"exec|net|file|audit",

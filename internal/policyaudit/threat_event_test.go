@@ -18,8 +18,10 @@ func TestRecord_RoundTripsThroughThreatEvent(t *testing.T) {
 	t.Setenv("HOME", home)
 	err := policyaudit.Write("coi-test-1",
 		policyaudit.Decision{Point: policyaudit.PointTrustGate, Action: policyaudit.ActionRefused, Title: "Untrusted mount dropped", Reason: "not trusted", Resource: "/a -> /b", Source: "/w/.coi/config.toml"},
-		policyaudit.Decision{Point: policyaudit.PointNetworkPolicy, Action: policyaudit.ActionApplied, Title: "Network policy applied", Reason: "allowlist", Resource: "allowlist",
-			Network: &policyaudit.Network{Mode: "allowlist", AllowedDomains: []string{"github.com"}, AllowedPorts: []int{443}, BlockPrivateNetworks: true, BlockMetadataEndpoint: true}},
+		policyaudit.Decision{
+			Point: policyaudit.PointNetworkPolicy, Action: policyaudit.ActionApplied, Title: "Network policy applied", Reason: "allowlist", Resource: "allowlist",
+			Network: &policyaudit.Network{Mode: "allowlist", AllowedDomains: []string{"github.com"}, AllowedPorts: []int{443}, BlockPrivateNetworks: true, BlockMetadataEndpoint: true},
+		},
 	)
 	if err != nil {
 		t.Fatal(err)

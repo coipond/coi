@@ -308,11 +308,11 @@ func commonDirProtectedPaths(commonDir string, writableHooks bool, sec *config.S
 // dir is read-write. The sinks and their parent pins are mounted in one batch,
 // as their number grows with the worktrees.
 //
-// writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns the list of
-// protected relative paths (for logging) and a *ProtectWarningsError naming the
-// refused sinks and other warnings, or an
-// error wrapping ErrProtectFailed when a sink could not be mounted: the caller
-// must abort the session start.
+// writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns
+// the list of protected relative paths (for logging) and a
+// *ProtectWarningsError naming the refused sinks and other warnings, or an
+// error wrapping ErrProtectFailed when a sink could not be mounted: the
+// caller must abort the session start.
 func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, useShift, writableHooks bool, sec *config.SecurityConfig) ([]string, error) {
 	if sec != nil && sec.DisableProtection {
 		return nil, nil
