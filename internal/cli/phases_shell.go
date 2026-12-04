@@ -450,6 +450,9 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
+			if hint := monitoringOffHint(a.cfg); hint != "" {
+				fmt.Fprintln(os.Stderr, hint)
+			}
 			// Hand monitoring and the runtime limit to a supervisor that lives
 			// as long as the container, so they keep running after this
 			// command returns (--background, detach, or exiting the agent

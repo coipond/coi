@@ -11,7 +11,7 @@
 
 **Give the agent a machine. Just not yours.**
 
-`coi` runs your AI coding tool (Claude Code, Codex, opencode, opencode2, pi, omp, goose) inside its own isolated Linux system: a full-OS container with root access, systemd, Docker, and the freedom to install anything. The agent works like it would on a real server, but it cannot touch your host, cannot see your credentials, and if it does something dangerous, `coi` pauses or kills the container on its own.
+`coi` runs your AI coding tool (Claude Code, Codex, opencode, opencode2, pi, omp, goose) inside its own isolated Linux system: a full-OS container with root access, systemd, Docker, and the freedom to install anything. The agent works like it would on a real server, but it cannot touch your host and cannot see your credentials. Turn on security monitoring and `coi` also pauses or kills the container on its own if the agent does something dangerous.
 
 One command drops you into a coding session. Your project is mounted, file permissions just work, and your SSH keys, tokens, and environment variables never enter the container unless you explicitly say so.
 
@@ -56,7 +56,7 @@ Your agent now runs in an isolated container with your project at `/workspace`, 
 - **Real machine, not a locked box** — Incus system containers give the agent a full OS: root, systemd, native Docker, package managers, services.
 - **Correct file ownership** — workspace edits land on the host owned by you, with no `chown` dance.
 - **Credentials stay home** — SSH keys, tokens, `.env`, and host environment variables never enter the container unless you mount or forward them, and `coi shell` lists every grant at startup.
-- **Active defense** — kernel-level monitoring catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL.
+- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL. `coi shell` says so when a `restricted` or `allowlist` session runs without it.
 - **Network isolation** — nftables egress control in three modes (open, restricted, allowlist), DNS pinning, and per-host port scoping.
 - **Parallel agents** — several slots per project, each with its own home directory, isolated from one another.
 - **Persistent or ephemeral** — keep a box with its installed packages, or discard it on exit; workspace files and session history are always saved, and any session resumes with full history.
@@ -165,8 +165,8 @@ Incus (a modern LXD fork) gives you system containers, which behave like lightwe
 | Capability | Coi | Docker Sandbox | Bare Metal |
 |------------|-----|----------------|------------|
 | Credential isolation | Default (never exposed) | Partial | None |
-| Real-time threat detection | Kernel-level (nftables) | No | No |
-| Reverse-shell / exfil response | Auto-kill / auto-pause | No | No |
+| Real-time threat detection | Kernel-level (nftables), opt-in | No | No |
+| Reverse-shell / exfil response | Auto-kill / auto-pause, opt-in | No | No |
 | Network isolation | nftables (3 modes) | Basic | No |
 | Supply-chain protection | Git hooks / IDE configs read-only | No | No |
 | Audit logging | JSONL forensics | No | No |
