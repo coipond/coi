@@ -42,6 +42,25 @@ def run_coi(coi_binary, args, workspace_dir=None, env_extra=None, timeout=120):
     )
 
 
+def attach_reaches(coi_binary, target, container_name, env):
+    """Run `coi attach <target> --bash` and report whether the shell is in container_name."""
+    child = spawn_coi(coi_binary, ["attach", target, "--bash"], env=env, timeout=60)
+    attached = False
+    deadline = time.monotonic() + 30
+    with with_live_screen(child) as monitor:
+        # Resend until the shell is up: input sent before it starts can be lost
+        while not attached and time.monotonic() < deadline:
+            child.send("echo HOST_$(hostname)\r")
+            attached = wait_for_text_in_monitor(monitor, f"HOST_{container_name}", timeout=5)
+    child.send("exit\r")
+    try:
+        child.expect(EOF, timeout=30)
+    except TIMEOUT:
+        pass
+    child.close(force=True)
+    return attached
+
+
 def get_aliases_registry():
     """Read and return the aliases.json registry."""
     path = os.path.join(os.path.expanduser("~"), ".coi", "aliases.json")
@@ -116,7 +135,7 @@ class TestAliasShownInList:
         )
         container_name = calculate_container_name(workspace_dir, 1)
 
-        # Launch a persistent container so it stays running
+        # coi run stops the persistent container but keeps it, so it is listed
         run_coi(
             coi_binary,
             ["run", "echo", "ok"],
@@ -171,77 +190,44 @@ class TestAttachByAlias:
     """Test that coi attach resolves aliases."""
 
     def test_attach_by_alias(self, coi_binary, workspace_dir, cleanup_containers, dummy_image):
-        """Launch container with alias, attempt to attach by alias."""
-        write_workspace_container_config(
-            workspace_dir, persistent=True, image=dummy_image, alias="attachalias"
-        )
+        """Start a container with alias, attach by alias, verify the shell is in it."""
+        env = {**os.environ, "COI_USE_DUMMY": "1"}
+        write_workspace_container_config(workspace_dir, image=dummy_image, alias="attachalias")
+        container_name, _ = start_background_shell(coi_binary, workspace_dir, env, slot=1)
 
-        # Start a persistent container
-        run_coi(
-            coi_binary,
-            ["run", "echo", "ok"],
-            workspace_dir=workspace_dir,
+        assert attach_reaches(coi_binary, "attachalias", container_name, env), (
+            f"coi attach attachalias --bash should open a shell in {container_name}"
         )
-
-        # Try attaching by alias with --bash (will timeout quickly, but should not error with "not found")
-        result = run_coi(
-            coi_binary,
-            ["attach", "attachalias", "--bash"],
-            timeout=10,
-        )
-        # It should either succeed or fail with a container-level error, NOT "not found"
-        # Alias resolution means it found the container
-        if result.returncode != 0:
-            assert (
-                "not found" not in result.stderr.lower()
-                or "container or alias" in result.stderr.lower()
-            )
 
 
 class TestKillByAlias:
     """Test that coi kill resolves aliases."""
 
     def test_kill_by_alias(self, coi_binary, workspace_dir, cleanup_containers, dummy_image):
-        """Launch container with alias, kill it by alias."""
-        write_workspace_container_config(
-            workspace_dir, persistent=True, image=dummy_image, alias="killalias"
-        )
+        """Start a container with alias, kill it by alias, verify it is deleted."""
+        env = {**os.environ, "COI_USE_DUMMY": "1"}
+        write_workspace_container_config(workspace_dir, image=dummy_image, alias="killalias")
+        container_name, _ = start_background_shell(coi_binary, workspace_dir, env, slot=1)
 
-        run_coi(
-            coi_binary,
-            ["run", "echo", "ok"],
-            workspace_dir=workspace_dir,
-        )
-
-        result = run_coi(
-            coi_binary,
-            ["kill", "killalias", "--force"],
-        )
-        # Should succeed (exit 0) or report a "not found" style error (not a flag/syntax error)
-        assert result.returncode == 0 or "not found" in result.stderr.lower()
+        result = run_coi(coi_binary, ["kill", "killalias", "--force"], timeout=60)
+        assert result.returncode == 0, f"coi kill killalias failed: {result.stderr}"
+        assert f"Killed {container_name}" in result.stdout, result.stdout
+        assert container_name not in get_container_list(), f"{container_name} should be deleted"
 
 
 class TestShutdownByAlias:
     """Test that coi shutdown resolves aliases."""
 
     def test_shutdown_by_alias(self, coi_binary, workspace_dir, cleanup_containers, dummy_image):
-        """Launch container with alias, shutdown by alias."""
-        write_workspace_container_config(
-            workspace_dir, persistent=True, image=dummy_image, alias="shutdownalias"
-        )
+        """Start a container with alias, shut it down by alias, verify it is deleted."""
+        env = {**os.environ, "COI_USE_DUMMY": "1"}
+        write_workspace_container_config(workspace_dir, image=dummy_image, alias="shutdownalias")
+        container_name, _ = start_background_shell(coi_binary, workspace_dir, env, slot=1)
 
-        run_coi(
-            coi_binary,
-            ["run", "echo", "ok"],
-            workspace_dir=workspace_dir,
-        )
-
-        result = run_coi(
-            coi_binary,
-            ["shutdown", "shutdownalias", "--force"],
-        )
-        # Should succeed (exit 0) or report a "not found" style error (not a flag/syntax error)
-        assert result.returncode == 0 or "not found" in result.stderr.lower()
+        result = run_coi(coi_binary, ["shutdown", "shutdownalias", "--force"], timeout=120)
+        assert result.returncode == 0, f"coi shutdown shutdownalias failed: {result.stderr}"
+        assert f"Shutting down container {container_name}" in result.stdout, result.stdout
+        assert container_name not in get_container_list(), f"{container_name} should be deleted"
 
 
 class TestUnfreezeByAlias:
@@ -279,37 +265,18 @@ class TestAliasSlotSuffix:
     def test_alias_with_slot_suffix(
         self, coi_binary, workspace_dir, cleanup_containers, dummy_image
     ):
-        """Launch two containers, kill slot 2 by alias suffix."""
-        write_workspace_container_config(
-            workspace_dir, persistent=True, image=dummy_image, alias="slotalias"
-        )
+        """Start two containers, kill slot 2 by alias suffix."""
+        env = {**os.environ, "COI_USE_DUMMY": "1"}
+        write_workspace_container_config(workspace_dir, image=dummy_image, alias="slotalias")
+        container1, _ = start_background_shell(coi_binary, workspace_dir, env, slot=1)
+        container2, _ = start_background_shell(coi_binary, workspace_dir, env, slot=2)
 
-        # Launch slot 1
-        run_coi(
-            coi_binary,
-            ["run", "--slot", "1", "echo", "ok"],
-            workspace_dir=workspace_dir,
-        )
-        # Launch slot 2
-        run_coi(
-            coi_binary,
-            ["run", "--slot", "2", "echo", "ok"],
-            workspace_dir=workspace_dir,
-        )
-
-        container1 = calculate_container_name(workspace_dir, 1)
-        container2 = calculate_container_name(workspace_dir, 2)
-
-        # Kill slot 2 by alias suffix
-        result = run_coi(
-            coi_binary,
-            ["kill", "slotalias-2", "--force"],
-        )
-        if result.returncode == 0:
-            containers = get_container_list()
-            assert container2 not in containers, "Slot 2 container should be deleted"
-            # Slot 1 should still exist
-            assert container1 in containers, "Slot 1 container should still exist"
+        result = run_coi(coi_binary, ["kill", "slotalias-2", "--force"], timeout=60)
+        assert result.returncode == 0, f"coi kill slotalias-2 failed: {result.stderr}"
+        assert f"Killed {container2}" in result.stdout, result.stdout
+        containers = get_container_list()
+        assert container2 not in containers, "Slot 2 container should be deleted"
+        assert incus_status(container1) == "RUNNING", "Slot 1 container should still run"
 
 
 class TestAliasEndingInSlotSuffix:
@@ -353,18 +320,9 @@ class TestAliasEndingInSlotSuffix:
 
             # With its own container running, "<a>-2" acts on that container
             suffixed_slot1, _ = start_background_shell(coi_binary, workspace_b, env, slot=1)
-            child = spawn_coi(coi_binary, ["attach", suffixed, "--bash"], env=env, timeout=60)
-            with with_live_screen(child) as monitor:
-                time.sleep(3)
-                child.send("echo HOST_$(hostname)\r")
-                attached = wait_for_text_in_monitor(monitor, f"HOST_{suffixed_slot1}", timeout=30)
-            child.send("exit\r")
-            try:
-                child.expect(EOF, timeout=30)
-            except TIMEOUT:
-                pass
-            child.close(force=True)
-            assert attached, f"coi attach {suffixed} --bash should open a shell in {suffixed_slot1}"
+            assert attach_reaches(coi_binary, suffixed, suffixed_slot1, env), (
+                f"coi attach {suffixed} --bash should open a shell in {suffixed_slot1}"
+            )
             assert incus_status(base_slot2) == "RUNNING", (
                 f"coi attach {suffixed} touched {base_slot2}"
             )
@@ -399,18 +357,9 @@ class TestAliasWithContainerPrefix:
         container_name, _ = start_background_shell(coi_binary, workspace_dir, env, slot=1)
         assert prefixed in get_aliases_registry()
 
-        child = spawn_coi(coi_binary, ["attach", prefixed, "--bash"], env=env, timeout=60)
-        with with_live_screen(child) as monitor:
-            time.sleep(3)
-            child.send("echo HOST_$(hostname)\r")
-            attached = wait_for_text_in_monitor(monitor, f"HOST_{container_name}", timeout=30)
-        child.send("exit\r")
-        try:
-            child.expect(EOF, timeout=30)
-        except TIMEOUT:
-            pass
-        child.close(force=True)
-        assert attached, f"coi attach {prefixed} --bash should open a shell in {container_name}"
+        assert attach_reaches(coi_binary, prefixed, container_name, env), (
+            f"coi attach {prefixed} --bash should open a shell in {container_name}"
+        )
 
         result = run_coi(coi_binary, ["monitor", prefixed, "--json"], timeout=60)
         assert result.returncode == 0, f"coi monitor {prefixed} failed: {result.stderr}"
