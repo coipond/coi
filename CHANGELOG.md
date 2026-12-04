@@ -4,6 +4,7 @@
 
 ### Features
 
+- [Feature] **`coi shell` and `coi run` note when security monitoring is off in `restricted` or `allowlist` mode** — one line says how to turn it on with `[monitoring] enabled = true`.
 - [Feature] **The audit log records coi's policy decisions, with the reason** — when coi sets up a container (`coi shell`, `coi run`, `coi container launch`), it writes one record per decision to `~/.coi/audit/<container>.jsonl`: each untrusted mount, socket, credential or port the trust gate drops (or a reused container keeps), each setting refused from an untrusted project config or profile, each protected path (also of a worktree's git common dir) mounted read-only or refused, and the network policy applied (mode, `allowed_domains`, `allowed_ports`, local and host access, the private and metadata blocks the rules enforce). A record has the threat-event fields with `level` `info`, `category` `policy`, the reason in `description`, `action` `applied` or `refused`, and `evidence.policy`. `coi audit` prints them. Monitor pause and kill records are unchanged; firewall verdicts per connection and write denials inside the container are not recorded.
 
 ### Breaking
