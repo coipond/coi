@@ -161,3 +161,22 @@ func TestUntrustedRefusals_EachSetting(t *testing.T) {
 		})
 	}
 }
+
+// An untrusted profile that inherits a trusted parent's session_name records
+// the refusal with the profile's source file.
+func TestUntrustedRefusals_InheritedSessionName(t *testing.T) {
+	const source = "/repo/.coi/profiles/dev/config.toml"
+	cfg := GetDefaultConfig()
+	cfg.Profiles = map[string]ProfileConfig{
+		"work": {Trusted: true, Source: "/home/u/.coi/profiles/work/config.toml", Container: ContainerConfig{SessionName: "work-session"}},
+		"dev":  {Source: source, Container: ContainerConfig{SessionName: "work-session"}},
+	}
+	stripUntrustedInheritedSessionNames(cfg)
+	got := cfg.UntrustedRefusals()
+	if len(got) != 1 {
+		t.Fatalf("got %d refusals, want 1: %+v", len(got), got)
+	}
+	if r := got[0]; r.Setting != "container.session_name" || r.Source != source || r.Reason == "" {
+		t.Errorf("refusal = %+v, want container.session_name from %s with a reason", r, source)
+	}
+}

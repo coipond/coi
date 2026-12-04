@@ -113,3 +113,37 @@ func TestWrite_CoiAuditPrintsRecords(t *testing.T) {
 		t.Errorf("coi audit output lacks the policy record:\n%s", out.String())
 	}
 }
+
+// WriteOrWarn passes a failed write to warn once, writes nothing when the
+// write succeeds, and does not panic with a nil warn.
+func TestWriteOrWarn(t *testing.T) {
+	d := Decision{Point: PointNetworkPolicy, Action: ActionApplied, Title: "t", Reason: "r", Resource: "open"}
+
+	dir := useTempAuditDir(t)
+	var warnings []string
+	warn := func(msg string) { warnings = append(warnings, msg) }
+	WriteOrWarn(warn, "coi-test-1", d)
+	if len(warnings) != 0 {
+		t.Fatalf("warn called on a good write: %v", warnings)
+	}
+	if got := readRecords(t, filepath.Join(dir, "coi-test-1.jsonl")); len(got) != 1 {
+		t.Fatalf("got %d records, want 1", len(got))
+	}
+
+	// An audit dir that is a file makes the write fail.
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	auditDir = func() (string, error) { return file, nil }
+	WriteOrWarn(warn, "coi-test-1", d)
+	if len(warnings) != 1 {
+		t.Fatalf("warn called %d times on a failed write, want 1: %v", len(warnings), warnings)
+	}
+	if !strings.Contains(warnings[0], "failed to record policy decisions in the audit log") ||
+		!strings.Contains(warnings[0], "audit log directory") {
+		t.Errorf("warning = %q, want the write error", warnings[0])
+	}
+
+	WriteOrWarn(nil, "coi-test-1", d) // must not panic
+}
