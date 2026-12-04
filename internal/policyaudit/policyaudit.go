@@ -27,6 +27,12 @@ const (
 	PointNetworkPolicy   Point = "network_policy"
 )
 
+// Level and Category of every policy record: a decision is no threat.
+const (
+	Level    = "info"
+	Category = "policy"
+)
+
 // Action is the outcome of a decision, written as the record's action.
 type Action string
 
@@ -96,8 +102,8 @@ func newRecord(d Decision, now time.Time) Record {
 	r := Record{
 		ID:          uuid.New().String(),
 		Timestamp:   now.UTC(),
-		Level:       "info",
-		Category:    "policy",
+		Level:       Level,
+		Category:    Category,
 		Title:       d.Title,
 		Description: d.Reason,
 		Action:      d.Action,

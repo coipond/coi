@@ -66,7 +66,7 @@ func UntrustedConfigDecisions(refused []config.UntrustedRefusal) []policyaudit.D
 // SetupSecurityMounts) names. A non-empty workspacePath keeps only the paths
 // that exist in it, as GetProtectedPathsForLogging does.
 func ProtectedPathDecisions(workspacePath string, paths []string, err error) []policyaudit.Decision {
-	var w *ProtectWarnings
+	var w *ProtectWarningsError
 	errors.As(err, &w)
 	refused := map[string]bool{}
 	var out []policyaudit.Decision
@@ -86,7 +86,7 @@ func ProtectedPathDecisions(workspacePath string, paths []string, err error) []p
 			Point:    policyaudit.PointProtectedPath,
 			Action:   policyaudit.ActionApplied,
 			Title:    "Protected path mounted read-only",
-			Reason:   "protected path: the agent cannot write it",
+			Reason:   "mounted read-only: the container cannot write it",
 			Resource: p,
 		})
 	}

@@ -805,11 +805,12 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 }
 
 // gateRunForwarding drops untrusted, unapproved mounts and sockets from project
-// config (combined trust fingerprint over both) and records each drop in the
-// container's audit log. Sockets are re-forwarded on
-// every launch, so the gate always applies to them; a reused persistent
-// container keeps its creation-time mount devices, so for those we only warn
-// that trust changes won't take effect until the container is recreated.
+// config (combined trust fingerprint over both) and records each drop, and each
+// setting refused from untrusted config, in the container's audit log. Sockets
+// are re-forwarded on every launch, so the gate always applies to them; a
+// reused persistent container keeps its creation-time mount devices, so for
+// those we only warn that trust changes won't take effect until the container
+// is recreated.
 func (a *App) gateRunForwarding(mc *session.MountConfig, sc *session.SocketConfig, cc *session.CredentialConfig, pc *session.PortConfig, workspace, containerName string, wasRestarted bool) (*session.MountConfig, *session.SocketConfig, *session.CredentialConfig, *session.PortConfig) {
 	keptMC, droppedM, keptSC, droppedS, keptCC, droppedC, keptPC, droppedP := session.FilterTrusted(mc, sc, cc, pc, workspace)
 	if wasRestarted {

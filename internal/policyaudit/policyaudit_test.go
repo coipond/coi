@@ -22,6 +22,7 @@ func useTempAuditDir(t *testing.T) string {
 	return dir
 }
 
+// readRecords parses every line of the audit log at path.
 func readRecords(t *testing.T, path string) []Record {
 	t.Helper()
 	data, err := os.ReadFile(path)

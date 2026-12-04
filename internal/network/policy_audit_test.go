@@ -11,6 +11,7 @@ import (
 	"github.com/coipond/coi/internal/policyaudit"
 )
 
+// boolPtr returns a pointer to b.
 func boolPtr(b bool) *bool { return &b }
 
 func TestPolicyDecision(t *testing.T) {

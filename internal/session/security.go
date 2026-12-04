@@ -145,7 +145,7 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 		return protectedPaths, fmt.Errorf("%w: %s", ErrProtectFailed, strings.Join(failed, "; "))
 	}
 	if len(refused) > 0 || len(pinWarnings) > 0 {
-		return protectedPaths, &ProtectWarnings{Refused: refused, Other: pinWarnings}
+		return protectedPaths, &ProtectWarningsError{Refused: refused, Other: pinWarnings}
 	}
 
 	return protectedPaths, nil
@@ -158,15 +158,15 @@ type ProtectRefusal struct {
 	Reason string
 }
 
-// ProtectWarnings is SetupSecurityMounts' non-fatal error: the refused
+// ProtectWarningsError is SetupSecurityMounts' non-fatal error: the refused
 // protected paths and the other warnings (unpinned parent dirs).
-type ProtectWarnings struct {
+type ProtectWarningsError struct {
 	Refused []ProtectRefusal
 	Other   []string
 }
 
 // Error joins the refusals and warnings with "; ".
-func (w *ProtectWarnings) Error() string {
+func (w *ProtectWarningsError) Error() string {
 	parts := make([]string, 0, len(w.Refused)+len(w.Other))
 	for _, r := range w.Refused {
 		parts = append(parts, r.Path+": "+r.Reason)

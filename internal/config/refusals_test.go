@@ -30,6 +30,7 @@ func writeProjectConfig(t *testing.T, dir, content string) string {
 	return path
 }
 
+// refusedSettings returns the recorded refusals by setting.
 func refusedSettings(t *testing.T) map[string]UntrustedRefusal {
 	t.Helper()
 	out := map[string]UntrustedRefusal{}

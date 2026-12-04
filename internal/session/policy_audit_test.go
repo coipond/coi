@@ -54,7 +54,7 @@ func TestProtectedPathDecisions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	warn := &ProtectWarnings{Refused: []ProtectRefusal{{Path: ".idea", Reason: "symlinked path"}}, Other: []string{"pin failed"}}
+	warn := &ProtectWarningsError{Refused: []ProtectRefusal{{Path: ".idea", Reason: "symlinked path"}}, Other: []string{"pin failed"}}
 
 	got := ProtectedPathDecisions(ws, []string{".vscode", ".git/hooks", ".idea", ".missing"}, warn)
 	type key struct {
@@ -80,14 +80,14 @@ func TestProtectedPathDecisions(t *testing.T) {
 	}
 }
 
-func TestProtectWarnings_Error(t *testing.T) {
-	var err error = &ProtectWarnings{Refused: []ProtectRefusal{{Path: "a", Reason: "x"}, {Path: "b", Reason: "y"}}, Other: []string{"z"}}
+func TestProtectWarningsError_Error(t *testing.T) {
+	var err error = &ProtectWarningsError{Refused: []ProtectRefusal{{Path: "a", Reason: "x"}, {Path: "b", Reason: "y"}}, Other: []string{"z"}}
 	if err.Error() != "a: x; b: y; z" {
 		t.Errorf("Error() = %q", err.Error())
 	}
-	var w *ProtectWarnings
+	var w *ProtectWarningsError
 	if !errors.As(err, &w) || errors.Is(err, ErrProtectFailed) {
-		t.Error("ProtectWarnings must be non-fatal and reachable with errors.As")
+		t.Error("ProtectWarningsError must be non-fatal and reachable with errors.As")
 	}
 }
 
@@ -122,9 +122,9 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	}
 }
 
-// A refused protected path comes back as a ProtectWarnings entry, so the
+// A refused protected path comes back as a ProtectWarningsError entry, so the
 // caller can record it.
-func TestSetupSecurityMounts_RefusedPathInProtectWarnings(t *testing.T) {
+func TestSetupSecurityMounts_RefusedPathInProtectWarningsError(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.Mkdir(filepath.Join(ws, ".real"), 0o755); err != nil {
 		t.Fatal(err)
@@ -133,9 +133,9 @@ func TestSetupSecurityMounts_RefusedPathInProtectWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := SetupSecurityMounts(&recordingDevices{}, ws, "/workspace", []string{".vscode"}, false, nil, NestedGitScan{}, false)
-	var w *ProtectWarnings
+	var w *ProtectWarningsError
 	if !errors.As(err, &w) || len(w.Refused) != 1 || w.Refused[0].Path != ".vscode" || w.Refused[0].Reason == "" {
-		t.Fatalf("err = %v, want one ProtectWarnings refusal for .vscode", err)
+		t.Fatalf("err = %v, want one ProtectWarningsError refusal for .vscode", err)
 	}
 	got := ProtectedPathDecisions(ws, []string{".vscode"}, err)
 	if len(got) != 1 || got[0].Action != policyaudit.ActionRefused {
