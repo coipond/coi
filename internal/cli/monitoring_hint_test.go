@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/session"
 )
 
 func TestMonitoringOffHint(t *testing.T) {
@@ -40,5 +42,33 @@ func TestMonitoringOffHint(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMonitoringPhasesPrintMonitoringOffHint(t *testing.T) {
+	for _, mode := range []config.NetworkMode{config.NetworkModeRestricted, config.NetworkModeAllowlist, config.NetworkModeOpen} {
+		cfg := &config.Config{}
+		cfg.Network.Mode = mode
+		a := &App{cfg: cfg}
+		want := mode != config.NetworkModeOpen
+
+		phases := map[string]session.Phase{
+			"shell": a.startMonitoringPhase(&shellState{result: &session.SetupResult{}}),
+			"run":   a.startMonitoringRunPhase(&runState{}),
+		}
+		for name, phase := range phases {
+			t.Run(string(mode)+"/"+name, func(t *testing.T) {
+				var runErr error
+				got := captureOutput(t, &os.Stderr, func() {
+					_, runErr = phase.Run(t.Context())
+				})
+				if runErr != nil {
+					t.Fatalf("Run: %v", runErr)
+				}
+				if has := strings.Contains(got, "security monitoring is off"); has != want {
+					t.Errorf("hint printed = %v, want %v; stderr:\n%s", has, want, got)
+				}
+			})
+		}
 	}
 }

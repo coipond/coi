@@ -56,13 +56,13 @@ Your agent now runs in an isolated container with your project at `/workspace`, 
 - **Real machine, not a locked box** — Incus system containers give the agent a full OS: root, systemd, native Docker, package managers, services.
 - **Correct file ownership** — workspace edits land on the host owned by you, with no `chown` dance.
 - **Credentials stay home** — SSH keys, tokens, `.env`, and host environment variables never enter the container unless you mount or forward them, and `coi shell` lists every grant at startup.
-- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL. `coi shell` says so when a `restricted` or `allowlist` session runs without it.
+- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL. `coi shell` and `coi run` say so when a `restricted` or `allowlist` session runs without it.
 - **Network isolation** — nftables egress control in three modes (open, restricted, allowlist), DNS pinning, and per-host port scoping.
 - **Parallel agents** — several slots per project, each with its own home directory, isolated from one another.
 - **Persistent or ephemeral** — keep a box with its installed packages, or discard it on exit; workspace files and session history are always saved, and any session resumes with full history.
 - **Profiles** — reusable named setups (image, tool, limits, network, build scripts, agent instructions) applied with a single flag, with inheritance.
 - **Supply-chain guards** — git hooks and IDE configs mounted read-only, protected paths, and a branch guard that blocks direct commits and pushes to `main`.
-- **Headless and auditable** — run prompts to completion for cron and CI (exit codes propagate), stream a JSONL threat log to your SIEM, and diagnose the setup with `coi health`.
+- **Headless and auditable** — run prompts to completion for cron and CI (exit codes propagate), stream a JSONL threat log to your SIEM (with monitoring on), and diagnose the setup with `coi health`.
 
 ## Profiles: Your Setups, One Flag
 

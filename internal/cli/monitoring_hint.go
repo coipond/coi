@@ -1,6 +1,11 @@
 package cli
 
-import "github.com/coipond/coi/internal/config"
+import (
+	"fmt"
+	"os"
+
+	"github.com/coipond/coi/internal/config"
+)
 
 // monitoringOffHint returns a one-line note (or "") that security monitoring
 // is off while the network mode is restricted or allowlist. Monitoring is
@@ -15,4 +20,12 @@ func monitoringOffHint(cfg *config.Config) string {
 		return ""
 	}
 	return "Note: security monitoring is off; set [monitoring] enabled = true in your config to detect reverse shells, exfiltration and C2 traffic"
+}
+
+// printMonitoringOffHint writes monitoringOffHint (if any) to stderr. Called
+// at the start of the shell and run monitoring phases.
+func printMonitoringOffHint(cfg *config.Config) {
+	if hint := monitoringOffHint(cfg); hint != "" {
+		fmt.Fprintln(os.Stderr, hint)
+	}
 }
