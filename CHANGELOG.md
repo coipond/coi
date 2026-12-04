@@ -8,6 +8,7 @@
 
 ### Breaking
 
+- [Breaking] **More host tool configs are read-only in the container when present** — host tools run or load these without a prompt, so `protected_paths` now also holds `.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml`, `lefthook-local.yml`, `.lefthook-local.yml`, `.lefthook/`, `.lefthook-local/`, `.mcp.json`, `.gemini/settings.json`, `.cursor/hooks.json`, `.idea/`, `.devcontainer/`, `.devcontainer.json`, `.npmrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `.irbrc`, `irbrc`, `_irbrc`, `.pryrc`, `mise.toml`, `.mise.toml`, `mise.local.toml`, `.mise.local.toml` and `.tool-versions`. An edit to one that exists at session start used to work from inside the container; it now fails, and with `host_immutable` the host copy is immutable while the session runs (JetBrains cannot save `.idea/` then). To allow it, add the path to `writable_paths` in `~/.coi/config.toml`. An absent one is not created, so the container can still create it.
 - [Breaking] **The audit log holds policy records, also without monitoring** — `jq 'select(.id != null)'` on `~/.coi/audit/<container>.jsonl` selected only threat events; it now also selects policy records: add `and .category != "policy"`. `coi audit <container>` for a container coi set up without monitoring failed with `no audit log found`; it now prints the container's policy records.
 
 ## 0.18.0 (2026-12-04)

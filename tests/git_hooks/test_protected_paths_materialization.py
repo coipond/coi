@@ -230,22 +230,22 @@ class TestAdditionalProtectedPathsSemantics:
     directory).
     """
 
-    def test_idea_pre_created_by_user_is_protected(
+    def test_user_path_pre_created_is_protected(
         self, coi_binary, workspace_dir, cleanup_containers
     ):
-        """When the user pre-creates .idea, adding it to
+        """When the user pre-creates .tool-cfg, adding it to
         additional_protected_paths must make it read-only in the container."""
         config_content = """
 [security]
-additional_protected_paths = [".idea"]
+additional_protected_paths = [".tool-cfg"]
 """
         config_dir = Path(workspace_dir) / ".coi"
         config_dir.mkdir()
         (config_dir / "config.toml").write_text(config_content)
 
-        idea_dir = Path(workspace_dir) / ".idea"
-        idea_dir.mkdir()
-        (idea_dir / "workspace.xml").write_text("<project></project>")
+        tool_dir = Path(workspace_dir) / ".tool-cfg"
+        tool_dir.mkdir()
+        (tool_dir / "workspace.xml").write_text("<project></project>")
 
         result = subprocess.run(
             [
@@ -254,7 +254,7 @@ additional_protected_paths = [".idea"]
                 "--",
                 "sh",
                 "-c",
-                "echo pwn > /workspace/.idea/workspace.xml",
+                "echo pwn > /workspace/.tool-cfg/workspace.xml",
             ],
             capture_output=True,
             text=True,
@@ -271,7 +271,7 @@ additional_protected_paths = [".idea"]
         ), f"Expected read-only error, got: {combined}"
 
         # Original content preserved.
-        assert (idea_dir / "workspace.xml").read_text() == "<project></project>"
+        assert (tool_dir / "workspace.xml").read_text() == "<project></project>"
 
     def test_missing_makefile_not_created_as_directory(
         self, coi_binary, workspace_dir, cleanup_containers

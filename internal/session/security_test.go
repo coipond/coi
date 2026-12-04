@@ -419,6 +419,7 @@ func TestDefaultProtectedPaths(t *testing.T) {
 		".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json",
 		".codex/config.toml",
 	}
+	expected = append(expected, hostAutoRunProtectedPaths...)
 
 	if len(paths) != len(expected) {
 		t.Errorf("Expected %d default paths, got %d", len(expected), len(paths))
@@ -432,6 +433,72 @@ func TestDefaultProtectedPaths(t *testing.T) {
 	for _, exp := range expected {
 		if !pathMap[exp] {
 			t.Errorf("Expected %q in default protected paths", exp)
+		}
+	}
+}
+
+// hostAutoRunProtectedPaths are the default protected paths that host tools
+// run or load without a prompt. They are protected only when present.
+var hostAutoRunProtectedPaths = []string{
+	".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml",
+	".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json",
+	".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml",
+	".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml",
+	".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions",
+}
+
+// The host auto-run defaults are protect-when-present: an absent one is
+// skipped without a warning and never created, a present one is mounted
+// read-only.
+func TestSetupSecurityMounts_HostAutoRunPathsProtectedWhenPresent(t *testing.T) {
+	paths := config.GetDefaultConfig().Security.ProtectedPaths
+
+	empty := t.TempDir()
+	rec := &recordingDevices{}
+	if _, err := SetupSecurityMounts(rec, empty, "/workspace", paths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on an empty workspace: %v", err)
+	}
+	mounted := make(map[string]bool, len(rec.mounts))
+	for _, m := range rec.mounts {
+		mounted[m.path] = true
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if _, err := os.Lstat(filepath.Join(empty, p)); !os.IsNotExist(err) {
+			t.Errorf("absent %s must not be created, Lstat err: %v", p, err)
+		}
+		if mounted[filepath.Join("/workspace", p)] {
+			t.Errorf("absent %s must not be mounted", p)
+		}
+	}
+
+	present := t.TempDir()
+	for _, p := range hostAutoRunProtectedPaths {
+		host := filepath.Join(present, p)
+		if err := os.MkdirAll(filepath.Dir(host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		switch p {
+		case ".lefthook", ".lefthook-local", ".idea", ".devcontainer":
+			err = os.Mkdir(host, 0o755)
+		default:
+			err = os.WriteFile(host, []byte("x"), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec = &recordingDevices{}
+	if _, err := SetupSecurityMounts(rec, present, "/workspace", paths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on a populated workspace: %v", err)
+	}
+	readonly := make(map[string]bool, len(rec.mounts))
+	for _, m := range rec.mounts {
+		readonly[m.path] = m.readonly
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if !readonly[filepath.Join("/workspace", p)] {
+			t.Errorf("present %s must be mounted read-only", p)
 		}
 	}
 }
