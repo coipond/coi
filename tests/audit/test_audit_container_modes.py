@@ -27,7 +27,12 @@ from support.helpers import (
     run_audit,
     write_trusted_coi_config,
 )
-from support.monitoring import cleanup_container, inject_literal_process
+from support.monitoring import (
+    cleanup_container,
+    find_policy_record,
+    get_policy_records,
+    inject_literal_process,
+)
 
 # Monitoring on, automated responses off: the session must stay up while the
 # test reads its audit log.
@@ -137,12 +142,10 @@ def test_audit_container_without_log_errors(coi_binary, cleanup_containers, work
 
     launch_container(coi_binary, container_name)
 
-    records = [json.loads(ln) for ln in log.read_text().splitlines() if ln.strip()]
-    assert any(
-        r.get("category") == "policy"
-        and r.get("evidence", {}).get("policy", {}).get("point") == "network_policy"
-        for r in records
-    ), f"container launch wrote no network_policy record to {log}:\n{records}"
+    records = get_policy_records(container_name)
+    assert find_policy_record(records, "network_policy", "applied"), (
+        f"container launch wrote no network_policy record to {log}:\n{records}"
+    )
 
     r = run_audit(coi_binary, container_name)
     assert r.returncode == 0, f"coi audit failed:\n{r.stderr}"

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from support.helpers import calculate_container_name, run_audit, write_trusted_coi_config
-from support.monitoring import cleanup_container
+from support.monitoring import cleanup_container, find_policy_record, get_policy_records
 
 TRUSTED_CONFIG = """
 [network]
@@ -30,34 +30,6 @@ allow_host_access = true
 host = "/tmp"
 container = "/mnt/host-tmp"
 """
-
-
-def _policy_records(log):
-    """The policy records in the audit log at log."""
-    if not log.exists():
-        return []
-    records = []
-    for line in log.read_text().splitlines():
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if record.get("category") == "policy":
-            records.append(record)
-    return records
-
-
-def _find(records, point, action, resource):
-    """The first record with this evidence.policy point, action and resource."""
-    for r in records:
-        policy = r.get("evidence", {}).get("policy", {})
-        if (
-            policy.get("point") == point
-            and r.get("action") == action
-            and policy.get("resource") == resource
-        ):
-            return r
-    return None
 
 
 def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
@@ -100,28 +72,30 @@ def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
         ]
         deadline = time.monotonic() + 30
         while True:
-            records = _policy_records(log)
-            missing = [e for e in expected if _find(records, *e) is None]
+            records = get_policy_records(container_name)
+            missing = [e for e in expected if find_policy_record(records, *e) is None]
             if not missing or time.monotonic() > deadline:
                 break
             time.sleep(1)
         assert not missing, f"missing policy records {missing} in {log}:\n{records}"
 
         for point, action, resource in expected:
-            r = _find(records, point, action, resource)
+            r = find_policy_record(records, point, action, resource)
             assert r["level"] == "info" and r["id"] and r["timestamp"] and r["description"], r
         for point, resource in [
             ("untrusted_config", "network.allow_host_access=true"),
             ("trust_gate", "/tmp -> /mnt/host-tmp"),
         ]:
-            got = _find(records, point, "refused", resource)["evidence"]["policy"]["source"]
+            got = find_policy_record(records, point, "refused", resource)["evidence"]["policy"][
+                "source"
+            ]
             assert Path(got).resolve() == source, f"{point} source {got}, want {source}"
 
         r = run_audit(coi_binary, container_name)
         assert r.returncode == 0, f"coi audit failed:\n{r.stderr}"
         printed = [json.loads(ln) for ln in r.stdout.splitlines() if ln.strip()]
         for e in expected:
-            assert _find([p for p in printed if p.get("category") == "policy"], *e), (
+            assert find_policy_record([p for p in printed if p.get("category") == "policy"], *e), (
                 f"coi audit did not print {e}:\n{r.stdout[-2000:]}"
             )
     finally:
