@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import time
 
+from support.helpers import session_log_path
+
 
 def test_allowlist_logs_ttl_information(coi_binary, workspace_dir, cleanup_containers):
     """
@@ -64,7 +66,7 @@ refresh_interval_minutes = 30
         )
 
         # TTL information is now written to the session stdout log.
-        log_path = os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
+        log_path = session_log_path(container_name)
         deadline = time.time() + 15
         while not os.path.exists(log_path) and time.time() < deadline:
             time.sleep(0.5)
@@ -136,7 +138,7 @@ refresh_interval_minutes = 30
         )
 
         # "Starting IP refresh" and "TTL-based" are now written to the session stdout log.
-        log_path = os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
+        log_path = session_log_path(container_name)
         deadline = time.time() + 15
         while not os.path.exists(log_path) and time.time() < deadline:
             time.sleep(0.5)

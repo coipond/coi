@@ -247,6 +247,10 @@ type DaemonConfig struct {
 	// service, including one added at runtime). Such connections are not flagged
 	// as private-network or allowlist violations; other checks still apply.
 	PermittedDestination PermittedDestinationFunc
+	// PermittedDestinationReady, when set, is closed once PermittedDestination
+	// has read the firewall rules for the first time. The first poll waits for
+	// it, at most permitsReadyTimeout.
+	PermittedDestinationReady <-chan struct{}
 	// ExplicitPortPermit, when set, reports whether the user permitted proto
 	// traffic to that exact ip:port ([[network.hosts]] ports, an allowed_domains
 	// :ports entry). Only such a connection skips the suspicious-port check.

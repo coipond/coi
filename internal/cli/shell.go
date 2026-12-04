@@ -815,7 +815,7 @@ func monitorGateway(containerName string) func() string {
 }
 
 // startMonitoringDaemon starts the background security monitor
-func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, cfg *config.Config, allowedCIDRs []string, permitted, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
+func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
 	// Get home directory for audit log
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -844,8 +844,43 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		}
 	}
 
-	// Create daemon config
-	daemonCfg := monitor.DaemonConfig{
+	daemonCfg := monitorDaemonConfig(cfg, containerName, workspacePath, auditLogPath, allowedCIDRs, permitted, permitsReady, portPermitted)
+	daemonCfg.AllowedCIDRsProvider = allowedCIDRsProvider
+	daemonCfg.OnThreat = func(threat monitor.ThreatEvent) {
+		log.Printf("[monitor] threat detected: %s severity=%s", threat.Title, threat.Level)
+	}
+	daemonCfg.OnError = func(err error) {
+		// Generic label: this callback now carries both collection errors and
+		// the responder's kill-path cleanup warnings (which are self-describing).
+		log.Errorf("[monitor] error: %v", err)
+	}
+	daemonCfg.OnAction = func(action, message string) {
+		// Record the security action durably in the session log, and surface
+		// it on the terminal. OnAction fires ONLY on auto-pause/kill — both of
+		// which freeze or end the session — so unlike the recurring background
+		// diagnostics that motivated issue #372 this one-shot banner does not
+		// corrupt a live TUI, and for the pause path it carries the only
+		// on-screen "coi unfreeze" recovery hint (the session would otherwise
+		// just appear to hang).
+		log.Errorf("[security] %s", message)
+		fmt.Fprintf(os.Stderr, "\n\n*** SECURITY: %s ***\n\n", message)
+	}
+
+	// Start daemon
+	d, err := monitor.StartDaemon(ctx, daemonCfg)
+	if err != nil {
+		return err
+	}
+
+	*daemon = d
+	fmt.Fprintf(os.Stderr, "[security] Process/filesystem monitoring started (audit log: %s)\n", auditLogPath)
+	return nil
+}
+
+// monitorDaemonConfig builds the security monitor's config from cfg, without
+// its callbacks and allowlist provider.
+func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) monitor.DaemonConfig {
+	return monitor.DaemonConfig{
 		ContainerName:              containerName,
 		WorkspacePath:              workspacePath,
 		CodeUser:                   container.CodeUser,
@@ -853,8 +888,8 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		AuditLogPath:               auditLogPath,
 		AllowedCIDRs:               allowedCIDRs,
 		NetworkMode:                cfg.Network.Mode,
-		AllowedCIDRsProvider:       allowedCIDRsProvider,
 		PermittedDestination:       permitted,
+		PermittedDestinationReady:  permitsReady,
 		ExplicitPortPermit:         portPermitted,
 		Gateway:                    monitorGateway(containerName),
 		AllowedDomains:             cfg.Network.AllowedDomains,
@@ -870,36 +905,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		ReverseShellOneLinerPolicy: config.StringVal(cfg.Monitoring.ReverseShellOneLiners),
 		RejectedBurstThreshold:     cfg.Monitoring.RejectedBurstThreshold,
 		RejectedBurstWindowSec:     cfg.Monitoring.RejectedBurstWindowSec,
-		OnThreat: func(threat monitor.ThreatEvent) {
-			log.Printf("[monitor] threat detected: %s severity=%s", threat.Title, threat.Level)
-		},
-		OnError: func(err error) {
-			// Generic label: this callback now carries both collection errors and
-			// the responder's kill-path cleanup warnings (which are self-describing).
-			log.Errorf("[monitor] error: %v", err)
-		},
-		OnAction: func(action, message string) {
-			// Record the security action durably in the session log, and surface
-			// it on the terminal. OnAction fires ONLY on auto-pause/kill — both of
-			// which freeze or end the session — so unlike the recurring background
-			// diagnostics that motivated issue #372 this one-shot banner does not
-			// corrupt a live TUI, and for the pause path it carries the only
-			// on-screen "coi unfreeze" recovery hint (the session would otherwise
-			// just appear to hang).
-			log.Errorf("[security] %s", message)
-			fmt.Fprintf(os.Stderr, "\n\n*** SECURITY: %s ***\n\n", message)
-		},
 	}
-
-	// Start daemon
-	d, err := monitor.StartDaemon(ctx, daemonCfg)
-	if err != nil {
-		return err
-	}
-
-	*daemon = d
-	fmt.Fprintf(os.Stderr, "[security] Process/filesystem monitoring started (audit log: %s)\n", auditLogPath)
-	return nil
 }
 
 // startNFTMonitoringDaemon starts the nftables network monitor

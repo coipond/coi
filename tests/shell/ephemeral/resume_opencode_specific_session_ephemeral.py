@@ -22,6 +22,7 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
+    child_output,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -149,8 +150,8 @@ def test_resume_specific_opencode_session(coi_binary, cleanup_containers, worksp
     # For opencode the line comes from coi's setup log, printed before the tmux
     # attach takes over the screen; a fast setup can clear it from the screen
     # before the poll sees it. Also accept it in the full captured output.
-    if not resumed and hasattr(child3.logfile_read, "get_raw_output"):
-        resumed = "Resuming session" in child3.logfile_read.get_raw_output()
+    if not resumed:
+        resumed = "Resuming session" in child_output(child3)
 
     # === Phase 4: Cleanup ===
 

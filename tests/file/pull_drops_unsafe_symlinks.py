@@ -12,7 +12,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_drops_unsafe_symlinks(coi_binary, cleanup_containers, workspace_dir):
@@ -37,13 +37,8 @@ def test_pull_drops_unsafe_symlinks(coi_binary, cleanup_containers, workspace_di
         "ln -s . /tmp/symtest/b && "  # chained-bypass component
         "ln -s b/../../../../etc/hosts /tmp/symtest/chain-evil"  # chained: escapes at runtime
     )
-    result = subprocess.run(
-        [coi_binary, "container", "exec", container_name, "--", "sh", "-c", setup],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, f"Setup should succeed. stderr: {result.stderr}"
+    code, output = exec_in(coi_binary, container_name, setup, timeout=30)
+    assert code == 0, f"Setup should succeed. output: {output}"
 
     local_dir = os.path.join(workspace_dir, "pulled")
     result = subprocess.run(

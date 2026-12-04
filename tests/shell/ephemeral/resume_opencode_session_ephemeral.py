@@ -149,12 +149,7 @@ def test_ephemeral_opencode_session_with_resume(coi_binary, cleanup_containers, 
         resumed = False
 
     # Also check for "Auto-detected session" in raw output
-    if hasattr(child2.logfile_read, "get_raw_output"):
-        output2 = child2.logfile_read.get_raw_output()
-    elif hasattr(child2.logfile_read, "get_display_stripped"):
-        output2 = child2.logfile_read.get_display_stripped()
-    else:
-        output2 = ""
+    output2 = child_output(child2)
 
     auto_detected = "Auto-detected session" in output2
 

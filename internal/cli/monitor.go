@@ -96,13 +96,14 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	var permitted monitor.PermittedDestinationFunc
+	var permitsReady <-chan struct{}
 	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
 		pctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		permitted = monitorPermitted(pctx, permits, monitorWatch > 0)
+		permitted, permitsReady = monitorPermitted(pctx, permits, monitorWatch > 0)
 	}
 
-	collector := newMonitorCollector(containerName, allowedCIDRs, permitted)
+	collector := newMonitorCollector(containerName, allowedCIDRs, permitted, permitsReady)
 	detector := newMonitorDetector(a.cfg)
 
 	// Watch mode or one-shot
@@ -137,18 +138,21 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 type egressPermitSource interface {
 	Refresh()
 	Start(ctx context.Context, interval time.Duration)
+	Ready() <-chan struct{}
 	Permits(proto, ip string, port int) bool
 }
 
 // monitorPermitted readies permits for coi monitor: their rules are read now
 // for a one-shot collection, or kept fresh until ctx is done in watch mode.
-func monitorPermitted(ctx context.Context, permits egressPermitSource, watch bool) monitor.PermittedDestinationFunc {
+// In watch mode it also returns the channel closed once the first read has
+// finished, for the first collection to wait on.
+func monitorPermitted(ctx context.Context, permits egressPermitSource, watch bool) (monitor.PermittedDestinationFunc, <-chan struct{}) {
 	if watch {
 		permits.Start(ctx, 5*time.Second)
-	} else {
-		permits.Refresh()
+		return permits.Permits, permits.Ready()
 	}
-	return permits.Permits
+	permits.Refresh()
+	return permits.Permits, nil
 }
 
 // monitorContainerIP looks up the container's IPv4 once, without waiting for a
@@ -158,10 +162,12 @@ func monitorContainerIP(containerName string) (string, error) {
 }
 
 // newMonitorCollector builds the collector of coi monitor. permitted (nil:
-// no verdict) marks the connections the firewall rejects.
-func newMonitorCollector(containerName string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc) *monitor.Collector {
+// no verdict) marks the connections the firewall rejects; the first
+// collection waits for permitsReady (nil: no wait).
+func newMonitorCollector(containerName string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}) *monitor.Collector {
 	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
 	collector.SetPermittedDestination(permitted)
+	collector.SetPermittedDestinationReady(permitsReady)
 	return collector
 }
 

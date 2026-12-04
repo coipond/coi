@@ -15,7 +15,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_symlink_destination_and_source(coi_binary, cleanup_containers, workspace_dir):
@@ -53,13 +53,8 @@ def test_pull_symlink_destination_and_source(coi_binary, cleanup_containers, wor
         f"echo '{link_target_content}' > /tmp/link-target.txt && "
         "ln -s /tmp/link-target.txt /tmp/symdest/src-link"
     )
-    result = subprocess.run(
-        [coi_binary, "container", "exec", container_name, "--", "sh", "-c", setup],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, f"Setup should succeed. stderr: {result.stderr}"
+    code, output = exec_in(coi_binary, container_name, setup, timeout=30)
+    assert code == 0, f"Setup should succeed. output: {output}"
 
     try:
         # === Phase 2: Host symlinks to a file and a directory outside the workspace ===

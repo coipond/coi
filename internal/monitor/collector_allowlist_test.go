@@ -116,9 +116,11 @@ func TestNewCollector_NoPrivateNetworkCheckByDefault(t *testing.T) {
 }
 
 func TestNewDaemonCollector_Wiring(t *testing.T) {
+	ready := make(chan struct{})
 	c := newDaemonCollector(DaemonConfig{
-		NetworkMode: config.NetworkModeRestricted,
-		Gateway:     func() string { return "10.47.0.1" },
+		NetworkMode:               config.NetworkModeRestricted,
+		PermittedDestinationReady: ready,
+		Gateway:                   func() string { return "10.47.0.1" },
 		PermittedDestination: func(_, ip string, port int) bool {
 			return ip == "192.168.1.50" && (port == 5432 || port == 8080 || port == 4444)
 		},
@@ -137,5 +139,8 @@ func TestNewDaemonCollector_Wiring(t *testing.T) {
 	}
 	if reason := checkWith(c, "192.168.1.50:4444", "tcp"); !strings.Contains(reason, "Suspicious port") {
 		t.Errorf("a firewall-permitted port without an explicit permit: got %q, want a C2 alert", reason)
+	}
+	if c.permittedReady != ready {
+		t.Error("the first poll does not wait for the permit check's rules")
 	}
 }
