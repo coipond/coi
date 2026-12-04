@@ -139,7 +139,9 @@ def _read_threat_events(log_paths):
                 if line.strip():
                     try:
                         event = json.loads(line)
-                        if "level" in event:  # ThreatEvent
+                        # ThreatEvent; policy records share its shape but are
+                        # decisions, not threats.
+                        if "level" in event and event.get("category") != "policy":
                             events.append(event)
                     except json.JSONDecodeError:
                         pass
