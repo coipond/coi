@@ -10,6 +10,12 @@
 // here, so this package cannot import monitor. monitor.Evidence carries
 // Evidence as its Policy field, and a test checks that a record survives a
 // round trip through monitor.ThreatEvent.
+//
+// Unlike monitor.AuditLog, Write does not fsync: it runs 3 to 4 times on
+// every session start, and each fsync blocks the start for milliseconds. The
+// write is best effort (WriteOrWarn only warns on failure), and `coi audit`
+// reads the record from the page cache at once; only a host crash right
+// after the start can lose it.
 package policyaudit
 
 import (
@@ -129,8 +135,9 @@ func WriteOrWarn(warn func(string), containerName string, decisions ...Decision)
 	}
 }
 
-// Write appends one record per decision to containerName's audit log. An
-// empty container name or no decisions is a no-op.
+// Write appends one record per decision to containerName's audit log, with
+// no fsync (see the package doc). An empty container name or no decisions
+// is a no-op.
 func Write(containerName string, decisions ...Decision) error {
 	if containerName == "" || len(decisions) == 0 {
 		return nil
@@ -157,10 +164,6 @@ func Write(containerName string, decisions ...Decision) error {
 		buf = append(append(buf, data...), '\n')
 	}
 	if _, err := f.Write(buf); err != nil {
-		f.Close()
-		return fmt.Errorf("failed to write policy decisions: %w", err)
-	}
-	if err := f.Sync(); err != nil {
 		f.Close()
 		return fmt.Errorf("failed to write policy decisions: %w", err)
 	}
