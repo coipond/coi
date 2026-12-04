@@ -60,7 +60,8 @@ var ErrProtectFailed = errors.New("cannot protect protected paths")
 // hooks dirs writable, as it does the root one.
 //
 // The dirs between the workspace root and each protected path are pinned
-// (parentPinMounts), except at or below a sec.SecretPaths mask.
+// (parentPinMounts), except at or below a sec.SecretPaths mask. A protected
+// path at or below a mask is not mounted: the read-only mask covers it.
 //
 // Entries that clean to the same path are mounted once. Every path is tried
 // even after one fails. Returns the effective (expanded) protected-path list,
@@ -78,6 +79,14 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 		return protectedPaths, nil
 	}
 
+	var masked []string
+	if sec != nil && len(sec.SecretPaths) > 0 {
+		masks, _ := expandSecretPaths(workspacePath, sec.SecretPaths)
+		for _, m := range masks {
+			masked = append(masked, filepath.Clean(m.relPath))
+		}
+	}
+
 	var refused []ProtectRefusal
 	var failed, prepared []string
 	var batch []container.DiskMount
@@ -85,7 +94,18 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 	// are skipped: Incus refuses a second device with the same name.
 	var seen map[string]bool
 	var deduped []string
+	// Device names already used: pathToDeviceName drops dots, so ".irbrc"
+	// and "irbrc" map to the same name.
+	names := make(map[string]bool, len(protectedPaths))
 	for i, relPath := range protectedPaths {
+		// A secret mask is read-only and hides the content; Incus refuses a
+		// second disk device on its path, and one below it would expose it.
+		if underAny(filepath.Clean(relPath), masked) {
+			if deduped != nil {
+				deduped = append(deduped, relPath)
+			}
+			continue
+		}
 		d, err := prepareProtectedPath(workspacePath, containerWorkspacePath, relPath, useShift, dirs)
 		if err == nil {
 			cleaned := filepath.Clean(relPath)
@@ -99,6 +119,10 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 				seen = make(map[string]bool, len(protectedPaths))
 			}
 			seen[cleaned] = true
+			if names[d.Name] {
+				d.Name = hashedDeviceName(cleaned)
+			}
+			names[d.Name] = true
 			if deduped != nil {
 				deduped = append(deduped, relPath)
 			}
@@ -129,13 +153,6 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 	}
 	if deduped != nil {
 		protectedPaths = deduped
-	}
-	var masked []string
-	if sec != nil && len(sec.SecretPaths) > 0 {
-		masks, _ := expandSecretPaths(workspacePath, sec.SecretPaths)
-		for _, m := range masks {
-			masked = append(masked, filepath.Clean(m.relPath))
-		}
 	}
 	pins := parentPinMounts(workspacePath, containerWorkspacePath, prepared, masked, useShift)
 	pinWarnings, err := mountNestedAndPins(mgr, batch, pins)
@@ -1247,10 +1264,15 @@ func pathToDeviceName(path string) string {
 	// name limit. Hash names Incus rejects too; valid names stay unchanged for
 	// existing containers.
 	if isNestedGitPath(path) || isWorktreeGitPath(path) || !deviceNameRe.MatchString(name) {
-		sum := sha256.Sum256([]byte(path))
-		return protectDevicePrefix + hex.EncodeToString(sum[:])[:16]
+		return hashedDeviceName(path)
 	}
 	return name
+}
+
+// hashedDeviceName is the protect device name derived from a hash of path.
+func hashedDeviceName(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return protectDevicePrefix + hex.EncodeToString(sum[:])[:16]
 }
 
 // GetProtectedPathsForLogging returns a human-readable list of protected paths

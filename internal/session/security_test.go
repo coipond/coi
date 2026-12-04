@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -472,8 +473,27 @@ func TestSetupSecurityMounts_HostAutoRunPathsProtectedWhenPresent(t *testing.T) 
 	}
 
 	present := t.TempDir()
+	mkHostAutoRunPaths(t, present)
+	rec = &recordingDevices{}
+	if _, err := SetupSecurityMounts(rec, present, "/workspace", paths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on a populated workspace: %v", err)
+	}
+	readonly := make(map[string]bool, len(rec.mounts))
+	for _, m := range rec.mounts {
+		readonly[m.path] = m.readonly
+	}
 	for _, p := range hostAutoRunProtectedPaths {
-		host := filepath.Join(present, p)
+		if !readonly[filepath.Join("/workspace", p)] {
+			t.Errorf("present %s must be mounted read-only", p)
+		}
+	}
+}
+
+// mkHostAutoRunPaths creates every host auto-run default path under dir.
+func mkHostAutoRunPaths(t *testing.T, dir string) {
+	t.Helper()
+	for _, p := range hostAutoRunProtectedPaths {
+		host := filepath.Join(dir, p)
 		if err := os.MkdirAll(filepath.Dir(host), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -488,18 +508,77 @@ func TestSetupSecurityMounts_HostAutoRunPathsProtectedWhenPresent(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	rec = &recordingDevices{}
-	if _, err := SetupSecurityMounts(rec, present, "/workspace", paths, false, nil, NestedGitScan{}, false); err != nil {
-		t.Fatalf("SetupSecurityMounts on a populated workspace: %v", err)
+}
+
+// Defaults that differ only in dots (".irbrc" and "irbrc") get distinct
+// device names, so a fresh container mounts every one.
+func TestSetupSecurityMounts_DefaultPathsGetUniqueDeviceNames(t *testing.T) {
+	ws := t.TempDir()
+	mkHostAutoRunPaths(t, ws)
+	dev := &incusLikeManager{paths: map[string]string{}}
+	if _, err := SetupSecurityMounts(dev, ws, "/workspace", config.GetDefaultConfig().Security.ProtectedPaths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts: %v", err)
 	}
-	readonly := make(map[string]bool, len(rec.mounts))
-	for _, m := range rec.mounts {
-		readonly[m.path] = m.readonly
+	mounted := map[string]bool{}
+	for _, p := range dev.paths {
+		mounted[p] = true
 	}
 	for _, p := range hostAutoRunProtectedPaths {
-		if !readonly[filepath.Join("/workspace", p)] {
-			t.Errorf("present %s must be mounted read-only", p)
+		if !mounted[filepath.Join("/workspace", p)] {
+			t.Errorf("%s not mounted, devices %v", p, dev.paths)
 		}
+	}
+}
+
+// A reused stopped container (one PATCH, keyed by device name) keeps every
+// default path too: a shared name would silently drop one.
+func TestSetupSecurityMounts_DefaultPathsUniqueOnReuse(t *testing.T) {
+	ws := t.TempDir()
+	mkHostAutoRunPaths(t, ws)
+	f := &batchFake{fakeDiskDevices: fakeDiskDevices{devices: map[string]container.DiskDevice{}}}
+	b := newDeviceBatch(f, func(string) {})
+	if _, err := SetupSecurityMounts(b, ws, "/workspace", config.GetDefaultConfig().Security.ProtectedPaths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts: %v", err)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	mounted := map[string]bool{}
+	for _, d := range f.devices {
+		mounted[d.Path] = d.Readonly
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if !mounted[filepath.Join("/workspace", p)] {
+			t.Errorf("%s not mounted read-only, devices %v", p, f.devices)
+		}
+	}
+}
+
+// A protected path a secret mask covers (the hardened profile masks .npmrc)
+// is left to the mask: Incus refuses two disk devices on one path.
+func TestApplySessionSecurity_SecretMaskCoversProtectedPath(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".npmrc"), []byte("//r/:_authToken=x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.GetDefaultConfig()
+	cfg.Security.SecretPaths = config.HardenedProfileSecretPaths
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = cfg.Security.ProtectedPaths
+	opts.Security.Config = &cfg.Security
+	opts.Security.SecretPaths = cfg.Security.SecretPaths
+	dev := &incusLikeManager{paths: map[string]string{}}
+
+	if _, _, err := applySessionSecurity(dev, opts, "/workspace", false, nil, false, "c1", NestedGitScan{}); err != nil {
+		t.Fatalf("applySessionSecurity: %v", err)
+	}
+	for name, p := range dev.paths {
+		if p == "/workspace/.npmrc" && !strings.HasPrefix(name, maskDevicePrefix) {
+			t.Errorf(".npmrc mounted by %s, want only the mask", name)
+		}
+	}
+	if !slices.Contains(slices.Collect(maps.Values(dev.paths)), "/workspace/.npmrc") {
+		t.Errorf(".npmrc not masked, devices %v", dev.paths)
 	}
 }
 
