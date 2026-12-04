@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 // 4. Check if the container already exists and decide whether to reuse,
@@ -187,7 +188,7 @@ func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
 		))
 	}
-	recordPolicy(st.opts.Logger, st.result.ContainerName, append(UntrustedConfigDecisions(st.opts.UntrustedRefusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, st.skipLaunch)...))
+	policyaudit.WriteOrWarn(st.opts.Logger, st.result.ContainerName, append(UntrustedConfigDecisions(st.opts.UntrustedRefusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, st.skipLaunch)...)...)
 	st.opts.MountConfig = gatedMC
 	st.opts.Network.Sockets = gatedSC
 	st.opts.CredentialConfig = gatedCC

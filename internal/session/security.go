@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 var errGitDirIndirection = errors.New("workspace .git uses gitdir indirection")
@@ -272,7 +273,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if errors.Is(mErr, ErrProtectFailed) {
 		return effectivePaths, false, mErr
 	}
-	recordPolicy(opts.Logger, containerName, ProtectedPathDecisions(opts.WorkspacePath, effectivePaths, mErr))
+	policyaudit.WriteOrWarn(opts.Logger, containerName, ProtectedPathDecisions(opts.WorkspacePath, effectivePaths, mErr)...)
 	if mErr != nil {
 		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
 	} else if len(effectivePaths) > 0 {
@@ -296,7 +297,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		if cErr != nil {
 			opts.Logger(fmt.Sprintf("Warning: some git common-dir protections not applied: %v", cErr))
 		}
-		recordPolicy(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected, cErr))
+		policyaudit.WriteOrWarn(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
 			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %s", strings.Join(cProtected, ", ")))
 		}

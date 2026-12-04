@@ -4,6 +4,12 @@
 // decision. Records use the monitor's threat-event shape with level "info",
 // category "policy" and evidence.policy, so `coi audit` and existing jq
 // filters read them alongside threat events.
+//
+// Record mirrors monitor.ThreatEvent, and Write mirrors monitor.AuditLog,
+// instead of using them: monitor imports network, which records its policy
+// here, so this package cannot import monitor. monitor.Evidence carries
+// Evidence as its Policy field, and a test checks that a record survives a
+// round trip through monitor.ThreatEvent.
 package policyaudit
 
 import (
@@ -13,6 +19,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/google/uuid"
 )
 
@@ -27,7 +34,8 @@ const (
 	PointNetworkPolicy   Point = "network_policy"
 )
 
-// Level and Category of every policy record: a decision is no threat.
+// Level and Category of every policy record: a decision is no threat. Level
+// is monitor.ThreatLevelInfo.
 const (
 	Level    = "info"
 	Category = "policy"
@@ -56,13 +64,13 @@ type Decision struct {
 // Network describes the network policy applied at session start: the
 // effective blocks, not the raw config values.
 type Network struct {
-	Mode                    string   `json:"mode"`
-	AllowedDomains          []string `json:"allowed_domains,omitempty"`
-	AllowedPorts            []int    `json:"allowed_ports,omitempty"`
-	AllowLocalNetworkAccess bool     `json:"allow_local_network_access"`
-	AllowHostAccess         bool     `json:"allow_host_access"`
-	BlockPrivateNetworks    bool     `json:"block_private_networks"`
-	BlockMetadataEndpoint   bool     `json:"block_metadata_endpoint"`
+	Mode                    config.NetworkMode `json:"mode"`
+	AllowedDomains          []string           `json:"allowed_domains,omitempty"`
+	AllowedPorts            []int              `json:"allowed_ports,omitempty"`
+	AllowLocalNetworkAccess bool               `json:"allow_local_network_access"`
+	AllowHostAccess         bool               `json:"allow_host_access"`
+	BlockPrivateNetworks    bool               `json:"block_private_networks"`
+	BlockMetadataEndpoint   bool               `json:"block_metadata_endpoint"`
 }
 
 // Evidence is the record's evidence.policy object.
@@ -113,6 +121,14 @@ func newRecord(d Decision, now time.Time) Record {
 	return r
 }
 
+// WriteOrWarn is Write for setup paths, where a failed write must not stop
+// the session: it passes the error to warn instead.
+func WriteOrWarn(warn func(string), containerName string, decisions ...Decision) {
+	if err := Write(containerName, decisions...); err != nil && warn != nil {
+		warn(fmt.Sprintf("Warning: failed to record policy decisions in the audit log: %v", err))
+	}
+}
+
 // Write appends one record per decision to containerName's audit log. An
 // empty container name or no decisions is a no-op.
 func Write(containerName string, decisions ...Decision) error {
@@ -141,6 +157,10 @@ func Write(containerName string, decisions ...Decision) error {
 		buf = append(append(buf, data...), '\n')
 	}
 	if _, err := f.Write(buf); err != nil {
+		f.Close()
+		return fmt.Errorf("failed to write policy decisions: %w", err)
+	}
+	if err := f.Sync(); err != nil {
 		f.Close()
 		return fmt.Errorf("failed to write policy decisions: %w", err)
 	}

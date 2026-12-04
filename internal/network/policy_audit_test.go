@@ -102,9 +102,7 @@ func readPolicyRecords(t *testing.T, home, c string) []policyaudit.Record {
 func TestRecordPolicy_WritesAuditRecord(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	if err := RecordPolicy("coi-test-1", &config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{"github.com"}}, false); err != nil {
-		t.Fatal(err)
-	}
+	RecordPolicy(func(msg string) { t.Error(msg) }, "coi-test-1", &config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{"github.com"}}, false)
 	records := readPolicyRecords(t, home, "coi-test-1")
 	if len(records) != 1 || records[0].Category != "policy" || records[0].Title != "Network policy applied" ||
 		records[0].Evidence.Policy.Network == nil || records[0].Evidence.Policy.Network.AllowedDomains[0] != "github.com" {

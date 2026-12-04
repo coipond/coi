@@ -97,9 +97,7 @@ func (m *Manager) SetupForContainer(ctx context.Context, containerName string) e
 	if err := m.setupForContainer(ctx, containerName); err != nil {
 		return err
 	}
-	if err := RecordPolicy(containerName, m.config, m.metadataBlocked); err != nil {
-		m.logger.Errorf("Warning: failed to record the network policy in the audit log: %v", err)
-	}
+	RecordPolicy(func(msg string) { m.logger.Errorf("%s", msg) }, containerName, m.config, m.metadataBlocked)
 	return nil
 }
 
@@ -182,7 +180,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit.Decision {
 	localAccess := config.BoolVal(cfg.AllowLocalNetworkAccess)
 	n := &policyaudit.Network{
-		Mode:                    string(cfg.Mode),
+		Mode:                    cfg.Mode,
 		AllowedPorts:            cfg.AllowedPorts,
 		AllowLocalNetworkAccess: localAccess,
 		AllowHostAccess:         config.BoolVal(cfg.AllowHostAccess),
@@ -218,16 +216,16 @@ func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit
 		Action:   policyaudit.ActionApplied,
 		Title:    "Network policy applied",
 		Reason:   reason,
-		Resource: n.Mode,
+		Resource: string(n.Mode),
 		Network:  n,
 	}
 }
 
 // RecordPolicy writes the network policy applied for cfg to containerName's
-// audit log. metadataBlocked says whether open mode's metadata reject is in
-// place; other modes ignore it.
-func RecordPolicy(containerName string, cfg *config.NetworkConfig, metadataBlocked bool) error {
-	return policyaudit.Write(containerName, policyDecision(cfg, metadataBlocked))
+// audit log, passing a failed write to warn. metadataBlocked says whether
+// open mode's metadata reject is in place; other modes ignore it.
+func RecordPolicy(warn func(string), containerName string, cfg *config.NetworkConfig, metadataBlocked bool) {
+	policyaudit.WriteOrWarn(warn, containerName, policyDecision(cfg, metadataBlocked))
 }
 
 // applyUserHosts writes the configured [[network.hosts]] entries into the

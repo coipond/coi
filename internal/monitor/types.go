@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 // ThreatLevel indicates severity of detected threat
@@ -104,6 +105,9 @@ type Evidence struct {
 	AuthLog       *AuthLogThreat         `json:"auth_log,omitempty"`
 	ProcEvent     *ProcEventThreat       `json:"proc_event,omitempty"`
 	SensitiveFile *SensitiveFileThreat   `json:"sensitive_file,omitempty"`
+	// Policy is set on policy decision records (internal/policyaudit), not
+	// on threats.
+	Policy *policyaudit.Evidence `json:"policy,omitempty"`
 }
 
 // String returns a summary of the evidence for deduplication keys
@@ -130,6 +134,8 @@ func (e Evidence) String() string {
 		return fmt.Sprintf("proc:%d:%s", e.ProcEvent.PID, e.ProcEvent.Pattern)
 	case e.SensitiveFile != nil:
 		return fmt.Sprintf("file:%s:%s", e.SensitiveFile.Path, e.SensitiveFile.Access)
+	case e.Policy != nil:
+		return fmt.Sprintf("policy:%s:%s", e.Policy.Point, e.Policy.Resource)
 	default:
 		return ""
 	}

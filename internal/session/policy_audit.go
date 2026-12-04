@@ -138,11 +138,3 @@ func ProtectedPathDecisions(workspacePath string, paths []string, err error) []p
 	}
 	return out
 }
-
-// recordPolicy writes decisions to containerName's audit log; a failed write
-// is logged, never fatal.
-func recordPolicy(logf func(string), containerName string, decisions []policyaudit.Decision) {
-	if err := policyaudit.Write(containerName, decisions...); err != nil && logf != nil {
-		logf(fmt.Sprintf("Warning: failed to record policy decisions in the audit log: %v", err))
-	}
-}

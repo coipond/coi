@@ -17,6 +17,7 @@ import (
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/policyaudit"
 	"github.com/coipond/coi/internal/session"
 	"github.com/coipond/coi/internal/timing"
 	"github.com/coipond/coi/internal/tool"
@@ -745,7 +746,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	if errors.Is(err, session.ErrProtectFailed) {
 		return err
 	}
-	recordPolicy(containerName, session.ProtectedPathDecisions(absWorkspace, effectivePaths, err))
+	policyaudit.WriteOrWarn(stderrLogFn, containerName, session.ProtectedPathDecisions(absWorkspace, effectivePaths, err)...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to setup security mounts: %v\n", err)
 	} else if len(effectivePaths) > 0 {
@@ -779,7 +780,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 		if cErr != nil {
 			fmt.Fprintf(os.Stderr, "Warning: some git common-dir protections not applied: %v\n", cErr)
 		}
-		recordPolicy(containerName, session.CommonDirDecisions(commonDir, cProtected, cErr))
+		policyaudit.WriteOrWarn(stderrLogFn, containerName, session.CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
 			fmt.Fprintf(os.Stderr, "Protected git common-dir paths (read-only): %s\n", strings.Join(cProtected, ", "))
 		}
@@ -828,7 +829,7 @@ func (a *App) gateRunForwarding(mc *session.MountConfig, sc *session.SocketConfi
 	if len(droppedC) > 0 {
 		fmt.Fprintf(os.Stderr, "Warning: %d untrusted credential entr(ies) skipped from an untrusted project config\n", len(droppedC))
 	}
-	recordPolicy(containerName, append(session.UntrustedConfigDecisions(a.cfg.UntrustedRefusals()), session.TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, wasRestarted)...))
+	policyaudit.WriteOrWarn(stderrLogFn, containerName, append(session.UntrustedConfigDecisions(a.cfg.UntrustedRefusals()), session.TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, wasRestarted)...)...)
 	return keptMC, keptSC, keptCC, keptPC
 }
 
@@ -874,9 +875,7 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 				fmt.Fprintln(os.Stderr, w)
 			}
 		}
-		if err := network.RecordPolicy(containerName, &networkConfig, block != nil); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to record the network policy in the audit log: %v\n", err)
-		}
+		network.RecordPolicy(stderrLogFn, containerName, &networkConfig, block != nil)
 		if block == nil {
 			return nil, nil
 		}
