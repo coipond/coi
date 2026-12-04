@@ -41,7 +41,7 @@ func findRecord(records []policyaudit.Record, point policyaudit.Point, action po
 }
 
 // coi run records each protected path and git common-dir path it mounts
-// read-only.
+// read-only, and each common-dir path it refuses.
 func TestApplySecurityMounts_RecordsProtectedPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -51,6 +51,9 @@ func TestApplySecurityMounts_RecordsProtectedPaths(t *testing.T) {
 	}
 	common := t.TempDir()
 	if err := os.Mkdir(filepath.Join(common, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", filepath.Join(common, "config")); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.GetDefaultConfig()
@@ -66,6 +69,9 @@ func TestApplySecurityMounts_RecordsProtectedPaths(t *testing.T) {
 		if findRecord(records, policyaudit.PointProtectedPath, policyaudit.ActionApplied, resource) == nil {
 			t.Errorf("no applied record for %s in %+v", resource, records)
 		}
+	}
+	if r := findRecord(records, policyaudit.PointProtectedPath, policyaudit.ActionRefused, filepath.Join(common, "config")); r == nil || !strings.Contains(r.Description, "symlink") {
+		t.Errorf("no refused record for the symlinked common-dir config in %+v", records)
 	}
 }
 

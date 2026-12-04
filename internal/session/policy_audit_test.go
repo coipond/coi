@@ -76,7 +76,9 @@ func TestProtectedPathDecisions(t *testing.T) {
 	}
 
 	// Common-dir paths are named by their absolute path.
-	if got := CommonDirDecisions("/repo/.git", []string{"hooks"}); len(got) != 1 || got[0].Resource != "/repo/.git/hooks" || got[0].Action != policyaudit.ActionApplied {
+	got = CommonDirDecisions("/repo/.git", []string{"hooks"}, &ProtectWarningsError{Refused: []ProtectRefusal{{Path: "config", Reason: "symlink"}}})
+	if len(got) != 2 || got[0].Resource != "/repo/.git/hooks" || got[0].Action != policyaudit.ActionApplied ||
+		got[1].Resource != "/repo/.git/config" || got[1].Action != policyaudit.ActionRefused || got[1].Reason != "symlink" {
 		t.Errorf("common-dir decisions = %+v", got)
 	}
 }
@@ -173,8 +175,8 @@ func hasRecord(records []policyaudit.Record, point policyaudit.Point, action pol
 	return false
 }
 
-// The coi shell security setup records each protected path applied or
-// refused, and the git common-dir paths it protects.
+// The coi shell security setup records each protected path and git
+// common-dir path applied or refused.
 func TestApplySessionSecurity_RecordsProtectedPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -192,6 +194,9 @@ func TestApplySessionSecurity_RecordsProtectedPaths(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(common, "hooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("elsewhere", filepath.Join(common, "config")); err != nil {
+		t.Fatal(err)
+	}
 	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
 	opts.Security.ProtectedPaths = []string{".vscode", ".idea"}
 
@@ -206,6 +211,7 @@ func TestApplySessionSecurity_RecordsProtectedPaths(t *testing.T) {
 		{policyaudit.ActionApplied, ".vscode"},
 		{policyaudit.ActionRefused, ".idea"},
 		{policyaudit.ActionApplied, filepath.Join(common, "hooks")},
+		{policyaudit.ActionRefused, filepath.Join(common, "config")},
 	} {
 		if !hasRecord(records, policyaudit.PointProtectedPath, want.action, want.resource) {
 			t.Errorf("no %s record for %s in %+v", want.action, want.resource, records)

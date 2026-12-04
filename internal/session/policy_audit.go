@@ -77,13 +77,23 @@ func UntrustedConfigDecisions(refused []config.UntrustedRefusal) []policyaudit.D
 }
 
 // CommonDirDecisions returns one applied decision per git common-dir path
-// SetupCommonDirProtection protected, named by its absolute path.
-func CommonDirDecisions(commonDir string, protected []string) []policyaudit.Decision {
+// SetupCommonDirProtection protected and one refused decision per sink err
+// (its *ProtectWarningsError) names, each by its absolute path.
+func CommonDirDecisions(commonDir string, protected []string, err error) []policyaudit.Decision {
+	abs := func(rel string) string { return filepath.Join(commonDir, rel) }
 	paths := make([]string, 0, len(protected))
 	for _, p := range protected {
-		paths = append(paths, filepath.Join(commonDir, p))
+		paths = append(paths, abs(p))
 	}
-	return ProtectedPathDecisions("", paths, nil)
+	var w *ProtectWarningsError
+	if errors.As(err, &w) {
+		refused := make([]ProtectRefusal, 0, len(w.Refused))
+		for _, r := range w.Refused {
+			refused = append(refused, ProtectRefusal{Path: abs(r.Path), Reason: r.Reason})
+		}
+		err = &ProtectWarningsError{Refused: refused}
+	}
+	return ProtectedPathDecisions("", paths, err)
 }
 
 // ProtectedPathDecisions returns one applied decision per protected path
