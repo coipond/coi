@@ -344,20 +344,18 @@ class TestSecurityConfigAdditionalPaths:
 
     def test_additional_paths_are_protected(self, coi_binary, workspace_dir, cleanup_containers):
         """Test that additional_protected_paths adds to defaults."""
-        # Create config that adds .idea to protected paths
         config_content = """
 [security]
-additional_protected_paths = [".idea"]
+additional_protected_paths = [".tool-cfg"]
 """
         config_dir = Path(workspace_dir) / ".coi"
         config_dir.mkdir(exist_ok=True)
         config_file = config_dir / "config.toml"
         config_file.write_text(config_content)
 
-        # Create .idea directory (simulating IntelliJ project)
-        idea_dir = Path(workspace_dir) / ".idea"
-        idea_dir.mkdir(parents=True, exist_ok=True)
-        workspace_xml = idea_dir / "workspace.xml"
+        tool_dir = Path(workspace_dir) / ".tool-cfg"
+        tool_dir.mkdir(parents=True, exist_ok=True)
+        workspace_xml = tool_dir / "workspace.xml"
         workspace_xml.write_text("<project></project>")
 
         # Run command from workspace directory to pick up config
@@ -368,7 +366,7 @@ additional_protected_paths = [".idea"]
                 "--",
                 "sh",
                 "-c",
-                "echo 'malicious' > /workspace/.idea/workspace.xml",
+                "echo 'malicious' > /workspace/.tool-cfg/workspace.xml",
             ],
             capture_output=True,
             text=True,
@@ -376,7 +374,7 @@ additional_protected_paths = [".idea"]
             cwd=workspace_dir,
         )
 
-        # Should fail because .idea is now protected
+        # Should fail because .tool-cfg is now protected
         assert result.returncode != 0
         combined = result.stdout + result.stderr
         assert (
@@ -389,10 +387,9 @@ additional_protected_paths = [".idea"]
         self, coi_binary, workspace_dir, cleanup_containers
     ):
         """Test that additional_protected_paths doesn't replace defaults."""
-        # Create config that adds .idea
         config_content = """
 [security]
-additional_protected_paths = [".idea"]
+additional_protected_paths = [".tool-cfg"]
 """
         config_dir = Path(workspace_dir) / ".coi"
         config_dir.mkdir(exist_ok=True)

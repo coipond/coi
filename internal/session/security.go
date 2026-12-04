@@ -60,7 +60,8 @@ var ErrProtectFailed = errors.New("cannot protect protected paths")
 // hooks dirs writable, as it does the root one.
 //
 // The dirs between the workspace root and each protected path are pinned
-// (parentPinMounts), except at or below a sec.SecretPaths mask.
+// (parentPinMounts), except at or below a sec.SecretPaths mask. A protected
+// path at or below a mask is not mounted: the read-only mask covers it.
 //
 // Entries that clean to the same path are mounted once. Every path is tried
 // even after one fails. Returns the effective (expanded) protected-path list,
@@ -78,6 +79,14 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 		return protectedPaths, nil
 	}
 
+	var masked []string
+	if sec != nil && len(sec.SecretPaths) > 0 {
+		masks, _ := expandSecretPaths(workspacePath, sec.SecretPaths)
+		for _, m := range masks {
+			masked = append(masked, filepath.Clean(m.relPath))
+		}
+	}
+
 	var refused []ProtectRefusal
 	var failed, prepared []string
 	var batch []container.DiskMount
@@ -86,6 +95,14 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 	var seen map[string]bool
 	var deduped []string
 	for i, relPath := range protectedPaths {
+		// A secret mask is read-only and hides the content; Incus refuses a
+		// second disk device on its path, and one below it would expose it.
+		if underAny(filepath.Clean(relPath), masked) {
+			if deduped != nil {
+				deduped = append(deduped, relPath)
+			}
+			continue
+		}
 		d, err := prepareProtectedPath(workspacePath, containerWorkspacePath, relPath, useShift, dirs)
 		if err == nil {
 			cleaned := filepath.Clean(relPath)
@@ -129,13 +146,6 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 	}
 	if deduped != nil {
 		protectedPaths = deduped
-	}
-	var masked []string
-	if sec != nil && len(sec.SecretPaths) > 0 {
-		masks, _ := expandSecretPaths(workspacePath, sec.SecretPaths)
-		for _, m := range masks {
-			masked = append(masked, filepath.Clean(m.relPath))
-		}
 	}
 	pins := parentPinMounts(workspacePath, containerWorkspacePath, prepared, masked, useShift)
 	pinWarnings, err := mountNestedAndPins(mgr, batch, pins)
@@ -1234,23 +1244,53 @@ var deviceNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0
 
 // pathToDeviceName converts a path to a valid Incus device name
 func pathToDeviceName(path string) string {
-	// Replace path separators and dots with dashes
+	name := plainDeviceName(path)
+	// Nested git and linked worktree paths come from repo-controlled names:
+	// hash them so they cannot collide with each other or exceed the device
+	// name limit. Hash names Incus rejects too. Dropping dots makes ".irbrc"
+	// and "irbrc" one name, so a dotted path is hashed too, and so is a
+	// dotless one taking a plain-named default's name. The defaults of
+	// plainNamedPaths keep their names for existing containers.
+	if isNestedGitPath(path) || isWorktreeGitPath(path) || !deviceNameRe.MatchString(name) ||
+		!plainNamedPaths[path] && (strings.Contains(path, ".") || plainNamedDevices[name]) {
+		return hashedDeviceName(path)
+	}
+	return name
+}
+
+// plainDeviceName is "protect-" plus path with "/" turned into "-" and dots
+// dropped.
+func plainDeviceName(path string) string {
 	name := strings.ReplaceAll(path, "/", "-")
 	name = strings.ReplaceAll(name, ".", "")
 	// Remove leading dash if present
 	name = strings.TrimPrefix(name, "-")
 	// Prefix for clarity + so the reuse-strip path (stripSecurityDevicePrefixes)
 	// removes it.
-	name = protectDevicePrefix + name
-	// Nested git and linked worktree paths come from repo-controlled names:
-	// hash them so they cannot collide with each other or exceed the device
-	// name limit. Hash names Incus rejects too; valid names stay unchanged for
-	// existing containers.
-	if isNestedGitPath(path) || isWorktreeGitPath(path) || !deviceNameRe.MatchString(name) {
-		sum := sha256.Sum256([]byte(path))
-		return protectDevicePrefix + hex.EncodeToString(sum[:])[:16]
+	return protectDevicePrefix + name
+}
+
+// plainNamedPaths are the dotted default protected paths whose device names
+// predate hashing; plainNamedDevices holds those names.
+var plainNamedPaths = map[string]bool{
+	".git/hooks": true, ".git/config": true, ".git/config.worktree": true,
+	".git/info/attributes": true, ".git/commondir": true, ".husky": true,
+	".vscode": true, ".coi": true, ".claude/settings.json": true,
+	".claude/settings.local.json": true, ".codex/config.toml": true,
+}
+
+var plainNamedDevices = func() map[string]bool {
+	names := make(map[string]bool, len(plainNamedPaths))
+	for p := range plainNamedPaths {
+		names[plainDeviceName(p)] = true
 	}
-	return name
+	return names
+}()
+
+// hashedDeviceName is the protect device name derived from a hash of path.
+func hashedDeviceName(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return protectDevicePrefix + hex.EncodeToString(sum[:])[:16]
 }
 
 // GetProtectedPathsForLogging returns a human-readable list of protected paths

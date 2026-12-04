@@ -97,6 +97,56 @@ func TestSecurityDeviceReconciler_Converges(t *testing.T) {
 	}
 }
 
+// reusedIncusLike is a stopped container whose devices Incus checks: a name
+// or path already taken is refused.
+type reusedIncusLike struct {
+	incusLikeManager
+	sources map[string]string // device name -> host source
+}
+
+func (m *reusedIncusLike) DiskDevices() (map[string]container.DiskDevice, error) {
+	disks := map[string]container.DiskDevice{}
+	for name, p := range m.paths {
+		disks[name] = container.DiskDevice{Source: m.sources[name], Path: p, Readonly: true}
+	}
+	return disks, nil
+}
+
+func (m *reusedIncusLike) MountDisk(name, source, path string, shift, readonly bool) error {
+	if err := m.incusLikeManager.MountDisk(name, source, path, shift, readonly); err != nil {
+		return err
+	}
+	m.sources[name] = source
+	return nil
+}
+
+// A container an older coi set up holds a dotted user path under its plain
+// device name ("protect-idea"); coi run reuse now names it by hash, and the
+// old device must go before the new one is added on the same path.
+func TestSecurityDeviceReconciler_RenamedDeviceOnSamePath(t *testing.T) {
+	ws := t.TempDir()
+	idea := filepath.Join(ws, ".idea")
+	mkdirAll(t, idea)
+	m := &reusedIncusLike{
+		incusLikeManager: incusLikeManager{paths: map[string]string{"protect-idea": "/workspace/.idea"}},
+		sources:          map[string]string{"protect-idea": idea},
+	}
+	r := NewSecurityDeviceReconciler(m, func(string) {})
+
+	if _, err := SetupSecurityMounts(r, ws, "/workspace", []string{".idea"}, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on reuse: %v", err)
+	}
+	r.Finish()
+
+	want := pathToDeviceName(".idea")
+	if m.paths[want] != "/workspace/.idea" {
+		t.Errorf("want %s on /workspace/.idea, devices %v", want, m.paths)
+	}
+	if _, ok := m.paths["protect-idea"]; ok {
+		t.Errorf("old protect-idea device kept, devices %v", m.paths)
+	}
+}
+
 // The git-identity device's source is a file under ~/.coi. If it is gone, the
 // next start aborts on the mount, so it is removed before start like a stale
 // security device; while present it is left for the post-start git-identity step

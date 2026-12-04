@@ -186,24 +186,24 @@ def test_restart_after_removing_materialized_file(coi_binary, cleanup_containers
 def test_restart_after_removing_user_additional_protected_path(
     coi_binary, cleanup_containers, workspace_dir
 ):
-    """Removed user ``additional_protected_paths`` entry (.idea) → restart must
+    """Removed user ``additional_protected_paths`` entry (.tool-cfg) → restart must
     succeed. The stale device is dropped (a user path that no longer exists is
     "nothing to protect", matching fresh-launch semantics) rather than wedging."""
     slot = 5
     coi_dir = Path(workspace_dir) / ".coi"
     coi_dir.mkdir(parents=True, exist_ok=True)
-    (coi_dir / "config.toml").write_text('[security]\nadditional_protected_paths = [".idea"]\n')
+    (coi_dir / "config.toml").write_text('[security]\nadditional_protected_paths = [".tool-cfg"]\n')
     write_workspace_container_config(workspace_dir, persistent=True)
 
-    idea = Path(workspace_dir) / ".idea"
-    idea.mkdir()
-    (idea / "workspace.xml").write_text("<project></project>")
+    tool_cfg = Path(workspace_dir) / ".tool-cfg"
+    tool_cfg.mkdir()
+    (tool_cfg / "workspace.xml").write_text("<project></project>")
 
-    _first_persistent_run(coi_binary, workspace_dir, slot, "first-idea")
-    shutil.rmtree(idea)
+    _first_persistent_run(coi_binary, workspace_dir, slot, "first-tool-cfg")
+    shutil.rmtree(tool_cfg)
 
     _assert_restarted_ok(
-        _run(coi_binary, workspace_dir, slot, "echo", "second-idea"), "second-idea"
+        _run(coi_binary, workspace_dir, slot, "echo", "second-tool-cfg"), "second-tool-cfg"
     )
 
 
@@ -237,24 +237,26 @@ def test_protection_reestablished_after_recreate(coi_binary, cleanup_containers,
     slot = 7
     coi_dir = Path(workspace_dir) / ".coi"
     coi_dir.mkdir(parents=True, exist_ok=True)
-    (coi_dir / "config.toml").write_text('[security]\nadditional_protected_paths = [".idea"]\n')
+    (coi_dir / "config.toml").write_text('[security]\nadditional_protected_paths = [".tool-cfg"]\n')
     write_workspace_container_config(workspace_dir, persistent=True)
 
-    idea = Path(workspace_dir) / ".idea"
-    idea.mkdir()
-    (idea / "workspace.xml").write_text("<project></project>")
+    tool_cfg = Path(workspace_dir) / ".tool-cfg"
+    tool_cfg.mkdir()
+    (tool_cfg / "workspace.xml").write_text("<project></project>")
     _first_persistent_run(coi_binary, workspace_dir, slot, "first-recreate")
 
     # Restart A: path gone → device dropped, container boots.
-    shutil.rmtree(idea)
+    shutil.rmtree(tool_cfg)
     _assert_restarted_ok(_run(coi_binary, workspace_dir, slot, "echo", "restartA"), "restartA")
 
     # Recreate the path on the host, then Restart B must re-protect it.
-    idea.mkdir()
-    (idea / "workspace.xml").write_text("<project></project>")
-    _assert_write_blocked(_attempt_write(coi_binary, workspace_dir, slot, ".idea/workspace.xml"))
-    assert (idea / "workspace.xml").read_text() == "<project></project>", (
-        "recreated .idea content must be preserved (protected read-only), not overwritten"
+    tool_cfg.mkdir()
+    (tool_cfg / "workspace.xml").write_text("<project></project>")
+    _assert_write_blocked(
+        _attempt_write(coi_binary, workspace_dir, slot, ".tool-cfg/workspace.xml")
+    )
+    assert (tool_cfg / "workspace.xml").read_text() == "<project></project>", (
+        "recreated .tool-cfg content must be preserved (protected read-only), not overwritten"
     )
 
 

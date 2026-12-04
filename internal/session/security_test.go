@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,7 +23,6 @@ func TestPathToDeviceName(t *testing.T) {
 		{".git/config", "protect-git-config"},
 		{".husky", "protect-husky"},
 		{".vscode", "protect-vscode"},
-		{".idea", "protect-idea"},
 		{"some/deep/path", "protect-some-deep-path"},
 	}
 
@@ -33,6 +33,20 @@ func TestPathToDeviceName(t *testing.T) {
 				t.Errorf("pathToDeviceName(%q) = %q, expected %q", tt.path, result, tt.expected)
 			}
 		})
+	}
+}
+
+// Every default path gets its own device name, also paths that differ only
+// in dots (".irbrc" and "irbrc") and a dotless path named like a default.
+func TestPathToDeviceName_DefaultsUnique(t *testing.T) {
+	paths := append(config.GetDefaultConfig().Security.ProtectedPaths, "husky", "git-hooks")
+	seen := map[string]string{}
+	for _, p := range paths {
+		name := pathToDeviceName(p)
+		if prev, ok := seen[name]; ok {
+			t.Errorf("pathToDeviceName(%q) and (%q) collide: %q", p, prev, name)
+		}
+		seen[name] = p
 	}
 }
 
@@ -419,6 +433,7 @@ func TestDefaultProtectedPaths(t *testing.T) {
 		".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json",
 		".codex/config.toml",
 	}
+	expected = append(expected, hostAutoRunProtectedPaths...)
 
 	if len(paths) != len(expected) {
 		t.Errorf("Expected %d default paths, got %d", len(expected), len(paths))
@@ -433,6 +448,150 @@ func TestDefaultProtectedPaths(t *testing.T) {
 		if !pathMap[exp] {
 			t.Errorf("Expected %q in default protected paths", exp)
 		}
+	}
+}
+
+// hostAutoRunProtectedPaths are the default protected paths that host tools
+// run or load without a prompt. They are protected only when present.
+var hostAutoRunProtectedPaths = []string{
+	".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml",
+	".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json",
+	".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml",
+	".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml",
+	".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions",
+}
+
+// The host auto-run defaults are protect-when-present: an absent one is
+// skipped without a warning and never created, a present one is mounted
+// read-only.
+func TestSetupSecurityMounts_HostAutoRunPathsProtectedWhenPresent(t *testing.T) {
+	paths := config.GetDefaultConfig().Security.ProtectedPaths
+
+	empty := t.TempDir()
+	rec := &recordingDevices{}
+	if _, err := SetupSecurityMounts(rec, empty, "/workspace", paths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on an empty workspace: %v", err)
+	}
+	mounted := make(map[string]bool, len(rec.mounts))
+	for _, m := range rec.mounts {
+		mounted[m.path] = true
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if _, err := os.Lstat(filepath.Join(empty, p)); !os.IsNotExist(err) {
+			t.Errorf("absent %s must not be created, Lstat err: %v", p, err)
+		}
+		if mounted[filepath.Join("/workspace", p)] {
+			t.Errorf("absent %s must not be mounted", p)
+		}
+	}
+
+	present := t.TempDir()
+	mkHostAutoRunPaths(t, present)
+	rec = &recordingDevices{}
+	if _, err := SetupSecurityMounts(rec, present, "/workspace", paths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on a populated workspace: %v", err)
+	}
+	readonly := make(map[string]bool, len(rec.mounts))
+	for _, m := range rec.mounts {
+		readonly[m.path] = m.readonly
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if !readonly[filepath.Join("/workspace", p)] {
+			t.Errorf("present %s must be mounted read-only", p)
+		}
+	}
+}
+
+// mkHostAutoRunPaths creates every host auto-run default path under dir.
+func mkHostAutoRunPaths(t *testing.T, dir string) {
+	t.Helper()
+	for _, p := range hostAutoRunProtectedPaths {
+		host := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		switch p {
+		case ".lefthook", ".lefthook-local", ".idea", ".devcontainer":
+			err = os.Mkdir(host, 0o755)
+		default:
+			err = os.WriteFile(host, []byte("x"), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Defaults that differ only in dots (".irbrc" and "irbrc") get distinct
+// device names, so a fresh container mounts every one.
+func TestSetupSecurityMounts_DefaultPathsGetUniqueDeviceNames(t *testing.T) {
+	ws := t.TempDir()
+	mkHostAutoRunPaths(t, ws)
+	dev := &incusLikeManager{paths: map[string]string{}}
+	if _, err := SetupSecurityMounts(dev, ws, "/workspace", config.GetDefaultConfig().Security.ProtectedPaths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts: %v", err)
+	}
+	mounted := map[string]bool{}
+	for _, p := range dev.paths {
+		mounted[p] = true
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if !mounted[filepath.Join("/workspace", p)] {
+			t.Errorf("%s not mounted, devices %v", p, dev.paths)
+		}
+	}
+}
+
+// A reused stopped container (one PATCH, keyed by device name) keeps every
+// default path too: a shared name would silently drop one.
+func TestSetupSecurityMounts_DefaultPathsUniqueOnReuse(t *testing.T) {
+	ws := t.TempDir()
+	mkHostAutoRunPaths(t, ws)
+	f := &batchFake{fakeDiskDevices: fakeDiskDevices{devices: map[string]container.DiskDevice{}}}
+	b := newDeviceBatch(f, func(string) {})
+	if _, err := SetupSecurityMounts(b, ws, "/workspace", config.GetDefaultConfig().Security.ProtectedPaths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts: %v", err)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	mounted := map[string]bool{}
+	for _, d := range f.devices {
+		mounted[d.Path] = d.Readonly
+	}
+	for _, p := range hostAutoRunProtectedPaths {
+		if !mounted[filepath.Join("/workspace", p)] {
+			t.Errorf("%s not mounted read-only, devices %v", p, f.devices)
+		}
+	}
+}
+
+// A protected path a secret mask covers (the hardened profile masks .npmrc)
+// is left to the mask: Incus refuses two disk devices on one path.
+func TestApplySessionSecurity_SecretMaskCoversProtectedPath(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".npmrc"), []byte("//r/:_authToken=x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.GetDefaultConfig()
+	cfg.Security.SecretPaths = config.HardenedProfileSecretPaths
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = cfg.Security.ProtectedPaths
+	opts.Security.Config = &cfg.Security
+	opts.Security.SecretPaths = cfg.Security.SecretPaths
+	dev := &incusLikeManager{paths: map[string]string{}}
+
+	if _, _, err := applySessionSecurity(dev, opts, "/workspace", false, nil, false, "c1", NestedGitScan{}); err != nil {
+		t.Fatalf("applySessionSecurity: %v", err)
+	}
+	for name, p := range dev.paths {
+		if p == "/workspace/.npmrc" && !strings.HasPrefix(name, maskDevicePrefix) {
+			t.Errorf(".npmrc mounted by %s, want only the mask", name)
+		}
+	}
+	if !slices.Contains(slices.Collect(maps.Values(dev.paths)), "/workspace/.npmrc") {
+		t.Errorf(".npmrc not masked, devices %v", dev.paths)
 	}
 }
 

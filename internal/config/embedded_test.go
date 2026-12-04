@@ -67,8 +67,8 @@ func TestEmbeddedDefaultConfigValues(t *testing.T) {
 	if cfg.SSH.ForwardAgent == nil || *cfg.SSH.ForwardAgent {
 		t.Error("Expected forward_agent=false")
 	}
-	if len(cfg.Security.ProtectedPaths) != 11 {
-		t.Errorf("Expected 11 protected paths, got %d", len(cfg.Security.ProtectedPaths))
+	if len(cfg.Security.ProtectedPaths) != 37 {
+		t.Errorf("Expected 37 protected paths, got %d", len(cfg.Security.ProtectedPaths))
 	}
 	if cfg.Timezone.Mode != "host" {
 		t.Errorf("Expected timezone mode 'host', got %q", cfg.Timezone.Mode)

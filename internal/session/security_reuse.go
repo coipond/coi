@@ -78,7 +78,8 @@ func isSecurityDevice(name string) bool {
 }
 
 // MountDisk keeps an identical existing security device, replaces a
-// differing one, and adds a new one. Non-security devices pass through.
+// differing one or one of another name on the same path, and adds a new one.
+// Non-security devices pass through.
 func (r *SecurityDeviceReconciler) MountDisk(name, source, path string, shift, readonly bool) error {
 	if !isSecurityDevice(name) {
 		return r.ContainerManager.MountDisk(name, source, path, shift, readonly)
@@ -92,6 +93,17 @@ func (r *SecurityDeviceReconciler) MountDisk(name, source, path string, shift, r
 			return fmt.Errorf("failed to replace device %s: %w", name, err)
 		}
 		delete(r.existing, name)
+	}
+	// A device an older coi named differently may hold the path; Incus
+	// refuses a second disk device on one path, so remove it first.
+	for other, cur := range r.existing {
+		if cur.Path != path || r.wanted[other] {
+			continue
+		}
+		if err := r.RemoveDevice(other); err != nil {
+			return fmt.Errorf("failed to replace device %s: %w", other, err)
+		}
+		delete(r.existing, other)
 	}
 	return r.ContainerManager.MountDisk(name, source, path, shift, readonly)
 }

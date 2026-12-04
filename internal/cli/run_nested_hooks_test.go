@@ -77,6 +77,33 @@ func TestApplySecurityMounts_MountFailureAborts(t *testing.T) {
 	}
 }
 
+// coi run leaves a protected path a secret mask covers to the mask: the
+// hardened profile masks .npmrc, and Incus refuses two devices on one path.
+func TestApplySecurityMounts_SecretMaskCoversProtectedPath(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".npmrc"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.GetDefaultConfig()
+	off := false
+	cfg.Security.HostImmutable = &off
+	cfg.Security.SecretPaths = config.HardenedProfileSecretPaths
+	mgr := &mountRecorder{}
+
+	if err := (&App{cfg: cfg}).applySecurityMounts(mgr, ws, "/workspace", "c1", false, nil, session.NestedGitScan{}); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, p := range mgr.paths {
+		if p == "/workspace/.npmrc" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("want one device on /workspace/.npmrc (the mask), got %d in %v", n, mgr.paths)
+	}
+}
+
 // coi run aborts when a worktree's common-dir sink cannot be mounted.
 func TestApplySecurityMounts_CommonDirMountFailureAborts(t *testing.T) {
 	common := t.TempDir()

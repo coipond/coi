@@ -80,7 +80,7 @@ writable_hooks = false
 forward_agent = false
 
 [security]
-protected_paths = [".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"]
+protected_paths = [".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json", ".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions"]
 host_immutable = true
 # In-workspace agent tool config (.claude/settings.json,
 # .claude/settings.local.json, .codex/config.toml) is in protected_paths, so it
@@ -89,6 +89,11 @@ host_immutable = true
 # remove it from the effective list with writable_paths in trusted-scope config
 # (~/.coi/config.toml or $COI_CONFIG):
 # writable_paths = [".claude/settings.json"]
+# The host tool configs listed after .codex/config.toml (pre-commit, lefthook,
+# MCP, Gemini, Cursor, JetBrains, dev container, npm/yarn/pnpm, irb/pry, mise)
+# are run or loaded by host tools without a prompt. They are protected only
+# when present at session start: an absent one is not created, so the
+# container can still create it.
 # reduce_kernel_surface: opt-in kernel attack-surface hardening. Disables
 # Docker/nesting support (wins over [container] docker) and denies the syscall
 # families behind most recent kernel escape chains (io_uring, bpf, userfaultfd,
