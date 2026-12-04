@@ -130,14 +130,19 @@ func (c *CodexTool) BuildCommand(sessionID string, resume bool, resumeSessionID 
 // a future release drops it. Codex has no first-class system-prompt
 // flag (instructions live in AGENTS.md), so a SystemPromptFile is rejected
 // rather than silently dropped. The prompt is passed as `"$(cat <file>)"` so
-// arbitrary content stays in the file.
+// arbitrary content stays in the file, after `--` so a prompt starting with
+// "-" is not parsed as options. Interactive codex refuses a non-terminal
+// stdin, so a prompt too large for one argument returns ErrPromptOutOfBand.
 func (c *CodexTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	if spec.SystemPromptFile != "" {
 		return nil, fmt.Errorf("codex has no system-prompt flag; use AGENTS.md instead of --system-prompt-file")
 	}
+	if spec.PromptFile != "" && spec.PromptSize > maxArgLen {
+		return nil, ErrPromptOutOfBand
+	}
 	cmd := c.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 	if spec.PromptFile != "" {
-		cmd = append(cmd, catSubst(spec.PromptFile))
+		cmd = append(cmd, "--", catSubst(spec.PromptFile))
 	}
 	return cmd, nil
 }

@@ -254,6 +254,8 @@ def test_full_installation_process(meta_container, coi_binary):
         f"""
         set -e
         cd /root
+        # --reruns keeps the module's container, so drop an earlier try's clone.
+        rm -rf coi
         {clone_script}
         cd coi
         export PATH=$PATH:/usr/local/go/bin

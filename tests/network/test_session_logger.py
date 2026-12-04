@@ -13,7 +13,7 @@ import os
 import tempfile
 import time
 
-from support.helpers import start_background_shell
+from support.helpers import session_log_path, start_background_shell
 
 
 def _run_shell_bg(coi_binary, workspace_dir, config_toml, *, timeout=120):
@@ -47,7 +47,7 @@ def test_session_stdout_log_created(coi_binary, workspace_dir, cleanup_container
         '[network]\nmode = "open"\n',
     )
 
-    log_path = os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
+    log_path = session_log_path(container_name)
     assert _wait_for_log(log_path), f"Expected stdout log at {log_path}"
 
 
@@ -61,7 +61,7 @@ def test_session_stderr_log_created(coi_binary, workspace_dir, cleanup_container
         '[network]\nmode = "open"\n',
     )
 
-    log_path = os.path.expanduser(f"~/.coi/logs/{container_name}.stderr.log")
+    log_path = session_log_path(container_name, "stderr")
     assert _wait_for_log(log_path), f"Expected stderr log at {log_path}"
 
 
@@ -88,7 +88,7 @@ refresh_interval_minutes = 30
     terminal_output = result.stdout + result.stderr
 
     # Network setup messages must be in the log file, not the terminal.
-    log_path = os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
+    log_path = session_log_path(container_name)
     assert _wait_for_log(log_path), f"Expected stdout log at {log_path}"
 
     with open(log_path) as fh:
@@ -118,7 +118,7 @@ def test_session_log_not_discarded_in_open_mode(coi_binary, workspace_dir, clean
         '[network]\nmode = "open"\n',
     )
 
-    log_path = os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
+    log_path = session_log_path(container_name)
     assert _wait_for_log(log_path), f"Expected stdout log at {log_path}"
 
     size = os.path.getsize(log_path)
@@ -157,5 +157,5 @@ refresh_interval_minutes = 30
         f"Output now goes to {container_name}.stdout.log."
     )
 
-    new_log = os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
+    new_log = session_log_path(container_name)
     assert _wait_for_log(new_log), f"New session log should exist at {new_log}"

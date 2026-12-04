@@ -19,8 +19,9 @@ Root cause (fixed in #397):
 Fix: on the normal exit path the save succeeds immediately (container is
 running, SFTP healthy). On the poweroff path, if a transient SFTP error
 occurs saveSessionData waits up to 5 s for the container to fully stop,
-then retries — once stopped, incus uses direct file access (no SFTP) and
-the retry succeeds. The fix applies to all modes (persistent and
+then retries — once stopped, incus still serves the pull over SFTP, but
+from the mounted rootfs, not from inside the stopping container, so the
+retry does not race the shutdown. The fix applies to all modes (persistent and
 non-persistent) and all tools with a config directory.
 
 This test verifies:

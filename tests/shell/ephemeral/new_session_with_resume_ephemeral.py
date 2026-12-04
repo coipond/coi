@@ -141,12 +141,7 @@ def test_ephemeral_session_with_resume(coi_binary, cleanup_containers, workspace
         resumed = False
 
     # Get output for debugging
-    if hasattr(child2.logfile_read, "get_raw_output"):
-        output2 = child2.logfile_read.get_raw_output()
-    elif hasattr(child2.logfile_read, "get_display_stripped"):
-        output2 = child2.logfile_read.get_display_stripped()
-    else:
-        output2 = ""
+    output2 = child_output(child2)
 
     # Cleanup: exit and kill container
     child2.send("exit")

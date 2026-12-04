@@ -162,12 +162,7 @@ def test_persistent_resume_reuses_stopped_container(coi_binary, cleanup_containe
         marker_found = wait_for_text_in_monitor(monitor, "MARKER_EXIT_0_END", timeout=10)
 
     # Get output for debugging
-    if hasattr(child2.logfile_read, "get_raw_output"):
-        output2 = child2.logfile_read.get_raw_output()
-    elif hasattr(child2.logfile_read, "get_display_stripped"):
-        output2 = child2.logfile_read.get_display_stripped()
-    else:
-        output2 = ""
+    output2 = child_output(child2)
 
     # === Phase 3: Cleanup ===
 

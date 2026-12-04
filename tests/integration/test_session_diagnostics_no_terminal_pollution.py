@@ -29,14 +29,11 @@ import pytest
 from support.helpers import (
     TerminalEmulator,
     calculate_container_name,
+    session_log_path,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
 )
-
-
-def _stdout_log(container_name):
-    return os.path.expanduser(f"~/.coi/logs/{container_name}.stdout.log")
 
 
 def _raw_terminal(child):
@@ -122,7 +119,7 @@ enabled = true
         wait_for_prompt(child, timeout=120)
 
         container_name = calculate_container_name(workspace_dir, 1)
-        log_path = _stdout_log(container_name)
+        log_path = session_log_path(container_name)
 
         # The nft daemon starts during startMonitoringPhase (before the attach),
         # so its first debug lines ("Daemon.processEvents started", etc.) are
@@ -199,7 +196,7 @@ stop_graceful = false
         wait_for_prompt(child, timeout=120)
 
         container_name = calculate_container_name(workspace_dir, 1)
-        log_path = _stdout_log(container_name)
+        log_path = session_log_path(container_name)
 
         # Drain the terminal until the watchdog fires and stops the container
         # (the session ends, or the log records the stop).

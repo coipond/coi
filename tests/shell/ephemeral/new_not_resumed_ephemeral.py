@@ -15,6 +15,7 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
+    child_output,
     get_container_list,
     send_prompt,
     spawn_coi,
@@ -100,10 +101,7 @@ def test_new_session_not_resumed(coi_binary, cleanup_containers, workspace_dir):
     wait_for_prompt(child2, timeout=90)
 
     # Get raw output to check if old session was restored
-    if hasattr(child2.logfile_read, "get_raw_output"):
-        output = child2.logfile_read.get_raw_output()
-    else:
-        output = ""
+    output = child_output(child2)
 
     # The unique marker from first session should NOT appear
     # If it does, the session was incorrectly restored

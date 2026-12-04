@@ -334,8 +334,8 @@ func Cleanup(opts CleanupOptions) error {
 
 	// Save session data immediately — no pre-delay regardless of persistence mode.
 	// saveSessionData handles the mid-shutdown race internally: on a transient SFTP
-	// error it waits for the container to fully stop, then retries using incus's
-	// direct file-access path (no SFTP) so the save succeeds in every exit scenario.
+	// error it waits for the container to fully stop, then retries over a new
+	// SFTP connection that incus serves from the stopped container's rootfs.
 	var saveErr error
 	if opts.SaveSession && exists && opts.SessionID != "" && opts.SessionsDir != "" && opts.Tool != nil && opts.Tool.ConfigDirName() != "" {
 		if err := saveSessionData(mgr, opts.ContainerName, opts.SessionID, persistent, opts.ProfileName, opts.ProfileFromDefault, opts.Workspace, opts.SessionsDir, opts.Tool, opts.Logger, sessionDebug(opts)); err != nil {
@@ -541,13 +541,17 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	// On the poweroff path, cleanup may start while the container's SFTP subsystem
 	// is still mid-teardown (sshd killed by init, container not yet fully stopped).
 	// On a transient SFTP/connection error we wait up to 5 s for the container to
-	// fully stop, then retry. Once stopped, incus switches to direct file access
-	// (no SFTP), so the retry reliably succeeds.
+	// fully stop, then retry. A stopped container's pull still uses SFTP:
+	// once stopped, incus serves it from the mounted rootfs, not from inside
+	// the stopping container, so the retry does not race the shutdown (if the
+	// container is still not stopped after 5 s, the retry can race it). On a
+	// stopped container the bounded pull skips a socket only because its SFTP
+	// open fails with a status reply.
 	var pullErr error
 	for attempt := 0; attempt < 3 && !pulled; attempt++ {
 		if attempt > 0 {
-			// SFTP failed — wait for the container to fully stop so incus
-			// uses direct file access (not SFTP) on the next attempt.
+			// SFTP failed — wait for the container to fully stop so the
+			// next attempt gets an SFTP server on the stopped rootfs.
 			waitForStopped(mgr, 5*time.Second)
 			_ = os.RemoveAll(stagingDir)
 		}

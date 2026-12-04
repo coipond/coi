@@ -463,10 +463,11 @@ func (c *ClaudeTool) GetContainerEnv(_ string) map[string]string {
 
 // BuildCommandLaunch implements ToolWithPrompt for Claude. It layers the
 // launch dynamics onto the normal command: an optional system prompt via
-// --append-system-prompt, and the initial user prompt as the trailing
-// positional argument Claude Code runs on start. Both are passed as
-// `"$(cat <file>)"` so arbitrary content stays in the file, never on the line.
-// In print mode the prompt goes in on stdin instead (see stdinPrompt).
+// --append-system-prompt "$(cat <file>)", and the initial user prompt on
+// stdin, which Claude Code reads as the prompt when no positional is given
+// and then opens the terminal for the session. A positional starting with "-"
+// is parsed as options, and one argv string is capped at 128 KiB. In print
+// mode piped input follows the prompt (see stdinPrompt).
 func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	cmd := c.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 	// Resume-latest with no id: BuildCommand emits bare `claude --resume`, which opens Claude's
@@ -496,17 +497,15 @@ func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	if spec.PromptFile != "" && spec.Print {
 		cmd = append(cmd, stdinPrompt(spec.PromptFile))
 	} else if spec.PromptFile != "" {
-		cmd = append(cmd, catSubst(spec.PromptFile))
+		cmd = append(cmd, "<"+spec.PromptFile)
 	}
 	return cmd, nil
 }
 
 // stdinPrompt returns a bash `< <(...)` redirect that feeds `claude -p` the
-// file at path on stdin, which it reads as the prompt when no positional is
-// given. A positional starting with "-" is parsed as options, and one argv
-// string is capped at 128 KiB. Input piped into the caller follows after a
-// newline when it starts within 3s: the wait and join claude -p applies to
-// stdin next to a positional prompt.
+// file at path on stdin. Input piped into the caller follows after a newline
+// when it starts within 3s: the wait and join claude -p applies to stdin next
+// to a positional prompt.
 func stdinPrompt(path string) string {
 	return `< <(cat ` + path + `; IFS= read -r -d '' -n 1 -t 3 c && { printf '\n%s' "$c"; cat; })`
 }

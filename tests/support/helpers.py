@@ -1749,6 +1749,12 @@ def session_for_container(sessions_dir, container_name):
     return None
 
 
+def session_log_path(container_name, stream="stdout"):
+    """Host path of coi's session log for container_name:
+    ~/.coi/logs/<container>.<stream>.log (stream: "stdout" or "stderr")."""
+    return Path.home() / ".coi" / "logs" / f"{container_name}.{stream}.log"
+
+
 def tool_data_dir(workspace_dir, tool, name):
     """Host dir backing one of a tool's data dirs for a workspace (#929):
     ~/.coi/tool-data/<tool>/<workspace-hash>/<name>, mirroring

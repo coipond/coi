@@ -407,6 +407,7 @@ func localAccessFromRules(rules []egressRule) (on, ok bool) {
 // blocks a monitor on nft. Until they have been read — or if they cannot be read,
 // or hold nothing for this container — the configured host entries answer
 // instead: each on its own ports, else the global allowed_ports, else all ports.
+// Ready tells when the first read has finished.
 type EgressPermits struct {
 	containerIP  string
 	hosts        []config.HostEntry
@@ -414,11 +415,20 @@ type EgressPermits struct {
 
 	mu    sync.RWMutex
 	rules []egressRule // nil until a read returned rules for this container
+
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
 // NewEgressPermits creates the permit checker for a container.
 func NewEgressPermits(containerIP string, hosts []config.HostEntry, allowedPorts []int) *EgressPermits {
-	return &EgressPermits{containerIP: containerIP, hosts: hosts, allowedPorts: allowedPorts}
+	return &EgressPermits{containerIP: containerIP, hosts: hosts, allowedPorts: allowedPorts, ready: make(chan struct{})}
+}
+
+// Ready returns a channel closed once the first Refresh has finished, whether
+// it read rules or not.
+func (p *EgressPermits) Ready() <-chan struct{} {
+	return p.ready
 }
 
 // Start reads the rules now and then every interval until ctx is done.
@@ -439,6 +449,7 @@ func (p *EgressPermits) Start(ctx context.Context, interval time.Duration) {
 
 // Refresh reads the rules now; a failed or empty read keeps the last ones.
 func (p *EgressPermits) Refresh() {
+	defer p.readyOnce.Do(func() { close(p.ready) })
 	rules, err := readContainerEgressRules(p.containerIP)
 	if err != nil || len(rules) == 0 {
 		return // keep the last good snapshot (or the configured hosts)

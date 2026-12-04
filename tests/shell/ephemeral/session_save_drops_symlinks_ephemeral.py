@@ -30,6 +30,7 @@ from support.helpers import (
     child_output,
     exec_in,
     session_for_container,
+    session_log_path,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -178,7 +179,7 @@ def test_session_save_file_pull_fallback_skips_special_files(
         )
         _assert_only_regular_saved(saved, output, SPECIAL_FILES)
         container_name = calculate_container_name(workspace_dir, 1)
-        log = (Path.home() / ".coi" / "logs" / f"{container_name}.stdout.log").read_text()
+        log = session_log_path(container_name).read_text()
         for name in SPECIAL_FILES:
             assert f"Skipping special file /home/code/.claude/{name} " in log, (
                 f"{name} skip should be in the session log:\n{log}"

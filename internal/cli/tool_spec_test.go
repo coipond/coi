@@ -27,9 +27,8 @@ func TestBuildToolSpecCommand_ClaudeNative(t *testing.T) {
 	if !strings.Contains(joined, `--append-system-prompt "$(cat /run/s)"`) {
 		t.Errorf("missing system prompt: %q", joined)
 	}
-	// Initial prompt is the trailing positional, staged via "$(cat …)".
-	if argv[len(argv)-1] != `"$(cat /run/p)"` {
-		t.Errorf("prompt must be trailing cat-subst: %q", joined)
+	if argv[len(argv)-1] != "</run/p" {
+		t.Errorf("prompt must be the trailing stdin redirect: %q", joined)
 	}
 	// Claude embeds the prompt, so there's no out-of-band prompt.
 	if prompt != "" {
@@ -87,8 +86,8 @@ func TestBuildToolSpecCommand_CodexPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if argv[len(argv)-1] != `"$(cat /run/p)"` {
-		t.Errorf("codex prompt must be trailing cat-subst: %v", argv)
+	if got := argv[len(argv)-2:]; got[0] != "--" || got[1] != `"$(cat /run/p)"` {
+		t.Errorf("codex prompt must be trailing cat-subst after --: %v", argv)
 	}
 	if prompt != "" {
 		t.Errorf("codex embeds the prompt; no out-of-band prompt expected, got %q", prompt)
@@ -97,6 +96,26 @@ func TestBuildToolSpecCommand_CodexPrompt(t *testing.T) {
 		SessionID: "sid", SystemPromptFile: "/run/s",
 	}); err == nil {
 		t.Error("codex must reject a system prompt (no such flag)")
+	}
+}
+
+// A codex prompt over one argument's limit (128 KiB) can't ride in the
+// command, and interactive codex refuses a non-terminal stdin: the command
+// goes without it and the staged path comes back out-of-band.
+func TestBuildToolSpecCommand_CodexLargePromptOutOfBand(t *testing.T) {
+	argv, prompt, err := buildToolSpecCommand(tool.NewCodex(), tool.LaunchSpec{
+		SessionID: "sid", PromptFile: "/run/p", PromptSize: 200 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range argv {
+		if arg == "--" || strings.Contains(arg, "/run/p") {
+			t.Errorf("codex command must not carry the large prompt: %v", argv)
+		}
+	}
+	if prompt != "/run/p" {
+		t.Errorf("expected out-of-band prompt path /run/p, got %q", prompt)
 	}
 }
 

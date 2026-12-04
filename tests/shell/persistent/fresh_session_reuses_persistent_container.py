@@ -15,6 +15,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    child_output,
     exit_tool_and_poweroff,
     get_container_list,
     spawn_coi,
@@ -44,9 +45,7 @@ def test_fresh_session_reuses_stopped_persistent_container(
     wait_for_container_ready(child2, timeout=60)
     wait_for_prompt(child2, timeout=90)
 
-    output = ""
-    if hasattr(child2.logfile_read, "get_raw_output"):
-        output = child2.logfile_read.get_raw_output()
+    output = child_output(child2)
 
     containers = get_container_list()
 
