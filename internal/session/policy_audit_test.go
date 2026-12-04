@@ -30,9 +30,10 @@ func TestTrustGateDecisions(t *testing.T) {
 		}
 	}
 
-	// A reused container keeps its mounts: no mount decision.
-	if got := TrustGateDecisions(mounts, nil, nil, nil, true); len(got) != 0 {
-		t.Errorf("kept mounts recorded as refused: %+v", got)
+	// A reused container keeps its mounts: recorded as applied.
+	got = TrustGateDecisions(mounts, nil, nil, nil, true)
+	if len(got) != 1 || got[0].Action != policyaudit.ActionApplied || got[0].Resource != "/h -> /c" || got[0].Source != "/w/.coi/config.toml" || !strings.Contains(got[0].Reason, "recreate") {
+		t.Errorf("kept mount decisions = %+v, want one applied", got)
 	}
 }
 

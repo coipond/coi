@@ -4,8 +4,9 @@ Test for coi audit - container mode and --follow.
 Tests that:
 1. `coi audit <container>` and `coi audit` (container resolved from the
    workspace) print the security monitor's host-side audit log
-2. A container with no audit log fails with "no audit log found for container
-   <name>"
+2. `coi container launch` records the network policy in the audit log, and
+   once that log is gone `coi audit` fails with "no audit log found for
+   container <name>"
 3. `--follow` on a stopped container fails with "container <name> is not
    running; --follow needs a live container"
 4. `--follow` on a running container streams the in-container collector's
@@ -120,18 +121,34 @@ def test_audit_container_prints_monitor_log(coi_binary, cleanup_containers, work
 
 def test_audit_container_without_log_errors(coi_binary, cleanup_containers, workspace_dir):
     """
-    `coi audit <container>` fails with a clear error when the container has no
-    audit log (it was not started with monitoring).
+    `coi container launch` writes the network policy record to the audit log,
+    and `coi audit <container>` fails with a clear error once the container
+    has no audit log.
 
     Flow:
-    1. coi container launch (no monitoring, so no audit log)
-    2. coi audit <container>: non-zero exit, "no audit log found" error
+    1. coi container launch: the audit log holds a network_policy record
+    2. coi audit <container>: exit 0, the record is on stdout
+    3. Remove the log; coi audit <container>: non-zero exit, "no audit log
+       found" error
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    _audit_log(container_name).unlink(missing_ok=True)
+    log = _audit_log(container_name)
+    log.unlink(missing_ok=True)
 
     launch_container(coi_binary, container_name)
 
+    records = [json.loads(ln) for ln in log.read_text().splitlines() if ln.strip()]
+    assert any(
+        r.get("category") == "policy"
+        and r.get("evidence", {}).get("policy", {}).get("point") == "network_policy"
+        for r in records
+    ), f"container launch wrote no network_policy record to {log}:\n{records}"
+
+    r = run_audit(coi_binary, container_name)
+    assert r.returncode == 0, f"coi audit failed:\n{r.stderr}"
+    assert '"point":"network_policy"' in r.stdout, f"coi audit must print the record:\n{r.stdout}"
+
+    log.unlink()
     r = run_audit(coi_binary, container_name)
     assert r.returncode != 0, "coi audit must fail when the container has no audit log"
     assert f"no audit log found for container {container_name}" in r.stderr, (

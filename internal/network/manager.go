@@ -92,7 +92,19 @@ func NewManager(cfg *config.NetworkConfig, log *logger.SessionLogger) *Manager {
 // the user has opted into unrestricted access). On error in restricted/allowlist
 // mode the boot block is intentionally left in place so the container stays
 // blocked until the caller tears everything down.
+// The applied policy is recorded in the container's audit log.
 func (m *Manager) SetupForContainer(ctx context.Context, containerName string) error {
+	if err := m.setupForContainer(ctx, containerName); err != nil {
+		return err
+	}
+	if err := RecordPolicy(containerName, m.config, m.metadataBlocked); err != nil {
+		m.logger.Errorf("Warning: failed to record the network policy in the audit log: %v", err)
+	}
+	return nil
+}
+
+// setupForContainer applies the rules of SetupForContainer.
+func (m *Manager) setupForContainer(ctx context.Context, containerName string) error {
 	m.containerName = containerName
 	if err := ClearRuntimeHostPorts(containerName); err != nil {
 		return err
@@ -140,7 +152,6 @@ func (m *Manager) SetupForContainer(ctx context.Context, containerName string) e
 			return err
 		}
 		m.removeBootBlock(containerName)
-		m.recordPolicy(containerName)
 		return nil
 
 	case config.NetworkModeRestricted:
@@ -162,55 +173,61 @@ func (m *Manager) SetupForContainer(ctx context.Context, containerName string) e
 		return err
 	}
 	m.removeBootBlock(containerName)
-	m.recordPolicy(containerName)
 	return nil
 }
 
-// policyDecision describes the network policy SetupForContainer applied.
-func (m *Manager) policyDecision() policyaudit.Decision {
-	localAccess := config.BoolVal(m.config.AllowLocalNetworkAccess)
+// policyDecision describes the network policy applied for cfg: the blocks
+// the rules enforce, not the raw config values. metadataBlocked says whether
+// open mode's metadata reject went in.
+func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit.Decision {
+	localAccess := config.BoolVal(cfg.AllowLocalNetworkAccess)
 	n := &policyaudit.Network{
-		Mode:                    string(m.config.Mode),
-		AllowedPorts:            m.config.AllowedPorts,
+		Mode:                    string(cfg.Mode),
+		AllowedPorts:            cfg.AllowedPorts,
 		AllowLocalNetworkAccess: localAccess,
-		BlockMetadataEndpoint:   config.BoolVal(m.config.BlockMetadataEndpoint),
+		AllowHostAccess:         config.BoolVal(cfg.AllowHostAccess),
+		BlockMetadataEndpoint:   config.BoolVal(cfg.BlockMetadataEndpoint),
 	}
 	var reason string
-	switch m.config.Mode {
-	case config.NetworkModeOpen:
-		// Open mode blocks no private range, and metadata only when its nft
-		// rule went in.
-		n.AllowLocalNetworkAccess = true
-		n.AllowedPorts = nil
-		n.BlockMetadataEndpoint = m.metadataBlocked
-		reason = "open mode: no restrictions"
-		if n.BlockMetadataEndpoint {
-			reason = "open mode: only cloud metadata endpoints blocked"
-		}
+	switch cfg.Mode {
 	case config.NetworkModeRestricted:
-		n.BlockPrivateNetworks = !localAccess && config.BoolVal(m.config.BlockPrivateNetworks)
+		n.BlockPrivateNetworks = !localAccess && config.BoolVal(cfg.BlockPrivateNetworks)
 		reason = "restricted mode: public internet allowed, blocked ranges rejected"
 	case config.NetworkModeAllowlist:
-		n.AllowedDomains = m.config.AllowedDomains
+		// allowlistPrivateCIDRs: the private ranges and metadataCIDR are
+		// rejected unless allow_local_network_access, metadataCIDR also under
+		// block_metadata_endpoint.
+		n.AllowedDomains = cfg.AllowedDomains
 		n.BlockPrivateNetworks = !localAccess
+		n.BlockMetadataEndpoint = n.BlockMetadataEndpoint || !localAccess
 		reason = "allowlist mode: only allowed_domains reachable"
+	default:
+		// Open mode (or none) blocks no range and no host service, and
+		// metadata only when its nft rule went in.
+		n.AllowedPorts = nil
+		n.AllowLocalNetworkAccess = true
+		n.AllowHostAccess = true
+		n.BlockMetadataEndpoint = metadataBlocked
+		reason = "open mode: no restrictions"
+		if metadataBlocked {
+			reason = "open mode: only cloud metadata endpoints blocked"
+		}
 	}
 	return policyaudit.Decision{
 		Point:    policyaudit.PointNetworkPolicy,
 		Action:   policyaudit.ActionApplied,
 		Title:    "Network policy applied",
 		Reason:   reason,
-		Resource: string(m.config.Mode),
+		Resource: n.Mode,
 		Network:  n,
 	}
 }
 
-// recordPolicy writes the applied network policy to containerName's audit
-// log; a failed write is a warning.
-func (m *Manager) recordPolicy(containerName string) {
-	if err := policyaudit.Write(containerName, m.policyDecision()); err != nil {
-		m.logger.Errorf("Warning: failed to record the network policy in the audit log: %v", err)
-	}
+// RecordPolicy writes the network policy applied for cfg to containerName's
+// audit log. metadataBlocked says whether open mode's metadata reject is in
+// place; other modes ignore it.
+func RecordPolicy(containerName string, cfg *config.NetworkConfig, metadataBlocked bool) error {
+	return policyaudit.Write(containerName, policyDecision(cfg, metadataBlocked))
 }
 
 // applyUserHosts writes the configured [[network.hosts]] entries into the

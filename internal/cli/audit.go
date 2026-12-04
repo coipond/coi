@@ -34,8 +34,11 @@ var auditCmd = &cobra.Command{
 	Short: "Stream threat-event audit records from a sandbox session",
 	Long: `Stream threat-event audit records from a sandbox session as JSON lines.
 
-Default mode reads the host-side audit log written by the security monitor
-daemon (~/.coi/audit/<container>.jsonl). With --follow, the command spawns an
+Default mode reads the host-side audit log (~/.coi/audit/<container>.jsonl):
+coi's policy decisions, written when coi sets up the container (trust gate,
+refused untrusted config, protected paths, network policy), and, with
+monitoring enabled, the security monitor daemon's threat events and snapshots.
+With --follow, the command spawns an
 in-container collector that emits live events from auditd (when present),
 syslog/auth.log, periodic ss snapshots, and periodic ps snapshots.
 
@@ -79,7 +82,7 @@ func runAuditDump(ctx context.Context, containerName string) error {
 	}
 	path := filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl")
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return fmt.Errorf("no audit log found for container %s (start a session with monitoring enabled, or use --follow for live in-container events)", containerName)
+		return fmt.Errorf("no audit log found for container %s (coi writes it when it sets up the container's session or network; use --follow for live in-container events)", containerName)
 	}
 	return audit.HostAuditTail(ctx, path, false, containerName, containerName, os.Stdout)
 }

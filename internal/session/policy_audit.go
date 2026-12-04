@@ -12,9 +12,13 @@ import (
 // drops.
 const trustGateReason = "untrusted project config is not approved; run 'coi trust' or set " + TrustEnvVar + "=1"
 
+// keptMountReason is the reason recorded for an untrusted mount a reused
+// container keeps.
+const keptMountReason = "untrusted, unapproved mount attached when the container was created; recreate it (coi kill + relaunch) to apply mount trust"
+
 // TrustGateDecisions returns one refused decision per resource FilterTrusted
-// dropped. Mounts are left out when keptMounts is true: a reused container
-// keeps the mounts it was created with.
+// dropped. When keptMounts is true the container is reused and keeps the
+// mounts it was created with, so each dropped mount is recorded as applied.
 func TrustGateDecisions(mounts []MountEntry, sockets []SocketEntry, creds []CredentialEntry, ports []PortEntry, keptMounts bool) []policyaudit.Decision {
 	var out []policyaudit.Decision
 	add := func(title, resource, source string) {
@@ -27,10 +31,20 @@ func TrustGateDecisions(mounts []MountEntry, sockets []SocketEntry, creds []Cred
 			Source:   source,
 		})
 	}
-	if !keptMounts {
-		for _, m := range mounts {
-			add("Untrusted mount dropped", fmt.Sprintf("%s -> %s", m.HostPath, m.ContainerPath), m.SourcePath)
+	for _, m := range mounts {
+		resource := fmt.Sprintf("%s -> %s", m.HostPath, m.ContainerPath)
+		if !keptMounts {
+			add("Untrusted mount dropped", resource, m.SourcePath)
+			continue
 		}
+		out = append(out, policyaudit.Decision{
+			Point:    policyaudit.PointTrustGate,
+			Action:   policyaudit.ActionApplied,
+			Title:    "Untrusted mount kept on a reused container",
+			Reason:   keptMountReason,
+			Resource: resource,
+			Source:   m.SourcePath,
+		})
 	}
 	for _, s := range sockets {
 		add("Untrusted socket dropped", fmt.Sprintf("%s -> %s", s.HostPath, s.ContainerPath), s.SourcePath)

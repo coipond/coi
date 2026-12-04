@@ -60,6 +60,7 @@ type Network struct {
 	AllowedDomains          []string `json:"allowed_domains,omitempty"`
 	AllowedPorts            []int    `json:"allowed_ports,omitempty"`
 	AllowLocalNetworkAccess bool     `json:"allow_local_network_access"`
+	AllowHostAccess         bool     `json:"allow_host_access"`
 	BlockPrivateNetworks    bool     `json:"block_private_networks"`
 	BlockMetadataEndpoint   bool     `json:"block_metadata_endpoint"`
 }

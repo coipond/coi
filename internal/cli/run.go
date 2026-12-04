@@ -848,7 +848,8 @@ type networkTeardown interface {
 
 // applyNetworkIsolation installs firewall rules for the container when
 // network.mode is set to something other than "open" in config, or in open
-// mode the metadata reject under block_metadata_endpoint.
+// mode the metadata reject under block_metadata_endpoint, and records the
+// applied policy in the container's audit log.
 // Returns what the caller must Teardown before container deletion, or nil.
 func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (networkTeardown, error) {
 	networkConfig := a.cfg.Network
@@ -865,12 +866,16 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 				return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 			}
 		}
-		if !config.BoolVal(networkConfig.BlockMetadataEndpoint) {
-			return nil, nil
+		var block *network.OpenMetadataBlock
+		if config.BoolVal(networkConfig.BlockMetadataEndpoint) {
+			var warnings []string
+			block, warnings = network.ApplyOpenMetadataBlock(&networkConfig, containerName)
+			for _, w := range warnings {
+				fmt.Fprintln(os.Stderr, w)
+			}
 		}
-		block, warnings := network.ApplyOpenMetadataBlock(&networkConfig, containerName)
-		for _, w := range warnings {
-			fmt.Fprintln(os.Stderr, w)
+		if err := network.RecordPolicy(containerName, &networkConfig, block != nil); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to record the network policy in the audit log: %v\n", err)
 		}
 		if block == nil {
 			return nil, nil
