@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_recursive_into_existing_directory(coi_binary, cleanup_containers, workspace_dir):
@@ -31,24 +31,15 @@ def test_pull_recursive_into_existing_directory(coi_binary, cleanup_containers, 
     time.sleep(3)
 
     # 2
-    result = subprocess.run(
-        [
-            coi_binary,
-            "container",
-            "exec",
-            container_name,
-            "--",
-            "sh",
-            "-c",
-            "mkdir -p /tmp/datadir/nested"
-            " && echo 'content-a' > /tmp/datadir/a.txt"
-            " && echo 'content-b' > /tmp/datadir/nested/b.txt",
-        ],
-        capture_output=True,
-        text=True,
+    code, output = exec_in(
+        coi_binary,
+        container_name,
+        "mkdir -p /tmp/datadir/nested"
+        " && echo 'content-a' > /tmp/datadir/a.txt"
+        " && echo 'content-b' > /tmp/datadir/nested/b.txt",
         timeout=30,
     )
-    assert result.returncode == 0, f"Tree creation should succeed. stderr: {result.stderr}"
+    assert code == 0, f"Tree creation should succeed. output: {output}"
 
     # 3
     dest = os.path.join(workspace_dir, "downloads")

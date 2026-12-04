@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_no_recursive_flag_on_directory(coi_binary, cleanup_containers, workspace_dir):
@@ -29,22 +29,13 @@ def test_pull_no_recursive_flag_on_directory(coi_binary, cleanup_containers, wor
     time.sleep(3)
 
     # 2
-    result = subprocess.run(
-        [
-            coi_binary,
-            "container",
-            "exec",
-            container_name,
-            "--",
-            "sh",
-            "-c",
-            "mkdir -p /tmp/somedir && echo x > /tmp/somedir/f.txt",
-        ],
-        capture_output=True,
-        text=True,
+    code, output = exec_in(
+        coi_binary,
+        container_name,
+        "mkdir -p /tmp/somedir && echo x > /tmp/somedir/f.txt",
         timeout=30,
     )
-    assert result.returncode == 0, f"Directory creation should succeed. stderr: {result.stderr}"
+    assert code == 0, f"Directory creation should succeed. output: {output}"
 
     # 3
     result = subprocess.run(

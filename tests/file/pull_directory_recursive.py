@@ -12,7 +12,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_directory_recursive(coi_binary, cleanup_containers, workspace_dir):
@@ -50,13 +50,8 @@ def test_pull_directory_recursive(coi_binary, cleanup_containers, workspace_dir)
     ]
 
     for cmd in commands:
-        result = subprocess.run(
-            [coi_binary, "container", "exec", container_name, "--", "sh", "-c", cmd],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0, f"Command '{cmd}' should succeed. stderr: {result.stderr}"
+        code, output = exec_in(coi_binary, container_name, cmd, timeout=30)
+        assert code == 0, f"Command '{cmd}' should succeed. output: {output}"
 
     # === Phase 3: Pull directory with -r flag ===
 

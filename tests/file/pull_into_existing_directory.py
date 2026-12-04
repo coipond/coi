@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_into_existing_directory(coi_binary, cleanup_containers, workspace_dir):
@@ -32,22 +32,10 @@ def test_pull_into_existing_directory(coi_binary, cleanup_containers, workspace_
 
     # 2
     test_content = "pull-inside-test-13579"
-    result = subprocess.run(
-        [
-            coi_binary,
-            "container",
-            "exec",
-            container_name,
-            "--",
-            "sh",
-            "-c",
-            f"echo '{test_content}' > /tmp/pull-inside-test.txt",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
+    code, output = exec_in(
+        coi_binary, container_name, f"echo '{test_content}' > /tmp/pull-inside-test.txt", timeout=30
     )
-    assert result.returncode == 0, f"File creation should succeed. stderr: {result.stderr}"
+    assert code == 0, f"File creation should succeed. output: {output}"
 
     # 3
     sentinel = os.path.join(workspace_dir, "sentinel.txt")

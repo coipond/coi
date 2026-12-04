@@ -11,7 +11,7 @@ import os
 import subprocess
 import time
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, exec_in
 
 
 def test_pull_directory_relative_path(coi_binary, cleanup_containers, workspace_dir):
@@ -47,13 +47,8 @@ def test_pull_directory_relative_path(coi_binary, cleanup_containers, workspace_
             "echo 'content-rel-file1' > /tmp/pull-rel-test/file1.txt && "
             "echo 'content-rel-file2' > /tmp/pull-rel-test/subdir/file2.txt"
         )
-        result = subprocess.run(
-            [coi_binary, "container", "exec", container_name, "--", "sh", "-c", setup],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0, f"Setup should succeed. stderr: {result.stderr}"
+        code, output = exec_in(coi_binary, container_name, setup, timeout=30)
+        assert code == 0, f"Setup should succeed. output: {output}"
 
         # === Phase 3: Pull with a relative container path ===
 
