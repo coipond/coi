@@ -103,6 +103,10 @@ type Config struct {
 	// current tool.
 	addsToolAPIDomains bool
 	addedAPIDomains    []string
+
+	// untrustedRefusals are the settings refused from untrusted config while
+	// loading (UntrustedRefusals).
+	untrustedRefusals []UntrustedRefusal
 }
 
 // PromptEntry is one entry in the [prompts] registry. It is a union that

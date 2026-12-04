@@ -41,7 +41,7 @@ func TestSanitizeStripsUntrustedNetworkHosts(t *testing.T) {
 	fileCfg := &Config{}
 	fileCfg.Network.Hosts = []HostEntry{{IP: "6.6.6.6", Hostnames: []string{"api.anthropic.com"}}}
 
-	sanitizeUntrustedNetwork(&fileCfg.Network, "/repo/.coi/config.toml")
+	sanitizeUntrustedNetwork(&fileCfg.Network, untrustedSource{path: "/repo/.coi/config.toml"})
 
 	if fileCfg.Network.Hosts != nil {
 		t.Errorf("untrusted network.hosts must be stripped, got %+v", fileCfg.Network.Hosts)

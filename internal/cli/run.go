@@ -828,7 +828,7 @@ func (a *App) gateRunForwarding(mc *session.MountConfig, sc *session.SocketConfi
 	if len(droppedC) > 0 {
 		fmt.Fprintf(os.Stderr, "Warning: %d untrusted credential entr(ies) skipped from an untrusted project config\n", len(droppedC))
 	}
-	recordPolicy(containerName, append(session.UntrustedConfigDecisions(config.UntrustedRefusals()), session.TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, wasRestarted)...))
+	recordPolicy(containerName, append(session.UntrustedConfigDecisions(a.cfg.UntrustedRefusals()), session.TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, wasRestarted)...))
 	return keptMC, keptSC, keptCC, keptPC
 }
 

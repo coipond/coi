@@ -96,14 +96,14 @@ func TestKernelSurface_StrictUntrustedStripped(t *testing.T) {
 
 	cfg := &Config{}
 	cfg.Security.ReduceKernelSurfaceStrict = &no
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Security.ReduceKernelSurfaceStrict != nil {
 		t.Error("untrusted reduce_kernel_surface_strict=false must be stripped")
 	}
 
 	cfg = &Config{}
 	cfg.Security.ReduceKernelSurfaceStrict = &yes
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Security.ReduceKernelSurfaceStrict != nil {
 		t.Error("untrusted reduce_kernel_surface_strict=true must be stripped (trusted scope only)")
 	}
@@ -156,7 +156,7 @@ func TestSanitizeUntrustedConfig_KernelSurface(t *testing.T) {
 	cfg := &Config{}
 	cfg.Container.Docker = &yes
 	cfg.Security.ReduceKernelSurface = &no
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Container.Docker != nil {
 		t.Error("untrusted docker=true must be stripped")
 	}
@@ -167,7 +167,7 @@ func TestSanitizeUntrustedConfig_KernelSurface(t *testing.T) {
 	cfg = &Config{}
 	cfg.Container.Docker = &no
 	cfg.Security.ReduceKernelSurface = &yes
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Container.Docker == nil || *cfg.Container.Docker {
 		t.Error("untrusted docker=false (tightening) must survive")
 	}

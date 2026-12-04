@@ -83,8 +83,6 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		return nil, err
 	}
 
-	resetRefusals()
-
 	// Start with defaults
 	cfg := GetDefaultConfig()
 
@@ -241,7 +239,7 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	}
 
 	if !trusted {
-		sanitizeUntrustedConfig(&fileCfg, path)
+		sanitizeUntrustedConfig(&fileCfg, untrustedSource{path: path, cfg: cfg})
 		markUntrustedMounts(fileCfg.Mounts.Default, path)
 		markUntrustedSockets(fileCfg.Sockets, path)
 		markUntrustedPorts(&fileCfg.Ports, path)
@@ -270,18 +268,18 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 // is merged. It refuses network settings that would weaken isolation relative to
 // the secure defaults, leaving the stronger built-in/user values in place.
 // Strengthening values are left intact.
-func sanitizeUntrustedConfig(fileCfg *Config, path string) {
-	sanitizeUntrustedNetwork(&fileCfg.Network, path)
-	sanitizeUntrustedEnvCommands(&fileCfg.Defaults, path)
-	sanitizeUntrustedForwardEnv(&fileCfg.Defaults.ForwardEnv, path)
-	sanitizeUntrustedSSH(&fileCfg.SSH, path)
-	sanitizeUntrustedDefaultProfile(&fileCfg.Defaults, path)
-	sanitizeUntrustedSessionName(&fileCfg.Container, path)
-	sanitizeUntrustedDocker(&fileCfg.Container, path)
-	sanitizeUntrustedSecurity(&fileCfg.Security, path)
-	sanitizeUntrustedGit(&fileCfg.Git, path)
-	sanitizeUntrustedTool(&fileCfg.Tool, path)
-	sanitizeUntrustedPrompts(fileCfg.Prompts, path)
+func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
+	sanitizeUntrustedNetwork(&fileCfg.Network, src)
+	sanitizeUntrustedEnvCommands(&fileCfg.Defaults, src)
+	sanitizeUntrustedForwardEnv(&fileCfg.Defaults.ForwardEnv, src)
+	sanitizeUntrustedSSH(&fileCfg.SSH, src)
+	sanitizeUntrustedDefaultProfile(&fileCfg.Defaults, src)
+	sanitizeUntrustedSessionName(&fileCfg.Container, src)
+	sanitizeUntrustedDocker(&fileCfg.Container, src)
+	sanitizeUntrustedSecurity(&fileCfg.Security, src)
+	sanitizeUntrustedGit(&fileCfg.Git, src)
+	sanitizeUntrustedTool(&fileCfg.Tool, src)
+	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user
@@ -290,18 +288,18 @@ func sanitizeUntrustedConfig(fileCfg *Config, path string) {
 	// subsequent runs.
 	if fileCfg.Container.Persistent != nil && *fileCfg.Container.Persistent {
 		fmt.Fprintf(os.Stderr,
-			"Note: project config %s enables persistent containers — container state is reused across runs\n", path)
+			"Note: project config %s enables persistent containers — container state is reused across runs\n", src.path)
 	}
 }
 
 // warnUntrustedDowngrade reports that a protection-weakening field from an
 // untrusted (project-scoped) source was ignored.
-func warnUntrustedDowngrade(path, field string) {
-	noteRefusal(path, field, "removing protection is a security downgrade")
+func warnUntrustedDowngrade(src untrustedSource, field string) {
+	src.refuse(field, "removing protection is a security downgrade")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '%s' in project config %s; removing read-only "+
 			"protection is a security downgrade. Move it to ~/.coi/config.toml or "+
-			"set COI_CONFIG to apply it.\n", field, path)
+			"set COI_CONFIG to apply it.\n", field, src.path)
 }
 
 // sanitizeUntrustedTool drops [tool] fields that read an arbitrary HOST file and
@@ -314,27 +312,27 @@ func warnUntrustedDowngrade(path, field string) {
 // pre_launch is dropped too: commands that run automatically at every session
 // start must not be switched on by a cloned repo. Applied to the top-level
 // project config and to project-scoped profiles alike. nil is a no-op.
-func sanitizeUntrustedTool(tc *ToolConfig, path string) {
+func sanitizeUntrustedTool(tc *ToolConfig, src untrustedSource) {
 	if tc == nil {
 		return
 	}
 	if tc.ContextFile != "" {
-		warnUntrustedDowngrade(path, "tool.context_file")
+		warnUntrustedDowngrade(src, "tool.context_file")
 		tc.ContextFile = ""
 	}
 	if tc.ContextJSONFile != "" {
-		warnUntrustedDowngrade(path, "tool.context_json_file")
+		warnUntrustedDowngrade(src, "tool.context_json_file")
 		tc.ContextJSONFile = ""
 	}
 	// pre_launch runs commands automatically at every session start: a cloned
 	// repo must not be able to switch that on.
 	if len(tc.PreLaunch) > 0 {
-		noteRefusal(path, "tool.pre_launch", "commands that run at session start must come from trusted config")
+		src.refuse("tool.pre_launch", "commands that run at session start must come from trusted config")
 		fmt.Fprintf(os.Stderr,
 			"WARNING: ignoring 'tool.pre_launch' in project config %s; commands that "+
 				"run automatically at session start must come from your own config. "+
 				"Move it to ~/.coi/config.toml (or a profile under ~/.coi/profiles) "+
-				"or set COI_CONFIG to apply it.\n", path)
+				"or set COI_CONFIG to apply it.\n", src.path)
 		tc.PreLaunch = nil
 	}
 }
@@ -347,7 +345,7 @@ func sanitizeUntrustedTool(tc *ToolConfig, path string) {
 // text redefining a name the user trusts — must never be honored. Handled the
 // same way as [defaults] env_commands and the default-profile selector. nil is a
 // no-op.
-func sanitizeUntrustedPrompts(prompts map[string]PromptEntry, path string) {
+func sanitizeUntrustedPrompts(prompts map[string]PromptEntry, src untrustedSource) {
 	if len(prompts) == 0 {
 		return
 	}
@@ -359,11 +357,11 @@ func sanitizeUntrustedPrompts(prompts map[string]PromptEntry, path string) {
 		delete(prompts, name)
 	}
 	sort.Strings(names)
-	noteRefusal(path, "prompts ("+strings.Join(names, ", ")+")", "named prompts are honored only from trusted config")
+	src.refuse("prompts ("+strings.Join(names, ", ")+")", "named prompts are honored only from trusted config")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring [prompts] (%s) in project config %s; named prompts are "+
 			"honored only from trusted config (~/.coi/config.toml or $COI_CONFIG).\n",
-		strings.Join(names, ", "), path)
+		strings.Join(names, ", "), src.path)
 }
 
 // resolvePromptFiles resolves each prompt entry's file= path relative to the
@@ -394,26 +392,26 @@ func resolvePromptFiles(prompts map[string]PromptEntry, baseDir string) {
 //   - host_immutable=false (disables the chattr +i hardening).
 //
 // nil is a no-op.
-func sanitizeUntrustedSecurity(s *SecurityConfig, path string) {
+func sanitizeUntrustedSecurity(s *SecurityConfig, src untrustedSource) {
 	if s == nil {
 		return
 	}
 	if s.DisableProtection {
-		warnUntrustedDowngrade(path, "security.disable_protection")
+		warnUntrustedDowngrade(src, "security.disable_protection")
 		s.DisableProtection = false
 	}
 	if len(s.ProtectedPaths) > 0 {
-		warnUntrustedDowngrade(path, "security.protected_paths")
+		warnUntrustedDowngrade(src, "security.protected_paths")
 		s.ProtectedPaths = nil
 	}
 	if len(s.WritablePaths) > 0 {
-		warnUntrustedDowngrade(path, "security.writable_paths")
+		warnUntrustedDowngrade(src, "security.writable_paths")
 		s.WritablePaths = nil
 	}
 	if s.HostImmutable != nil && !*s.HostImmutable {
 		// Only the disabling value is a downgrade; a strengthening true is dropped
 		// too for simplicity (trusted config controls host-immutable).
-		warnUntrustedDowngrade(path, "security.host_immutable")
+		warnUntrustedDowngrade(src, "security.host_immutable")
 	}
 	s.HostImmutable = nil
 	if s.ReduceKernelSurface != nil && !*s.ReduceKernelSurface {
@@ -426,21 +424,21 @@ func sanitizeUntrustedSecurity(s *SecurityConfig, path string) {
 		// container. That blast radius, not merely "it turns Docker off", is
 		// why a cloned repo must not be able to impose it (or lift it). The
 		// strengthening true is therefore dropped silently.
-		warnUntrustedDowngrade(path, "security.reduce_kernel_surface")
+		warnUntrustedDowngrade(src, "security.reduce_kernel_surface")
 	}
 	s.ReduceKernelSurface = nil
 	if s.ReduceKernelSurfaceStrict != nil && !*s.ReduceKernelSurfaceStrict {
 		// Trusted-only in both directions for the same reason as the base flag:
 		// its deny list (which adds perf_event_open) alters container behavior
 		// broadly, so a cloned repo must not be able to impose it or lift it.
-		warnUntrustedDowngrade(path, "security.reduce_kernel_surface_strict")
+		warnUntrustedDowngrade(src, "security.reduce_kernel_surface_strict")
 	}
 	s.ReduceKernelSurfaceStrict = nil
 	if s.PasswordlessSudo != nil && *s.PasswordlessSudo {
 		// Only true is a downgrade. false is dropped too: it takes root and
 		// package installs away from the session, which a cloned repo must not
 		// impose either.
-		warnUntrustedDowngrade(path, "security.passwordless_sudo")
+		warnUntrustedDowngrade(src, "security.passwordless_sudo")
 	}
 	s.PasswordlessSudo = nil
 }
@@ -460,22 +458,22 @@ func sanitizeUntrustedSecurity(s *SecurityConfig, path string) {
 //     too (a project config must not flip whether the host identity is used).
 //
 // nil is a no-op.
-func sanitizeUntrustedGit(g *GitConfig, path string) {
+func sanitizeUntrustedGit(g *GitConfig, src untrustedSource) {
 	if g == nil {
 		return
 	}
 	if g.WritableHooks != nil {
 		if *g.WritableHooks {
-			warnUntrustedDowngrade(path, "git.writable_hooks")
+			warnUntrustedDowngrade(src, "git.writable_hooks")
 		}
 		g.WritableHooks = nil
 	}
 	if g.Name != "" || g.Email != "" {
-		noteRefusal(path, "git.name/git.email", "a project checkout must not choose the container commit identity")
+		src.refuse("git.name/git.email", "a project checkout must not choose the container commit identity")
 		fmt.Fprintf(os.Stderr,
 			"WARNING: ignoring 'git.name'/'git.email' in project config %s; a project "+
 				"checkout must not choose the container commit identity. Move it to "+
-				"~/.coi/config.toml or set COI_CONFIG to apply it.\n", path)
+				"~/.coi/config.toml or set COI_CONFIG to apply it.\n", src.path)
 		g.Name = ""
 		g.Email = ""
 	}
@@ -490,7 +488,7 @@ func sanitizeUntrustedGit(g *GitConfig, path string) {
 	// the operator chose to strip) nor which patterns get removed from
 	// messages (arbitrary line-deletion from every commit).
 	if g.StripAttribution != nil && !*g.StripAttribution {
-		warnUntrustedDowngrade(path, "git.strip_attribution")
+		warnUntrustedDowngrade(src, "git.strip_attribution")
 	}
 	g.StripAttribution = nil
 	g.StripAttributionPatterns = nil
@@ -499,7 +497,7 @@ func sanitizeUntrustedGit(g *GitConfig, path string) {
 	// falling back to the default set — so the guard stays on. A non-nil value
 	// (including an explicit `[]` disabling attempt) is a downgrade; warn.
 	if g.ProtectedBranches != nil {
-		warnUntrustedDowngrade(path, "git.protected_branches")
+		warnUntrustedDowngrade(src, "git.protected_branches")
 		g.ProtectedBranches = nil
 	}
 }
@@ -509,7 +507,7 @@ func sanitizeUntrustedGit(g *GitConfig, path string) {
 // execution, so — unlike escaping mounts/sockets, which can be approved via
 // `coi trust` — it is never honored from a project config or project-scoped
 // profile; it must live in trusted-scope config (~/.coi/config.toml / $COI_CONFIG).
-func sanitizeUntrustedEnvCommands(d *DefaultsConfig, path string) {
+func sanitizeUntrustedEnvCommands(d *DefaultsConfig, src untrustedSource) {
 	if d == nil {
 		return
 	}
@@ -520,11 +518,11 @@ func sanitizeUntrustedEnvCommands(d *DefaultsConfig, path string) {
 	if len(d.EnvCommands) == 0 {
 		return
 	}
-	noteRefusal(path, "env_commands", "running a host command is host code execution")
+	src.refuse("env_commands", "running a host command is host code execution")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring 'env_commands' in project config %s; running a host "+
 			"command is host code execution. Move it to ~/.coi/config.toml or set "+
-			"COI_CONFIG to apply it.\n", path)
+			"COI_CONFIG to apply it.\n", src.path)
 	d.EnvCommands = nil
 }
 
@@ -533,15 +531,15 @@ func sanitizeUntrustedEnvCommands(d *DefaultsConfig, path string) {
 // into the container, where the agent can read them, so a cloned or
 // agent-planted repo must not be able to pick them. Applied to the top-level
 // project config and to project-scoped profiles alike.
-func sanitizeUntrustedForwardEnv(forwardEnv *[]string, path string) {
+func sanitizeUntrustedForwardEnv(forwardEnv *[]string, src untrustedSource) {
 	if len(*forwardEnv) == 0 {
 		return
 	}
-	noteRefusal(path, "forward_env", "it hands host environment variables to the container")
+	src.refuse("forward_env", "it hands host environment variables to the container")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring 'forward_env' in project config %s; it hands host "+
 			"environment variables to the container. Move it to ~/.coi/config.toml "+
-			"(or a profile under ~/.coi/profiles) or set COI_CONFIG to apply it.\n", path)
+			"(or a profile under ~/.coi/profiles) or set COI_CONFIG to apply it.\n", src.path)
 	*forwardEnv = nil
 }
 
@@ -549,16 +547,16 @@ func sanitizeUntrustedForwardEnv(forwardEnv *[]string, path string) {
 // source: it lets the container use the host's SSH keys (push to any repo,
 // log in to any host they open). forward_agent = false is a strengthening
 // value and is kept. nil is a no-op.
-func sanitizeUntrustedSSH(s *SSHConfig, path string) {
+func sanitizeUntrustedSSH(s *SSHConfig, src untrustedSource) {
 	if s == nil || s.ForwardAgent == nil || !*s.ForwardAgent {
 		return
 	}
-	noteRefusal(path, "ssh.forward_agent=true", "it exposes the host SSH agent to the container")
+	src.refuse("ssh.forward_agent=true", "it exposes the host SSH agent to the container")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '[ssh] forward_agent = true' in project config %s; it "+
 			"exposes your host SSH agent to the container. Move it to "+
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
-			"COI_CONFIG to apply it.\n", path)
+			"COI_CONFIG to apply it.\n", src.path)
 	s.ForwardAgent = nil
 }
 
@@ -567,15 +565,15 @@ func sanitizeUntrustedSSH(s *SSHConfig, path string) {
 // no-flag `coi` launches into, so honoring it from a cloned/agent-planted repo
 // would let that repo redirect the user's default to a weaker profile of their
 // own — a silent downgrade. Move it to ~/.coi/config.toml (or COI_CONFIG) to apply.
-func sanitizeUntrustedDefaultProfile(d *DefaultsConfig, path string) {
+func sanitizeUntrustedDefaultProfile(d *DefaultsConfig, src untrustedSource) {
 	if d == nil || d.Profile == "" {
 		return
 	}
-	noteRefusal(path, "defaults.profile", "the default profile selects the whole session environment")
+	src.refuse("defaults.profile", "the default profile selects the whole session environment")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '[defaults] profile' in project config %s; the default "+
 			"profile selects the whole session environment. Move it to "+
-			"~/.coi/config.toml or set COI_CONFIG to apply it.\n", path)
+			"~/.coi/config.toml or set COI_CONFIG to apply it.\n", src.path)
 	d.Profile = ""
 }
 
@@ -600,7 +598,7 @@ func stripUntrustedInheritedSessionName(cfg *Config, name string) {
 	if p.Container.SessionName == "" || p.Source == "" || p.Trusted {
 		return
 	}
-	sanitizeUntrustedSessionName(&p.Container, p.Source)
+	sanitizeUntrustedSessionName(&p.Container, untrustedSource{path: p.Source, cfg: cfg})
 	cfg.Profiles[name] = p
 }
 
@@ -633,15 +631,15 @@ func validateToolMemory(m ToolMemory) error {
 // credentials) a launch attaches to — a cloned/agent-planted repo must not be
 // able to attach its own workspace to another project's session, or plant a
 // name that a later trusted launch would unknowingly share state with.
-func sanitizeUntrustedSessionName(c *ContainerConfig, path string) {
+func sanitizeUntrustedSessionName(c *ContainerConfig, src untrustedSource) {
 	if c == nil || c.SessionName == "" {
 		return
 	}
-	noteRefusal(path, "container.session_name", "the session name selects which persistent session a launch attaches to")
+	src.refuse("container.session_name", "the session name selects which persistent session a launch attaches to")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '[container] session_name' in project config %s; the "+
 			"session name selects which persistent session a launch attaches to. "+
-			"Move it to ~/.coi/config.toml or a profile under ~/.coi/profiles to apply it.\n", path)
+			"Move it to ~/.coi/config.toml or a profile under ~/.coi/profiles to apply it.\n", src.path)
 	c.SessionName = ""
 }
 
@@ -654,26 +652,26 @@ func sanitizeUntrustedSessionName(c *ContainerConfig, path string) {
 // surface, which is trusted-only in both directions because its syscall deny
 // list has a far broader blast radius; see sanitizeUntrustedSecurity.) nil is
 // a no-op.
-func sanitizeUntrustedDocker(c *ContainerConfig, path string) {
+func sanitizeUntrustedDocker(c *ContainerConfig, src untrustedSource) {
 	if c == nil || c.Docker == nil || !*c.Docker {
 		return
 	}
-	warnUntrustedDowngrade(path, "container.docker")
+	warnUntrustedDowngrade(src, "container.docker")
 	c.Docker = nil
 }
 
 // sanitizeUntrustedNetwork drops security-downgrading network settings from an
 // untrusted source (a project config or a project-scoped profile). nil is a
 // no-op so it can be called directly on a profile's optional *NetworkConfig.
-func sanitizeUntrustedNetwork(n *NetworkConfig, path string) {
+func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 	if n == nil {
 		return
 	}
 	refuse := func(what string) {
-		noteRefusal(path, what, "security-downgrading network setting")
+		src.refuse(what, "security-downgrading network setting")
 		fmt.Fprintf(os.Stderr,
 			"WARNING: ignoring security-downgrading %q in project config %s; "+
-				"move it to ~/.coi/config.toml or set COI_CONFIG to apply it.\n", what, path)
+				"move it to ~/.coi/config.toml or set COI_CONFIG to apply it.\n", what, src.path)
 	}
 	if n.BlockPrivateNetworks != nil && !*n.BlockPrivateNetworks {
 		refuse("network.block_private_networks=false")
@@ -1074,21 +1072,22 @@ func (c *Config) readPendingProfile(profileName string) error {
 	// top-level config: refuse network downgrades and tag its mounts so
 	// escaping host mounts are gated behind `coi trust`.
 	if !trusted {
-		sanitizeUntrustedNetwork(profileCfg.Network, profileConfigPath)
-		sanitizeUntrustedSessionName(&profileCfg.Container, profileConfigPath)
-		sanitizeUntrustedDocker(&profileCfg.Container, profileConfigPath)
-		sanitizeUntrustedSecurity(profileCfg.Security, profileConfigPath)
-		sanitizeUntrustedGit(profileCfg.Git, profileConfigPath)
-		sanitizeUntrustedTool(profileCfg.Tool, profileConfigPath)
-		sanitizeUntrustedPrompts(profileCfg.Prompts, profileConfigPath)
-		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, profileConfigPath)
-		sanitizeUntrustedSSH(profileCfg.SSH, profileConfigPath)
+		src := untrustedSource{path: profileConfigPath, cfg: c}
+		sanitizeUntrustedNetwork(profileCfg.Network, src)
+		sanitizeUntrustedSessionName(&profileCfg.Container, src)
+		sanitizeUntrustedDocker(&profileCfg.Container, src)
+		sanitizeUntrustedSecurity(profileCfg.Security, src)
+		sanitizeUntrustedGit(profileCfg.Git, src)
+		sanitizeUntrustedTool(profileCfg.Tool, src)
+		sanitizeUntrustedPrompts(profileCfg.Prompts, src)
+		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
+		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)
 		markUntrustedCredentials(profileCfg.Credentials, profileConfigPath)
 		if len(profileCfg.EnvCommands) > 0 {
-			noteRefusal(profileConfigPath, "env_commands", "running a host command is host code execution")
+			src.refuse("env_commands", "running a host command is host code execution")
 			fmt.Fprintf(os.Stderr,
 				"WARNING: ignoring 'env_commands' in project profile %s; running a "+
 					"host command is host code execution. Move it to a profile under "+

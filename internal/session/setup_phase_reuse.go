@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -188,7 +187,7 @@ func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
 		))
 	}
-	recordPolicy(st.opts.Logger, st.result.ContainerName, append(UntrustedConfigDecisions(config.UntrustedRefusals()), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, st.skipLaunch)...))
+	recordPolicy(st.opts.Logger, st.result.ContainerName, append(UntrustedConfigDecisions(st.opts.UntrustedRefusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, st.skipLaunch)...))
 	st.opts.MountConfig = gatedMC
 	st.opts.Network.Sockets = gatedSC
 	st.opts.CredentialConfig = gatedCC

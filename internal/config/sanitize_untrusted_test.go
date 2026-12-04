@@ -24,7 +24,7 @@ allowed_ports = [80, 443]
 		t.Fatalf("decode: %v", err)
 	}
 
-	sanitizeUntrustedConfig(&cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(&cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Network.DNSServers != nil {
 		t.Errorf("dns_servers should be stripped from untrusted TOML, got %v", cfg.Network.DNSServers)
@@ -54,7 +54,7 @@ context_json_file = "~/.aws/credentials"
 		t.Fatalf("decode: %v", err)
 	}
 
-	sanitizeUntrustedConfig(&cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(&cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Tool.ContextFile != "" {
 		t.Errorf("context_file should be stripped from untrusted TOML, got %q", cfg.Tool.ContextFile)
@@ -78,7 +78,7 @@ func TestSanitizeUntrustedConfig_DropsDowngrades(t *testing.T) {
 	cfg.Network.AllowHostAccess = &yes
 	cfg.Network.Mode = NetworkModeOpen
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Network.BlockPrivateNetworks != nil {
 		t.Error("block_private_networks=false should be dropped")
@@ -105,7 +105,7 @@ func TestSanitizeUntrustedConfig_KeepsStrengthening(t *testing.T) {
 	cfg.Network.BlockMetadataEndpoint = &yes
 	cfg.Network.Mode = NetworkModeRestricted // not a downgrade
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Network.BlockPrivateNetworks == nil || !*cfg.Network.BlockPrivateNetworks {
 		t.Error("block_private_networks=true (strengthening) should be kept")
@@ -126,7 +126,7 @@ func TestSanitizeUntrustedConfig_DropsDNSServersAndAllowedPorts(t *testing.T) {
 	cfg.Network.DNSServers = []string{"6.6.6.6"}
 	cfg.Network.AllowedPorts = []int{80, 443}
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Network.DNSServers != nil {
 		t.Errorf("network.dns_servers should be dropped from untrusted config, got %v", cfg.Network.DNSServers)
@@ -143,7 +143,7 @@ func TestSanitizeUntrustedConfig_DropsWritablePaths(t *testing.T) {
 	cfg := &Config{}
 	cfg.Security.WritablePaths = []string{".claude/settings.json", ".git/hooks"}
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Security.WritablePaths != nil {
 		t.Error("security.writable_paths from untrusted config should be dropped")
@@ -163,7 +163,7 @@ func TestSanitizeUntrustedConfig_DropsAllProtectionDowngrades(t *testing.T) {
 	cfg.Security.HostImmutable = &no
 	cfg.Git.WritableHooks = &yes
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Security.DisableProtection {
 		t.Error("security.disable_protection=true should be dropped")
@@ -195,7 +195,7 @@ func TestSanitizeUntrustedConfig_DropsGitIdentity(t *testing.T) {
 	on := true
 	cfg.Git.Readonly = &on
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if cfg.Git.Name != "" {
 		t.Errorf("git.name should be dropped from untrusted config, got %q", cfg.Git.Name)
@@ -234,7 +234,7 @@ func TestSanitizeUntrustedConfig_KeepsAdditionalProtectedPaths(t *testing.T) {
 	cfg := &Config{}
 	cfg.Security.AdditionalProtectedPaths = []string{".env"}
 
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if len(cfg.Security.AdditionalProtectedPaths) != 1 || cfg.Security.AdditionalProtectedPaths[0] != ".env" {
 		t.Errorf("additional_protected_paths (strengthening) should be kept, got %v",
@@ -253,7 +253,7 @@ func TestUntrustedConfigCannotRemoveDefaultProtections(t *testing.T) {
 	fileCfg.Security.HostImmutable = &no
 	fileCfg.Git.WritableHooks = &yes
 
-	sanitizeUntrustedConfig(fileCfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(fileCfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	base := GetDefaultConfig()
 	base.Merge(fileCfg)

@@ -92,14 +92,15 @@ func TestGateRunForwarding_RecordsDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(ws)
-	if _, err := config.LoadWithoutProfiles(); err != nil {
+	cfg, err := config.LoadWithoutProfiles()
+	if err != nil {
 		t.Fatal(err)
 	}
 	mc := func() *session.MountConfig {
 		return &session.MountConfig{Mounts: []session.MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: src}}}
 	}
 	sc := &session.SocketConfig{Sockets: []session.SocketEntry{{HostPath: "/run/x.sock", ContainerPath: "/x.sock", Untrusted: true, SourcePath: src}}}
-	a := &App{cfg: config.GetDefaultConfig()}
+	a := &App{cfg: cfg}
 
 	a.gateRunForwarding(mc(), sc, nil, nil, ws, "c1", false)
 	records := policyRecords(t, home, "c1")

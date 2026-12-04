@@ -1,7 +1,5 @@
 package config
 
-import "sync"
-
 // UntrustedRefusal is a setting coi refused from an untrusted (project-scoped)
 // config file or profile.
 type UntrustedRefusal struct {
@@ -10,33 +8,23 @@ type UntrustedRefusal struct {
 	Reason  string
 }
 
-// refusals collects the settings refused since the last load, so the session
-// can record them in the audit log once its container is known. The sanitize
-// helpers have no Config to hold them.
-var (
-	refusalsMu sync.Mutex
-	refusals   []UntrustedRefusal
-)
-
-// noteRefusal records that setting from path was refused for reason.
-func noteRefusal(path, setting, reason string) {
-	refusalsMu.Lock()
-	defer refusalsMu.Unlock()
-	refusals = append(refusals, UntrustedRefusal{Source: path, Setting: setting, Reason: reason})
+// untrustedSource is an untrusted config file being sanitized: its path and
+// the loaded Config that keeps what it refuses, as markUntrusted* keep the
+// source on what they tag. A nil cfg keeps nothing.
+type untrustedSource struct {
+	path string
+	cfg  *Config
 }
 
-// resetRefusals forgets the refusals of an earlier load.
-func resetRefusals() {
-	refusalsMu.Lock()
-	defer refusalsMu.Unlock()
-	refusals = nil
+// refuse records that setting from the source was refused for reason.
+func (s untrustedSource) refuse(setting, reason string) {
+	if s.cfg != nil {
+		s.cfg.untrustedRefusals = append(s.cfg.untrustedRefusals, UntrustedRefusal{Source: s.path, Setting: setting, Reason: reason})
+	}
 }
 
-// UntrustedRefusals returns the settings refused from untrusted config since
-// the last Load, LoadOnDemand or LoadWithoutProfiles, including profiles
-// loaded on demand after it.
-func UntrustedRefusals() []UntrustedRefusal {
-	refusalsMu.Lock()
-	defer refusalsMu.Unlock()
-	return append([]UntrustedRefusal(nil), refusals...)
+// UntrustedRefusals returns the settings refused from untrusted config while
+// c was loaded, including profiles loaded on demand.
+func (c *Config) UntrustedRefusals() []UntrustedRefusal {
+	return append([]UntrustedRefusal(nil), c.untrustedRefusals...)
 }

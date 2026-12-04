@@ -84,20 +84,21 @@ type SetupOptions struct {
 	FreshToolMemory       bool   // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
 	ResumeFromID          string
 	Slot                  int
-	MountConfig           *MountConfig         // Multi-mount support
-	CredentialConfig      *CredentialConfig    // Configured [[credentials]] entries (catalog + ad-hoc)
-	SessionsDir           string               // e.g., ~/.coi/sessions-claude
-	CLIConfigPath         string               // e.g., ~/.claude (host CLI config to copy credentials from)
-	Tool                  tool.Tool            // AI coding tool being used
-	PermissionMode        string               // Tool permission mode: "bypass" (default) or "interactive"; gates Claude auto-mode suppression (#764)
-	DisableShift          bool                 // Disable UID shifting (for Colima/Lima environments)
-	LimitsConfig          *config.LimitsConfig // Resource and time limits
-	IncusProject          string               // Incus project name
-	PreserveWorkspacePath bool                 // Mount workspace at same path as host instead of /workspace
-	Timezone              string               // Resolved IANA timezone name (e.g., "America/New_York"), empty for UTC
-	Alias                 string               // Human-friendly alias for this container (set user.coi.alias)
-	ReadyTimeout          int                  // Seconds to wait for the container to become ready (<=0 = default 30)
-	ContainerName         string               // Use existing container (for testing) - skips container creation
+	MountConfig           *MountConfig              // Multi-mount support
+	UntrustedRefusals     []config.UntrustedRefusal // Settings refused from untrusted config, recorded in the audit log
+	CredentialConfig      *CredentialConfig         // Configured [[credentials]] entries (catalog + ad-hoc)
+	SessionsDir           string                    // e.g., ~/.coi/sessions-claude
+	CLIConfigPath         string                    // e.g., ~/.claude (host CLI config to copy credentials from)
+	Tool                  tool.Tool                 // AI coding tool being used
+	PermissionMode        string                    // Tool permission mode: "bypass" (default) or "interactive"; gates Claude auto-mode suppression (#764)
+	DisableShift          bool                      // Disable UID shifting (for Colima/Lima environments)
+	LimitsConfig          *config.LimitsConfig      // Resource and time limits
+	IncusProject          string                    // Incus project name
+	PreserveWorkspacePath bool                      // Mount workspace at same path as host instead of /workspace
+	Timezone              string                    // Resolved IANA timezone name (e.g., "America/New_York"), empty for UTC
+	Alias                 string                    // Human-friendly alias for this container (set user.coi.alias)
+	ReadyTimeout          int                       // Seconds to wait for the container to become ready (<=0 = default 30)
+	ContainerName         string                    // Use existing container (for testing) - skips container creation
 	Logger                func(string)
 	// OnContainerUp, when set, is called once the session's container exists
 	// and is running (created, restarted or reused) — the caller releases the

@@ -103,25 +103,22 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	ws := t.TempDir()
 	st := &setupState{
 		opts: SetupOptions{
-			WorkspacePath: ws,
-			Logger:        func(string) {},
-			MountConfig:   &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
+			WorkspacePath:     ws,
+			Logger:            func(string) {},
+			MountConfig:       &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
+			UntrustedRefusals: []config.UntrustedRefusal{{Source: filepath.Join(ws, ".coi", "config.toml"), Setting: "network.mode=open", Reason: "downgrade"}},
 		},
 		result: &SetupResult{ContainerName: "coi-test-1"},
 	}
 	if _, err := st.phaseFilterTrusted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "audit", "coi-test-1.jsonl"))
-	if err != nil {
-		t.Fatal(err)
+	records := policyRecords(t, home, "coi-test-1")
+	if !hasRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, "/etc -> /mnt/etc") {
+		t.Errorf("no refused mount record in %+v", records)
 	}
-	var r policyaudit.Record
-	if err := json.Unmarshal(data, &r); err != nil {
-		t.Fatalf("%s: %v", data, err)
-	}
-	if r.Category != "policy" || r.Action != policyaudit.ActionRefused || r.Evidence.Policy.Resource != "/etc -> /mnt/etc" {
-		t.Errorf("record = %s", data)
+	if !hasRecord(records, policyaudit.PointUntrustedConfig, policyaudit.ActionRefused, "network.mode=open") {
+		t.Errorf("no refused setting record in %+v", records)
 	}
 }
 

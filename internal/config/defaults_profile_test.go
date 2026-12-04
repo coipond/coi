@@ -40,14 +40,14 @@ func TestDefaultsProfile_MergeOverrides(t *testing.T) {
 // downgrade the user's environment.
 func TestDefaultsProfile_StrippedFromUntrusted(t *testing.T) {
 	d := &DefaultsConfig{Profile: "attacker"}
-	sanitizeUntrustedDefaultProfile(d, "/repo/.coi/config.toml")
+	sanitizeUntrustedDefaultProfile(d, untrustedSource{path: "/repo/.coi/config.toml"})
 	if d.Profile != "" {
 		t.Errorf("untrusted [defaults] profile must be stripped, got %q", d.Profile)
 	}
 
 	// An empty value is a no-op (nothing to strip, no spurious warning).
 	empty := &DefaultsConfig{}
-	sanitizeUntrustedDefaultProfile(empty, "/repo/.coi/config.toml")
+	sanitizeUntrustedDefaultProfile(empty, untrustedSource{path: "/repo/.coi/config.toml"})
 	if empty.Profile != "" {
 		t.Errorf("empty Profile must stay empty, got %q", empty.Profile)
 	}

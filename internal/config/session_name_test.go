@@ -41,14 +41,14 @@ func TestSessionName_MergeOverrides(t *testing.T) {
 // planting one could attach itself to — or poison — another project's session.
 func TestSessionName_StrippedFromUntrusted(t *testing.T) {
 	c := &ContainerConfig{SessionName: "victims-session"}
-	sanitizeUntrustedSessionName(c, "/repo/.coi/config.toml")
+	sanitizeUntrustedSessionName(c, untrustedSource{path: "/repo/.coi/config.toml"})
 	if c.SessionName != "" {
 		t.Errorf("untrusted [container] session_name must be stripped, got %q", c.SessionName)
 	}
 
 	// An empty value is a no-op (nothing to strip, no spurious warning).
 	empty := &ContainerConfig{}
-	sanitizeUntrustedSessionName(empty, "/repo/.coi/config.toml")
+	sanitizeUntrustedSessionName(empty, untrustedSource{path: "/repo/.coi/config.toml"})
 	if empty.SessionName != "" {
 		t.Errorf("empty SessionName must stay empty, got %q", empty.SessionName)
 	}

@@ -30,24 +30,23 @@ func writeProjectConfig(t *testing.T, dir, content string) string {
 	return path
 }
 
-// refusedSettings returns the recorded refusals by setting.
-func refusedSettings(t *testing.T) map[string]UntrustedRefusal {
+// refusedSettings returns cfg's recorded refusals by setting.
+func refusedSettings(t *testing.T, cfg *Config) map[string]UntrustedRefusal {
 	t.Helper()
 	out := map[string]UntrustedRefusal{}
-	for _, r := range UntrustedRefusals() {
+	for _, r := range cfg.UntrustedRefusals() {
 		out[r.Setting] = r
 	}
 	return out
 }
 
 func TestUntrustedRefusals_ProjectConfig(t *testing.T) {
-	resetRefusals()
-	t.Cleanup(resetRefusals)
 	path := writeProjectConfig(t, t.TempDir(), refusedProjectConfig)
-	if err := loadConfigFileScoped(GetDefaultConfig(), path, false); err != nil {
+	cfg := GetDefaultConfig()
+	if err := loadConfigFileScoped(cfg, path, false); err != nil {
 		t.Fatalf("loadConfigFileScoped: %v", err)
 	}
-	got := refusedSettings(t)
+	got := refusedSettings(t, cfg)
 	for _, setting := range []string{"network.mode=open", "env_commands", "security.protected_paths"} {
 		r, ok := got[setting]
 		if !ok {
@@ -61,25 +60,23 @@ func TestUntrustedRefusals_ProjectConfig(t *testing.T) {
 }
 
 func TestUntrustedRefusals_TrustedConfigRecordsNothing(t *testing.T) {
-	resetRefusals()
-	t.Cleanup(resetRefusals)
 	path := writeProjectConfig(t, t.TempDir(), refusedProjectConfig)
-	if err := loadConfigFileScoped(GetDefaultConfig(), path, true); err != nil {
+	cfg := GetDefaultConfig()
+	if err := loadConfigFileScoped(cfg, path, true); err != nil {
 		t.Fatalf("loadConfigFileScoped: %v", err)
 	}
-	if got := UntrustedRefusals(); len(got) != 0 {
+	if got := cfg.UntrustedRefusals(); len(got) != 0 {
 		t.Errorf("trusted config recorded refusals: %+v", got)
 	}
 }
 
 func TestUntrustedRefusals_ProjectProfile(t *testing.T) {
-	resetRefusals()
-	t.Cleanup(resetRefusals)
 	root, cfgPath := writeProfile(t, untrustedProfileConfig)
-	if err := loadProfileDirectories(GetDefaultConfig(), root, false); err != nil {
+	cfg := GetDefaultConfig()
+	if err := loadProfileDirectories(cfg, root, false); err != nil {
 		t.Fatalf("loadProfileDirectories: %v", err)
 	}
-	got := refusedSettings(t)
+	got := refusedSettings(t, cfg)
 	for _, setting := range []string{"network.mode=open", "network.allow_local_network_access=true"} {
 		if r, ok := got[setting]; !ok || r.Source != cfgPath {
 			t.Errorf("%s: refusal = %+v (found %v), want source %s", setting, r, ok, cfgPath)
@@ -87,25 +84,29 @@ func TestUntrustedRefusals_ProjectProfile(t *testing.T) {
 	}
 }
 
-func TestUntrustedRefusals_ResetOnLoad(t *testing.T) {
+// Each load returns its own refusals.
+func TestUntrustedRefusals_PerLoad(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("COI_CONFIG", "")
 	workspace := t.TempDir()
 	writeProjectConfig(t, workspace, refusedProjectConfig)
 	t.Chdir(workspace)
-	t.Cleanup(resetRefusals)
 
-	noteRefusal("/old/config.toml", "stale", "from an earlier load")
-	if _, err := LoadWithoutProfiles(); err != nil {
+	cfg, err := LoadWithoutProfiles()
+	if err != nil {
 		t.Fatalf("LoadWithoutProfiles: %v", err)
 	}
-	got := refusedSettings(t)
-	if _, ok := got["stale"]; ok {
-		t.Error("a refusal from an earlier load survived the next load")
+	if _, ok := refusedSettings(t, cfg)["network.mode=open"]; !ok {
+		t.Errorf("the project config's refusal is missing: %+v", cfg.UntrustedRefusals())
 	}
-	if _, ok := got["network.mode=open"]; !ok {
-		t.Errorf("the project config's refusal is missing: %+v", got)
+	t.Chdir(t.TempDir())
+	clean, err := LoadWithoutProfiles()
+	if err != nil {
+		t.Fatalf("LoadWithoutProfiles: %v", err)
+	}
+	if got := clean.UntrustedRefusals(); len(got) != 0 {
+		t.Errorf("a load without project config has refusals: %+v", got)
 	}
 }
 
@@ -127,17 +128,16 @@ func TestUntrustedRefusals_EachSetting(t *testing.T) {
 	}
 	for setting, body := range projectCases {
 		t.Run(setting, func(t *testing.T) {
-			resetRefusals()
-			t.Cleanup(resetRefusals)
 			path := filepath.Join(t.TempDir(), "config.toml")
 			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := loadConfigFileScoped(GetDefaultConfig(), path, false); err != nil {
+			cfg := GetDefaultConfig()
+			if err := loadConfigFileScoped(cfg, path, false); err != nil {
 				t.Fatalf("loadConfigFileScoped: %v", err)
 			}
-			if r, ok := refusedSettings(t)[setting]; !ok || r.Source != path || r.Reason == "" {
-				t.Errorf("refusal for %s = %+v (found %v); all: %+v", setting, r, ok, UntrustedRefusals())
+			if r, ok := refusedSettings(t, cfg)[setting]; !ok || r.Source != path || r.Reason == "" {
+				t.Errorf("refusal for %s = %+v (found %v); all: %+v", setting, r, ok, cfg.UntrustedRefusals())
 			}
 		})
 	}
@@ -150,14 +150,13 @@ func TestUntrustedRefusals_EachSetting(t *testing.T) {
 	}
 	for setting, body := range profileCases {
 		t.Run("profile "+setting, func(t *testing.T) {
-			resetRefusals()
-			t.Cleanup(resetRefusals)
 			root, cfgPath := writeProfile(t, body)
-			if err := loadProfileDirectories(GetDefaultConfig(), root, false); err != nil {
+			cfg := GetDefaultConfig()
+			if err := loadProfileDirectories(cfg, root, false); err != nil {
 				t.Fatalf("loadProfileDirectories: %v", err)
 			}
-			if r, ok := refusedSettings(t)[setting]; !ok || r.Source != cfgPath {
-				t.Errorf("refusal for %s = %+v (found %v); all: %+v", setting, r, ok, UntrustedRefusals())
+			if r, ok := refusedSettings(t, cfg)[setting]; !ok || r.Source != cfgPath {
+				t.Errorf("refusal for %s = %+v (found %v); all: %+v", setting, r, ok, cfg.UntrustedRefusals())
 			}
 		})
 	}

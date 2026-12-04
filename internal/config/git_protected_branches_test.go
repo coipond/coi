@@ -109,7 +109,7 @@ func TestSanitizeUntrusted_GitProtectedBranches(t *testing.T) {
 	disable := []string{}
 	cfg := &Config{}
 	cfg.Git.ProtectedBranches = &disable
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Git.ProtectedBranches != nil {
 		t.Error("untrusted protected_branches must be stripped to nil")
 	}
@@ -121,7 +121,7 @@ func TestSanitizeUntrusted_GitProtectedBranches(t *testing.T) {
 	custom := []string{"only-this"}
 	cfg = &Config{}
 	cfg.Git.ProtectedBranches = &custom
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Git.ProtectedBranches != nil {
 		t.Error("untrusted protected_branches override must be stripped")
 	}

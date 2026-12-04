@@ -59,7 +59,7 @@ func TestPasswordlessSudo_UntrustedStripped(t *testing.T) {
 	for _, v := range []*bool{&yes, &no} {
 		cfg := &Config{}
 		cfg.Security.PasswordlessSudo = v
-		sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+		sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 		if cfg.Security.PasswordlessSudo != nil {
 			t.Errorf("untrusted passwordless_sudo = %v must be stripped", *v)
 		}

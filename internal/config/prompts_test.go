@@ -169,7 +169,7 @@ leak = { file = "~/.ssh/id_rsa" }
 	if _, err := toml.Decode(projectTOML, &cfg); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	sanitizeUntrustedConfig(&cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(&cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 
 	if len(cfg.Prompts) != 0 {
 		t.Errorf("all prompts from untrusted config should be stripped, got %+v", cfg.Prompts)
