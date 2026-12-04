@@ -94,9 +94,6 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 	// are skipped: Incus refuses a second device with the same name.
 	var seen map[string]bool
 	var deduped []string
-	// Device names already used: pathToDeviceName drops dots, so ".irbrc"
-	// and "irbrc" map to the same name.
-	names := make(map[string]bool, len(protectedPaths))
 	for i, relPath := range protectedPaths {
 		// A secret mask is read-only and hides the content; Incus refuses a
 		// second disk device on its path, and one below it would expose it.
@@ -119,10 +116,6 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 				seen = make(map[string]bool, len(protectedPaths))
 			}
 			seen[cleaned] = true
-			if names[d.Name] {
-				d.Name = hashedDeviceName(cleaned)
-			}
-			names[d.Name] = true
 			if deduped != nil {
 				deduped = append(deduped, relPath)
 			}
@@ -1251,23 +1244,48 @@ var deviceNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0
 
 // pathToDeviceName converts a path to a valid Incus device name
 func pathToDeviceName(path string) string {
-	// Replace path separators and dots with dashes
+	name := plainDeviceName(path)
+	// Nested git and linked worktree paths come from repo-controlled names:
+	// hash them so they cannot collide with each other or exceed the device
+	// name limit. Hash names Incus rejects too. Dropping dots makes ".irbrc"
+	// and "irbrc" one name, so a dotted path is hashed too, and so is a
+	// dotless one taking a plain-named default's name. The defaults of
+	// plainNamedPaths keep their names for existing containers.
+	if isNestedGitPath(path) || isWorktreeGitPath(path) || !deviceNameRe.MatchString(name) ||
+		!plainNamedPaths[path] && (strings.Contains(path, ".") || plainNamedDevices[name]) {
+		return hashedDeviceName(path)
+	}
+	return name
+}
+
+// plainDeviceName is "protect-" plus path with "/" turned into "-" and dots
+// dropped.
+func plainDeviceName(path string) string {
 	name := strings.ReplaceAll(path, "/", "-")
 	name = strings.ReplaceAll(name, ".", "")
 	// Remove leading dash if present
 	name = strings.TrimPrefix(name, "-")
 	// Prefix for clarity + so the reuse-strip path (stripSecurityDevicePrefixes)
 	// removes it.
-	name = protectDevicePrefix + name
-	// Nested git and linked worktree paths come from repo-controlled names:
-	// hash them so they cannot collide with each other or exceed the device
-	// name limit. Hash names Incus rejects too; valid names stay unchanged for
-	// existing containers.
-	if isNestedGitPath(path) || isWorktreeGitPath(path) || !deviceNameRe.MatchString(name) {
-		return hashedDeviceName(path)
-	}
-	return name
+	return protectDevicePrefix + name
 }
+
+// plainNamedPaths are the dotted default protected paths whose device names
+// predate hashing; plainNamedDevices holds those names.
+var plainNamedPaths = map[string]bool{
+	".git/hooks": true, ".git/config": true, ".git/config.worktree": true,
+	".git/info/attributes": true, ".git/commondir": true, ".husky": true,
+	".vscode": true, ".coi": true, ".claude/settings.json": true,
+	".claude/settings.local.json": true, ".codex/config.toml": true,
+}
+
+var plainNamedDevices = func() map[string]bool {
+	names := make(map[string]bool, len(plainNamedPaths))
+	for p := range plainNamedPaths {
+		names[plainDeviceName(p)] = true
+	}
+	return names
+}()
 
 // hashedDeviceName is the protect device name derived from a hash of path.
 func hashedDeviceName(path string) string {

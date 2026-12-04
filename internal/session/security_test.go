@@ -23,7 +23,6 @@ func TestPathToDeviceName(t *testing.T) {
 		{".git/config", "protect-git-config"},
 		{".husky", "protect-husky"},
 		{".vscode", "protect-vscode"},
-		{".idea", "protect-idea"},
 		{"some/deep/path", "protect-some-deep-path"},
 	}
 
@@ -34,6 +33,20 @@ func TestPathToDeviceName(t *testing.T) {
 				t.Errorf("pathToDeviceName(%q) = %q, expected %q", tt.path, result, tt.expected)
 			}
 		})
+	}
+}
+
+// Every default path gets its own device name, also paths that differ only
+// in dots (".irbrc" and "irbrc") and a dotless path named like a default.
+func TestPathToDeviceName_DefaultsUnique(t *testing.T) {
+	paths := append(config.GetDefaultConfig().Security.ProtectedPaths, "husky", "git-hooks")
+	seen := map[string]string{}
+	for _, p := range paths {
+		name := pathToDeviceName(p)
+		if prev, ok := seen[name]; ok {
+			t.Errorf("pathToDeviceName(%q) and (%q) collide: %q", p, prev, name)
+		}
+		seen[name] = p
 	}
 }
 

@@ -344,7 +344,6 @@ class TestSecurityConfigAdditionalPaths:
 
     def test_additional_paths_are_protected(self, coi_binary, workspace_dir, cleanup_containers):
         """Test that additional_protected_paths adds to defaults."""
-        # Create config that adds .tool-cfg to protected paths
         config_content = """
 [security]
 additional_protected_paths = [".tool-cfg"]
@@ -354,7 +353,6 @@ additional_protected_paths = [".tool-cfg"]
         config_file = config_dir / "config.toml"
         config_file.write_text(config_content)
 
-        # Create .tool-cfg directory
         tool_dir = Path(workspace_dir) / ".tool-cfg"
         tool_dir.mkdir(parents=True, exist_ok=True)
         workspace_xml = tool_dir / "workspace.xml"
@@ -389,7 +387,6 @@ additional_protected_paths = [".tool-cfg"]
         self, coi_binary, workspace_dir, cleanup_containers
     ):
         """Test that additional_protected_paths doesn't replace defaults."""
-        # Create config that adds .tool-cfg
         config_content = """
 [security]
 additional_protected_paths = [".tool-cfg"]
