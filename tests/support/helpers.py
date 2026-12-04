@@ -789,6 +789,14 @@ def poweroff_session(child, timeout=60):
     return leave_session(child, "sudo poweroff", timeout=timeout)
 
 
+def exit_tool_and_poweroff(child, timeout=60):
+    """Exit the tool to bash first (a poweroff typed into the focused tool is
+    eaten as tool input), then poweroff_session. Return what the child
+    printed (child_output)."""
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
+    return poweroff_session(child, timeout=timeout)
+
+
 def poweroff_and_wait(child, coi_binary, container_name, timeout=60):
     """poweroff_session, then wait for the container to go, and force-delete
     it if it stays. Return whether it went without the force-delete."""
