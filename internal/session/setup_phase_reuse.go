@@ -187,6 +187,7 @@ func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
 		))
 	}
+	recordPolicy(st.opts.Logger, st.result.ContainerName, TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, st.skipLaunch))
 	st.opts.MountConfig = gatedMC
 	st.opts.Network.Sockets = gatedSC
 	st.opts.CredentialConfig = gatedCC

@@ -15,6 +15,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 // errNftNotAvailable is the user-facing error when nft is unavailable
@@ -139,6 +140,7 @@ func (m *Manager) SetupForContainer(ctx context.Context, containerName string) e
 			return err
 		}
 		m.removeBootBlock(containerName)
+		m.recordPolicy(containerName)
 		return nil
 
 	case config.NetworkModeRestricted:
@@ -160,7 +162,55 @@ func (m *Manager) SetupForContainer(ctx context.Context, containerName string) e
 		return err
 	}
 	m.removeBootBlock(containerName)
+	m.recordPolicy(containerName)
 	return nil
+}
+
+// policyDecision describes the network policy SetupForContainer applied.
+func (m *Manager) policyDecision() policyaudit.Decision {
+	localAccess := config.BoolVal(m.config.AllowLocalNetworkAccess)
+	n := &policyaudit.Network{
+		Mode:                    string(m.config.Mode),
+		AllowedPorts:            m.config.AllowedPorts,
+		AllowLocalNetworkAccess: localAccess,
+		BlockMetadataEndpoint:   config.BoolVal(m.config.BlockMetadataEndpoint),
+	}
+	var reason string
+	switch m.config.Mode {
+	case config.NetworkModeOpen:
+		// Open mode blocks no private range, and metadata only when its nft
+		// rule went in.
+		n.AllowLocalNetworkAccess = true
+		n.AllowedPorts = nil
+		n.BlockMetadataEndpoint = m.metadataBlocked
+		reason = "open mode: no restrictions"
+		if n.BlockMetadataEndpoint {
+			reason = "open mode: only cloud metadata endpoints blocked"
+		}
+	case config.NetworkModeRestricted:
+		n.BlockPrivateNetworks = !localAccess && config.BoolVal(m.config.BlockPrivateNetworks)
+		reason = "restricted mode: public internet allowed, blocked ranges rejected"
+	case config.NetworkModeAllowlist:
+		n.AllowedDomains = m.config.AllowedDomains
+		n.BlockPrivateNetworks = !localAccess
+		reason = "allowlist mode: only allowed_domains reachable"
+	}
+	return policyaudit.Decision{
+		Point:    policyaudit.PointNetworkPolicy,
+		Action:   policyaudit.ActionApplied,
+		Title:    "Network policy applied",
+		Reason:   reason,
+		Resource: string(m.config.Mode),
+		Network:  n,
+	}
+}
+
+// recordPolicy writes the applied network policy to containerName's audit
+// log; a failed write is a warning.
+func (m *Manager) recordPolicy(containerName string) {
+	if err := policyaudit.Write(containerName, m.policyDecision()); err != nil {
+		m.logger.Errorf("Warning: failed to record the network policy in the audit log: %v", err)
+	}
 }
 
 // applyUserHosts writes the configured [[network.hosts]] entries into the
