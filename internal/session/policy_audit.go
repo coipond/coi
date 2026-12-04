@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/policyaudit"
@@ -73,6 +74,16 @@ func UntrustedConfigDecisions(refused []config.UntrustedRefusal) []policyaudit.D
 		})
 	}
 	return out
+}
+
+// CommonDirDecisions returns one applied decision per git common-dir path
+// SetupCommonDirProtection protected, named by its absolute path.
+func CommonDirDecisions(commonDir string, protected []string) []policyaudit.Decision {
+	paths := make([]string, 0, len(protected))
+	for _, p := range protected {
+		paths = append(paths, filepath.Join(commonDir, p))
+	}
+	return ProtectedPathDecisions("", paths, nil)
 }
 
 // ProtectedPathDecisions returns one applied decision per protected path

@@ -298,7 +298,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		}
 		if len(cProtected) > 0 {
 			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %s", strings.Join(cProtected, ", ")))
-			recordPolicy(opts.Logger, containerName, ProtectedPathDecisions("", cProtected, nil))
+			recordPolicy(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected))
 		}
 	}
 	if found := UnexpectedCommonDirs(opts.WorkspacePath, effectivePaths, nestedScan, commonDir, cProtected); len(found) > 0 {

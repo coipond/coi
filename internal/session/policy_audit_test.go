@@ -75,8 +75,8 @@ func TestProtectedPathDecisions(t *testing.T) {
 		t.Errorf("refused reason = %q", got[2].Reason)
 	}
 
-	// No workspace: every path counts (git common-dir protections).
-	if got := ProtectedPathDecisions("", []string{"/repo/.git/hooks"}, nil); len(got) != 1 || got[0].Resource != "/repo/.git/hooks" {
+	// Common-dir paths are named by their absolute path.
+	if got := CommonDirDecisions("/repo/.git", []string{"hooks"}); len(got) != 1 || got[0].Resource != "/repo/.git/hooks" || got[0].Action != policyaudit.ActionApplied {
 		t.Errorf("common-dir decisions = %+v", got)
 	}
 }
@@ -141,5 +141,74 @@ func TestSetupSecurityMounts_RefusedPathInProtectWarningsError(t *testing.T) {
 	got := ProtectedPathDecisions(ws, []string{".vscode"}, err)
 	if len(got) != 1 || got[0].Action != policyaudit.ActionRefused {
 		t.Errorf("decisions = %+v, want one refused", got)
+	}
+}
+
+// policyRecords returns the policy records in home's audit log for c.
+func policyRecords(t *testing.T, home, c string) []policyaudit.Record {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ".coi", "audit", c+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []policyaudit.Record
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var r policyaudit.Record
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// hasRecord reports whether records hold one with this point, action and
+// resource.
+func hasRecord(records []policyaudit.Record, point policyaudit.Point, action policyaudit.Action, resource string) bool {
+	for _, r := range records {
+		if r.Evidence.Policy.Point == point && r.Action == action && r.Evidence.Policy.Resource == resource {
+			return true
+		}
+	}
+	return false
+}
+
+// The coi shell security setup records each protected path applied or
+// refused, and the git common-dir paths it protects.
+func TestApplySessionSecurity_RecordsProtectedPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, ".vscode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(ws, ".real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".real", filepath.Join(ws, ".idea")); err != nil {
+		t.Fatal(err)
+	}
+	common := t.TempDir()
+	if err := os.Mkdir(filepath.Join(common, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = []string{".vscode", ".idea"}
+
+	if _, _, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, &GitWorktreeLayout{CommonDir: common}, false, "c1", NestedGitScan{}); err != nil {
+		t.Fatal(err)
+	}
+	records := policyRecords(t, home, "c1")
+	for _, want := range []struct {
+		action   policyaudit.Action
+		resource string
+	}{
+		{policyaudit.ActionApplied, ".vscode"},
+		{policyaudit.ActionRefused, ".idea"},
+		{policyaudit.ActionApplied, filepath.Join(common, "hooks")},
+	} {
+		if !hasRecord(records, policyaudit.PointProtectedPath, want.action, want.resource) {
+			t.Errorf("no %s record for %s in %+v", want.action, want.resource, records)
+		}
 	}
 }
