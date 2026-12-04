@@ -83,6 +83,8 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		return nil, err
 	}
 
+	resetRefusals()
+
 	// Start with defaults
 	cfg := GetDefaultConfig()
 
@@ -295,6 +297,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, path string) {
 // warnUntrustedDowngrade reports that a protection-weakening field from an
 // untrusted (project-scoped) source was ignored.
 func warnUntrustedDowngrade(path, field string) {
+	noteRefusal(path, field, "removing protection is a security downgrade")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '%s' in project config %s; removing read-only "+
 			"protection is a security downgrade. Move it to ~/.coi/config.toml or "+
@@ -326,6 +329,7 @@ func sanitizeUntrustedTool(tc *ToolConfig, path string) {
 	// pre_launch runs commands automatically at every session start: a cloned
 	// repo must not be able to switch that on.
 	if len(tc.PreLaunch) > 0 {
+		noteRefusal(path, "tool.pre_launch", "commands that run at session start must come from trusted config")
 		fmt.Fprintf(os.Stderr,
 			"WARNING: ignoring 'tool.pre_launch' in project config %s; commands that "+
 				"run automatically at session start must come from your own config. "+
@@ -355,6 +359,7 @@ func sanitizeUntrustedPrompts(prompts map[string]PromptEntry, path string) {
 		delete(prompts, name)
 	}
 	sort.Strings(names)
+	noteRefusal(path, "prompts ("+strings.Join(names, ", ")+")", "named prompts are honored only from trusted config")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring [prompts] (%s) in project config %s; named prompts are "+
 			"honored only from trusted config (~/.coi/config.toml or $COI_CONFIG).\n",
@@ -466,6 +471,7 @@ func sanitizeUntrustedGit(g *GitConfig, path string) {
 		g.WritableHooks = nil
 	}
 	if g.Name != "" || g.Email != "" {
+		noteRefusal(path, "git.name/git.email", "a project checkout must not choose the container commit identity")
 		fmt.Fprintf(os.Stderr,
 			"WARNING: ignoring 'git.name'/'git.email' in project config %s; a project "+
 				"checkout must not choose the container commit identity. Move it to "+
@@ -514,6 +520,7 @@ func sanitizeUntrustedEnvCommands(d *DefaultsConfig, path string) {
 	if len(d.EnvCommands) == 0 {
 		return
 	}
+	noteRefusal(path, "env_commands", "running a host command is host code execution")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring 'env_commands' in project config %s; running a host "+
 			"command is host code execution. Move it to ~/.coi/config.toml or set "+
@@ -530,6 +537,7 @@ func sanitizeUntrustedForwardEnv(forwardEnv *[]string, path string) {
 	if len(*forwardEnv) == 0 {
 		return
 	}
+	noteRefusal(path, "forward_env", "it hands host environment variables to the container")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring 'forward_env' in project config %s; it hands host "+
 			"environment variables to the container. Move it to ~/.coi/config.toml "+
@@ -545,6 +553,7 @@ func sanitizeUntrustedSSH(s *SSHConfig, path string) {
 	if s == nil || s.ForwardAgent == nil || !*s.ForwardAgent {
 		return
 	}
+	noteRefusal(path, "ssh.forward_agent=true", "it exposes the host SSH agent to the container")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '[ssh] forward_agent = true' in project config %s; it "+
 			"exposes your host SSH agent to the container. Move it to "+
@@ -562,6 +571,7 @@ func sanitizeUntrustedDefaultProfile(d *DefaultsConfig, path string) {
 	if d == nil || d.Profile == "" {
 		return
 	}
+	noteRefusal(path, "defaults.profile", "the default profile selects the whole session environment")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '[defaults] profile' in project config %s; the default "+
 			"profile selects the whole session environment. Move it to "+
@@ -627,6 +637,7 @@ func sanitizeUntrustedSessionName(c *ContainerConfig, path string) {
 	if c == nil || c.SessionName == "" {
 		return
 	}
+	noteRefusal(path, "container.session_name", "the session name selects which persistent session a launch attaches to")
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '[container] session_name' in project config %s; the "+
 			"session name selects which persistent session a launch attaches to. "+
@@ -659,6 +670,7 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, path string) {
 		return
 	}
 	refuse := func(what string) {
+		noteRefusal(path, what, "security-downgrading network setting")
 		fmt.Fprintf(os.Stderr,
 			"WARNING: ignoring security-downgrading %q in project config %s; "+
 				"move it to ~/.coi/config.toml or set COI_CONFIG to apply it.\n", what, path)
@@ -1076,6 +1088,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)
 		markUntrustedCredentials(profileCfg.Credentials, profileConfigPath)
 		if len(profileCfg.EnvCommands) > 0 {
+			noteRefusal(profileConfigPath, "env_commands", "running a host command is host code execution")
 			fmt.Fprintf(os.Stderr,
 				"WARNING: ignoring 'env_commands' in project profile %s; running a "+
 					"host command is host code execution. Move it to a profile under "+

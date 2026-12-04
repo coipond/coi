@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/policyaudit"
 )
 
@@ -39,6 +40,23 @@ func TrustGateDecisions(mounts []MountEntry, sockets []SocketEntry, creds []Cred
 	}
 	for _, p := range ports {
 		add("Untrusted port dropped", DescribeDroppedPort(p), p.SourcePath)
+	}
+	return out
+}
+
+// UntrustedConfigDecisions returns one refused decision per setting coi
+// refused from untrusted config.
+func UntrustedConfigDecisions(refused []config.UntrustedRefusal) []policyaudit.Decision {
+	out := make([]policyaudit.Decision, 0, len(refused))
+	for _, r := range refused {
+		out = append(out, policyaudit.Decision{
+			Point:    policyaudit.PointUntrustedConfig,
+			Action:   policyaudit.ActionRefused,
+			Title:    "Untrusted config setting refused",
+			Reason:   r.Reason,
+			Resource: r.Setting,
+			Source:   r.Source,
+		})
 	}
 	return out
 }
