@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 var errGitDirIndirection = errors.New("workspace .git uses gitdir indirection")
@@ -77,7 +78,8 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 		return protectedPaths, nil
 	}
 
-	var warnings, failed, prepared []string
+	var refused []ProtectRefusal
+	var failed, prepared []string
 	var batch []container.DiskMount
 	// Entries that clean to an earlier one (".vscode", "./.vscode", ".vscode/")
 	// are skipped: Incus refuses a second device with the same name.
@@ -111,7 +113,7 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 		}
 		if err != nil {
 			if errors.Is(err, errGitDirIndirection) || errors.Is(err, errSymlinkedPath) || errors.Is(err, errInvalidProtectedPath) || errors.Is(err, errPlaceholderFailed) {
-				warnings = append(warnings, fmt.Sprintf("%s: %v", relPath, err))
+				refused = append(refused, ProtectRefusal{Path: relPath, Reason: err.Error()})
 				continue
 			}
 			// Paths that legitimately cannot be protected (non-git workspace,
@@ -143,13 +145,34 @@ func SetupSecurityMounts(mgr container.ContainerDevices, workspacePath, containe
 	if len(failed) > 0 {
 		return protectedPaths, fmt.Errorf("%w: %s", ErrProtectFailed, strings.Join(failed, "; "))
 	}
-	warnings = append(warnings, pinWarnings...)
-
-	if len(warnings) > 0 {
-		return protectedPaths, errors.New(strings.Join(warnings, "; "))
+	if len(refused) > 0 || len(pinWarnings) > 0 {
+		return protectedPaths, &ProtectWarningsError{Refused: refused, Other: pinWarnings}
 	}
 
 	return protectedPaths, nil
+}
+
+// ProtectRefusal is a protected path SetupSecurityMounts refused to mount,
+// with the reason.
+type ProtectRefusal struct {
+	Path   string
+	Reason string
+}
+
+// ProtectWarningsError is SetupSecurityMounts' non-fatal error: the refused
+// protected paths and the other warnings (unpinned parent dirs).
+type ProtectWarningsError struct {
+	Refused []ProtectRefusal
+	Other   []string
+}
+
+// Error joins the refusals and warnings with "; ".
+func (w *ProtectWarningsError) Error() string {
+	parts := make([]string, 0, len(w.Refused)+len(w.Other))
+	for _, r := range w.Refused {
+		parts = append(parts, r.Path+": "+r.Reason)
+	}
+	return strings.Join(append(parts, w.Other...), "; ")
 }
 
 // diskBatchMounter is the optional Manager method that adds many disk devices
@@ -250,6 +273,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if errors.Is(mErr, ErrProtectFailed) {
 		return effectivePaths, false, mErr
 	}
+	policyaudit.WriteOrWarn(opts.Logger, containerName, ProtectedPathDecisions(opts.WorkspacePath, effectivePaths, mErr)...)
 	if mErr != nil {
 		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
 	} else if len(effectivePaths) > 0 {
@@ -273,6 +297,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		if cErr != nil {
 			opts.Logger(fmt.Sprintf("Warning: some git common-dir protections not applied: %v", cErr))
 		}
+		policyaudit.WriteOrWarn(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
 			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %s", strings.Join(cProtected, ", ")))
 		}

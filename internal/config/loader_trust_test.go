@@ -480,7 +480,7 @@ func TestLoadProfileDirectories_ForwardEnvAndSSHAgentTrustedOnly(t *testing.T) {
 func TestSanitizeUntrustedSSH_KeepsFalse(t *testing.T) {
 	f := false
 	s := &SSHConfig{ForwardAgent: &f}
-	sanitizeUntrustedSSH(s, "/ws/.coi/config.toml")
+	sanitizeUntrustedSSH(s, untrustedSource{path: "/ws/.coi/config.toml"})
 	if s.ForwardAgent == nil || *s.ForwardAgent {
 		t.Errorf("forward_agent = false must be kept, got %v", s.ForwardAgent)
 	}

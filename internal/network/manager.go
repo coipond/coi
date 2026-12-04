@@ -15,6 +15,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 // errNftNotAvailable is the user-facing error when nft is unavailable
@@ -91,7 +92,17 @@ func NewManager(cfg *config.NetworkConfig, log *logger.SessionLogger) *Manager {
 // the user has opted into unrestricted access). On error in restricted/allowlist
 // mode the boot block is intentionally left in place so the container stays
 // blocked until the caller tears everything down.
+// The applied policy is recorded in the container's audit log.
 func (m *Manager) SetupForContainer(ctx context.Context, containerName string) error {
+	if err := m.setupForContainer(ctx, containerName); err != nil {
+		return err
+	}
+	RecordPolicy(func(msg string) { m.logger.Errorf("%s", msg) }, containerName, m.config, m.metadataBlocked)
+	return nil
+}
+
+// setupForContainer applies the rules of SetupForContainer.
+func (m *Manager) setupForContainer(ctx context.Context, containerName string) error {
 	m.containerName = containerName
 	if err := ClearRuntimeHostPorts(containerName); err != nil {
 		return err
@@ -161,6 +172,60 @@ func (m *Manager) SetupForContainer(ctx context.Context, containerName string) e
 	}
 	m.removeBootBlock(containerName)
 	return nil
+}
+
+// policyDecision describes the network policy applied for cfg: the blocks
+// the rules enforce, not the raw config values. metadataBlocked says whether
+// open mode's metadata reject went in.
+func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit.Decision {
+	localAccess := config.BoolVal(cfg.AllowLocalNetworkAccess)
+	n := &policyaudit.Network{
+		Mode:                    cfg.Mode,
+		AllowedPorts:            cfg.AllowedPorts,
+		AllowLocalNetworkAccess: localAccess,
+		AllowHostAccess:         config.BoolVal(cfg.AllowHostAccess),
+		BlockMetadataEndpoint:   config.BoolVal(cfg.BlockMetadataEndpoint),
+	}
+	var reason string
+	switch cfg.Mode {
+	case config.NetworkModeRestricted:
+		n.BlockPrivateNetworks = !localAccess && config.BoolVal(cfg.BlockPrivateNetworks)
+		reason = "restricted mode: public internet allowed, blocked ranges rejected"
+	case config.NetworkModeAllowlist:
+		// allowlistPrivateCIDRs: the private ranges and metadataCIDR are
+		// rejected unless allow_local_network_access, metadataCIDR also under
+		// block_metadata_endpoint.
+		n.AllowedDomains = cfg.AllowedDomains
+		n.BlockPrivateNetworks = !localAccess
+		n.BlockMetadataEndpoint = n.BlockMetadataEndpoint || !localAccess
+		reason = "allowlist mode: only allowed_domains reachable"
+	default:
+		// Open mode (or none) blocks no range and no host service, and
+		// metadata only when its nft rule went in.
+		n.AllowedPorts = nil
+		n.AllowLocalNetworkAccess = true
+		n.AllowHostAccess = true
+		n.BlockMetadataEndpoint = metadataBlocked
+		reason = "open mode: no restrictions"
+		if metadataBlocked {
+			reason = "open mode: only cloud metadata endpoints blocked"
+		}
+	}
+	return policyaudit.Decision{
+		Point:    policyaudit.PointNetworkPolicy,
+		Action:   policyaudit.ActionApplied,
+		Title:    "Network policy applied",
+		Reason:   reason,
+		Resource: string(n.Mode),
+		Network:  n,
+	}
+}
+
+// RecordPolicy writes the network policy applied for cfg to containerName's
+// audit log, passing a failed write to warn. metadataBlocked says whether
+// open mode's metadata reject is in place; other modes ignore it.
+func RecordPolicy(warn func(string), containerName string, cfg *config.NetworkConfig, metadataBlocked bool) {
+	policyaudit.WriteOrWarn(warn, containerName, policyDecision(cfg, metadataBlocked))
 }
 
 // applyUserHosts writes the configured [[network.hosts]] entries into the

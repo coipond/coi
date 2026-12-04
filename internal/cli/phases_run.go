@@ -210,7 +210,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// One combined trust gate over mounts + sockets + credentials + ports,
 			// so the per-source fingerprint matches what `coi trust` recorded.
 			pc := ParsePortConfig(a.cfg)
-			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = a.gateRunForwarding(mc, sc, cc, pc, s.absWorkspace, s.wasRestarted)
+			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = a.gateRunForwarding(mc, sc, cc, pc, s.absWorkspace, s.containerName, s.wasRestarted)
 			// Tool data (opencode's session DB/snapshots) persists on the host
 			// outside the workspace (#929). coi-generated, so added past the
 			// trust gate.

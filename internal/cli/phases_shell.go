@@ -323,6 +323,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
+				UntrustedRefusals:     a.cfg.UntrustedRefusals(),
 				CredentialConfig:      credConfig,
 				SessionsDir:           sessionsDir,
 				CLIConfigPath:         cliConfigPath,

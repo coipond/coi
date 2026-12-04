@@ -3,7 +3,6 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,21 +308,23 @@ func commonDirProtectedPaths(commonDir string, writableHooks bool, sec *config.S
 // dir is read-write. The sinks and their parent pins are mounted in one batch,
 // as their number grows with the worktrees.
 //
-// writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns the list of
-// protected relative paths (for logging) and an aggregated warning error, or an
-// error wrapping ErrProtectFailed when a sink could not be mounted: the caller
-// must abort the session start.
+// writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns
+// the list of protected relative paths (for logging) and a
+// *ProtectWarningsError naming the refused sinks and other warnings, or an
+// error wrapping ErrProtectFailed when a sink could not be mounted: the
+// caller must abort the session start.
 func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, useShift, writableHooks bool, sec *config.SecurityConfig) ([]string, error) {
 	if sec != nil && sec.DisableProtection {
 		return nil, nil
 	}
 
-	var protected, warnings []string
+	var protected []string
+	var refused []ProtectRefusal
 	var mounts []container.DiskMount
 	for _, s := range commonDirSinks(commonDir, writableHooks, sec) {
 		d, err := prepareCommonDirSink(commonDir, s, useShift)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("%s: %v", s.rel, err))
+			refused = append(refused, ProtectRefusal{Path: s.rel, Reason: err.Error()})
 			continue
 		}
 		mounts = append(mounts, d)
@@ -333,9 +334,8 @@ func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProtectFailed, err)
 	}
-	warnings = append(warnings, pinWarnings...)
-	if len(warnings) > 0 {
-		return protected, errors.New(strings.Join(warnings, "; "))
+	if len(refused) > 0 || len(pinWarnings) > 0 {
+		return protected, &ProtectWarningsError{Refused: refused, Other: pinWarnings}
 	}
 	return protected, nil
 }

@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## Unreleased
+
+### Features
+
+- [Feature] **The audit log records coi's policy decisions, with the reason** — when coi sets up a container (`coi shell`, `coi run`, `coi container launch`), it writes one record per decision to `~/.coi/audit/<container>.jsonl`: each untrusted mount, socket, credential or port the trust gate drops (or a reused container keeps), each setting refused from an untrusted project config or profile, each protected path (also of a worktree's git common dir) mounted read-only or refused, and the network policy applied (mode, `allowed_domains`, `allowed_ports`, local and host access, the private and metadata blocks the rules enforce). A record has the threat-event fields with `level` `info`, `category` `policy`, the reason in `description`, `action` `applied` or `refused`, and `evidence.policy`. `coi audit` prints them. Monitor pause and kill records are unchanged; firewall verdicts per connection and write denials inside the container are not recorded.
+
+### Breaking
+
+- [Breaking] **The audit log holds policy records, also without monitoring** — `jq 'select(.id != null)'` on `~/.coi/audit/<container>.jsonl` selected only threat events; it now also selects policy records: add `and .category != "policy"`. `coi audit <container>` for a container coi set up without monitoring failed with `no audit log found`; it now prints the container's policy records.
+
 ## 0.18.0 (2026-12-04)
 
 ### Features

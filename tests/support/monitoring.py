@@ -129,6 +129,36 @@ def get_nft_threat_events(container_name):
     return _read_threat_events([Path.home() / ".coi" / "audit" / f"{container_name}-nft.jsonl"])
 
 
+def get_policy_records(container_name):
+    """Get coi's policy decision records (category "policy") from the audit log."""
+    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
+    if not log_path.exists():
+        return []
+    records = []
+    for line in log_path.read_text().splitlines():
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("category") == "policy":
+            records.append(record)
+    return records
+
+
+def find_policy_record(records, point, action, resource=None):
+    """The first policy record with this evidence.policy point, action and,
+    if given, resource; None if there is none."""
+    for r in records:
+        policy = r.get("evidence", {}).get("policy", {})
+        if (
+            policy.get("point") == point
+            and r.get("action") == action
+            and (resource is None or policy.get("resource") == resource)
+        ):
+            return r
+    return None
+
+
 def _read_threat_events(log_paths):
     events = []
     for log_path in log_paths:
@@ -139,7 +169,9 @@ def _read_threat_events(log_paths):
                 if line.strip():
                     try:
                         event = json.loads(line)
-                        if "level" in event:  # ThreatEvent
+                        # ThreatEvent; policy records share its shape but are
+                        # decisions, not threats.
+                        if "level" in event and event.get("category") != "policy":
                             events.append(event)
                     except json.JSONDecodeError:
                         pass

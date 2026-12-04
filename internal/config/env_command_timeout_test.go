@@ -87,7 +87,7 @@ func TestLoadProfileDirectories_UntrustedStripsLoneEnvCommandTimeout(t *testing.
 // The same lone-timeout strip at top-level (untrusted project config) scope.
 func TestSanitizeUntrustedEnvCommands_StripsLoneTimeout(t *testing.T) {
 	d := &DefaultsConfig{EnvCommandTimeout: "99s"}
-	sanitizeUntrustedEnvCommands(d, "/ws/.coi/config.toml")
+	sanitizeUntrustedEnvCommands(d, untrustedSource{path: "/ws/.coi/config.toml"})
 	if d.EnvCommandTimeout != "" {
 		t.Errorf("a lone env_command_timeout from untrusted config must be stripped, got %q", d.EnvCommandTimeout)
 	}

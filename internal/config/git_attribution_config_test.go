@@ -69,7 +69,7 @@ func TestSanitizeUntrusted_GitStripAttribution(t *testing.T) {
 	cfg := &Config{}
 	cfg.Git.StripAttribution = &f
 	cfg.Git.StripAttributionPatterns = []string{"^Anything:"}
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Git.StripAttribution != nil {
 		t.Error("untrusted strip_attribution=false must be stripped")
 	}
@@ -79,7 +79,7 @@ func TestSanitizeUntrusted_GitStripAttribution(t *testing.T) {
 
 	cfg = &Config{}
 	cfg.Git.StripAttribution = &tr
-	sanitizeUntrustedConfig(cfg, "/ws/.coi/config.toml")
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
 	if cfg.Git.StripAttribution != nil {
 		t.Error("untrusted strip_attribution=true must be stripped too (trusted scope only)")
 	}
