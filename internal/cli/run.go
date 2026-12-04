@@ -745,6 +745,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	if errors.Is(err, session.ErrProtectFailed) {
 		return err
 	}
+	recordPolicy(containerName, session.ProtectedPathDecisions(absWorkspace, effectivePaths, err))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to setup security mounts: %v\n", err)
 	} else if len(effectivePaths) > 0 {
@@ -780,6 +781,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 		}
 		if len(cProtected) > 0 {
 			fmt.Fprintf(os.Stderr, "Protected git common-dir paths (read-only): %s\n", strings.Join(cProtected, ", "))
+			recordPolicy(containerName, session.ProtectedPathDecisions("", cProtected, nil))
 		}
 	}
 	if found := session.UnexpectedCommonDirs(absWorkspace, effectivePaths, nestedScan, commonDir, cProtected); len(found) > 0 {

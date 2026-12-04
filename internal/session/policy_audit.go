@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/coipond/coi/internal/policyaudit"
@@ -38,6 +39,49 @@ func TrustGateDecisions(mounts []MountEntry, sockets []SocketEntry, creds []Cred
 	}
 	for _, p := range ports {
 		add("Untrusted port dropped", DescribeDroppedPort(p), p.SourcePath)
+	}
+	return out
+}
+
+// ProtectedPathDecisions returns one applied decision per protected path
+// mounted read-only and one refused decision per path err (from
+// SetupSecurityMounts) names. A non-empty workspacePath keeps only the paths
+// that exist in it, as GetProtectedPathsForLogging does.
+func ProtectedPathDecisions(workspacePath string, paths []string, err error) []policyaudit.Decision {
+	var w *ProtectWarnings
+	errors.As(err, &w)
+	refused := map[string]bool{}
+	var out []policyaudit.Decision
+	if w != nil {
+		for _, r := range w.Refused {
+			refused[r.Path] = true
+		}
+	}
+	if workspacePath != "" {
+		paths = GetProtectedPathsForLogging(workspacePath, paths)
+	}
+	for _, p := range paths {
+		if refused[p] {
+			continue
+		}
+		out = append(out, policyaudit.Decision{
+			Point:    policyaudit.PointProtectedPath,
+			Action:   policyaudit.ActionApplied,
+			Title:    "Protected path mounted read-only",
+			Reason:   "protected path: the agent cannot write it",
+			Resource: p,
+		})
+	}
+	if w != nil {
+		for _, r := range w.Refused {
+			out = append(out, policyaudit.Decision{
+				Point:    policyaudit.PointProtectedPath,
+				Action:   policyaudit.ActionRefused,
+				Title:    "Protected path not mounted",
+				Reason:   r.Reason,
+				Resource: r.Path,
+			})
+		}
 	}
 	return out
 }
