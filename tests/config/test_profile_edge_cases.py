@@ -14,6 +14,15 @@ import os
 import subprocess
 from pathlib import Path
 
+from support.helpers import (
+    calculate_container_name,
+    container_cat,
+    exit_tool_and_poweroff,
+    spawn_coi,
+    wait_for_container_ready,
+    wait_for_prompt,
+)
+
 
 def test_empty_profile_directory_skipped(coi_binary, cleanup_containers, workspace_dir):
     """
@@ -465,35 +474,28 @@ context = "{host_file}"
 image = "coi-default"
 """
     )
+    container_name = calculate_container_name(workspace_dir, 1)
 
-    result = subprocess.run(
-        [
-            coi_binary,
-            "run",
-            "--workspace",
-            workspace_dir,
-            "--profile",
-            "repoctx",
-            "--",
-            "cat",
-            "/home/code/SANDBOX_CONTEXT.md",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=180,
+    child = spawn_coi(
+        coi_binary,
+        ["shell", "--workspace", workspace_dir, "--profile", "repoctx"],
         cwd=workspace_dir,
+        env={"COI_USE_DUMMY": "1"},
+        timeout=120,
     )
+    wait_for_container_ready(child, timeout=60)
+    wait_for_prompt(child, timeout=90)
+    ok, context = container_cat(coi_binary, container_name, "/home/code/SANDBOX_CONTEXT.md")
+    output = exit_tool_and_poweroff(child)
 
-    assert result.returncode == 0, f"Run should succeed. stderr: {result.stderr}"
-    assert "WARNING: ignoring 'context' in project profile" in result.stderr, (
-        f"Should warn about the ignored context. stderr:\n{result.stderr}"
+    assert "WARNING: ignoring 'context' in project profile" in output, (
+        f"Should warn about the ignored context. Got:\n{output}"
     )
-    combined = result.stdout + result.stderr
-    assert "COI Sandbox Environment" in combined, (
-        f"Should print ~/SANDBOX_CONTEXT.md. Got:\n{combined}"
+    assert ok and "COI Sandbox Environment" in context, (
+        f"~/SANDBOX_CONTEXT.md should exist. Got:\n{context}"
     )
-    assert "coi-host-file-marker-55" not in combined, (
-        f"The host file must not reach the container. Got:\n{combined}"
+    assert "coi-host-file-marker-55" not in context, (
+        f"The host file must not reach the container. Got:\n{context}"
     )
 
 
