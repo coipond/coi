@@ -229,7 +229,7 @@ check_incus() {
         fi
 
         echo ""
-        echo "  Coi requires Incus (>= 6.1) to be installed."
+        echo "  Coi requires Incus (>= 6.1) to be installed; 7.6 or newer is recommended (security fixes)."
         echo "  Install Incus: https://linuxcontainers.org/incus/docs/main/installing/"
         echo ""
         echo "  Quick install examples:"
@@ -289,6 +289,12 @@ check_incus() {
                         echo ""
                         prompt_continue "Continue installation anyway?"
                     fi
+                elif [ "$ver_major" -lt 7 ] || { [ "$ver_major" -eq 7 ] && [ "$ver_minor" -lt 6 ]; }; then
+                    echo ""
+                    echo -e "${YELLOW}⚠ Incus ${server_version} works, but 7.6 or newer is recommended (security fixes)${NC}"
+                    echo "  Upgrade Incus, for example from the Zabbly repository:"
+                    echo "    https://github.com/zabbly/incus"
+                    echo ""
                 fi
             fi
         fi

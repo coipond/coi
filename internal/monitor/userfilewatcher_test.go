@@ -19,6 +19,7 @@ func TestUserFiles(t *testing.T) {
 		"home/dev/.profile":                  "persistence",
 		"var/spool/cron/crontabs/dev":        "persistence",
 		"home/dev/.claude/.credentials.json": "credential_access",
+		"root/.claude/.credentials.json":     "credential_access",
 	}
 	if len(files) != len(want) {
 		t.Fatalf("userFiles() = %d files, want %d", len(files), len(want))
@@ -35,12 +36,12 @@ func TestUserFileWatcherWatchedDirs(t *testing.T) {
 	got := w.watchedDirs()
 	want := []string{
 		"home/dev/.ssh", "home/dev", "var/spool/cron/crontabs", "var/spool/cron", "var/spool",
-		"home/dev/.pi/agent", "home/dev/.pi",
+		"home/dev/.pi/agent", "home/dev/.pi", "root/.pi/agent", "root/.pi", "root",
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("watchedDirs() = %v, want %v", got, want)
 	}
-	if !w.onWatchedPath("home/dev/.pi") || !w.onWatchedPath("var/spool/cron") || w.onWatchedPath("home/dev/.cache") {
+	if !w.onWatchedPath("home/dev/.pi") || !w.onWatchedPath("var/spool/cron") || !w.onWatchedPath("root/.pi") || w.onWatchedPath("home/dev/.cache") || w.onWatchedPath("root/.cache") {
 		t.Error("onWatchedPath: wrong answer for .pi, var/spool/cron or .cache")
 	}
 }
@@ -120,7 +121,7 @@ func newWatchHarness(t *testing.T, prepare func(root string)) *watchHarness {
 	if prepare != nil {
 		prepare(h.root)
 	}
-	h.w = NewUserFileWatcher("c", "code", []string{".claude/.credentials.json"}, func(e ThreatEvent) { h.threats = append(h.threats, e) }, nil)
+	h.w = NewUserFileWatcher("c", "code", []string{".claude/.credentials.json", ".codex/auth.json"}, func(e ThreatEvent) { h.threats = append(h.threats, e) }, nil)
 	h.st = newUserWatchState()
 	h.st.relCgroup = "/lxc.payload.c"
 	h.w.mark(ifd, 1, h.st)
@@ -232,6 +233,52 @@ func TestUserFileWatcherEvents(t *testing.T) {
 	// A write from outside the container's cgroup (coi's copy) is not flagged.
 	h.setCgroup("0::/system.slice/incus.service\n")
 	h.write("home/code/.claude/.credentials.json", "{}")
+	if got := h.quiet(500 * time.Millisecond); len(got) != 0 {
+		t.Errorf("host-side write raised a threat: %+v", got)
+	}
+}
+
+// TestUserFileWatcherRootHomeInCodeSession checks that root's credential
+// files are watched in a session of the code user too.
+func TestUserFileWatcherRootHomeInCodeSession(t *testing.T) {
+	h := newWatchHarness(t, func(root string) {
+		if err := os.MkdirAll(filepath.Join(root, "root", ".codex"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}).start(64)
+
+	h.write("root/.codex/auth.json", "{}")
+	h.waitFor("root/.codex/auth.json")
+}
+
+// TestUserFileWatcherRootSession checks a container whose image has no code
+// user: the session runs as root and the credential files are in /root.
+func TestUserFileWatcherRootSession(t *testing.T) {
+	h := newWatchHarness(t, func(root string) {
+		if err := os.RemoveAll(filepath.Join(root, "home")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "root", ".codex"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}).start(64)
+
+	// A directory created under root's home is marked.
+	if err := os.Mkdir(filepath.Join(h.root, "root", ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.quiet(200 * time.Millisecond)
+	h.write("root/.claude/.credentials.json", "{}")
+	h.waitFor("root/.claude/.credentials.json")
+	// Created in a directory present at the mark pass, then written again.
+	h.write("root/.codex/auth.json", "{}")
+	h.waitFor("root/.codex/auth.json")
+	h.write("root/.codex/auth.json", "{}")
+	h.waitFor("root/.codex/auth.json")
+
+	// coi's own copy (outside the container's cgroup) is not flagged.
+	h.setCgroup("0::/system.slice/incus.service\n")
+	h.write("root/.claude/.credentials.json", "{}")
 	if got := h.quiet(500 * time.Millisecond); len(got) != 0 {
 		t.Errorf("host-side write raised a threat: %+v", got)
 	}

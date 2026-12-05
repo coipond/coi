@@ -9,12 +9,18 @@
 
 ### Breaking
 
+- [Breaking] **The monitor also flags writes to tool credential files in root's home, in every session** — a write from inside the container to `/root/.claude/.credentials.json`, `/root/.codex/auth.json` or another tool credential file coi copies in is HIGH and pauses the session, as one in the code user's home does; run `coi unfreeze` to continue. This covers sessions in an image without the code user, which run as root and get the copied files in `/root`, and code-user sessions too: a `sudo <tool> login` now pauses the session.
 - [Breaking] **Host tool configs that run without a prompt are read-only in the container when present** — pre-commit, lefthook, MCP (`.mcp.json`), Gemini, Cursor hooks, JetBrains (`.idea/`), dev container, npm, yarn, pnpm, irb, pry and mise files that exist at session start can no longer be edited from inside the container, and in-container `git checkout` or `pull` cannot update a tracked one: change it on the host, or opt out with `writable_paths` in `~/.coi/config.toml`. An absent one can still be created.
 - [Breaking] **The audit log holds policy records, also without monitoring** — `jq 'select(.id != null)'` on `~/.coi/audit/<container>.jsonl` selected only threat events; it now also selects policy records: add `and .category != "policy"`. `coi audit <container>` for a container coi set up without monitoring failed with `no audit log found`; it now prints the container's policy records.
+
+### Changed
+
+- [Change] **Incus 7.6 is the recommended version, and `coi shell`, `coi run` and `coi build` warn on older Incus** — 7.6 includes security fixes. The warning gives the upgrade hint; the installer and `coi health` recommend 7.6 too. The minimum stays 6.1.
 
 ### Bug Fixes
 
 - [Bug Fix] **Session saves and tool data copies stop when the container stops sending data** — the one-stream session save gives up after 15 s without data (or after 30 minutes) and falls back to the file pull, and copying opencode2 plans out of a reused container skips FIFOs, sockets and devices it cannot read instead of waiting on them.
+- [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
 
 ## 0.18.0 (2026-12-04)
 
