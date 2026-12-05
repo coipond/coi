@@ -2,6 +2,7 @@ package container
 
 import (
 	"archive/tar"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -77,24 +78,22 @@ func (m *Manager) PullDirectoryTar(containerPath, localPath string) error {
 	cmd := execIncusCommandContext(ctx, argv)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
 	stop := timing.Start(timing.CatIncus, "exec tar -c "+clean)
 	defer stop()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	waitDone := make(chan error, 1)
-	go func() {
-		err := cmd.Wait()
-		_ = pw.CloseWithError(err)
-		waitDone <- err
-	}()
-	stream := &progressReader{r: pr}
+	stream := &progressReader{r: stdout}
 	stream.touch()
 	stall := tarPullStallTimeout
 	var stalled atomic.Bool
 	watchDone := make(chan struct{})
+	// Cancelling kills incus; the WaitDelay of execIncusCommandContext then
+	// closes the pipe if a child still holds it open, ending a blocked read.
 	go func() {
 		defer close(watchDone)
 		watchTarStall(ctx, stream, stall, func() {
@@ -103,15 +102,17 @@ func (m *Manager) PullDirectoryTar(containerPath, localPath string) error {
 		})
 	}()
 
-	extractErr := extractTarStrict(stream, tempDir, base)
+	// One large read per pipe chunk keeps the progress bookkeeping off the
+	// per-header reads of the extractor.
+	buffered := bufio.NewReaderSize(stream, 64<<10)
+	extractErr := extractTarStrict(buffered, tempDir, base)
 	if extractErr != nil {
 		cancel()
-		_ = pr.CloseWithError(extractErr)
 	} else {
 		// The end-of-archive padding follows the last entry.
-		_, _ = io.Copy(io.Discard, stream)
+		_, _ = io.Copy(io.Discard, buffered)
 	}
-	waitErr := <-waitDone
+	waitErr := cmd.Wait()
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	cancel()
 	<-watchDone

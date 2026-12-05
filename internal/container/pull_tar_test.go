@@ -175,7 +175,7 @@ func TestPullDirectoryTar_HungTarFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"no output":   "sleep 60",
+		"no output":   "sleep 60; exit 0",
 		"part output": "cat " + partFile + "; exec sleep 60",
 	} {
 		t.Run(name, func(t *testing.T) {
