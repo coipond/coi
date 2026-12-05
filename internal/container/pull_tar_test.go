@@ -216,3 +216,28 @@ func TestPullDirectoryTar_TotalLimitFails(t *testing.T) {
 		t.Error("a stopped pull must not leave a destination")
 	}
 }
+
+// A stream the extractor refuses stops the pull at once with the refusal,
+// even when incus keeps the stream open.
+func TestPullDirectoryTar_UnsafeEntryStopsAtOnce(t *testing.T) {
+	shortTarPullLimits(t, 5*time.Second, time.Minute)
+	bad := buildTar(t, []tarEntry{{name: "../x", body: "x"}}).Bytes()
+	badFile := filepath.Join(t.TempDir(), "bad.tar")
+	if err := os.WriteFile(badFile, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeIncusScript(t, "cat "+badFile+"; exec sleep 60")
+	dest := filepath.Join(t.TempDir(), "saved")
+
+	start := time.Now()
+	err := NewManager("c1").PullDirectoryTar("/home/code/.claude", dest)
+	if !errors.Is(err, errTarPullUnsafe) {
+		t.Fatalf("err = %v, want the unsafe stream refusal", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("pull took %s, want it stopped before the stall timeout", d)
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		t.Error("a refused pull must not leave a destination")
+	}
+}
