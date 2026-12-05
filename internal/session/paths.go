@@ -17,15 +17,26 @@ func GetSessionsDir(baseDir string, t tool.Tool) string {
 // duplicates: the configured tool's first, so its save wins over a stale one
 // of another tool for the same container name, then the rest by tool name.
 func AllSessionsDirs(baseDir string, configured tool.Tool) []string {
-	dirs := []string{GetSessionsDir(baseDir, configured)}
+	tools := allSessionsTools(configured)
+	dirs := make([]string, 0, len(tools))
+	for _, t := range tools {
+		dirs = append(dirs, GetSessionsDir(baseDir, t))
+	}
+	return dirs
+}
+
+// allSessionsTools returns the tools of AllSessionsDirs, one per sessions dir,
+// in the same order.
+func allSessionsTools(configured tool.Tool) []tool.Tool {
+	tools := []tool.Tool{configured}
 	for _, name := range tool.ListSupported() {
 		t, err := tool.Get(name)
 		if err != nil {
 			continue
 		}
-		if dir := GetSessionsDir(baseDir, t); !slices.Contains(dirs, dir) {
-			dirs = append(dirs, dir)
+		if !slices.ContainsFunc(tools, func(seen tool.Tool) bool { return seen.SessionsDirName() == t.SessionsDirName() }) {
+			tools = append(tools, t)
 		}
 	}
-	return dirs
+	return tools
 }
