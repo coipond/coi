@@ -1614,7 +1614,7 @@ STUB
 		download_binary
 		echo "===DONE==="
 	`
-			out, _, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+			out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
 			_, statErr := os.Stat(filepath.Join(dir, "bin", "coi"))
 			if tt.wantOK {
 				if code != 0 || !strings.Contains(out, "Checksum verified") ||
@@ -1631,6 +1631,10 @@ STUB
 			}
 			if statErr == nil {
 				t.Errorf("binary installed despite failed verification; out:\n%s", out)
+			}
+			// A raw shell error means the install stopped later than its own exit.
+			if stderr != "" {
+				t.Errorf("expected no stderr; got:\n%s", stderr)
 			}
 			for _, other := range []string{"Checksum mismatch", "No checksum for", "Could not download", "Neither sha256sum", "Checksum verified"} {
 				if !strings.HasPrefix(tt.wantMsg, other) && strings.Contains(out, other) {
