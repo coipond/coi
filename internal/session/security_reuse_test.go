@@ -147,6 +147,32 @@ func TestSecurityDeviceReconciler_RenamedDeviceOnSamePath(t *testing.T) {
 	}
 }
 
+// A dashed user path an older coi named "protect-a-b" is now hashed; the
+// old device on the same path goes before the new one is added.
+func TestSecurityDeviceReconciler_RenamedDashedDevice(t *testing.T) {
+	ws := t.TempDir()
+	dir := filepath.Join(ws, "a-b")
+	mkdirAll(t, dir)
+	m := &reusedIncusLike{
+		incusLikeManager: incusLikeManager{paths: map[string]string{"protect-a-b": "/workspace/a-b"}},
+		sources:          map[string]string{"protect-a-b": dir},
+	}
+	r := NewSecurityDeviceReconciler(m, func(string) {})
+
+	if _, err := SetupSecurityMounts(r, ws, "/workspace", []string{"a-b"}, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts on reuse: %v", err)
+	}
+	r.Finish()
+
+	want := pathToDeviceName("a-b")
+	if want == "protect-a-b" || m.paths[want] != "/workspace/a-b" {
+		t.Errorf("want hashed %s on /workspace/a-b, devices %v", want, m.paths)
+	}
+	if _, ok := m.paths["protect-a-b"]; ok {
+		t.Errorf("old protect-a-b device kept, devices %v", m.paths)
+	}
+}
+
 // The git-identity device's source is a file under ~/.coi. If it is gone, the
 // next start aborts on the mount, so it is removed before start like a stale
 // security device; while present it is left for the post-start git-identity step
