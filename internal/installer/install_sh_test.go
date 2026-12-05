@@ -1516,3 +1516,89 @@ func TestInstallSh_InstallSudoersDropin_FindsVisudoOffPath(t *testing.T) {
 		t.Error("install.sh must report a missing visudo distinctly")
 	}
 }
+
+// download_binary checks the binary against the release checksums.txt and
+// installs it only on a match; a mismatch, a missing checksums.txt or no line
+// for the asset stops the install with a clear error.
+func TestInstallSh_DownloadBinary_VerifiesChecksum(t *testing.T) {
+	script := installShPath(t)
+	tests := []struct {
+		name      string
+		checksums string
+		wantOK    bool
+		wantMsg   string
+	}{
+		{
+			name:      "match",
+			checksums: "$(sha256sum < \"$RELEASE_DIR/coi-linux-amd64\" | cut -d' ' -f1)  coi-linux-amd64",
+			wantOK:    true,
+			wantMsg:   "Checksum verified",
+		},
+		{
+			name:      "mismatch",
+			checksums: strings.Repeat("0", 64) + "  coi-linux-amd64",
+			wantMsg:   "Checksum mismatch for coi-linux-amd64",
+		},
+		{
+			name:      "no line for asset",
+			checksums: strings.Repeat("0", 64) + "  coi-linux-arm64",
+			wantMsg:   "No checksum for coi-linux-amd64 in checksums.txt",
+		},
+		{
+			name:    "missing checksums.txt",
+			wantMsg: "Could not download https://github.com/coipond/coi/releases/latest/download/checksums.txt",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeChecksums := ""
+			if tt.checksums != "" {
+				writeChecksums = `echo "` + tt.checksums + `" > "$RELEASE_DIR/checksums.txt"`
+			}
+			snippet := `
+		export RELEASE_DIR="` + dir + `/release" INSTALL_DIR="` + dir + `/bin"
+		mkdir -p "$RELEASE_DIR" "$INSTALL_DIR" "` + dir + `/fake"
+		echo "coi binary" > "$RELEASE_DIR/coi-linux-amd64"
+		` + writeChecksums + `
+		# curl shim: serve release assets from RELEASE_DIR by URL basename.
+		cat > "` + dir + `/fake/curl" <<'STUB'
+#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) dest="$2"; shift 2 ;;
+    -*) shift ;;
+    *)  url="$1"; shift ;;
+  esac
+done
+[ -f "$RELEASE_DIR/${url##*/}" ] || exit 22
+cp "$RELEASE_DIR/${url##*/}" "$dest"
+STUB
+		chmod +x "` + dir + `/fake/curl"
+		export PATH="` + dir + `/fake:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		grant_immutable_capability() { :; }
+		OS=linux ARCH=amd64
+		download_binary
+		echo "===DONE==="
+	`
+			out, _, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+			if !strings.Contains(out, tt.wantMsg) {
+				t.Errorf("expected %q; out:\n%s", tt.wantMsg, out)
+			}
+			_, statErr := os.Stat(filepath.Join(dir, "bin", "coi"))
+			if tt.wantOK {
+				if code != 0 || !strings.Contains(out, "===DONE===") || statErr != nil {
+					t.Errorf("expected install; exit %d, stat %v; out:\n%s", code, statErr, out)
+				}
+				return
+			}
+			if code == 0 || strings.Contains(out, "===DONE===") {
+				t.Errorf("expected install to stop; exit %d; out:\n%s", code, out)
+			}
+			if statErr == nil {
+				t.Errorf("binary installed despite failed verification; out:\n%s", out)
+			}
+		})
+	}
+}

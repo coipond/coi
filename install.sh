@@ -420,11 +420,75 @@ install_binary() {
     fi
 }
 
+# Download a URL to a file with curl or wget. Returns non-zero on failure.
+fetch_file() {
+    local url="$1"
+    local dest="$2"
+
+    if command -v curl &> /dev/null; then
+        curl -fsSL "$url" -o "$dest"
+    elif command -v wget &> /dev/null; then
+        wget -q -O "$dest" "$url"
+    else
+        echo -e "${RED}✗ Neither curl nor wget found${NC}"
+        echo "  Please install curl or wget and try again."
+        exit 1
+    fi
+}
+
+# Check a downloaded binary against the release checksums.txt, as `coi update`
+# does. Exits on a mismatch or when checksums.txt has no line for the asset.
+verify_checksum() {
+    local binary_path="$1"
+    local checksums_path="$2"
+    local asset="$3"
+    local expected=""
+    local actual
+    local hash
+    local name
+
+    while read -r hash name || [ -n "$hash" ]; do
+        if [ "$name" = "$asset" ]; then
+            expected="$hash"
+            break
+        fi
+    done < "$checksums_path"
+
+    if [ -z "$expected" ]; then
+        echo -e "${RED}✗ No checksum for ${asset} in checksums.txt${NC}"
+        echo "  Not installing an unverified binary."
+        exit 1
+    fi
+
+    if command -v sha256sum &> /dev/null; then
+        actual="$(sha256sum "$binary_path")"
+    elif command -v shasum &> /dev/null; then
+        actual="$(shasum -a 256 "$binary_path")"
+    else
+        echo -e "${RED}✗ Neither sha256sum nor shasum found${NC}"
+        echo "  Install coreutils and try again."
+        exit 1
+    fi
+    actual="${actual%% *}"
+
+    if [ "$actual" != "$expected" ]; then
+        echo -e "${RED}✗ Checksum mismatch for ${asset}${NC}"
+        echo "  Expected: ${expected}"
+        echo "  Got:      ${actual}"
+        echo "  The download is corrupt or was changed. Not installing it."
+        exit 1
+    fi
+
+    echo -e "${GREEN}✓ Checksum verified${NC}"
+}
+
 # Download binary from GitHub releases
 download_binary() {
-    local download_url
+    local release_url
+    local asset
     local tmp_dir
     local binary_path
+    local checksums_path
 
     echo -e "${BLUE}→ Downloading Coi...${NC}"
 
@@ -432,22 +496,27 @@ download_binary() {
     trap "rm -rf '$tmp_dir'" EXIT
 
     if [ "$VERSION" = "latest" ]; then
-        download_url="https://github.com/${REPO}/releases/latest/download/coi-${OS}-${ARCH}"
+        release_url="https://github.com/${REPO}/releases/latest/download"
     else
-        download_url="https://github.com/${REPO}/releases/download/${VERSION}/coi-${OS}-${ARCH}"
+        release_url="https://github.com/${REPO}/releases/download/${VERSION}"
     fi
 
+    asset="coi-${OS}-${ARCH}"
     binary_path="${tmp_dir}/${BINARY_NAME}"
+    checksums_path="${tmp_dir}/checksums.txt"
 
-    if command -v curl &> /dev/null; then
-        curl -fsSL "$download_url" -o "$binary_path"
-    elif command -v wget &> /dev/null; then
-        wget -q -O "$binary_path" "$download_url"
-    else
-        echo -e "${RED}✗ Neither curl nor wget found${NC}"
-        echo "  Please install curl or wget and try again."
+    if ! fetch_file "${release_url}/${asset}" "$binary_path"; then
+        echo -e "${RED}✗ Could not download ${release_url}/${asset}${NC}"
         exit 1
     fi
+
+    echo -e "${BLUE}→ Verifying checksum...${NC}"
+    if ! fetch_file "${release_url}/checksums.txt" "$checksums_path"; then
+        echo -e "${RED}✗ Could not download ${release_url}/checksums.txt${NC}"
+        echo "  Not installing an unverified binary."
+        exit 1
+    fi
+    verify_checksum "$binary_path" "$checksums_path" "$asset"
 
     chmod +x "$binary_path"
 
