@@ -122,7 +122,8 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		}
 	}
 
-	// Inject the built-in profiles; a trusted profile of the same name overrides one.
+	// Inject the built-in profiles; a trusted profile of the same name overrides
+	// one.
 	for name, synthesize := range builtinProfiles {
 		if ref, pending := cfg.pendingProfiles[name]; pending {
 			builtin := synthesize(cfg)
