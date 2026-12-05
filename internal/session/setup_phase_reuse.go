@@ -221,16 +221,30 @@ func (st *setupState) phasePreflightPorts(_ context.Context) (Teardown, error) {
 // a killed coi or a kept failed save the container holds the only copy of
 // that session's last turns. Container names have no tool part, so the owner
 // is the session whose metadata names the container with the newest
-// saved_at, across every tool's sessions dir. When the owner is the resumed
-// session, a failed save keeps the container and fails the launch; for any
-// other owner the launch goes on and the failure is logged.
+// saved_at, across every tool's sessions dir, and only if it saved after
+// Incus created the container: a session whose setup failed writes no
+// metadata, and a session resumed on another slot names that slot, so an
+// older session on the slot never owns a later container. When the owner is
+// the resumed session, a failed save keeps the container and fails the
+// launch; for any other owner the launch goes on and the failure is logged.
 func (st *setupState) saveStoppedLeftover() error {
 	if st.opts.SessionsDir == "" || st.opts.Tool == nil {
 		return nil
 	}
 	baseDir := filepath.Dir(st.opts.SessionsDir)
-	ownerTool, owner, metadata := newestSessionForContainer(baseDir, allSessionsTools(st.opts.Tool), st.result.ContainerName)
+	ownerTool, owner, metadata, savedAt := newestSessionForContainer(baseDir, allSessionsTools(st.opts.Tool), st.result.ContainerName)
 	if owner == "" || ownerTool.ConfigDirName() == "" {
+		return nil
+	}
+	created, err := leftoverCreatedAt(st.result.Manager)
+	if err != nil {
+		st.logLeftover(fmt.Sprintf("Could not read when stopped container %s was created (%v), so session %s may not own it: deleting it unsaved",
+			st.result.ContainerName, err, owner))
+		return nil
+	}
+	if savedAt.Before(created.Truncate(time.Second)) {
+		st.logLeftover(fmt.Sprintf("Stopped container %s was created after session %s last saved, so no saved session owns it: deleting it unsaved",
+			st.result.ContainerName, owner))
 		return nil
 	}
 	sessionsDir := GetSessionsDir(baseDir, ownerTool)
@@ -240,7 +254,7 @@ func (st *setupState) saveStoppedLeftover() error {
 	} else {
 		st.opts.Logger(fmt.Sprintf("Found stopped leftover container of session %s, saving its session data first...", owner))
 	}
-	err := saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, sessionsDir, ownerTool, st.opts.Logger, st.sessionDebug)
+	err = saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, sessionsDir, ownerTool, st.opts.Logger, st.sessionDebug)
 	if err == nil {
 		return nil
 	}
@@ -250,15 +264,30 @@ func (st *setupState) saveStoppedLeftover() error {
 	}
 	msg := fmt.Sprintf("Warning: failed to save session data of session %s from stopped container %s before deleting it (%v): the conversation since its last saved copy is lost",
 		owner, st.result.ContainerName, err)
-	st.opts.Logger(msg)
-	st.sessionDebug(msg)
+	st.logLeftover(msg)
 	return nil
 }
 
-// newestSessionForContainer returns the tool and id of the saved session in
-// the sessions dirs of tools under baseDir whose metadata names containerName
-// with the newest saved_at, or "" when none does.
-func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName string) (tool.Tool, string, *SessionMetadata) {
+// leftoverCreatedAt returns when Incus created the container of mgr.
+func leftoverCreatedAt(mgr container.ContainerManager) (time.Time, error) {
+	c, ok := mgr.(interface{ CreatedAt() (time.Time, error) })
+	if !ok {
+		return time.Time{}, fmt.Errorf("creation time not available")
+	}
+	return c.CreatedAt()
+}
+
+// logLeftover writes msg to the output and to the session log.
+func (st *setupState) logLeftover(msg string) {
+	st.opts.Logger(msg)
+	st.sessionDebug(msg)
+}
+
+// newestSessionForContainer returns the tool, id, metadata and saved_at of
+// the saved session in the sessions dirs of tools under baseDir whose
+// metadata names containerName with the newest saved_at, or "" when none
+// does.
+func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName string) (tool.Tool, string, *SessionMetadata, time.Time) {
 	var newestTool tool.Tool
 	var newest string
 	var newestMetadata *SessionMetadata
@@ -283,7 +312,7 @@ func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName 
 			}
 		}
 	}
-	return newestTool, newest, newestMetadata
+	return newestTool, newest, newestMetadata, newestTime
 }
 
 // sessionDebug writes msg to the session log only, as sessionDebug does for
