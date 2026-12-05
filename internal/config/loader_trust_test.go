@@ -1,8 +1,10 @@
 package config
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -426,6 +428,63 @@ func TestLoadProfileDirectories_UntrustedStripsToolContextInjectors(t *testing.T
 	}
 	if trusted.Profiles["dev"].Tool.ContextFile != "~/.ssh/id_rsa" {
 		t.Error("a trusted profile keeps context_file")
+	}
+}
+
+// A project profile's top-level context reads a host file into the container,
+// so it is trusted-scope only, like [tool] context_file.
+func TestLoadProfileDirectories_UntrustedStripsContext(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "id_rsa"), []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, cfgPath := writeProfile(t, "context = \"~/.ssh/id_rsa\"\n")
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = w
+	cfg := GetDefaultConfig()
+	loadErr := loadProfileDirectories(cfg, root, false)
+	var applyErr error
+	if loadErr == nil {
+		applyErr = cfg.ApplyProfile("dev")
+	}
+	os.Stderr = stderr
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	if loadErr != nil || applyErr != nil {
+		t.Fatalf("load: %v, apply: %v", loadErr, applyErr)
+	}
+
+	if got := cfg.Profiles["dev"].Context; got != "" {
+		t.Errorf("project profile context must be stripped, got %q", got)
+	}
+	if cfg.ProfileContextFile != "" {
+		t.Errorf("no context file may reach the container, got %q", cfg.ProfileContextFile)
+	}
+	if want := "WARNING: ignoring 'context' in project config " + cfgPath; !strings.Contains(string(out), want) {
+		t.Errorf("stderr = %q, want it to contain %q", out, want)
+	}
+	if _, ok := refusedSettings(t, cfg)["context"]; !ok {
+		t.Error("no refusal recorded for context")
+	}
+
+	trusted := GetDefaultConfig()
+	if err := loadProfileDirectories(trusted, root, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := trusted.ApplyProfile("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if trusted.ProfileContextFile == "" {
+		t.Error("a trusted profile keeps context")
 	}
 }
 

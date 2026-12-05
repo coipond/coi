@@ -1079,6 +1079,11 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedSecurity(profileCfg.Security, src)
 		sanitizeUntrustedGit(profileCfg.Git, src)
 		sanitizeUntrustedTool(profileCfg.Tool, src)
+		// context reads a host file into the container, like tool.context_file.
+		if profileCfg.Context != "" {
+			warnUntrustedDowngrade(src, "context")
+			profileCfg.Context = ""
+		}
 		sanitizeUntrustedPrompts(profileCfg.Prompts, src)
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)

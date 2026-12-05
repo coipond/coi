@@ -10,6 +10,9 @@
 
 ### Breaking
 
+### Breaking
+
+- [Breaking] **`context` in a project profile is ignored, like `tool.context_file`** — coi warns and loads no context file from a profile under the workspace `.coi/profiles`; it loaded the file the profile named. Put `context` in a profile under `~/.coi/profiles` to keep it.
 - [Breaking] **The monitor also flags writes to tool credential files in root's home, in every session** — a write from inside the container to `/root/.claude/.credentials.json`, `/root/.codex/auth.json` or another tool credential file coi copies in is HIGH and pauses the session, as one in the code user's home does; run `coi unfreeze` to continue. This covers sessions in an image without the code user, which run as root and get the copied files in `/root`, and code-user sessions too: a `sudo <tool> login` now pauses the session.
 - [Breaking] **Host tool configs that run without a prompt are read-only in the container when present** — pre-commit, lefthook, MCP (`.mcp.json`), Gemini, Cursor hooks, JetBrains (`.idea/`), dev container, npm, yarn, pnpm, irb, pry and mise files that exist at session start can no longer be edited from inside the container, and in-container `git checkout` or `pull` cannot update a tracked one: change it on the host, or opt out with `writable_paths` in `~/.coi/config.toml`. An absent one can still be created.
 - [Breaking] **The audit log holds policy records, also without monitoring** — `jq 'select(.id != null)'` on `~/.coi/audit/<container>.jsonl` selected only threat events; it now also selects policy records: add `and .category != "policy"`. `coi audit <container>` for a container coi set up without monitoring failed with `no audit log found`; it now prints the container's policy records.
