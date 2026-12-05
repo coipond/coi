@@ -2,11 +2,13 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -320,12 +322,16 @@ func TestAttachMissingToolDataMounts_AddsMountWithoutMigration(t *testing.T) {
 var _ containerDirPuller = (*container.Manager)(nil)
 
 // fakeDataDirContainer is a stopped container whose files are a map of
-// container dir -> file name -> content.
+// container dir -> file name -> content. Its bounded pull skips each name in
+// special with a warning, as the real one skips a FIFO it stalls on; with
+// pullErr set, it fails after pulling.
 type fakeDataDirContainer struct {
 	fakeDiskDevices
 	dirs    map[string]map[string]string
+	special []string
 	pullErr error
 	pulls   []string
+	stall   time.Duration
 }
 
 func (f *fakeDataDirContainer) PathKind(p string) (container.PathKind, error) {
@@ -335,11 +341,9 @@ func (f *fakeDataDirContainer) PathKind(p string) (container.PathKind, error) {
 	return container.PathNone, nil
 }
 
-func (f *fakeDataDirContainer) PullDirectory(containerPath, localPath string) error {
+func (f *fakeDataDirContainer) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, _, warn func(string)) error {
 	f.pulls = append(f.pulls, containerPath)
-	if f.pullErr != nil {
-		return f.pullErr
-	}
+	f.stall = stall
 	if _, ok := f.devices["tool-data-opencode2-plan"]; ok {
 		return errors.New("pulled after the mount was added")
 	}
@@ -347,11 +351,15 @@ func (f *fakeDataDirContainer) PullDirectory(containerPath, localPath string) er
 		return err
 	}
 	for name, content := range f.dirs[containerPath] {
+		if slices.Contains(f.special, name) {
+			warn(fmt.Sprintf("Skipping %s/%s: the pull stalled for %s on it", containerPath, name, stall))
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(localPath, name), []byte(content), 0o644); err != nil {
 			return err
 		}
 	}
-	return nil
+	return f.pullErr
 }
 
 // A 0.16 opencode2 container keeps its plans in its rootfs. The new plan
@@ -489,6 +497,72 @@ func TestAttachMissingToolDataMounts_ContainerCopyFails(t *testing.T) {
 	}
 	if !slices.ContainsFunc(logs, func(s string) bool { return strings.Contains(s, "Warning: could not copy /home/code/.opencode/plan") }) {
 		t.Errorf("logs = %v, want a copy warning", logs)
+	}
+}
+
+// A FIFO in the container dir is skipped by the stall-bounded pull: the
+// regular files are copied, the FIFO is named in a warning, and the mount is
+// added.
+func TestAttachMissingToolDataMounts_ContainerCopySkipsFIFO(t *testing.T) {
+	mc := WithToolDataMounts(nil, t.TempDir(), tool.NewOpencode2(), t.TempDir())
+	plan := mc.Mounts[2]
+	f := &fakeDataDirContainer{
+		fakeDiskDevices: fakeDiskDevices{devices: map[string]container.DiskDevice{}},
+		dirs:            map[string]map[string]string{"/home/code/.opencode/plan": {"old.md": "plan", "fifo": ""}},
+		special:         []string{"fifo"},
+	}
+	var logs []string
+
+	if err := AttachMissingToolDataMounts(f, mc, true, func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	if f.stall != containerPullStallTimeout {
+		t.Errorf("stall = %s, want %s", f.stall, containerPullStallTimeout)
+	}
+	if b, _ := os.ReadFile(filepath.Join(plan.HostPath, "old.md")); string(b) != "plan" {
+		t.Errorf("host old.md = %q, want plan", b)
+	}
+	if _, err := os.Lstat(filepath.Join(plan.HostPath, "fifo")); err == nil {
+		t.Error("fifo must not be copied")
+	}
+	if !slices.ContainsFunc(logs, func(s string) bool { return strings.Contains(s, "Warning: Skipping /home/code/.opencode/plan/fifo") }) {
+		t.Errorf("logs = %v, want the skipped FIFO named", logs)
+	}
+	if _, ok := f.devices[plan.DeviceName]; !ok {
+		t.Errorf("plan mount not added")
+	}
+}
+
+// A pull stopped before the end (stall budget, total limit) copies nothing:
+// what it pulled is dropped, the data stays in the container, and the mount
+// is added.
+func TestAttachMissingToolDataMounts_ContainerCopyStopped(t *testing.T) {
+	mc := WithToolDataMounts(nil, t.TempDir(), tool.NewOpencode2(), t.TempDir())
+	plan := mc.Mounts[2]
+	f := &fakeDataDirContainer{
+		fakeDiskDevices: fakeDiskDevices{devices: map[string]container.DiskDevice{}},
+		dirs:            map[string]map[string]string{"/home/code/.opencode/plan": {"old.md": "plan"}},
+		pullErr:         fmt.Errorf("%w: stalled for 2m0s in total", container.ErrPullStopped),
+	}
+	var logs []string
+
+	if err := AttachMissingToolDataMounts(f, mc, true, func(s string) { logs = append(logs, s) }); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(plan.HostPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("host dir holds %d entries, want none from a stopped pull", len(entries))
+	}
+	if !slices.ContainsFunc(logs, func(s string) bool {
+		return strings.Contains(s, "Warning: could not copy /home/code/.opencode/plan") && strings.Contains(s, "pull stopped")
+	}) {
+		t.Errorf("logs = %v, want a copy warning naming the stop", logs)
+	}
+	if _, ok := f.devices[plan.DeviceName]; !ok {
+		t.Errorf("plan mount not added")
 	}
 }
 
