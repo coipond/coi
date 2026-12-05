@@ -177,6 +177,9 @@ func TestConfigureContainer_NICSecurity(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), string(tt.mode)) {
 				t.Fatalf("want an error with %q naming %s mode, got %v", tt.wantErr, tt.mode, err)
 			}
+			if strings.Contains(err.Error(), "not set") && !strings.Contains(err.Error(), "set "+name+" eth0 <key>=true) before it starts") {
+				t.Errorf("want the caller remedy, got %v", err)
+			}
 			if reachedNetwork || strings.Contains(string(b), "exec ") {
 				t.Errorf("want no network setup or exec after the refusal, calls:\n%s", b)
 			}

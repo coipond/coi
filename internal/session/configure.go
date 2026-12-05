@@ -94,11 +94,8 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 	var networkManager *network.Manager
 	var networkApplied string
 	if opts.NetworkConfig != nil && opts.NetworkConfig.Mode != "" {
-		// The launch path's check for a running container: its NIC is not
-		// changed here (port_isolation re-plugs eth0), so the caller sets the
-		// keys before the start.
 		if err := refuseMissingNICSecurity(opts.ContainerName, opts.NetworkConfig.Mode,
-			fmt.Sprintf("stop it and set them on its eth0 before it starts (incus config device override or set %s eth0 <key>=true)", opts.ContainerName)); err != nil {
+			configureNICSecurityRemedy(opts.ContainerName)); err != nil {
 			return nil, err
 		}
 
