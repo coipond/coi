@@ -131,24 +131,22 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 	}
 }
 
-// Without $HOME the record, the IP cache and the monitor all use the /tmp
-// fallback, and setup does not fail.
+// Without $HOME the record, the IP cache and the monitor all use the per-user
+// runtime directory, and setup does not fail.
 func TestRuntimeHostPorts_HomeUnset(t *testing.T) {
 	t.Setenv("HOME", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	tmp := setTmpBaseDir(t)
 	fakeIncus(t)
-	c := "coi-rhp-nohome-" + strconv.Itoa(os.Getpid())
-	t.Cleanup(func() {
-		_ = defaultCacheManager().DeleteHostPorts(c)
-		_ = defaultCacheManager().Delete(c)
-	})
+	c := "coi-rhp-nohome"
 
 	useSudo := false
 	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &useSudo}, logger.NewDiscard())
 	if err := m.SetupForContainer(context.Background(), c); err != nil {
 		t.Fatalf("setup without $HOME: %v", err)
 	}
-	if !strings.HasPrefix(m.cacheManager.cacheDir, "/tmp/") {
-		t.Errorf("IP cache dir %q, want the /tmp fallback", m.cacheManager.cacheDir)
+	if want := filepath.Join(tmp, "coi-"+strconv.Itoa(os.Getuid()), "network-cache"); m.cacheManager.cacheDir != want {
+		t.Errorf("IP cache dir %q, want %q", m.cacheManager.cacheDir, want)
 	}
 
 	if err := recordRuntimeHostPorts(c, config.HostEntry{IP: "192.168.1.50", Ports: []int{8080}}); err != nil {

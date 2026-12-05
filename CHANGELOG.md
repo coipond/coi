@@ -15,6 +15,7 @@
 
 ### Changed
 
+- [Change] **Without `$HOME`, the network cache is kept under a per-user directory** — `$XDG_RUNTIME_DIR/coi`, or else `/tmp/coi-<uid>`, created with mode `0700`; it was `/tmp/.coi/network-cache`. coi refuses to use the directory, with an error that names it, when it belongs to another user, is group or world writable or is not a directory.
 - [Change] **Incus 7.6 is the recommended version, and `coi shell`, `coi run` and `coi build` warn on older Incus** — 7.6 includes security fixes. The warning gives the upgrade hint; the installer and `coi health` recommend 7.6 too. The minimum stays 6.1.
 
 ### Bug Fixes
