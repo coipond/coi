@@ -127,7 +127,7 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 			if tc.nftFails {
 				scriptExit = 1
 			}
-			fakeBridgeHostNft(t, "coi-open-shell", "incusbr0", scriptExit)
+			sudoLog := fakeBridgeHostNft(t, "coi-open-shell", "incusbr0", scriptExit)
 			if tc.noNft {
 				dir := t.TempDir()
 				if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte("#!/bin/sh\necho \"sudo: nft: command not found\" >&2\nexit 1\n"), 0o700); err != nil {
@@ -158,6 +158,11 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 			}
 			if tc.noNft && len(logged) > 0 {
 				t.Errorf("no boot block went in, want no warning; logged %q", logged)
+			}
+			calls, _ := os.ReadFile(sudoLog)
+			removed := strings.Contains(string(calls), "coi-boot-coi-open-shell")
+			if wantRemoved := tc.nftFails; removed != wantRemoved {
+				t.Errorf("boot block removed = %v, want %v; sudo calls:\n%s", removed, wantRemoved, calls)
 			}
 		})
 	}

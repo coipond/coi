@@ -157,7 +157,7 @@ func (st *setupState) stopOpenUnisolated(setupErr error) error {
 		return fmt.Errorf("failed to setup network isolation (%w), and failed to stop the container: %v", setupErr, err)
 	}
 	// Without usable nft no boot block went in.
-	if network.NftAvailable() {
+	if network.NftUsable(st.opts.Network.Config) {
 		if err := network.RemoveBootBlockRule(name); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: failed to remove boot block rule for %s: %v", name, err))
 		}
