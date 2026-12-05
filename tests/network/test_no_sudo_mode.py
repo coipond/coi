@@ -8,11 +8,13 @@ sudo. That makes these tests real even on CI runners that DO have blanket sudo:
 the config flag (not the environment) drives the behavior.
 
 Expected behavior:
-- open mode + use_sudo=false  -> runs fine (no privileged rules needed)
+- open mode + use_sudo=false + block_metadata_endpoint=false -> runs fine (no
+  privileged rules needed); with the default block_metadata_endpoint=true it
+  fails (tests/run/run_open_metadata_block_needs_nft.py)
 - restricted/allowlist + use_sudo=false -> fails with a clear, actionable error
   (they cannot be enforced without sudo; no silent downgrade to open)
-- `coi health` reports nft as OK (open) / warning (restricted) — never a hard
-  failure — when use_sudo=false
+- `coi health` reports nft as OK (open without the metadata block) / warning
+  (restricted, open with it) — never a hard failure — when use_sudo=false
 
 `mode = "open"` is sanitized out of an untrusted project .coi/config.toml, so the
 network config is supplied via a trusted $COI_CONFIG file.
@@ -24,6 +26,10 @@ import subprocess
 from pathlib import Path
 
 SENTINEL = "NO_SUDO_OK_7731"
+
+# Open mode blocks the metadata endpoint with nft by default, and refuses to
+# start without it.
+OPEN_NO_SUDO = '[network]\nmode = "open"\nuse_sudo = false\nblock_metadata_endpoint = false\n'
 
 
 def _trusted_config(tmp_path, body):
@@ -47,7 +53,7 @@ def _run(coi_binary, workspace_dir, env, argv, timeout=120):
 
 def test_open_mode_runs_without_sudo(coi_binary, cleanup_containers, workspace_dir, tmp_path):
     """open + use_sudo=false: container runs end-to-end, no sudo needed."""
-    env = _trusted_config(tmp_path, '[network]\nmode = "open"\nuse_sudo = false\n')
+    env = _trusted_config(tmp_path, OPEN_NO_SUDO)
     r = _run(coi_binary, workspace_dir, env, ["echo", SENTINEL])
     assert r.returncode == 0, (
         f"open + use_sudo=false should run without sudo. out={r.stdout} err={r.stderr}"
@@ -108,7 +114,7 @@ def _nft_check_status(coi_binary, env):
 def test_health_open_mode_use_sudo_false_not_failed(coi_binary, tmp_path):
     """`coi health` must not report nft as failed when use_sudo=false + open mode
     (the no-sudoers user gets a clean report). Does not need a container."""
-    env = _trusted_config(tmp_path, '[network]\nmode = "open"\nuse_sudo = false\n')
+    env = _trusted_config(tmp_path, OPEN_NO_SUDO)
     status = _nft_check_status(coi_binary, env)
     assert status == "ok", f"nft check should be OK for open + use_sudo=false, got {status!r}"
 
@@ -117,7 +123,7 @@ def test_health_open_mode_use_sudo_false_fully_clean(coi_binary, tmp_path):
     """The WHOLE `coi health` report must be sudo-clean with use_sudo=false + open:
     no nft/iptables check should fail or nag the user to configure passwordless
     sudo (the feature's promise — not just the nft check)."""
-    env = _trusted_config(tmp_path, '[network]\nmode = "open"\nuse_sudo = false\n')
+    env = _trusted_config(tmp_path, OPEN_NO_SUDO)
     checks = _health_checks(coi_binary, env)
     # The sudo-related checks must not be failed, and must not tell the user to
     # add a passwordless-sudo rule they deliberately declined.
@@ -137,3 +143,12 @@ def test_health_restricted_use_sudo_false_warns_not_fails(coi_binary, tmp_path):
     assert status == "warning", (
         f"nft check should warn (not fail) for restricted + use_sudo=false, got {status!r}"
     )
+
+
+def test_health_open_mode_use_sudo_false_metadata_block_warns(coi_binary, tmp_path):
+    """open + use_sudo=false with the default block_metadata_endpoint cannot
+    start: `coi health` warns (not fails) and points at the setting."""
+    env = _trusted_config(tmp_path, '[network]\nmode = "open"\nuse_sudo = false\n')
+    check = _health_checks(coi_binary, env)["nft"]
+    assert check["status"] == "warning", f"nft check should warn, got {check}"
+    assert "block_metadata_endpoint = false" in check["message"], check

@@ -86,7 +86,7 @@ func TestUserStop_OtherFailureWarns(t *testing.T) {
 const reasonConfig = "config:\n  user.coi.state_reason: user\n  user.coi.state_reason_at: \"2026-11-28T03:00:00Z\"\ndevices: {}\n"
 
 func TestContainerStart_ClearsReason(t *testing.T) {
-	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
 	logPath := fakeIncusCases(t, "coi-abc12345-1", reasonConfig, "RUNNING", "")
 
 	if err := executeArgs(t, "container", "start", "coi-abc12345-1"); err != nil {
