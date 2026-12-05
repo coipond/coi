@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 type tarEntry struct {
@@ -150,5 +152,92 @@ func TestPullDirectoryTar_NonZeroExitFails(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := NewManager("c1").PullDirectoryTar("/home/code/.claude", filepath.Join(t.TempDir(), "x")); err == nil {
 		t.Error("exit 1 from incus must fail the pull")
+	}
+}
+
+// shortTarPullLimits shortens the stall timeout, total limit and progress
+// check of PullDirectoryTar for one test.
+func shortTarPullLimits(t *testing.T, stall, total time.Duration) {
+	t.Helper()
+	origStall, origTotal, origInterval := tarPullStallTimeout, pullTotalLimit, pullProgressInterval
+	tarPullStallTimeout, pullTotalLimit, pullProgressInterval = stall, total, 50*time.Millisecond
+	t.Cleanup(func() {
+		tarPullStallTimeout, pullTotalLimit, pullProgressInterval = origStall, origTotal, origInterval
+	})
+}
+
+// A tar that stops sending (before or after part of the archive) fails the
+// pull after the stall timeout, and nothing lands at the destination.
+func TestPullDirectoryTar_HungTarFails(t *testing.T) {
+	part := buildTar(t, []tarEntry{{name: ".claude/", typ: tar.TypeDir}, {name: ".claude/a", body: "a"}}).Bytes()
+	partFile := filepath.Join(t.TempDir(), "part.tar")
+	if err := os.WriteFile(partFile, part[:1024], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"no output":   "sleep 60; exit 0",
+		"part output": "cat " + partFile + "; exec sleep 60",
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortTarPullLimits(t, 500*time.Millisecond, time.Minute)
+			fakeIncusScript(t, body)
+			dest := filepath.Join(t.TempDir(), "saved")
+
+			start := time.Now()
+			err := NewManager("c1").PullDirectoryTar("/home/code/.claude", dest)
+			if err == nil || !strings.Contains(err.Error(), "no data for") {
+				t.Fatalf("err = %v, want a stall error", err)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("pull took %s, want it stopped after the stall timeout", d)
+			}
+			if _, err := os.Lstat(dest); err == nil {
+				t.Error("a stopped pull must not leave a destination")
+			}
+		})
+	}
+}
+
+// A stream that keeps trickling bytes is stopped at the total limit.
+func TestPullDirectoryTar_TotalLimitFails(t *testing.T) {
+	shortTarPullLimits(t, 5*time.Second, time.Second)
+	fakeIncusScript(t, `while :; do printf '\0'; sleep 0.05; done`)
+	dest := filepath.Join(t.TempDir(), "saved")
+
+	start := time.Now()
+	err := NewManager("c1").PullDirectoryTar("/home/code/.claude", dest)
+	if err == nil || !strings.Contains(err.Error(), "not done after") {
+		t.Fatalf("err = %v, want a total limit error", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("pull took %s, want it stopped after the total limit", d)
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		t.Error("a stopped pull must not leave a destination")
+	}
+}
+
+// A stream the extractor refuses stops the pull at once with the refusal,
+// even when incus keeps the stream open.
+func TestPullDirectoryTar_UnsafeEntryStopsAtOnce(t *testing.T) {
+	shortTarPullLimits(t, 5*time.Second, time.Minute)
+	bad := buildTar(t, []tarEntry{{name: "../x", body: "x"}}).Bytes()
+	badFile := filepath.Join(t.TempDir(), "bad.tar")
+	if err := os.WriteFile(badFile, bad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeIncusScript(t, "cat "+badFile+"; exec sleep 60")
+	dest := filepath.Join(t.TempDir(), "saved")
+
+	start := time.Now()
+	err := NewManager("c1").PullDirectoryTar("/home/code/.claude", dest)
+	if !errors.Is(err, errTarPullUnsafe) {
+		t.Fatalf("err = %v, want the unsafe stream refusal", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("pull took %s, want it stopped before the stall timeout", d)
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		t.Error("a refused pull must not leave a destination")
 	}
 }
