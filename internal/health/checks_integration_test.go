@@ -111,16 +111,16 @@ func TestEvaluateIncusVersion_OldVersion(t *testing.T) {
 			"recommended",
 		},
 		{
-			"7.4 stays StatusOK with the recommended-floor note",
-			"Client version: 7.4\nServer version: 7.4",
+			"7.5 stays StatusOK with the recommended-floor note",
+			"Client version: 7.5\nServer version: 7.5",
 			StatusOK,
-			"7.5+ is recommended",
+			"7.6+ is recommended",
 		},
 		{
-			"7.5.1 passes",
-			"Server version: 7.5.1",
+			"7.6.0 passes",
+			"Server version: 7.6.0",
 			StatusOK,
-			"7.5.1",
+			"7.6.0",
 		},
 		{
 			"single line fallback",
