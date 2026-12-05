@@ -13,11 +13,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// rootHome is the container-relative home of root. A session in an image
+// without the code user runs as root, and coi copies the tool credential
+// files there.
+const rootHome = "root"
+
 // userFiles returns the persistence and credential files of the code user
 // named user, whose creation, modification or replacement (rename over it)
 // raises a threat: shell startup files, authorized_keys, the user crontab and
 // the tool credential files coi copies (credentialPaths, relative to the
-// home).
+// home) in the code user's home and in root's. FileWatcher watches root's
+// shell startup files and authorized_keys.
 func userFiles(user string, credentialPaths []string) []monitoredFile {
 	home := "home/" + user
 	files := []monitoredFile{
@@ -42,12 +48,14 @@ func userFiles(user string, credentialPaths []string) []monitoredFile {
 			writeDesc:  "A process wrote to the code user's crontab, potentially adding a persistent scheduled task",
 		},
 	}
-	for _, p := range credentialPaths {
-		files = append(files, monitoredFile{
-			rel: home + "/" + p, writeLevel: ThreatLevelHigh, category: "credential_access",
-			writeTitle: "Tool credential file modified",
-			writeDesc:  "A process in the container wrote to a tool credential file that coi copies in",
-		})
+	for _, h := range []string{home, rootHome} {
+		for _, p := range credentialPaths {
+			files = append(files, monitoredFile{
+				rel: h + "/" + p, writeLevel: ThreatLevelHigh, category: "credential_access",
+				writeTitle: "Tool credential file modified",
+				writeDesc:  "A process in the container wrote to a tool credential file that coi copies in",
+			})
+		}
 	}
 	return files
 }
@@ -76,34 +84,46 @@ type fanFidEvent struct {
 	name string
 }
 
-// UserFileWatcher watches the code user's persistence and credential files
-// with a FAN_REPORT_DFID_NAME|FAN_REPORT_FID fanotify group. It marks the
-// parent directories, so a file created after the mark pass or replaced by
-// a rename is reported, and each existing file's inode, so a write through
-// a hard link, a write on an fd held open and a truncate are reported too.
-// Each event carries the PID of the writer. A write by a process outside
-// the container (coi's own copy through Incus) is not flagged. Directories
-// that do not exist yet are marked when created in a marked ancestor, and
-// by the 30-second backstop. The 30-second boot grace period of FileWatcher
-// applies too.
+// UserFileWatcher watches the code user's persistence and credential files,
+// and root's credential files, with a FAN_REPORT_DFID_NAME|FAN_REPORT_FID
+// fanotify group. It marks the parent directories, so a file created after
+// the mark pass or replaced by a rename is reported, and each existing
+// file's inode, so a write through a hard link, a write on an fd held open
+// and a truncate are reported too. Each event carries the PID of the
+// writer. A write by a process outside the container (coi's own copy
+// through Incus) is not flagged. Directories that do not exist yet are
+// marked when created in a marked ancestor, and by the 30-second backstop.
+// The 30-second boot grace period of FileWatcher applies too.
 type UserFileWatcher struct {
 	containerName string
 	user          string
 	files         []monitoredFile
+	byRel         map[string]*monitoredFile
+	pathDirs      map[string]bool // every directory above a file
 	onThreat      func(ThreatEvent)
 	onError       func(error)
 }
 
 // NewUserFileWatcher creates a UserFileWatcher for the files of the code
-// user named user in containerName.
+// user named user and root's credential files in containerName.
 func NewUserFileWatcher(containerName, user string, credentialPaths []string, onThreat func(ThreatEvent), onError func(error)) *UserFileWatcher {
-	return &UserFileWatcher{
+	w := &UserFileWatcher{
 		containerName: containerName,
 		user:          user,
 		files:         userFiles(user, credentialPaths),
+		byRel:         make(map[string]*monitoredFile),
+		pathDirs:      make(map[string]bool),
 		onThreat:      onThreat,
 		onError:       onError,
 	}
+	for i := range w.files {
+		f := &w.files[i]
+		w.byRel[f.rel] = f
+		for d := path.Dir(f.rel); d != "." && d != "/"; d = path.Dir(d) {
+			w.pathDirs[d] = true
+		}
+	}
+	return w
 }
 
 // userWatchState is what Run keeps between mark passes: the container's
@@ -347,16 +367,19 @@ func fidKeyOf(p string) (fidKey, error) {
 }
 
 // watchedDirs returns every directory on the path of a watched file, from
-// the home (or /var/spool, for the crontab) down, without duplicates. The
-// parents are marked so a missing directory is marked when created.
+// the home (the code user's or root's, or /var/spool for the crontab) down,
+// without duplicates. The parents are marked so a missing directory is
+// marked when created.
 func (w *UserFileWatcher) watchedDirs() []string {
-	home := "home/" + w.user
+	tops := []string{"home/" + w.user, rootHome}
 	seen := make(map[string]bool)
 	var dirs []string
 	for _, f := range w.files {
-		top := home
-		if !strings.HasPrefix(f.rel, home+"/") {
-			top = "var/spool"
+		top := "var/spool"
+		for _, t := range tops {
+			if strings.HasPrefix(f.rel, t+"/") {
+				top = t
+			}
 		}
 		for d := path.Dir(f.rel); d != "." && d != "/"; d = path.Dir(d) {
 			if !seen[d] {
@@ -374,22 +397,12 @@ func (w *UserFileWatcher) watchedDirs() []string {
 // onWatchedPath reports whether rel is a directory on the path of a watched
 // file.
 func (w *UserFileWatcher) onWatchedPath(rel string) bool {
-	for _, f := range w.files {
-		if strings.HasPrefix(f.rel, rel+"/") {
-			return true
-		}
-	}
-	return false
+	return w.pathDirs[rel]
 }
 
 // file returns the watched file at rel, or nil.
 func (w *UserFileWatcher) file(rel string) *monitoredFile {
-	for i := range w.files {
-		if w.files[i].rel == rel {
-			return &w.files[i]
-		}
-	}
-	return nil
+	return w.byRel[rel]
 }
 
 // fromHost reports whether host process pid runs outside the container's
