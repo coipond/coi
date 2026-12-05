@@ -250,7 +250,7 @@ check_incus() {
         incus_version_output="$(sudo incus version 2>/dev/null || true)"
         echo -e "${GREEN}✓ Incus found: ${incus_version_output}${NC}"
 
-        # Check minimum version (>= 6.1) and recommended version (>= 7.6)
+        # Check minimum version (>= 6.1)
         local server_version
         server_version="$(echo "$incus_version_output" | grep '^Server version:' | cut -d: -f2 | tr -d ' ')"
         if [ -z "$server_version" ]; then

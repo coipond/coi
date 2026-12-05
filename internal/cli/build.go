@@ -53,7 +53,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		return container.IncusNotAvailableError()
 	}
 
-	// Check minimum Incus version; warn below the recommended one
+	// Check minimum Incus version
 	if err := checkIncusVersion(); err != nil {
 		return err
 	}
