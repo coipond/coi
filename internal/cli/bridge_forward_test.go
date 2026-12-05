@@ -101,7 +101,8 @@ func TestIsolateStartedContainer_ContainerBridge(t *testing.T) {
 
 // coi run in open mode installs the metadata reject under
 // block_metadata_endpoint and returns it for teardown; without the setting
-// nothing is installed. When the reject cannot be installed, stderr says so.
+// nothing is installed. When the reject cannot be installed, coi run fails
+// and says why.
 func TestApplyNetworkIsolation_OpenMetadataBlock(t *testing.T) {
 	off := false
 	for _, tc := range []struct {
@@ -110,12 +111,12 @@ func TestApplyNetworkIsolation_OpenMetadataBlock(t *testing.T) {
 		useSudo  *bool
 		nftFails bool
 		reject   bool
-		warning  string
+		fail     string
 	}{
 		{name: "blocked", block: true, reject: true},
 		{name: "not blocked", block: false},
-		{name: "nft script fails", block: true, nftFails: true, warning: "block_metadata_endpoint is not enforced in open mode: nft failed"},
-		{name: "no usable nft", block: true, useSudo: &off, warning: "block_metadata_endpoint is not enforced in open mode: nft is not usable"},
+		{name: "nft script fails", block: true, nftFails: true, fail: "could not add the nft rules"},
+		{name: "no usable nft", block: true, useSudo: &off, fail: "nft is not usable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scriptExit := 0
@@ -131,24 +132,25 @@ func TestApplyNetworkIsolation_OpenMetadataBlock(t *testing.T) {
 			cfg.Network.Mode = config.NetworkModeOpen
 			cfg.Network.BlockMetadataEndpoint = &tc.block
 			cfg.Network.UseSudo = tc.useSudo
-			var nm networkTeardown
-			var err error
-			stderr := captureOutput(t, &os.Stderr, func() {
-				nm, err = (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "coi-open-run")
-			})
+			nm, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "coi-open-run")
+			if tc.fail != "" {
+				if err == nil || nm != nil {
+					t.Fatalf("err = %v, teardown = %v; want an error and no teardown", err, nm != nil)
+				}
+				for _, want := range []string{"cannot block the cloud metadata endpoint", tc.fail, "block_metadata_endpoint = false"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error missing %q:\n%v", want, err)
+					}
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			data, _ := os.ReadFile(sudoLog)
 			reject := strings.Contains(string(data), "ip saddr 10.99.0.5 ip daddr 169.254.0.0/16")
-			if (reject && !tc.nftFails) != tc.reject || (nm != nil) != tc.reject {
+			if reject != tc.reject || (nm != nil) != tc.reject {
 				t.Errorf("metadata reject = %v, teardown = %v, want %v; sudo calls:\n%s", reject, nm != nil, tc.reject, data)
-			}
-			if tc.warning == "" && strings.Contains(stderr, "not enforced") {
-				t.Errorf("unexpected warning: %q", stderr)
-			}
-			if tc.warning != "" && !strings.Contains(stderr, tc.warning) {
-				t.Errorf("stderr = %q, want %q", stderr, tc.warning)
 			}
 		})
 	}

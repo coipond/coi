@@ -869,10 +869,9 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		}
 		var block *network.OpenMetadataBlock
 		if config.BoolVal(networkConfig.BlockMetadataEndpoint) {
-			var warnings []string
-			block, warnings = network.ApplyOpenMetadataBlock(&networkConfig, containerName)
-			for _, w := range warnings {
-				fmt.Fprintln(os.Stderr, w)
+			var err error
+			if block, err = network.ApplyOpenMetadataBlock(&networkConfig, containerName); err != nil {
+				return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 			}
 		}
 		network.RecordPolicy(stderrLogFn, containerName, &networkConfig, block != nil)

@@ -365,9 +365,10 @@ setup_nft_sudoers() {
 
     # Ask before adding a passwordless-sudo rule (a security-relevant change).
     # It is what lets Coi apply network isolation (restricted/allowlist modes)
-    # without a password prompt; declining leaves open mode working.
+    # without a password prompt; declining leaves open mode working only with
+    # block_metadata_endpoint = false.
     if ! user_agrees "  Configure passwordless sudo for nft — needed for network isolation? [Y/n]: "; then
-        echo -e "${YELLOW}⚠ Skipped: without passwordless nft, restricted/allowlist network modes won't work (open mode still does).${NC}"
+        echo -e "${YELLOW}⚠ Skipped: without passwordless nft, restricted/allowlist network modes won't work, and open mode needs block_metadata_endpoint = false.${NC}"
         echo -e "   Enable later: ${BLUE}coi health --fix${NC}"
         return
     fi
@@ -389,7 +390,7 @@ check_nft() {
         echo -e "${YELLOW}⚠ nft not found${NC}"
         echo ""
         echo "  Network isolation (restricted/allowlist modes) requires nftables."
-        echo "  Without it, you can still use open mode."
+        echo "  Without it, you can still use open mode with block_metadata_endpoint = false."
         echo ""
 
         if [ "$NONINTERACTIVE" = "1" ]; then

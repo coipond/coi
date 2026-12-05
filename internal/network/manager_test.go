@@ -459,18 +459,19 @@ func TestApplyOpenRules_MetadataBlock(t *testing.T) {
 	}
 }
 
-// Open mode's header says whether metadata is blocked; with no usable nft
-// the block is not enforced, and the session log and MetadataUnenforced say so.
-func TestSetupForContainer_OpenMetadataLog(t *testing.T) {
+// Open mode's header says whether metadata is blocked. With no usable nft,
+// open mode fails under block_metadata_endpoint and keeps the boot block;
+// without it, it starts.
+func TestSetupForContainer_OpenMetadataNoNft(t *testing.T) {
 	on, off := true, false
 	prev := SudoEnabled()
 	SetSudoAllowed(false)
 	t.Cleanup(func() { SetSudoAllowed(prev) })
 	for _, tc := range []struct {
-		name       string
-		block      *bool
-		header     string
-		unenforced bool
+		name   string
+		block  *bool
+		header string
+		fails  bool
 	}{
 		{"blocked", &on, "Network mode: open (only cloud metadata endpoints blocked)", true},
 		{"not blocked", &off, "Network mode: open (no restrictions)", false},
@@ -478,18 +479,17 @@ func TestSetupForContainer_OpenMetadataLog(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sl := logger.New("open-log", t.TempDir())
 			m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: tc.block, UseSudo: &off}, sl)
-			if err := m.SetupForContainer(t.Context(), "c1"); err != nil {
-				t.Fatal(err)
-			}
+			err := m.SetupForContainer(t.Context(), "c1")
 			_ = sl.Close()
 			out, _ := os.ReadFile(sl.OutPath())
-			errOut, _ := os.ReadFile(sl.ErrPath())
 			if !strings.Contains(string(out), tc.header) {
 				t.Errorf("log missing %q; got %q", tc.header, out)
 			}
-			warned := strings.Contains(string(errOut), "block_metadata_endpoint is not enforced in open mode")
-			if warned != tc.unenforced || m.MetadataUnenforced() != tc.unenforced {
-				t.Errorf("warned=%v MetadataUnenforced=%v, want %v; stderr log %q", warned, m.MetadataUnenforced(), tc.unenforced, errOut)
+			if (err != nil) != tc.fails {
+				t.Fatalf("err = %v, want failure %v", err, tc.fails)
+			}
+			if tc.fails && !strings.Contains(err.Error(), errNftNotUsable) {
+				t.Errorf("error does not say why: %v", err)
 			}
 		})
 	}
@@ -502,8 +502,8 @@ func TestApplyOpenRules_FallbackKeepsMetadataBlock(t *testing.T) {
 
 	on := true
 	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, logger.NewDiscard())
-	if !m.applyOpenRules("10.0.0.2") {
-		t.Fatal("fallback reported failure")
+	if err := m.applyOpenRules("10.0.0.2"); err != nil {
+		t.Fatalf("fallback failed: %v", err)
 	}
 	calls := readCalls(t, logPath)
 	reject := strings.Index(calls, "ip daddr 169.254.0.0/16 meta l4proto tcp reject")
@@ -513,27 +513,27 @@ func TestApplyOpenRules_FallbackKeepsMetadataBlock(t *testing.T) {
 	}
 }
 
-// When open mode's nft rules fail, the metadata block is not enforced:
-// MetadataUnenforced is true and the session log warns.
+// When open mode's nft rules fail under block_metadata_endpoint, setup fails
+// with the reason and keeps the boot block.
 func TestSetupForContainer_OpenMetadataRulesFail(t *testing.T) {
-	fakeNftSudoFailing(t, nftFakeFailures{list: true, script: true})
+	logPath := fakeNftSudoFailing(t, nftFakeFailures{list: true, script: true})
 	fakeIncusInstance(t, "coi-rules-fail", "10.0.0.9")
 
 	on := true
-	sl := logger.New("open-fail-log", t.TempDir())
-	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, sl)
-	if err := m.SetupForContainer(t.Context(), "coi-rules-fail"); err != nil {
-		t.Fatal(err)
-	}
-	_ = sl.Close()
-	errOut, _ := os.ReadFile(sl.ErrPath())
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, logger.NewDiscard())
+	err := m.SetupForContainer(t.Context(), "coi-rules-fail")
 	if m.containerIP != "10.0.0.9" {
 		t.Fatalf("container IP = %q: the fake incus was not used", m.containerIP)
 	}
-	if !m.MetadataUnenforced() {
-		t.Error("MetadataUnenforced = false, want true when the rules failed")
+	if err == nil {
+		t.Fatal("SetupForContainer succeeded, want an error when the rules failed")
 	}
-	if !strings.Contains(string(errOut), "block_metadata_endpoint is not enforced in open mode") {
-		t.Errorf("stderr log missing the warning: %q", errOut)
+	for _, want := range []string{"cannot block the cloud metadata endpoint", "could not add the nft rules", "block_metadata_endpoint = false"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q:\n%v", want, err)
+		}
+	}
+	if calls := readCalls(t, logPath); strings.Contains(calls, "coi-boot-coi-rules-fail") {
+		t.Errorf("the boot block must stay on failure, got:\n%s", calls)
 	}
 }
