@@ -98,6 +98,8 @@ type UserFileWatcher struct {
 	containerName string
 	user          string
 	files         []monitoredFile
+	byRel         map[string]*monitoredFile // files by rel
+	pathDirs      map[string]bool           // every directory above a file
 	onThreat      func(ThreatEvent)
 	onError       func(error)
 }
@@ -105,13 +107,23 @@ type UserFileWatcher struct {
 // NewUserFileWatcher creates a UserFileWatcher for the files of the code
 // user named user in containerName.
 func NewUserFileWatcher(containerName, user string, credentialPaths []string, onThreat func(ThreatEvent), onError func(error)) *UserFileWatcher {
-	return &UserFileWatcher{
+	w := &UserFileWatcher{
 		containerName: containerName,
 		user:          user,
 		files:         userFiles(user, credentialPaths),
+		byRel:         make(map[string]*monitoredFile),
+		pathDirs:      make(map[string]bool),
 		onThreat:      onThreat,
 		onError:       onError,
 	}
+	for i := range w.files {
+		f := &w.files[i]
+		w.byRel[f.rel] = f
+		for d := path.Dir(f.rel); d != "." && d != "/"; d = path.Dir(d) {
+			w.pathDirs[d] = true
+		}
+	}
+	return w
 }
 
 // userWatchState is what Run keeps between mark passes: the container's
@@ -385,22 +397,12 @@ func (w *UserFileWatcher) watchedDirs() []string {
 // onWatchedPath reports whether rel is a directory on the path of a watched
 // file.
 func (w *UserFileWatcher) onWatchedPath(rel string) bool {
-	for _, f := range w.files {
-		if strings.HasPrefix(f.rel, rel+"/") {
-			return true
-		}
-	}
-	return false
+	return w.pathDirs[rel]
 }
 
 // file returns the watched file at rel, or nil.
 func (w *UserFileWatcher) file(rel string) *monitoredFile {
-	for i := range w.files {
-		if w.files[i].rel == rel {
-			return &w.files[i]
-		}
-	}
-	return nil
+	return w.byRel[rel]
 }
 
 // fromHost reports whether host process pid runs outside the container's
