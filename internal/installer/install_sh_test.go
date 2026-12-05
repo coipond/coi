@@ -1518,55 +1518,77 @@ func TestInstallSh_InstallSudoersDropin_FindsVisudoOffPath(t *testing.T) {
 }
 
 // download_binary checks the binary against the release checksums.txt and
-// installs it only on a match; a mismatch, a missing checksums.txt or no line
-// for the asset stops the install with a clear error.
+// installs it only on a match; a mismatch, a missing checksums.txt, no line for
+// the asset, a failed binary download or no hash tool stops the install with
+// its own error. PATH holds only the tools each case names, so the shasum
+// fallback and the wget branch of fetch_file run too.
 func TestInstallSh_DownloadBinary_VerifiesChecksum(t *testing.T) {
 	script := installShPath(t)
+	const (
+		zeros     = "0000000000000000000000000000000000000000000000000000000000000000"
+		goodLine  = "$(sha256sum < \"$RELEASE_DIR/coi-linux-amd64\" | cut -d' ' -f1)  coi-linux-amd64"
+		releaseDL = "https://github.com/coipond/coi/releases/latest/download/"
+	)
 	tests := []struct {
 		name      string
-		checksums string
+		tools     string // download and hash tools on PATH
+		checksums string // checksums.txt line; empty: no checksums.txt
+		noBinary  bool
 		wantOK    bool
 		wantMsg   string
 	}{
+		{name: "match", tools: "curl sha256sum", checksums: goodLine, wantOK: true},
 		{
-			name:      "match",
-			checksums: "$(sha256sum < \"$RELEASE_DIR/coi-linux-amd64\" | cut -d' ' -f1)  coi-linux-amd64",
-			wantOK:    true,
-			wantMsg:   "Checksum verified",
+			name: "mismatch", tools: "curl sha256sum", checksums: zeros + "  coi-linux-amd64",
+			wantMsg: "Checksum mismatch for coi-linux-amd64",
 		},
 		{
-			name:      "mismatch",
-			checksums: strings.Repeat("0", 64) + "  coi-linux-amd64",
-			wantMsg:   "Checksum mismatch for coi-linux-amd64",
+			name: "no line for asset", tools: "curl sha256sum", checksums: zeros + "  coi-linux-arm64",
+			wantMsg: "No checksum for coi-linux-amd64 in checksums.txt",
 		},
 		{
-			name:      "no line for asset",
-			checksums: strings.Repeat("0", 64) + "  coi-linux-arm64",
-			wantMsg:   "No checksum for coi-linux-amd64 in checksums.txt",
+			name: "missing checksums.txt", tools: "curl sha256sum",
+			wantMsg: "Could not download " + releaseDL + "checksums.txt",
 		},
 		{
-			name:    "missing checksums.txt",
-			wantMsg: "Could not download https://github.com/coipond/coi/releases/latest/download/checksums.txt",
+			name: "binary download fails", tools: "curl sha256sum", checksums: goodLine, noBinary: true,
+			wantMsg: "Could not download " + releaseDL + "coi-linux-amd64",
+		},
+		{name: "shasum fallback match", tools: "curl shasum", checksums: goodLine, wantOK: true},
+		{
+			name: "no hash tool", tools: "curl", checksums: goodLine,
+			wantMsg: "Neither sha256sum nor shasum found",
+		},
+		{name: "wget match", tools: "wget sha256sum", checksums: goodLine, wantOK: true},
+		{
+			name: "wget missing checksums.txt", tools: "wget sha256sum",
+			wantMsg: "Could not download " + releaseDL + "checksums.txt",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeChecksums := ""
+			setup := ""
 			if tt.checksums != "" {
-				writeChecksums = `echo "` + tt.checksums + `" > "$RELEASE_DIR/checksums.txt"`
+				setup += `echo "` + tt.checksums + `" > "$RELEASE_DIR/checksums.txt"` + "\n"
+			}
+			if tt.noBinary {
+				setup += `rm "$RELEASE_DIR/coi-linux-amd64"` + "\n"
 			}
 			snippet := `
 		export RELEASE_DIR="` + dir + `/release" INSTALL_DIR="` + dir + `/bin"
-		mkdir -p "$RELEASE_DIR" "$INSTALL_DIR" "` + dir + `/fake"
+		fake="` + dir + `/fake"
+		mkdir -p "$RELEASE_DIR" "$INSTALL_DIR" "$fake"
 		echo "coi binary" > "$RELEASE_DIR/coi-linux-amd64"
-		` + writeChecksums + `
-		# curl shim: serve release assets from RELEASE_DIR by URL basename.
-		cat > "` + dir + `/fake/curl" <<'STUB'
+		` + setup + `
+		for tool in mktemp rm chmod cp; do ln -s "$(command -v $tool)" "$fake/$tool"; done
+		# curl and wget shims: serve release assets from RELEASE_DIR by URL
+		# basename; the output file follows -o (curl) or -O (wget).
+		cat > "$fake/fetch" <<'STUB'
 #!/bin/bash
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o) dest="$2"; shift 2 ;;
+    -o|-O) dest="$2"; shift 2 ;;
     -*) shift ;;
     *)  url="$1"; shift ;;
   esac
@@ -1574,30 +1596,46 @@ done
 [ -f "$RELEASE_DIR/${url##*/}" ] || exit 22
 cp "$RELEASE_DIR/${url##*/}" "$dest"
 STUB
-		chmod +x "` + dir + `/fake/curl"
-		export PATH="` + dir + `/fake:$PATH"
+		chmod +x "$fake/fetch"
+		for tool in ` + tt.tools + `; do
+			case "$tool" in
+				curl|wget) ln -s "$fake/fetch" "$fake/$tool" ;;
+				sha256sum) ln -s "$(command -v sha256sum)" "$fake/sha256sum" ;;
+				shasum)
+					printf '#!/bin/bash\n[ "$1 $2" = "-a 256" ] || exit 2\nexec %s "$3"\n' \
+						"$(command -v sha256sum)" > "$fake/shasum"
+					chmod +x "$fake/shasum" ;;
+			esac
+		done
 		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
 		grant_immutable_capability() { :; }
 		OS=linux ARCH=amd64
+		PATH="$fake"
 		download_binary
 		echo "===DONE==="
 	`
 			out, _, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
-			if !strings.Contains(out, tt.wantMsg) {
-				t.Errorf("expected %q; out:\n%s", tt.wantMsg, out)
-			}
 			_, statErr := os.Stat(filepath.Join(dir, "bin", "coi"))
 			if tt.wantOK {
-				if code != 0 || !strings.Contains(out, "===DONE===") || statErr != nil {
-					t.Errorf("expected install; exit %d, stat %v; out:\n%s", code, statErr, out)
+				if code != 0 || !strings.Contains(out, "Checksum verified") ||
+					!strings.Contains(out, "===DONE===") || statErr != nil {
+					t.Errorf("expected verified install; exit %d, stat %v; out:\n%s", code, statErr, out)
 				}
 				return
+			}
+			if !strings.Contains(out, tt.wantMsg) {
+				t.Errorf("expected %q; out:\n%s", tt.wantMsg, out)
 			}
 			if code == 0 || strings.Contains(out, "===DONE===") {
 				t.Errorf("expected install to stop; exit %d; out:\n%s", code, out)
 			}
 			if statErr == nil {
 				t.Errorf("binary installed despite failed verification; out:\n%s", out)
+			}
+			for _, other := range []string{"Checksum mismatch", "No checksum for", "Could not download", "Neither sha256sum", "Checksum verified"} {
+				if !strings.HasPrefix(tt.wantMsg, other) && strings.Contains(out, other) {
+					t.Errorf("unexpected %q after %q; out:\n%s", other, tt.wantMsg, out)
+				}
 			}
 		})
 	}
