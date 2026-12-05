@@ -14,15 +14,16 @@ const (
 	MinIncusVersionMinor = 1
 
 	// RecommendedIncusVersionMajor and RecommendedIncusVersionMinor give the
-	// version below which `coi health` adds a recommendation note to the
+	// version below which `coi shell`, `coi run` and `coi build` print a
+	// warning at startup and `coi health` adds a recommendation note to the
 	// incus check, which stays OK-status (exit code unchanged; nothing
-	// refuses to run): Incus releases carry container-manager and isolation
-	// fixes that stable distributions backport late or never, so running far
-	// behind the current release means known-fixed issues stay live. Bump
-	// this occasionally alongside dependency updates.
+	// refuses to run): Incus releases carry security fixes that stable
+	// distributions backport late or never, so running behind the
+	// recommended release means known-fixed issues stay live. install.sh
+	// repeats this version. Bump both alongside Incus security releases.
 	RecommendedIncusVersionMajor = 7
 	// RecommendedIncusVersionMinor is the recommended Incus minor version.
-	RecommendedIncusVersionMinor = 5
+	RecommendedIncusVersionMinor = 6
 )
 
 // IncusVersion represents a parsed Incus version
@@ -106,30 +107,48 @@ func MeetsRecommendedVersion(v *IncusVersion) bool {
 	return false
 }
 
-// CheckMinimumVersion checks the running Incus server version and returns an error
-// if it is below the minimum required version. Returns nil if the version is OK or
-// cannot be determined (graceful degradation).
-func CheckMinimumVersion() error {
+// CheckIncusVersion checks the running Incus server version. It returns an
+// error if the version is below the minimum required version, and a warning
+// (empty when none) if it is below the recommended version. A version that
+// cannot be determined passes with no warning (graceful degradation).
+func CheckIncusVersion() (warning string, err error) {
 	output, err := IncusOutput("version")
 	if err != nil {
-		return nil // Can't get version, don't block
+		return "", nil // Can't get version, don't block
 	}
 
 	versionStr, err := ExtractServerVersion(output)
 	if err != nil {
-		return nil
+		return "", nil
 	}
 
 	v, err := ParseIncusVersion(versionStr)
 	if err != nil {
-		return nil
+		return "", nil
 	}
 
 	if !MeetsMinimumVersion(v) {
-		return fmt.Errorf("%s", FormatMinVersionError(v))
+		return "", fmt.Errorf("%s", FormatMinVersionError(v))
 	}
 
-	return nil
+	if !MeetsRecommendedVersion(v) {
+		return FormatRecommendedVersionWarning(v), nil
+	}
+
+	return "", nil
+}
+
+// FormatRecommendedVersionWarning returns the startup warning for users whose
+// Incus works but is older than the recommended version.
+func FormatRecommendedVersionWarning(v *IncusVersion) string {
+	return fmt.Sprintf(
+		"WARNING: Incus %s is older than the recommended %d.%d, "+
+			"which includes security fixes. Coi still runs on it. "+
+			"Please upgrade Incus to %d.%d or newer, for example from the "+
+			"Zabbly repository: https://github.com/zabbly/incus",
+		v.Raw, RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,
+		RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,
+	)
 }
 
 // FormatMinVersionError returns an actionable error message for users with old Incus versions

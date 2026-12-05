@@ -1244,6 +1244,53 @@ STUB
 	}
 }
 
+// check_incus: an Incus at or above the 6.1 minimum but below 7.6 gets a
+// recommendation note with the upgrade hint and the installer continues; 7.6+
+// gets none.
+func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
+	script := installShPath(t)
+	run := func(version string) (string, string, int) {
+		snippet := `
+			tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+			cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1 $2" = "incus version" ] && printf 'Client version: %s\nServer version: %s\n' "$INCUS_VER" "$INCUS_VER"
+exit 0
+STUB
+			chmod +x "$tmpdir/sudo"
+			export PATH="$tmpdir:$PATH"
+			source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+			check_incus
+			echo "===RC=$?==="
+		`
+		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "INCUS_VER="+version)
+	}
+
+	for _, version := range []string{"6.1", "7.5.1"} {
+		out, stderr, code := run(version)
+		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
+		}
+		if !strings.Contains(out, "Incus "+version+" works, but 7.6 or newer is recommended (security fixes)") {
+			t.Errorf("%s: expected the recommendation note; out:\n%s", version, out)
+		}
+		if !strings.Contains(out, "https://github.com/zabbly/incus") {
+			t.Errorf("%s: expected the upgrade hint; out:\n%s", version, out)
+		}
+	}
+
+	for _, version := range []string{"7.6.0", "8.0"} {
+		out, stderr, code := run(version)
+		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
+		}
+		if strings.Contains(out, "recommended") {
+			t.Errorf("%s: no recommendation note expected; out:\n%s", version, out)
+		}
+	}
+}
+
 // check_group: with consent (COI_ASSUME_YES in non-interactive), a user not in
 // the group is added via usermod; declining prints the manual instruction.
 func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
