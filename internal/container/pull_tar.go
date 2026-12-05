@@ -2,6 +2,7 @@ package container
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/coipond/coi/internal/timing"
 )
@@ -19,6 +22,10 @@ const (
 	maxTarPullBytes   int64 = 8 << 30 // 8 GiB of file content
 	maxTarPullEntries       = 500_000
 )
+
+// tarPullStallTimeout is how long the tar stream of PullDirectoryTar may
+// deliver no bytes before the pull is stopped.
+var tarPullStallTimeout = 15 * time.Second
 
 // errTarPullUnsafe marks a stream the extractor refused (path escape, limit).
 var errTarPullUnsafe = errors.New("unsafe tar stream")
@@ -35,6 +42,9 @@ var errTarPullUnsafe = errors.New("unsafe tar stream")
 // total size and entry count are capped. Extraction goes to a temp directory
 // first, so a failed pull never leaves a partial tree at localPath. Like
 // PullDirectory, it refuses an existing localPath.
+//
+// A stream that delivers no bytes for tarPullStallTimeout, or is not done
+// after pullTotalLimit, is stopped and the pull fails.
 func (m *Manager) PullDirectoryTar(containerPath, localPath string) error {
 	if _, err := os.Lstat(localPath); err == nil {
 		return fmt.Errorf("destination %q already exists; remove it or choose another name", localPath)
@@ -62,24 +72,55 @@ func (m *Manager) PullDirectoryTar(containerPath, localPath string) error {
 	argv := buildIncusCommand("exec", m.ContainerName, "--", "sh", "-c",
 		`tar --hard-dereference -C "$1" -cf - "$2"; rc=$?; [ "$rc" -eq 1 ] && rc=0; exit "$rc"`,
 		"coi-tar-pull", parent, base)
-	cmd := execIncusCommand(argv)
+	ctx, cancel := context.WithTimeout(context.Background(), pullTotalLimit)
+	defer cancel()
+	cmd := execIncusCommandContext(ctx, argv)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
 	stop := timing.Start(timing.CatIncus, "exec tar -c "+clean)
 	defer stop()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	extractErr := extractTarStrict(stdout, tempDir, base)
+	waitDone := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		_ = pw.CloseWithError(err)
+		waitDone <- err
+	}()
+	stream := &progressReader{r: pr}
+	stream.touch()
+	stall := tarPullStallTimeout
+	var stalled atomic.Bool
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		watchTarStall(ctx, stream, stall, func() {
+			stalled.Store(true)
+			cancel()
+		})
+	}()
+
+	extractErr := extractTarStrict(stream, tempDir, base)
 	if extractErr != nil {
-		_ = cmd.Process.Kill()
-		_, _ = io.Copy(io.Discard, stdout)
+		cancel()
+		_ = pr.CloseWithError(extractErr)
+	} else {
+		// The end-of-archive padding follows the last entry.
+		_, _ = io.Copy(io.Discard, stream)
 	}
-	waitErr := cmd.Wait()
+	waitErr := <-waitDone
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	cancel()
+	<-watchDone
+	if stalled.Load() {
+		return fmt.Errorf("tar pull of %s: no data for %s", clean, stall)
+	}
+	if timedOut {
+		return fmt.Errorf("tar pull of %s: not done after %s", clean, pullTotalLimit)
+	}
 	if extractErr != nil {
 		return fmt.Errorf("tar pull of %s: %w", clean, extractErr)
 	}
@@ -93,6 +134,42 @@ func (m *Manager) PullDirectoryTar(containerPath, localPath string) error {
 		return fmt.Errorf("tar pull of %s: no directory in stream", clean)
 	}
 	return os.Rename(pulled, localPath)
+}
+
+// progressReader records when its reader last delivered bytes.
+type progressReader struct {
+	r    io.Reader
+	last atomic.Int64
+}
+
+// Read reads from the wrapped reader and records any progress.
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.touch()
+	}
+	return n, err
+}
+
+// touch records progress now.
+func (p *progressReader) touch() { p.last.Store(time.Now().UnixNano()) }
+
+// watchTarStall calls onStall once r has delivered no bytes for stall. It
+// returns when ctx is done.
+func watchTarStall(ctx context.Context, r *progressReader, stall time.Duration, onStall func()) {
+	ticker := time.NewTicker(pullProgressInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if time.Since(time.Unix(0, r.last.Load())) > stall {
+				onStall()
+				return
+			}
+		}
+	}
 }
 
 // extractTarStrict extracts r into dir, accepting only directories and regular

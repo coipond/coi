@@ -623,8 +623,9 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 }
 
 // fallbackPullStallTimeout is how long the file pull fallback of a session
-// save may make no progress before it skips the entry it is stuck on, so a
-// container-planted FIFO cannot hang the host-side coi.
+// save, or a tool data copy (copyContainerDataDir), may make no progress
+// before it skips the entry it is stuck on, so a FIFO in the container dir
+// cannot hang the host-side coi.
 var fallbackPullStallTimeout = 15 * time.Second
 
 // pullConfigDir is the file pull fallback of a session save. It prefers the
