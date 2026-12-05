@@ -345,3 +345,18 @@ func TestPhaseReconcileExisting_LeftoverCreationUnknownIsNotSaved(t *testing.T) 
 	}
 	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
 }
+
+func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenCreationUnknown(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}
+
+	err := reconcileStoppedLeftover(sessions, "abc", mgr)
+	if err == nil || !strings.Contains(err.Error(), "leaving it in place") || !strings.Contains(err.Error(), "incus query failed") {
+		t.Fatalf("err = %v, want a failed save that keeps the container", err)
+	}
+	if len(mgr.calls) != 0 {
+		t.Errorf("calls = %v, want no pull and no delete", mgr.calls)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
+}

@@ -225,8 +225,9 @@ func (st *setupState) phasePreflightPorts(_ context.Context) (Teardown, error) {
 // Incus created the container: a session whose setup failed writes no
 // metadata, and a session resumed on another slot names that slot, so an
 // older session on the slot never owns a later container. When the owner is
-// the resumed session, a failed save keeps the container and fails the
-// launch; for any other owner the launch goes on and the failure is logged.
+// the resumed session, a failed save or an unreadable creation time keeps
+// the container and fails the launch; for any other owner the launch goes on
+// and the failure is logged.
 func (st *setupState) saveStoppedLeftover() error {
 	if st.opts.SessionsDir == "" || st.opts.Tool == nil {
 		return nil
@@ -236,8 +237,13 @@ func (st *setupState) saveStoppedLeftover() error {
 	if owner == "" || ownerTool.ConfigDirName() == "" {
 		return nil
 	}
+	sessionsDir := GetSessionsDir(baseDir, ownerTool)
+	resumed := sessionsDir == st.opts.SessionsDir && owner == st.opts.ResumeFromID
 	created, err := leftoverCreatedAt(st.result.Manager)
 	if err != nil {
+		if resumed {
+			return st.leftoverSaveError(fmt.Errorf("failed to read when it was created: %w", err))
+		}
 		st.logLeftover(fmt.Sprintf("Could not read when stopped container %s was created (%v), so session %s may not own it: deleting it unsaved",
 			st.result.ContainerName, err, owner))
 		return nil
@@ -247,8 +253,6 @@ func (st *setupState) saveStoppedLeftover() error {
 			st.result.ContainerName, owner))
 		return nil
 	}
-	sessionsDir := GetSessionsDir(baseDir, ownerTool)
-	resumed := sessionsDir == st.opts.SessionsDir && owner == st.opts.ResumeFromID
 	if resumed {
 		st.opts.Logger("Found stopped leftover container of the resumed session, saving its session data first...")
 	} else {
@@ -259,13 +263,19 @@ func (st *setupState) saveStoppedLeftover() error {
 		return nil
 	}
 	if resumed {
-		return fmt.Errorf("failed to save session data from stopped container %s, leaving it in place (retry, or delete it with 'coi kill %s' to resume from the older saved copy): %w",
-			st.result.ContainerName, st.result.ContainerName, err)
+		return st.leftoverSaveError(err)
 	}
 	msg := fmt.Sprintf("Warning: failed to save session data of session %s from stopped container %s before deleting it (%v): the conversation since its last saved copy is lost",
 		owner, st.result.ContainerName, err)
 	st.logLeftover(msg)
 	return nil
+}
+
+// leftoverSaveError is the launch error when the resumed session's stopped
+// leftover cannot be saved: the container is kept.
+func (st *setupState) leftoverSaveError(err error) error {
+	return fmt.Errorf("failed to save session data from stopped container %s, leaving it in place (retry, or delete it with 'coi kill %s' to resume from the older saved copy): %w",
+		st.result.ContainerName, st.result.ContainerName, err)
 }
 
 // leftoverCreatedAt returns when Incus created the container of mgr.
