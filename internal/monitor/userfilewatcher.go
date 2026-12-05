@@ -98,14 +98,14 @@ type UserFileWatcher struct {
 	containerName string
 	user          string
 	files         []monitoredFile
-	byRel         map[string]*monitoredFile // files by rel
-	pathDirs      map[string]bool           // every directory above a file
+	byRel         map[string]*monitoredFile
+	pathDirs      map[string]bool // every directory above a file
 	onThreat      func(ThreatEvent)
 	onError       func(error)
 }
 
 // NewUserFileWatcher creates a UserFileWatcher for the files of the code
-// user named user in containerName.
+// user named user and root's credential files in containerName.
 func NewUserFileWatcher(containerName, user string, credentialPaths []string, onThreat func(ThreatEvent), onError func(error)) *UserFileWatcher {
 	w := &UserFileWatcher{
 		containerName: containerName,
