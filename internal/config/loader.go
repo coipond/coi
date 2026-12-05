@@ -122,7 +122,7 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		}
 	}
 
-	// Inject the built-in profiles; a user profile of the same name overrides one.
+	// Inject the built-in profiles; a trusted profile of the same name overrides one.
 	for name, synthesize := range builtinProfiles {
 		if ref, pending := cfg.pendingProfiles[name]; pending {
 			builtin := synthesize(cfg)
@@ -846,7 +846,10 @@ func loadProfileDirectories(cfg *Config, configDir string, trusted bool) error {
 // returns the names it recorded, in directory order.
 //
 // A name already recorded or loaded from another location is an error when
-// both locations hold a config.toml. Only such a clash costs a stat.
+// both locations hold a config.toml. In an untrusted location (the project), a
+// built-in profile's name with a config.toml is an error too: only a trusted
+// location may replace a built-in. Only these two cases cost a stat: the
+// clash, and an untrusted directory with a built-in name.
 func indexProfileDirectory(cfg *Config, configDir string, trusted bool) ([]string, error) {
 	profilesDir := filepath.Join(configDir, "profiles")
 	entries, err := os.ReadDir(profilesDir)
@@ -863,7 +866,6 @@ func indexProfileDirectory(cfg *Config, configDir string, trusted bool) ([]strin
 		profileName := entry.Name()
 		ref := pendingProfile{dir: filepath.Join(profilesDir, profileName), trusted: trusted}
 
-		// Only a trusted location may replace a built-in profile.
 		if !trusted && IsBuiltinProfile(profileName) && profileFileExists(ref.configPath()) {
 			return nil, builtinProfileNameError(profileName, ref.configPath())
 		}

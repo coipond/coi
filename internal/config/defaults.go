@@ -80,7 +80,7 @@ var builtinProfiles = map[string]func(*Config) ProfileConfig{
 }
 
 // IsBuiltinProfile reports whether coi provides a profile of this name itself,
-// also when a user profile of that name replaces it.
+// also when a trusted profile of that name replaces it.
 func IsBuiltinProfile(name string) bool {
 	_, ok := builtinProfiles[name]
 	return ok
@@ -157,7 +157,8 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 //
 // Unlike the "default" profile this is a FIXED baseline, not a clone of the
 // user's resolved config: it sets only the hardened overrides and lets every
-// other field fall through. It can be overridden by a same-named disk profile.
+// other field fall through. A same-named profile in a trusted location
+// replaces it; one in the project fails the load.
 //
 // Limitation: profile merges are additive for slice fields, so it cannot
 // *subtract* a globally-configured forward_env, nor force protections back on if

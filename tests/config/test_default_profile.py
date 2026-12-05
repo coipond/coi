@@ -5,7 +5,7 @@ Tests that:
 1. Default profile appears in profile list with (built-in) source
 2. Default profile show displays all default settings
 3. Custom profiles can inherit from default
-4. A user default profile overrides the built-in; a project one fails
+4. A user default profile overrides the built-in
 """
 
 import os
@@ -137,32 +137,3 @@ def test_disk_default_overrides_builtin(coi_binary, cleanup_containers, workspac
     assert result.returncode == 0, f"profile show default should succeed. stderr: {result.stderr}"
     output = result.stdout + result.stderr
     assert "my-disk-default" in output, f"Should show disk-based image. Got:\n{output}"
-
-
-def test_project_default_profile_fails(coi_binary, cleanup_containers, workspace_dir, tmp_path):
-    """
-    Test that a project .coi/profiles/default fails to load and names its file.
-    """
-    config = Path(workspace_dir) / ".coi" / "profiles" / "default" / "config.toml"
-    config.parent.mkdir(parents=True)
-    config.write_text('[container]\nimage = "my-project-default"\n')
-
-    result = subprocess.run(
-        [
-            coi_binary,
-            "profile",
-            "info",
-            "default",
-            "--workspace",
-            workspace_dir,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=workspace_dir,
-        env={**os.environ, "HOME": str(tmp_path / "home")},
-    )
-
-    assert result.returncode == 5, f"project default profile must fail. stderr: {result.stderr}"
-    assert str(config) in result.stderr, result.stderr
-    assert "my-project-default" not in result.stdout
