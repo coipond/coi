@@ -14,7 +14,7 @@
 
 ### Bug Fixes
 
-- [Bug Fix] **`coi shell` saves a stopped leftover container's session before removing it (#1204)** — also without `--resume` or when resuming another session: the leftover's latest turns go to the session that ran in it, of any tool. If that save fails, coi warns, writes the failure to the session log, removes the container and goes on with the launch. A leftover created after the newest save that names it (its own session never saved) is still removed unsaved.
+- [Bug Fix] **`coi shell` saves a stopped leftover container's session before removing it (#1204)** — also without `--resume` or when resuming another session: the leftover's latest turns go to the session that ran in it, of any tool. If that save fails, coi warns, writes the failure to the session log, removes the container and goes on with the launch. A leftover created after the newest save that names it (its own session failed to set up, or was resumed on another slot) is still removed unsaved, with a log line.
 
 ## 0.18.0 (2026-12-04)
 

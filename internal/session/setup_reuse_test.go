@@ -83,8 +83,8 @@ type stoppedLeftoverFake struct {
 
 func (f *stoppedLeftoverFake) CreatedAt() (time.Time, error) { return f.created, f.createdErr }
 
-// leftoverCreatedAt reads the creation time of the real manager too.
-var _ interface{ CreatedAt() (time.Time, error) } = (*container.Manager)(nil)
+// The real manager must satisfy creationTimeReader, or no leftover is saved.
+var _ creationTimeReader = (*container.Manager)(nil)
 
 func (f *stoppedLeftoverFake) Exists() (bool, error)  { return true, nil }
 func (f *stoppedLeftoverFake) Running() (bool, error) { return false, nil }

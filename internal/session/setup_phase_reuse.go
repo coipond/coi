@@ -278,9 +278,14 @@ func (st *setupState) leftoverSaveError(err error) error {
 		st.result.ContainerName, st.result.ContainerName, err)
 }
 
+// creationTimeReader reads when Incus created a container.
+type creationTimeReader interface {
+	CreatedAt() (time.Time, error)
+}
+
 // leftoverCreatedAt returns when Incus created the container of mgr.
 func leftoverCreatedAt(mgr container.ContainerManager) (time.Time, error) {
-	c, ok := mgr.(interface{ CreatedAt() (time.Time, error) })
+	c, ok := mgr.(creationTimeReader)
 	if !ok {
 		return time.Time{}, fmt.Errorf("creation time not available")
 	}

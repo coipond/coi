@@ -16,23 +16,18 @@ Flow:
   session 1's saved copy on the host must hold NEW
 """
 
-import os
-import signal
-import subprocess
 from pathlib import Path
-
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
     child_output,
     exec_in,
     incus_status,
+    kill_coi_and_stop_container,
     poweroff_and_wait,
     session_for_container,
     spawn_coi,
     wait_for_container_ready,
-    wait_for_container_stopped,
     wait_for_prompt,
 )
 
@@ -58,20 +53,7 @@ def test_new_session_saves_stopped_leftover(coi_binary, cleanup_containers, work
         user=1000,
     )
     assert rc == 0, f"writing NEW inside the container should succeed: {out}"
-    os.kill(child.pid, signal.SIGKILL)
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-    child.close(force=True)
-    subprocess.run(
-        ["incus", "stop", container_name, "--force"],
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    stopped, _ = wait_for_container_stopped(coi_binary, container_name, timeout=60)
-    assert stopped and incus_status(container_name) == "STOPPED", (
+    assert kill_coi_and_stop_container(child, container_name), (
         f"container {container_name} should be left Stopped, got {incus_status(container_name)!r}"
     )
     saved = SESSIONS_DIR / owner / ".claude" / SENTINEL
