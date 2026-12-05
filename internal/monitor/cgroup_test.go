@@ -225,7 +225,7 @@ func TestGetInitPIDViaIncusTimesOut(t *testing.T) {
 	}
 }
 
-func TestCgroupPIDs_WalksNestedCgroups(t *testing.T) {
+func TestCgroupTaskIDs_WalksNestedCgroups(t *testing.T) {
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "system.slice", "docker-abc.scope")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
@@ -237,7 +237,7 @@ func TestCgroupPIDs_WalksNestedCgroups(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nested, "cgroup.procs"), []byte("300\n301\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pids, err := cgroupPIDs(dir, cgroupProcs)
+	pids, err := cgroupTaskIDs(dir, cgroupProcs)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestCgroupPIDs_WalksNestedCgroups(t *testing.T) {
 	}
 }
 
-func TestCgroupPIDs_ReadsThreadList(t *testing.T) {
+func TestCgroupTaskIDs_ReadsThreadList(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte("100\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestCgroupPIDs_ReadsThreadList(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cgroup.threads"), []byte("100\n101\n102\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tids, err := cgroupPIDs(dir, cgroupThreads)
+	tids, err := cgroupTaskIDs(dir, cgroupThreads)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -274,7 +274,7 @@ func fakeCgroupRoot(t *testing.T) string {
 	return cgroupRoot
 }
 
-func TestContainerPIDs_InitPIDFromWalk(t *testing.T) {
+func TestContainerTaskIDs_InitPIDFromWalk(t *testing.T) {
 	root := fakeCgroupRoot(t)
 	called := filepath.Join(t.TempDir(), "called")
 	fakeDfIncus(t, "touch "+called+"; exit 1")
@@ -289,7 +289,7 @@ func TestContainerPIDs_InitPIDFromWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	initPID, pids, err := containerPIDs(t.Context(), "c1", cgroupProcs)
+	initPID, pids, err := containerTaskIDs(t.Context(), "c1", cgroupProcs)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -302,14 +302,14 @@ func TestContainerPIDs_InitPIDFromWalk(t *testing.T) {
 	}
 }
 
-func TestContainerPIDs_IncusFallbackWhenWalkFindsNone(t *testing.T) {
+func TestContainerTaskIDs_IncusFallbackWhenWalkFindsNone(t *testing.T) {
 	root := fakeCgroupRoot(t)
 	if err := os.MkdirAll(filepath.Join(root, "lxc.payload.c1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fakeDfIncus(t, `echo "PID: 4242"`)
 
-	initPID, pids, err := containerPIDs(t.Context(), "c1", cgroupProcs)
+	initPID, pids, err := containerTaskIDs(t.Context(), "c1", cgroupProcs)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -27,7 +27,7 @@ func GetCgroupPath(ctx context.Context, containerName string) (string, error) {
 }
 
 // GetContainerInitPID returns the host PID of the container's init process.
-// It takes the lowest PID of the container's cgroup tree (containerPIDs),
+// It takes the lowest PID of the container's cgroup tree (containerTaskIDs),
 // which requires no subprocess, and falls back to parsing `incus info` output
 // only when the tree holds no PIDs.
 //
@@ -36,7 +36,7 @@ func GetCgroupPath(ctx context.Context, containerName string) (string, error) {
 // GetCgroupPath's own fallback (findCgroupPathViaIncus) called back into
 // GetContainerInitPID.
 func GetContainerInitPID(ctx context.Context, containerName string) (int, error) {
-	pid, _, err := containerPIDs(ctx, containerName, cgroupProcs)
+	pid, _, err := containerTaskIDs(ctx, containerName, cgroupProcs)
 	return pid, err
 }
 
@@ -109,16 +109,16 @@ const (
 	cgroupThreads cgroupTaskList = "cgroup.threads"
 )
 
-// containerPIDs returns the container's init PID and the host PIDs (or TIDs,
-// with cgroupThreads) in its cgroup tree from one walk of the first
-// well-known cgroup path that holds any. In cgroup v2 the container init process is started first and therefore
-// has the lowest host PID in the tree. Systemd-based containers move PID 1
-// into init.scope, so the walk covers the full tree rather than only the root
-// cgroup.procs. With no PIDs there, pids is nil and the init PID comes from
-// incus info.
-func containerPIDs(ctx context.Context, containerName string, list cgroupTaskList) (initPID int, pids []int, err error) {
+// containerTaskIDs returns the container's init PID and the host task IDs in
+// list (PIDs or TIDs) of its cgroup tree from one walk of the first
+// well-known cgroup path that holds any. In cgroup v2 the container init
+// process is started first and therefore has the lowest host PID in the tree.
+// Systemd-based containers move PID 1 into init.scope, so the walk covers the
+// full tree rather than only the root cgroup. With no IDs there, ids is nil
+// and the init PID comes from incus info.
+func containerTaskIDs(ctx context.Context, containerName string, list cgroupTaskList) (initPID int, ids []int, err error) {
 	for _, cgroupPath := range wellKnownCgroupPaths(containerName) {
-		if found, err := cgroupPIDs(cgroupPath, list); err == nil && len(found) > 0 {
+		if found, err := cgroupTaskIDs(cgroupPath, list); err == nil && len(found) > 0 {
 			return slices.Min(found), found, nil
 		}
 	}
@@ -126,21 +126,21 @@ func containerPIDs(ctx context.Context, containerName string, list cgroupTaskLis
 	return initPID, nil, err
 }
 
-// pidCgroupPIDs returns the PIDs (or TIDs, with cgroupThreads) in the cgroup
+// pidCgroupTaskIDs returns the task IDs in list (PIDs or TIDs) of the cgroup
 // tree of host pid (its systemd scope stripped), for a container outside the
 // well-known cgroup paths. nil when the cgroup cannot be read.
-func pidCgroupPIDs(pid int, list cgroupTaskList) []int {
+func pidCgroupTaskIDs(pid int, list cgroupTaskList) []int {
 	path, err := cgroupPathOfPID(pid)
 	if err != nil {
 		return nil
 	}
-	pids, _ := cgroupPIDs(stripSystemdScopeSuffix(path), list)
-	return pids
+	ids, _ := cgroupTaskIDs(stripSystemdScopeSuffix(path), list)
+	return ids
 }
 
-// cgroupPIDs returns the IDs in every list file under cgroupPath.
-func cgroupPIDs(cgroupPath string, list cgroupTaskList) ([]int, error) {
-	var pids []int
+// cgroupTaskIDs returns the task IDs in every list file under cgroupPath.
+func cgroupTaskIDs(cgroupPath string, list cgroupTaskList) ([]int, error) {
+	var ids []int
 	err := filepath.WalkDir(cgroupPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Name() != string(list) {
 			return nil
@@ -150,15 +150,15 @@ func cgroupPIDs(cgroupPath string, list cgroupTaskList) ([]int, error) {
 			return nil
 		}
 		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-			pid, err := strconv.Atoi(strings.TrimSpace(line))
-			if err != nil || pid <= 0 {
+			id, err := strconv.Atoi(strings.TrimSpace(line))
+			if err != nil || id <= 0 {
 				continue
 			}
-			pids = append(pids, pid)
+			ids = append(ids, id)
 		}
 		return nil
 	})
-	return pids, err
+	return ids, err
 }
 
 // parseInitPIDFromIncusInfo extracts the container init PID from `incus info`

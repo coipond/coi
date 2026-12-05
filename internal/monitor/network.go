@@ -14,13 +14,14 @@ import (
 	"github.com/coipond/coi/internal/config"
 )
 
-// CollectNetworkStats collects network statistics and flags suspicious connections.
-// It attempts to read /proc/<container-init-pid>/net/tcp[6] from the host so the
-// data is scoped to the container's network namespace, plus the tables of the
-// network namespace of every other thread in the container (nested Docker,
-// unshare -n, setns). If PID resolution or the namespaced reads fail, it falls back to
-// host /proc/net/tcp[6] filtered by containerIP (best-effort; requires a
-// non-empty containerIP to avoid returning all host connections).
+// CollectNetworkStats collects network statistics and flags suspicious
+// connections. It attempts to read /proc/<container-init-pid>/net/tcp[6] from
+// the host so the data is scoped to the container's network namespace, plus
+// the tables of the network namespace of every other thread in the container
+// (nested Docker, unshare -n, setns). If PID resolution or the namespaced
+// reads fail, it falls back to host /proc/net/tcp[6] filtered by containerIP
+// (best-effort; requires a non-empty containerIP to avoid returning all host
+// connections).
 func CollectNetworkStats(ctx context.Context, containerName, containerIP string, mode config.NetworkMode, allowedCIDRs []string, permitted, portPermitted PermittedDestinationFunc, gateway func() string) (NetworkStats, error) {
 	connections, pid, err := parseConnections(ctx, containerName, containerIP)
 	if err != nil {
@@ -64,7 +65,7 @@ func CollectNetworkStats(ctx context.Context, containerName, containerIP string,
 // or when the namespaced paths cannot be read. The returned PID is the one
 // whose namespaced paths were read, or 0 for the host fallback.
 func parseConnections(ctx context.Context, containerName, containerIP string) ([]Connection, int, error) {
-	pid, tids, pidErr := containerPIDs(ctx, containerName, cgroupThreads)
+	pid, tids, pidErr := containerTaskIDs(ctx, containerName, cgroupThreads)
 	if pidErr != nil && ctx.Err() != nil {
 		return nil, 0, ctx.Err()
 	}
@@ -73,7 +74,7 @@ func parseConnections(ctx context.Context, containerName, containerIP string) ([
 		// Prefer namespaced paths scoped to the container's network namespace.
 		if connections, ok := netnsConnections(pid); ok {
 			if tids == nil {
-				tids = pidCgroupPIDs(pid, cgroupThreads)
+				tids = pidCgroupTaskIDs(pid, cgroupThreads)
 			}
 			nested := nestedNetnsConnections(pid, tids)
 			return append(connections, nested...), pid, nil
