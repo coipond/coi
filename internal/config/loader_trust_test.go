@@ -469,7 +469,10 @@ func TestLoadProfileDirectories_UntrustedStripsContext(t *testing.T) {
 	if cfg.ProfileContextFile != "" {
 		t.Errorf("no context file may reach the container, got %q", cfg.ProfileContextFile)
 	}
-	if want := "WARNING: ignoring 'context' in project config " + cfgPath; !strings.Contains(string(out), want) {
+	if want := "WARNING: ignoring 'context' in project profile " + cfgPath; !strings.Contains(string(out), want) {
+		t.Errorf("stderr = %q, want it to contain %q", out, want)
+	}
+	if want := "Move it to a profile under ~/.coi/profiles"; !strings.Contains(string(out), want) {
 		t.Errorf("stderr = %q, want it to contain %q", out, want)
 	}
 	if _, ok := refusedSettings(t, cfg)["context"]; !ok {
