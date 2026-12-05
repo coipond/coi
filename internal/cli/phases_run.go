@@ -117,12 +117,8 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			if !container.Available() {
 				return nil, container.IncusNotAvailableError()
 			}
-			versionWarning, err := container.CheckIncusVersion()
-			if err != nil {
+			if err := checkIncusVersion(); err != nil {
 				return nil, err
-			}
-			if versionWarning != "" {
-				fmt.Fprintf(os.Stderr, "%s\n", versionWarning)
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
 				fmt.Fprintf(os.Stderr, "%s\n", warning)

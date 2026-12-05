@@ -54,12 +54,8 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Check minimum Incus version; warn below the recommended one
-	versionWarning, err := container.CheckIncusVersion()
-	if err != nil {
+	if err := checkIncusVersion(); err != nil {
 		return err
-	}
-	if versionWarning != "" {
-		fmt.Fprintf(os.Stderr, "%s\n", versionWarning)
 	}
 
 	// Warn if kernel is too old (non-blocking)

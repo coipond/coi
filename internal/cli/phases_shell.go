@@ -138,24 +138,13 @@ func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase 
 			s.useTmux = a.cfg.Shell.TmuxEnabled()
 
 			// Both are independent incus round trips: run them side by side.
-			type versionResult struct {
-				warning string
-				err     error
-			}
-			versionCh := make(chan versionResult, 1)
-			go func() {
-				warning, err := container.CheckIncusVersion()
-				versionCh <- versionResult{warning, err}
-			}()
+			versionErr := make(chan error, 1)
+			go func() { versionErr <- checkIncusVersion() }()
 			if !container.Available() {
 				return nil, container.IncusNotAvailableError()
 			}
-			version := <-versionCh
-			if version.err != nil {
-				return nil, version.err
-			}
-			if version.warning != "" {
-				fmt.Fprintf(os.Stderr, "%s\n", version.warning)
+			if err := <-versionErr; err != nil {
+				return nil, err
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
 				fmt.Fprintf(os.Stderr, "%s\n", warning)
