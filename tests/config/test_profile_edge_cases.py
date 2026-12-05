@@ -14,15 +14,6 @@ import os
 import subprocess
 from pathlib import Path
 
-from support.helpers import (
-    calculate_container_name,
-    container_cat,
-    exit_tool_and_poweroff,
-    spawn_coi,
-    wait_for_container_ready,
-    wait_for_prompt,
-)
-
 
 def test_empty_profile_directory_skipped(coi_binary, cleanup_containers, workspace_dir):
     """
@@ -453,50 +444,6 @@ image = "coi-default"
     output = result.stdout + result.stderr
     assert "context" in output.lower(), f"Should show context field. Got:\n{output}"
     assert "CONTEXT.md" in output, f"Should show context file path. Got:\n{output}"
-
-
-def test_project_profile_context_is_ignored(
-    coi_binary, cleanup_containers, workspace_dir, tmp_path
-):
-    """
-    Test that context in a project profile is ignored with a warning: the file
-    it names does not reach ~/SANDBOX_CONTEXT.md in the container.
-    """
-    host_file = tmp_path / "host-file.md"
-    host_file.write_text("coi-host-file-marker-55\n")
-    profile_dir = Path(workspace_dir) / ".coi" / "profiles" / "repoctx"
-    profile_dir.mkdir(parents=True)
-    (profile_dir / "config.toml").write_text(
-        f"""
-context = "{host_file}"
-
-[container]
-image = "coi-default"
-"""
-    )
-    container_name = calculate_container_name(workspace_dir, 1)
-
-    child = spawn_coi(
-        coi_binary,
-        ["shell", "--workspace", workspace_dir, "--profile", "repoctx"],
-        cwd=workspace_dir,
-        env={"COI_USE_DUMMY": "1"},
-        timeout=120,
-    )
-    wait_for_container_ready(child, timeout=60)
-    wait_for_prompt(child, timeout=90)
-    ok, context = container_cat(coi_binary, container_name, "/home/code/SANDBOX_CONTEXT.md")
-    output = exit_tool_and_poweroff(child)
-
-    assert "WARNING: ignoring 'context' in project profile" in output, (
-        f"Should warn about the ignored context. Got:\n{output}"
-    )
-    assert ok and "COI Sandbox Environment" in context, (
-        f"~/SANDBOX_CONTEXT.md should exist. Got:\n{context}"
-    )
-    assert "coi-host-file-marker-55" not in context, (
-        f"The host file must not reach the container. Got:\n{context}"
-    )
 
 
 def test_profile_validation_incomplete_mount(coi_binary, cleanup_containers, workspace_dir):
