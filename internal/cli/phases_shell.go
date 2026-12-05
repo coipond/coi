@@ -129,7 +129,7 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 
 // validateEnvPhase determines the effective tmux mode ([shell.tmux] enabled,
 // default true) and verifies that Incus is available and at the minimum
-// required version.
+// required version, warning below the recommended one.
 func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "validate-env",
@@ -138,13 +138,24 @@ func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase 
 			s.useTmux = a.cfg.Shell.TmuxEnabled()
 
 			// Both are independent incus round trips: run them side by side.
-			versionErr := make(chan error, 1)
-			go func() { versionErr <- container.CheckMinimumVersion() }()
+			type versionResult struct {
+				warning string
+				err     error
+			}
+			versionCh := make(chan versionResult, 1)
+			go func() {
+				warning, err := container.CheckIncusVersion()
+				versionCh <- versionResult{warning, err}
+			}()
 			if !container.Available() {
 				return nil, container.IncusNotAvailableError()
 			}
-			if err := <-versionErr; err != nil {
-				return nil, err
+			version := <-versionCh
+			if version.err != nil {
+				return nil, version.err
+			}
+			if version.warning != "" {
+				fmt.Fprintf(os.Stderr, "%s\n", version.warning)
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
 				fmt.Fprintf(os.Stderr, "%s\n", warning)
