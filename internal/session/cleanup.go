@@ -325,6 +325,8 @@ func Cleanup(opts CleanupOptions) error {
 		return nil
 	}
 
+	reportLearnedNetwork(opts)
+
 	// `coi persist` may have converted the session since launch: the
 	// container key decides whether it is kept and what the metadata records.
 	persistent := opts.Persistent

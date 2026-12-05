@@ -126,7 +126,7 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 	if st.opts.Network.Config != nil {
 		// phaseEnsureBridge covered the default profile's bridge; a reused
 		// container can be on another network.
-		if m := st.opts.Network.Config.Mode; m != "" && m != config.NetworkModeOpen {
+		if m := st.opts.Network.Config.Mode; m != "" && !m.IsOpen() {
 			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(st.result.ContainerName); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
 			} else if changed {

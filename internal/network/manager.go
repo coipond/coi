@@ -110,7 +110,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 
 	// Handle different network modes
 	switch m.config.Mode {
-	case config.NetworkModeOpen:
+	case config.NetworkModeOpen, config.NetworkModeLearn:
 		blockMetadata := config.BoolVal(m.config.BlockMetadataEndpoint)
 		if blockMetadata {
 			m.logger.Println("Network mode: open (only cloud metadata endpoints blocked)")
@@ -351,8 +351,20 @@ func (m *Manager) applyOpenRules(ip string) bool {
 		m.logger.Errorf("Warning: failed to ensure base rules: %v", err)
 	}
 	blockMetadata := config.BoolVal(m.config.BlockMetadataEndpoint)
+	openCmds, openTexts := openModeCmds(ip, blockMetadata), openModeRuleTexts(ip, blockMetadata)
+	learn := m.config.Mode == config.NetworkModeLearn
+	if learn {
+		openCmds, openTexts = withLearnCmds(openCmds, ip), withLearnText(openTexts, ip)
+	}
 	rules, err := forwardRulesWithComment("coi-" + ip)
-	if err == nil && ruleTextsEqual(rules, openModeRuleTexts(ip, blockMetadata)) {
+	if err == nil && ruleTextsEqual(rules, openTexts) {
+		if learn {
+			// A reused container: this session learns from an empty set.
+			if _, err := runNFTCommand("flush", "set", "ip", "coi", learnSetName(ip)); err != nil {
+				m.logger.Errorf("Warning: could not clear the learn mode set: %v", err)
+			}
+			return true
+		}
 		m.purgeStaleSideStateForIP(ip)
 		return true // already in place (a reused container): nothing to do
 	}
@@ -363,14 +375,14 @@ func (m *Manager) applyOpenRules(ip string) bool {
 		m.prepareContainer(m.containerName)
 	}
 	if err == nil {
-		cmds := append(deleteChainRuleCmds("forward", rules), openModeCmds(ip, blockMetadata)...)
+		cmds := append(deleteChainRuleCmds("forward", rules), openCmds...)
 		if runNFTScript(cmds) == nil {
 			m.purgeStaleSideStateForIP(ip)
 			return true
 		}
 	}
 	m.purgeStaleRulesForIP(ip)
-	if err := runNFTScript(openModeCmds(ip, blockMetadata)); err != nil {
+	if err := runNFTScript(openCmds); err != nil {
 		m.logger.Errorf("Warning: could not add open mode rules: %v", err)
 		return false
 	}
@@ -381,7 +393,7 @@ func (m *Manager) applyOpenRules(ip string) bool {
 // block_metadata_endpoint without its reject (no usable nft, no container IP,
 // or the rules failed), so the grants report does not claim the block.
 func (m *Manager) MetadataUnenforced() bool {
-	return m.config.Mode == config.NetworkModeOpen && config.BoolVal(m.config.BlockMetadataEndpoint) && !m.metadataBlocked
+	return m.config.Mode.IsOpen() && config.BoolVal(m.config.BlockMetadataEndpoint) && !m.metadataBlocked
 }
 
 // ruleTextsEqual reports whether rules are, in order, exactly texts.
@@ -480,6 +492,9 @@ func (m *Manager) teardownRulesAtomically(containerName string) bool {
 		return false
 	}
 	m.purgeStaleSideStateForIP(ip)
+	if m.config.Mode == config.NetworkModeLearn {
+		removeLearnSet(ip)
+	}
 	return true
 }
 
@@ -972,7 +987,7 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 	}
 
 	// For open mode, also clean up the rules applyOpenRules created
-	if m.config.Mode == config.NetworkModeOpen {
+	if m.config.Mode.IsOpen() {
 		if !NftUsable(m.config) && m.iptablesBridgeName == "" {
 			return nil // No nft and no iptables fallback, no rules to clean up
 		}
@@ -1009,6 +1024,10 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 		} else {
 			m.logger.Printf("nft rules removed for container %s", containerName)
 		}
+	}
+
+	if m.config.Mode == config.NetworkModeLearn {
+		removeLearnSet(m.containerIP)
 	}
 
 	// Remove the host-side IPv6 egress block (idempotent — only present for

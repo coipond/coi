@@ -54,7 +54,7 @@
 # code_user = "code"
 
 [network]
-# mode = "restricted"            # restricted | open | allowlist
+# mode = "restricted"            # restricted | open | allowlist | learn
 # block_private_networks = true  # block RFC1918 / 100.64.0.0/10 from the container
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode
 # allow_local_network_access = false

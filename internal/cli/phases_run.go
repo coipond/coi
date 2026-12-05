@@ -318,7 +318,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				// (shell parity), and pre-seed an IPv4-only networkd config so the link
 				// reaches "configured" and systemd-networkd-wait-online does not hang
 				// (#548). Non-fatal. Open mode opts into unrestricted egress.
-				if m := a.cfg.Network.Mode; m != "" && m != config.NetworkModeOpen {
+				if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
 					if err := container.DisableIPv6AtBoot(s.containerName); err != nil {
 						logFn(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
 					}
@@ -465,7 +465,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// (applyNetworkIsolation's open path, also ApplyOpenMetadataBlock),
 			// so installing one there would strand the container with no
 			// network. Fail closed.
-			if m := a.cfg.Network.Mode; m != "" && m != config.NetworkModeOpen {
+			if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
 				if err := network.ApplyBootBlockRule(s.containerName); err != nil {
 					return teardown, fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
 				}
@@ -635,6 +635,15 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 				return nil, nil
 			}
 			teardown := func() {
+				if lm, ok := nm.(*network.Manager); ok {
+					text, err := lm.ReportLearned("")
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "Warning: network learn mode: %v\n", err)
+					}
+					if text != "" {
+						fmt.Fprintf(os.Stderr, "\n%s\n", text)
+					}
+				}
 				// Use a fresh background context for teardown: the run context
 				// may already be cancelled (SIGINT), but we must still remove
 				// the nftables rules before the container is deleted.
