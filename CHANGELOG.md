@@ -12,6 +12,10 @@
 - [Breaking] **Host tool configs that run without a prompt are read-only in the container when present** — pre-commit, lefthook, MCP (`.mcp.json`), Gemini, Cursor hooks, JetBrains (`.idea/`), dev container, npm, yarn, pnpm, irb, pry and mise files that exist at session start can no longer be edited from inside the container, and in-container `git checkout` or `pull` cannot update a tracked one: change it on the host, or opt out with `writable_paths` in `~/.coi/config.toml`. An absent one can still be created.
 - [Breaking] **The audit log holds policy records, also without monitoring** — `jq 'select(.id != null)'` on `~/.coi/audit/<container>.jsonl` selected only threat events; it now also selects policy records: add `and .category != "policy"`. `coi audit <container>` for a container coi set up without monitoring failed with `no audit log found`; it now prints the container's policy records.
 
+### Bug Fixes
+
+- [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
+
 ## 0.18.0 (2026-12-04)
 
 ### Features

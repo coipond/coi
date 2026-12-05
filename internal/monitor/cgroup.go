@@ -36,7 +36,7 @@ func GetCgroupPath(ctx context.Context, containerName string) (string, error) {
 // GetCgroupPath's own fallback (findCgroupPathViaIncus) called back into
 // GetContainerInitPID.
 func GetContainerInitPID(ctx context.Context, containerName string) (int, error) {
-	pid, _, err := containerPIDs(ctx, containerName)
+	pid, _, err := containerPIDs(ctx, containerName, cgroupProcs)
 	return pid, err
 }
 
@@ -98,16 +98,27 @@ func wellKnownCgroupPaths(containerName string) []string {
 	}
 }
 
-// containerPIDs returns the container's init PID and the host PIDs in its
-// cgroup tree from one walk of the first well-known cgroup path that holds
-// any. In cgroup v2 the container init process is started first and therefore
+// cgroupTaskList names the file of a cgroup that lists its tasks.
+type cgroupTaskList string
+
+const (
+	// cgroupProcs lists the PIDs of the processes in a cgroup.
+	cgroupProcs cgroupTaskList = "cgroup.procs"
+	// cgroupThreads lists the TIDs of all threads in a cgroup; the TID of
+	// a thread group leader is its PID.
+	cgroupThreads cgroupTaskList = "cgroup.threads"
+)
+
+// containerPIDs returns the container's init PID and the host PIDs (or TIDs,
+// with cgroupThreads) in its cgroup tree from one walk of the first
+// well-known cgroup path that holds any. In cgroup v2 the container init process is started first and therefore
 // has the lowest host PID in the tree. Systemd-based containers move PID 1
 // into init.scope, so the walk covers the full tree rather than only the root
 // cgroup.procs. With no PIDs there, pids is nil and the init PID comes from
 // incus info.
-func containerPIDs(ctx context.Context, containerName string) (initPID int, pids []int, err error) {
+func containerPIDs(ctx context.Context, containerName string, list cgroupTaskList) (initPID int, pids []int, err error) {
 	for _, cgroupPath := range wellKnownCgroupPaths(containerName) {
-		if found, err := cgroupPIDs(cgroupPath); err == nil && len(found) > 0 {
+		if found, err := cgroupPIDs(cgroupPath, list); err == nil && len(found) > 0 {
 			return slices.Min(found), found, nil
 		}
 	}
@@ -115,23 +126,23 @@ func containerPIDs(ctx context.Context, containerName string) (initPID int, pids
 	return initPID, nil, err
 }
 
-// pidCgroupPIDs returns the PIDs in the cgroup tree of host pid (its
-// systemd scope stripped), for a container outside the well-known cgroup
-// paths. nil when the cgroup cannot be read.
-func pidCgroupPIDs(pid int) []int {
+// pidCgroupPIDs returns the PIDs (or TIDs, with cgroupThreads) in the cgroup
+// tree of host pid (its systemd scope stripped), for a container outside the
+// well-known cgroup paths. nil when the cgroup cannot be read.
+func pidCgroupPIDs(pid int, list cgroupTaskList) []int {
 	path, err := cgroupPathOfPID(pid)
 	if err != nil {
 		return nil
 	}
-	pids, _ := cgroupPIDs(stripSystemdScopeSuffix(path))
+	pids, _ := cgroupPIDs(stripSystemdScopeSuffix(path), list)
 	return pids
 }
 
-// cgroupPIDs returns the PIDs in every cgroup.procs file under cgroupPath.
-func cgroupPIDs(cgroupPath string) ([]int, error) {
+// cgroupPIDs returns the IDs in every list file under cgroupPath.
+func cgroupPIDs(cgroupPath string, list cgroupTaskList) ([]int, error) {
 	var pids []int
 	err := filepath.WalkDir(cgroupPath, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Name() != "cgroup.procs" {
+		if err != nil || d.IsDir() || d.Name() != string(list) {
 			return nil
 		}
 		data, err := os.ReadFile(path) //nolint:gosec // path is under /sys/fs/cgroup, a kernel-managed vfs where symlink TOCTOU is not possible

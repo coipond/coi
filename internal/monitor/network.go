@@ -17,8 +17,8 @@ import (
 // CollectNetworkStats collects network statistics and flags suspicious connections.
 // It attempts to read /proc/<container-init-pid>/net/tcp[6] from the host so the
 // data is scoped to the container's network namespace, plus the tables of the
-// network namespace of every other process in the container (nested Docker,
-// unshare -n). If PID resolution or the namespaced reads fail, it falls back to
+// network namespace of every other thread in the container (nested Docker,
+// unshare -n, setns). If PID resolution or the namespaced reads fail, it falls back to
 // host /proc/net/tcp[6] filtered by containerIP (best-effort; requires a
 // non-empty containerIP to avoid returning all host connections).
 func CollectNetworkStats(ctx context.Context, containerName, containerIP string, mode config.NetworkMode, allowedCIDRs []string, permitted, portPermitted PermittedDestinationFunc, gateway func() string) (NetworkStats, error) {
@@ -59,12 +59,12 @@ func CollectNetworkStats(ctx context.Context, containerName, containerIP string,
 
 // parseConnections reads the container's /proc/net/tcp[6] via the host-side
 // namespaced path /proc/<container-init-pid>/net/tcp[6], plus the tables of
-// the network namespace of every other process in the container. Falls back
+// the network namespace of every other thread in the container. Falls back
 // to the host's /proc/net/tcp + containerIP filter when PID resolution fails
 // or when the namespaced paths cannot be read. The returned PID is the one
 // whose namespaced paths were read, or 0 for the host fallback.
 func parseConnections(ctx context.Context, containerName, containerIP string) ([]Connection, int, error) {
-	pid, pids, pidErr := containerPIDs(ctx, containerName)
+	pid, tids, pidErr := containerPIDs(ctx, containerName, cgroupThreads)
 	if pidErr != nil && ctx.Err() != nil {
 		return nil, 0, ctx.Err()
 	}
@@ -72,10 +72,10 @@ func parseConnections(ctx context.Context, containerName, containerIP string) ([
 	if pid > 0 {
 		// Prefer namespaced paths scoped to the container's network namespace.
 		if connections, ok := netnsConnections(pid); ok {
-			if pids == nil {
-				pids = pidCgroupPIDs(pid)
+			if tids == nil {
+				tids = pidCgroupPIDs(pid, cgroupThreads)
 			}
-			nested := nestedNetnsConnections(pid, pids)
+			nested := nestedNetnsConnections(pid, tids)
 			return append(connections, nested...), pid, nil
 		}
 		// Namespaced paths unreadable — fall through to host fallback below.
@@ -131,23 +131,25 @@ func netnsConnections(pid int) (connections []Connection, ok bool) {
 	return connections, ok
 }
 
-// nestedNetnsConnections reads the tables of each network namespace of pids
-// (nested Docker, unshare -n) other than the one of initPID, once per
-// namespace. A pid whose namespace cannot be identified is skipped.
-func nestedNetnsConnections(initPID int, pids []int) []Connection {
+// nestedNetnsConnections reads the tables of each network namespace of tids
+// (nested Docker, unshare -n, setns) other than the one of initPID, once per
+// namespace. /proc/<tid>/net is the namespace of that thread, while
+// /proc/<pid>/net is only the one of the thread group leader. A thread whose
+// namespace cannot be identified (it exited) is skipped.
+func nestedNetnsConnections(initPID int, tids []int) []Connection {
 	initKey, ok := netnsKey(initPID)
 	if !ok {
 		return nil
 	}
 	seen := map[uint64]bool{initKey: true}
 	var connections []Connection
-	for _, pid := range pids {
-		key, ok := netnsKey(pid)
+	for _, tid := range tids {
+		key, ok := netnsKey(tid)
 		if !ok || seen[key] {
 			continue
 		}
 		seen[key] = true
-		conns, _ := netnsConnections(pid)
+		conns, _ := netnsConnections(tid)
 		connections = append(connections, conns...)
 	}
 	return connections
