@@ -421,7 +421,7 @@ install_binary() {
 }
 
 # Download a URL to a file with curl or wget. Returns non-zero on failure.
-fetch_file() {
+download_file() {
     local url="$1"
     local dest="$2"
 
@@ -505,13 +505,13 @@ download_binary() {
     binary_path="${tmp_dir}/${BINARY_NAME}"
     checksums_path="${tmp_dir}/checksums.txt"
 
-    if ! fetch_file "${release_url}/${asset}" "$binary_path"; then
+    if ! download_file "${release_url}/${asset}" "$binary_path"; then
         echo -e "${RED}✗ Could not download ${release_url}/${asset}${NC}"
         exit 1
     fi
 
     echo -e "${BLUE}→ Verifying checksum...${NC}"
-    if ! fetch_file "${release_url}/checksums.txt" "$checksums_path"; then
+    if ! download_file "${release_url}/checksums.txt" "$checksums_path"; then
         echo -e "${RED}✗ Could not download ${release_url}/checksums.txt${NC}"
         echo "  Not installing an unverified binary."
         exit 1

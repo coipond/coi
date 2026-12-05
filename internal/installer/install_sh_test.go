@@ -1521,7 +1521,7 @@ func TestInstallSh_InstallSudoersDropin_FindsVisudoOffPath(t *testing.T) {
 // installs it only on a match; a mismatch, a missing checksums.txt, no line for
 // the asset, a failed binary download or no hash tool stops the install with
 // its own error. PATH holds only the tools each case names, so the shasum
-// fallback and the wget branch of fetch_file run too.
+// fallback and the wget branch of download_file run too.
 func TestInstallSh_DownloadBinary_VerifiesChecksum(t *testing.T) {
 	script := installShPath(t)
 	const (
@@ -1583,7 +1583,7 @@ func TestInstallSh_DownloadBinary_VerifiesChecksum(t *testing.T) {
 		` + setup + `
 		for tool in mktemp rm chmod cp; do ln -s "$(command -v $tool)" "$fake/$tool"; done
 		# curl and wget shims: serve release assets from RELEASE_DIR by URL
-		# basename; the output file follows -o (curl) or -O (wget).
+		# basename.
 		cat > "$fake/fetch" <<'STUB'
 #!/bin/bash
 while [ $# -gt 0 ]; do
