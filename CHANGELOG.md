@@ -9,6 +9,7 @@
 
 ### Breaking
 
+- [Breaking] **A project profile cannot use a built-in profile's name** — a `.coi/profiles/default/config.toml` or `.coi/profiles/hardened/config.toml` in the project replaced the built-in profile; coi now fails to load and names the file. Rename the directory. A profile of that name under `~/.coi/profiles` still replaces the built-in.
 - [Breaking] **Host tool configs that run without a prompt are read-only in the container when present** — pre-commit, lefthook, MCP (`.mcp.json`), Gemini, Cursor hooks, JetBrains (`.idea/`), dev container, npm, yarn, pnpm, irb, pry and mise files that exist at session start can no longer be edited from inside the container, and in-container `git checkout` or `pull` cannot update a tracked one: change it on the host, or opt out with `writable_paths` in `~/.coi/config.toml`. An absent one can still be created.
 - [Breaking] **The audit log holds policy records, also without monitoring** — `jq 'select(.id != null)'` on `~/.coi/audit/<container>.jsonl` selected only threat events; it now also selects policy records: add `and .category != "policy"`. `coi audit <container>` for a container coi set up without monitoring failed with `no audit log found`; it now prints the container's policy records.
 

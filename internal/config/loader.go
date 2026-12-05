@@ -29,7 +29,8 @@ import (
 // See GetProfileParentDirs() for the full list of scanned locations.
 // Profiles from all scan locations are merged into a single namespace; if the
 // same profile name is defined in more than one location Load() returns an
-// error asking the user to resolve the conflict.
+// error asking the user to resolve the conflict. A project profile
+// (./.coi/profiles) named like a built-in profile is an error too.
 //
 // Load reads every profile; LoadOnDemand reads only the profiles asked for;
 // LoadWithoutProfiles reads none.
@@ -121,7 +122,7 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		}
 	}
 
-	// Inject the built-in profiles; a disk profile of the same name overrides one.
+	// Inject the built-in profiles; a user profile of the same name overrides one.
 	for name, synthesize := range builtinProfiles {
 		if ref, pending := cfg.pendingProfiles[name]; pending {
 			builtin := synthesize(cfg)
@@ -862,6 +863,11 @@ func indexProfileDirectory(cfg *Config, configDir string, trusted bool) ([]strin
 		profileName := entry.Name()
 		ref := pendingProfile{dir: filepath.Join(profilesDir, profileName), trusted: trusted}
 
+		// Only a trusted location may replace a built-in profile.
+		if !trusted && IsBuiltinProfile(profileName) && profileFileExists(ref.configPath()) {
+			return nil, builtinProfileNameError(profileName, ref.configPath())
+		}
+
 		// Detect duplicate profile name across scan locations. The same path
 		// loaded twice is fine (idempotent), but two different paths for the
 		// same name is ambiguous — error out and tell the user to rename one.
@@ -955,6 +961,16 @@ func duplicateProfileError(name, existing, path string) error {
 		"profile %q defined in multiple locations:\n  %s\n  %s\n"+
 			"Rename one of them or delete the duplicate so it's clear which profile is being used",
 		name, existing, path,
+	)
+}
+
+// builtinProfileNameError is the error for a project profile at path that
+// uses the name of a built-in profile.
+func builtinProfileNameError(name, path string) error {
+	return fmt.Errorf(
+		"project profile %s uses the name of the built-in profile %q; "+
+			"a project profile cannot replace a built-in one: rename its directory",
+		path, name,
 	)
 }
 

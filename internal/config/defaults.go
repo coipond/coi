@@ -72,14 +72,15 @@ func cloneMap[M ~map[K]V, K comparable, V any](in M) M {
 }
 
 // builtinProfiles are the profiles coi provides itself, by name. Load injects
-// each one; a disk profile of that name replaces it.
+// each one; a profile of that name in a trusted location replaces it, and one
+// in the project fails the load.
 var builtinProfiles = map[string]func(*Config) ProfileConfig{
 	"default":  synthesizeDefaultProfile,
 	"hardened": func(*Config) ProfileConfig { return synthesizeHardenedProfile() },
 }
 
 // IsBuiltinProfile reports whether coi provides a profile of this name itself,
-// also when a disk profile of that name replaces it.
+// also when a user profile of that name replaces it.
 func IsBuiltinProfile(name string) bool {
 	_, ok := builtinProfiles[name]
 	return ok
