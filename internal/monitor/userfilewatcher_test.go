@@ -238,6 +238,19 @@ func TestUserFileWatcherEvents(t *testing.T) {
 	}
 }
 
+// TestUserFileWatcherRootHomeInCodeSession checks that root's credential
+// files are watched in a session of the code user too.
+func TestUserFileWatcherRootHomeInCodeSession(t *testing.T) {
+	h := newWatchHarness(t, func(root string) {
+		if err := os.MkdirAll(filepath.Join(root, "root", ".codex"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}).start(64)
+
+	h.write("root/.codex/auth.json", "{}")
+	h.waitFor("root/.codex/auth.json")
+}
+
 // TestUserFileWatcherRootSession checks a container whose image has no code
 // user: the session runs as root and the credential files are in /root.
 func TestUserFileWatcherRootSession(t *testing.T) {
