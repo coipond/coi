@@ -12,6 +12,8 @@ These tests verify that the host-side fanotify watcher detects:
   ~/.profile, ~/.ssh/authorized_keys, the user crontab, the tool credential
   file) — created, written or renamed over — detected by the directory
   watcher; coi's own copy and host-side pushes are not flagged.
+- In a session in an image without the code user (it runs as root), writes
+  to the tool credential file coi copies to /root.
 
 All access is performed via `incus exec` so the monitor daemon (which runs as
 a host-side process) sees the event from outside the container.
@@ -370,3 +372,74 @@ def test_user_persistence_and_credential_writes_flagged(
             assert event["evidence"]["sensitive_file"]["access"] == "write", event
         assert credentials["category"] == "credential_access", credentials
         assert bashrc["category"] == "persistence", bashrc
+
+
+# ── root session: image without the code user ───────────────────────────────
+
+_ROOT_IMAGE = "coi-test-fanotify-no-code-user"
+_ROOT_CREDENTIALS = "root/.claude/.credentials.json"
+
+
+@pytest.fixture
+def no_code_user_image(coi_binary, workspace_dir):
+    """Build an image from coi-default without the code user, set it as the
+    workspace's image, and delete it after the test."""
+    subprocess.run([coi_binary, "image", "delete", _ROOT_IMAGE], capture_output=True)
+    config_dir = Path(workspace_dir) / ".coi"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "config.toml").write_text(
+        f'[container]\nimage = "{_ROOT_IMAGE}"\n\n'
+        '[container.build]\ncommands = ["userdel code && rm -rf /home/code"]\n'
+    )
+    try:
+        result = subprocess.run(
+            [coi_binary, "build"],
+            capture_output=True,
+            text=True,
+            timeout=600,
+            cwd=workspace_dir,
+        )
+        assert result.returncode == 0, f"coi build failed: {result.stdout}{result.stderr}"
+        yield _ROOT_IMAGE
+    finally:
+        subprocess.run([coi_binary, "image", "delete", _ROOT_IMAGE], capture_output=True)
+
+
+def test_root_session_credential_writes_flagged(
+    coi_binary, workspace_dir, host_credentials, no_code_user_image
+):
+    """In an image without the code user the session runs as root and coi
+    copies the credential file to /root. A container write to it raises
+    HIGH."""
+    with monitored_shell(workspace_dir, coi_binary, 75, _MONITORING_CONFIG) as (
+        container_name,
+        _,
+    ):
+        no_user = subprocess.run(
+            ["incus", "exec", container_name, "--", "id", "code"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert no_user.returncode != 0, f"the image still has the code user: {no_user.stdout}"
+        copied = subprocess.run(
+            ["incus", "exec", container_name, "--", "cat", f"/{_ROOT_CREDENTIALS}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert "e2e-host-token" in copied.stdout, (
+            f"coi did not copy the credential file to /root: {copied.stdout}{copied.stderr}"
+        )
+
+        credentials = _repeat_until_flagged(
+            container_name,
+            _ROOT_CREDENTIALS,
+            lambda: _incus_exec(
+                container_name,
+                f"echo '{{\"claudeAiOauth\": {{}}}}' > /{_ROOT_CREDENTIALS}",
+            ),
+        )
+        assert credentials["level"] == "high", credentials
+        assert credentials["category"] == "credential_access", credentials
+        assert credentials["evidence"]["sensitive_file"]["access"] == "write", credentials
