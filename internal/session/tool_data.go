@@ -198,7 +198,7 @@ type containerDirPuller interface {
 // skipped, never overwritten. A failed copy only warns: the data stays in the
 // container, hidden by the mount. The container dir is container-controlled:
 // the pull skips what is not a regular file or a directory (an entry it
-// cannot open, or one it stalls on for fallbackPullStallTimeout), and a pull
+// cannot open, or one it stalls on for containerPullStallTimeout), and a pull
 // stopped before the end copies nothing.
 func copyContainerDataDir(mgr container.ContainerDevices, m MountEntry, logger func(string)) {
 	puller, ok := mgr.(containerDirPuller)
@@ -229,7 +229,7 @@ func copyContainerDataDir(mgr container.ContainerDevices, m MountEntry, logger f
 	}
 	defer os.RemoveAll(tmp)
 	pulled := filepath.Join(tmp, filepath.Base(m.HostPath))
-	if err := puller.PullDirectoryBounded(m.ContainerPath, pulled, fallbackPullStallTimeout, nil, func(msg string) {
+	if err := puller.PullDirectoryBounded(m.ContainerPath, pulled, containerPullStallTimeout, nil, func(msg string) {
 		logger("Warning: " + msg)
 	}); err != nil {
 		warn(err)

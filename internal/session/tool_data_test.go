@@ -516,8 +516,8 @@ func TestAttachMissingToolDataMounts_ContainerCopySkipsFIFO(t *testing.T) {
 	if err := AttachMissingToolDataMounts(f, mc, true, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
-	if f.stall != fallbackPullStallTimeout {
-		t.Errorf("stall = %s, want %s", f.stall, fallbackPullStallTimeout)
+	if f.stall != containerPullStallTimeout {
+		t.Errorf("stall = %s, want %s", f.stall, containerPullStallTimeout)
 	}
 	if b, _ := os.ReadFile(filepath.Join(plan.HostPath, "old.md")); string(b) != "plan" {
 		t.Errorf("host old.md = %q, want plan", b)
