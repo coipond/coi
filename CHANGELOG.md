@@ -16,6 +16,10 @@
 
 - [Change] **Incus 7.6 is the recommended version, and `coi shell`, `coi run` and `coi build` warn on older Incus** — 7.6 includes security fixes. The warning gives the upgrade hint; the installer and `coi health` recommend 7.6 too. The minimum stays 6.1.
 
+### Bug Fixes
+
+- [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
+
 ## 0.18.0 (2026-12-04)
 
 ### Features
