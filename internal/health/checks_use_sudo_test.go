@@ -26,8 +26,8 @@ func TestCheckNft_UseSudoFalse(t *testing.T) {
 		if r.Status != StatusWarning {
 			t.Errorf("open + use_sudo=false + block_metadata_endpoint: status = %s, want Warning (%s)", r.Status, r.Message)
 		}
-		if !strings.Contains(r.Message, "block_metadata_endpoint = false") {
-			t.Errorf("message should point at block_metadata_endpoint = false, got: %s", r.Message)
+		if !strings.Contains(r.Message, "block_metadata_endpoint = false") || strings.Contains(r.Message, `mode = "open"`) {
+			t.Errorf("message should point at block_metadata_endpoint = false, not at open mode, got: %s", r.Message)
 		}
 	})
 

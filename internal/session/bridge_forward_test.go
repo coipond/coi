@@ -113,10 +113,12 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 		mode     config.NetworkMode
 		useSudo  *bool
 		nftFails bool
+		noNft    bool // sudo works, nft is not installed
 		why      string
 		stopped  bool
 	}{
 		{name: "open, no usable nft", mode: config.NetworkModeOpen, useSudo: &off, why: "nft is not usable", stopped: true},
+		{name: "open, nft not installed", mode: config.NetworkModeOpen, noNft: true, why: "nft is not usable", stopped: true},
 		{name: "open, nft rules fail", mode: config.NetworkModeOpen, nftFails: true, why: "could not add the nft rules", stopped: true},
 		{name: "restricted, no usable nft", mode: config.NetworkModeRestricted, useSudo: &off, why: "nft is not available"},
 	} {
@@ -126,10 +128,18 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 				scriptExit = 1
 			}
 			fakeBridgeHostNft(t, "coi-open-shell", "incusbr0", scriptExit)
+			if tc.noNft {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte("#!/bin/sh\necho \"sudo: nft: command not found\" >&2\nexit 1\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
 			mgr := &stopRecorder{}
+			var logged []string
 			st := &setupState{
 				opts: SetupOptions{
-					Logger: func(string) {},
+					Logger: func(msg string) { logged = append(logged, msg) },
 					Network: NetworkOptions{Config: &config.NetworkConfig{
 						Mode: tc.mode, BlockMetadataEndpoint: &on, UseSudo: tc.useSudo,
 					}},
@@ -145,6 +155,9 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 			}
 			if tc.stopped && !strings.Contains(err.Error(), "container stopped") {
 				t.Errorf("error does not say the container was stopped: %v", err)
+			}
+			if tc.noNft && len(logged) > 0 {
+				t.Errorf("no boot block went in, want no warning; logged %q", logged)
 			}
 		})
 	}

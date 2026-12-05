@@ -152,3 +152,4 @@ def test_health_open_mode_use_sudo_false_metadata_block_warns(coi_binary, tmp_pa
     check = _health_checks(coi_binary, env)["nft"]
     assert check["status"] == "warning", f"nft check should warn, got {check}"
     assert "block_metadata_endpoint = false" in check["message"], check
+    assert 'mode = "open"' not in check["message"], f"already in open mode: {check}"

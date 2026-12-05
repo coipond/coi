@@ -155,7 +155,7 @@ func remediations() []Remediation {
 		},
 		{
 			Check:      "nft",
-			Summary:    "Configure passwordless sudo for nft (needed for restricted/allowlist network isolation)",
+			Summary:    "Configure passwordless sudo for nft (needed for restricted/allowlist network isolation and open mode's block_metadata_endpoint)",
 			Class:      FixSafe,
 			Privileged: true,
 			// Only when nft is installed but passwordless sudo isn't configured
