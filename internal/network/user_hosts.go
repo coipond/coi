@@ -109,7 +109,7 @@ func checkHostPortsEnforceable(mode config.NetworkMode, allowLocalNetworkAccess 
 		return nil // enforceable
 	}
 	switch {
-	case mode == config.NetworkModeOpen:
+	case mode.IsOpen():
 		return fmt.Errorf("network.hosts: %s sets ports=%v, but open mode enforces no egress restrictions "+
 			"so the port scope would do nothing — remove ports, or use restricted/allowlist mode", entry.IP, entry.Ports)
 	case mode == config.NetworkModeRestricted && class == hostPublic:

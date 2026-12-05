@@ -125,7 +125,7 @@ func CheckNft(netCfg config.NetworkConfig) HealthCheck {
 		"use_sudo":      sudoAllowed,
 	}
 
-	if mode == config.NetworkModeOpen {
+	if mode.IsOpen() {
 		return HealthCheck{
 			Name:    "nft",
 			Status:  StatusOK,

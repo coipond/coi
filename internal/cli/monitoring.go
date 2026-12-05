@@ -119,7 +119,7 @@ func runEgressPermits(ctx context.Context, permits *network.EgressPermits) (func
 // newEgressPermits returns the firewall-permit checker of containerName, or nil
 // in open mode or when getIP finds no IP for the container.
 func (a *App) newEgressPermits(containerName string, getIP func(string) (string, error)) *network.EgressPermits {
-	if a.cfg.Network.Mode == config.NetworkModeOpen {
+	if a.cfg.Network.Mode.IsOpen() {
 		return nil
 	}
 	containerIP, err := getIP(containerName)

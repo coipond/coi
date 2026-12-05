@@ -1020,7 +1020,7 @@ func (g *Grants) networkLines() []string {
 	n := g.Network.effective()
 	var lines []string
 	switch config.NetworkMode(n.Mode) {
-	case config.NetworkModeOpen:
+	case config.NetworkModeOpen, config.NetworkModeLearn:
 		if n.MetadataEndpoint != nil && *n.MetadataEndpoint == netBlocked {
 			lines = append(lines, "open (only the metadata endpoint blocked)")
 		} else {

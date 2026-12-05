@@ -610,7 +610,7 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 			// Fail closed in restricted/allowlist mode: rather than let
 			// the container run unblocked during the boot window, stop it
 			// and abort. Open mode opts into unrestricted egress.
-			if opts.Network.Config.Mode != config.NetworkModeOpen {
+			if !opts.Network.Config.Mode.IsOpen() {
 				_ = result.Manager.Stop(true)
 				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
 			}
@@ -789,7 +789,7 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first
 	// instant so there is no IPv6 egress window before the host-side ip6 drop
 	// is installed. Open mode opts into unrestricted egress, so skip it.
-	if opts.Network.Config != nil && opts.Network.Config.Mode != config.NetworkModeOpen {
+	if opts.Network.Config != nil && !opts.Network.Config.Mode.IsOpen() {
 		if err := container.DisableIPv6AtBoot(result.ContainerName); err != nil {
 			opts.Logger(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
 		}
@@ -825,7 +825,7 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 			// Fail closed in restricted/allowlist mode: stop the just-started
 			// container and abort rather than leave an unprotected boot window.
 			// Open mode opts into unrestricted egress.
-			if opts.Network.Config.Mode != config.NetworkModeOpen {
+			if !opts.Network.Config.Mode.IsOpen() {
 				_ = result.Manager.Stop(true)
 				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
 			}

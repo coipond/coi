@@ -27,7 +27,17 @@ const (
 	// ranges stay blocked unless allow_local_network_access is set (metadata
 	// also under block_metadata_endpoint)
 	NetworkModeAllowlist NetworkMode = "allowlist"
+	// NetworkModeLearn is open mode that also records each destination the
+	// container reaches and, when the session ends, suggests an
+	// allowed_domains list for allowlist mode
+	NetworkModeLearn NetworkMode = "learn"
 )
+
+// IsOpen reports whether mode allows all egress as open mode does: open mode
+// and learn mode.
+func (m NetworkMode) IsOpen() bool {
+	return m == NetworkModeOpen || m == NetworkModeLearn
+}
 
 // ToolMemory is the [tool] memory setting: whether a new session in a reused
 // persistent container keeps the tool's conversation history and memory files
