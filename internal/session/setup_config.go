@@ -34,17 +34,14 @@ func restoreSessionData(mgr container.ContainerManager, resumeID, homeDir, sessi
 
 	logger(fmt.Sprintf("Restoring session data from %s", resumeID))
 
-	// Push config directory to container
-	// PushDirectory extracts the parent from the path and pushes to create the directory there
-	// So we pass the full destination path where the config dir should end up
 	destConfigPath := filepath.Join(homeDir, configDirName)
 	owner := homeFileOwner(homeDir)
 	if err := mgr.PushDirectoryWithOwner(sourceConfigDir, destConfigPath, owner, owner); err != nil {
 		return false, fmt.Errorf("failed to push %s directory: %w", configDirName, err)
 	}
 
-	// Entries in the container that the saved tree does not hold keep their
-	// owner.
+	// The push sets the owner only of entries in the saved tree; others
+	// already in the config dir are chowned here.
 	if err := mgr.Chown(destConfigPath, owner, owner); err != nil {
 		return true, fmt.Errorf("failed to set ownership: %w", err)
 	}
@@ -322,11 +319,10 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		}
 		restored = append(restored, dest)
 	}
-	// One exec for all paths: entries in the container that the saved tree
-	// does not hold keep their owner.
+	// The push sets the owner only of entries in the saved tree; others
+	// already under these paths are chowned here, in one exec for all paths.
 	if len(restored) > 0 {
-		args := append([]string{"chown", "-R", fmt.Sprintf("%d:%d", owner, owner), "--"}, restored...)
-		if err := mgr.ExecArgs(args, container.ExecCommandOptions{}); err != nil && pushErr == nil {
+		if err := mgr.ChownPaths(restored, owner, owner); err != nil && pushErr == nil {
 			return fmt.Errorf("failed to set ownership of restored memory: %w", err)
 		}
 	}

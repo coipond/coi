@@ -178,3 +178,17 @@ func TestExecIncusCommand_RunsIncusDirectlyNotViaShell(t *testing.T) {
 		t.Errorf("argv: got %q, want %q", cmd.Args, want)
 	}
 }
+
+// The networkd config is root's, never the host user's.
+func TestConfigureNetworkdIPv4Only_RootOwned(t *testing.T) {
+	log := fakeIncusScript(t, "exit 0")
+	if err := ConfigureNetworkdIPv4Only("c1"); err != nil {
+		t.Fatalf("ConfigureNetworkdIPv4Only() error = %v", err)
+	}
+	logged := calls(t, log)
+	prefix := "--project " + IncusProject + " file push --create-dirs --uid 0 --gid 0 --mode=0644 "
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], prefix) ||
+		!strings.HasSuffix(logged[0], " c1/etc/systemd/network/"+networkdConfigFilename) {
+		t.Errorf("incus calls = %q, want %q<tmp> c1/etc/systemd/network/%s", logged, prefix, networkdConfigFilename)
+	}
+}

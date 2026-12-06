@@ -86,8 +86,7 @@ func TestClearToolMemory_ExecErrorFails(t *testing.T) {
 }
 
 // memoryManager is a ContainerManager fake: ExecCommand records the command
-// and user and answers probe and err; pushes and ExecArgs (the chown) are
-// recorded.
+// and user and answers probe and err; pushes and chowns are recorded.
 type memoryManager struct {
 	container.ContainerManager
 	probe  string
@@ -122,8 +121,8 @@ func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode s
 	return nil
 }
 
-func (m *memoryManager) ExecArgs(args []string, _ container.ExecCommandOptions) error {
-	m.chowns = append(m.chowns, strings.Join(args, " "))
+func (m *memoryManager) ChownPaths(paths []string, uid, gid int) error {
+	m.chowns = append(m.chowns, fmt.Sprintf("chown -R %d:%d -- %s", uid, gid, strings.Join(paths, " ")))
 	return nil
 }
 
