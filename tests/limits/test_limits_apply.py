@@ -229,7 +229,8 @@ limit = "2GiB"
 def test_limits_follow_config_on_persistent_restart(coi_binary, workspace_dir, cleanup_containers):
     """Test that a restarted persistent container gets the current config's limits.
 
-    A raised limit is set and a removed one is unset on the next start.
+    A raised limit is set and a removed one falls back to the default on the
+    next start.
     Both launches reuse the same container (same volatile.uuid).
     """
     config_dir = Path(workspace_dir) / ".coi"
@@ -265,7 +266,9 @@ count = "2"
     )
     config = run_and_show_config(coi_binary, workspace_dir)
     assert 'limits.cpu: "2"' in config, "Raised CPU limit should apply on restart"
-    assert "limits.processes" not in config, "Removed process limit should be unset"
+    assert 'limits.processes: "10000"' in config, (
+        "Removed process limit should fall back to the default"
+    )
     uuids.append(container_config_get(container_name, "volatile.uuid"))
     assert None not in uuids and len(set(uuids)) == 1, (
         f"Each launch should reuse the same container: {uuids}"

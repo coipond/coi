@@ -97,30 +97,24 @@ func TestBuildTmuxNewSessionCmd_PassesEnvViaDashE(t *testing.T) {
 	got := buildTmuxNewSessionCmd("coi-x", "/workspace", "claude --verbose", env)
 
 	for _, want := range []string{
-		"-e 'GITHUB_TOKEN=ghp_secret'",
-		"-e 'JIRA_USER=alice'",
+		`-e "GITHUB_TOKEN=ghp_secret"`,
+		`-e "JIRA_USER=alice"`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("expected %q in command, got: %s", want, got)
 		}
 	}
-	if strings.Contains(got, "export GITHUB_TOKEN") || strings.Contains(got, "export JIRA_USER") {
-		t.Errorf("env must not be inlined as `export` statements (would leak to ps and not propagate to new windows): %s", got)
+	if strings.Contains(got, "export") {
+		t.Errorf("env must not be inlined as `export` statements (would not propagate to new windows): %s", got)
 	}
-	if !strings.Contains(got, "tmux new-session -d -s 'coi-x'") {
+	if !strings.HasPrefix(got, `new-session -d -s "coi-x"`) {
 		t.Errorf("expected detached new-session for coi-x, got: %s", got)
 	}
-	if !strings.Contains(got, "-c '/workspace'") {
+	if !strings.Contains(got, `-c "/workspace"`) {
 		t.Errorf("expected workspace path -c flag, got: %s", got)
 	}
-	if !strings.Contains(got, "claude --verbose") {
-		t.Errorf("expected cliCmd in payload, got: %s", got)
-	}
-	if !strings.Contains(got, "trap : INT;") {
-		t.Errorf("expected SIGINT trap to be preserved, got: %s", got)
-	}
-	if !strings.Contains(got, "exec bash") {
-		t.Errorf("expected exec bash fallback to be preserved, got: %s", got)
+	if want := tmuxQuote("bash -c 'trap : INT; claude --verbose; exec bash'"); !strings.HasSuffix(got, " "+want) {
+		t.Errorf("expected the pane command %s last, got: %s", want, got)
 	}
 }
 
@@ -135,35 +129,28 @@ func TestBuildTmuxNewSessionCmd_DeterministicOrder(t *testing.T) {
 	}
 }
 
-func TestBuildTmuxNewSessionCmd_QuotesAwkwardValues(t *testing.T) {
-	env := map[string]string{
-		"WITH_SPACE":  "hello world",
-		"WITH_QUOTE":  "it's risky",
-		"WITH_DOLLAR": "$HOME",
-	}
-	got := buildTmuxNewSessionCmd("s", "/w", "cmd", env)
-
-	// Spaces stay inside the quoted token.
-	if !strings.Contains(got, "-e 'WITH_SPACE=hello world'") {
-		t.Errorf("space value not single-quoted as one token, got: %s", got)
-	}
-	// Embedded single quote is escaped via the standard '"'"' trick.
-	if !strings.Contains(got, `-e 'WITH_QUOTE=it'"'"'s risky'`) {
-		t.Errorf("embedded single quote not escaped, got: %s", got)
-	}
-	// $HOME must not be exposed to shell expansion -- it must stay inside single quotes.
-	if !strings.Contains(got, "-e 'WITH_DOLLAR=$HOME'") {
-		t.Errorf("dollar sign not protected by single quotes, got: %s", got)
-	}
-}
-
 func TestBuildTmuxNewSessionCmd_EmptyEnv(t *testing.T) {
 	got := buildTmuxNewSessionCmd("s", "/w", "cmd", nil)
 	if strings.Contains(got, " -e ") {
 		t.Errorf("expected no -e flags for nil env, got: %s", got)
 	}
-	if !strings.Contains(got, "tmux new-session -d -s 's'") {
+	if !strings.HasPrefix(got, `new-session -d -s "s"`) {
 		t.Errorf("expected new-session header, got: %s", got)
+	}
+}
+
+func TestTmuxQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                  `""`,
+		"two words":         `"two words"`,
+		"a=b/c.d:e@f+g,h-_": `"a=b/c.d:e@f+g,h-_"`,
+		`it's "$HOME"`:      `"it\047s \042\044HOME\042"`,
+		"~#{x};\\":          `"\176\043\173x\175\073\134"`,
+		"a\nb\x00\xff":      `"a\012b\000\377"`,
+	} {
+		if got := tmuxQuote(in); got != want {
+			t.Errorf("tmuxQuote(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 
@@ -176,10 +163,10 @@ func TestBuildTmuxSetEnvironmentCmds_OnePerVar(t *testing.T) {
 	}
 	// Sorted: BAR before FOO. Session-scoped (no -g) so values don't leak
 	// to other tmux sessions sharing the server.
-	if got[0] != "tmux set-environment -t 'coi-x' 'BAR' 'two words'" {
+	if got[0] != `set-environment -t "coi-x" "BAR" "two words"` {
 		t.Errorf("unexpected first command: %q", got[0])
 	}
-	if got[1] != "tmux set-environment -t 'coi-x' 'FOO' '1'" {
+	if got[1] != `set-environment -t "coi-x" "FOO" "1"` {
 		t.Errorf("unexpected second command: %q", got[1])
 	}
 }
@@ -191,24 +178,43 @@ func TestBuildTmuxSetEnvironmentCmds_EmptyEnv(t *testing.T) {
 }
 
 // The tmux prep script must create a missing session, reuse an existing one,
-// apply env either way, and report each outcome — checked against a fake tmux.
+// apply env either way, and report each outcome — checked against a fake tmux
+// that logs its argv and the files it is given to source. The env values
+// travel only in those files, which are gone when the script ends.
 func TestBuildTmuxPrepScript_Exec(t *testing.T) {
 	dir := t.TempDir()
-	log := filepath.Join(dir, "calls")
-	fake := "#!/bin/sh\necho \"$*\" >> " + log + "\n" +
-		"case \"$1\" in has-session) [ -n \"$FAKE_EXISTS\" ] ;; new-session) [ -z \"$FAKE_CREATE_FAILS\" ] ;; set-environment) [ -z \"$FAKE_ENV_FAILS\" ] ;; esac\n"
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	argvLog := filepath.Join(dir, "argv")
+	sourced := filepath.Join(dir, "sourced")
+	fake := "#!/bin/sh\necho \"$*\" >> " + argvLog + "\n" +
+		"case \"$1\" in has-session) [ -n \"$FAKE_EXISTS\" ] ;; " +
+		"start-server) cat \"$4\" >> " + sourced + "; [ -z \"$FAKE_CREATE_FAILS\" ] ;; " +
+		"source-file) cat \"$2\" >> " + sourced + "; [ -z \"$FAKE_ENV_FAILS\" ] ;; esac\n"
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"A": "1"}
-	script := buildTmuxPrepScript("coi-x", buildTmuxNewSessionCmd("coi-x", "/w", "claude", env), buildTmuxSetEnvironmentCmds("coi-x", env), nil)
+	env := map[string]string{"A": "secret-value"}
+	script := buildTmuxPrepScript("coi-x", nil)
+	input := buildTmuxPrepInput(buildTmuxNewSessionCmd("coi-x", "/w", "claude", env), buildTmuxSetEnvironmentCmds("coi-x", env))
 
 	run := func(extra ...string) (string, string, error) {
-		_ = os.Remove(log)
+		_ = os.Remove(argvLog)
+		_ = os.Remove(sourced)
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append([]string{"PATH=" + dir + ":" + os.Getenv("PATH")}, extra...)
+		cmd.Env = append([]string{"PATH=" + dir + ":" + os.Getenv("PATH"), "TMPDIR=" + tmp}, extra...)
+		cmd.Stdin = strings.NewReader(input)
 		out, err := cmd.Output()
-		calls, _ := os.ReadFile(log)
+		argv, _ := os.ReadFile(argvLog)
+		if strings.Contains(string(argv), "secret-value") {
+			t.Errorf("%v: env value in a tmux command line: %q", extra, argv)
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("%v: command files left behind: %v", extra, left)
+		}
+		calls, _ := os.ReadFile(sourced)
 		return string(out), string(calls), err
 	}
 

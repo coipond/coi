@@ -207,8 +207,14 @@ func IncusOutputContext(ctx context.Context, args ...string) (string, error) {
 
 // incusOutputUncached is IncusOutputContext without the config cache.
 func incusOutputUncached(ctx context.Context, args ...string) (string, error) {
+	return incusOutputInput(ctx, nil, args...)
+}
+
+// incusOutputInput is incusOutputUncached with in as the command's stdin.
+func incusOutputInput(ctx context.Context, in io.Reader, args ...string) (string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

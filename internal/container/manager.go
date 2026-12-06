@@ -798,6 +798,8 @@ type ExecCommandOptions struct {
 	Env         map[string]string
 	Capture     bool
 	Interactive bool // Attach stdin/stdout/stderr for interactive sessions
+	// Stdin is the command's input; used only with Capture.
+	Stdin io.Reader
 }
 
 // ExecCommand executes a bash command in the container with user context
@@ -815,6 +817,9 @@ func (m *Manager) ExecCommand(command string, opts ExecCommandOptions) (string, 
 	args = append(args, "--", "bash", "-c", command)
 
 	if opts.Capture {
+		if opts.Stdin != nil {
+			return incusOutputInput(context.Background(), opts.Stdin, args...)
+		}
 		return IncusOutput(args...)
 	}
 
