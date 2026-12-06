@@ -3,43 +3,16 @@ package monitor
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// fakePersistIncus puts an `incus` on PATH that logs its calls and answers
-// the persistence listing (`list ... --columns=ns,user.coi.persistent`) with
-// listCmd, a shell command. Every other call exits 0.
-func fakePersistIncus(t *testing.T, listCmd string) (logPath string) {
-	t.Helper()
-	dir := t.TempDir()
-	logPath = filepath.Join(dir, "calls")
-	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n" +
-		"  *\"--columns=ns,user.coi.persistent\"*) " + listCmd + " ;;\nesac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return logPath
-}
-
-// fakeListing makes fakePersistIncus answer the listing with the content of
-// a file, returned so the test can change the container's state.
-func fakeListing(t *testing.T, line string) (logPath, statePath string) {
-	t.Helper()
-	statePath = filepath.Join(t.TempDir(), "state")
-	setListing(t, statePath, line)
-	return fakePersistIncus(t, "cat "+statePath), statePath
-}
-
-// setListing writes the listing line fakeListing answers with.
-func setListing(t *testing.T, statePath, line string) {
-	t.Helper()
-	if err := os.WriteFile(statePath, []byte(line+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+// persistListing is a fakePauseIncus arm that answers the persistence
+// listing (`list ... --columns=ns,user.coi.persistent`) with listCmd, a shell
+// command.
+func persistListing(listCmd string) string {
+	return `*"--columns=ns,user.coi.persistent"*) ` + listCmd + " ;;"
 }
 
 // incusCallsMatching returns the logged calls that contain sub.
@@ -73,7 +46,7 @@ func handle(t *testing.T, r *Responder, level ThreatLevel, title string) {
 }
 
 func TestResponder_CriticalPausesPersistentContainer(t *testing.T) {
-	logPath, _ := fakeListing(t, "c1,RUNNING,true")
+	logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,true"))
 	r := NewResponder("c1", false, true, nil, nil)
 	actions, messages := recordResponses(r)
 
@@ -98,7 +71,7 @@ func TestResponder_CriticalPausesPersistentContainer(t *testing.T) {
 }
 
 func TestResponder_CriticalOnFrozenPersistentOnlyLogs(t *testing.T) {
-	logPath, _ := fakeListing(t, "c1,FROZEN,true")
+	logPath := fakePauseIncus(t, persistListing("echo c1,FROZEN,true"))
 	r := NewResponder("c1", true, true, nil, nil)
 	actions, _ := recordResponses(r)
 
@@ -118,12 +91,11 @@ func TestResponder_CriticalOnFrozenPersistentOnlyLogs(t *testing.T) {
 func TestResponder_CriticalAfterUnfreezePausesPersistentAgain(t *testing.T) {
 	for _, first := range []ThreatLevel{ThreatLevelHigh, ThreatLevelCritical} {
 		t.Run(string(first), func(t *testing.T) {
-			logPath, statePath := fakeListing(t, "c1,RUNNING,true")
+			logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,true"))
 			r := NewResponder("c1", true, true, nil, nil)
 			actions, _ := recordResponses(r)
 
 			handle(t, r, first, "First threat")
-			setListing(t, statePath, "c1,RUNNING,true") // after `coi unfreeze`
 			handle(t, r, ThreatLevelCritical, "Second threat")
 
 			if got := incusCallsMatching(t, logPath, "pause c1"); len(got) != 2 {
@@ -147,7 +119,7 @@ func TestResponder_CriticalKillsNonPersistentContainer(t *testing.T) {
 		{"lookup fails", "exit 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logPath := fakePersistIncus(t, tc.listCmd)
+			logPath := fakePauseIncus(t, persistListing(tc.listCmd))
 			r := NewResponder("c1", true, true, nil, nil)
 			actions, messages := recordResponses(r)
 
@@ -170,7 +142,7 @@ func TestResponder_CriticalKillsNonPersistentContainer(t *testing.T) {
 }
 
 func TestResponder_PersistenceLookupHonorsContext(t *testing.T) {
-	fakePersistIncus(t, "exec sleep 30")
+	fakePauseIncus(t, persistListing("exec sleep 30"))
 	r := NewResponder("c1", true, true, nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
