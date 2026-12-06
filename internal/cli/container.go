@@ -313,7 +313,8 @@ Examples:
 		}
 
 		if capture {
-			// For capture mode, use ExecArgsCapture (no bash -c wrapping, preserves whitespace)
+			// For capture mode, use ExecArgsCaptureStreams (no bash -c
+			// wrapping, preserves whitespace)
 			// Parse flags
 			userFlag, _ := cmd.Flags().GetInt("user")
 			groupFlag, _ := cmd.Flags().GetInt("group")
@@ -346,7 +347,7 @@ Examples:
 				opts.Group = &groupFlag
 			}
 
-			output, err := mgr.ExecArgsCapture(commandArgs, opts)
+			output, stderr, err := mgr.ExecArgsCaptureStreams(commandArgs, opts)
 
 			// Handle raw format - output stdout and exit with proper code
 			if format == "raw" {
@@ -360,8 +361,9 @@ Examples:
 			// Handle JSON format (default)
 			result := map[string]interface{}{
 				"stdout":    output,
-				"stderr":    captureStderr(err),
+				"stderr":    stderr,
 				"exit_code": captureExitCode(err),
+				"error":     captureError(err),
 			}
 			jsonOutput, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Println(string(jsonOutput))
@@ -559,10 +561,10 @@ var containerInfoCmd = &cobra.Command{
 	},
 }
 
-// captureExitCode maps an ExecArgsCapture error to the reported exit status.
-// ClassifyIncusErr may wrap the *container.ExitError in a sentinel join, so
-// match with errors.As to keep the command's real exit code; a failure that
-// carries no exit status reports ExitGeneric. nil reports success.
+// captureExitCode maps an ExecArgsCaptureStreams error to the reported exit
+// status. ClassifyIncusErr may wrap the *container.ExitError in a sentinel
+// join, so match with errors.As to keep the command's real exit code; a
+// failure that carries no exit status reports ExitGeneric. nil reports success.
 func captureExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -574,11 +576,11 @@ func captureExitCode(err error) int {
 	return ExitGeneric
 }
 
-// captureStderr returns the stderr text exec --capture reports for an
-// ExecArgsCapture error. When the error carries a *container.ExitError its
-// message alone is reported, so a sentinel wrapped around it by
-// ClassifyIncusErr does not prefix the captured output.
-func captureStderr(err error) string {
+// captureError returns the error text exec --capture reports for an
+// ExecArgsCaptureStreams error. When the error carries a *container.ExitError
+// its message alone is reported, so a sentinel wrapped around it by
+// ClassifyIncusErr does not prefix the error field.
+func captureError(err error) string {
 	if err == nil {
 		return ""
 	}
