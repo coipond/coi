@@ -150,3 +150,48 @@ func TestApplyResourceLimits_NoneSet(t *testing.T) {
 		t.Errorf("calls = %q, want none", b)
 	}
 }
+
+// InitConfigPairs returns the instance keys only and makes no Incus call.
+func TestInitConfigPairs(t *testing.T) {
+	logPath := fakeIncus(t, "", "")
+	got, err := InitConfigPairs(ApplyOptions{
+		ContainerName: "c1",
+		CPU:           CPULimits{Allowance: "50%"},
+		Memory:        MemoryLimits{Limit: "80%", Enforce: "soft"},
+		Disk:          DiskLimits{Read: "10MB"},
+		Runtime:       RuntimeLimits{MaxProcesses: 10000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"limits.cpu.allowance=50%", "limits.memory=80%", "limits.memory.enforce=soft", "limits.processes=10000"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("pairs = %q, want %q", got, want)
+	}
+	if b, _ := os.ReadFile(logPath); len(b) != 0 {
+		t.Errorf("calls = %q, want none", b)
+	}
+}
+
+func TestInitConfigPairs_Invalid(t *testing.T) {
+	if _, err := InitConfigPairs(ApplyOptions{Memory: MemoryLimits{Limit: "lots"}}); err == nil || !strings.Contains(err.Error(), "validation failed") {
+		t.Errorf("err = %v, want a validation error", err)
+	}
+}
+
+// ApplyDiskLimits writes only the root disk device, never instance keys.
+func TestApplyDiskLimits(t *testing.T) {
+	logPath := fakeIncus(t, "devices:\n  root:\n    path: /\n    pool: p1\n    type: disk\n", "")
+	opts := ApplyOptions{
+		ContainerName: "c1",
+		CPU:           CPULimits{Allowance: "50%"},
+		Disk:          DiskLimits{Read: "10MB"},
+	}
+	if err := ApplyDiskLimits(opts); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "config set") || !strings.Contains(string(b), "config device set c1 root limits.read=10MB") {
+		t.Errorf("calls = %q, want only the root disk set", b)
+	}
+}

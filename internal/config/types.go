@@ -1029,8 +1029,9 @@ type LimitsConfig struct {
 	Runtime RuntimeLimits `toml:"runtime"`
 }
 
-// HasAny reports whether any resource limit applied through
-// limits.ApplyResourceLimits is set (non-empty string or non-zero int). It is
+// HasAny reports whether any resource limit applied on create
+// (limits.InitConfigPairs, limits.ApplyDiskLimits) is set (non-empty string or
+// non-zero int). It is
 // the single source of truth for both the shell (session.Setup) and run
 // (coi run) launch paths, so a new limit field can never be honored on one
 // path but silently dropped on the other. Note: Disk.TmpfsSize is deliberately
