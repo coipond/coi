@@ -282,9 +282,10 @@ systemctl is-system-running 2>/dev/null | grep -qxE 'running|degraded|maintenanc
 // a command and out of early boot (readyProbeScript). It probes once per
 // second for up to maxRetries seconds and honors ctx cancellation between
 // probes (a SIGINT-cancelled context stops the wait immediately, so Setup
-// tears the container down instead of sleeping out the window). This is the single readiness chokepoint for every
-// wait-for-container path (shell, run, health probes) — private copies of
-// this loop drift, as coi run's no-sleep variant proved.
+// tears the container down instead of sleeping out the window). This is the
+// single readiness chokepoint for every wait-for-container path (shell, run,
+// health probes) — private copies of this loop drift, as coi run's no-sleep
+// variant proved.
 func WaitForReady(ctx context.Context, mgr container.ContainerManager, maxRetries int, logger func(string)) error {
 	return waitForReady(ctx, mgr, time.Duration(maxRetries)*time.Second, readyPollInterval, logger)
 }

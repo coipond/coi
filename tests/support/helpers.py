@@ -1472,6 +1472,17 @@ def incus_status(container_name):
     return r.stdout.strip().upper()
 
 
+def wait_for_incus_status(container_name, want, timeout=60, poll_interval=0.5):
+    """Poll incus_status until the container has status want (e.g. STOPPED);
+    return the last status seen."""
+    deadline = time.monotonic() + timeout
+    status = incus_status(container_name)
+    while status != want and time.monotonic() < deadline:
+        time.sleep(poll_interval)
+        status = incus_status(container_name)
+    return status
+
+
 def container_config_get(container_name, key):
     """Return `incus config get <container> <key>`, or None."""
     r = subprocess.run(

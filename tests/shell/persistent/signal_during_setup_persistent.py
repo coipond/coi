@@ -9,15 +9,14 @@ Tests that:
 
 import os
 import signal
-import time
 
 from pexpect import EOF
 
 from support.helpers import (
     calculate_container_name,
     child_output,
-    incus_status,
     spawn_coi,
+    wait_for_incus_status,
     wait_for_text,
     write_workspace_container_config,
 )
@@ -40,16 +39,6 @@ def interrupt_setup(coi_binary, workspace_dir, marker):
     return output
 
 
-def wait_for_status(container_name, want, timeout=60):
-    """Poll incus until the container has status want; return the last one."""
-    deadline = time.monotonic() + timeout
-    status = incus_status(container_name)
-    while status != want and time.monotonic() < deadline:
-        time.sleep(0.5)
-        status = incus_status(container_name)
-    return status
-
-
 def test_signal_during_setup_keeps_stopped_container(coi_binary, cleanup_containers, workspace_dir):
     """
     Flow:
@@ -64,12 +53,12 @@ def test_signal_during_setup_keeps_stopped_container(coi_binary, cleanup_contain
 
     output = interrupt_setup(coi_binary, workspace_dir, "Waiting for container to be ready")
     assert "Launch interrupted, stopping the container (kept)" in output, output
-    status = wait_for_status(container_name, "STOPPED")
+    status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"new container: status {status!r}, want STOPPED. Output:\n{output}"
 
     output = interrupt_setup(coi_binary, workspace_dir, "Starting existing container")
     assert "Launch interrupted, stopping the container (kept)" in output, output
-    status = wait_for_status(container_name, "STOPPED")
+    status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", (
         f"restarted container: status {status!r}, want STOPPED. Output:\n{output}"
     )
