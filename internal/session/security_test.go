@@ -1464,6 +1464,40 @@ func TestApplySessionSecurity_LogsProtectedPathCounts(t *testing.T) {
 	}
 }
 
+// The host-immutable startup line counts the paths instead of listing them.
+func TestApplySessionSecurity_LogsImmutablePathCount(t *testing.T) {
+	skipUnlessImmutableCapable(t)
+	t.Setenv("HOME", t.TempDir())
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() string { return manifestTmp }
+	ws := t.TempDir()
+	for _, d := range []string{".vscode", ".husky"} {
+		if err := os.Mkdir(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logged []string
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode", ".husky"}
+	opts.Security.HostImmutable = true
+
+	_, hasImmutable, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, nil, false, "immutable-count", NestedGitScan{})
+	t.Cleanup(func() { RemoveImmutable("immutable-count", func(string) {}) })
+	if err != nil || !hasImmutable {
+		t.Fatalf("applySessionSecurity: immutable %v, err %v", hasImmutable, err)
+	}
+	if !slices.Contains(logged, "Host-side immutable protection applied: 2 paths") {
+		t.Errorf("no immutable path count in %q", logged)
+	}
+	for _, l := range logged {
+		if strings.Contains(l, ".vscode") {
+			t.Errorf("startup log lists a path: %q", l)
+		}
+	}
+}
+
 func TestPathCount(t *testing.T) {
 	for n, want := range map[int]string{0: "0 paths", 1: "1 path", 12: "12 paths"} {
 		if got := PathCount(n); got != want {

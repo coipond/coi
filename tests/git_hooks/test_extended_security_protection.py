@@ -13,6 +13,7 @@ Configuration options:
 - [security] disable_protection - Disable all path protection
 """
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -883,6 +884,9 @@ class TestImmutableProtection:
             timeout=120,
         )
         assert result.returncode == 0, f"coi run failed: {result.stderr}"
+        # The startup line counts the paths instead of listing them.
+        line = re.search(r"^Host-side immutable protection applied: .*$", result.stderr, re.M)
+        assert line and re.fullmatch(r".*: \d+ paths?", line.group(0)), result.stderr
 
         # After session ends, files should be writable again on host
         pre_commit.write_text("#!/bin/sh\necho modified\n")
