@@ -791,6 +791,7 @@ type contextTemplateData struct {
 	ProtectedBranchesDesc string // e.g. "main, master"
 	HasProtectedBranches  bool
 	Persistent            bool
+	MemoryCleared         bool // only set for a persistent container
 	ForwardedEnvVars      string
 	HasForwardedEnvVars   bool
 	TimezoneDesc          string
@@ -843,11 +844,7 @@ func RenderContextFileContent(info ContextInfo) string {
 
 	if info.Persistent {
 		data.PersistenceDesc = "Persistent (survives between sessions)"
-		if info.MemoryCleared {
-			data.PersistenceDesc += " — reused container, started without your history and memory of earlier sessions; " +
-				"what they installed and set up (packages, runtimes, files outside the workspace, tool settings, credentials) " +
-				"is still here: check before installing it again"
-		}
+		data.MemoryCleared = info.MemoryCleared
 	}
 
 	switch info.NetworkMode {
