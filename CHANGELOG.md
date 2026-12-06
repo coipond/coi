@@ -4,6 +4,7 @@
 
 ### Features
 
+- [Feature] **`coi freeze [container-name]` freezes a running container** — its processes stop at once and keep their memory state; `coi unfreeze` resumes it. A name or alias picks the container; without one, coi freezes the running container of the current workspace (`--slot` picks one of several). It refuses containers that are not coi containers or not running, and `coi list` shows `Reason: user` for the frozen container.
 - [Feature] **`install.sh` verifies the downloaded binary against the release `checksums.txt`** — it stops without installing on a mismatch, or when `checksums.txt` is missing or has no line for the binary.
 - [Feature] **`coi shell` and `coi run` note when security monitoring is off in `restricted` or `allowlist` mode** — one line says how to turn it on with `[monitoring] enabled = true`.
 - [Feature] **The audit log records coi's policy decisions, with the reason** — when coi sets up a container (`coi shell`, `coi run`, `coi container launch`), it writes one record per decision to `~/.coi/audit/<container>.jsonl`: each untrusted mount, socket, credential or port the trust gate drops (or a reused container keeps), each setting refused from an untrusted project config or profile, each protected path (also of a worktree's git common dir) mounted read-only or refused, and the network policy applied (mode, `allowed_domains`, `allowed_ports`, local and host access, the private and metadata blocks the rules enforce). A record has the threat-event fields with `level` `info`, `category` `policy`, the reason in `description`, `action` `applied` or `refused`, and `evidence.policy`. `coi audit` prints them. Monitor pause and kill records are unchanged; firewall verdicts per connection and write denials inside the container are not recorded.
@@ -21,6 +22,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **The security monitor pauses again after `coi unfreeze`** — once it had paused a session (or met a container frozen by hand), it logged every later HIGH threat as `logged (already paused)` and never paused that session again. It now pauses whenever the container is running; a HIGH threat on a frozen container is only logged.
 - [Bug Fix] **Session saves and tool data copies stop when the container stops sending data** — the one-stream session save gives up after 15 s without data (or after 30 minutes) and falls back to the file pull, and copying opencode2 plans out of a reused container skips FIFOs, sockets and devices it cannot read instead of waiting on them.
 - [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
 
