@@ -790,12 +790,88 @@ func TestRenderContextFileContent_MemoryCleared(t *testing.T) {
 			if got := strings.Contains(content, reset); got != c.want {
 				t.Errorf("memory reset note = %v, want %v:\n%s", got, c.want, content)
 			}
-			if c.want && !strings.Contains(content, "- **Mode**: Persistent (survives between sessions) — reused container, "+reset+
+			if c.want && !strings.Contains(content, "- **Container**:  — reused container, "+reset+
 				"; what they installed and set up (packages, runtimes, files outside the workspace, tool settings, credentials) "+
 				"is still here: check before installing it again\n") {
-				t.Errorf("unexpected Mode line:\n%s", content)
+				t.Errorf("unexpected Container line:\n%s", content)
 			}
 		})
+	}
+}
+
+// Everything before the last section ("# This Session") is the same for
+// every slot and run of one config, so a tool's prompt cache keeps it; the
+// per-slot and per-run values appear only in that section.
+func TestRenderContextFileContent_SessionValuesLast(t *testing.T) {
+	const sessionHeader = "\n# This Session\n"
+	base := ContextInfo{
+		WorkspacePath:      "/workspace",
+		HomeDir:            "/home/code",
+		Persistent:         true,
+		NetworkMode:        "restricted",
+		AllowedPorts:       []int{80, 443},
+		SSHAgentForwarded:  true,
+		GHCLIAuthenticated: true,
+		ProtectedPaths:     []string{".git/hooks"},
+		ProtectedBranches:  []string{"main"},
+		ExtraMounts:        []MountInfo{{ContainerPath: "/data"}},
+		CPULimit:           "2",
+		TmpMaxAge:          "7d",
+		ToolName:           "claude",
+		ProfileContext:     "Profile rules.",
+	}
+	slot1 := base
+	slot1.ContainerName = "coi-abc-1"
+	slot1.Timezone = "Etc/UTC"
+	slot1.ForwardedEnvVars = []string{"AI_CODER_1_KEY"}
+	slot1.PublishedPorts = []PortInfo{
+		{HostPort: 23410, ContainerPort: 23410, Pool: true},
+		{Name: "web", HostPort: 41000, ContainerPort: 3000, EnvVar: "COI_PORT_WEB"},
+	}
+	slot2 := base
+	slot2.ContainerName = "coi-abc-2"
+	slot2.Timezone = "Europe/Warsaw"
+	slot2.ForwardedEnvVars = []string{"AI_CODER_2_KEY"}
+	slot2.PublishedPorts = []PortInfo{
+		{HostPort: 23420, ContainerPort: 23420, Pool: true},
+		{Name: "web", HostPort: 41001, ContainerPort: 3000, EnvVar: "COI_PORT_WEB"},
+	}
+	reuse := slot1
+	reuse.MemoryCleared = true
+
+	split := func(info ContextInfo) (string, string) {
+		t.Helper()
+		content := RenderContextFileContent(info)
+		if strings.Count(content, sessionHeader) != 1 {
+			t.Fatalf("want one %q section:\n%s", strings.TrimSpace(sessionHeader), content)
+		}
+		before, after, _ := strings.Cut(content, sessionHeader)
+		return before, after
+	}
+	prefix1, last1 := split(slot1)
+	for name, info := range map[string]ContextInfo{"other slot": slot2, "reuse run": reuse} {
+		prefix, last := split(info)
+		if prefix != prefix1 {
+			t.Errorf("%s: text before the last section differs:\n--- slot 1\n%s\n--- %s\n%s", name, prefix1, name, prefix)
+		}
+		if last == last1 {
+			t.Errorf("%s: last section should differ from slot 1's", name)
+		}
+	}
+
+	for _, v := range []string{"coi-abc-1", "Etc/UTC", "AI_CODER_1_KEY", "23410", "41000", "COI_PORT_WEB", "Published Ports"} {
+		if strings.Contains(prefix1, v) {
+			t.Errorf("per-slot value %q is before the last section:\n%s", v, prefix1)
+		}
+		if !strings.Contains(last1, v) {
+			t.Errorf("per-slot value %q missing from the last section:\n%s", v, last1)
+		}
+	}
+	if _, lastReuse := split(reuse); !strings.Contains(lastReuse, "- **Container**: coi-abc-1 — reused container, started without") {
+		t.Errorf("reuse note missing from the last section:\n%s", lastReuse)
+	}
+	if !strings.Contains(prefix1, "Profile rules.") {
+		t.Error("profile context should stay before the last section")
 	}
 }
 
