@@ -649,8 +649,6 @@ func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName
 		*containerWorkspacePath = mgr.GetWorkspacePath()
 		return nil
 	}
-	// The disk devices are added in one Incus update before the first start,
-	// not one call each.
 	return session.MountBatched(mgr, stderrLogFn, func(mgr container.ContainerManager) error {
 		return a.addWorkspaceDevices(mgr, containerName, absWorkspace, *containerWorkspacePath, mountConfig, useShift, rawIdmapActive, worktree, nestedScan)
 	})

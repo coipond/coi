@@ -14,8 +14,7 @@ import (
 // device remove`/`add` per device. A reuse with a new workspace source (every
 // CoiPond run gets its own workspace directory) replaces the workspace, every
 // protect-* device and every pin: 16 sequential calls at ~0.2-0.3 s each, now
-// one PATCH. A fresh launch adds the workspace and the 10 default protect-*
-// devices the same way.
+// one PATCH.
 //
 // A PATCH merges the devices map, and a device it names replaces the existing
 // device of that name completely, so a remove followed by an add of the same

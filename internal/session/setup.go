@@ -722,8 +722,6 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 		opts.Logger(fmt.Sprintf("Adding workspace mount: %s -> %s", opts.WorkspacePath, containerWorkspacePath))
 	}
 	result.ContainerWorkspacePath = containerWorkspacePath
-	// From here to the security setup, the disk devices are collected and
-	// added in one Incus update (deviceBatch), not one call each.
 	batch := newDeviceBatch(result.Manager, opts.Logger)
 	if err := batch.MountDisk("workspace", opts.WorkspacePath, containerWorkspacePath, useShift, false); err != nil {
 		return fmt.Errorf("failed to add workspace device: %w", err)
