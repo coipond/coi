@@ -288,7 +288,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
 	} else if len(effectivePaths) > 0 {
 		if actual := GetProtectedPathsForLogging(opts.WorkspacePath, effectivePaths); len(actual) > 0 {
-			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %s", strings.Join(actual, ", ")))
+			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %d", len(actual)))
 		}
 	}
 
@@ -309,7 +309,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		}
 		policyaudit.WriteOrWarn(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
-			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %s", strings.Join(cProtected, ", ")))
+			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %d", len(cProtected)))
 		}
 	}
 	if found := UnexpectedCommonDirs(opts.WorkspacePath, effectivePaths, nestedScan, commonDir, cProtected); len(found) > 0 {
@@ -321,7 +321,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if len(effectivePaths) > 0 && opts.Security.HostImmutable {
 		if immutablePaths := ApplyImmutable(opts.WorkspacePath, effectivePaths, containerName, opts.Logger); len(immutablePaths) > 0 {
 			hasImmutable = true
-			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %s", strings.Join(immutablePaths, ", ")))
+			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %s", PathCount(len(immutablePaths))))
 		}
 	}
 
@@ -1295,6 +1295,15 @@ var hashedNameRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 func hashedDeviceName(path string) string {
 	sum := sha256.Sum256([]byte(path))
 	return protectDevicePrefix + hex.EncodeToString(sum[:])[:16]
+}
+
+// PathCount is n as "1 path" or "<n> paths", for the startup lines that count
+// paths instead of listing them.
+func PathCount(n int) string {
+	if n == 1 {
+		return "1 path"
+	}
+	return fmt.Sprintf("%d paths", n)
 }
 
 // GetProtectedPathsForLogging returns a human-readable list of protected paths

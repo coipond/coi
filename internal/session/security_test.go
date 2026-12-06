@@ -1430,6 +1430,48 @@ func TestApplySessionSecurity_MountFailureAbortsStart(t *testing.T) {
 	}
 }
 
+// The startup log counts the protected paths instead of listing them.
+func TestApplySessionSecurity_LogsProtectedPathCounts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	for _, d := range []string{".vscode", ".husky"} {
+		if err := os.Mkdir(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	common := t.TempDir()
+	if err := os.Mkdir(filepath.Join(common, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode", ".husky"}
+
+	if _, _, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, &GitWorktreeLayout{CommonDir: common}, false, "c1", NestedGitScan{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(logged, "Protected paths (mounted read-only): 2") {
+		t.Errorf("no protected path count in %q", logged)
+	}
+	commonLine := regexp.MustCompile(`^Protected git common-dir paths \(read-only\): \d+$`)
+	if !slices.ContainsFunc(logged, commonLine.MatchString) {
+		t.Errorf("no common-dir path count in %q", logged)
+	}
+	for _, l := range logged {
+		if strings.Contains(l, ".vscode") || strings.Contains(l, common) {
+			t.Errorf("startup log lists a path: %q", l)
+		}
+	}
+}
+
+func TestPathCount(t *testing.T) {
+	for n, want := range map[int]string{0: "0 paths", 1: "1 path", 12: "12 paths"} {
+		if got := PathCount(n); got != want {
+			t.Errorf("PathCount(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 // Entries that clean to the same path are mounted once: Incus refuses a
 // second device with the same name, which must not abort the start.
 func TestSetupSecurityMounts_DuplicateEntriesMountOnce(t *testing.T) {
