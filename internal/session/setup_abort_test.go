@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 )
@@ -53,6 +54,26 @@ func TestRunSetupPipeline_CancelAfterLastPhaseFailsAndTearsDown(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if want := []string{"create"}; !reflect.DeepEqual(ran, want) {
+		t.Errorf("teardowns ran %v, want %v", ran, want)
+	}
+}
+
+// A terminal Ctrl+C kills the phase's incus child too, so the phase can fail
+// before ctx is cancelled.
+func TestRunSetupPipeline_PhaseKilledBeforeCancelTearsDown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ran []string
+	err := runSetupPipeline(ctx, []Phase{
+		recordingPhase("create", &ran, func() error {
+			time.AfterFunc(signalGrace/4, cancel)
+			return errors.New("signal: interrupt")
+		}),
+	})
+	if err == nil {
+		t.Fatal("expected the phase error")
 	}
 	if want := []string{"create"}; !reflect.DeepEqual(ran, want) {
 		t.Errorf("teardowns ran %v, want %v", ran, want)
@@ -134,5 +155,41 @@ func TestPhaseCreateContainer_FailedCreateReturnsTeardown(t *testing.T) {
 	}
 	if td == nil {
 		t.Error("no teardown returned for the failed create")
+	}
+}
+
+func TestLaunchTeardown_RetriesAKilledDelete(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeLimitsIncusCases(t, "lt-2", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *"delete "*) [ -f "$d/killed" ] && exit 0; touch "$d/killed"; exit 130 ;;
+`)
+	st := &setupState{
+		opts:   SetupOptions{Logger: func(string) {}},
+		result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
+	}
+	st.launchTeardown(true)()
+	want := []string{"delete lt-2 --force", "delete lt-2 --force"}
+	if got := lifecycleCalls(t, logPath); !reflect.DeepEqual(got, want) {
+		t.Errorf("incus calls = %q, want %q", got, want)
+	}
+}
+
+// A restart that fails part way can leave the container running, so the
+// phase hands back its teardown with the error.
+func TestPhaseReconcileExisting_FailedRestartReturnsTeardown(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeLimitsIncusCases(t, "pre-fail", "config: {}\ndevices: {}\n", "STOPPED",
+		`  *" start "*) echo "Error: start failed" >&2; exit 1 ;;
+`)
+	st := &setupState{
+		opts:   SetupOptions{WorkspacePath: t.TempDir(), Persistent: true, Logger: func(string) {}},
+		result: &SetupResult{ContainerName: "pre-fail", Manager: container.NewManager("pre-fail")},
+	}
+	td, err := st.phaseReconcileExisting(context.Background())
+	if err == nil {
+		t.Fatal("expected the restart error")
+	}
+	if td == nil {
+		t.Error("no teardown returned for the failed restart")
 	}
 }

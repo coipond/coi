@@ -3,15 +3,29 @@ package session
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
+// signalGrace is how long a failed Setup waits for a signal to cancel ctx. A
+// terminal Ctrl+C reaches coi's incus children (same process group) as well
+// as coi, so a phase can fail from the signal before signal.NotifyContext
+// has cancelled ctx.
+const signalGrace = 200 * time.Millisecond
+
 // runSetupPipeline runs Setup's phases. When ctx is cancelled (SIGINT or
-// SIGTERM) it runs the teardowns they registered, so an interrupted launch
+// SIGTERM), also just after a phase failed (signalGrace), it runs the
+// teardowns they registered, so an interrupted launch
 // does not leave the container it started behind. A phase that fails on its
 // own leaves the container as it is.
 func runSetupPipeline(ctx context.Context, phases []Phase) error {
 	pipe := &Pipeline{}
 	err := pipe.Run(ctx, phases...)
+	if err != nil && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(signalGrace):
+		}
+	}
 	if ctx.Err() != nil {
 		pipe.Teardown()
 		if err == nil {
@@ -45,7 +59,7 @@ func (st *setupState) launchTeardown(created bool) Teardown {
 					st.opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
 				}
 			}
-			if err := mgr.Delete(true); err != nil {
+			if err := retryOnce(func() error { return mgr.Delete(true) }); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: Failed to delete container: %v", err))
 			}
 			return
@@ -59,8 +73,17 @@ func (st *setupState) launchTeardown(created bool) Teardown {
 			return
 		}
 		st.opts.Logger("Launch interrupted, stopping the container (kept)...")
-		if err := mgr.Stop(true); err != nil {
+		if err := retryOnce(func() error { return mgr.Stop(true) }); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to stop container: %v", err))
 		}
 	}
+}
+
+// retryOnce runs fn again if it fails: a second Ctrl+C also kills the
+// teardown's own incus child.
+func retryOnce(fn func() error) error {
+	if err := fn(); err != nil {
+		return fn()
+	}
+	return nil
 }
