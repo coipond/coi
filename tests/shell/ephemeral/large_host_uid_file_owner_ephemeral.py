@@ -1,17 +1,22 @@
 """
 Test for coi shell - a host user with a UID above 65535 gets its tool
-credentials and config in the container owned by the code user.
+credentials, config and resumed session files in the container owned by the
+code user.
 
 Tests that:
 1. A host user with UID 200000 and a root:200000:1 delegation in /etc/subuid
    and /etc/subgid starts `coi shell --background`
-2. ~/.claude/.credentials.json and ~/.claude.json arrive in the container
-3. Both are owned by the code user (1000:1000), not the host UID
+2. ~/.claude/.credentials.json and ~/.claude.json arrive owned by 1000:1000
+3. `coi shell --resume <id> --background` restores a saved ~/.claude with a
+   file and a memory path (projects/) owned by 1000:1000. The new container is
+   UID-isolated (65536 IDs), so a push that sends the host UID 200000 fails
+   and the files are missing.
 
 The delegation needs an Incus restart. The test restores /etc/subuid,
 /etc/subgid and the socket mode, and restarts Incus again at the end.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -26,6 +31,7 @@ USER = "coilargeuid"
 HOME = f"/home/{USER}"
 COI = "/usr/local/bin/coi-largeuid"
 SOCKET = "/var/lib/incus/unix.socket"
+SESSION_ID = "57063aaa-0000-4000-8000-000000000001"
 
 
 def _sudo(*args, **kwargs):
@@ -76,7 +82,29 @@ def _as_user(args, cwd):
     return _sudo("-u", USER, "sh", "-c", script, "sh", cwd, "env", *env, COI, *args, timeout=300)
 
 
-def test_large_host_uid_credentials_owned_by_code(coi_binary):
+def _assert_code_owned(container_name, paths, context=""):
+    """Assert each path exists in the container and is owned by 1000:1000."""
+    stat = _sudo(
+        "incus",
+        "--project",
+        "default",
+        "exec",
+        container_name,
+        "--",
+        "stat",
+        "-c",
+        "%u:%g %n",
+        *paths,
+        timeout=60,
+    )
+    for path in paths:
+        assert f"1000:1000 {path}" in stat.stdout, (
+            f"{path} should exist owned by the code user (1000:1000), got:\n"
+            f"{stat.stdout}{stat.stderr}\n{context}"
+        )
+
+
+def test_large_host_uid_files_owned_by_code(coi_binary):
     if _sudo("true").returncode != 0:
         pytest.skip("passwordless sudo required to add a user and edit /etc/subuid")
     if shutil.which("systemctl") is None:
@@ -118,25 +146,46 @@ def test_large_host_uid_credentials_owned_by_code(coi_binary):
             f"stdout: {started.stdout}\nstderr: {started.stderr}"
         )
 
-        paths = ["/home/code/.claude/.credentials.json", "/home/code/.claude.json"]
-        stat = _sudo(
-            "incus",
-            "--project",
-            "default",
-            "exec",
-            container_name,
-            "--",
-            "stat",
-            "-c",
-            "%u:%g %n",
-            *paths,
-            timeout=60,
+        _assert_code_owned(
+            container_name, ["/home/code/.claude/.credentials.json", "/home/code/.claude.json"]
         )
-        assert stat.returncode == 0, f"stat in the container failed: {stat.stderr}"
-        for path in paths:
-            assert f"1000:1000 {path}" in stat.stdout, (
-                f"{path} should be owned by the code user (1000:1000), got:\n{stat.stdout}"
-            )
+
+        # A saved session, as an earlier ephemeral session would have left it.
+        r = _sudo("incus", "--project", "default", "delete", "--force", container_name, timeout=120)
+        assert r.returncode == 0, f"deleting the first container failed: {r.stderr}"
+        saved = f"{HOME}/.coi/sessions-claude/{SESSION_ID}"
+        metadata = json.dumps(
+            {
+                "session_id": SESSION_ID,
+                "container_name": container_name,
+                "persistent": False,
+                "workspace": workspace,
+            }
+        )
+        seed = (
+            f"mkdir -p {saved}/.claude/projects/-workspace && "
+            f"echo probe > {saved}/.claude/coi-resume-probe.txt && "
+            f"echo '{{}}' > {saved}/.claude/projects/-workspace/probe.jsonl && "
+            f"chmod 600 {saved}/.claude/projects/-workspace/probe.jsonl && "
+            f"echo '{metadata}' > {saved}/metadata.json"
+        )
+        r = _sudo("-u", USER, "sh", "-c", seed)
+        assert r.returncode == 0, f"seeding the saved session failed: {r.stderr}"
+
+        resumed = _as_user(["shell", "--resume", SESSION_ID, "--background"], cwd=workspace)
+        assert resumed.returncode == 0, (
+            f"coi shell --resume as UID {LARGE_UID} should start.\n"
+            f"stdout: {resumed.stdout}\nstderr: {resumed.stderr}"
+        )
+        _assert_code_owned(
+            container_name,
+            [
+                "/home/code/.claude/coi-resume-probe.txt",
+                "/home/code/.claude/projects",
+                "/home/code/.claude/projects/-workspace/probe.jsonl",
+            ],
+            context=resumed.stderr,
+        )
     finally:
         _sudo("incus", "--project", "default", "delete", "--force", container_name, timeout=120)
         _sudo("userdel", "-r", "-f", USER)
