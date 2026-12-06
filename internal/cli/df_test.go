@@ -168,3 +168,83 @@ func TestExtractRootDiskUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestDf_NoSessionsDir(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	fakeIncusCases(t, "none", "", "", `  *"image list"*) echo '[]' ;;
+  *"list "*"--format=json"*) echo '[]' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "df"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Sessions    0      0B    0B           -") {
+		t.Errorf("output lacks an empty sessions row:\n%s", out)
+	}
+}
+
+func TestDf_RejectsInvalidFormat(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", "")
+	err := executeWithProfiles(t, nil, noSudoConfig, "df", "--format", "yaml")
+	if ExitCodeFor(err) != ExitUsage {
+		t.Fatalf("coi df --format yaml = %v, want exit code %d", err, ExitUsage)
+	}
+	if b, _ := os.ReadFile(logPath); len(b) > 0 {
+		t.Errorf("incus called before the usage error:\n%s", b)
+	}
+}
+
+func TestDf_IncusUnavailable(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *) echo "Error: daemon unreachable" >&2; exit 1 ;;
+`)
+	err := executeWithProfiles(t, nil, noSudoConfig, "df")
+	if ExitCodeFor(err) != ExitIncusUnavailable {
+		t.Fatalf("coi df with an unreachable Incus = %v, want exit code %d", err, ExitIncusUnavailable)
+	}
+}
+
+func TestDfSessionResources_UnreadableSessionIsUnknown(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 000 directory")
+	}
+	sessionsDir := t.TempDir()
+	locked := filepath.Join(sessionsDir, "s1", "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	resources, err := dfSessionResources(sessionsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resources) != 1 || resources[0].Size != nil || !resources[0].Reclaimable {
+		t.Errorf("resources = %+v, want one reclaimable session of unknown size", resources)
+	}
+}
+
+func TestDirSize_DoesNotFollowSymlinks(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "big")
+	if err := os.WriteFile(outside, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f"), make([]byte, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(dir, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := dirSize(dir)
+	if err != nil || got != 10 {
+		t.Errorf("dirSize = %d, %v, want 10, nil", got, err)
+	}
+}
