@@ -790,7 +790,7 @@ func TestRenderContextFileContent_MemoryCleared(t *testing.T) {
 			if got := strings.Contains(content, reset); got != c.want {
 				t.Errorf("memory reset note = %v, want %v:\n%s", got, c.want, content)
 			}
-			if c.want && !strings.Contains(content, "- **Container**:  — reused container, "+reset+
+			if c.want && !strings.Contains(content, "**Container**:  — reused container, "+reset+
 				"; what they installed and set up (packages, runtimes, files outside the workspace, tool settings, credentials) "+
 				"is still here: check before installing it again\n") {
 				t.Errorf("unexpected Container line:\n%s", content)
@@ -805,22 +805,20 @@ func TestRenderContextFileContent_MemoryCleared(t *testing.T) {
 func TestRenderContextFileContent_SessionValuesLast(t *testing.T) {
 	const sessionHeader = "\n# This Session\n"
 	base := ContextInfo{
-		WorkspacePath:      "/workspace",
-		HomeDir:            "/home/code",
-		Persistent:         true,
-		NetworkMode:        "restricted",
-		AllowedPorts:       []int{80, 443},
-		SSHAgentForwarded:  true,
-		GHCLIAuthenticated: true,
-		ProtectedPaths:     []string{".git/hooks"},
-		ProtectedBranches:  []string{"main"},
-		ExtraMounts:        []MountInfo{{ContainerPath: "/data"}},
-		CPULimit:           "2",
-		TmpMaxAge:          "7d",
-		ToolName:           "claude",
-		ProfileContext:     "Profile rules.",
+		HomeDir:           "/home/code",
+		Persistent:        true,
+		NetworkMode:       "restricted",
+		AllowedPorts:      []int{80, 443},
+		ProtectedBranches: []string{"main"},
+		ExtraMounts:       []MountInfo{{ContainerPath: "/data"}},
+		CPULimit:          "2",
+		TmpMaxAge:         "7d",
+		ToolName:          "claude",
+		ProfileContext:    "Profile rules.",
 	}
 	slot1 := base
+	slot1.WorkspacePath = "/workspace"
+	slot1.ProtectedPaths = []string{".git/hooks"}
 	slot1.ContainerName = "coi-abc-1"
 	slot1.Timezone = "Etc/UTC"
 	slot1.ForwardedEnvVars = []string{"AI_CODER_1_KEY"}
@@ -828,7 +826,13 @@ func TestRenderContextFileContent_SessionValuesLast(t *testing.T) {
 		{HostPort: 23410, ContainerPort: 23410, Pool: true},
 		{Name: "web", HostPort: 41000, ContainerPort: 3000, EnvVar: "COI_PORT_WEB"},
 	}
+	// Another slot: a preserved host workspace path, a nested repo's
+	// protected paths, and a forwarded SSH agent and GitHub token.
 	slot2 := base
+	slot2.WorkspacePath = "/home/u/proj"
+	slot2.ProtectedPaths = []string{".git/hooks", "coi/.git/hooks"}
+	slot2.SSHAgentForwarded = true
+	slot2.GHCLIAuthenticated = true
 	slot2.ContainerName = "coi-abc-2"
 	slot2.Timezone = "Europe/Warsaw"
 	slot2.ForwardedEnvVars = []string{"AI_CODER_2_KEY"}
@@ -867,7 +871,13 @@ func TestRenderContextFileContent_SessionValuesLast(t *testing.T) {
 			t.Errorf("per-slot value %q missing from the last section:\n%s", v, last1)
 		}
 	}
-	if _, lastReuse := split(reuse); !strings.Contains(lastReuse, "- **Container**: coi-abc-1 — reused container, started without") {
+	_, last2 := split(slot2)
+	for _, v := range []string{"/home/u/proj", "coi/.git/hooks", "Forwarded from host", "Authenticated via forwarded token", "## Git Configuration"} {
+		if !strings.Contains(last2, v) {
+			t.Errorf("slot 2 value %q missing from the last section:\n%s", v, last2)
+		}
+	}
+	if _, lastReuse := split(reuse); !strings.Contains(lastReuse, "**Container**: coi-abc-1 — reused container, started without") {
 		t.Errorf("reuse note missing from the last section:\n%s", lastReuse)
 	}
 	if !strings.Contains(prefix1, "Profile rules.") {
