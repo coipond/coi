@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/image"
 	"github.com/coipond/coi/internal/session"
@@ -30,7 +32,8 @@ var dfCmd = &cobra.Command{
 and saved sessions, and how much of it coi clean can reclaim.
 
 Reclaimable space is what coi clean really removes: stopped containers
-(coi clean) and saved sessions (coi clean --sessions). coi clean does not
+(coi clean; with [clean] stopped_older_than set, only those last used longer
+ago than that) and saved sessions (coi clean --sessions). coi clean does not
 remove images; use coi image cleanup for old image versions.
 
 A container whose storage pool reports no usage (for example a dir pool
@@ -41,7 +44,7 @@ Examples:
   coi df --verbose
   coi df --format json`,
 	Args: usageArgs(cobra.NoArgs),
-	RunE: dfCommand,
+	RunE: app.dfCommand,
 }
 
 func init() {
@@ -74,7 +77,7 @@ type dfSummary struct {
 	ReclaimCommand     string `json:"reclaim_command,omitempty"`
 }
 
-func dfCommand(cmd *cobra.Command, args []string) error {
+func (a *App) dfCommand(cmd *cobra.Command, args []string) error {
 	applyJSONFormatAlias(cmd, &dfFormat)
 	if err := validateTextOrJSON(dfFormat); err != nil {
 		return err
@@ -84,7 +87,12 @@ func dfCommand(cmd *cobra.Command, args []string) error {
 		return container.IncusNotAvailableError()
 	}
 
-	toolInstance, err := getConfiguredTool(app.cfg)
+	olderThan, err := a.cleanRetention(cmd).StoppedOlderThanDuration()
+	if err != nil {
+		return &config.ConfigError{Err: err}
+	}
+
+	toolInstance, err := getConfiguredTool(a.cfg)
 	if err != nil {
 		return err
 	}
@@ -111,7 +119,7 @@ func dfCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	groups := [][]dfResource{
-		dfContainerResources(containers, persistent),
+		dfContainerResources(containers, persistent, olderThan),
 		dfImageResources(images),
 		sessions,
 	}
@@ -128,9 +136,14 @@ func dfCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// dfContainerResources turns coi containers into resources. coi clean removes
-// every stopped coi container, persistent ones too.
-func dfContainerResources(containers []ContainerInfo, persistent map[string]bool) []dfResource {
+// dfContainerResources turns coi containers into resources. Reclaimable are
+// the stopped containers coi clean removes with [clean] stopped_older_than
+// olderThan (0: every stopped one), persistent ones too.
+func dfContainerResources(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration) []dfResource {
+	reclaimable := map[string]bool{}
+	for _, name := range stoppedContainerNames(containers, olderThan, cleanNow()) {
+		reclaimable[name] = true
+	}
 	result := make([]dfResource, 0, len(containers))
 	for _, c := range containers {
 		result = append(result, dfResource{
@@ -139,7 +152,7 @@ func dfContainerResources(containers []ContainerInfo, persistent map[string]bool
 			Status:      c.Status,
 			Persistent:  persistent[c.Name],
 			Size:        c.DiskUsage,
-			Reclaimable: container.StatusIsStopped(c.Status),
+			Reclaimable: reclaimable[c.Name],
 		})
 	}
 	return result

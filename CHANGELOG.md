@@ -4,7 +4,7 @@
 
 ### Features
 
-- [Feature] **`coi df` shows the disk space of coi containers, images and saved sessions** — with how much `coi clean` can reclaim (stopped containers, and saved sessions with `--sessions`). `--verbose` lists each container, image and session, `--json` prints it as JSON. A container whose storage pool reports no usage (a `dir` pool without quotas) shows `unknown`.
+- [Feature] **`coi df` shows the disk space of coi containers, images and saved sessions** — with how much `coi clean` can reclaim (stopped containers, only those older than `[clean] stopped_older_than` when it is set, and saved sessions with `--sessions`). `--verbose` lists each container, image and session, `--json` prints it as JSON. A container whose storage pool reports no usage (a `dir` pool without quotas) shows `unknown`.
 - [Feature] **`coi clean` can keep recently used stopped containers: `[clean] stopped_older_than`** — set in the config or a profile (e.g. `"7d"`, `"36h"`), `coi clean` deletes only stopped containers whose Incus `last_used_at` (the last start, or creation if never started) is older than that. Unset (the default), it deletes every stopped container. A profile's value applies with `--profile`, else from the `[defaults] profile`; a project's `.coi/config.toml` or `.coi/profiles` value is ignored.
 - [Feature] **`install.sh` verifies the downloaded binary against the release `checksums.txt`** — it stops without installing on a mismatch, or when `checksums.txt` is missing or has no line for the binary.
 - [Feature] **`coi shell` and `coi run` note when security monitoring is off in `restricted` or `allowlist` mode** — one line says how to turn it on with `[monitoring] enabled = true`.

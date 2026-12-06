@@ -2,11 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
 	"github.com/coipond/coi/internal/tool"
 )
@@ -246,5 +250,72 @@ func TestDirSize_DoesNotFollowSymlinks(t *testing.T) {
 	got, err := dirSize(dir)
 	if err != nil || got != 10 {
 		t.Errorf("dirSize = %d, %v, want 10, nil", got, err)
+	}
+}
+
+// runDfClean runs `coi df --json --verbose <args>` against cleanListJSON at
+// cleanFixedNow and returns the reclaimable container names.
+func runDfClean(t *testing.T, profiles map[string]string, cfg string, args ...string) ([]string, error) {
+	t.Helper()
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	fakeIncusCases(t, "none", "", "", `  *"image list"*) echo '[]' ;;
+  *"list "*"--format=json"*) echo '`+cleanListJSON+`' ;;
+`)
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeWithProfiles(t, profiles, cfg, append([]string{"df", "--json", "--verbose"}, args...)...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Resources []dfResource `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	names := []string{}
+	for _, r := range parsed.Resources {
+		if r.Type == "container" && r.Reclaimable {
+			names = append(names, r.Name)
+		}
+	}
+	return names, nil
+}
+
+func TestDf_ReclaimableFollowsStoppedOlderThan(t *testing.T) {
+	profiles := map[string]string{"keep-month": "[clean]\nstopped_older_than = \"30d\"\n"}
+	tests := []struct {
+		name   string
+		config string
+		args   []string
+		want   []string
+	}{
+		{"unset", noSudoConfig, nil, []string{"coi-old-1", "coi-recent-1", "coi-never-1", "coi-new-1-forensics-1781092800"}},
+		{"config", noSudoConfig + "[clean]\nstopped_older_than = \"7d\"\n", nil, []string{"coi-old-1", "coi-never-1"}},
+		{"profile", noSudoConfig + "[clean]\nstopped_older_than = \"7d\"\n", []string{"--profile", "keep-month"}, []string{}},
+		{"defaults profile", noSudoConfig + "[defaults]\nprofile = \"keep-month\"\n", nil, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := runDfClean(t, profiles, tt.config, tt.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("reclaimable = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDf_InvalidStoppedOlderThan(t *testing.T) {
+	_, err := runDfClean(t, nil, noSudoConfig+"[clean]\nstopped_older_than = \"soon\"\n")
+	var cfgErr *config.ConfigError
+	if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), "stopped_older_than") {
+		t.Fatalf("coi df = %v, want a ConfigError naming stopped_older_than", err)
 	}
 }
