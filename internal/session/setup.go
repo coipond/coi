@@ -477,6 +477,9 @@ func ResolveCodeUID(mgr container.ContainerExecution, codeUser string) (int, err
 // network block; it mutates result (workspace path, immutable flag) and
 // opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
 func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerName string) error {
+	if err := RefuseMovedMountSources(containerName, MountSourcesRemedy(containerName, opts.ContainerName != "")); err != nil {
+		return err
+	}
 	opts.Logger("Starting existing container...")
 	// Strip stale port devices while STOPPED: they would re-bind
 	// their old host ports at start (colliding with the preflight
@@ -624,8 +627,8 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 }
 
 // containerInitArgs is the `incus init` argv for a fresh container. The
-// workspace and persistence keys ride on init, so a launch pays no extra Incus
-// call for them.
+// workspace, persistence and mount-source keys ride on init, so a launch pays
+// no extra Incus call for them.
 func containerInitArgs(image, containerName string, opts *SetupOptions) []string {
 	args := []string{"init", image, containerName}
 	if opts.StoragePool != "" {
@@ -636,6 +639,9 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
 	if opts.WorkspacePath != "" {
 		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
+	}
+	if kv := MountSourcesInitConfig(opts.MountConfig); kv != "" {
+		args = append(args, "-c", kv)
 	}
 	return args
 }

@@ -680,6 +680,10 @@ const BaseImageConfigKey = "volatile.base_image"
 // ImageAliasConfigKey records the image alias coi created the container from.
 const ImageAliasConfigKey = "user.coi.image"
 
+// MountSourcesConfigKey records, as a JSON object, the resolved host path of
+// each [[mounts]] device when it was added, keyed by device name.
+const MountSourcesConfigKey = "user.coi.mount_sources"
+
 // LaunchContainer launches an ephemeral container on the given storage pool.
 // An empty pool means "use Incus's default pool".
 // Uses init+configure+start (not launch) so security flags are set before first boot.
