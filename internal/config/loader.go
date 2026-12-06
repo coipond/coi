@@ -1079,6 +1079,14 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedSecurity(profileCfg.Security, src)
 		sanitizeUntrustedGit(profileCfg.Git, src)
 		sanitizeUntrustedTool(profileCfg.Tool, src)
+		if profileCfg.Context != "" {
+			src.refuse("context", "reading a host file into the container needs trusted config")
+			fmt.Fprintf(os.Stderr,
+				"WARNING: ignoring 'context' in project profile %s; it reads a host "+
+					"file into the container. Move it to a profile under "+
+					"~/.coi/profiles to apply it.\n", profileConfigPath)
+			profileCfg.Context = ""
+		}
 		sanitizeUntrustedPrompts(profileCfg.Prompts, src)
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
