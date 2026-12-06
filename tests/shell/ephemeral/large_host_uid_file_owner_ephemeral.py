@@ -106,8 +106,8 @@ def test_large_host_uid_files_owned_by_code(coi_binary):
     workspace = f"{HOME}/workspace"
     container_name = calculate_container_name(workspace, 1)
     try:
-        # -l: without it useradd writes lastlog/faillog entries at the UID's
-        # offset, which for a large UID can outlast the timeout.
+        # -l skips the lastlog/faillog entries at the UID's offset; a CI run
+        # once took over 30s here.
         r = sudo_run(
             "useradd",
             "-l",
