@@ -21,28 +21,11 @@ import subprocess
 
 import pytest
 
+from support.helpers import read_root_file, restore_root_file, write_root_file
+
 
 def _sudo_ok():
     return subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True).returncode == 0
-
-
-def _read_subuid():
-    """Return the current /etc/subuid bytes, or None if it doesn't exist."""
-    r = subprocess.run(["sudo", "-n", "cat", "/etc/subuid"], capture_output=True)
-    return r.stdout if r.returncode == 0 else None
-
-
-def _write_subuid(content: bytes):
-    subprocess.run(
-        ["sudo", "-n", "tee", "/etc/subuid"], input=content, capture_output=True, check=True
-    )
-
-
-def _restore_subuid(original):
-    if original is None:
-        subprocess.run(["sudo", "-n", "rm", "-f", "/etc/subuid"], capture_output=True)
-    else:
-        _write_subuid(original)
 
 
 def test_idmap_probes_skip_when_uid_in_subuid_range(coi_binary):
@@ -50,7 +33,7 @@ def test_idmap_probes_skip_when_uid_in_subuid_range(coi_binary):
         pytest.skip("passwordless sudo required to manipulate /etc/subuid")
 
     uid = os.getuid()
-    original = _read_subuid()
+    original = read_root_file("/etc/subuid")
     base = original if original is not None else b""
     # Guarantee a separator: if /etc/subuid has no trailing newline, a bare
     # concatenation would merge the injected line into the last existing one and
@@ -70,7 +53,7 @@ def test_idmap_probes_skip_when_uid_in_subuid_range(coi_binary):
     injected = base + f"root:{uid}:2\n".encode()
 
     try:
-        _write_subuid(injected)
+        write_root_file("/etc/subuid", injected)
         result = subprocess.run(
             [coi_binary, "health", "--format", "json"],
             capture_output=True,
@@ -78,7 +61,7 @@ def test_idmap_probes_skip_when_uid_in_subuid_range(coi_binary):
             timeout=120,
         )
     finally:
-        _restore_subuid(original)
+        restore_root_file("/etc/subuid", original)
 
     assert result.returncode in (0, 1, 2), (
         f"coi health did not run (exit {result.returncode}).\n{result.stdout}\n{result.stderr}"
@@ -101,23 +84,6 @@ def test_idmap_probes_skip_when_uid_in_subuid_range(coi_binary):
         )
 
 
-def _read_file(path):
-    """Return the bytes of a root-owned file, or None if it doesn't exist."""
-    r = subprocess.run(["sudo", "-n", "cat", path], capture_output=True)
-    return r.stdout if r.returncode == 0 else None
-
-
-def _write_file(path, content: bytes):
-    subprocess.run(["sudo", "-n", "tee", path], input=content, capture_output=True, check=True)
-
-
-def _restore_file(path, original):
-    if original is None:
-        subprocess.run(["sudo", "-n", "rm", "-f", path], capture_output=True)
-    else:
-        _write_file(path, original)
-
-
 def _with_newline(b):
     return b + b"\n" if b and not b.endswith(b"\n") else b
 
@@ -133,10 +99,10 @@ def _health_probe_messages(coi_binary, subuid, subgid):
     """Temporarily install the given /etc/subuid and /etc/subgid contents, run
     `coi health --json`, restore both files exactly, and return the two idmap
     probe checks."""
-    orig_uid, orig_gid = _read_file("/etc/subuid"), _read_file("/etc/subgid")
+    orig_uid, orig_gid = read_root_file("/etc/subuid"), read_root_file("/etc/subgid")
     try:
-        _write_file("/etc/subuid", subuid)
-        _write_file("/etc/subgid", subgid)
+        write_root_file("/etc/subuid", subuid)
+        write_root_file("/etc/subgid", subgid)
         result = subprocess.run(
             [coi_binary, "health", "--format", "json"],
             capture_output=True,
@@ -144,8 +110,8 @@ def _health_probe_messages(coi_binary, subuid, subgid):
             timeout=120,
         )
     finally:
-        _restore_file("/etc/subuid", orig_uid)
-        _restore_file("/etc/subgid", orig_gid)
+        restore_root_file("/etc/subuid", orig_uid)
+        restore_root_file("/etc/subgid", orig_gid)
     assert result.returncode in (0, 1, 2), (
         f"coi health did not run (exit {result.returncode}).\n{result.stdout}\n{result.stderr}"
     )
@@ -166,8 +132,8 @@ def test_dedicated_line_in_subuid_only_names_missing_subgid(coi_binary):
     uid = os.getuid()
     big = f"root:{uid}:2\n".encode()
     dedicated = f"root:{uid}:1\n".encode()
-    base_uid = _strip_dedicated(_with_newline(_read_file("/etc/subuid") or b""), uid)
-    base_gid = _strip_dedicated(_with_newline(_read_file("/etc/subgid") or b""), uid)
+    base_uid = _strip_dedicated(_with_newline(read_root_file("/etc/subuid") or b""), uid)
+    base_gid = _strip_dedicated(_with_newline(read_root_file("/etc/subgid") or b""), uid)
 
     checks = _health_probe_messages(coi_binary, base_uid + big + dedicated, base_gid + big)
     for name, c in checks.items():
@@ -189,8 +155,8 @@ def test_dedicated_lines_newer_than_incusd_ask_for_restart(coi_binary):
     uid = os.getuid()
     big = f"root:{uid}:2\n".encode()
     dedicated = f"root:{uid}:1\n".encode()
-    base_uid = _strip_dedicated(_with_newline(_read_file("/etc/subuid") or b""), uid)
-    base_gid = _strip_dedicated(_with_newline(_read_file("/etc/subgid") or b""), uid)
+    base_uid = _strip_dedicated(_with_newline(read_root_file("/etc/subuid") or b""), uid)
+    base_gid = _strip_dedicated(_with_newline(read_root_file("/etc/subgid") or b""), uid)
 
     checks = _health_probe_messages(
         coi_binary, base_uid + big + dedicated, base_gid + big + dedicated
