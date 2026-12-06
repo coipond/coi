@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/coipond/coi/internal/cleanup"
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
@@ -22,12 +24,23 @@ var (
 	cleanDryRun   bool
 )
 
+// cleanNow is the clock [clean] stopped_older_than is measured against.
+var cleanNow = time.Now
+
 var cleanCmd = &cobra.Command{
 	Use:   "clean",
 	Short: "Cleanup containers, sessions, and orphaned resources",
 	Long: `Cleanup stopped containers, old session data, and orphaned system resources.
 
 By default, cleans only stopped containers. Use flags to control what gets cleaned.
+Running and frozen containers are never deleted.
+
+Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
+to keep recently used stopped containers: coi clean then deletes only stopped
+containers whose Incus last_used_at is older than that. Incus sets
+last_used_at when a container starts, not when it stops, so the age counts
+from the container's last start (its creation, if never started). Unset, every
+stopped container is deleted. Use --profile to apply a profile's value.
 
 Orphaned resources include:
 - Orphaned veth interfaces (host veths coi recorded for its containers, with
@@ -81,7 +94,11 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 
 	// Clean stopped containers
 	if cleanAll || (!cleanSessions) {
-		count, cancelled, err := cleanStoppedContainers()
+		olderThan, err := a.cfg.Clean.StoppedOlderThanDuration()
+		if err != nil {
+			return &config.ConfigError{Err: err}
+		}
+		count, cancelled, err := cleanStoppedContainers(olderThan)
 		if err != nil {
 			return err
 		}
@@ -148,9 +165,10 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// cleanStoppedContainers finds and removes stopped containers.
+// cleanStoppedContainers finds and removes stopped containers last used more
+// than olderThan ago (0: all stopped containers).
 // Returns (count cleaned, was cancelled, error).
-func cleanStoppedContainers() (int, bool, error) {
+func cleanStoppedContainers(olderThan time.Duration) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
 
 	containers, err := listActiveContainers()
@@ -158,15 +176,14 @@ func cleanStoppedContainers() (int, bool, error) {
 		return 0, false, fmt.Errorf("failed to list containers: %w", err)
 	}
 
-	stoppedContainers := []string{}
-	for _, c := range containers {
-		if container.StatusIsStopped(c.Status) {
-			stoppedContainers = append(stoppedContainers, c.Name)
-		}
-	}
+	stoppedContainers := stoppedContainerNames(containers, olderThan, cleanNow())
 
 	if len(stoppedContainers) == 0 {
-		fmt.Println("  (no stopped containers found)")
+		if olderThan > 0 {
+			fmt.Printf("  (no stopped containers last used more than %s ago)\n", olderThan)
+		} else {
+			fmt.Println("  (no stopped containers found)")
+		}
 		return 0, false, nil
 	}
 
@@ -207,6 +224,22 @@ func cleanStoppedContainers() (int, bool, error) {
 	}
 
 	return cleaned, false, nil
+}
+
+// stoppedContainerNames returns the stopped containers whose LastUsed is more
+// than olderThan before now; olderThan 0 returns every stopped container.
+func stoppedContainerNames(containers []ContainerInfo, olderThan time.Duration, now time.Time) []string {
+	names := []string{}
+	for _, c := range containers {
+		if !container.StatusIsStopped(c.Status) {
+			continue
+		}
+		if olderThan > 0 && (c.LastUsed.IsZero() || now.Sub(c.LastUsed) <= olderThan) {
+			continue
+		}
+		names = append(names, c.Name)
+	}
+	return names
 }
 
 // cleanSavedSessions finds and removes saved session data.

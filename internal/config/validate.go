@@ -73,6 +73,12 @@ func (p *ProfileConfig) Validate(name string) error {
 		}
 	}
 
+	if p.Clean != nil {
+		if _, err := p.Clean.StoppedOlderThanDuration(); err != nil {
+			return fmt.Errorf("profile '%s': %w", name, err)
+		}
+	}
+
 	// Validate [[network.hosts]] entries if set
 	if p.Network != nil && len(p.Network.Hosts) > 0 {
 		if err := ValidateNetworkHosts(p.Network.Hosts); err != nil {

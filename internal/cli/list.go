@@ -132,6 +132,9 @@ type ContainerInfo struct {
 	// being used, not the configured one.
 	Pool  string
 	Alias string
+	// LastUsed is Incus last_used_at (set when the container starts, not
+	// when it stops), or created_at for a container never started.
+	LastUsed time.Time
 	// Workspace and Persistent come from the user.coi.workspace and
 	// user.coi.persistent keys launch sets; PersistentSet is false when the
 	// container lacks the persistence key. Managed is user.coi.managed.
@@ -220,6 +223,12 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			createdTime = t.Format("2006-01-02 15:04:05")
 		}
 
+		lastUsedAt, _ := c["last_used_at"].(string)
+		lastUsed, _ := time.Parse(time.RFC3339, lastUsedAt)
+		if lastUsed.IsZero() {
+			lastUsed, _ = time.Parse(time.RFC3339, createdAt)
+		}
+
 		// Extract IPv4 address from eth0 interface
 		ipv4 := extractEth0IPv4(c)
 
@@ -236,6 +245,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			IPv4:      ipv4,
 			Pool:      pool,
 			Alias:     containerAlias,
+			LastUsed:  lastUsed,
 			Ports:     extractPublishedPorts(c),
 
 			Workspace:     workspace,

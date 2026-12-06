@@ -246,6 +246,9 @@
 # mode = "host"                  # host | fixed | utc
 # name = "Europe/Warsaw"         # only when mode = "fixed"
 
+[clean]
+# stopped_older_than = "7d"      # coi clean keeps stopped containers whose last start (Incus last_used_at) is newer; unset = clean all stopped
+
 [detection]
 # gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"
 # gtfobins_dir = "~/.coi/gtfobins"
