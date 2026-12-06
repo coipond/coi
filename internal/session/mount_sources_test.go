@@ -1,6 +1,8 @@
 package session
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,13 @@ import (
 // recorded the way a fresh launch does. It returns the link, b and the fake's
 // call log.
 func mountSourcesFixture(t *testing.T, name string) (link, other, logPath string) {
+	t.Helper()
+	return mountSourcesFixtureStatus(t, name, "")
+}
+
+// mountSourcesFixtureStatus is mountSourcesFixture whose fake reports the
+// container with status (STOPPED, RUNNING) when set.
+func mountSourcesFixtureStatus(t *testing.T, name, status string) (link, other, logPath string) {
 	t.Helper()
 	base := t.TempDir()
 	for _, d := range []string{"a", "b", "ws"} {
@@ -33,7 +42,7 @@ func mountSourcesFixture(t *testing.T, name string) (link, other, logPath string
 	configYAML := "config:\n  " + container.MountSourcesConfigKey + ": '" + value + "'\n" +
 		"devices:\n  mount-0:\n    type: disk\n    source: " + link + "\n    path: /data\n" +
 		"  workspace:\n    type: disk\n    source: " + filepath.Join(base, "ws") + "\n    path: /workspace\n"
-	logPath = fakeLimitsIncus(t, name, configYAML)
+	logPath = fakeLimitsIncusStatus(t, name, configYAML, status)
 	return link, filepath.Join(base, "b"), logPath
 }
 
@@ -126,28 +135,82 @@ func TestMountSourcesRemedy_Explicit(t *testing.T) {
 	}
 }
 
-// The shell reuse path refuses a moved mount source before it touches the
-// container.
-func TestRestartStoppedContainer_MovedMountSourceRefused(t *testing.T) {
-	name := "ms-restart"
-	link, other, logPath := mountSourcesFixture(t, name)
+// retargetLink points link at other.
+func retargetLink(t *testing.T, link, other string) {
+	t.Helper()
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := os.ReadFile(logPath)
+}
 
-	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-	err := restartStoppedContainer(result, &SetupOptions{Logger: func(string) {}}, name)
-	if err == nil || !strings.Contains(err.Error(), "device mount-0") {
-		t.Fatalf("want a moved mount source refusal, got %v", err)
+// The shell reuse path refuses a moved mount source before it touches the
+// container, with the remedy for a normal or an explicit --container launch.
+func TestRestartStoppedContainer_MovedMountSourceRefused(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%v", explicit), func(t *testing.T) {
+			name := fmt.Sprintf("ms-restart-%v", explicit)
+			link, other, logPath := mountSourcesFixture(t, name)
+			retargetLink(t, link, other)
+			before, _ := os.ReadFile(logPath)
+
+			opts := &SetupOptions{Logger: func(string) {}}
+			if explicit {
+				opts.ContainerName = name
+			}
+			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+			err := restartStoppedContainer(result, opts, name)
+			if err == nil || !strings.Contains(err.Error(), "device mount-0") {
+				t.Fatalf("want a moved mount source refusal, got %v", err)
+			}
+			if want := MountSourcesRemedy(name, explicit); !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q lacks the remedy %q", err, want)
+			}
+			after, _ := os.ReadFile(logPath)
+			for _, call := range strings.Split(strings.TrimSpace(string(after[len(before):])), "\n") {
+				if !strings.Contains(call, "config get ") && !strings.Contains(call, "config show ") {
+					t.Errorf("want only reads before the refusal, got %q", call)
+				}
+			}
+		})
 	}
-	after, _ := os.ReadFile(logPath)
-	for _, call := range strings.Split(strings.TrimSpace(string(after[len(before):])), "\n") {
-		if !strings.Contains(call, "config get ") && !strings.Contains(call, "config show ") {
-			t.Errorf("want only reads before the refusal, got %q", call)
-		}
+}
+
+// Attaching to a running container (Incus may have started it itself) refuses
+// a moved mount source too; an unchanged one is reused.
+func TestPhaseReconcileExisting_RunningMovedMountSource(t *testing.T) {
+	for _, tc := range []struct {
+		explicit, moved bool
+	}{{false, true}, {true, true}, {false, false}} {
+		t.Run(fmt.Sprintf("explicit=%v,moved=%v", tc.explicit, tc.moved), func(t *testing.T) {
+			name := fmt.Sprintf("ms-running-%v-%v", tc.explicit, tc.moved)
+			link, other, _ := mountSourcesFixtureStatus(t, name, "RUNNING")
+			if tc.moved {
+				retargetLink(t, link, other)
+			}
+			opts := SetupOptions{Persistent: true, WorkspacePath: filepath.Dir(link), Logger: func(string) {}}
+			if tc.explicit {
+				opts.ContainerName = name
+			}
+			st := &setupState{opts: opts, result: &SetupResult{Manager: container.NewManager(name), ContainerName: name}}
+			_, err := st.phaseReconcileExisting(context.Background())
+			if !tc.moved {
+				if err != nil {
+					t.Fatalf("unchanged mount source refused: %v", err)
+				}
+				if !st.skipLaunch {
+					t.Error("want the running container reused")
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "device mount-0") {
+				t.Fatalf("want a moved mount source refusal, got %v", err)
+			}
+			if want := runningMountSourcesRemedy(name, tc.explicit); !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q lacks the remedy %q", err, want)
+			}
+		})
 	}
 }

@@ -85,3 +85,9 @@ func MountSourcesRemedy(containerName string, explicit bool) string {
 	}
 	return fmt.Sprintf("point the path back, or re-create the container (coi kill %s, then launch again)", containerName)
 }
+
+// runningMountSourcesRemedy is MountSourcesRemedy for a running container,
+// whose mounts change only on its next start.
+func runningMountSourcesRemedy(containerName string, explicit bool) string {
+	return fmt.Sprintf("stop it (coi container stop %s), then %s", containerName, MountSourcesRemedy(containerName, explicit))
+}

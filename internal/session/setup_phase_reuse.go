@@ -63,6 +63,12 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 							st.result.ContainerName, src, st.result.ContainerName)
 					}
 				}
+				// Incus can start a persistent container itself (autostart
+				// after a host restart), mounting a moved source unchecked.
+				if err := RefuseMovedMountSources(st.result.ContainerName,
+					runningMountSourcesRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
+					return nil, err
+				}
 				// Also for an explicit --container: without sudo, Docker on
 				// a running container would still hand out root.
 				if err := refuseDockerWithoutSudo(st.result.ContainerName, hardeningPolicyFrom(&st.opts),
