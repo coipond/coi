@@ -145,3 +145,21 @@ func TestResponder_PausesAgainAfterUnfreeze(t *testing.T) {
 		t.Errorf("pauses = %d, want 2: auto-pause must work after coi unfreeze", n)
 	}
 }
+
+func TestResponder_FailedStatusLookupStillPauses(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n  *\"list \"*) echo \"Error: daemon unreachable\" >&2; exit 1 ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := NewResponder("c1", true, false, nil, nil)
+
+	if err := r.Handle(context.Background(), ThreatEvent{Level: ThreatLevelHigh, Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPauses(t, logPath); n != 1 {
+		t.Errorf("pauses = %d, want 1: a failed status lookup must not skip the pause", n)
+	}
+}
