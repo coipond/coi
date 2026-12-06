@@ -3,7 +3,8 @@ deleting it.
 
 Tests that:
 1. With auto_kill_on_critical=true and [container] persistent = true, a
-   CRITICAL threat freezes the container and keeps it.
+   CRITICAL threat freezes the container and keeps it. auto_pause_on_high is
+   off, so the HIGH exec event of the same process cannot freeze it first.
 2. The audit log records action="paused" for the CRITICAL threat, and no kill.
 3. After `coi unfreeze`, a file written before the threat is still there.
 """
@@ -29,7 +30,7 @@ mode = "open"
 
 [monitoring]
 enabled = true
-auto_pause_on_high = true
+auto_pause_on_high = false
 auto_kill_on_critical = true
 poll_interval_sec = 1
 file_read_threshold_mb = 500
@@ -62,16 +63,19 @@ def test_critical_threat_pauses_persistent_container(test_workspace, coi_binary)
         )
 
         state = get_container_state(container_name)
+        events = get_threat_events(container_name)
+        paused = []
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and state != "Frozen":
+        while time.monotonic() < deadline and not (state == "Frozen" and paused):
             time.sleep(1)
             state = get_container_state(container_name)
+            events = get_threat_events(container_name)
+            paused = [
+                e for e in events if e.get("level") == "critical" and e.get("action") == "paused"
+            ]
 
-        events = get_threat_events(container_name)
         assert state == "Frozen", f"Expected Frozen, got {state!r}. Events: {events}"
-        assert [
-            e for e in events if e.get("level") == "critical" and e.get("action") == "paused"
-        ], f"Expected a critical action='paused' event. Events: {events}"
+        assert paused, f"Expected a critical action='paused' event. Events: {events}"
         assert not [e for e in events if e.get("action") == "killed"], events
 
         result = subprocess.run(
