@@ -296,13 +296,31 @@ def test_profile_delete_disk_default_user_refused(coi_binary, tmp_path):
     )
 
 
-def test_profile_delete_disk_default_project_refused(coi_binary, tmp_path):
-    """A project .coi/profiles/default is refused the same way."""
-    home, ws = tmp_path / "home", tmp_path / "ws"
-    home.mkdir()
-    _assert_disk_builtin_delete_refused(
-        coi_binary, "default", ws / ".coi" / "profiles" / "default", ws, home
-    )
+def test_project_builtin_name_profile_fails(coi_binary, tmp_path):
+    """A project profile named like a built-in fails --profile <name> and names
+    its file; profile delete fails the same way and keeps it."""
+    for name in ("default", "hardened"):
+        home, ws = tmp_path / name / "home", tmp_path / name / "ws"
+        home.mkdir(parents=True)
+        config = ws / ".coi" / "profiles" / name / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('[network]\nmode = "open"\n')
+
+        for args in (["version", "--profile", name], ["profile", "delete", name, "--force"]):
+            result = subprocess.run(
+                [coi_binary, *args],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=ws,
+                env={**os.environ, "HOME": str(home)},
+            )
+
+            # 5: config error
+            assert result.returncode == 5, f"coi {args} must fail:\n{result.stderr}"
+            assert str(config) in result.stderr, result.stderr
+            assert f'built-in profile "{name}"' in result.stderr, result.stderr
+        assert config.exists(), "the profile directory must be kept"
 
 
 def test_profile_delete_disk_hardened_refused(coi_binary, tmp_path):

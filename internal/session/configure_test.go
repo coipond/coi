@@ -134,3 +134,55 @@ func TestConfigureContainer_NetworkFirstInEveryMode(t *testing.T) {
 		t.Errorf("network lookup (call %d) must come before the first exec (call %d):\n%s", firstNet, firstExec, b)
 	}
 }
+
+// A caller-run container whose eth0 lacks the anti-spoofing keys, or whose
+// keys cannot be read, is refused in restricted/allowlist mode before any
+// network rule or exec; with the keys the network policy is applied.
+func TestConfigureContainer_NICSecurity(t *testing.T) {
+	network.SetSudoAllowed(false)
+	t.Cleanup(func() { network.SetSudoAllowed(true) })
+	tests := []struct {
+		name, configYAML, cases string
+		mode                    config.NetworkMode
+		wantErr                 string
+	}{
+		{"restricted missing", nicMissingYAML, "", config.NetworkModeRestricted, "no NIC anti-spoofing"},
+		{"allowlist missing", nicMissingYAML, "", config.NetworkModeAllowlist, "no NIC anti-spoofing"},
+		{"partial keys", nicMissingYAML + "    security.ipv4_filtering: \"true\"\n", "", config.NetworkModeRestricted, "security.mac_filtering, security.port_isolation not set"},
+		{"no eth0", "config: {}\ndevices: {}\n", "", config.NetworkModeRestricted, "could not check"},
+		{"unreadable", nicMissingYAML + nicKeysYAML, failShowCase, config.NetworkModeAllowlist, "could not check"},
+		{"keys set", nicMissingYAML + nicKeysYAML, "", config.NetworkModeRestricted, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "cfg-nic-" + strings.ReplaceAll(tt.name, " ", "-")
+			logPath := fakeLimitsIncusCases(t, name, tt.configYAML, "RUNNING", tt.cases)
+
+			_, err := ConfigureContainer(context.Background(), ConfigureOptions{
+				ContainerName: name,
+				NetworkConfig: &config.NetworkConfig{Mode: tt.mode},
+				Logger:        func(string) {},
+			})
+			b, _ := os.ReadFile(logPath)
+			reachedNetwork := strings.Contains(string(b), "query /1.0/instances/"+name)
+			if tt.wantErr == "" {
+				if err != nil && strings.Contains(err.Error(), "anti-spoofing") {
+					t.Fatalf("want no NIC refusal, got %v", err)
+				}
+				if !reachedNetwork {
+					t.Errorf("want the network policy applied, calls:\n%s", b)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), string(tt.mode)) {
+				t.Fatalf("want an error with %q naming %s mode, got %v", tt.wantErr, tt.mode, err)
+			}
+			if strings.Contains(err.Error(), "not set") && !strings.Contains(err.Error(), "set "+name+" eth0 <key>=true) before it starts") {
+				t.Errorf("want the caller remedy, got %v", err)
+			}
+			if reachedNetwork || strings.Contains(string(b), "exec ") {
+				t.Errorf("want no network setup or exec after the refusal, calls:\n%s", b)
+			}
+		})
+	}
+}

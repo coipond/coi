@@ -88,6 +88,7 @@ type Config struct {
 	Security    SecurityConfig    `toml:"security"`
 	Monitoring  MonitoringConfig  `toml:"monitoring"`
 	Timezone    TimezoneConfig    `toml:"timezone"`
+	Clean       CleanConfig       `toml:"clean"`
 	Detection   DetectionConfig   `toml:"detection"`
 	// Prompts is the named "fire and forget" prompt registry consumed by
 	// `coi run --prompt-name <name>` (#701). Each value is either an inline
@@ -290,6 +291,14 @@ func (c *ContainerConfig) ReadyTimeoutSeconds() int {
 type TimezoneConfig struct {
 	Mode string `toml:"mode"` // "host" (default), "fixed", "utc"
 	Name string `toml:"name"` // IANA timezone name, only used when mode = "fixed"
+}
+
+// CleanConfig contains `coi clean` settings
+type CleanConfig struct {
+	// StoppedOlderThan makes `coi clean` delete only stopped containers whose
+	// Incus last_used_at (the last start, not the stop) is older than this:
+	// "7d", "36h". Unset = every stopped container.
+	StoppedOlderThan string `toml:"stopped_older_than"`
 }
 
 // SSHConfig contains SSH-related settings
@@ -742,6 +751,7 @@ type ProfileConfig struct {
 	Monitoring *MonitoringConfig `toml:"monitoring"`
 	Timezone   *TimezoneConfig   `toml:"timezone"`
 	Shell      *ShellConfig      `toml:"shell"`
+	Clean      *CleanConfig      `toml:"clean"`
 }
 
 // ToolConfig represents AI coding tool configuration
@@ -1019,12 +1029,13 @@ type LimitsConfig struct {
 	Runtime RuntimeLimits `toml:"runtime"`
 }
 
-// HasAny reports whether any resource limit applied through
-// limits.ApplyResourceLimits is set (non-empty string or non-zero int). It is
-// the single source of truth for both the shell (session.Setup) and run
-// (coi run) launch paths, so a new limit field can never be honored on one
-// path but silently dropped on the other. Note: Disk.TmpfsSize is deliberately
-// excluded — /tmp sizing is applied separately from the resource-limit applier.
+// HasAny reports whether any resource limit applied on create
+// (limits.InitConfigPairs, limits.ApplyDiskLimits) is set (non-empty string or
+// non-zero int). It is the single source of truth for both the shell
+// (session.Setup) and run (coi run) launch paths, so a new limit field can
+// never be honored on one path but silently dropped on the other. Note:
+// Disk.TmpfsSize is deliberately excluded — /tmp sizing is applied separately
+// from the resource-limit applier.
 func (c *LimitsConfig) HasAny() bool {
 	if c == nil {
 		return false
@@ -1046,13 +1057,13 @@ func (c *LimitsConfig) HasAny() bool {
 // CPULimits contains CPU resource limits
 type CPULimits struct {
 	Count     string `toml:"count"`     // "2", "0-3", "" (unlimited)
-	Allowance string `toml:"allowance"` // "50%", "25ms/100ms"
+	Allowance string `toml:"allowance"` // "50%" (default; relative weight), "25ms/100ms", "100%" (Incus default weight)
 	Priority  int    `toml:"priority"`  // 0-10
 }
 
 // MemoryLimits contains memory resource limits
 type MemoryLimits struct {
-	Limit   string `toml:"limit"`   // "512MiB", "2GiB", "50%", "" (unlimited)
+	Limit   string `toml:"limit"`   // "512MiB", "2GiB", "80%" (default), "100%" (no limit)
 	Enforce string `toml:"enforce"` // "hard" or "soft"
 	Swap    string `toml:"swap"`    // "true", "false", or size
 }
@@ -1072,7 +1083,7 @@ type DiskLimits struct {
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
 	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited)
-	MaxProcesses *int   `toml:"max_processes"` // 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
+	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
 }
