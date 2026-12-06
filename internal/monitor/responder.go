@@ -25,7 +25,6 @@ type Responder struct {
 
 	// State tracking to prevent infinite loops
 	mu            sync.Mutex
-	paused        bool
 	killed        bool
 	recentThreats map[string]time.Time // threat key -> last alert time
 	// alertQueue holds alerts in arrival order, to prune recentThreats in O(1)
@@ -128,8 +127,6 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 	r.recentThreats[threatKey] = now
 	r.alertQueue = append(r.alertQueue, recentAlert{threatKey, now})
 
-	// Check if already paused (for high-level threats that would pause)
-	alreadyPaused := r.paused
 	r.mu.Unlock()
 
 	// Determine action based on threat level
@@ -145,8 +142,9 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 
 	case ThreatLevelHigh:
 		if r.autoPauseOnHigh {
-			if alreadyPaused {
-				// Already paused, just log
+			// Frozen by an earlier pause or by the user (`coi freeze`): only
+			// log. Asked each time, so a pause after `coi unfreeze` still fires.
+			if r.containerFrozen() {
 				threat.Action = "logged (already paused)"
 				return r.logThreat(threat)
 			}
@@ -193,36 +191,29 @@ func (r *Responder) alert(threat ThreatEvent) {
 	}
 }
 
+// containerFrozen reports whether the container is frozen now. A failed
+// lookup reports false, so the pause is still tried.
+func (r *Responder) containerFrozen() bool {
+	status, listed, err := container.ListedStatus(r.containerName)
+	return err == nil && listed && container.StatusIsFrozen(status)
+}
+
 // pauseContainer pauses the container and records threat as the reason.
 func (r *Responder) pauseContainer(ctx context.Context, threat ThreatEvent) error {
-	r.mu.Lock()
-	if r.paused {
-		r.mu.Unlock()
-		return nil // Already paused
-	}
-	r.mu.Unlock()
-
 	// Use IncusOutputWithStderr to capture error messages from Incus
 	// (like "already frozen" which goes to stderr)
 	output, err := container.IncusOutputWithStderrContext(ctx, "pause", r.containerName)
 	if err != nil {
-		// Check if error is because container is already paused
-		// Incus returns "The container is already frozen" for this case
-		// The message may be in err.Error() or in the combined output
+		// Frozen since containerFrozen looked: whoever froze it set the
+		// reason. Incus returns "The container is already frozen"; the
+		// message may be in err.Error() or in the combined output.
 		errStr := err.Error() + " " + output
 		if strings.Contains(errStr, "already frozen") ||
 			strings.Contains(errStr, "already paused") {
-			r.mu.Lock()
-			r.paused = true
-			r.mu.Unlock()
 			return nil
 		}
 		return fmt.Errorf("failed to pause container: %w", err)
 	}
-
-	r.mu.Lock()
-	r.paused = true
-	r.mu.Unlock()
 
 	// The pause already holds; a failed write must not undo or fail it.
 	if err := container.SetStateReason(ctx, r.containerName, container.MonitorStateReason(threat.Title)); err != nil {

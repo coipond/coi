@@ -49,8 +49,8 @@ func TestRejectedConnection_SingleAttemptWarns(t *testing.T) {
 	if err := r.Handle(context.Background(), threats[0]); err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
-	if action != "alerted" || r.paused {
-		t.Errorf("WARNING must be alerted without a pause, got action %q paused=%v", action, r.paused)
+	if action != "alerted" {
+		t.Errorf("WARNING must be alerted without a pause, got action %q", action)
 	}
 }
 

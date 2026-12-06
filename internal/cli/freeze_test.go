@@ -142,3 +142,81 @@ func TestFreezeCommandRefusesNameWithSlot(t *testing.T) {
 		t.Errorf("refused freeze paused a container; calls:\n%s", b)
 	}
 }
+
+// jsonListCase is a fakeIncusCases line for the alias resolver's
+// `incus list --format=json`.
+func jsonListCase(json string) string {
+	return `  *"--format=json"*) echo '` + json + `' ;;
+`
+}
+
+// assertPaused fails unless the incus log holds `pause name`, and no other
+// pause when name is "".
+func assertPaused(t *testing.T, logPath, name string) {
+	t.Helper()
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	if name == "" {
+		if strings.Contains(calls, "pause") {
+			t.Errorf("want no pause; calls:\n%s", calls)
+		}
+		return
+	}
+	if !strings.Contains(calls, "pause "+name+"\n") {
+		t.Errorf("want pause %s; calls:\n%s", name, calls)
+	}
+}
+
+func TestFreezeCommandTargets(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	const coiName = "coi-abc12345-1"
+
+	t.Run("alias", func(t *testing.T) {
+		logPath := fakeIncusCases(t, coiName, "", "RUNNING",
+			jsonListCase(`[{"name":"`+coiName+`","status":"Running","config":{"user.coi.alias":"myproj"}}]`))
+		if err := executeWithProfiles(t, nil, "", "freeze", "myproj"); err != nil {
+			t.Fatalf("coi freeze myproj = %v", err)
+		}
+		assertPaused(t, logPath, coiName)
+	})
+
+	t.Run("non-coi container", func(t *testing.T) {
+		logPath := fakeIncusCases(t, "foreign-web", "", "RUNNING", jsonListCase(`[]`))
+		err := executeWithProfiles(t, nil, "", "freeze", "foreign-web")
+		if err == nil || !strings.Contains(err.Error(), "foreign-web is not a Coi container") {
+			t.Fatalf("coi freeze foreign-web = %v, want the non-coi refusal", err)
+		}
+		assertPaused(t, logPath, "")
+	})
+
+	t.Run("unknown name", func(t *testing.T) {
+		logPath := fakeIncusCases(t, "foreign-web", "", "RUNNING", jsonListCase(`[]`))
+		err := executeWithProfiles(t, nil, "", "freeze", "nope")
+		if err == nil || !strings.Contains(err.Error(), `"nope" not found`) {
+			t.Fatalf("coi freeze nope = %v, want not found", err)
+		}
+		assertPaused(t, logPath, "")
+	})
+
+	t.Run("defaults profile session_name", func(t *testing.T) {
+		ws := t.TempDir()
+		want := session.ContainerName(ws, "team", 1)
+		logPath := fakeIncusCases(t, want, "", "RUNNING", "")
+		profiles := map[string]string{"team": "[container]\nsession_name = \"team\"\n"}
+		err := executeWithProfiles(t, profiles, "[defaults]\nprofile = \"team\"\n",
+			"freeze", "--workspace", ws, "--slot", "1")
+		if err != nil {
+			t.Fatalf("coi freeze --slot 1 = %v", err)
+		}
+		assertPaused(t, logPath, want)
+	})
+
+	t.Run("negative slot", func(t *testing.T) {
+		logPath := fakeIncusLog(t)
+		err := executeWithProfiles(t, nil, "", "freeze", "--workspace", t.TempDir(), "--slot", "-1")
+		if code := ExitCodeFor(err); code != ExitUsage || !strings.Contains(err.Error(), "invalid --slot -1") {
+			t.Fatalf("coi freeze --slot -1 = %v (exit %d), want a usage error", err, code)
+		}
+		assertPaused(t, logPath, "")
+	})
+}

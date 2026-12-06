@@ -43,7 +43,11 @@ func (a *App) freezeCommand(cmd *cobra.Command, args []string) error {
 		if resolved, err := alias.ResolveAliasForRunning(name); err == nil {
 			name = resolved
 		} else if !alias.IsContainerName(name) {
-			return err
+			// An existing container outside coi's naming gets the
+			// clear refusal from freezeContainer, not "not found".
+			if _, listed, lerr := container.ListedStatus(name); lerr != nil || !listed {
+				return err
+			}
 		}
 		return freezeContainer(cmd, name)
 	}

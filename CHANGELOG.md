@@ -22,6 +22,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **The security monitor pauses again after `coi unfreeze`** — once it had paused a session (or met a container frozen by hand), it logged every later HIGH threat as `logged (already paused)` and never paused that session again. It now pauses whenever the container is running; a HIGH threat on a frozen container is only logged.
 - [Bug Fix] **Session saves and tool data copies stop when the container stops sending data** — the one-stream session save gives up after 15 s without data (or after 30 minutes) and falls back to the file pull, and copying opencode2 plans out of a reused container skips FIFOs, sockets and devices it cannot read instead of waiting on them.
 - [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
 

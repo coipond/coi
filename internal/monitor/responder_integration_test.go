@@ -153,15 +153,6 @@ func TestResponderHandlesAlreadyFrozen(t *testing.T) {
 		t.Errorf("pauseContainer should handle already-frozen without error: %v", err)
 	}
 
-	// Verify responder tracked the paused state
-	responder.mu.Lock()
-	isPaused := responder.paused
-	responder.mu.Unlock()
-
-	if !isPaused {
-		t.Error("Responder should track paused state after pauseContainer")
-	}
-
 	t.Log("Successfully handled already-frozen container")
 }
 
