@@ -8,18 +8,20 @@ import (
 	"testing"
 )
 
-// fakePauseIncus puts an `incus` on PATH that logs its calls and exits with
-// configSetExit for `config set` (0 for everything else).
+// fakeCasesIncus puts an `incus` on PATH (fakeDfIncus) that logs its calls,
+// runs the shell `case` lines cases, and exits 0. It returns the log path.
+func fakeCasesIncus(t *testing.T, cases string) (logPath string) {
+	t.Helper()
+	logPath = filepath.Join(t.TempDir(), "calls")
+	fakeDfIncus(t, "echo \"$*\" >> "+logPath+"\ncase \"$*\" in\n"+cases+"esac\nexit 0")
+	return logPath
+}
+
+// fakePauseIncus is fakeCasesIncus that exits with configSetExit for
+// `config set`.
 func fakePauseIncus(t *testing.T, configSetExit string) (logPath string) {
 	t.Helper()
-	dir := t.TempDir()
-	logPath = filepath.Join(dir, "calls")
-	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n  *\"config set \"*) exit " + configSetExit + " ;;\nesac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return logPath
+	return fakeCasesIncus(t, "  *\"config set \"*) exit "+configSetExit+" ;;\n")
 }
 
 func TestResponder_PauseRecordsMonitorReason(t *testing.T) {
@@ -63,29 +65,18 @@ func TestResponder_PauseSurvivesFailedReasonWrite(t *testing.T) {
 // that sets the state, as `coi freeze`/`coi unfreeze` would.
 func fakeFreezableIncus(t *testing.T) (logPath string, setState func(string)) {
 	t.Helper()
-	dir := t.TempDir()
-	logPath = filepath.Join(dir, "calls")
-	state := filepath.Join(dir, "state")
+	state := filepath.Join(t.TempDir(), "state")
 	setState = func(s string) {
 		if err := os.WriteFile(state, []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	setState("RUNNING")
-	script := `#!/bin/sh
-echo "$*" >> ` + logPath + `
-case "$*" in
-  *"list "*) echo "c1,$(cat ` + state + `)" ;;
+	logPath = fakeCasesIncus(t, `  *"list "*) echo "c1,$(cat `+state+`)" ;;
   *"pause c1")
-    if [ "$(cat ` + state + `)" = FROZEN ]; then echo "Error: The instance is already frozen" >&2; exit 1; fi
-    echo FROZEN > ` + state + ` ;;
-esac
-exit 0
-`
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+    if [ "$(cat `+state+`)" = FROZEN ]; then echo "Error: The instance is already frozen" >&2; exit 1; fi
+    echo FROZEN > `+state+` ;;
+`)
 	return logPath, setState
 }
 
@@ -147,13 +138,7 @@ func TestResponder_PausesAgainAfterUnfreeze(t *testing.T) {
 }
 
 func TestResponder_FailedStatusLookupStillPauses(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n  *\"list \"*) echo \"Error: daemon unreachable\" >&2; exit 1 ;;\nesac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logPath := fakeCasesIncus(t, "  *\"list \"*) echo \"Error: daemon unreachable\" >&2; exit 1 ;;\n")
 	r := NewResponder("c1", true, false, nil, nil)
 
 	if err := r.Handle(context.Background(), ThreatEvent{Level: ThreatLevelHigh, Title: "x"}); err != nil {

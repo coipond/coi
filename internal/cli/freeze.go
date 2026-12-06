@@ -31,6 +31,8 @@ Examples:
 	RunE: app.freezeCommand,
 }
 
+// freezeCommand runs `coi freeze`: it resolves the target (name, alias or
+// workspace) and freezes it.
 func (a *App) freezeCommand(cmd *cobra.Command, args []string) error {
 	if err := validateSlotFlag(a.slot); err != nil {
 		return err
