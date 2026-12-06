@@ -195,11 +195,11 @@
 
 [limits.cpu]
 # count = ""                     # "2", "0-3", "0,1,3" ("" = unlimited)
-# allowance = ""                 # "50%", "25ms/100ms"
+# allowance = "50%"              # relative CPU weight, or "25ms/100ms"; "100%" = Incus default
 # priority = 0                   # 0-10
 
 [limits.memory]
-# limit = ""                     # "512MiB", "2GiB", "50%"
+# limit = "80%"                  # "512MiB", "2GiB", "50%"; "100%" = no limit
 # enforce = "soft"               # hard | soft
 # swap = "true"                  # "true" | "false" | size like "1GiB"
 
@@ -215,7 +215,7 @@
 
 [limits.runtime]
 # max_duration = ""              # "2h", "30m", "1h30m" ("" = unlimited)
-# max_processes = 0              # 0 = unlimited
+# max_processes = 10000          # processes and threads; 0 = unlimited
 # auto_stop = true               # stop the container when max_duration is hit
 # stop_graceful = true           # graceful (true) vs force (false) stop
 
