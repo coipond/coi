@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 )
 
 func TestDetectRunScript_Absent(t *testing.T) {
@@ -358,5 +361,93 @@ func TestResolveImageName_ConfigDriven(t *testing.T) {
 	cfg.Container.Image = "my-custom"
 	if got := ResolveImageName(cfg); got != "my-custom" {
 		t.Errorf("want config image to win, got %q", got)
+	}
+}
+
+// refuseVSCodeDeviceCase is a fakeIncusCases line that refuses a device PATCH
+// that adds a device at /workspace/.vscode.
+const refuseVSCodeDeviceCase = `  *"query -X PATCH"*'"path":"/workspace/.vscode"'*) echo "Error: More than one disk device uses the same path" >&2; exit 1 ;;
+`
+
+// freshRunWorkspace is a workspace with the dirs and files the default
+// protected_paths cover.
+func freshRunWorkspace(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	for _, d := range []string{".git/hooks", ".git/info", ".husky", ".vscode", ".claude", ".codex"} {
+		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{".git/config", ".claude/settings.json", ".codex/config.toml"} {
+		if err := os.WriteFile(filepath.Join(ws, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ws
+}
+
+// countCalls returns the number of logged incus calls that contain s.
+func countCalls(t *testing.T, logPath, s string) int {
+	t.Helper()
+	b, _ := os.ReadFile(logPath)
+	return strings.Count(string(b), s)
+}
+
+// A fresh coi run adds the workspace and every protected path in one PATCH,
+// with no `config device add`.
+func TestApplyWorkspaceMounts_FreshContainerIsOnePatch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "awm-fresh", "", "", "")
+	ws := freshRunWorkspace(t)
+	cfg := config.GetDefaultConfig()
+	off := false
+	cfg.Security.HostImmutable = &off
+	cwp := "/workspace"
+
+	err := (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-fresh"), "awm-fresh", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countCalls(t, logPath, "config device add"); n != 0 {
+		t.Errorf("config device add calls = %d, want 0", n)
+	}
+	if n := countCalls(t, logPath, "query -X GET"); n != 1 {
+		t.Errorf("GET calls = %d, want 1", n)
+	}
+	if n := countCalls(t, logPath, "query -X PATCH"); n != 1 {
+		t.Errorf("PATCH calls = %d, want 1", n)
+	}
+	for _, want := range []string{`"path":"/workspace"`, `"path":"/workspace/.git/hooks"`, `"path":"/workspace/.husky"`, `"path":"/workspace/.vscode"`, `"path":"/workspace/.codex/config.toml"`} {
+		if countCalls(t, logPath, want) != 1 {
+			t.Errorf("PATCH does not add %s", want)
+		}
+	}
+}
+
+// When Incus refuses the batch, each device is retried alone: the run fails
+// closed, naming the protected path Incus refused and its cause, and the
+// other devices are still added.
+func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "awm-refused", "", "", refuseVSCodeDeviceCase)
+	ws := freshRunWorkspace(t)
+	cfg := config.GetDefaultConfig()
+	off := false
+	cfg.Security.HostImmutable = &off
+	cwp := "/workspace"
+
+	err := (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-refused"), "awm-refused", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
+	if !errors.Is(err, session.ErrProtectFailed) {
+		t.Fatalf("want ErrProtectFailed, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "/workspace/.vscode: ") || !strings.Contains(err.Error(), "uses the same path") {
+		t.Errorf("error %q does not name .vscode and the Incus cause", err)
+	}
+	if n := countCalls(t, logPath, "config device add"); n != 0 {
+		t.Errorf("config device add calls = %d, want 0", n)
+	}
+	if countCalls(t, logPath, `"path":"/workspace/.husky"`) != 2 {
+		t.Error(".husky not retried alone after the refused batch")
 	}
 }

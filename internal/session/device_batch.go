@@ -8,12 +8,14 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
-// deviceBatch defers a STOPPED reused container's disk device changes and
+// deviceBatch defers the disk device changes of a container that is not
+// running (a stopped reused one, or a fresh one before its first start) and
 // applies them in one Incus update at Flush, instead of one `incus config
 // device remove`/`add` per device. A reuse with a new workspace source (every
 // CoiPond run gets its own workspace directory) replaces the workspace, every
 // protect-* device and every pin: 16 sequential calls at ~0.2-0.3 s each, now
-// one PATCH.
+// one PATCH. A fresh launch adds the workspace and the 10 default protect-*
+// devices the same way.
 //
 // A PATCH merges the devices map, and a device it names replaces the existing
 // device of that name completely, so a remove followed by an add of the same
@@ -45,6 +47,16 @@ func newDeviceBatch(mgr container.ContainerManager, logger func(string)) *device
 	}
 	b.mounter, _ = mgr.(diskBatchMounter)
 	return b
+}
+
+// MountBatched runs mount against a deviceBatch over mgr, then applies the
+// devices it queued with Flush. mgr's container must not be running.
+func MountBatched(mgr container.ContainerManager, logger func(string), mount func(container.ContainerManager) error) error {
+	batch := newDeviceBatch(mgr, logger)
+	if err := mount(batch); err != nil {
+		return err
+	}
+	return batch.Flush()
 }
 
 // MountDisk queues a disk device; a queued device of the same name is

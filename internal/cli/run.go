@@ -649,13 +649,22 @@ func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName
 		*containerWorkspacePath = mgr.GetWorkspacePath()
 		return nil
 	}
+	// The disk devices are added in one Incus update before the first start,
+	// not one call each.
+	return session.MountBatched(mgr, stderrLogFn, func(mgr container.ContainerManager) error {
+		return a.addWorkspaceDevices(mgr, containerName, absWorkspace, *containerWorkspacePath, mountConfig, useShift, rawIdmapActive, worktree, nestedScan)
+	})
+}
 
-	if *containerWorkspacePath == absWorkspace {
-		fmt.Fprintf(os.Stderr, "Mounting workspace %s -> %s (preserving host path)...\n", absWorkspace, *containerWorkspacePath)
+// addWorkspaceDevices adds the workspace, the worktree common dir, the
+// configured mounts and the security devices of a new container.
+func (a *App) addWorkspaceDevices(mgr container.ContainerManager, containerName, absWorkspace, containerWorkspacePath string, mountConfig *session.MountConfig, useShift, rawIdmapActive bool, worktree *session.GitWorktreeLayout, nestedScan session.NestedGitScan) error {
+	if containerWorkspacePath == absWorkspace {
+		fmt.Fprintf(os.Stderr, "Mounting workspace %s -> %s (preserving host path)...\n", absWorkspace, containerWorkspacePath)
 	} else {
-		fmt.Fprintf(os.Stderr, "Mounting workspace %s -> %s...\n", absWorkspace, *containerWorkspacePath)
+		fmt.Fprintf(os.Stderr, "Mounting workspace %s -> %s...\n", absWorkspace, containerWorkspacePath)
 	}
-	if err := mgr.MountDisk("workspace", absWorkspace, *containerWorkspacePath, useShift, false); err != nil {
+	if err := mgr.MountDisk("workspace", absWorkspace, containerWorkspacePath, useShift, false); err != nil {
 		return fmt.Errorf("failed to mount workspace: %w", err)
 	}
 
@@ -683,7 +692,7 @@ func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName
 	// Called unconditionally: applySecurityMounts internally skips the read-only
 	// protected_paths when disable_protection is set (GetEffectiveProtectedPaths
 	// returns nil), but secret-path masking is a separate opt-in that still runs.
-	return a.applySecurityMounts(mgr, absWorkspace, *containerWorkspacePath, containerName, useShift, worktree, nestedScan)
+	return a.applySecurityMounts(mgr, absWorkspace, containerWorkspacePath, containerName, useShift, worktree, nestedScan)
 }
 
 // runDataTool is the tool whose data dirs a `coi run` container mounts: the

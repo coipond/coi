@@ -2,9 +2,12 @@ package session
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -175,5 +178,43 @@ func TestDeviceBatch_WithSecurityReconciler(t *testing.T) {
 	}
 	if strings.Join(f.removes, ",") != "protect-dropped" {
 		t.Fatalf("want protect-dropped removed, got %v", f.removes)
+	}
+}
+
+// A fresh coi shell adds the workspace and every protected path in one
+// PATCH before the start, with no `config device add`. A refused limit
+// write ends the setup before the start.
+func TestCreateAndStartContainer_FreshDevicesAreOnePatch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeLimitsIncusCases(t, "cas-fresh", "config: {}\ndevices: {}\n", "",
+		`  *"limits.processes"*) echo "Error: refused" >&2; exit 1 ;;
+`)
+	ws := t.TempDir()
+	for _, d := range []string{".git/hooks", ".husky", ".vscode"} {
+		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := &SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = []string{".git/hooks", ".husky", ".vscode"}
+	opts.LimitsConfig = &config.LimitsConfig{}
+	opts.LimitsConfig.Runtime.MaxProcesses = intPtr(100)
+	result := &SetupResult{ContainerName: "cas-fresh", Manager: container.NewManager("cas-fresh")}
+
+	if err := createAndStartContainer(result, opts, "coi-default", "cas-fresh"); err == nil || !strings.Contains(err.Error(), "resource limits") {
+		t.Fatalf("want the limits error, got %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	if n := strings.Count(calls, "config device add"); n != 0 {
+		t.Errorf("config device add calls = %d, want 0; calls:\n%s", n, calls)
+	}
+	if n := strings.Count(calls, "query -X PATCH"); n != 1 {
+		t.Errorf("PATCH calls = %d, want 1; calls:\n%s", n, calls)
+	}
+	for _, want := range []string{`"path":"/workspace"`, `"path":"/workspace/.git/hooks"`, `"path":"/workspace/.husky"`, `"path":"/workspace/.vscode"`} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("PATCH does not add %s", want)
+		}
 	}
 }
