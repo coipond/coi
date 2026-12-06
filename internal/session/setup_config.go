@@ -302,7 +302,8 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
 	owner := homeFileOwner(homeDir)
-	restored := 0
+	var restored []string
+	var pushErr error
 	for _, p := range tmp.MemoryPaths() {
 		src := filepath.Join(saved, p)
 		info, err := os.Stat(src)
@@ -316,14 +317,23 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 			err = pushHomeFile(mgr, src, dest, homeDir, "")
 		}
 		if err != nil {
-			return fmt.Errorf("failed to restore %s: %w", p, err)
+			pushErr = fmt.Errorf("failed to restore %s: %w", p, err)
+			break
 		}
-		if err := mgr.Chown(dest, owner, owner); err != nil {
-			return fmt.Errorf("failed to set ownership of %s: %w", p, err)
-		}
-		restored++
+		restored = append(restored, dest)
 	}
-	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", restored, t.Name(), resumeID))
+	// One exec for all paths: the push owns only new entries, and an Incus
+	// client without --archive keeps the host owner.
+	if len(restored) > 0 {
+		args := append([]string{"chown", "-R", fmt.Sprintf("%d:%d", owner, owner), "--"}, restored...)
+		if err := mgr.ExecArgs(args, container.ExecCommandOptions{}); err != nil && pushErr == nil {
+			return fmt.Errorf("failed to set ownership of restored memory: %w", err)
+		}
+	}
+	if pushErr != nil {
+		return pushErr
+	}
+	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", len(restored), t.Name(), resumeID))
 	return nil
 }
 

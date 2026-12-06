@@ -86,7 +86,8 @@ func TestClearToolMemory_ExecErrorFails(t *testing.T) {
 }
 
 // memoryManager is a ContainerManager fake: ExecCommand records the command
-// and user and answers probe and err; pushes and chowns are recorded.
+// and user and answers probe and err; pushes and ExecArgs (the chown) are
+// recorded.
 type memoryManager struct {
 	container.ContainerManager
 	probe  string
@@ -117,8 +118,8 @@ func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode s
 	return nil
 }
 
-func (m *memoryManager) Chown(path string, uid, gid int) error {
-	m.chowns = append(m.chowns, fmt.Sprintf("%s %d:%d", path, uid, gid))
+func (m *memoryManager) ExecArgs(args []string, _ container.ExecCommandOptions) error {
+	m.chowns = append(m.chowns, strings.Join(args, " "))
 	return nil
 }
 
@@ -227,7 +228,7 @@ func TestRestoreToolMemory_PushesOnlyMemoryPaths(t *testing.T) {
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
-	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects 1000:1000", "/home/code/.claude/history.jsonl 1000:1000"}) {
+	if !reflect.DeepEqual(m.chowns, []string{"chown -R 1000:1000 -- /home/code/.claude/projects /home/code/.claude/history.jsonl"}) {
 		t.Errorf("chowns = %q", m.chowns)
 	}
 }
@@ -254,7 +255,7 @@ func TestRestoreToolMemory_RootHomeOwnedByRoot(t *testing.T) {
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
-	if !reflect.DeepEqual(m.chowns, []string{"/root/.claude/projects 0:0", "/root/.claude/history.jsonl 0:0"}) {
+	if !reflect.DeepEqual(m.chowns, []string{"chown -R 0:0 -- /root/.claude/projects /root/.claude/history.jsonl"}) {
 		t.Errorf("chowns = %q", m.chowns)
 	}
 }
