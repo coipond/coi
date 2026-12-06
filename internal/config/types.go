@@ -1031,11 +1031,11 @@ type LimitsConfig struct {
 
 // HasAny reports whether any resource limit applied on create
 // (limits.InitConfigPairs, limits.ApplyDiskLimits) is set (non-empty string or
-// non-zero int). It is
-// the single source of truth for both the shell (session.Setup) and run
-// (coi run) launch paths, so a new limit field can never be honored on one
-// path but silently dropped on the other. Note: Disk.TmpfsSize is deliberately
-// excluded — /tmp sizing is applied separately from the resource-limit applier.
+// non-zero int). It is the single source of truth for both the shell
+// (session.Setup) and run (coi run) launch paths, so a new limit field can
+// never be honored on one path but silently dropped on the other. Note:
+// Disk.TmpfsSize is deliberately excluded — /tmp sizing is applied separately
+// from the resource-limit applier.
 func (c *LimitsConfig) HasAny() bool {
 	if c == nil {
 		return false

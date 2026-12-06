@@ -147,9 +147,7 @@ count = "2"
         coi_binary, workspace_dir, extra_args=["--profile", "cpu_only"]
     )
 
-    # Verify only CPU limit is set
     assert 'limits.cpu: "2"' in config_output, "CPU limit should be set from profile"
-    # Memory keeps the default profile's limit
     assert "limits.memory: 80%" in config_output, (
         "Memory limit should be the default (profile didn't specify it)"
     )
