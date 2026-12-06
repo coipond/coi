@@ -88,6 +88,10 @@ var containerStartCmd = &cobra.Command{
 		// a shift=true mount succeeds-but-unwritable, so the reactive fallback
 		// below never fires; this heals a pre-#689 container up front. No-op
 		// unless the container still carries a shift=true disk device.
+		if err := session.RefuseMovedMountSources(name, session.MountSourcesRemedy(name, true)); err != nil {
+			return err
+		}
+
 		disableShift := false
 		if app.cfg != nil {
 			disableShift = app.cfg.Incus.DisableShift

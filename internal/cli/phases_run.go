@@ -342,6 +342,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// workspace mount, re-resolve the worktree layout, strip those devices,
 			// and re-run the SAME security setup fresh launch uses (applySecurityMounts).
 			preRestart := func() error {
+				if err := session.RefuseMovedMountSources(s.containerName, session.MountSourcesRemedy(s.containerName, false)); err != nil {
+					return err
+				}
 				// Reconcile the kernel-surface policy while the container is
 				// stopped — the only window where security.nesting and the
 				// syscall deny list can change — so a persistent container

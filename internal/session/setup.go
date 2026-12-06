@@ -476,6 +476,9 @@ func ResolveCodeUID(mgr container.ContainerExecution, codeUser string) (int, err
 // network block; it mutates result (workspace path, immutable flag) and
 // opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
 func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerName string) error {
+	if err := RefuseMovedMountSources(containerName, MountSourcesRemedy(containerName, opts.ContainerName != "")); err != nil {
+		return err
+	}
 	opts.Logger("Starting existing container...")
 	// Strip stale port devices while STOPPED: they would re-bind
 	// their old host ports at start (colliding with the preflight
@@ -731,6 +734,11 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Mount all configured directories
 	if err := setupMounts(result.Manager, opts.MountConfig, useShift, rawIdmapActive, opts.Logger); err != nil {
 		return err
+	}
+	if opts.MountConfig != nil {
+		if err := RecordMountSources(containerName, opts.MountConfig.Mounts); err != nil {
+			return err
+		}
 	}
 
 	// Protect security-sensitive paths (read-only mounts), extend protection to a
