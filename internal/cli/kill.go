@@ -73,7 +73,7 @@ func resolveContainerArgs(args []string, all bool, force bool, action string) ([
 		}
 	} else {
 		if len(args) == 0 {
-			return nil, fmt.Errorf("no container names provided - use 'coi list' to see active containers")
+			return nil, &ExitCodeError{Code: ExitUsage, Message: "no container names provided - use 'coi list' to see active containers"}
 		}
 		containerNames = make([]string, 0, len(args))
 		for _, arg := range args {
