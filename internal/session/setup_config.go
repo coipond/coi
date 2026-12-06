@@ -34,20 +34,16 @@ func restoreSessionData(mgr container.ContainerManager, resumeID, homeDir, sessi
 
 	logger(fmt.Sprintf("Restoring session data from %s", resumeID))
 
-	// Push config directory to container
-	// PushDirectory extracts the parent from the path and pushes to create the directory there
-	// So we pass the full destination path where the config dir should end up
 	destConfigPath := filepath.Join(homeDir, configDirName)
-	if err := mgr.PushDirectory(sourceConfigDir, destConfigPath); err != nil {
+	owner := homeFileOwner(homeDir)
+	if err := mgr.PushDirectoryWithOwner(sourceConfigDir, destConfigPath, owner, owner); err != nil {
 		return false, fmt.Errorf("failed to push %s directory: %w", configDirName, err)
 	}
 
-	// Fix ownership if running as non-root user
-	if homeDir != "/root" {
-		statePath := destConfigPath
-		if err := mgr.Chown(statePath, container.CodeUID, container.CodeUID); err != nil {
-			return true, fmt.Errorf("failed to set ownership: %w", err)
-		}
+	// The push sets the owner only of entries in the saved tree; others
+	// already in the config dir are chowned here.
+	if err := mgr.Chown(destConfigPath, owner, owner); err != nil {
+		return true, fmt.Errorf("failed to set ownership: %w", err)
 	}
 
 	logger("Session data restored successfully")
@@ -302,7 +298,9 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		return fmt.Errorf("no saved session data found for %s", resumeID)
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
-	restored := 0
+	owner := homeFileOwner(homeDir)
+	var restored []string
+	var pushErr error
 	for _, p := range tmp.MemoryPaths() {
 		src := filepath.Join(saved, p)
 		info, err := os.Stat(src)
@@ -311,21 +309,27 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		}
 		dest := filepath.Join(dir, p)
 		if info.IsDir() {
-			err = mgr.PushDirectory(src, dest)
+			err = mgr.PushDirectoryWithOwner(src, dest, owner, owner)
 		} else {
-			err = mgr.PushFile(src, dest)
+			err = pushHomeFile(mgr, src, dest, homeDir, "")
 		}
 		if err != nil {
-			return fmt.Errorf("failed to restore %s: %w", p, err)
+			pushErr = fmt.Errorf("failed to restore %s: %w", p, err)
+			break
 		}
-		if homeDir != "/root" {
-			if err := mgr.Chown(dest, container.CodeUID, container.CodeUID); err != nil {
-				return fmt.Errorf("failed to set ownership of %s: %w", p, err)
-			}
-		}
-		restored++
+		restored = append(restored, dest)
 	}
-	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", restored, t.Name(), resumeID))
+	// The push sets the owner only of entries in the saved tree; others
+	// already under these paths are chowned here, in one exec for all paths.
+	if len(restored) > 0 {
+		if err := mgr.ChownPaths(restored, owner, owner); err != nil && pushErr == nil {
+			return fmt.Errorf("failed to set ownership of restored memory: %w", err)
+		}
+	}
+	if pushErr != nil {
+		return pushErr
+	}
+	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", len(restored), t.Name(), resumeID))
 	return nil
 }
 

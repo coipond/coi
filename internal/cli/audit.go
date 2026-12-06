@@ -110,7 +110,7 @@ func runAuditFollow(ctx context.Context, containerName string) error {
 	defer os.RemoveAll(filepath.Dir(localPath))
 
 	remotePath := "/tmp/coi-audit-collector.sh"
-	if err := mgr.PushFile(localPath, remotePath); err != nil {
+	if err := mgr.PushFileWithOwner(localPath, remotePath, 0, 0, "0700"); err != nil {
 		return fmt.Errorf("push agent into container: %w", err)
 	}
 

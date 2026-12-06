@@ -1258,7 +1258,13 @@ func (m *Manager) PathKind(p string) (PathKind, error) {
 
 // Chown changes ownership of a path in the container
 func (m *Manager) Chown(path string, uid, gid int) error {
-	return m.ExecArgs([]string{"chown", "-R", fmt.Sprintf("%d:%d", uid, gid), path}, ExecCommandOptions{})
+	return m.ChownPaths([]string{path}, uid, gid)
+}
+
+// ChownPaths recursively changes the ownership of every path in the
+// container in one exec.
+func (m *Manager) ChownPaths(paths []string, uid, gid int) error {
+	return m.ExecArgs(append([]string{"chown", "-R", fmt.Sprintf("%d:%d", uid, gid), "--"}, paths...), ExecCommandOptions{})
 }
 
 // DirExists checks if a directory exists in the container
@@ -1373,17 +1379,11 @@ func UserInGroupFile(username, groupName string) bool {
 	return false
 }
 
-// CreateFile writes content to containerPath in the container. The pushed file inherits the
-// host temp file's owner and mode (0600); use CreateFileWithOwner for files
-// that must land with explicit attributes.
+// CreateFile writes content to containerPath in the container, owned by
+// root with mode 0600 (not the host user, whose UID may be outside the
+// container's ID range); use CreateFileWithOwner for other attributes.
 func (m *Manager) CreateFile(containerPath, content string) error {
-	tmpPath, err := writeTempFile(containerPath, content)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmpPath)
-
-	return m.PushFile(tmpPath, containerPath)
+	return m.CreateFileWithOwner(containerPath, content, 0, 0, "0600")
 }
 
 // CreateFileWithOwner creates a file in the container with explicit ownership

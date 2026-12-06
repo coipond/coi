@@ -2313,13 +2313,32 @@ def veth_bridge(veth):
     return m.group(1)
 
 
-def sudo_run(*argv, check=True, input=None):
+def sudo_run(*argv, check=True, input=None, timeout=30):
     r = subprocess.run(
-        ["sudo", "-n", *argv], capture_output=True, text=True, timeout=30, input=input
+        ["sudo", "-n", *argv], capture_output=True, text=True, timeout=timeout, input=input
     )
     if check:
         assert r.returncode == 0, f"{' '.join(argv)} failed: {r.stderr}"
     return r
+
+
+def read_root_file(path):
+    """Return the bytes of a root-owned file, or None if it doesn't exist."""
+    r = subprocess.run(["sudo", "-n", "cat", path], capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def write_root_file(path, content: bytes):
+    """Write content to a root-owned file."""
+    subprocess.run(["sudo", "-n", "tee", path], input=content, capture_output=True, check=True)
+
+
+def restore_root_file(path, original):
+    """Put back a file read with read_root_file: remove it if it was absent."""
+    if original is None:
+        subprocess.run(["sudo", "-n", "rm", "-f", path], capture_output=True)
+    else:
+        write_root_file(path, original)
 
 
 def drop_chain_packets(chain):
