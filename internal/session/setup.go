@@ -667,6 +667,17 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 		opts.Logger("Docker support disabled; applying kernel-surface hardening...")
 	}
 	initArgs := append(containerInitArgs(image, result.ContainerName, opts), container.InitConfigArgs(policy)...)
+	var limitOpts limits.ApplyOptions
+	if opts.LimitsConfig.HasAny() {
+		limitOpts = LimitsApplyOptions(result.ContainerName, opts.IncusProject, opts.LimitsConfig)
+		pairs, err := limits.InitConfigPairs(limitOpts)
+		if err != nil {
+			return fmt.Errorf("failed to apply resource limits: %w", err)
+		}
+		for _, kv := range pairs {
+			initArgs = append(initArgs, "-c", kv)
+		}
+	}
 	if err := container.IncusExec(initArgs...); err != nil {
 		return fmt.Errorf("failed to create container: %w", err)
 	}
@@ -758,11 +769,9 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 		return secErr
 	}
 
-	// Apply resource limits before starting (if configured)
+	// Root disk limits before starting; the instance limits rode on init.
 	if opts.LimitsConfig.HasAny() {
-		opts.Logger("Applying resource limits...")
-		applyOpts := LimitsApplyOptions(result.ContainerName, opts.IncusProject, opts.LimitsConfig)
-		if err := limits.ApplyResourceLimits(applyOpts); err != nil {
+		if err := limits.ApplyDiskLimits(limitOpts); err != nil {
 			return fmt.Errorf("failed to apply resource limits: %w", err)
 		}
 	}
