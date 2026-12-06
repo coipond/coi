@@ -174,6 +174,8 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 		calls++
 		return violations, nil
 	}
+	// No recorded mount sources: the mount-source check passes.
+	fakeLimitsIncus(t, "c1", "config: {}\ndevices: {}\n")
 	newState := func(noSudo bool) *setupState {
 		return &setupState{
 			opts: SetupOptions{

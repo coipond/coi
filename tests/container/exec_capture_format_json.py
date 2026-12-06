@@ -28,8 +28,9 @@ def test_exec_capture_format_json(coi_binary, cleanup_containers, workspace_dir)
             "--capture",
             container_name,
             "--",
-            "echo",
-            "test output",
+            "sh",
+            "-c",
+            "echo 'test output'; echo 'test error' >&2",
         ],
         capture_output=True,
         text=True,
@@ -45,10 +46,13 @@ def test_exec_capture_format_json(coi_binary, cleanup_containers, workspace_dir)
     assert "stdout" in data, "Missing stdout field"
     assert "stderr" in data, "Missing stderr field"
     assert "exit_code" in data, "Missing exit_code field"
+    assert "error" in data, "Missing error field"
 
     # Verify values
     assert data["stdout"] == "test output\n", f"Unexpected stdout: {data['stdout']}"
+    assert data["stderr"] == "test error\n", f"Unexpected stderr: {data['stderr']}"
     assert data["exit_code"] == 0, "Exit code should be 0"
+    assert data["error"] == "", f"Unexpected error: {data['error']}"
 
     # Cleanup
     subprocess.run(

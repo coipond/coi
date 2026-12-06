@@ -9,7 +9,7 @@
     },
     "allowance": {
       "type": "string",
-      "description": "CPU time allowance as a percentage or time slice, e.g. \"50%\" or \"25ms/100ms\""
+      "description": "CPU time allowance as a percentage (relative CPU weight) or time slice, e.g. \"50%\" or \"25ms/100ms\". Default \"50%\"; \"100%\" is the Incus default weight."
     },
     "priority": {
       "type": "integer",

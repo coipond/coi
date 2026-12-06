@@ -159,6 +159,7 @@ func (a *App) profileInfoRunE(cmd *cobra.Command, args []string) error {
 	printProfileSecurity(p)
 	printProfileMonitoring(p)
 	printProfileTimezone(p)
+	printProfileClean(p)
 	return nil
 }
 
@@ -874,5 +875,14 @@ func printProfileTimezone(p *config.ProfileConfig) {
 		if p.Timezone.Name != "" {
 			fmt.Printf("name = %q\n", p.Timezone.Name)
 		}
+	}
+}
+
+// printProfileClean prints its section of a profile's config, if present.
+func printProfileClean(p *config.ProfileConfig) {
+	if p.Clean != nil && p.Clean.StoppedOlderThan != "" {
+		fmt.Println()
+		fmt.Println("[clean]")
+		fmt.Printf("stopped_older_than = %q\n", p.Clean.StoppedOlderThan)
 	}
 }

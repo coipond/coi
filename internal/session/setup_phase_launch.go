@@ -22,9 +22,11 @@ const PersistentConfigKey = "user.coi.persistent"
 func (st *setupState) phaseCreateContainer(_ context.Context) (Teardown, error) {
 	// Always launch as non-ephemeral so we can save session data even if container is stopped
 	// (e.g., via 'sudo shutdown 0' from within). Cleanup will delete unless persistent mode is configured.
+	var teardown Teardown
 	if !st.skipLaunch {
+		teardown = st.launchTeardown(true)
 		if err := createAndStartContainer(st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
-			return nil, err
+			return teardown, err
 		}
 	}
 
@@ -52,7 +54,7 @@ func (st *setupState) phaseCreateContainer(_ context.Context) (Teardown, error) 
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to clear the stop reason: %v", err))
 		}
 	}
-	return nil, nil
+	return teardown, nil
 }
 
 // 5.1 The container now exists and is running: let the caller release the

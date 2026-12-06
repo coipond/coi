@@ -76,7 +76,18 @@ func refuseMissingNICSecurity(containerName string, mode config.NetworkMode, rem
 // sets the keys on the next restart; an explicit --container never does.
 func nicSecurityRemedy(containerName string, explicit bool) string {
 	if explicit {
-		return fmt.Sprintf("stop it and set them on its eth0 (incus config device override or set %s eth0 <key>=true), or launch without --container", containerName)
+		return fmt.Sprintf("stop it and %s, or launch without --container", nicSecurityKeysHint(containerName))
 	}
 	return fmt.Sprintf("stop it (coi container stop %s) and launch again so coi sets them", containerName)
+}
+
+// configureNICSecurityRemedy is the refuseMissingNICSecurity remedy for
+// ConfigureContainer: the caller starts the container, so it sets the keys.
+func configureNICSecurityRemedy(containerName string) string {
+	return fmt.Sprintf("stop it and %s before it starts", nicSecurityKeysHint(containerName))
+}
+
+// nicSecurityKeysHint tells how to set the keys on a stopped container's eth0.
+func nicSecurityKeysHint(containerName string) string {
+	return fmt.Sprintf("set them on its eth0 (incus config device override or set %s eth0 <key>=true)", containerName)
 }

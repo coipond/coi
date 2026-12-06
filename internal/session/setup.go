@@ -172,9 +172,11 @@ func startSetupNestedGitScan(opts SetupOptions) NestedGitScan {
 //
 // It builds the container up in a fixed sequence of small phases (see
 // setup_phases.go), each mutating a shared setupState. The former ~600-line
-// body is now this driver plus one method per numbered step. Cleanup on failure
-// is unchanged: Setup is forward-only, and the caller's session.Cleanup handles
-// teardown, so the phases register no teardowns of their own.
+// body is now this driver plus one method per numbered step. Setup is
+// forward-only: on failure it leaves the container for the caller. The one
+// exception is a cancelled ctx (SIGINT/SIGTERM): the phases that create or
+// start the container register a teardown, and Setup runs it then (see
+// runSetupPipeline).
 func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 	// Default logger
 	if opts.Logger == nil {
@@ -185,8 +187,7 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 
 	st := &setupState{opts: opts, result: &SetupResult{nestedGitScan: startSetupNestedGitScan(opts)}}
 
-	pipe := &Pipeline{}
-	if err := pipe.Run(ctx, st.phases()...); err != nil {
+	if err := runSetupPipeline(ctx, st.phases()); err != nil {
 		// Pipeline.Run annotates a failing phase's error as "<phase>: %w". Setup's
 		// phases already return user-facing, actionable messages (e.g. "image 'X'
 		// not found - run 'coi build' first"), so strip that one layer of phase
@@ -280,11 +281,11 @@ systemctl is-system-running 2>/dev/null | grep -qxE 'running|degraded|maintenanc
 // WaitForReady waits for the container to be ready: running, able to execute
 // a command and out of early boot (readyProbeScript). It probes once per
 // second for up to maxRetries seconds and honors ctx cancellation between
-// probes (a SIGINT-cancelled context stops the wait immediately instead of
-// sleeping out the window against a container the signal handler already
-// tore down). This is the single readiness chokepoint for every
-// wait-for-container path (shell, run, health probes) — private copies of
-// this loop drift, as coi run's no-sleep variant proved.
+// probes (a SIGINT-cancelled context stops the wait immediately, so Setup
+// tears the container down instead of sleeping out the window). This is the
+// single readiness chokepoint for every wait-for-container path (shell, run,
+// health probes) — private copies of this loop drift, as coi run's no-sleep
+// variant proved.
 func WaitForReady(ctx context.Context, mgr container.ContainerManager, maxRetries int, logger func(string)) error {
 	return waitForReady(ctx, mgr, time.Duration(maxRetries)*time.Second, readyPollInterval, logger)
 }
@@ -476,6 +477,9 @@ func ResolveCodeUID(mgr container.ContainerExecution, codeUser string) (int, err
 // network block; it mutates result (workspace path, immutable flag) and
 // opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
 func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerName string) error {
+	if err := RefuseMovedMountSources(containerName, MountSourcesRemedy(containerName, opts.ContainerName != "")); err != nil {
+		return err
+	}
 	opts.Logger("Starting existing container...")
 	// Strip stale port devices while STOPPED: they would re-bind
 	// their old host ports at start (colliding with the preflight
@@ -623,8 +627,8 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 }
 
 // containerInitArgs is the `incus init` argv for a fresh container. The
-// workspace and persistence keys ride on init, so a launch pays no extra Incus
-// call for them.
+// workspace, persistence and mount-source keys ride on init, so a launch pays
+// no extra Incus call for them.
 func containerInitArgs(image, containerName string, opts *SetupOptions) []string {
 	args := []string{"init", image, containerName}
 	if opts.StoragePool != "" {
@@ -635,6 +639,9 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
 	if opts.WorkspacePath != "" {
 		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
+	}
+	if kv := MountSourcesInitConfig(opts.MountConfig); kv != "" {
+		args = append(args, "-c", kv)
 	}
 	return args
 }
@@ -660,6 +667,17 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 		opts.Logger("Docker support disabled; applying kernel-surface hardening...")
 	}
 	initArgs := append(containerInitArgs(image, result.ContainerName, opts), container.InitConfigArgs(policy)...)
+	var limitOpts limits.ApplyOptions
+	if opts.LimitsConfig.HasAny() {
+		limitOpts = LimitsApplyOptions(result.ContainerName, opts.IncusProject, opts.LimitsConfig)
+		pairs, err := limits.InitConfigPairs(limitOpts)
+		if err != nil {
+			return fmt.Errorf("failed to apply resource limits: %w", err)
+		}
+		for _, kv := range pairs {
+			initArgs = append(initArgs, "-c", kv)
+		}
+	}
 	if err := container.IncusExec(initArgs...); err != nil {
 		return fmt.Errorf("failed to create container: %w", err)
 	}
@@ -751,11 +769,9 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 		return secErr
 	}
 
-	// Apply resource limits before starting (if configured)
+	// Root disk limits before starting; the instance limits rode on init.
 	if opts.LimitsConfig.HasAny() {
-		opts.Logger("Applying resource limits...")
-		applyOpts := LimitsApplyOptions(result.ContainerName, opts.IncusProject, opts.LimitsConfig)
-		if err := limits.ApplyResourceLimits(applyOpts); err != nil {
+		if err := limits.ApplyDiskLimits(limitOpts); err != nil {
 			return fmt.Errorf("failed to apply resource limits: %w", err)
 		}
 	}

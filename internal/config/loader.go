@@ -29,7 +29,8 @@ import (
 // See GetProfileParentDirs() for the full list of scanned locations.
 // Profiles from all scan locations are merged into a single namespace; if the
 // same profile name is defined in more than one location Load() returns an
-// error asking the user to resolve the conflict.
+// error asking the user to resolve the conflict. A project profile
+// (./.coi/profiles) named like a built-in profile is an error too.
 //
 // Load reads every profile; LoadOnDemand reads only the profiles asked for;
 // LoadWithoutProfiles reads none.
@@ -121,7 +122,8 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		}
 	}
 
-	// Inject the built-in profiles; a disk profile of the same name overrides one.
+	// Inject the built-in profiles; a trusted profile of the same name overrides
+	// one.
 	for name, synthesize := range builtinProfiles {
 		if ref, pending := cfg.pendingProfiles[name]; pending {
 			builtin := synthesize(cfg)
@@ -280,6 +282,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedGit(&fileCfg.Git, src)
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
+	sanitizeUntrustedClean(&fileCfg.Clean, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user
@@ -558,6 +561,23 @@ func sanitizeUntrustedSSH(s *SSHConfig, src untrustedSource) {
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
 			"COI_CONFIG to apply it.\n", src.path)
 	s.ForwardAgent = nil
+}
+
+// sanitizeUntrustedClean drops `[clean] stopped_older_than` from an untrusted
+// source: a shorter value than the user's would make `coi clean`, run inside a
+// cloned repo, delete stopped containers the user's own setting keeps. nil is
+// a no-op.
+func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
+	if c == nil || c.StoppedOlderThan == "" {
+		return
+	}
+	src.refuse("clean.stopped_older_than", "it changes which stopped containers coi clean deletes")
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '[clean] stopped_older_than' in project config %s; it "+
+			"changes which stopped containers coi clean deletes. Move it to "+
+			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+			"COI_CONFIG to apply it.\n", src.path)
+	c.StoppedOlderThan = ""
 }
 
 // sanitizeUntrustedDefaultProfile strips `[defaults] profile` from an untrusted
@@ -845,7 +865,10 @@ func loadProfileDirectories(cfg *Config, configDir string, trusted bool) error {
 // returns the names it recorded, in directory order.
 //
 // A name already recorded or loaded from another location is an error when
-// both locations hold a config.toml. Only such a clash costs a stat.
+// both locations hold a config.toml. In an untrusted location (the project), a
+// built-in profile's name with a config.toml is an error too: only a trusted
+// location may replace a built-in. Only these two cases cost a stat: the
+// clash, and an untrusted directory with a built-in name.
 func indexProfileDirectory(cfg *Config, configDir string, trusted bool) ([]string, error) {
 	profilesDir := filepath.Join(configDir, "profiles")
 	entries, err := os.ReadDir(profilesDir)
@@ -861,6 +884,10 @@ func indexProfileDirectory(cfg *Config, configDir string, trusted bool) ([]strin
 
 		profileName := entry.Name()
 		ref := pendingProfile{dir: filepath.Join(profilesDir, profileName), trusted: trusted}
+
+		if !trusted && IsBuiltinProfile(profileName) && profileFileExists(ref.configPath()) {
+			return nil, builtinProfileNameError(profileName, ref.configPath())
+		}
 
 		// Detect duplicate profile name across scan locations. The same path
 		// loaded twice is fine (idempotent), but two different paths for the
@@ -955,6 +982,16 @@ func duplicateProfileError(name, existing, path string) error {
 		"profile %q defined in multiple locations:\n  %s\n  %s\n"+
 			"Rename one of them or delete the duplicate so it's clear which profile is being used",
 		name, existing, path,
+	)
+}
+
+// builtinProfileNameError is the error for a project profile at path that
+// uses the name of a built-in profile.
+func builtinProfileNameError(name, path string) error {
+	return fmt.Errorf(
+		"project profile %s uses the name of the built-in profile %q; "+
+			"a project profile cannot replace a built-in one: rename its directory",
+		path, name,
 	)
 }
 
@@ -1079,9 +1116,18 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedSecurity(profileCfg.Security, src)
 		sanitizeUntrustedGit(profileCfg.Git, src)
 		sanitizeUntrustedTool(profileCfg.Tool, src)
+		if profileCfg.Context != "" {
+			src.refuse("context", "reading a host file into the container needs trusted config")
+			fmt.Fprintf(os.Stderr,
+				"WARNING: ignoring 'context' in project profile %s; it reads a host "+
+					"file into the container. Move it to a profile under "+
+					"~/.coi/profiles to apply it.\n", profileConfigPath)
+			profileCfg.Context = ""
+		}
 		sanitizeUntrustedPrompts(profileCfg.Prompts, src)
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
+		sanitizeUntrustedClean(profileCfg.Clean, src)
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)

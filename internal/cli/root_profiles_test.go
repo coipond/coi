@@ -273,6 +273,31 @@ func TestExecute_NoProfileCommandFailsOnDuplicateProfile(t *testing.T) {
 	}
 }
 
+// A project .coi/profiles/hardened/config.toml makes --profile hardened fail
+// with a config error that names the file.
+func TestExecute_ProjectProfileWithBuiltinNameFails(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	work, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(work, ".coi", "profiles", "hardened")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[network]\nmode = \"open\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = executeArgs(t, "version", "--profile", "hardened")
+	if err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("coi version --profile hardened = %v, want an error naming %s", err, path)
+	}
+	if got := ExitCodeFor(err); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d", got, ExitConfig)
+	}
+}
+
 // Container-level commands read no profile, with thousands of profiles on
 // disk, and issue exactly one incus call.
 func TestExecute_NoProfileCommandsReadNoProfile(t *testing.T) {
