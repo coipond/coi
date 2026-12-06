@@ -5,25 +5,27 @@ Tests that:
 1. A started-then-stopped container, its `incus copy` (a forensic copy) and a
    never-started `incus init` container are all listed by `coi clean
    --dry-run` without the setting
-2. With [clean] stopped_older_than = "1h" none of them is listed: Incus
+2. With [clean] stopped_older_than = "1h" (trusted config via COI_CONFIG)
+   none of them is listed: Incus
    reports last_used_at as the Unix epoch for the copy and the never-started
    container, so coi ages them from created_at
 """
 
+import os
 import subprocess
 import time
-from pathlib import Path
 
 from support.helpers import calculate_container_name, wait_for_container_stopped
 
 
-def _clean_dry_run(coi_binary, cwd):
+def _clean_dry_run(coi_binary, cwd, env=None):
     result = subprocess.run(
         [coi_binary, "clean", "--dry-run"],
         capture_output=True,
         text=True,
         timeout=60,
         cwd=cwd,
+        env=env,
     )
     assert result.returncode == 0, f"coi clean --dry-run should succeed. stderr: {result.stderr}"
     return result.stdout
@@ -85,10 +87,9 @@ def test_clean_stopped_older_than_keeps_recent(
             )
 
         # === Phase 3: With stopped_older_than = "1h" none is listed ===
-        coi_dir = Path(workspace_dir) / ".coi"
-        coi_dir.mkdir(exist_ok=True)
-        (coi_dir / "config.toml").write_text('[clean]\nstopped_older_than = "1h"\n')
-        out = _clean_dry_run(coi_binary, workspace_dir)
+        config = tmp_path / "coi-config.toml"
+        config.write_text('[clean]\nstopped_older_than = "1h"\n')
+        out = _clean_dry_run(coi_binary, plain_dir, {**os.environ, "COI_CONFIG": str(config)})
         for name in (used, copy, never_started):
             assert f"  - {name}\n" not in out, (
                 f"{name} was used within 1h and should be kept. stdout:\n{out}"

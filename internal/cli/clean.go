@@ -42,7 +42,8 @@ last_used_at when a container starts, not when it stops, so the age counts
 from the container's last start (its creation, if never started: also for a
 forensic copy). Unset, every stopped container is deleted, forensic copies
 included. A profile's value applies with --profile, else from the
-[defaults] profile.
+[defaults] profile. A project's .coi/config.toml or .coi/profiles cannot set
+it: use ~/.coi/config.toml, a profile under ~/.coi/profiles or COI_CONFIG.
 
 Orphaned resources include:
 - Orphaned veth interfaces (host veths coi recorded for its containers, with

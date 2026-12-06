@@ -280,6 +280,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedGit(&fileCfg.Git, src)
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
+	sanitizeUntrustedClean(&fileCfg.Clean, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user
@@ -558,6 +559,23 @@ func sanitizeUntrustedSSH(s *SSHConfig, src untrustedSource) {
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
 			"COI_CONFIG to apply it.\n", src.path)
 	s.ForwardAgent = nil
+}
+
+// sanitizeUntrustedClean drops `[clean] stopped_older_than` from an untrusted
+// source: a shorter value than the user's would make `coi clean`, run inside a
+// cloned repo, delete stopped containers the user's own setting keeps. nil is
+// a no-op.
+func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
+	if c == nil || c.StoppedOlderThan == "" {
+		return
+	}
+	src.refuse("clean.stopped_older_than", "it changes which stopped containers coi clean deletes")
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '[clean] stopped_older_than' in project config %s; it "+
+			"changes which stopped containers coi clean deletes. Move it to "+
+			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+			"COI_CONFIG to apply it.\n", src.path)
+	c.StoppedOlderThan = ""
 }
 
 // sanitizeUntrustedDefaultProfile strips `[defaults] profile` from an untrusted
@@ -1082,6 +1100,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedPrompts(profileCfg.Prompts, src)
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
+		sanitizeUntrustedClean(profileCfg.Clean, src)
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)
