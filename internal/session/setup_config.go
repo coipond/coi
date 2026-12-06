@@ -38,16 +38,15 @@ func restoreSessionData(mgr container.ContainerManager, resumeID, homeDir, sessi
 	// PushDirectory extracts the parent from the path and pushes to create the directory there
 	// So we pass the full destination path where the config dir should end up
 	destConfigPath := filepath.Join(homeDir, configDirName)
-	if err := mgr.PushDirectory(sourceConfigDir, destConfigPath); err != nil {
+	owner := homeFileOwner(homeDir)
+	if err := mgr.PushDirectoryWithOwner(sourceConfigDir, destConfigPath, owner, owner); err != nil {
 		return false, fmt.Errorf("failed to push %s directory: %w", configDirName, err)
 	}
 
-	// Fix ownership if running as non-root user
-	if homeDir != "/root" {
-		statePath := destConfigPath
-		if err := mgr.Chown(statePath, container.CodeUID, container.CodeUID); err != nil {
-			return true, fmt.Errorf("failed to set ownership: %w", err)
-		}
+	// The push owns only new entries, and an Incus client without --archive
+	// keeps the host owner.
+	if err := mgr.Chown(destConfigPath, owner, owner); err != nil {
+		return true, fmt.Errorf("failed to set ownership: %w", err)
 	}
 
 	logger("Session data restored successfully")
@@ -302,6 +301,7 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		return fmt.Errorf("no saved session data found for %s", resumeID)
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
+	owner := homeFileOwner(homeDir)
 	restored := 0
 	for _, p := range tmp.MemoryPaths() {
 		src := filepath.Join(saved, p)
@@ -311,17 +311,15 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		}
 		dest := filepath.Join(dir, p)
 		if info.IsDir() {
-			err = mgr.PushDirectory(src, dest)
+			err = mgr.PushDirectoryWithOwner(src, dest, owner, owner)
 		} else {
-			err = mgr.PushFile(src, dest)
+			err = pushHomeFile(mgr, src, dest, homeDir, "")
 		}
 		if err != nil {
 			return fmt.Errorf("failed to restore %s: %w", p, err)
 		}
-		if homeDir != "/root" {
-			if err := mgr.Chown(dest, container.CodeUID, container.CodeUID); err != nil {
-				return fmt.Errorf("failed to set ownership of %s: %w", p, err)
-			}
+		if err := mgr.Chown(dest, owner, owner); err != nil {
+			return fmt.Errorf("failed to set ownership of %s: %w", p, err)
 		}
 		restored++
 	}

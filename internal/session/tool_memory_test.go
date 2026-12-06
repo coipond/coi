@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"errors"
 	"os"
 	"path/filepath"
@@ -104,20 +105,20 @@ func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOption
 	return m.probe, m.err
 }
 
-func (m *memoryManager) PushDirectory(src, dest string) error {
-	m.pushed = append(m.pushed, "dir "+filepath.Base(src)+" -> "+dest)
+func (m *memoryManager) PushDirectoryWithOwner(src, dest string, uid, gid int) error {
+	m.pushed = append(m.pushed, fmt.Sprintf("dir %s -> %s %d:%d", filepath.Base(src), dest, uid, gid))
 	m.log = append(m.log, "push "+dest)
 	return nil
 }
 
-func (m *memoryManager) PushFile(src, dest string) error {
-	m.pushed = append(m.pushed, "file "+filepath.Base(src)+" -> "+dest)
+func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode string) error {
+	m.pushed = append(m.pushed, fmt.Sprintf("file %s -> %s %d:%d %s", filepath.Base(src), dest, uid, gid, mode))
 	m.log = append(m.log, "push "+dest)
 	return nil
 }
 
-func (m *memoryManager) Chown(path string, _, _ int) error {
-	m.chowns = append(m.chowns, path)
+func (m *memoryManager) Chown(path string, uid, gid int) error {
+	m.chowns = append(m.chowns, fmt.Sprintf("%s %d:%d", path, uid, gid))
 	return nil
 }
 
@@ -220,13 +221,40 @@ func TestRestoreToolMemory_PushesOnlyMemoryPaths(t *testing.T) {
 		t.Fatalf("restoreToolMemory: %v", err)
 	}
 	want := []string{
-		"dir projects -> /home/code/.claude/projects",
-		"file history.jsonl -> /home/code/.claude/history.jsonl",
+		"dir projects -> /home/code/.claude/projects 1000:1000",
+		"file history.jsonl -> /home/code/.claude/history.jsonl 1000:1000 0600",
 	}
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
-	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects", "/home/code/.claude/history.jsonl"}) {
+	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects 1000:1000", "/home/code/.claude/history.jsonl 1000:1000"}) {
+		t.Errorf("chowns = %q", m.chowns)
+	}
+}
+
+// Under /root the restored memory is root's, never the host user's: a host
+// UID outside the container's ID range cannot own a file there.
+func TestRestoreToolMemory_RootHomeOwnedByRoot(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	if err := os.MkdirAll(filepath.Join(saved, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{}
+	if err := restoreToolMemory(m, "s1", "/root", sessions, mustTool(t, "claude"), func(string) {}); err != nil {
+		t.Fatalf("restoreToolMemory: %v", err)
+	}
+	want := []string{
+		"dir projects -> /root/.claude/projects 0:0",
+		"file history.jsonl -> /root/.claude/history.jsonl 0:0 0600",
+	}
+	if !reflect.DeepEqual(m.pushed, want) {
+		t.Errorf("pushed = %q, want %q", m.pushed, want)
+	}
+	if !reflect.DeepEqual(m.chowns, []string{"/root/.claude/projects 0:0", "/root/.claude/history.jsonl 0:0"}) {
 		t.Errorf("chowns = %q", m.chowns)
 	}
 }

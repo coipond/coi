@@ -115,6 +115,44 @@ func TestPushDirectory_ArchiveAndFollowByClientHelp(t *testing.T) {
 	}
 }
 
+// PushDirectoryWithOwner sets the owner with --archive (each entry keeps its
+// mode); a client without --archive gets no owner flags and keeps the source
+// owner, which callers chown afterwards.
+func TestPushDirectoryWithOwner_OwnerOnlyWithArchive(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	push := "--project " + IncusProject + " file push -r "
+	for _, archive := range []bool{true, false} {
+		stubPushFlags(t, archive, false)
+		log := fakeIncusScript(t, "exit 0")
+		if err := NewManager("c1").PushDirectoryWithOwner(src, "/tmp/src", 1000, 1000); err != nil {
+			t.Fatalf("PushDirectoryWithOwner() error = %v", err)
+		}
+		want := push + src + " c1/tmp/"
+		if archive {
+			want = push + "--archive --uid 1000 --gid 1000 " + src + " c1/tmp/"
+		}
+		if logged := calls(t, log); len(logged) != 1 || logged[0] != want {
+			t.Errorf("archive %v: incus calls = %q, want [%q]", archive, logged, want)
+		}
+	}
+}
+
+// CreateFile pushes as root, never as the host user running coi.
+func TestCreateFile_RootOwned(t *testing.T) {
+	log := fakeIncusScript(t, "exit 0")
+	if err := NewManager("c1").CreateFile("/etc/x", "y"); err != nil {
+		t.Fatalf("CreateFile() error = %v", err)
+	}
+	logged := calls(t, log)
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "--project "+IncusProject+" file push --uid 0 --gid 0 --mode 0600 ") ||
+		!strings.HasSuffix(logged[0], " c1/etc/x") {
+		t.Errorf("incus calls = %q, want a root-owned 0600 push to c1/etc/x", logged)
+	}
+}
+
 // A failed help probe keeps the push that works on every client.
 func TestPushDirectory_HelpProbeFailurePushesWithoutArchive(t *testing.T) {
 	resetPushFlags(t)
