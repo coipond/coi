@@ -43,8 +43,8 @@ func restoreSessionData(mgr container.ContainerManager, resumeID, homeDir, sessi
 		return false, fmt.Errorf("failed to push %s directory: %w", configDirName, err)
 	}
 
-	// The push owns only new entries, and an Incus client without --archive
-	// keeps the host owner.
+	// Entries in the container that the saved tree does not hold keep their
+	// owner.
 	if err := mgr.Chown(destConfigPath, owner, owner); err != nil {
 		return true, fmt.Errorf("failed to set ownership: %w", err)
 	}
@@ -322,8 +322,8 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		}
 		restored = append(restored, dest)
 	}
-	// One exec for all paths: the push owns only new entries, and an Incus
-	// client without --archive keeps the host owner.
+	// One exec for all paths: entries in the container that the saved tree
+	// does not hold keep their owner.
 	if len(restored) > 0 {
 		args := append([]string{"chown", "-R", fmt.Sprintf("%d:%d", owner, owner), "--"}, restored...)
 		if err := mgr.ExecArgs(args, container.ExecCommandOptions{}); err != nil && pushErr == nil {

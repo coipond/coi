@@ -1048,7 +1048,7 @@ func ConfigureNetworkdIPv4Only(containerName string) error {
 		return fmt.Errorf("close temp networkd config: %w", err)
 	}
 	dest := containerName + "/etc/systemd/network/" + networkdConfigFilename
-	if err := IncusExec("file", "push", "--create-dirs", "--mode=0644", tmp.Name(), dest); err != nil {
+	if err := IncusExec("file", "push", "--create-dirs", "--uid", "0", "--gid", "0", "--mode=0644", tmp.Name(), dest); err != nil {
 		return fmt.Errorf("push networkd config to %s: %w", dest, err)
 	}
 	return nil

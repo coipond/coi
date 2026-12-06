@@ -97,6 +97,7 @@ type memoryManager struct {
 	pushed []string
 	chowns []string
 	log    []string // execs and pushes in call order
+	failAt string   // a push to this dest fails
 }
 
 func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOptions) (string, error) {
@@ -115,6 +116,9 @@ func (m *memoryManager) PushDirectoryWithOwner(src, dest string, uid, gid int) e
 func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode string) error {
 	m.pushed = append(m.pushed, fmt.Sprintf("file %s -> %s %d:%d %s", filepath.Base(src), dest, uid, gid, mode))
 	m.log = append(m.log, "push "+dest)
+	if dest == m.failAt {
+		return errors.New("push failed")
+	}
 	return nil
 }
 
@@ -257,6 +261,27 @@ func TestRestoreToolMemory_RootHomeOwnedByRoot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.chowns, []string{"chown -R 0:0 -- /root/.claude/projects /root/.claude/history.jsonl"}) {
 		t.Errorf("chowns = %q", m.chowns)
+	}
+}
+
+// A failed push still chowns the paths pushed before it, then reports the
+// push error.
+func TestRestoreToolMemory_FailedPushChownsEarlierPaths(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	if err := os.MkdirAll(filepath.Join(saved, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{failAt: "/home/code/.claude/history.jsonl"}
+	err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "failed to restore history.jsonl: push failed") {
+		t.Fatalf("want the push error, got %v", err)
+	}
+	if !reflect.DeepEqual(m.chowns, []string{"chown -R 1000:1000 -- /home/code/.claude/projects"}) {
+		t.Errorf("chowns = %q, want only the path pushed before the failure", m.chowns)
 	}
 }
 

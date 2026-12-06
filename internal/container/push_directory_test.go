@@ -1,8 +1,10 @@
 package container
 
 import (
+	"archive/tar"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,28 +117,80 @@ func TestPushDirectory_ArchiveAndFollowByClientHelp(t *testing.T) {
 	}
 }
 
-// PushDirectoryWithOwner sets the owner with --archive (each entry keeps its
-// mode); a client without --archive gets no owner flags and keeps the source
-// owner, which callers chown afterwards.
-func TestPushDirectoryWithOwner_OwnerOnlyWithArchive(t *testing.T) {
+// PushDirectoryWithOwner streams a tar into `tar -x` in the container, every
+// entry owned by uid:gid whatever the client version or the source owner,
+// with each entry's mode; FIFOs are left out. A failed extract is an error.
+func TestPushDirectoryWithOwner_StreamsOwnedTar(t *testing.T) {
+	stubPushFlags(t, false, false)
+	dir := t.TempDir()
+	saved := filepath.Join(dir, "stdin.tar")
+	log := fakeIncusScript(t, "cat > "+saved)
 	src := filepath.Join(t.TempDir(), "src")
-	if err := os.Mkdir(src, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(src, "projects"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	push := "--project " + IncusProject + " file push -r "
-	for _, archive := range []bool{true, false} {
-		stubPushFlags(t, archive, false)
-		log := fakeIncusScript(t, "exit 0")
-		if err := NewManager("c1").PushDirectoryWithOwner(src, "/tmp/src", 1000, 1000); err != nil {
-			t.Fatalf("PushDirectoryWithOwner() error = %v", err)
+	if err := os.WriteFile(filepath.Join(src, "projects", "a.jsonl"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("projects/a.jsonl", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(src, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewManager("c1").PushDirectoryWithOwner(src, "home/code/.claude/", 1000, 1000); err != nil {
+		t.Fatalf("PushDirectoryWithOwner() error = %v", err)
+	}
+	want := "--project " + IncusProject + ` exec c1 -- sh -c mkdir -p "$1" && exec tar -xpf - --numeric-owner -C "$1" coi-tar-push /home/code/.claude`
+	if logged := calls(t, log); len(logged) != 1 || logged[0] != want {
+		t.Errorf("incus calls = %q, want [%q]", logged, want)
+	}
+	f, err := os.Open(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got := map[string]string{}
+	tr := tar.NewReader(f)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		want := push + src + " c1/tmp/"
-		if archive {
-			want = push + "--archive --uid 1000 --gid 1000 " + src + " c1/tmp/"
+		if err != nil {
+			t.Fatal(err)
 		}
-		if logged := calls(t, log); len(logged) != 1 || logged[0] != want {
-			t.Errorf("archive %v: incus calls = %q, want [%q]", archive, logged, want)
-		}
+		body, _ := io.ReadAll(tr)
+		got[h.Name] = fmt.Sprintf("%c %d:%d %04o %s%s", h.Typeflag, h.Uid, h.Gid, h.Mode, h.Linkname, body)
+	}
+	wantEntries := map[string]string{
+		"./":                 fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
+		"./projects/":        fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
+		"./projects/a.jsonl": fmt.Sprintf("%c 1000:1000 0600 hello", tar.TypeReg),
+		"./link":             fmt.Sprintf("%c 1000:1000 0777 projects/a.jsonl", tar.TypeSymlink),
+	}
+	if fmt.Sprint(got) != fmt.Sprint(wantEntries) {
+		t.Errorf("tar entries = %v, want %v", got, wantEntries)
+	}
+
+	fakeIncusScript(t, "cat >/dev/null; echo 'tar: Cannot open' >&2; exit 2")
+	if err := NewManager("c1").PushDirectoryWithOwner(src, "/x", 0, 0); err == nil || !strings.Contains(err.Error(), "tar: Cannot open") {
+		t.Errorf("failed extract: err = %v, want the tar error", err)
+	}
+}
+
+// The networkd config is root's, never the host user's.
+func TestConfigureNetworkdIPv4Only_RootOwned(t *testing.T) {
+	log := fakeIncusScript(t, "exit 0")
+	if err := ConfigureNetworkdIPv4Only("c1"); err != nil {
+		t.Fatalf("ConfigureNetworkdIPv4Only() error = %v", err)
+	}
+	logged := calls(t, log)
+	prefix := "--project " + IncusProject + " file push --create-dirs --uid 0 --gid 0 --mode=0644 "
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], prefix) ||
+		!strings.HasSuffix(logged[0], " c1/etc/systemd/network/"+networkdConfigFilename) {
+		t.Errorf("incus calls = %q, want %q<tmp> c1/etc/systemd/network/%s", logged, prefix, networkdConfigFilename)
 	}
 }
 

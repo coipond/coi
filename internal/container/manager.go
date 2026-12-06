@@ -1170,16 +1170,6 @@ func copyFile(src, dst string) error {
 // LTS one with the backport, such as 7.0.2) makes them root-owned and applies
 // the umask unless the push passes --archive.
 func (m *Manager) PushDirectory(localPath, containerPath string) error {
-	return m.PushDirectoryWithOwner(localPath, containerPath, -1, -1)
-}
-
-// PushDirectoryWithOwner is PushDirectory with every new entry owned by
-// uid:gid instead of the source's owner, which a host UID outside the
-// container's ID range cannot be. Each entry keeps its source mode. Only a
-// client with --archive applies the owner; an older one keeps the source's,
-// so callers still chown the tree after the push. A negative uid keeps the
-// source's owner.
-func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, gid int) error {
 	// Check if source directory exists
 	if info, err := os.Stat(localPath); err != nil || !info.IsDir() {
 		return nil // Skip if not a directory (intentional nilerr)
@@ -1197,9 +1187,6 @@ func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, g
 	args := []string{"file", "push", "-r"}
 	if pushArchiveSupported() {
 		args = append(args, "--archive")
-		if uid >= 0 {
-			args = append(args, "--uid", strconv.Itoa(uid), "--gid", strconv.Itoa(gid))
-		}
 	}
 	target := path.Clean("/" + containerPath)
 	if target == "/" {
