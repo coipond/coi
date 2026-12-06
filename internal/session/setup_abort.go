@@ -44,7 +44,7 @@ func (st *setupState) launchTeardown(created bool) Teardown {
 		name := st.result.ContainerName
 		RemoveImmutable(name, st.opts.Logger)
 		mgr := st.result.Manager
-		exists, err := mgr.Exists()
+		exists, err := retryCheck(mgr.Exists)
 		if err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: could not check container %s after the interrupted launch: %v", name, err))
 			return
@@ -64,7 +64,7 @@ func (st *setupState) launchTeardown(created bool) Teardown {
 			}
 			return
 		}
-		running, err := mgr.Running()
+		running, err := retryCheck(mgr.Running)
 		if err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: could not check container %s after the interrupted launch: %v", name, err))
 			return
@@ -86,4 +86,12 @@ func retryOnce(fn func() error) error {
 		return fn()
 	}
 	return nil
+}
+
+// retryCheck is retryOnce for a check that returns a value.
+func retryCheck[T any](fn func() (T, error)) (T, error) {
+	if v, err := fn(); err == nil {
+		return v, nil
+	}
+	return fn()
 }

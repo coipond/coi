@@ -175,19 +175,33 @@ func TestPhaseCreateContainer_FailedCreateReturnsTeardown(t *testing.T) {
 	}
 }
 
-func TestLaunchTeardown_RetriesAKilledDelete(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	logPath := fakeLimitsIncusCases(t, "lt-2", "config: {}\ndevices: {}\n", "RUNNING",
-		`  *"delete "*) [ -f "$d/killed" ] && exit 0; touch "$d/killed"; exit 130 ;;
+// A second Ctrl+C kills the teardown's own incus child; each call is retried
+// once.
+func TestLaunchTeardown_RetriesAKilledCall(t *testing.T) {
+	for _, tc := range []struct {
+		name, killed, retryOut string
+		persistent             bool
+		want                   []string
+	}{
+		{"exists check", `*"list "*"--columns=n"`, "lt-2", false, []string{"delete lt-2 --force"}},
+		{"delete", `*"delete "*`, "", false, []string{"delete lt-2 --force", "delete lt-2 --force"}},
+		{"running check", `*"list "*"--columns=ns"`, "lt-2,RUNNING", true, []string{"stop lt-2 --force"}},
+		{"stop", `*"stop "*`, "", true, []string{"stop lt-2 --force", "stop lt-2 --force"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			logPath := fakeLimitsIncusCases(t, "lt-2", "config: {}\ndevices: {}\n", "RUNNING",
+				"  "+tc.killed+`) [ -f "$d/killed" ] || { touch "$d/killed"; exit 130; }; echo "`+tc.retryOut+`" ;;
 `)
-	st := &setupState{
-		opts:   SetupOptions{Logger: func(string) {}},
-		result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
-	}
-	st.launchTeardown(true)()
-	want := []string{"delete lt-2 --force", "delete lt-2 --force"}
-	if got := lifecycleCalls(t, logPath); !reflect.DeepEqual(got, want) {
-		t.Errorf("incus calls = %q, want %q", got, want)
+			st := &setupState{
+				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(string) {}},
+				result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
+			}
+			st.launchTeardown(true)()
+			if got := lifecycleCalls(t, logPath); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("incus calls = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
