@@ -54,6 +54,24 @@ def _restart_incus(socket_mode):
         sudo_run("chmod", socket_mode, SOCKET, check=False)
 
 
+def _wait_incus_as_user():
+    """Wait until the user's incus client reaches the daemon, or fail with why."""
+    deadline = time.time() + 60
+    while True:
+        r = sudo_run(
+            "-u", USER, "env", f"HOME={HOME}", "incus", "--project", "default", "info", check=False
+        )
+        if r.returncode == 0:
+            return
+        if time.time() >= deadline:
+            socket = sudo_run("ls", "-l", SOCKET, check=False).stdout
+            ids = sudo_run("-u", USER, "id", check=False).stdout
+            pytest.fail(
+                f"incus info as {USER} kept failing for 60s: {r.stderr}\nsocket: {socket}id: {ids}"
+            )
+        time.sleep(1)
+
+
 def _as_user(args, cwd):
     """Run coi as the large-UID user in cwd (its home is not readable by us)."""
     env = [
@@ -88,8 +106,20 @@ def test_large_host_uid_files_owned_by_code(coi_binary):
     workspace = f"{HOME}/workspace"
     container_name = calculate_container_name(workspace, 1)
     try:
+        # -l: without it useradd writes lastlog/faillog entries at the UID's
+        # offset, which for a large UID can outlast the timeout.
         r = sudo_run(
-            "useradd", "-m", "-u", str(LARGE_UID), "-U", "-s", "/bin/bash", USER, check=False
+            "useradd",
+            "-l",
+            "-m",
+            "-u",
+            str(LARGE_UID),
+            "-U",
+            "-s",
+            "/bin/bash",
+            USER,
+            check=False,
+            timeout=120,
         )
         assert r.returncode == 0, f"useradd failed: {r.stderr}"
         sudo_run("usermod", "-aG", "incus-admin", USER, check=False)
@@ -115,6 +145,7 @@ def test_large_host_uid_files_owned_by_code(coi_binary):
         r = sudo_run("-u", USER, "sh", "-c", setup, check=False)
         assert r.returncode == 0, f"seeding the user's home failed: {r.stderr}"
 
+        _wait_incus_as_user()
         started = _as_user(["shell", "--background"], cwd=workspace)
         assert started.returncode == 0, (
             f"coi shell as UID {LARGE_UID} should start.\n"
