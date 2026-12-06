@@ -37,13 +37,14 @@ func TestBuildTmuxPrepScript_OptionCmds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := buildTmuxPrepScript("coi-x", buildTmuxNewSessionCmd("coi-x", "/w", "claude", nil), nil,
-		buildTmuxOptionCmds(config.ShellConfig{}))
+	script := buildTmuxPrepScript("coi-x", buildTmuxOptionCmds(config.ShellConfig{}))
+	input := buildTmuxPrepInput(buildTmuxNewSessionCmd("coi-x", "/w", "claude", nil), nil)
 
 	for _, extra := range [][]string{nil, {"FAKE_EXISTS=1"}, {"FAKE_UNBIND_FAILS=1"}} {
 		_ = os.Remove(log)
 		cmd := exec.Command("bash", "-c", script)
 		cmd.Env = append([]string{"PATH=" + dir + ":" + os.Getenv("PATH")}, extra...)
+		cmd.Stdin = strings.NewReader(input)
 		out, err := cmd.Output()
 		calls, _ := os.ReadFile(log)
 		if err != nil || !strings.Contains(string(out), "coi:tmux-") {

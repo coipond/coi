@@ -120,30 +120,40 @@ func (m *reusedIncusLike) MountDisk(name, source, path string, shift, readonly b
 	return nil
 }
 
-// A container an older coi set up holds a dotted user path under its plain
-// device name ("protect-idea"); coi run reuse now names it by hash, and the
-// old device must go before the new one is added on the same path.
+// A container an older coi set up holds a user path with a dot (".idea") or
+// a dash ("a-b") under its plain device name; coi run reuse now names it by
+// hash, and the old device must go before the new one is added on the same
+// path.
 func TestSecurityDeviceReconciler_RenamedDeviceOnSamePath(t *testing.T) {
-	ws := t.TempDir()
-	idea := filepath.Join(ws, ".idea")
-	mkdirAll(t, idea)
-	m := &reusedIncusLike{
-		incusLikeManager: incusLikeManager{paths: map[string]string{"protect-idea": "/workspace/.idea"}},
-		sources:          map[string]string{"protect-idea": idea},
+	cases := []struct{ path, oldName string }{
+		{".idea", "protect-idea"},
+		{"a-b", "protect-a-b"},
 	}
-	r := NewSecurityDeviceReconciler(m, func(string) {})
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			ws := t.TempDir()
+			dir := filepath.Join(ws, tc.path)
+			mkdirAll(t, dir)
+			containerPath := filepath.Join("/workspace", tc.path)
+			m := &reusedIncusLike{
+				incusLikeManager: incusLikeManager{paths: map[string]string{tc.oldName: containerPath}},
+				sources:          map[string]string{tc.oldName: dir},
+			}
+			r := NewSecurityDeviceReconciler(m, func(string) {})
 
-	if _, err := SetupSecurityMounts(r, ws, "/workspace", []string{".idea"}, false, nil, NestedGitScan{}, false); err != nil {
-		t.Fatalf("SetupSecurityMounts on reuse: %v", err)
-	}
-	r.Finish()
+			if _, err := SetupSecurityMounts(r, ws, "/workspace", []string{tc.path}, false, nil, NestedGitScan{}, false); err != nil {
+				t.Fatalf("SetupSecurityMounts on reuse: %v", err)
+			}
+			r.Finish()
 
-	want := pathToDeviceName(".idea")
-	if m.paths[want] != "/workspace/.idea" {
-		t.Errorf("want %s on /workspace/.idea, devices %v", want, m.paths)
-	}
-	if _, ok := m.paths["protect-idea"]; ok {
-		t.Errorf("old protect-idea device kept, devices %v", m.paths)
+			want := pathToDeviceName(tc.path)
+			if want == tc.oldName || m.paths[want] != containerPath {
+				t.Errorf("want hashed %s on %s, devices %v", want, containerPath, m.paths)
+			}
+			if _, ok := m.paths[tc.oldName]; ok {
+				t.Errorf("old %s device kept, devices %v", tc.oldName, m.paths)
+			}
+		})
 	}
 }
 

@@ -115,13 +115,20 @@ host_immutable = true
 # Disabled by the built-in "hardened" profile. Trusted scope only.
 # passwordless_sudo = true
 
+# Default resource limits keep one session from starving the host, with room
+# for normal builds and Docker in the container.
 [limits.cpu]
 count = ""
-allowance = ""
+# Half the default CPU weight: the container may use every CPU while the host
+# is idle, and gets the smaller share when host processes need CPU. "100%" =
+# Incus's default weight.
+allowance = "50%"
 priority = 0
 
 [limits.memory]
-limit = ""
+# With enforce = "soft" the container is throttled and reclaimed above this
+# share of host memory, not killed. "100%" = no limit.
+limit = "80%"
 enforce = "soft"
 swap = "true"
 
@@ -137,7 +144,8 @@ tmp_max_age = "7d"     # files in /tmp unused this long are removed ("12h", "30d
 
 [limits.runtime]
 max_duration = ""
-max_processes = 0
+# Processes and threads; stops a runaway fork loop. 0 = no limit.
+max_processes = 10000
 auto_stop = true
 stop_graceful = true
 
@@ -171,6 +179,9 @@ right_click_menu = false
 
 [timezone]
 mode = "host"
+
+[clean]
+# stopped_older_than = "7d"  # unset: coi clean deletes every stopped container
 
 [detection]
 gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"

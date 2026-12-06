@@ -10,6 +10,7 @@ Tests that:
 6. Profile with only build section (no image) works
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -351,11 +352,18 @@ mode = "bogus"
     )
 
 
-def test_profile_validation_missing_context_file(coi_binary, cleanup_containers, workspace_dir):
+def test_profile_validation_missing_context_file(
+    coi_binary, cleanup_containers, workspace_dir, tmp_path
+):
     """
     Test that using a profile with a non-existent context file fails at runtime.
+
+    The profile lives next to $COI_CONFIG (trusted scope): context is ignored in
+    a project profile.
     """
-    profile_dir = Path(workspace_dir) / ".coi" / "profiles" / "badcontext"
+    user_config = tmp_path / "config.toml"
+    user_config.write_text("")
+    profile_dir = tmp_path / "profiles" / "badcontext"
     profile_dir.mkdir(parents=True)
     (profile_dir / "config.toml").write_text(
         """
@@ -382,6 +390,7 @@ image = "coi-default"
         text=True,
         timeout=60,
         cwd=workspace_dir,
+        env={**os.environ, "COI_CONFIG": str(user_config)},
     )
 
     assert result.returncode != 0, (
@@ -393,11 +402,17 @@ image = "coi-default"
     )
 
 
-def test_profile_context_file_loads_when_present(coi_binary, cleanup_containers, workspace_dir):
+def test_profile_context_file_loads_when_present(
+    coi_binary, cleanup_containers, workspace_dir, tmp_path
+):
     """
     Test that a profile with a valid context file loads and is shown in profile show.
+
+    The profile lives next to $COI_CONFIG (trusted scope).
     """
-    profile_dir = Path(workspace_dir) / ".coi" / "profiles" / "withcontext"
+    user_config = tmp_path / "config.toml"
+    user_config.write_text("")
+    profile_dir = tmp_path / "profiles" / "withcontext"
     profile_dir.mkdir(parents=True)
     (profile_dir / "config.toml").write_text(
         """
@@ -422,6 +437,7 @@ image = "coi-default"
         text=True,
         timeout=60,
         cwd=workspace_dir,
+        env={**os.environ, "COI_CONFIG": str(user_config)},
     )
 
     assert result.returncode == 0, f"profile show should succeed. stderr: {result.stderr}"
