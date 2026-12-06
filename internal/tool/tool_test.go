@@ -826,8 +826,6 @@ func TestRenderContextFileContent_SessionValuesLast(t *testing.T) {
 		{HostPort: 23410, ContainerPort: 23410, Pool: true},
 		{Name: "web", HostPort: 41000, ContainerPort: 3000, EnvVar: "COI_PORT_WEB"},
 	}
-	// Another slot: a preserved host workspace path, a nested repo's
-	// protected paths, and a forwarded SSH agent and GitHub token.
 	slot2 := base
 	slot2.WorkspacePath = "/home/u/proj"
 	slot2.ProtectedPaths = []string{".git/hooks", "coi/.git/hooks"}
