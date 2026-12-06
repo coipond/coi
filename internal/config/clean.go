@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -16,9 +17,12 @@ func (c CleanConfig) StoppedOlderThanDuration() (time.Duration, error) {
 	}
 	var d time.Duration
 	if days, ok := strings.CutSuffix(raw, "d"); ok {
-		n, err := strconv.Atoi(days)
+		n, err := strconv.ParseInt(days, 10, 64)
 		if err != nil {
 			return 0, fmt.Errorf("[clean] stopped_older_than %q: want a duration such as \"7d\" or \"36h\"", c.StoppedOlderThan)
+		}
+		if n > math.MaxInt64/int64(24*time.Hour) {
+			return 0, fmt.Errorf("[clean] stopped_older_than %q: too large", c.StoppedOlderThan)
 		}
 		d = time.Duration(n) * 24 * time.Hour
 	} else {

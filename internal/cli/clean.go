@@ -39,8 +39,10 @@ Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
 containers whose Incus last_used_at is older than that. Incus sets
 last_used_at when a container starts, not when it stops, so the age counts
-from the container's last start (its creation, if never started). Unset, every
-stopped container is deleted. Use --profile to apply a profile's value.
+from the container's last start (its creation, if never started: also for a
+forensic copy). Unset, every stopped container is deleted, forensic copies
+included. A profile's value applies with --profile, else from the
+[defaults] profile.
 
 Orphaned resources include:
 - Orphaned veth interfaces (host veths coi recorded for its containers, with
@@ -94,11 +96,12 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 
 	// Clean stopped containers
 	if cleanAll || (!cleanSessions) {
-		olderThan, err := a.cfg.Clean.StoppedOlderThanDuration()
+		retention := a.cleanRetention(cmd)
+		olderThan, err := retention.StoppedOlderThanDuration()
 		if err != nil {
 			return &config.ConfigError{Err: err}
 		}
-		count, cancelled, err := cleanStoppedContainers(olderThan)
+		count, cancelled, err := cleanStoppedContainers(olderThan, retention.StoppedOlderThan)
 		if err != nil {
 			return err
 		}
@@ -165,10 +168,32 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// cleanRetention returns the [clean] settings in effect: the loaded config
+// (with --profile applied), else the [defaults] profile's over the config.
+// Only [clean] is taken from the [defaults] profile: applying all of it would
+// change the global storage pool that --pools treats as referenced. An
+// unknown [defaults] profile warns, as on the other operational commands.
+func (a *App) cleanRetention(cmd *cobra.Command) config.CleanConfig {
+	retention := a.cfg.Clean
+	name, err := a.defaultProfileFallbackName(cmd)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v (continuing without the default profile)\n", err)
+		return retention
+	}
+	if name == "" {
+		return retention
+	}
+	if p, _ := a.cfg.LookupProfile(name); p != nil && p.Clean != nil && p.Clean.StoppedOlderThan != "" {
+		retention.StoppedOlderThan = p.Clean.StoppedOlderThan
+	}
+	return retention
+}
+
 // cleanStoppedContainers finds and removes stopped containers last used more
-// than olderThan ago (0: all stopped containers).
+// than olderThan ago (0: all stopped containers); limit is the configured
+// value, for messages.
 // Returns (count cleaned, was cancelled, error).
-func cleanStoppedContainers(olderThan time.Duration) (int, bool, error) {
+func cleanStoppedContainers(olderThan time.Duration, limit string) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
 
 	containers, err := listActiveContainers()
@@ -180,7 +205,7 @@ func cleanStoppedContainers(olderThan time.Duration) (int, bool, error) {
 
 	if len(stoppedContainers) == 0 {
 		if olderThan > 0 {
-			fmt.Printf("  (no stopped containers last used more than %s ago)\n", olderThan)
+			fmt.Printf("  (no stopped containers last used more than %s ago)\n", limit)
 		} else {
 			fmt.Println("  (no stopped containers found)")
 		}

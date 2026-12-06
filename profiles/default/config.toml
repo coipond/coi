@@ -176,7 +176,8 @@ mode = "host"
 # stopped_older_than is deliberately UNSET: coi clean then deletes every
 # stopped container, as before the setting existed. Set it (e.g. "7d", "36h")
 # to keep stopped containers whose Incus last_used_at is newer. Incus sets
-# last_used_at when the container starts, not when it stops.
+# last_used_at when the container starts, not when it stops; a never-started
+# container or a forensic copy is aged from its creation.
 
 [detection]
 gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"

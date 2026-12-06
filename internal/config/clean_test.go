@@ -23,6 +23,10 @@ func TestStoppedOlderThanDuration(t *testing.T) {
 		{"1.5d", 0, true},
 		{"d", 0, true},
 		{"week", 0, true},
+		{"106751d", 106751 * 24 * time.Hour, false},
+		{"106752d", 0, true},
+		{"213504d", 0, true},
+		{"999999d", 0, true},
 	}
 	for _, tt := range tests {
 		got, err := CleanConfig{StoppedOlderThan: tt.in}.StoppedOlderThanDuration()

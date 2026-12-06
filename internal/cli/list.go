@@ -133,7 +133,8 @@ type ContainerInfo struct {
 	Pool  string
 	Alias string
 	// LastUsed is Incus last_used_at (set when the container starts, not
-	// when it stops), or created_at for a container never started.
+	// when it stops), or created_at for a container never started (Incus
+	// then reports the Unix epoch, also on an `incus copy` target).
 	LastUsed time.Time
 	// Workspace and Persistent come from the user.coi.workspace and
 	// user.coi.persistent keys launch sets; PersistentSet is false when the
@@ -225,7 +226,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 
 		lastUsedAt, _ := c["last_used_at"].(string)
 		lastUsed, _ := time.Parse(time.RFC3339, lastUsedAt)
-		if lastUsed.IsZero() {
+		if !lastUsed.After(time.Unix(0, 0)) {
 			lastUsed, _ = time.Parse(time.RFC3339, createdAt)
 		}
 
