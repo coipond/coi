@@ -77,6 +77,8 @@ type dfSummary struct {
 	ReclaimCommand     string `json:"reclaim_command,omitempty"`
 }
 
+// dfCommand prints the disk usage of coi containers, images and saved
+// sessions, and what coi clean can reclaim.
 func (a *App) dfCommand(cmd *cobra.Command, args []string) error {
 	applyJSONFormatAlias(cmd, &dfFormat)
 	if err := validateTextOrJSON(dfFormat); err != nil {
