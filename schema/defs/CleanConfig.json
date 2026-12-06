@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "description": "coi clean settings",
+  "properties": {
+    "stopped_older_than": {
+      "type": "string",
+      "description": "coi clean deletes only stopped containers whose Incus last_used_at (the last start, not the stop) is older than this, e.g. \"7d\" or \"36h\". Unset: every stopped container."
+    }
+  }
+}

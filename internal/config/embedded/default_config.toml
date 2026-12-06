@@ -172,6 +172,9 @@ right_click_menu = false
 [timezone]
 mode = "host"
 
+[clean]
+# stopped_older_than = "7d"  # unset: coi clean deletes every stopped container
+
 [detection]
 gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"
 gtfobins_dir = "~/.coi/gtfobins"

@@ -117,6 +117,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 	security.SecretPaths = cloneSlice(cfg.Security.SecretPaths)
 	monitoring := cfg.Monitoring
 	timezone := cfg.Timezone
+	clean := cfg.Clean
 
 	container := cfg.Container
 	container.Build.Commands = cloneSlice(cfg.Container.Build.Commands)
@@ -142,6 +143,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 		Security:    &security,
 		Monitoring:  &monitoring,
 		Timezone:    &timezone,
+		Clean:       &clean,
 		Source:      "(built-in)",
 
 		mountsFromConfig:  true,

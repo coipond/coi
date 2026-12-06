@@ -88,6 +88,7 @@ type Config struct {
 	Security    SecurityConfig    `toml:"security"`
 	Monitoring  MonitoringConfig  `toml:"monitoring"`
 	Timezone    TimezoneConfig    `toml:"timezone"`
+	Clean       CleanConfig       `toml:"clean"`
 	Detection   DetectionConfig   `toml:"detection"`
 	// Prompts is the named "fire and forget" prompt registry consumed by
 	// `coi run --prompt-name <name>` (#701). Each value is either an inline
@@ -290,6 +291,14 @@ func (c *ContainerConfig) ReadyTimeoutSeconds() int {
 type TimezoneConfig struct {
 	Mode string `toml:"mode"` // "host" (default), "fixed", "utc"
 	Name string `toml:"name"` // IANA timezone name, only used when mode = "fixed"
+}
+
+// CleanConfig contains `coi clean` settings
+type CleanConfig struct {
+	// StoppedOlderThan makes `coi clean` delete only stopped containers whose
+	// Incus last_used_at (the last start, not the stop) is older than this:
+	// "7d", "36h". Unset = every stopped container.
+	StoppedOlderThan string `toml:"stopped_older_than"`
 }
 
 // SSHConfig contains SSH-related settings
@@ -742,6 +751,7 @@ type ProfileConfig struct {
 	Monitoring *MonitoringConfig `toml:"monitoring"`
 	Timezone   *TimezoneConfig   `toml:"timezone"`
 	Shell      *ShellConfig      `toml:"shell"`
+	Clean      *CleanConfig      `toml:"clean"`
 }
 
 // ToolConfig represents AI coding tool configuration
