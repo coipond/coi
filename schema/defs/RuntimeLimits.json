@@ -10,7 +10,7 @@
     "max_processes": {
       "type": "integer",
       "minimum": 0,
-      "description": "Maximum number of processes (0 means unlimited)"
+      "description": "Maximum number of processes and threads (default 10000; 0 means unlimited)"
     },
     "auto_stop": {
       "type": "boolean",

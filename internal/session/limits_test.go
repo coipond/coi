@@ -10,6 +10,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/limits"
 )
 
 // fakeLimitsIncus puts an `incus` on PATH that logs each argv line and
@@ -305,5 +306,20 @@ func TestPhaseReconcileExisting_RunningReuseWarnsOnLimitDrift(t *testing.T) {
 	}
 	if got := limitWrites(t, logPath); len(got) != 0 {
 		t.Errorf("writes = %q, want none on a running container", got)
+	}
+}
+
+// The default config sets the CPU, memory and process limits on a container.
+func TestLimitsApplyOptions_DefaultConfigSetsLimits(t *testing.T) {
+	desired := limits.DesiredLimits(LimitsApplyOptions("c", "default", &config.GetDefaultConfig().Limits))
+	for k, want := range map[string]string{
+		"limits.cpu.allowance":  "50%",
+		"limits.memory":         "80%",
+		"limits.memory.enforce": "soft",
+		"limits.processes":      "10000",
+	} {
+		if desired[k] != want {
+			t.Errorf("%s = %q, want %q", k, desired[k], want)
+		}
 	}
 }

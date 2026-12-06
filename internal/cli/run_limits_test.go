@@ -186,3 +186,32 @@ func TestLaunchContainerRunPhase_CreateNICSecurity(t *testing.T) {
 		})
 	}
 }
+
+// A fresh container gets the instance limits on `incus init`; no
+// `config set` writes them afterwards.
+func TestLaunchContainerRunPhase_CreateSetsLimitsAtInit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "run-limits-create", "", "", "")
+	a := runWorkspaceKeyApp(false)
+	a.cfg.Limits = config.GetDefaultConfig().Limits
+	s := &runState{absWorkspace: t.TempDir(), containerName: "run-limits-create", img: "coi-default", slot: 1}
+
+	if _, err := a.launchContainerRunPhase(s).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	var initLine string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.Contains(l, "init coi-default run-limits-create") {
+			initLine = l
+		}
+	}
+	for _, kv := range []string{"limits.cpu.allowance=50%", "limits.memory=80%", "limits.memory.enforce=soft", "limits.processes=10000"} {
+		if !strings.Contains(initLine, "-c "+kv) {
+			t.Errorf("init lacks %s: %q", kv, initLine)
+		}
+	}
+	if strings.Contains(string(b), "config set run-limits-create limits.") {
+		t.Errorf("want no limits config set after init; calls:\n%s", b)
+	}
+}
