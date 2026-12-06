@@ -5,7 +5,8 @@ The report lists what the container can reach on the host. It is built after
 setup, so it must show what was granted, not what was configured.
 
 Verifies that the report:
-1. lists the workspace, an extra read-only mount and protected paths that exist;
+1. lists the workspace and an extra read-only mount, and counts the protected
+   paths that exist;
    names forwarded and config-set env vars but never prints their values; says
    "none" for sockets when nothing is forwarded;
 2. lists forwarded sockets (a [[sockets]] entry and the SSH agent), published
@@ -15,7 +16,7 @@ Verifies that the report:
 4. describes restricted mode: LAN and metadata blocking, pinned DNS;
 5. leaves out untrusted project entries that trust gating dropped;
 6. for a git worktree workspace, lists the read-write common dir and its
-   read-only git internals;
+   read-only git internals (in the --json report, as the text counts them);
 7. on a reused persistent container, still lists a mount attached at creation
    that trust gating now drops (it stays attached, so it is still reachable);
 8. lists the tool's own config and login files copied from the host (Claude's
@@ -85,6 +86,14 @@ def _report(output):
     return rows
 
 
+def _json_report(output):
+    """The --json report: the one stderr line holding the JSON object."""
+    for line in output.splitlines():
+        if line.startswith('{"workspace":'):
+            return json.loads(line)
+    raise AssertionError(f"no JSON grants report in output:\n{output}")
+
+
 class _HostSocket:
     """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
     capped at ~108 bytes, too short for pytest's tmp_path)."""
@@ -134,8 +143,9 @@ def test_report_mounts_env_and_protected_paths(
 
     assert rows["Workspace"] == [f"{workspace_dir} -> /workspace (read-write)"], rows
     assert rows["Mounts"] == [f"{extra} -> /mnt/extra (read-only)"], rows
-    assert ".husky" in rows["Protected"][0], rows
-    assert ".vscode" in rows["Protected"][0], rows
+    # Counted, not listed: .husky, .vscode and whatever else is protected.
+    count = re.fullmatch(r"(\d+) path\(s\) \(read-only\)", rows["Protected"][0])
+    assert count and int(count.group(1)) >= 2, rows
     # A container environment line (e.g. a locked git identity) may follow.
     assert rows["Env"][:2] == [
         "COI_GRANTS_TEST_VAR (from host)",
@@ -288,11 +298,14 @@ def test_report_worktree_common_dir(coi_binary, tmp_path):
     _git("worktree", "add", "-q", str(wt), cwd=str(main))
     common = os.path.realpath(main / ".git")
     try:
-        rows = _report(_run_shell(coi_binary, wt, dict(os.environ)).stderr)
+        # The text report counts protected paths; --json lists them.
+        args = ("--slot", "1", "--json")
+        report = _json_report(_run_shell(coi_binary, wt, dict(os.environ), args).stderr)
 
-        assert any(m.startswith(f"{common} -> {common} (read-write)") for m in rows["Mounts"]), rows
-        protected = rows["Protected"][0]
-        assert f"{common}/hooks" in protected and f"{common}/config" in protected, rows
+        mount = {"host_path": common, "container_path": common, "readonly": False}
+        assert mount in report["mounts"], report
+        protected = report["protected"]
+        assert f"{common}/hooks" in protected and f"{common}/config" in protected, report
     finally:
         for slot in range(1, 4):
             subprocess.run(
