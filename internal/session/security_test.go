@@ -50,12 +50,31 @@ func TestPathToDeviceName_DefaultsUnique(t *testing.T) {
 	}
 }
 
+// Paths that differ only in a dot or in "-" against "/" get different device
+// names, and a path shaped like a hashed name does not take that name.
+func TestPathToDeviceName_CollisionPairs(t *testing.T) {
+	hashOfDotted := strings.TrimPrefix(hashedDeviceName("x.y"), protectDevicePrefix)
+	pairs := [][2]string{
+		{"ab", "a.b"},
+		{"a-b", "a/b"},
+		{"a-b/c", "a/b-c"},
+		{"a/b/c", "a-b/c"},
+		{"x.y", hashOfDotted},
+	}
+	for _, p := range pairs {
+		a, b := pathToDeviceName(p[0]), pathToDeviceName(p[1])
+		if a == b {
+			t.Errorf("pathToDeviceName(%q) and (%q) collide: %q", p[0], p[1], a)
+		}
+	}
+}
+
 func TestPathToDeviceName_IncusValidity(t *testing.T) {
 	// Incus 7.6 IsDeviceName (IsAPIName plus the charset), capped at the 6.x
 	// limit of 63 characters.
 	valid := regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 	unchanged := map[string]string{
-		"Src_Dir2/Build-9":      "protect-Src_Dir2-Build-9",
+		"Src_Dir2/Build9":       "protect-Src_Dir2-Build9",
 		strings.Repeat("x", 55): "protect-" + strings.Repeat("x", 55),
 	}
 	for p, want := range unchanged {
@@ -74,6 +93,7 @@ func TestPathToDeviceName_IncusValidity(t *testing.T) {
 		"a[b",
 		"__pycache__",
 		"build-",
+		"Src_Dir2/Build-9",
 		strings.Repeat("x", 56),
 	}
 	seen := map[string]string{}
