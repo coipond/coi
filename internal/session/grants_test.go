@@ -631,7 +631,7 @@ func TestGrantsRender_Full(t *testing.T) {
 		"Mounts       /data -> /mnt/data (read-only)\n",
 		"             /cache -> /mnt/cache (read-write)\n",
 		"             volume default/shared -> /shared (read-write)\n",
-		"Protected    2 paths (read-only)\n",
+		"Protected    2 path(s) (read-only)\n",
 		"Masked       .env (hidden)\n",
 		"Network      allowlist: github.com, api.anthropic.com\n",
 		"             LAN and metadata endpoint blocked\n",

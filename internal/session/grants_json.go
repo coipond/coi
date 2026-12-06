@@ -102,8 +102,9 @@ func (n NetworkGrants) effective() effectiveNetwork {
 }
 
 // grantsJSON is the report as data, with the same content as Render (which
-// counts the protected paths this lists): paths and names, never a value. Lists are [] when empty; null marks a setting the
-// network mode does not enforce.
+// counts the protected paths this lists): paths and names, never a value.
+// Lists are [] when empty; null marks a setting the network mode does not
+// enforce.
 type grantsJSON struct {
 	Workspace          *mountJSON       `json:"workspace"` // null: no workspace device
 	Mounts             []mountJSON      `json:"mounts"`

@@ -321,7 +321,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if len(effectivePaths) > 0 && opts.Security.HostImmutable {
 		if immutablePaths := ApplyImmutable(opts.WorkspacePath, effectivePaths, containerName, opts.Logger); len(immutablePaths) > 0 {
 			hasImmutable = true
-			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %s", PathCount(len(immutablePaths))))
+			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %d", len(immutablePaths)))
 		}
 	}
 
@@ -1295,15 +1295,6 @@ var hashedNameRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 func hashedDeviceName(path string) string {
 	sum := sha256.Sum256([]byte(path))
 	return protectDevicePrefix + hex.EncodeToString(sum[:])[:16]
-}
-
-// PathCount is n as "1 path" or "<n> paths", for the startup lines that count
-// paths instead of listing them.
-func PathCount(n int) string {
-	if n == 1 {
-		return "1 path"
-	}
-	return fmt.Sprintf("%d paths", n)
 }
 
 // GetProtectedPathsForLogging returns a human-readable list of protected paths

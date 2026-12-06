@@ -811,7 +811,7 @@ func (g *Grants) Render() string {
 	if len(g.Protected) == 0 {
 		add("Protected", "none")
 	} else {
-		add("Protected", PathCount(len(g.Protected))+" (read-only)")
+		add("Protected", fmt.Sprintf("%d path(s) (read-only)", len(g.Protected)))
 	}
 	if len(g.Masked) > 0 {
 		add("Masked", strings.Join(g.Masked, ", ")+" (hidden)")

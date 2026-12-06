@@ -144,7 +144,7 @@ def test_report_mounts_env_and_protected_paths(
     assert rows["Workspace"] == [f"{workspace_dir} -> /workspace (read-write)"], rows
     assert rows["Mounts"] == [f"{extra} -> /mnt/extra (read-only)"], rows
     # Counted, not listed: .husky, .vscode and whatever else is protected.
-    count = re.fullmatch(r"(\d+) paths \(read-only\)", rows["Protected"][0])
+    count = re.fullmatch(r"(\d+) path\(s\) \(read-only\)", rows["Protected"][0])
     assert count and int(count.group(1)) >= 2, rows
     # A container environment line (e.g. a locked git identity) may follow.
     assert rows["Env"][:2] == [

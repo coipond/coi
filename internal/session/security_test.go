@@ -1488,20 +1488,12 @@ func TestApplySessionSecurity_LogsImmutablePathCount(t *testing.T) {
 	if err != nil || !hasImmutable {
 		t.Fatalf("applySessionSecurity: immutable %v, err %v", hasImmutable, err)
 	}
-	if !slices.Contains(logged, "Host-side immutable protection applied: 2 paths") {
+	if !slices.Contains(logged, "Host-side immutable protection applied: 2") {
 		t.Errorf("no immutable path count in %q", logged)
 	}
 	for _, l := range logged {
 		if strings.Contains(l, ".vscode") {
 			t.Errorf("startup log lists a path: %q", l)
-		}
-	}
-}
-
-func TestPathCount(t *testing.T) {
-	for n, want := range map[int]string{0: "0 paths", 1: "1 path", 12: "12 paths"} {
-		if got := PathCount(n); got != want {
-			t.Errorf("PathCount(%d) = %q, want %q", n, got, want)
 		}
 	}
 }

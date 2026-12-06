@@ -759,7 +759,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 		logFn := stderrLogFn
 		immutablePaths := session.ApplyImmutable(absWorkspace, effectivePaths, containerName, logFn)
 		if len(immutablePaths) > 0 {
-			fmt.Fprintf(os.Stderr, "Host-side immutable protection applied: %s\n", session.PathCount(len(immutablePaths)))
+			fmt.Fprintf(os.Stderr, "Host-side immutable protection applied: %d\n", len(immutablePaths))
 		}
 	}
 
