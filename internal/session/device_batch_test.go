@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -182,12 +181,12 @@ func TestDeviceBatch_WithSecurityReconciler(t *testing.T) {
 }
 
 // A fresh coi shell adds the workspace and every protected path in one
-// PATCH before the start, with no `config device add`. A refused limit
-// write ends the setup before the start.
+// PATCH before the start, with no `config device add`. A privileged
+// default profile ends the setup before the start.
 func TestCreateAndStartContainer_FreshDevicesAreOnePatch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	logPath := fakeLimitsIncusCases(t, "cas-fresh", "config: {}\ndevices: {}\n", "",
-		`  *"limits.processes"*) echo "Error: refused" >&2; exit 1 ;;
+		`  *"profile get default security.privileged"*) echo true ;;
 `)
 	ws := t.TempDir()
 	for _, d := range []string{".git/hooks", ".husky", ".vscode"} {
@@ -197,12 +196,10 @@ func TestCreateAndStartContainer_FreshDevicesAreOnePatch(t *testing.T) {
 	}
 	opts := &SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
 	opts.Security.ProtectedPaths = []string{".git/hooks", ".husky", ".vscode"}
-	opts.LimitsConfig = &config.LimitsConfig{}
-	opts.LimitsConfig.Runtime.MaxProcesses = intPtr(100)
 	result := &SetupResult{ContainerName: "cas-fresh", Manager: container.NewManager("cas-fresh")}
 
-	if err := createAndStartContainer(result, opts, "coi-default", "cas-fresh"); err == nil || !strings.Contains(err.Error(), "resource limits") {
-		t.Fatalf("want the limits error, got %v", err)
+	if err := createAndStartContainer(result, opts, "coi-default", "cas-fresh"); err == nil || !strings.Contains(err.Error(), "security.privileged=true") {
+		t.Fatalf("want the privileged error, got %v", err)
 	}
 	b, _ := os.ReadFile(logPath)
 	calls := string(b)
