@@ -60,35 +60,6 @@ func parseDiskDeviceSources(yamlOut string) (sources []string, hasShiftDevice bo
 	return sources, hasShiftDevice
 }
 
-// DiskDeviceSourceByName returns each instance-level disk device's host source
-// path keyed by device name. Shells `incus config device show` once.
-func DiskDeviceSourceByName(containerName string) (map[string]string, error) {
-	out, err := IncusOutput("config", "device", "show", containerName)
-	if err != nil {
-		return nil, err
-	}
-	return parseDiskDeviceSourceByName(out)
-}
-
-// parseDiskDeviceSourceByName maps each type=disk device with a source in
-// `incus config device show` YAML to that source.
-func parseDiskDeviceSourceByName(yamlOut string) (map[string]string, error) {
-	var devices map[string]map[string]any
-	if err := yaml.Unmarshal([]byte(yamlOut), &devices); err != nil {
-		return nil, fmt.Errorf("failed to parse device list: %w", err)
-	}
-	out := make(map[string]string, len(devices))
-	for name, d := range devices {
-		if scalarString(d["type"]) != "disk" {
-			continue
-		}
-		if src := strings.TrimSpace(scalarString(d["source"])); src != "" {
-			out[name] = src
-		}
-	}
-	return out, nil
-}
-
 // DiskDeviceShiftBySource returns, for each instance-level disk device, whether
 // it carries shift=true, keyed by the device's host source path. It lets the
 // reuse path detect when a persistent container's attached mount devices no

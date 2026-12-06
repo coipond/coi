@@ -10,30 +10,26 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
-// RecordMountSources stores on the container the resolved host path of each
-// [[mounts]] device, so a later start can refuse a source that now resolves to
-// a different directory (Incus follows symlinks in a source at mount time).
-// No-op without mounts.
-func RecordMountSources(containerName string, mounts []MountEntry) error {
-	if len(mounts) == 0 {
-		return nil
+// MountSourcesInitConfig is the `key=value` that records on the container, at
+// init, the resolved host path of each [[mounts]] device, so a later start can
+// refuse a source that now resolves to a different directory (Incus follows
+// symlinks in a source at mount time). "" without mounts. Resolving before the
+// source dir is created gives the same path: realPath resolves the deepest
+// existing ancestor and re-appends the rest.
+func MountSourcesInitConfig(mountConfig *MountConfig) string {
+	if mountConfig == nil || len(mountConfig.Mounts) == 0 {
+		return ""
 	}
-	resolved := make(map[string]string, len(mounts))
-	for _, m := range mounts {
+	resolved := make(map[string]string, len(mountConfig.Mounts))
+	for _, m := range mountConfig.Mounts {
 		resolved[m.DeviceName] = realPath(m.HostPath)
 	}
-	data, err := json.Marshal(resolved)
-	if err != nil {
-		return fmt.Errorf("failed to encode mount sources: %w", err)
-	}
-	if err := container.ConfigSet(context.Background(), containerName, container.MountSourcesConfigKey, string(data)); err != nil {
-		return fmt.Errorf("failed to record mount sources: %w", err)
-	}
-	return nil
+	data, _ := json.Marshal(resolved) // a map[string]string always encodes
+	return container.MountSourcesConfigKey + "=" + string(data)
 }
 
 // RefuseMovedMountSources returns an error when an attached [[mounts]] device's
-// source now resolves to a different directory than RecordMountSources
+// source now resolves to a different directory than MountSourcesInitConfig
 // recorded. A container without the record (created by an older coi) is not
 // checked. Call it before starting a stopped container.
 func RefuseMovedMountSources(containerName, remedy string) error {
@@ -48,7 +44,7 @@ func RefuseMovedMountSources(containerName, remedy string) error {
 	if err := json.Unmarshal([]byte(raw), &recorded); err != nil {
 		return fmt.Errorf("container %s has an unreadable %s (%v); %s", containerName, container.MountSourcesConfigKey, err, remedy)
 	}
-	attached, err := container.DiskDeviceSourceByName(containerName)
+	attached, err := container.InstanceDevices(containerName)
 	if err != nil {
 		return fmt.Errorf("could not check the mount sources of container %s: %w", containerName, err)
 	}
@@ -61,7 +57,7 @@ func RefuseMovedMountSources(containerName, remedy string) error {
 
 // movedMountSources describes each recorded device that is still attached and
 // whose source no longer resolves to the recorded path, in device-name order.
-func movedMountSources(recorded, attached map[string]string) []string {
+func movedMountSources(recorded map[string]string, attached map[string]map[string]string) []string {
 	names := make([]string, 0, len(recorded))
 	for name := range recorded {
 		names = append(names, name)
@@ -69,8 +65,8 @@ func movedMountSources(recorded, attached map[string]string) []string {
 	sort.Strings(names)
 	var moved []string
 	for _, name := range names {
-		src, ok := attached[name]
-		if !ok {
+		src := strings.TrimSpace(attached[name]["source"])
+		if src == "" {
 			continue
 		}
 		if now := realPath(src); now != recorded[name] {

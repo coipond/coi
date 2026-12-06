@@ -626,8 +626,8 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 }
 
 // containerInitArgs is the `incus init` argv for a fresh container. The
-// workspace and persistence keys ride on init, so a launch pays no extra Incus
-// call for them.
+// workspace, persistence and mount-source keys ride on init, so a launch pays
+// no extra Incus call for them.
 func containerInitArgs(image, containerName string, opts *SetupOptions) []string {
 	args := []string{"init", image, containerName}
 	if opts.StoragePool != "" {
@@ -638,6 +638,9 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
 	if opts.WorkspacePath != "" {
 		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
+	}
+	if kv := MountSourcesInitConfig(opts.MountConfig); kv != "" {
+		args = append(args, "-c", kv)
 	}
 	return args
 }
@@ -734,11 +737,6 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Mount all configured directories
 	if err := setupMounts(result.Manager, opts.MountConfig, useShift, rawIdmapActive, opts.Logger); err != nil {
 		return err
-	}
-	if opts.MountConfig != nil {
-		if err := RecordMountSources(containerName, opts.MountConfig.Mounts); err != nil {
-			return err
-		}
 	}
 
 	// Protect security-sensitive paths (read-only mounts), extend protection to a

@@ -678,9 +678,6 @@ func (a *App) applyWorkspaceMounts(mgr container.ContainerManager, containerName
 				return err
 			}
 		}
-		if err := session.RecordMountSources(containerName, mountConfig.Mounts); err != nil {
-			return err
-		}
 	}
 
 	// Called unconditionally: applySecurityMounts internally skips the read-only

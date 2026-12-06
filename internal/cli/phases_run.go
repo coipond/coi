@@ -221,6 +221,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				s.mountConfig = session.WithToolDataMounts(s.mountConfig, filepath.Join(hostHome, ".coi"), t, s.absWorkspace)
 			}
+			if kv := session.MountSourcesInitConfig(s.mountConfig); kv != "" {
+				mgr.InitConfig = append(mgr.InitConfig, kv)
+			}
 
 			// A reused persistent container still carries the previous
 			// session's port devices; strip them while it is STOPPED so they

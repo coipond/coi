@@ -10,9 +10,9 @@ import (
 )
 
 // mountSourcesFixture builds ws/data -> a with a and b as real dirs, fakes
-// incus for name with ws/data attached as device mount-0, and records the
-// mount sources the way a fresh launch does. It returns the link, b and the
-// fake's call log.
+// incus for name with ws/data attached as device mount-0 and the mount sources
+// recorded the way a fresh launch does. It returns the link, b and the fake's
+// call log.
 func mountSourcesFixture(t *testing.T, name string) (link, other, logPath string) {
 	t.Helper()
 	base := t.TempDir()
@@ -25,34 +25,15 @@ func mountSourcesFixture(t *testing.T, name string) (link, other, logPath string
 	if err := os.Symlink(filepath.Join(base, "a"), link); err != nil {
 		t.Fatal(err)
 	}
-	logPath = fakeLimitsIncusCases(t, name, "", "",
-		`  *"config device show "*`+name+`) cat "$d/devices.yaml" ;;
-`)
-	dir := filepath.Dir(logPath)
-	devices := "mount-0:\n  type: disk\n  source: " + link + "\n  path: /data\nworkspace:\n  type: disk\n  source: " + filepath.Join(base, "ws") + "\n  path: /workspace\n"
-	if err := os.WriteFile(filepath.Join(dir, "devices.yaml"), []byte(devices), 0o644); err != nil {
-		t.Fatal(err)
+	kv := MountSourcesInitConfig(&MountConfig{Mounts: []MountEntry{{DeviceName: "mount-0", HostPath: link, ContainerPath: "/data"}}})
+	value, ok := strings.CutPrefix(kv, container.MountSourcesConfigKey+"=")
+	if !ok || !strings.Contains(value, filepath.Join(base, "a")) {
+		t.Fatalf("recorded %q, want the resolved source %s", kv, filepath.Join(base, "a"))
 	}
-
-	if err := RecordMountSources(name, []MountEntry{{DeviceName: "mount-0", HostPath: link, ContainerPath: "/data"}}); err != nil {
-		t.Fatal(err)
-	}
-	prefix := "config set " + name + " " + container.MountSourcesConfigKey + "="
-	var value string
-	for _, w := range limitWrites(t, logPath) {
-		if v, ok := strings.CutPrefix(w, prefix); ok {
-			value = v
-		}
-	}
-	if !strings.Contains(value, filepath.Join(base, "a")) {
-		t.Fatalf("recorded %q, want the resolved source %s", value, filepath.Join(base, "a"))
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "keys"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "keys", container.MountSourcesConfigKey), []byte(value), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	configYAML := "config:\n  " + container.MountSourcesConfigKey + ": '" + value + "'\n" +
+		"devices:\n  mount-0:\n    type: disk\n    source: " + link + "\n    path: /data\n" +
+		"  workspace:\n    type: disk\n    source: " + filepath.Join(base, "ws") + "\n    path: /workspace\n"
+	logPath = fakeLimitsIncus(t, name, configYAML)
 	return link, filepath.Join(base, "b"), logPath
 }
 
@@ -88,25 +69,55 @@ func TestRefuseMovedMountSources_UnchangedStarts(t *testing.T) {
 }
 
 func TestRefuseMovedMountSources_NoRecordNotChecked(t *testing.T) {
-	logPath := fakeLimitsIncus(t, "ms-legacy", "")
+	ws := t.TempDir()
+	fakeLimitsIncus(t, "ms-legacy", "config: {}\ndevices:\n  workspace:\n    type: disk\n    source: "+ws+"\n    path: /workspace\n")
 
 	if err := RefuseMovedMountSources("ms-legacy", MountSourcesRemedy("ms-legacy", false)); err != nil {
 		t.Fatalf("container without a record refused: %v", err)
 	}
-	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "device show") {
-		t.Errorf("devices read without a record:\n%s", b)
+}
+
+// The record is taken before the mount source dir exists (init runs before
+// the mounts are prepared), and must equal the path once it is created.
+func TestMountSourcesInitConfig_SourceCreatedLater(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(base, "link", "sub", "dir")
+	kv := MountSourcesInitConfig(&MountConfig{Mounts: []MountEntry{{DeviceName: "mount-0", HostPath: src}}})
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := container.MountSourcesConfigKey + `={"mount-0":"` + realPath(src) + `"}`
+	if kv != want {
+		t.Errorf("got %q, want %q", kv, want)
 	}
 }
 
-func TestRecordMountSources_NoMountsNoWrite(t *testing.T) {
-	logPath := fakeLimitsIncus(t, "ms-none", "")
+func TestMountSourcesInitConfig_NoMounts(t *testing.T) {
+	if got := MountSourcesInitConfig(nil); got != "" {
+		t.Errorf("nil config: %q", got)
+	}
+	if got := MountSourcesInitConfig(&MountConfig{}); got != "" {
+		t.Errorf("no mounts: %q", got)
+	}
+}
 
-	if err := RecordMountSources("ms-none", nil); err != nil {
-		t.Fatal(err)
+// A fresh shell launch records the mount sources on `incus init`.
+func TestContainerInitArgs_RecordsMountSources(t *testing.T) {
+	mc := &MountConfig{Mounts: []MountEntry{{DeviceName: "mount-0", HostPath: t.TempDir()}}}
+	args := containerInitArgs("img", "c1", &SetupOptions{MountConfig: mc})
+	want := MountSourcesInitConfig(mc)
+	for i, a := range args {
+		if a == want && i > 0 && args[i-1] == "-c" {
+			return
+		}
 	}
-	if got := limitWrites(t, logPath); len(got) != 0 {
-		t.Errorf("writes without mounts: %v", got)
-	}
+	t.Errorf("init args %q lack -c %q", args, want)
 }
 
 func TestMountSourcesRemedy_Explicit(t *testing.T) {
@@ -135,7 +146,7 @@ func TestRestartStoppedContainer_MovedMountSourceRefused(t *testing.T) {
 	}
 	after, _ := os.ReadFile(logPath)
 	for _, call := range strings.Split(strings.TrimSpace(string(after[len(before):])), "\n") {
-		if !strings.Contains(call, "config get ") && !strings.Contains(call, "config show ") && !strings.Contains(call, "config device show ") {
+		if !strings.Contains(call, "config get ") && !strings.Contains(call, "config show ") {
 			t.Errorf("want only reads before the refusal, got %q", call)
 		}
 	}
