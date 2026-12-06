@@ -31,7 +31,8 @@ func MountSourcesInitConfig(mountConfig *MountConfig) string {
 // RefuseMovedMountSources returns an error when an attached [[mounts]] device's
 // source now resolves to a different directory than MountSourcesInitConfig
 // recorded. A container without the record (created by an older coi) is not
-// checked. Call it before starting a stopped container.
+// checked. Call it before starting a stopped container, and before attaching
+// to a running one (Incus may have started it without coi).
 func RefuseMovedMountSources(containerName, remedy string) error {
 	raw, err := container.ConfigGet(context.Background(), containerName, container.MountSourcesConfigKey)
 	if err != nil {

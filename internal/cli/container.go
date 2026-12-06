@@ -82,16 +82,16 @@ var containerStartCmd = &cobra.Command{
 			return err
 		}
 
+		if err := session.RefuseMovedMountSources(name, session.MountSourcesRemedy(name, true)); err != nil {
+			return err
+		}
+
 		// #691: proactively apply the #683 shift→raw.idmap decision before
 		// starting, deriving the statfs-sweep sources from the container's own
 		// disk devices (this command has no session context). On OrbStack ≥2.2.2
 		// a shift=true mount succeeds-but-unwritable, so the reactive fallback
 		// below never fires; this heals a pre-#689 container up front. No-op
 		// unless the container still carries a shift=true disk device.
-		if err := session.RefuseMovedMountSources(name, session.MountSourcesRemedy(name, true)); err != nil {
-			return err
-		}
-
 		disableShift := false
 		if app.cfg != nil {
 			disableShift = app.cfg.Incus.DisableShift

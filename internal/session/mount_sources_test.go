@@ -48,12 +48,7 @@ func mountSourcesFixtureStatus(t *testing.T, name, status string) (link, other, 
 
 func TestRefuseMovedMountSources_SymlinkRetargetRefused(t *testing.T) {
 	link, other, _ := mountSourcesFixture(t, "ms-retarget")
-	if err := os.Remove(link); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(other, link); err != nil {
-		t.Fatal(err)
-	}
+	retargetLink(t, link, other)
 
 	err := RefuseMovedMountSources("ms-retarget", MountSourcesRemedy("ms-retarget", false))
 	if err == nil {
