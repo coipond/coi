@@ -180,6 +180,26 @@ func TestPushDirectoryWithOwner_StreamsOwnedTar(t *testing.T) {
 	}
 }
 
+// A source the walk cannot read fails the push, even when the extract side
+// exits 0 on the archive cut at an entry boundary.
+func TestPushDirectoryWithOwner_UnreadableSourceFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-0000 file")
+	}
+	fakeIncusScript(t, "cat >/dev/null; exit 0")
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "secret"), []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	err := NewManager("c1").PushDirectoryWithOwner(src, "/x", 0, 0)
+	if err == nil || !strings.Contains(err.Error(), "tar push of "+src) {
+		t.Errorf("err = %v, want a tar push of %s error", err, src)
+	}
+}
+
 // The networkd config is root's, never the host user's.
 func TestConfigureNetworkdIPv4Only_RootOwned(t *testing.T) {
 	log := fakeIncusScript(t, "exit 0")
