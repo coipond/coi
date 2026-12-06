@@ -12,15 +12,15 @@ func assertResourceLimits(t *testing.T, l LimitsConfig, allowance, memory string
 	if l.Memory.Limit != memory {
 		t.Errorf("memory limit = %q, want %q", l.Memory.Limit, memory)
 	}
-	if l.Memory.Enforce != "soft" {
-		t.Errorf("memory enforce = %q, want soft", l.Memory.Enforce)
-	}
 	assertMaxProcesses(t, l.Runtime.MaxProcesses, processes)
 }
 
 func TestDefaultResourceLimits(t *testing.T) {
 	cfg := loadWithConfigs(t, "", "", nil)
 	assertResourceLimits(t, cfg.Limits, "50%", "80%", 10000)
+	if cfg.Limits.Memory.Enforce != "soft" {
+		t.Errorf("memory enforce = %q, want soft", cfg.Limits.Memory.Enforce)
+	}
 	if !cfg.Limits.HasAny() {
 		t.Error("HasAny() = false with the default limits")
 	}

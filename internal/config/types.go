@@ -1056,13 +1056,13 @@ func (c *LimitsConfig) HasAny() bool {
 // CPULimits contains CPU resource limits
 type CPULimits struct {
 	Count     string `toml:"count"`     // "2", "0-3", "" (unlimited)
-	Allowance string `toml:"allowance"` // "50%", "25ms/100ms"
+	Allowance string `toml:"allowance"` // "50%" (default; relative weight), "25ms/100ms", "100%" (Incus default weight)
 	Priority  int    `toml:"priority"`  // 0-10
 }
 
 // MemoryLimits contains memory resource limits
 type MemoryLimits struct {
-	Limit   string `toml:"limit"`   // "512MiB", "2GiB", "50%", "" (unlimited)
+	Limit   string `toml:"limit"`   // "512MiB", "2GiB", "80%" (default), "100%" (no limit)
 	Enforce string `toml:"enforce"` // "hard" or "soft"
 	Swap    string `toml:"swap"`    // "true", "false", or size
 }
@@ -1082,7 +1082,7 @@ type DiskLimits struct {
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
 	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited)
-	MaxProcesses *int   `toml:"max_processes"` // 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
+	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
 }
