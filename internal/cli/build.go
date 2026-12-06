@@ -38,7 +38,7 @@ Examples:
   coi build --all
   coi build --all --force
 `,
-	Args: cobra.NoArgs,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: app.buildCommand,
 }
 

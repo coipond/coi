@@ -125,7 +125,7 @@ var profileInfoCmd = &cobra.Command{
 
 Examples:
   coi profile info rust-dev`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: app.profileInfoRunE,
 }
 
@@ -314,7 +314,7 @@ Examples:
   coi profile create my-profile --project
   coi profile create default              # scaffold ~/.coi/config.toml
   coi profile create default --project    # scaffold ./.coi/config.toml`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: app.profileCreateRunE,
 }
 
@@ -449,7 +449,7 @@ A warning is printed if the TOML is invalid, but the file is not deleted.
 Examples:
   coi profile edit rust-dev
   EDITOR=nano coi profile edit my-profile`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: app.profileEditRunE,
 }
 
@@ -512,7 +512,7 @@ name replaces the built-in one.
 Examples:
   coi profile delete rust-dev
   coi profile delete old-profile --force`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: app.profileDeleteRunE,
 }
 
