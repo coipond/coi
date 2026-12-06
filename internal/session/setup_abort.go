@@ -13,14 +13,14 @@ import (
 const signalGrace = 200 * time.Millisecond
 
 // runSetupPipeline runs Setup's phases. When ctx is cancelled (SIGINT or
-// SIGTERM), also just after a phase failed (signalGrace), it runs the
-// teardowns they registered, so an interrupted launch
+// SIGTERM), also within signalGrace after a phase failed once a teardown is
+// registered, it runs the teardowns they registered, so an interrupted launch
 // does not leave the container it started behind. A phase that fails on its
 // own leaves the container as it is.
 func runSetupPipeline(ctx context.Context, phases []Phase) error {
 	pipe := &Pipeline{}
 	err := pipe.Run(ctx, phases...)
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && pipe.HasTeardowns() {
 		select {
 		case <-ctx.Done():
 		case <-time.After(signalGrace):

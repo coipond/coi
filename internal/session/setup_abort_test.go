@@ -80,6 +80,23 @@ func TestRunSetupPipeline_PhaseKilledBeforeCancelTearsDown(t *testing.T) {
 	}
 }
 
+// A failure before any container exists has nothing to tear down, so it does
+// not wait for a signal.
+func TestRunSetupPipeline_FailureBeforeTeardownReturnsAtOnce(t *testing.T) {
+	start := time.Now()
+	err := runSetupPipeline(context.Background(), []Phase{
+		PhaseFunc{PhaseName: "resolve-image", RunFn: func(context.Context) (Teardown, error) {
+			return nil, errors.New("image not found")
+		}},
+	})
+	if err == nil {
+		t.Fatal("expected the phase error")
+	}
+	if waited := time.Since(start); waited >= signalGrace {
+		t.Errorf("returned after %v, want less than signalGrace (%v)", waited, signalGrace)
+	}
+}
+
 func TestRunSetupPipeline_FailureWithoutSignalKeepsContainer(t *testing.T) {
 	var ran []string
 	err := runSetupPipeline(context.Background(), []Phase{
