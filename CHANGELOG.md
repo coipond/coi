@@ -27,7 +27,7 @@
 
 ### Bug Fixes
 
-- [Bug Fix] **`coi shell --resume`, `coi audit --follow` and restricted/allowlist sessions work for host UIDs above 65535** — `--resume` restores the saved session files instead of starting without them, `coi audit --follow` starts its in-container agent, and `coi shell` / `coi run` in restricted or allowlist mode install the IPv4-only network config instead of warning and waiting on IPv6. `coi file push` still keeps the host owner.
+- [Bug Fix] **`coi shell --resume`, `coi audit --follow` and restricted/allowlist sessions work for host UIDs above 65535** — `--resume` restores the saved session files instead of starting without them, `coi audit --follow` starts its in-container agent, and with an Incus client older than 7.5, `coi shell` / `coi run` in restricted or allowlist mode install the IPv4-only network config instead of warning and waiting on IPv6. `coi file push` still keeps the host owner.
 - [Bug Fix] **Ctrl+C or SIGTERM during `coi shell` setup no longer leaves the container behind** — a container the launch created is removed; a persistent one, or a stopped one the launch restarted, is stopped and kept.
 - [Bug Fix] **Session saves and tool data copies stop when the container stops sending data** — the one-stream session save gives up after 15 s without data (or after 30 minutes) and falls back to the file pull, and copying opencode2 plans out of a reused container skips FIFOs, sockets and devices it cannot read instead of waiting on them.
 - [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
