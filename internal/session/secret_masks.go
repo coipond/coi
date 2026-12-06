@@ -103,10 +103,9 @@ func expandSecretPaths(workspacePath string, secretPaths []string) (masks []secr
 }
 
 // maskDeviceName derives a UNIQUE, valid Incus device name for a masked path.
-// It hashes the (resolved) relPath rather than reusing pathToDeviceName, which is
-// lossy (it strips '.' and maps '/'->'-', so e.g. ".env" and "env", or
-// "secrets/db.conf" and "secrets/dbconf", would collapse to the same name and the
-// second MountDisk would fail). The hash is collision-free and stable per path.
+// It hashes the (resolved) relPath, so e.g. ".env" and "env", or
+// "secrets/db.conf" and "secrets/dbconf", get different names. The hash is
+// collision-free and stable per path.
 func maskDeviceName(relPath string) string {
 	sum := sha256.Sum256([]byte(relPath))
 	return maskDevicePrefix + hex.EncodeToString(sum[:])[:16]

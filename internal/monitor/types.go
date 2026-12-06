@@ -233,7 +233,8 @@ type DaemonConfig struct {
 	ContainerName string
 	WorkspacePath string
 	// CodeUser is the in-container user whose persistence and credential
-	// files are watched. Empty: they are not watched.
+	// files are watched, with root's credential files. Empty: none of them
+	// are watched.
 	CodeUser       string
 	PollInterval   time.Duration
 	AuditLogPath   string

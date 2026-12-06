@@ -5,9 +5,10 @@ Tests that:
 1. Default profile appears in profile list with (built-in) source
 2. Default profile show displays all default settings
 3. Custom profiles can inherit from default
-4. Disk-based default profile overrides built-in
+4. A user default profile overrides the built-in
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -108,11 +109,12 @@ def test_inherit_from_default(coi_binary, cleanup_containers, workspace_dir):
     assert "[tool]" in output, f"Should inherit tool section from default. Got:\n{output}"
 
 
-def test_disk_default_overrides_builtin(coi_binary, cleanup_containers, workspace_dir):
+def test_disk_default_overrides_builtin(coi_binary, cleanup_containers, workspace_dir, tmp_path):
     """
-    Test that a disk-based 'default' profile overrides the built-in one.
+    Test that a 'default' profile under ~/.coi/profiles overrides the built-in one.
     """
-    profile_dir = Path(workspace_dir) / ".coi" / "profiles" / "default"
+    home = tmp_path / "home"
+    profile_dir = home / ".coi" / "profiles" / "default"
     profile_dir.mkdir(parents=True)
     (profile_dir / "config.toml").write_text('[container]\nimage = "my-disk-default"\n')
 
@@ -129,6 +131,7 @@ def test_disk_default_overrides_builtin(coi_binary, cleanup_containers, workspac
         text=True,
         timeout=60,
         cwd=workspace_dir,
+        env={**os.environ, "HOME": str(home)},
     )
 
     assert result.returncode == 0, f"profile show default should succeed. stderr: {result.stderr}"

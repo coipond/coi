@@ -248,6 +248,14 @@ func IncusOutputAllProjects(args ...string) (string, error) {
 
 // IncusOutputRawContext executes an Incus command with context support and returns the output (not trimmed)
 func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) {
+	output, _, err := incusOutputStreams(ctx, args...)
+	return output, err
+}
+
+// incusOutputStreams executes an Incus command and returns its stdout and
+// stderr separately, neither trimmed. On failure the error also carries the
+// trimmed stderr.
+func incusOutputStreams(ctx context.Context, args ...string) (string, string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
 
@@ -256,13 +264,11 @@ func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) 
 	cmd.Stderr = &stderr
 
 	err := runIncus(cmd)
-	output := stdout.String()
-
 	if err != nil {
-		return output, toExitError(err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), stderr.String(), toExitError(err, strings.TrimSpace(stderr.String()))
 	}
 
-	return output, nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // IncusOutputRaw executes an Incus command and returns the output (not trimmed)
@@ -673,6 +679,10 @@ const BaseImageConfigKey = "volatile.base_image"
 
 // ImageAliasConfigKey records the image alias coi created the container from.
 const ImageAliasConfigKey = "user.coi.image"
+
+// MountSourcesConfigKey records, as a JSON object, the resolved host path of
+// each [[mounts]] device when it was added, keyed by device name.
+const MountSourcesConfigKey = "user.coi.mount_sources"
 
 // LaunchContainer launches an ephemeral container on the given storage pool.
 // An empty pool means "use Incus's default pool".

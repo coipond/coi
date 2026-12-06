@@ -793,14 +793,17 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 
 // ExecArgsCapture executes a command with raw arguments and captures output (no bash -c wrapping, preserves whitespace)
 func (m *Manager) ExecArgsCapture(commandArgs []string, opts ExecCommandOptions) (string, error) {
-	args := appendExecOpts([]string{"exec", m.ContainerName}, opts)
+	output, _, err := m.ExecArgsCaptureStreams(commandArgs, opts)
+	return output, err
+}
 
-	// Add command arguments
+// ExecArgsCaptureStreams is ExecArgsCapture that also returns the command's
+// stderr, not trimmed, on success and on failure.
+func (m *Manager) ExecArgsCaptureStreams(commandArgs []string, opts ExecCommandOptions) (string, string, error) {
+	args := appendExecOpts([]string{"exec", m.ContainerName}, opts)
 	args = append(args, "--")
 	args = append(args, commandArgs...)
-
-	// Use IncusOutputRaw to preserve whitespace
-	return IncusOutputRaw(args...)
+	return incusOutputStreams(context.Background(), args...)
 }
 
 // ExecCommandOptions holds options for executing commands
