@@ -41,8 +41,8 @@ func LimitsApplyOptions(containerName, project string, cfg *config.LimitsConfig)
 
 // ReconcileLimits brings a STOPPED persistent container's resource limits to
 // the current config before it starts again, so a limit lowered, removed or
-// raised since creation applies on this start (on create they are applied
-// once, by limits.ApplyResourceLimits).
+// raised since creation applies on this start (on create they are set once, by
+// limits.InitConfigPairs and limits.ApplyDiskLimits).
 func ReconcileLimits(containerName, project string, cfg *config.LimitsConfig, logger func(string)) error {
 	changed, err := limits.ReconcileResourceLimits(context.Background(), LimitsApplyOptions(containerName, project, cfg))
 	if err != nil {

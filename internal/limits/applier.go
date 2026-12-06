@@ -49,6 +49,26 @@ func ApplyResourceLimitsContext(ctx context.Context, opts ApplyOptions) error {
 	return nil
 }
 
+// InitConfigPairs validates opts and returns the instance-level limit keys it
+// sets, as `key=value` pairs for `incus init -c`, so a new container gets them
+// without an extra Incus call. Root disk limits are device config: apply them
+// after init with ApplyDiskLimits.
+func InitConfigPairs(opts ApplyOptions) ([]string, error) {
+	if validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime); validationErrors != nil {
+		return nil, fmt.Errorf("validation failed: %s", FormatValidationErrors(validationErrors))
+	}
+	return instanceLimitPairs(opts), nil
+}
+
+// ApplyDiskLimits applies the root disk limits in opts to a container created
+// with InitConfigPairs, which has validated them.
+func ApplyDiskLimits(opts ApplyOptions) error {
+	if err := applyDiskLimits(context.Background(), opts.ContainerName, opts.Disk); err != nil {
+		return fmt.Errorf("failed to apply disk limits: %w", err)
+	}
+	return nil
+}
+
 // instanceLimitPairs returns the instance-level limit keys opts sets, as
 // `key=value` pairs, so they apply in one `incus config set`.
 func instanceLimitPairs(opts ApplyOptions) []string {

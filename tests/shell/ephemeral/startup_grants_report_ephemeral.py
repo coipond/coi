@@ -195,7 +195,8 @@ def test_report_sockets_ports_credentials_and_limits(
         assert rows["Credentials"] == [f"{present} -> /home/code/.present-cred"], rows
         # Config's default memory enforcement is soft, which the report states.
         assert rows["Limits"] == [
-            "memory 2GiB (soft: may be exceeded while the host has memory free), max duration 2h"
+            "cpu allowance 50%, memory 2GiB (soft: throttled above it, not killed),"
+            " processes 10000, max duration 2h"
         ], rows
         assert MINTED_VALUE not in result.stderr + result.stdout, (
             "the report must not print minted values"
@@ -629,6 +630,12 @@ def test_report_reused_container_leftover_credentials(
     ], reused
 
 
+# A configured CPU limit with the default memory and process limits.
+FIRST_LIMITS = (
+    "cpu 1, cpu allowance 50%, memory 80% (soft: throttled above it, not killed), processes 10000"
+)
+
+
 def test_report_reused_container_applied_limits(coi_binary, cleanup_containers, workspace_dir):
     """Limits are applied when a container is created; a reused one keeps them,
     so the report shows those rather than what config now says."""
@@ -637,7 +644,7 @@ def test_report_reused_container_applied_limits(coi_binary, cleanup_containers, 
 
     first_env = write_trusted_coi_config('[limits.cpu]\ncount = "1"\nallowance = "50%"\n')
     first = _report(_run_shell(coi_binary, workspace_dir, dict(first_env)).stderr)
-    assert first["Limits"] == ["cpu 1, cpu allowance 50%"], first
+    assert first["Limits"] == [FIRST_LIMITS], first
     _stop(coi_binary, container_name, first_env)
 
     changed_env = write_trusted_coi_config('[limits.cpu]\ncount = "2"\n')
@@ -646,7 +653,7 @@ def test_report_reused_container_applied_limits(coi_binary, cleanup_containers, 
             coi_binary, workspace_dir, dict(changed_env), args=("--container", container_name)
         ).stderr
     )
-    assert reused["Limits"] == ["cpu 1, cpu allowance 50%"], reused
+    assert reused["Limits"] == [FIRST_LIMITS], reused
 
 
 def test_report_resume_lists_restored_login(
