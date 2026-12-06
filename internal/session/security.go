@@ -270,7 +270,9 @@ func StripSecurityDevices(mgr securityDeviceStripper, logger func(string)) {
 // existing protected path could not be mounted read-only (ErrProtectFailed), or
 // a configured secret could not be masked. The caller must abort start rather
 // than launch with the path writable or the secret exposed. Refused protected
-// paths and unpinned parent dirs are logged and non-fatal.
+// paths and unpinned parent dirs are logged and non-fatal. A mgr that queues
+// devices (deviceBatch) is flushed after the mounts and before any log, audit
+// record or immutable flag; a failed flush is returned.
 func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, containerWorkspacePath string, useShift bool, worktreeLayout *GitWorktreeLayout, worktreeWritableHooks bool, containerName string, nestedScan NestedGitScan) (effectivePaths []string, hasImmutable bool, err error) {
 	securityPaths := opts.Security.ProtectedPaths
 	if worktreeLayout != nil {
@@ -283,6 +285,42 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if errors.Is(mErr, ErrProtectFailed) {
 		return effectivePaths, false, mErr
 	}
+
+	// Extend the read-only protection to the external git common dir (issue #533):
+	// the same #474 hook/config lockdown applied to the worktree's real internals,
+	// which the workspace-relative pass above cannot reach.
+	var commonDir string
+	var cProtected []string
+	var cErr error
+	if worktreeLayout != nil {
+		commonDir = worktreeLayout.CommonDir
+		cProtected, cErr = SetupCommonDirProtection(mgr, commonDir, useShift, worktreeWritableHooks, opts.Security.Config)
+		if errors.Is(cErr, ErrProtectFailed) {
+			return effectivePaths, false, cErr
+		}
+	}
+
+	// Mask secret paths (issue #494) — independent of protected_paths. FAIL CLOSED:
+	// if a configured secret cannot be masked we must not launch with it exposed.
+	var masked []string
+	if len(opts.Security.SecretPaths) > 0 {
+		var skipped []string
+		var sErr error
+		masked, skipped, sErr = SetupSecretMasks(mgr, opts.WorkspacePath, containerWorkspacePath, opts.Security.SecretPaths, useShift)
+		for _, s := range skipped {
+			opts.Logger(fmt.Sprintf("Warning: secret_paths entry %q is NOT masked (missing, or a symlink resolving outside the workspace) — it is not hidden from the agent", s))
+		}
+		if sErr != nil {
+			return effectivePaths, false, fmt.Errorf("failed to mask secret paths: %w", sErr)
+		}
+	}
+
+	// Nothing is logged, audited or made immutable as protected before its
+	// device exists.
+	if err := FlushDevices(mgr); err != nil {
+		return effectivePaths, false, err
+	}
+
 	policyaudit.WriteOrWarn(opts.Logger, containerName, ProtectedPathDecisions(opts.WorkspacePath, effectivePaths, mErr)...)
 	if mErr != nil {
 		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
@@ -291,19 +329,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %s", strings.Join(actual, ", ")))
 		}
 	}
-
-	// Extend the read-only protection to the external git common dir (issue #533):
-	// the same #474 hook/config lockdown applied to the worktree's real internals,
-	// which the workspace-relative pass above cannot reach.
-	var commonDir string
-	var cProtected []string
 	if worktreeLayout != nil {
-		commonDir = worktreeLayout.CommonDir
-		var cErr error
-		cProtected, cErr = SetupCommonDirProtection(mgr, commonDir, useShift, worktreeWritableHooks, opts.Security.Config)
-		if errors.Is(cErr, ErrProtectFailed) {
-			return effectivePaths, false, cErr
-		}
 		if cErr != nil {
 			opts.Logger(fmt.Sprintf("Warning: some git common-dir protections not applied: %v", cErr))
 		}
@@ -324,20 +350,8 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %s", strings.Join(immutablePaths, ", ")))
 		}
 	}
-
-	// Mask secret paths (issue #494) — independent of protected_paths. FAIL CLOSED:
-	// if a configured secret cannot be masked we must not launch with it exposed.
-	if len(opts.Security.SecretPaths) > 0 {
-		masked, skipped, sErr := SetupSecretMasks(mgr, opts.WorkspacePath, containerWorkspacePath, opts.Security.SecretPaths, useShift)
-		for _, s := range skipped {
-			opts.Logger(fmt.Sprintf("Warning: secret_paths entry %q is NOT masked (missing, or a symlink resolving outside the workspace) — it is not hidden from the agent", s))
-		}
-		if sErr != nil {
-			return effectivePaths, hasImmutable, fmt.Errorf("failed to mask secret paths: %w", sErr)
-		}
-		if len(masked) > 0 {
-			opts.Logger(fmt.Sprintf("Masked secret paths (hidden read-only): %s", strings.Join(masked, ", ")))
-		}
+	if len(masked) > 0 {
+		opts.Logger(fmt.Sprintf("Masked secret paths (hidden read-only): %s", strings.Join(masked, ", ")))
 	}
 	return effectivePaths, hasImmutable, nil
 }

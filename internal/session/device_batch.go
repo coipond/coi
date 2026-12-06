@@ -59,6 +59,21 @@ func MountBatched(mgr container.ContainerManager, logger func(string), mount fun
 	return batch.Flush()
 }
 
+// deviceFlusher is a device API that queues disk device changes until Flush
+// (deviceBatch).
+type deviceFlusher interface {
+	Flush() error
+}
+
+// FlushDevices applies the disk device changes mgr queued, when mgr queues
+// them; otherwise it does nothing.
+func FlushDevices(mgr container.ContainerDevices) error {
+	if f, ok := mgr.(deviceFlusher); ok {
+		return f.Flush()
+	}
+	return nil
+}
+
 // MountDisk queues a disk device; a queued device of the same name is
 // replaced.
 func (b *deviceBatch) MountDisk(name, source, path string, shift, readonly bool) error {

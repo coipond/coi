@@ -218,3 +218,37 @@ func TestCreateAndStartContainer_FreshDevicesAreOnePatch(t *testing.T) {
 		}
 	}
 }
+
+// When Incus refuses a fresh coi shell's batch, the start fails closed and
+// nothing reports the paths as protected: no success line, no applied audit
+// record, no immutable flag.
+func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeLimitsIncusCases(t, "cas-refused", "config: {}\ndevices: {}\n", "",
+		`  *"query -X PATCH"*'"path":"/workspace/.vscode"'*) echo "Error: refused" >&2; exit 1 ;;
+`)
+	ws := t.TempDir()
+	for _, d := range []string{".husky", ".vscode"} {
+		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	opts := &SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+	opts.Security.ProtectedPaths = []string{".husky", ".vscode"}
+	opts.Security.HostImmutable = true
+	result := &SetupResult{ContainerName: "cas-refused", Manager: container.NewManager("cas-refused")}
+
+	err := createAndStartContainer(result, opts, "coi-default", "cas-refused")
+	if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), "/workspace/.vscode: ") {
+		t.Fatalf("want ErrProtectFailed naming .vscode, got %v", err)
+	}
+	all := strings.Join(logs, "\n")
+	if strings.Contains(all, "Protected paths (mounted read-only)") || strings.Contains(all, "mmutable") {
+		t.Errorf("protection reported for a refused batch; logs:\n%s", all)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "cas-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
+		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	}
+}

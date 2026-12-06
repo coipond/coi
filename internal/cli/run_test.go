@@ -427,17 +427,22 @@ func TestApplyWorkspaceMounts_FreshContainerIsOnePatch(t *testing.T) {
 
 // When Incus refuses the batch, each device is retried alone: the run fails
 // closed, naming the protected path Incus refused and its cause, and the
-// other devices are still added.
+// other devices are still added. Nothing reports the paths as protected: no
+// success line, no applied audit record, no immutable flag.
 func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	logPath := fakeIncusCases(t, "awm-refused", "", "", refuseVSCodeDeviceCase)
 	ws := freshRunWorkspace(t)
 	cfg := config.GetDefaultConfig()
-	off := false
-	cfg.Security.HostImmutable = &off
+	on := true
+	cfg.Security.HostImmutable = &on
 	cwp := "/workspace"
 
-	err := (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-refused"), "awm-refused", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
+	var err error
+	stderr := captureOutput(t, &os.Stderr, func() {
+		err = (&App{cfg: cfg}).applyWorkspaceMounts(container.NewManager("awm-refused"), "awm-refused", ws, &cwp, nil, false, false, false, nil, session.NestedGitScan{})
+	})
 	if !errors.Is(err, session.ErrProtectFailed) {
 		t.Fatalf("want ErrProtectFailed, got %v", err)
 	}
@@ -449,5 +454,11 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 	}
 	if countCalls(t, logPath, `"path":"/workspace/.husky"`) != 2 {
 		t.Error(".husky not retried alone after the refused batch")
+	}
+	if strings.Contains(stderr, "Protected paths (mounted read-only)") || strings.Contains(stderr, "mmutable") {
+		t.Errorf("protection reported for a refused batch; stderr:\n%s", stderr)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
+		t.Errorf("applied audit record for a refused batch:\n%s", b)
 	}
 }
