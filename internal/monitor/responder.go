@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -157,8 +158,14 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 			// A persistent container holds the user's work: pause it, so a
 			// false positive cannot delete it. Asked now, as `coi persist`
 			// can mark a running container.
-			if session.ContainerMarkedPersistent(r.containerName) {
-				return r.pauseOnThreat(ctx, threat, alreadyPaused)
+			if persistent, frozen := r.persistentState(ctx); persistent {
+				if !frozen {
+					// Stale after `coi unfreeze`.
+					r.mu.Lock()
+					r.paused = false
+					r.mu.Unlock()
+				}
+				return r.pauseOnThreat(ctx, threat, frozen)
 			}
 			threat.Action = "killed"
 			r.alert(threat)
@@ -188,6 +195,22 @@ func (r *Responder) alert(threat ThreatEvent) {
 	if r.onThreat != nil {
 		r.onThreat(threat)
 	}
+}
+
+// persistentState reports whether the container is marked persistent and
+// whether it is frozen now, from one listing. A failed lookup reports
+// neither, so the caller keeps the kill.
+func (r *Responder) persistentState(ctx context.Context) (persistent, frozen bool) {
+	statuses, err := container.ListContainerStatusesKeyContext(ctx, "^"+regexp.QuoteMeta(r.containerName)+"$", session.PersistentConfigKey)
+	if err != nil {
+		return false, false
+	}
+	for _, c := range statuses {
+		if c.Name == r.containerName {
+			return c.KeyValue == "true", container.StatusIsFrozen(c.Status)
+		}
+	}
+	return false, false
 }
 
 // pauseOnThreat pauses the container for threat, or only logs threat when
