@@ -2,53 +2,87 @@ package session
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/limits"
 )
+
+// failInitCase is a fakeLimitsIncusCases line that fails `incus init`, so a
+// create stops right after it.
+const failInitCase = `  *" init "*) exit 1 ;;
+`
+
+// initLimits is a limits config with instance limits only.
+func initLimits() *config.LimitsConfig {
+	lc := &config.LimitsConfig{}
+	lc.CPU.Allowance = "50%"
+	lc.Memory.Limit = "80%"
+	lc.Memory.Enforce = "soft"
+	processes := 10000
+	lc.Runtime.MaxProcesses = &processes
+	return lc
+}
+
+// createWithLimits runs createAndStartContainer for a fresh container name
+// with lc and returns the logged incus calls.
+func createWithLimits(t *testing.T, name, cases string, lc *config.LimitsConfig) (string, error) {
+	t.Helper()
+	logPath := fakeLimitsIncusCases(t, name, "", "", cases)
+	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}, LimitsConfig: lc}
+	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+	err := createAndStartContainer(result, opts, "img", name)
+	b, _ := os.ReadFile(logPath)
+	return string(b), err
+}
 
 // The instance limits ride on `incus init`, not a later `config set`.
 func TestCreateAndStartContainer_LimitsAtInit(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	script := "#!/bin/sh\nshift 2\necho \"$*\" >> " + logPath + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	result := &SetupResult{ContainerName: "c1"}
-	opts := &SetupOptions{Logger: func(string) {}, LimitsConfig: &config.GetDefaultConfig().Limits}
-	if err := createAndStartContainer(result, opts, "img", "c1"); err == nil {
+	lc := initLimits()
+	calls, err := createWithLimits(t, "limits-init", failInitCase, lc)
+	if err == nil {
 		t.Fatal("want the failed init to fail the create")
 	}
-	b, _ := os.ReadFile(logPath)
-	want := " -c limits.cpu.allowance=50% -c limits.memory=80% -c limits.memory.enforce=soft" +
-		" -c limits.memory.swap=true -c limits.processes=10000\n"
-	if !strings.HasPrefix(string(b), "init img c1 ") || !strings.HasSuffix(string(b), want) {
-		t.Errorf("calls = %q, want one init ending in %q", b, want)
+	pairs, err := limits.InitConfigPairs(LimitsApplyOptions("limits-init", "default", lc))
+	if err != nil || len(pairs) != 4 {
+		t.Fatalf("pairs = %q, err %v", pairs, err)
+	}
+	want := " -c " + strings.Join(pairs, " -c ") + "\n"
+	if !strings.Contains(calls, "init img limits-init ") || !strings.HasSuffix(calls, want) {
+		t.Errorf("calls = %q, want one init ending in %q", calls, want)
+	}
+}
+
+// Root disk limits are device config: set after init, before the start.
+func TestCreateAndStartContainer_DiskLimitsAfterInit(t *testing.T) {
+	lc := initLimits()
+	lc.Disk.Read = "10MB"
+	calls, err := createWithLimits(t, "disk-create", "", lc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := strings.Index(calls, "config device set disk-create root limits.read=10MB")
+	start := strings.Index(calls, "start disk-create")
+	if set < 0 || start < 0 || set > start {
+		t.Errorf("want the root disk limit set before the start; calls:\n%s", calls)
+	}
+	if strings.Contains(calls, "config set disk-create limits.") {
+		t.Errorf("want no instance limits config set after init; calls:\n%s", calls)
 	}
 }
 
 // Invalid limits fail before the container is created.
 func TestCreateAndStartContainer_InvalidLimitsCreateNothing(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
 	lc := &config.LimitsConfig{}
 	lc.Memory.Limit = "lots"
-	opts := &SetupOptions{Logger: func(string) {}, LimitsConfig: lc}
-	if err := createAndStartContainer(&SetupResult{ContainerName: "c2"}, opts, "img", "c2"); err == nil {
+	calls, err := createWithLimits(t, "limits-invalid", "", lc)
+	if err == nil {
 		t.Fatal("want invalid limits to fail the create")
 	}
-	if b, _ := os.ReadFile(logPath); len(b) != 0 {
-		t.Errorf("calls = %q, want none", b)
+	if calls != "" {
+		t.Errorf("calls = %q, want none", calls)
 	}
 }
