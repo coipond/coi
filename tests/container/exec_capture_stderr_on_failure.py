@@ -1,4 +1,11 @@
-"""Test coi container exec --capture reports a failed command's raw stderr."""
+"""
+Test for coi container exec - --capture reports a failed command's raw stderr.
+
+Tests that:
+1. Launch a container
+2. Execute a command with --capture that writes to stderr and exits 3
+3. Verify stderr holds the stream, exit_code is 3 and error the error text
+"""
 
 import json
 import subprocess

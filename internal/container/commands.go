@@ -254,7 +254,7 @@ func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) 
 
 // incusOutputStreams executes an Incus command and returns its stdout and
 // stderr separately, neither trimmed. On failure the error also carries the
-// trimmed stderr, as IncusOutputRawContext's does.
+// trimmed stderr.
 func incusOutputStreams(ctx context.Context, args ...string) (string, string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
