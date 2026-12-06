@@ -28,6 +28,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **Environment values reach the tmux session without appearing on any command line** — coi hands the session's variables to tmux in a temporary file only the session user can read, removed after use; the tmux processes in the container no longer list them in their arguments.
 - [Bug Fix] **Ctrl+C or SIGTERM during `coi shell` setup no longer leaves the container behind** — a container the launch created is removed; a persistent one, or a stopped one the launch restarted, is stopped and kept.
 - [Bug Fix] **Session saves and tool data copies stop when the container stops sending data** — the one-stream session save gives up after 15 s without data (or after 30 minutes) and falls back to the file pull, and copying opencode2 plans out of a reused container skips FIFOs, sockets and devices it cannot read instead of waiting on them.
 - [Bug Fix] **The network monitor reads the network namespace of every thread** — not only the one of each process's main thread, so connections in a namespace that only another thread of a process uses are checked too.
