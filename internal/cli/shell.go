@@ -81,8 +81,8 @@ func init() {
 
 func (a *App) shellCommand(cmd *cobra.Command, args []string) error {
 	// Create a context that is cancelled on SIGINT/SIGTERM so session.Setup
-	// can abort container provisioning on Ctrl+C instead of leaving orphaned
-	// containers.
+	// can abort container provisioning on Ctrl+C and tear down the container
+	// it started instead of leaving orphaned containers.
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
