@@ -35,7 +35,7 @@ var tmuxSendCmd = &cobra.Command{
 	Short: "Send a command to a tmux session",
 	Long: `Send a command to a running tmux session in a container.
 The session name should be the container name (e.g., coi-abc123-1).`,
-	Args: cobra.ExactArgs(2),
+	Args: usageArgs(cobra.ExactArgs(2)),
 	RunE: tmuxSendCommand,
 }
 
@@ -44,7 +44,7 @@ var tmuxCaptureCmd = &cobra.Command{
 	Short: "Capture output from a tmux session",
 	Long: `Capture the current pane output from a tmux session.
 The session name should be the container name (e.g., coi-abc123-1).`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: tmuxCaptureCommand,
 }
 

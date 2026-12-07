@@ -288,7 +288,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
 	} else if len(effectivePaths) > 0 {
 		if actual := GetProtectedPathsForLogging(opts.WorkspacePath, effectivePaths); len(actual) > 0 {
-			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %s", strings.Join(actual, ", ")))
+			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %d", len(actual)))
 		}
 	}
 
@@ -309,7 +309,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		}
 		policyaudit.WriteOrWarn(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
-			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %s", strings.Join(cProtected, ", ")))
+			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %d", len(cProtected)))
 		}
 	}
 	if found := UnexpectedCommonDirs(opts.WorkspacePath, effectivePaths, nestedScan, commonDir, cProtected); len(found) > 0 {
@@ -321,7 +321,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if len(effectivePaths) > 0 && opts.Security.HostImmutable {
 		if immutablePaths := ApplyImmutable(opts.WorkspacePath, effectivePaths, containerName, opts.Logger); len(immutablePaths) > 0 {
 			hasImmutable = true
-			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %s", strings.Join(immutablePaths, ", ")))
+			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %d", len(immutablePaths)))
 		}
 	}
 

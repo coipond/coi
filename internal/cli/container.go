@@ -27,7 +27,7 @@ var containerCmd = &cobra.Command{
 var containerLaunchCmd = &cobra.Command{
 	Use:   "launch <image> <name>",
 	Short: "Launch a new container from an image",
-	Args:  cobra.ExactArgs(2),
+	Args:  usageArgs(cobra.ExactArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		image := args[0]
 		name := args[1]
@@ -73,7 +73,7 @@ var containerLaunchCmd = &cobra.Command{
 var containerStartCmd = &cobra.Command{
 	Use:   "start <name>",
 	Short: "Start a stopped container",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -191,7 +191,7 @@ func stopUnisolated(name string, isolateErr error) error {
 var containerStopCmd = &cobra.Command{
 	Use:   "stop <name>",
 	Short: "Stop a running container",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		force, _ := cmd.Flags().GetBool("force")
@@ -239,7 +239,7 @@ func recordUserStop(ctx context.Context, name, indent string) {
 var containerDeleteCmd = &cobra.Command{
 	Use:   "delete <name>",
 	Short: "Delete a container",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		force, _ := cmd.Flags().GetBool("force")
@@ -283,7 +283,7 @@ Examples:
 
   # Capture output as JSON
   coi container exec my-container --capture -- echo "hello world"`,
-	Args: cobra.MinimumNArgs(2),
+	Args: usageArgs(cobra.MinimumNArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		containerName := args[0]
 		commandArgs := args[1:] // Keep as separate arguments
@@ -416,7 +416,7 @@ Examples:
 var containerExistsCmd = &cobra.Command{
 	Use:   "exists <name>",
 	Short: "Check if a container exists",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -438,7 +438,7 @@ var containerExistsCmd = &cobra.Command{
 var containerRunningCmd = &cobra.Command{
 	Use:   "running <name>",
 	Short: "Check if a container is running",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -464,7 +464,7 @@ var containerMountCmd = &cobra.Command{
 
 Example:
   coi container mount my-container workspace /home/user/project /workspace --shift`,
-	Args: cobra.ExactArgs(4),
+	Args: usageArgs(cobra.ExactArgs(4)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		deviceName := args[1]
@@ -532,7 +532,7 @@ Examples:
 var containerInfoCmd = &cobra.Command{
 	Use:   "info <name>",
 	Short: "Show detailed container information",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		format, _ := cmd.Flags().GetString("format")

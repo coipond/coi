@@ -19,7 +19,7 @@ Examples:
   coi info abc123
   coi info
 `,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: infoCommand,
 }
 
