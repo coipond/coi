@@ -1,9 +1,9 @@
-"""coi shell with a read-only mount inside the tool's config dir (issue #1232).
+"""coi shell with a read-only directory mount inside the tool's config dir (#1232).
 
-A user can expose live host files Coi does not seed itself (skills, agents, a
-statusline script) by mounting them read-only under /home/code/.claude. Disk
-devices attach before the container starts, so the mount is already there when
-setupCLIConfig seeds the tool config.
+A user can expose live host files Coi does not seed itself (skills, agents) by
+mounting them read-only under /home/code/.claude. Disk devices attach before
+the container starts, so the mount is already there when setupCLIConfig seeds
+the tool config.
 
 Since v0.18.0 (#1187), setupCLIConfig fixes ownership up front with a fail-fast
 `chown -R /home/code/.claude`. chown on a read-only mount fails with EROFS even
@@ -15,25 +15,22 @@ settings.json, the host CLAUDE.md and ~/.claude.json, after only a warning:
     exit status 1: chown: changing ownership of '/home/code/.claude/skills':
     Read-only file system
 
-The test seeds a fake host HOME with Claude's login and state files, mounts a
-host dir read-only at /home/code/.claude/skills, and asserts that every file
-was still copied in and the mount is still there and read-only.
+The test mounts a host dir read-only at /home/code/.claude/skills and asserts
+every host file was still copied in and the mount is still there, read-only.
 """
 
 from support.helpers import exec_in, start_background_shell, write_trusted_coi_config
+from support.tool_config import (
+    assert_claude_config_seeded,
+    assert_read_only,
+    seed_fake_claude_home,
+)
 
-HOST_CLAUDE_MD_MARKER = "host-claude-md-marker-1232"
+SKILLS = "/home/code/.claude/skills"
 
 
 def test_readonly_mount_under_tool_config(coi_binary, cleanup_containers, workspace_dir, tmp_path):
-    fake_home = tmp_path / "fake_home"
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir(parents=True)
-    (claude_dir / ".credentials.json").write_text('{"token": "test-1232"}')
-    (claude_dir / "settings.json").write_text('{"theme": "dark"}')
-    (claude_dir / "CLAUDE.md").write_text(f"# {HOST_CLAUDE_MD_MARKER}\n")
-    (fake_home / ".claude.json").write_text('{"numStartups": 1}')
-
+    fake_home = seed_fake_claude_home(tmp_path)
     skills = tmp_path / "skills"
     (skills / "demo").mkdir(parents=True)
     (skills / "demo" / "SKILL.md").write_text("demo skill\n")
@@ -42,7 +39,7 @@ def test_readonly_mount_under_tool_config(coi_binary, cleanup_containers, worksp
         f"""
 [[mounts.default]]
 host = "{skills}"
-container = "/home/code/.claude/skills"
+container = "{SKILLS}"
 readonly = true
 """
     )
@@ -54,36 +51,9 @@ readonly = true
     )
     output = result.stdout + result.stderr
 
-    # The mount must really be there and read-only, or the test proves nothing.
-    code, out = exec_in(coi_binary, container_name, "cat /home/code/.claude/skills/demo/SKILL.md")
+    code, out = exec_in(coi_binary, container_name, f"cat {SKILLS}/demo/SKILL.md")
     assert code == 0 and "demo skill" in out, f"read-only mount missing: {out}"
-    code, out = exec_in(
-        coi_binary,
-        container_name,
-        "touch /home/code/.claude/skills/x",
-        user=1000,
-    )
-    assert code != 0, f"mount under .claude should be read-only: {out}"
+    assert_read_only(coi_binary, container_name, SKILLS)
 
     assert "Failed to setup claude config" not in output, output
-
-    for path in (
-        "/home/code/.claude/.credentials.json",
-        "/home/code/.claude/settings.json",
-        "/home/code/.claude.json",
-    ):
-        code, out = exec_in(coi_binary, container_name, f"test -f {path} && echo PRESENT")
-        assert code == 0 and "PRESENT" in out, (
-            f"{path} should be seeded despite the read-only mount: {out}\n{output}"
-        )
-
-    code, out = exec_in(coi_binary, container_name, "cat /home/code/.claude/.credentials.json")
-    assert "test-1232" in out, f"credentials should be the host's: {out}"
-    code, out = exec_in(coi_binary, container_name, "cat /home/code/.claude/CLAUDE.md")
-    assert HOST_CLAUDE_MD_MARKER in out, f"host CLAUDE.md should be copied in: {out}"
-
-    # Seeded files belong to the session user, so the tool can read them.
-    code, out = exec_in(
-        coi_binary, container_name, "stat -c %u /home/code/.claude/.credentials.json"
-    )
-    assert out.strip().splitlines()[-1] == "1000", out
+    assert_claude_config_seeded(coi_binary, container_name, output)
