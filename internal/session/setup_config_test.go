@@ -144,8 +144,8 @@ func TestSetupCLIConfig_Claude_IncusCalls(t *testing.T) {
 		t.Fatalf("incus calls = %d, want 4:\n%s", len(calls), strings.Join(calls, "\n"))
 	}
 	for _, want := range []string{
-		healExistingCmd("/home/code/.claude", "/home/code", ""),
-		healExistingCmd("/home/code/.claude.json", "/home/code", ""),
+		healFragment("/home/code/.claude", ""),
+		healFragment("/home/code/.claude.json", ""),
 	} {
 		if !strings.HasPrefix(calls[0], "exec "+name+" ") || !strings.Contains(calls[0], want) {
 			t.Errorf("first call = %q, want the config dir exec with %q", calls[0], want)
@@ -155,7 +155,7 @@ func TestSetupCLIConfig_Claude_IncusCalls(t *testing.T) {
 }
 
 // TestSetupCLIConfig_Claude_RootHome: with a /root home the pushes give the
-// files to root, not to the host file's uid, and no chown -R runs.
+// files to root, not to the host file's uid, and no chown runs.
 func TestSetupCLIConfig_Claude_RootHome(t *testing.T) {
 	hostDir := writeClaudeHostFiles(t)
 	const name = "coi-test-cli-config-root"
@@ -165,7 +165,7 @@ func TestSetupCLIConfig_Claude_RootHome(t *testing.T) {
 		t.Fatalf("setupCLIConfig: %v", err)
 	}
 	calls := incusCallsOf(t, logPath)
-	if len(calls) != 4 || strings.Contains(calls[0], "chown -R") {
+	if len(calls) != 4 || strings.Contains(calls[0], "chown -h") {
 		t.Fatalf("want one exec without chown, then 3 pushes:\n%s", strings.Join(calls, "\n"))
 	}
 	assertClaudePushes(t, logPath, name, "/root", 0, calls[1:])
@@ -194,9 +194,9 @@ func TestInjectCredentials_Claude_IncusCalls(t *testing.T) {
 	}
 	assertClaudePushes(t, logPath, name, "/home/code", container.CodeUID, calls[:3])
 	last := calls[3]
-	if want := healExistingCmd("/home/code/.claude.json", "/home/code", ""); !strings.HasPrefix(last, "exec "+name+" ") ||
-		!strings.Contains(last, fmt.Sprintf("chown -R %[1]d:%[1]d /home/code/.claude", container.CodeUID)) || !strings.Contains(last, want) {
-		t.Errorf("last call = %q, want the config dir chown -R and %q", last, want)
+	if dir, file := healFragment("/home/code/.claude", ""), healFragment("/home/code/.claude.json", ""); !strings.HasPrefix(last, "exec "+name+" ") ||
+		!strings.Contains(last, dir) || !strings.Contains(last, file) {
+		t.Errorf("last call = %q, want the config dir heal %q and %q", last, dir, file)
 	}
 }
 
@@ -244,17 +244,25 @@ func writeHostCredentials(t *testing.T) string {
 }
 
 // TestSetupCLIConfig_StateFileChownFails: an existing ~/.claude.json whose
-// owner cannot be fixed fails setup, as a failed config dir chown does.
+// owner cannot be fixed (a read-only mount, an immutable file) is a warning,
+// and the login file is still copied in (#1232).
 func TestSetupCLIConfig_StateFileChownFails(t *testing.T) {
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	failChownOnPath(t, "*-R*.claude.json*")
+	failChownOnPath(t, "*-h*.claude.json*")
 
-	_, err := setupCLIConfig(fakeShellManager{}, writeHostCredentials(t), home, toolWithConfigDirFiles(t, "claude"), func(string) {})
-	if err == nil {
-		t.Fatal("setupCLIConfig succeeded, want the failed chown of the existing state file to fail it")
+	var logs []string
+	copied, err := setupCLIConfig(fakeShellManager{}, writeHostCredentials(t), home, toolWithConfigDirFiles(t, "claude"), func(s string) { logs = append(logs, s) })
+	if err != nil {
+		t.Fatalf("setupCLIConfig: %v", err)
+	}
+	if want := "Warning: Failed to set the owner of existing " + filepath.Join(home, ".claude.json"); !strings.Contains(strings.Join(logs, "\n"), want) {
+		t.Errorf("logs = %q, want %q", logs, want)
+	}
+	if len(copied) == 0 || filepath.Base(copied[0].ContainerPath) != ".credentials.json" {
+		t.Errorf("copied = %+v, want .credentials.json copied in", copied)
 	}
 }
 
@@ -268,13 +276,23 @@ func TestInjectCredentials_StateFileChownFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	failChownOnPath(t, "*-R*.claude.json*")
+	failChownOnPath(t, "*-h*.claude.json*")
 
 	var logs []string
 	if _, err := injectCredentials(fakeShellManager{}, writeHostCredentials(t), home, toolWithConfigDirFiles(t, "claude"), func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatalf("injectCredentials: %v", err)
 	}
-	if !strings.Contains(strings.Join(logs, "\n"), "Warning: Failed to set .claude directory ownership") {
+	if !strings.Contains(strings.Join(logs, "\n"), "Warning: Failed to set the owner of existing "+filepath.Join(home, ".claude.json")) {
 		t.Errorf("logs = %q, want the ownership warning", logs)
 	}
+}
+
+// healFragment is the part of healExistingCmd/healOrWarnCmd(path, "/home/code",
+// mode) that holds no backslash, which the fake incus's call log drops.
+func healFragment(path, mode string) string {
+	f := fmt.Sprintf(`find %s "${__coi_prune[@]}" -exec chown -h %d:%d {} +`, shellEscape(path), container.CodeUID, container.CodeUID)
+	if mode != "" {
+		f += fmt.Sprintf(" && chmod %s %s", shellEscape(mode), shellEscape(path))
+	}
+	return f
 }

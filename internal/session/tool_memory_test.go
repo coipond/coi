@@ -103,6 +103,16 @@ func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOption
 	m.execs = append(m.execs, cmd)
 	m.users = append(m.users, opts.User)
 	m.log = append(m.log, cmd)
+	// A heal command (healExistingCmd) stands for a chown of its path; one
+	// exec can join several.
+	for rest := cmd; ; {
+		var ok bool
+		if _, rest, ok = strings.Cut(rest, "export COI_P='"); !ok {
+			break
+		}
+		path, _, _ := strings.Cut(rest, "'")
+		m.chowns = append(m.chowns, path)
+	}
 	return m.probe, m.err
 }
 
@@ -118,11 +128,6 @@ func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode s
 	if dest == m.failAt {
 		return errors.New("push failed")
 	}
-	return nil
-}
-
-func (m *memoryManager) ChownPaths(paths []string, uid, gid int) error {
-	m.chowns = append(m.chowns, fmt.Sprintf("chown -R %d:%d -- %s", uid, gid, strings.Join(paths, " ")))
 	return nil
 }
 
@@ -231,8 +236,11 @@ func TestRestoreToolMemory_PushesOnlyMemoryPaths(t *testing.T) {
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
-	if !reflect.DeepEqual(m.chowns, []string{"chown -R 1000:1000 -- /home/code/.claude/projects /home/code/.claude/history.jsonl"}) {
+	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects", "/home/code/.claude/history.jsonl"}) {
 		t.Errorf("chowns = %q", m.chowns)
+	}
+	if len(m.execs) != 2 {
+		t.Errorf("want the mount read and one ownership fix for all paths, got %d execs: %q", len(m.execs), m.execs)
 	}
 }
 
@@ -258,8 +266,8 @@ func TestRestoreToolMemory_RootHomeOwnedByRoot(t *testing.T) {
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
-	if !reflect.DeepEqual(m.chowns, []string{"chown -R 0:0 -- /root/.claude/projects /root/.claude/history.jsonl"}) {
-		t.Errorf("chowns = %q", m.chowns)
+	if len(m.chowns) != 0 {
+		t.Errorf("chowns = %q, want none under /root", m.chowns)
 	}
 }
 
@@ -279,7 +287,7 @@ func TestRestoreToolMemory_FailedPushChownsEarlierPaths(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "failed to restore history.jsonl: push failed") {
 		t.Fatalf("want the push error, got %v", err)
 	}
-	if !reflect.DeepEqual(m.chowns, []string{"chown -R 1000:1000 -- /home/code/.claude/projects"}) {
+	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects"}) {
 		t.Errorf("chowns = %q, want only the path pushed before the failure", m.chowns)
 	}
 }
@@ -372,5 +380,28 @@ func TestPhaseSetupCLIConfig_FreshClearsOnNewSession(t *testing.T) {
 				t.Errorf("context MemoryCleared = %v, want %v", got, c.wantRm)
 			}
 		})
+	}
+}
+
+// A memory path, or a dir below one, that is a mount in the container is left
+// alone; the other memory paths are still restored (#1232).
+func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	for _, d := range []string{"projects/-workspace", "projects/mounted"} {
+		if err := os.MkdirAll(filepath.Join(saved, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{probe: "31 22 0:41 / /home/code/.claude/projects/mounted ro - ext4 /dev/sda1 ro\n" +
+		"32 22 0:41 / /home/code/.claude/history.jsonl ro - ext4 /dev/sda1 ro\n"}
+	if err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {}); err != nil {
+		t.Fatalf("restoreToolMemory: %v", err)
+	}
+	if want := []string{"dir -workspace -> /home/code/.claude/projects/-workspace 1000:1000"}; !reflect.DeepEqual(m.pushed, want) {
+		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
 }

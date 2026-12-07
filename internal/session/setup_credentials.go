@@ -94,10 +94,12 @@ func appendCmdOps(ops []guestOp, cmds ...string) []guestOp {
 }
 
 // healExistingCmd is a shell command that gives path, when it exists, the
-// session user as owner (chown -R, unless the home is /root) and mode (when
+// session user as owner (recursively, unless the home is /root) and mode (when
 // set): what a push gives a file it creates, but not one that is already
-// there. It succeeds when path does not exist and fails when the fix fails;
-// "" when there is no path or nothing to set.
+// there. It leaves mount points alone (healMountScan): a read-only mount
+// cannot be changed, and a writable one is the host's to own. It succeeds
+// when path does not exist and fails when the fix fails; "" when there is no
+// path or nothing to set.
 func healExistingCmd(path, homeDir, mode string) string {
 	return healCmd(path, homeDir, mode, false)
 }
@@ -114,6 +116,20 @@ func healOrWarnCmd(path, homeDir, mode string) string {
 	return healCmd(path, homeDir, mode, true)
 }
 
+// healMountScan is a bash snippet that reads the container's mount table
+// (/proc/self/mountinfo, with its octal escapes decoded) for the path in
+// $COI_P. It sets __coi_root=1 when that path is itself a mount point, and
+// fills __coi_prune with a find expression that skips each mount point below
+// it (#1232): user [[mounts]] attach before setup runs, and chown on a
+// read-only mount fails with EROFS even when the owner already matches.
+const healMountScan = `__coi_root=0; __coi_prune=(); ` +
+	`while IFS= read -r __coi_m; do ` +
+	`if [ "$__coi_m" = "=" ]; then __coi_root=1; ` +
+	`else __coi_prune+=(-path "$(printf '%s' "$__coi_m" | sed 's/[][*?\\]/\\&/g')" -prune -o); fi; ` +
+	`done < <(awk 'BEGIN { p = ENVIRON["COI_P"]; n = length(p) } ` +
+	`{ m = $5; gsub(/\\040/, " ", m); gsub(/\\011/, "\t", m); gsub(/\\012/, "\n", m); gsub(/\\134/, "\\", m); ` +
+	`if (m == p) print "="; else if (substr(m, 1, n + 1) == p "/") print m }' /proc/self/mountinfo)`
+
 // healCmd is the command of healExistingCmd and, with warn, healOrWarnCmd.
 func healCmd(path, homeDir, mode string, warn bool) string {
 	if path == "" {
@@ -122,7 +138,8 @@ func healCmd(path, homeDir, mode string, warn bool) string {
 	p := shellEscape(path)
 	var fix []string
 	if homeDir != "/root" {
-		fix = append(fix, fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, p))
+		// chown -h: a symlink in the tree is changed itself, never followed.
+		fix = append(fix, fmt.Sprintf(`find %s "${__coi_prune[@]}" -exec chown -h %d:%d {} +`, p, container.CodeUID, container.CodeUID))
 	}
 	if mode != "" {
 		fix = append(fix, fmt.Sprintf("chmod %s %s", shellEscape(mode), p))
@@ -130,11 +147,11 @@ func healCmd(path, homeDir, mode string, warn bool) string {
 	if len(fix) == 0 {
 		return ""
 	}
+	run := strings.Join(fix, " && ")
 	if warn {
-		return fmt.Sprintf("if [ -e %s ]; then { %s; } 2>/dev/null || echo %s; fi",
-			p, strings.Join(fix, " && "), shellEscape(healFailedMarker+path))
+		run = fmt.Sprintf("{ %s; } 2>/dev/null || echo %s", run, shellEscape(healFailedMarker+path))
 	}
-	return fmt.Sprintf("if [ -e %s ]; then %s; fi", p, strings.Join(fix, " && "))
+	return fmt.Sprintf("if [ -e %[1]s ]; then export COI_P=%[1]s; %[2]s; if [ $__coi_root = 0 ]; then %[3]s; fi; fi", p, healMountScan, run)
 }
 
 // healFailures returns the paths healOrWarnCmd reported in out.

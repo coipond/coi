@@ -46,7 +46,6 @@ type ContainerFiles interface {
 	PushDirectory(localPath, containerPath string) error
 	PushDirectoryWithOwner(localPath, containerPath string, uid, gid int) error
 	Chown(path string, uid, gid int) error
-	ChownPaths(paths []string, uid, gid int) error
 	DirExists(path string) (bool, error)
 	FileExists(path string) (bool, error)
 	CreateFile(containerPath, content string) error

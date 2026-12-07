@@ -970,8 +970,9 @@ func TestGrantsRender_NoWorkspaceDevice(t *testing.T) {
 	}
 }
 
-// restoreFake pushes fine but can fail the chown that follows. It records
-// the owner of each push and chown.
+// restoreFake pushes fine, has no mounts, but can fail the ownership fix
+// (healExistingCmd) that follows. It records the owner of each push and the
+// path of each fix.
 type restoreFake struct {
 	container.ContainerManager
 	chownErr error
@@ -983,9 +984,15 @@ func (f *restoreFake) PushDirectoryWithOwner(_, dest string, uid, gid int) error
 	return nil
 }
 
-func (f *restoreFake) Chown(path string, uid, gid int) error {
-	f.owners = append(f.owners, fmt.Sprintf("chown %s %d:%d", path, uid, gid))
-	return f.chownErr
+func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+	if _, rest, ok := strings.Cut(cmd, "export COI_P='"); ok {
+		path, _, _ := strings.Cut(rest, "'")
+		f.owners = append(f.owners, "heal "+path)
+	}
+	if strings.Contains(cmd, "chown") {
+		return "", f.chownErr
+	}
+	return "", nil
 }
 
 // A restored config dir is the session user's, under /root too: never the
@@ -1000,8 +1007,8 @@ func TestRestoreSessionData_OwnedBySessionUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	for home, want := range map[string][]string{
-		"/home/code": {"push /home/code/.claude 1000:1000", "chown /home/code/.claude 1000:1000"},
-		"/root":      {"push /root/.claude 0:0", "chown /root/.claude 0:0"},
+		"/home/code": {"push /home/code/.claude 1000:1000", "heal /home/code/.claude"},
+		"/root":      {"push /root/.claude 0:0"},
 	} {
 		f := &restoreFake{}
 		if _, err := restoreSessionData(f, "abc", home, sessions, claude, func(string) {}); err != nil {
