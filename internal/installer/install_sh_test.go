@@ -1244,6 +1244,53 @@ STUB
 	}
 }
 
+// check_incus: an Incus at or above the 6.1 minimum but below 7.6 gets a
+// recommendation note with the upgrade hint and the installer continues; 7.6+
+// gets none.
+func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
+	script := installShPath(t)
+	run := func(version string) (string, string, int) {
+		snippet := `
+			tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+			cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1 $2" = "incus version" ] && printf 'Client version: %s\nServer version: %s\n' "$INCUS_VER" "$INCUS_VER"
+exit 0
+STUB
+			chmod +x "$tmpdir/sudo"
+			export PATH="$tmpdir:$PATH"
+			source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+			check_incus
+			echo "===RC=$?==="
+		`
+		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "INCUS_VER="+version)
+	}
+
+	for _, version := range []string{"6.1", "7.5.1"} {
+		out, stderr, code := run(version)
+		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
+		}
+		if !strings.Contains(out, "Incus "+version+" works, but 7.6 or newer is recommended (security fixes)") {
+			t.Errorf("%s: expected the recommendation note; out:\n%s", version, out)
+		}
+		if !strings.Contains(out, "https://github.com/zabbly/incus") {
+			t.Errorf("%s: expected the upgrade hint; out:\n%s", version, out)
+		}
+	}
+
+	for _, version := range []string{"7.6.0", "8.0"} {
+		out, stderr, code := run(version)
+		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
+		}
+		if strings.Contains(out, "recommended") {
+			t.Errorf("%s: no recommendation note expected; out:\n%s", version, out)
+		}
+	}
+}
+
 // check_group: with consent (COI_ASSUME_YES in non-interactive), a user not in
 // the group is added via usermod; declining prints the manual instruction.
 func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
@@ -1514,5 +1561,133 @@ func TestInstallSh_InstallSudoersDropin_FindsVisudoOffPath(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(script); !strings.Contains(string(b), "visudo not found") {
 		t.Error("install.sh must report a missing visudo distinctly")
+	}
+}
+
+// download_binary checks the binary against the release checksums.txt and
+// installs it only on a match; a mismatch, a missing checksums.txt, no line for
+// the asset, a failed binary download or no hash tool stops the install with
+// its own error. PATH holds only the tools each case names, so the shasum
+// fallback and the wget branch of download_file run too.
+func TestInstallSh_DownloadBinary_VerifiesChecksum(t *testing.T) {
+	script := installShPath(t)
+	const (
+		zeros     = "0000000000000000000000000000000000000000000000000000000000000000"
+		goodLine  = "$(sha256sum < \"$RELEASE_DIR/coi-linux-amd64\" | cut -d' ' -f1)  coi-linux-amd64"
+		releaseDL = "https://github.com/coipond/coi/releases/latest/download/"
+	)
+	tests := []struct {
+		name      string
+		tools     string // download and hash tools on PATH
+		checksums string // checksums.txt line; empty: no checksums.txt
+		noBinary  bool
+		wantOK    bool
+		wantMsg   string
+	}{
+		{name: "match", tools: "curl sha256sum", checksums: goodLine, wantOK: true},
+		{
+			name: "mismatch", tools: "curl sha256sum", checksums: zeros + "  coi-linux-amd64",
+			wantMsg: "Checksum mismatch for coi-linux-amd64",
+		},
+		{
+			name: "no line for asset", tools: "curl sha256sum", checksums: zeros + "  coi-linux-arm64",
+			wantMsg: "No checksum for coi-linux-amd64 in checksums.txt",
+		},
+		{
+			name: "missing checksums.txt", tools: "curl sha256sum",
+			wantMsg: "Could not download " + releaseDL + "checksums.txt",
+		},
+		{
+			name: "binary download fails", tools: "curl sha256sum", checksums: goodLine, noBinary: true,
+			wantMsg: "Could not download " + releaseDL + "coi-linux-amd64",
+		},
+		{name: "shasum fallback match", tools: "curl shasum", checksums: goodLine, wantOK: true},
+		{
+			name: "no hash tool", tools: "curl", checksums: goodLine,
+			wantMsg: "Neither sha256sum nor shasum found",
+		},
+		{name: "wget match", tools: "wget sha256sum", checksums: goodLine, wantOK: true},
+		{
+			name: "wget missing checksums.txt", tools: "wget sha256sum",
+			wantMsg: "Could not download " + releaseDL + "checksums.txt",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			setup := ""
+			if tt.checksums != "" {
+				setup += `echo "` + tt.checksums + `" > "$RELEASE_DIR/checksums.txt"` + "\n"
+			}
+			if tt.noBinary {
+				setup += `rm "$RELEASE_DIR/coi-linux-amd64"` + "\n"
+			}
+			snippet := `
+		export RELEASE_DIR="` + dir + `/release" INSTALL_DIR="` + dir + `/bin"
+		fake="` + dir + `/fake"
+		mkdir -p "$RELEASE_DIR" "$INSTALL_DIR" "$fake"
+		echo "coi binary" > "$RELEASE_DIR/coi-linux-amd64"
+		` + setup + `
+		for tool in mktemp rm chmod cp; do ln -s "$(command -v $tool)" "$fake/$tool"; done
+		# curl and wget shims: serve release assets from RELEASE_DIR by URL
+		# basename.
+		cat > "$fake/fetch" <<'STUB'
+#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|-O) dest="$2"; shift 2 ;;
+    -*) shift ;;
+    *)  url="$1"; shift ;;
+  esac
+done
+[ -f "$RELEASE_DIR/${url##*/}" ] || exit 22
+cp "$RELEASE_DIR/${url##*/}" "$dest"
+STUB
+		chmod +x "$fake/fetch"
+		for tool in ` + tt.tools + `; do
+			case "$tool" in
+				curl|wget) ln -s "$fake/fetch" "$fake/$tool" ;;
+				sha256sum) ln -s "$(command -v sha256sum)" "$fake/sha256sum" ;;
+				shasum)
+					printf '#!/bin/bash\n[ "$1 $2" = "-a 256" ] || exit 2\nexec %s "$3"\n' \
+						"$(command -v sha256sum)" > "$fake/shasum"
+					chmod +x "$fake/shasum" ;;
+			esac
+		done
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		grant_immutable_capability() { :; }
+		OS=linux ARCH=amd64
+		PATH="$fake"
+		download_binary
+		echo "===DONE==="
+	`
+			out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+			_, statErr := os.Stat(filepath.Join(dir, "bin", "coi"))
+			if tt.wantOK {
+				if code != 0 || !strings.Contains(out, "Checksum verified") ||
+					!strings.Contains(out, "===DONE===") || statErr != nil {
+					t.Errorf("expected verified install; exit %d, stat %v; out:\n%s", code, statErr, out)
+				}
+				return
+			}
+			if !strings.Contains(out, tt.wantMsg) {
+				t.Errorf("expected %q; out:\n%s", tt.wantMsg, out)
+			}
+			if code == 0 || strings.Contains(out, "===DONE===") {
+				t.Errorf("expected install to stop; exit %d; out:\n%s", code, out)
+			}
+			if statErr == nil {
+				t.Errorf("binary installed despite failed verification; out:\n%s", out)
+			}
+			// A raw shell error means the install stopped later than its own exit.
+			if stderr != "" {
+				t.Errorf("expected no stderr; got:\n%s", stderr)
+			}
+			for _, other := range []string{"Checksum mismatch", "No checksum for", "Could not download", "Neither sha256sum", "Checksum verified"} {
+				if !strings.HasPrefix(tt.wantMsg, other) && strings.Contains(out, other) {
+					t.Errorf("unexpected %q after %q; out:\n%s", other, tt.wantMsg, out)
+				}
+			}
+		})
 	}
 }

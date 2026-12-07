@@ -26,6 +26,7 @@ JSON_COMMANDS = [
     ["snapshot", "list"],
     ["validate", "profile"],
     ["health"],
+    ["df"],
 ]
 
 

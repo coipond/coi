@@ -91,7 +91,7 @@ func evaluateIncusVersion(versionOutput string) HealthCheck {
 		return HealthCheck{
 			Name:   "incus",
 			Status: StatusOK,
-			Message: fmt.Sprintf("Running (version %s) — works, but %d.%d+ is recommended; distribution lag means older Incus may miss container-isolation fixes (https://github.com/zabbly/incus)",
+			Message: fmt.Sprintf("Running (version %s) — works, but %d.%d+ is recommended; older Incus lacks security fixes (https://github.com/zabbly/incus)",
 				versionStr, container.RecommendedIncusVersionMajor, container.RecommendedIncusVersionMinor),
 			Details: map[string]interface{}{
 				"version":     versionStr,

@@ -177,7 +177,7 @@ var superviseCmd = &cobra.Command{
 	Use:    "supervise",
 	Short:  "Run a session's monitoring and runtime limit until its container stops (internal)",
 	Hidden: true,
-	Args:   cobra.NoArgs,
+	Args:   usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return runSupervisor(superviseStatePath)
 	},

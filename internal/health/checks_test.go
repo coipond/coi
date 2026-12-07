@@ -482,16 +482,19 @@ func TestCheckIncusStoragePools_UnknownPoolIsMissing(t *testing.T) {
 }
 
 func TestEvaluateIncusVersion_BelowRecommendedStaysOK(t *testing.T) {
-	result := evaluateIncusVersion("Client version: 7.4\nServer version: 7.4")
+	result := evaluateIncusVersion("Client version: 7.5\nServer version: 7.5")
 	if result.Status != StatusOK {
 		t.Fatalf("status = %s, want ok: %s", result.Status, result.Message)
 	}
-	if !strings.Contains(result.Message, "7.5+ is recommended") {
-		t.Errorf("message should recommend 7.5+, got %q", result.Message)
+	if !strings.Contains(result.Message, "7.6+ is recommended") {
+		t.Errorf("message should recommend 7.6+, got %q", result.Message)
+	}
+	if !strings.Contains(result.Message, "security fixes") {
+		t.Errorf("message should name the security fixes, got %q", result.Message)
 	}
 
-	result = evaluateIncusVersion("Server version: 7.5.1")
+	result = evaluateIncusVersion("Server version: 7.6.0")
 	if result.Status != StatusOK || strings.Contains(result.Message, "recommended") {
-		t.Errorf("7.5.1 should pass without a note, got %s: %s", result.Status, result.Message)
+		t.Errorf("7.6.0 should pass without a note, got %s: %s", result.Status, result.Message)
 	}
 }

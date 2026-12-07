@@ -387,6 +387,7 @@ func init() {
 	rootCmd.AddCommand(containerCmd) // New: coi container <subcommand>
 	rootCmd.AddCommand(fileCmd)      // New: coi file <subcommand>
 	rootCmd.AddCommand(cleanCmd)
+	rootCmd.AddCommand(dfCmd)
 	rootCmd.AddCommand(killCmd)
 	rootCmd.AddCommand(hostsCmd) // coi hosts <add|list|remove> (#605)
 	rootCmd.AddCommand(persistCmd)
@@ -407,6 +408,17 @@ func init() {
 	rootCmd.AddCommand(monitorCmd)
 	rootCmd.AddCommand(topCmd)
 	rootCmd.AddCommand(superviseCmd) // hidden: runs a shell session's monitoring + runtime limit
+
+	// cobra's own completion commands validate their arguments too: added here
+	// rather than at Execute so their errors exit ExitUsage as well.
+	rootCmd.InitDefaultCompletionCmd()
+	if completionCmd, _, err := rootCmd.Find([]string{"completion"}); err == nil {
+		for _, cmd := range append(completionCmd.Commands(), completionCmd) {
+			if cmd.Args != nil {
+				cmd.Args = usageArgs(cmd.Args)
+			}
+		}
+	}
 }
 
 var versionCmd = &cobra.Command{

@@ -624,16 +624,17 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	return nil
 }
 
-// fallbackPullStallTimeout is how long the file pull fallback of a session
-// save may make no progress before it skips the entry it is stuck on, so a
-// container-planted FIFO cannot hang the host-side coi.
-var fallbackPullStallTimeout = 15 * time.Second
+// containerPullStallTimeout is how long the file pull fallback of a session
+// save, or a tool data copy (copyContainerDataDir), may make no progress
+// before it skips the entry it is stuck on, so a FIFO in the container dir
+// cannot hang the host-side coi.
+var containerPullStallTimeout = 15 * time.Second
 
 // pullConfigDir is the file pull fallback of a session save. It prefers the
 // bounded pull that skips special files (see PullDirectoryBounded).
 func pullConfigDir(mgr container.ContainerManager, stateDir, stagingDir string, logger, debug func(string)) error {
 	if bp, ok := mgr.(boundedPuller); ok {
-		return bp.PullDirectoryBounded(stateDir, stagingDir, fallbackPullStallTimeout, debug, func(msg string) {
+		return bp.PullDirectoryBounded(stateDir, stagingDir, containerPullStallTimeout, debug, func(msg string) {
 			logger("Warning: " + msg)
 		})
 	}

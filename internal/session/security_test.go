@@ -50,12 +50,31 @@ func TestPathToDeviceName_DefaultsUnique(t *testing.T) {
 	}
 }
 
+// Paths that differ only in a dot or in "-" against "/" get different device
+// names, and a path shaped like a hashed name does not take that name.
+func TestPathToDeviceName_CollisionPairs(t *testing.T) {
+	hashOfDotted := strings.TrimPrefix(hashedDeviceName("x.y"), protectDevicePrefix)
+	pairs := [][2]string{
+		{"ab", "a.b"},
+		{"a-b", "a/b"},
+		{"a-b/c", "a/b-c"},
+		{"a/b/c", "a-b/c"},
+		{"x.y", hashOfDotted},
+	}
+	for _, p := range pairs {
+		a, b := pathToDeviceName(p[0]), pathToDeviceName(p[1])
+		if a == b {
+			t.Errorf("pathToDeviceName(%q) and (%q) collide: %q", p[0], p[1], a)
+		}
+	}
+}
+
 func TestPathToDeviceName_IncusValidity(t *testing.T) {
 	// Incus 7.6 IsDeviceName (IsAPIName plus the charset), capped at the 6.x
 	// limit of 63 characters.
 	valid := regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 	unchanged := map[string]string{
-		"Src_Dir2/Build-9":      "protect-Src_Dir2-Build-9",
+		"Src_Dir2/Build9":       "protect-Src_Dir2-Build9",
 		strings.Repeat("x", 55): "protect-" + strings.Repeat("x", 55),
 	}
 	for p, want := range unchanged {
@@ -74,6 +93,7 @@ func TestPathToDeviceName_IncusValidity(t *testing.T) {
 		"a[b",
 		"__pycache__",
 		"build-",
+		"Src_Dir2/Build-9",
 		strings.Repeat("x", 56),
 	}
 	seen := map[string]string{}
@@ -1407,6 +1427,74 @@ func TestApplySessionSecurity_MountFailureAbortsStart(t *testing.T) {
 	}
 	if !slices.Contains(f.mounted(), "/workspace/.git/config") {
 		t.Errorf(".git/config skipped after the .git/hooks failure, mounted %v", f.mounted())
+	}
+}
+
+// The startup log counts the protected paths instead of listing them.
+func TestApplySessionSecurity_LogsProtectedPathCounts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	for _, d := range []string{".vscode", ".husky"} {
+		if err := os.Mkdir(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	common := t.TempDir()
+	if err := os.Mkdir(filepath.Join(common, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode", ".husky"}
+
+	if _, _, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, &GitWorktreeLayout{CommonDir: common}, false, "c1", NestedGitScan{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(logged, "Protected paths (mounted read-only): 2") {
+		t.Errorf("no protected path count in %q", logged)
+	}
+	commonLine := regexp.MustCompile(`^Protected git common-dir paths \(read-only\): \d+$`)
+	if !slices.ContainsFunc(logged, commonLine.MatchString) {
+		t.Errorf("no common-dir path count in %q", logged)
+	}
+	for _, l := range logged {
+		if strings.Contains(l, ".vscode") || strings.Contains(l, common) {
+			t.Errorf("startup log lists a path: %q", l)
+		}
+	}
+}
+
+// The host-immutable startup line counts the paths instead of listing them.
+func TestApplySessionSecurity_LogsImmutablePathCount(t *testing.T) {
+	skipUnlessImmutableCapable(t)
+	t.Setenv("HOME", t.TempDir())
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() string { return manifestTmp }
+	ws := t.TempDir()
+	for _, d := range []string{".vscode", ".husky"} {
+		if err := os.Mkdir(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logged []string
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode", ".husky"}
+	opts.Security.HostImmutable = true
+
+	_, hasImmutable, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, nil, false, "immutable-count", NestedGitScan{})
+	t.Cleanup(func() { RemoveImmutable("immutable-count", func(string) {}) })
+	if err != nil || !hasImmutable {
+		t.Fatalf("applySessionSecurity: immutable %v, err %v", hasImmutable, err)
+	}
+	if !slices.Contains(logged, "Host-side immutable protection applied: 2") {
+		t.Errorf("no immutable path count in %q", logged)
+	}
+	for _, l := range logged {
+		if strings.Contains(l, ".vscode") {
+			t.Errorf("startup log lists a path: %q", l)
+		}
 	}
 }
 

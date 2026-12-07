@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"io"
 	"maps"
 	"strings"
 	"testing"
@@ -23,12 +24,19 @@ type fakeDiscoveryManager struct {
 	argv  []string
 	opts  container.ExecCommandOptions
 
-	// execCommands records ExecCommand calls (the tmux prep script); each
-	// one reports a newly created tmux session.
+	// execCommands records ExecCommand calls (the tmux prep script, followed
+	// by its stdin); each one reports a newly created tmux session.
 	execCommands []string
 }
 
-func (f *fakeDiscoveryManager) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+func (f *fakeDiscoveryManager) ExecCommand(cmd string, opts container.ExecCommandOptions) (string, error) {
+	if opts.Stdin != nil {
+		in, err := io.ReadAll(opts.Stdin)
+		if err != nil {
+			return "", err
+		}
+		cmd += string(in)
+	}
 	f.execCommands = append(f.execCommands, cmd)
 	return tmuxPrepCreated + "\n", nil
 }

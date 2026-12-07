@@ -48,7 +48,7 @@ Examples:
 
   # Ruby / Rails — shell out without needing a JSON Schema library:
   result = JSON.parse(` + "`coi validate profile #{Shellwords.escape(path)} --format json`" + `)`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		format, _ := cmd.Flags().GetString("format")

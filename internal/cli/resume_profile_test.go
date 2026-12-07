@@ -92,7 +92,7 @@ func TestResolveResumeAndProfile_AliasProfileBeatsResume(t *testing.T) {
 // replaces it, so nothing from the default leaks into the resumed session.
 func TestResolveResumeAndProfile_ResumeProfileReplacesDefault(t *testing.T) {
 	a, cmd, sessionsDir := newResumeTestApp(t, "work")
-	baseImage := a.cfg.Container.Image
+	baseImage, baseMemory := a.cfg.Container.Image, a.cfg.Limits.Memory.Limit
 	if err := cmd.Flags().Set("resume", "sess1"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestResolveResumeAndProfile_ResumeProfileReplacesDefault(t *testing.T) {
 	if _, _, err := a.resolveResumeAndProfile(cmd, sessionsDir, "/ws"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	assertProfileApplied(t, a, "resumed", baseImage, "2", "")
+	assertProfileApplied(t, a, "resumed", baseImage, "2", baseMemory)
 }
 
 // An explicit --profile wins over the resumed session's profile.
@@ -127,7 +127,7 @@ func TestResolveResumeAndProfile_ExplicitProfileBeatsResume(t *testing.T) {
 // applies.
 func TestResolveResumeAndProfile_ResumeProfileAlone(t *testing.T) {
 	a, cmd, sessionsDir := newResumeTestApp(t, "")
-	baseImage := a.cfg.Container.Image
+	baseImage, baseMemory := a.cfg.Container.Image, a.cfg.Limits.Memory.Limit
 	if err := cmd.Flags().Set("resume", "sess1"); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestResolveResumeAndProfile_ResumeProfileAlone(t *testing.T) {
 	if _, _, err := a.resolveResumeAndProfile(cmd, sessionsDir, "/ws"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	assertProfileApplied(t, a, "resumed", baseImage, "2", "")
+	assertProfileApplied(t, a, "resumed", baseImage, "2", baseMemory)
 }
 
 // A new session (no resume) still gets [defaults] profile.
@@ -156,7 +156,7 @@ func TestResolveResumeAndProfile_DefaultWithoutResume(t *testing.T) {
 // then applies the found session's profile instead of the default.
 func TestResolveResumeAndProfile_AutoResumeUsesDefaultSessionName(t *testing.T) {
 	a, cmd, sessionsDir := newResumeTestApp(t, "named")
-	baseImage := a.cfg.Container.Image
+	baseImage, baseMemory := a.cfg.Container.Image, a.cfg.Limits.Memory.Limit
 	var named config.ProfileConfig
 	named.Container.SessionName = "team"
 	named.Container.Image = "coi-named"
@@ -177,7 +177,7 @@ func TestResolveResumeAndProfile_AutoResumeUsesDefaultSessionName(t *testing.T) 
 	if resumeID != "sess-team" {
 		t.Errorf("resumeID = %q, want the session saved under session_name %q", resumeID, "team")
 	}
-	assertProfileApplied(t, a, "resumed", baseImage, "2", "")
+	assertProfileApplied(t, a, "resumed", baseImage, "2", baseMemory)
 }
 
 // Resuming a session whose save was killed after moving the previous copy
