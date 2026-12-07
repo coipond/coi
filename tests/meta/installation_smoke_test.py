@@ -209,7 +209,7 @@ def test_full_installation_process(meta_container, coi_binary):
         GO_VERSION="$(wget -qO- https://go.dev/VERSION?m=text | head -1 | sed 's/^go//')"
         case "$GO_VERSION" in
             [0-9]*) : ;;                 # looks like a version
-            *) GO_VERSION="1.26.10" ;;   # fallback if the lookup failed
+            *) GO_VERSION="1.27.4" ;;    # fallback if the lookup failed
         esac
         echo "Installing Go ${GO_VERSION}"
         wget -q https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz
