@@ -27,7 +27,7 @@ Examples:
   coi freeze myproject         # Freeze a container by alias
   coi freeze                   # Freeze this workspace's running container
   coi freeze --slot=2          # Freeze slot 2 of this workspace`,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: app.freezeCommand,
 }
 
