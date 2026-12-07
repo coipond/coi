@@ -135,6 +135,11 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 		}
 		st.result.NetworkManager = network.NewManager(st.opts.Network.Config, st.result.Logger)
 		if err := st.result.NetworkManager.SetupForContainer(ctx, st.result.ContainerName); err != nil {
+			if st.opts.Network.Config.Mode == config.NetworkModeOpen {
+				// Open mode's boot block is best effort, so it may not hold
+				// the container (block_metadata_endpoint without usable nft).
+				return nil, st.stopOpenUnisolated(err)
+			}
 			return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 		}
 		for _, w := range network.AllowlistPrivateWarnings(st.opts.Network.Config) {
@@ -142,4 +147,20 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 		}
 	}
 	return nil, nil
+}
+
+// stopOpenUnisolated stops a container whose open-mode setup failed, removes
+// its boot block and returns the error to report.
+func (st *setupState) stopOpenUnisolated(setupErr error) error {
+	name := st.result.ContainerName
+	if err := st.result.Manager.Stop(true); err != nil {
+		return fmt.Errorf("failed to setup network isolation (%w), and failed to stop the container: %v", setupErr, err)
+	}
+	// Without usable nft no boot block went in.
+	if network.NftUsable(st.opts.Network.Config) {
+		if err := network.RemoveBootBlockRule(name); err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: failed to remove boot block rule for %s: %v", name, err))
+		}
+	}
+	return fmt.Errorf("failed to setup network isolation, container stopped: %w", setupErr)
 }
