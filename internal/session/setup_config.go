@@ -309,6 +309,11 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		return fmt.Errorf("no saved session data found for %s", resumeID)
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
+	// A memory path, or a path below one, may be a user mount (#1232).
+	mounts, err := guestMountPoints(mgr, dir)
+	if err != nil {
+		logger(fmt.Sprintf("Warning: Could not read the container's mounts: %v", err))
+	}
 	restored := 0
 	for _, p := range tmp.MemoryPaths() {
 		src := filepath.Join(saved, p)
@@ -317,9 +322,12 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 			continue
 		}
 		dest := filepath.Join(dir, p)
-		if info.IsDir() {
-			err = mgr.PushDirectory(src, dest)
-		} else {
+		switch {
+		case info.IsDir():
+			err = pushSkippingMounts(mgr, src, dest, mounts)
+		case isMountPoint(dest, mounts):
+			continue
+		default:
 			err = mgr.PushFile(src, dest)
 		}
 		if err != nil {
@@ -439,7 +447,10 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 			merged = mergedStateConfig(tcf, stateConfigPath, sandboxSettings, logger)
 		}
 		if err := pushMergedHostFile(mgr, stateConfigPath, stateJsonDest, homeDir, merged, logger); err != nil {
-			return copied, fmt.Errorf("failed to copy %s: %w", stateConfigFilename, err)
+			// e.g. ~/.claude.json mounted read-only: the rest of the config is
+			// in, so this is a warning for the one file, as on resume.
+			logger(fmt.Sprintf("Warning: Failed to copy %s: %v", stateConfigFilename, err))
+			return copied, nil
 		}
 		logger(fmt.Sprintf("%s copied to %s", stateConfigFilename, stateJsonDest))
 		copied = append(copied, stateFile)

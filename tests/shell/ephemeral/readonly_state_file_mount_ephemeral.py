@@ -6,7 +6,8 @@ file mounted read-only that chown fails with EROFS and aborts setup before
 anything is copied: the container starts without .credentials.json,
 settings.json or the host CLAUDE.md (#1232).
 
-Expected: everything but the mounted file is still seeded.
+Expected: everything but the mounted file is still seeded, and the mounted
+file is a warning for that file, not a failed tool config setup.
 """
 
 from support.helpers import start_background_shell, write_trusted_coi_config
@@ -43,4 +44,5 @@ readonly = true
     code, out = read_in(coi_binary, container_name, STATE)
     assert code == 0 and STATE_MARKER in out, f"mounted .claude.json should be the host's: {out}"
 
+    assert "Failed to setup claude config" not in output, output
     assert_claude_config_seeded(coi_binary, container_name, output, skip=(STATE,))
