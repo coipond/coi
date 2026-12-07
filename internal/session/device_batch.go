@@ -8,7 +8,8 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
-// deviceBatch defers a STOPPED reused container's disk device changes and
+// deviceBatch defers the disk device changes of a container that is not
+// running (a stopped reused one, or a fresh one before its first start) and
 // applies them in one Incus update at Flush, instead of one `incus config
 // device remove`/`add` per device. A reuse with a new workspace source (every
 // CoiPond run gets its own workspace directory) replaces the workspace, every
@@ -45,6 +46,31 @@ func newDeviceBatch(mgr container.ContainerManager, logger func(string)) *device
 	}
 	b.mounter, _ = mgr.(diskBatchMounter)
 	return b
+}
+
+// MountBatched runs mount against a deviceBatch over mgr, then applies the
+// devices it queued with Flush. mgr's container must not be running.
+func MountBatched(mgr container.ContainerManager, logger func(string), mount func(container.ContainerManager) error) error {
+	batch := newDeviceBatch(mgr, logger)
+	if err := mount(batch); err != nil {
+		return err
+	}
+	return batch.Flush()
+}
+
+// deviceFlusher is a device API that queues disk device changes until Flush
+// (deviceBatch).
+type deviceFlusher interface {
+	Flush() error
+}
+
+// FlushDevices applies the disk device changes mgr queued, when mgr queues
+// them; otherwise it does nothing.
+func FlushDevices(mgr container.ContainerDevices) error {
+	if f, ok := mgr.(deviceFlusher); ok {
+		return f.Flush()
+	}
+	return nil
 }
 
 // MountDisk queues a disk device; a queued device of the same name is

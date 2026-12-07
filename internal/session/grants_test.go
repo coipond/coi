@@ -11,7 +11,6 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -968,14 +967,20 @@ func TestGrantsRender_NoWorkspaceDevice(t *testing.T) {
 	}
 }
 
-// restoreFake pushes fine but can fail the chown that follows.
+// restoreFake pushes fine, has no mounts, but can fail the ownership fix
+// (healExistingCmd) that follows.
 type restoreFake struct {
 	container.ContainerManager
 	chownErr error
 }
 
 func (f *restoreFake) PushDirectory(string, string) error { return nil }
-func (f *restoreFake) Chown(string, int, int) error       { return f.chownErr }
+func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+	if strings.Contains(cmd, "chown") {
+		return "", f.chownErr
+	}
+	return "", nil
+}
 
 // A restore whose push landed but whose chown failed still put the saved
 // files in the container, so it reports them as pushed.
@@ -1051,31 +1056,5 @@ func TestBuildGrants_FallbackWorktreeProtections(t *testing.T) {
 	}
 	if strings.Contains(got, "git internals of") {
 		t.Errorf("fallback still summarizes: %v", g.Protected)
-	}
-}
-
-// fakeMetadataManager is a network manager reporting whether open mode's
-// metadata block was left unenforced.
-type fakeMetadataManager struct {
-	network.NetworkManager
-	unenforced bool
-}
-
-func (f fakeMetadataManager) MetadataUnenforced() bool { return f.unenforced }
-
-// The report claims the open-mode metadata block only when it is enforced.
-func TestBuildGrants_OpenMetadataUnenforced(t *testing.T) {
-	for _, unenforced := range []bool{false, true} {
-		st := &setupState{
-			opts: SetupOptions{Network: NetworkOptions{Config: &config.NetworkConfig{
-				Mode:                  config.NetworkModeOpen,
-				BlockMetadataEndpoint: boolPtr(true),
-			}}},
-			result:      &SetupResult{Manager: &fakeGrantsManager{}, NetworkManager: fakeMetadataManager{unenforced: unenforced}},
-			contextInfo: tool.ContextInfo{WorkspacePath: "/workspace", NetworkMode: "open"},
-		}
-		if got := buildGrants(st).Network.MetadataBlock; got == unenforced {
-			t.Errorf("unenforced=%v: MetadataBlock = %v", unenforced, got)
-		}
 	}
 }

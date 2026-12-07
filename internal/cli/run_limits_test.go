@@ -23,7 +23,8 @@ const refuseNICCase = `  *"eth0 security"*) echo "Error: refused" >&2; exit 1 ;;
 `
 
 // fakeIncusCases is fakeStoppedIncus with the container's status (none when
-// empty) and extra shell `case` lines tried first.
+// empty) and extra shell `case` lines tried first. It answers the instance
+// GET of a batched device add.
 func fakeIncusCases(t *testing.T, name, configYAML, status, cases string) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -37,6 +38,7 @@ case "$*" in
 ` + cases + `  *"config show "*` + name + `) cat ` + filepath.Join(dir, "config.yaml") + ` ;;
   *"list "*"--columns=ns"*) [ -n "` + status + `" ] && echo "` + name + `,` + status + `" ;;
   *"list "*"--columns=n"*) [ -n "` + status + `" ] && echo "` + name + `" ;;
+  *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
 esac
 exit 0
 `

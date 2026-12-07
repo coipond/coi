@@ -139,8 +139,8 @@ func TestApplyOpenRules_Learn(t *testing.T) {
 	t.Run("new", func(t *testing.T) {
 		logPath := fakeNftSudo(t, "", "")
 		m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeLearn, BlockMetadataEndpoint: &off}, logger.NewDiscard())
-		if !m.applyOpenRules(ip) {
-			t.Fatal("applyOpenRules failed")
+		if err := m.applyOpenRules(ip); err != nil {
+			t.Fatalf("applyOpenRules: %v", err)
 		}
 		calls := readCalls(t, logPath)
 		learn := strings.Index(calls, "add @coi_l_10_0_0_5")
@@ -156,8 +156,8 @@ func TestApplyOpenRules_Learn(t *testing.T) {
 		}
 		logPath := fakeNftSudo(t, "table ip coi {\n\tchain forward { # handle 1\n"+b.String()+"\t}\n}\n", "")
 		m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeLearn, BlockMetadataEndpoint: &off}, logger.NewDiscard())
-		if !m.applyOpenRules(ip) {
-			t.Fatal("applyOpenRules failed")
+		if err := m.applyOpenRules(ip); err != nil {
+			t.Fatalf("applyOpenRules: %v", err)
 		}
 		calls := readCalls(t, logPath)
 		if strings.Contains(calls, "-f -") || !strings.Contains(calls, "flush set ip coi coi_l_10_0_0_5") {

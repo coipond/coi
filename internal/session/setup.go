@@ -733,21 +733,22 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 		opts.Logger(fmt.Sprintf("Adding workspace mount: %s -> %s", opts.WorkspacePath, containerWorkspacePath))
 	}
 	result.ContainerWorkspacePath = containerWorkspacePath
-	if err := result.Manager.MountDisk("workspace", opts.WorkspacePath, containerWorkspacePath, useShift, false); err != nil {
+	batch := newDeviceBatch(result.Manager, opts.Logger)
+	if err := batch.MountDisk("workspace", opts.WorkspacePath, containerWorkspacePath, useShift, false); err != nil {
 		return fmt.Errorf("failed to add workspace device: %w", err)
 	}
 	// Mount the worktree's external git common dir (read-write, at its host path)
 	// so git resolves; its RCE sinks are re-covered read-only after the security
 	// mounts below (issue #533).
 	if worktreeLayout != nil {
-		if err := MountGitWorktreeDirs(result.Manager, worktreeLayout, useShift); err != nil {
+		if err := MountGitWorktreeDirs(batch, worktreeLayout, useShift); err != nil {
 			return fmt.Errorf("failed to mount git worktree dirs: %w", err)
 		}
 		opts.Logger(fmt.Sprintf("Mounted git worktree common dir (read-write): %s", worktreeLayout.CommonDir))
 	}
 
 	// Mount all configured directories
-	if err := setupMounts(result.Manager, opts.MountConfig, useShift, rawIdmapActive, opts.Logger); err != nil {
+	if err := setupMounts(batch, opts.MountConfig, useShift, rawIdmapActive, opts.Logger); err != nil {
 		return err
 	}
 
@@ -756,7 +757,7 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// secret paths — all via applySessionSecurity, the single implementation shared
 	// with the reuse/restart reconcile below (issue #610). Must be added after the
 	// workspace mount for the overlays to layer on top.
-	effectivePaths, hasImmutable, secErr := applySessionSecurity(result.Manager, *opts, containerWorkspacePath, useShift, worktreeLayout, worktreeWritableHooks, containerName, result.nestedGitScan)
+	effectivePaths, hasImmutable, secErr := applySessionSecurity(batch, *opts, containerWorkspacePath, useShift, worktreeLayout, worktreeWritableHooks, containerName, result.nestedGitScan)
 	// Adopt the expanded list as the canonical protected set so downstream
 	// consumers (the SANDBOX_CONTEXT.md "Protected paths" listing built from
 	// opts.Security.ProtectedPaths below) reflect what was actually mounted, including the
@@ -767,6 +768,9 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	}
 	if secErr != nil {
 		return secErr
+	}
+	if err := batch.Flush(); err != nil {
+		return err
 	}
 
 	// Root disk limits before starting; the instance limits rode on init.

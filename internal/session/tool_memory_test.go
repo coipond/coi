@@ -101,6 +101,11 @@ func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOption
 	m.execs = append(m.execs, cmd)
 	m.users = append(m.users, opts.User)
 	m.log = append(m.log, cmd)
+	// A heal command (healExistingCmd) stands for a chown of its path.
+	if _, rest, ok := strings.Cut(cmd, "export COI_P='"); ok {
+		path, _, _ := strings.Cut(rest, "'")
+		m.chowns = append(m.chowns, path)
+	}
 	return m.probe, m.err
 }
 
@@ -319,5 +324,28 @@ func TestPhaseSetupCLIConfig_FreshClearsOnNewSession(t *testing.T) {
 				t.Errorf("context MemoryCleared = %v, want %v", got, c.wantRm)
 			}
 		})
+	}
+}
+
+// A memory path, or a dir below one, that is a mount in the container is left
+// alone; the other memory paths are still restored (#1232).
+func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	for _, d := range []string{"projects/-workspace", "projects/mounted"} {
+		if err := os.MkdirAll(filepath.Join(saved, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{probe: "31 22 0:41 / /home/code/.claude/projects/mounted ro - ext4 /dev/sda1 ro\n" +
+		"32 22 0:41 / /home/code/.claude/history.jsonl ro - ext4 /dev/sda1 ro\n"}
+	if err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {}); err != nil {
+		t.Fatalf("restoreToolMemory: %v", err)
+	}
+	if want := []string{"dir -workspace -> /home/code/.claude/projects/-workspace"}; !reflect.DeepEqual(m.pushed, want) {
+		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
 }

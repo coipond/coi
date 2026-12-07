@@ -51,7 +51,7 @@ func TestSetupCredentials_OneMkdirExec(t *testing.T) {
 	if strings.Contains(calls[0], ".absent-dir") {
 		t.Errorf("call 0 = %q makes the dir of an absent host file", calls[0])
 	}
-	heal := fmt.Sprintf("if [ -e '/home/code/.config/tool/token' ]; then { chown -R %[1]d:%[1]d '/home/code/.config/tool/token' && chmod '0600' '/home/code/.config/tool/token'; } 2>/dev/null || echo 'coi:heal-failed /home/code/.config/tool/token'; fi", container.CodeUID)
+	heal := healFragment("/home/code/.config/tool/token", "0600")
 	if !strings.Contains(calls[0], heal) {
 		t.Errorf("call 0 = %q, want it to fix an existing destination: %q", calls[0], heal)
 	}
@@ -124,8 +124,8 @@ func TestHealExistingCmd(t *testing.T) {
 	if info, _ := os.Stat(existing); info.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %o, want 600", info.Mode().Perm())
 	}
-	if log, _ := os.ReadFile(logPath); string(log) != fmt.Sprintf("-R %[1]d:%[1]d %s\n", container.CodeUID, existing) {
-		t.Errorf("chown calls = %q, want one chown -R of %s", log, existing)
+	if log, _ := os.ReadFile(logPath); string(log) != fmt.Sprintf("-h %[1]d:%[1]d %s\n", container.CodeUID, existing) {
+		t.Errorf("chown calls = %q, want one chown -h of %s", log, existing)
 	}
 	if _, err := os.Stat(missing); err == nil {
 		t.Error("missing path was created")

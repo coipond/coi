@@ -14,7 +14,7 @@
     },
     "block_metadata_endpoint": {
       "type": "boolean",
-      "description": "Block access to cloud instance metadata endpoints (169.254.0.0/16, e.g. 169.254.169.254) in every network mode, also with allow_local_network_access"
+      "description": "Block access to cloud instance metadata endpoints (169.254.0.0/16, e.g. 169.254.169.254) in every network mode, also with allow_local_network_access. Needs nft with passwordless sudo, also in open mode: when coi cannot install the block, the container does not start."
     },
     "allowed_domains": {
       "type": "array",
@@ -36,7 +36,7 @@
     },
     "use_sudo": {
       "type": "boolean",
-      "description": "Whether Coi may invoke sudo for network operations (nft/iptables). Defaults to true. Set false to decline passwordless sudo: restricted/allowlist modes then error out (no silent downgrade) and only \"open\" mode works."
+      "description": "Whether Coi may invoke sudo for network operations (nft/iptables). Defaults to true. Set false to decline passwordless sudo: restricted/allowlist modes then error out (no silent downgrade) and only \"open\" mode with block_metadata_endpoint = false works."
     },
     "hosts": {
       "type": "array",

@@ -130,7 +130,7 @@ func TestSetupCLIConfig_ChownsCreatedConfigDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chown never ran: %v", err)
 	}
-	if want := fmt.Sprintf("%[1]d:%[1]d %[2]s\n-R %[1]d:%[1]d %[2]s\n", container.CodeUID, dir); string(log) != want {
+	if want := fmt.Sprintf("%[1]d:%[1]d %[2]s\n-h %[1]d:%[1]d %[2]s\n", container.CodeUID, dir); string(log) != want {
 		t.Errorf("chown calls = %q, want %q", log, want)
 	}
 }

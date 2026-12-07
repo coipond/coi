@@ -34,9 +34,41 @@ workspace .coi/config.toml cannot turn isolation off):
 
   [network]
   mode = "open"
+  block_metadata_endpoint = false
+
+Open mode blocks the cloud metadata endpoint with nft too, so without nft it
+also needs block_metadata_endpoint = false.
 
 If you have deliberately declined passwordless sudo (use_sudo = false), note
 that restricted/allowlist modes cannot be enforced without it — use open mode.`
+
+// errMetadataNotEnforced is the user-facing error when open mode cannot
+// install the metadata reject of block_metadata_endpoint; %s says why.
+const errMetadataNotEnforced = `cannot block the cloud metadata endpoint (169.254.0.0/16) in open mode: %s
+
+block_metadata_endpoint = true (the default) needs nftables (nft) with
+passwordless sudo, also in open mode, so coi does not start the container.
+
+To fix this:
+  1. Install nftables: sudo apt install nftables
+  2. Configure passwordless sudo for nft (validated with visudo):
+     coi health --fix
+  3. Do not set use_sudo = false
+
+Alternatively, allow the metadata endpoint in trusted config
+(~/.coi/config.toml, or a profile under ~/.coi/profiles; a workspace
+.coi/config.toml cannot turn the block off):
+
+  [network]
+  block_metadata_endpoint = false`
+
+// errNftNotUsable is the errMetadataNotEnforced reason when NftUsable is false.
+const errNftNotUsable = "nft is not usable (not installed, no passwordless sudo for it, or use_sudo = false)"
+
+// metadataNotEnforced returns errMetadataNotEnforced with why.
+func metadataNotEnforced(why string) error {
+	return fmt.Errorf(errMetadataNotEnforced, why)
+}
 
 // Manager provides high-level network isolation management for containers
 type Manager struct {
@@ -118,15 +150,27 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 			m.logger.Println("Network mode: open (no restrictions)")
 		}
 		nftUsable := NftUsable(m.config)
+		if blockMetadata && !nftUsable {
+			return metadataNotEnforced(errNftNotUsable)
+		}
 		// Add ACCEPT rules via nft so traffic flows even when FORWARD policy is DROP
 		if nftUsable {
 			containerIP, err := GetContainerIP(containerName)
 			if err != nil {
+				if blockMetadata {
+					return metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
+				}
 				m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
 			} else {
 				m.containerIP = containerIP
 				m.nft = NewNftManager(containerIP, "")
-				m.metadataBlocked = m.applyOpenRules(containerIP) && blockMetadata
+				if err := m.applyOpenRules(containerIP); err != nil {
+					if blockMetadata {
+						return metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
+					}
+					m.logger.Errorf("Warning: could not add open mode rules: %v", err)
+				}
+				m.metadataBlocked = blockMetadata
 			}
 		} else if m.config.SudoAllowed() && NeedsIptablesFallback() {
 			bridgeName, err := containerNetworkName(containerName)
@@ -141,11 +185,10 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 				}
 			}
 		}
-		if blockMetadata && !m.metadataBlocked {
-			m.logger.Errorf("Warning: block_metadata_endpoint is not enforced in open mode: no nft rules for the container")
-		}
-		// Open mode always lifts the boot block — errors above are non-fatal
-		// and the user has explicitly opted into unrestricted network access.
+		// Open mode lifts the boot block: the errors above that do not return
+		// are non-fatal, as the user has opted into unrestricted network
+		// access. The metadata block's errors return with the boot block in
+		// place.
 		if err := m.applyUserHosts(containerName); err != nil {
 			return err
 		}
@@ -342,11 +385,10 @@ func openModeRuleTexts(ip string, blockMetadata bool) []string {
 	return append(texts, openModeRuleText(ip))
 }
 
-// applyOpenRules installs open mode's rules for ip (openModeCmds) and reports
-// whether they are in place. A reused container whose rules are already
-// exactly those is left untouched; anything else is replaced in one
-// transaction. Non-fatal, like the code it replaces.
-func (m *Manager) applyOpenRules(ip string) bool {
+// applyOpenRules installs open mode's rules for ip (openModeCmds). A reused
+// container whose rules are already exactly those is left untouched; anything
+// else is replaced in one transaction.
+func (m *Manager) applyOpenRules(ip string) error {
 	if err := EnsureBaseRules(); err != nil {
 		m.logger.Errorf("Warning: failed to ensure base rules: %v", err)
 	}
@@ -363,10 +405,10 @@ func (m *Manager) applyOpenRules(ip string) bool {
 			if _, err := runNFTCommand("flush", "set", "ip", "coi", learnSetName(ip)); err != nil {
 				m.logger.Errorf("Warning: could not clear the learn mode set: %v", err)
 			}
-			return true
+			return nil
 		}
 		m.purgeStaleSideStateForIP(ip)
-		return true // already in place (a reused container): nothing to do
+		return nil // already in place (a reused container): nothing to do
 	}
 	if len(rules) > 0 && m.containerName != "" {
 		// Another mode's rules: a running container from an earlier session,
@@ -378,22 +420,11 @@ func (m *Manager) applyOpenRules(ip string) bool {
 		cmds := append(deleteChainRuleCmds("forward", rules), openCmds...)
 		if runNFTScript(cmds) == nil {
 			m.purgeStaleSideStateForIP(ip)
-			return true
+			return nil
 		}
 	}
 	m.purgeStaleRulesForIP(ip)
-	if err := runNFTScript(openCmds); err != nil {
-		m.logger.Errorf("Warning: could not add open mode rules: %v", err)
-		return false
-	}
-	return true
-}
-
-// MetadataUnenforced reports whether SetupForContainer left open mode's
-// block_metadata_endpoint without its reject (no usable nft, no container IP,
-// or the rules failed), so the grants report does not claim the block.
-func (m *Manager) MetadataUnenforced() bool {
-	return m.config.Mode.IsOpen() && config.BoolVal(m.config.BlockMetadataEndpoint) && !m.metadataBlocked
+	return runNFTScript(openCmds)
 }
 
 // ruleTextsEqual reports whether rules are, in order, exactly texts.
