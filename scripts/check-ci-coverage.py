@@ -5,7 +5,8 @@ referenced by at least one group in the CI integration matrix, and that each
 test file holds one test.
 
 Run: python3 scripts/check-ci-coverage.py
-Exit 0 = all covered. Exit 1 = uncovered paths found.
+Exit 0 = all checks pass. Exit 1 = uncovered paths, -k filter drift, or a
+test file with more than one test.
 """
 import ast
 import re

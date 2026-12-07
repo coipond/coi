@@ -16,3 +16,25 @@ def ci_coverage():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def make_repo(tmp_path, ci_coverage):
+    """Return a writer that builds a temp repo for check_one_test_per_file.
+
+    `files` maps a test file path to the number of tests to put in it;
+    `allowed` lists the allow-list lines, or None to write no allow-list.
+    """
+
+    def write(files, allowed):
+        for rel, count in files.items():
+            path = tmp_path / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(f"def test_{i}():\n    pass\n\n\n" for i in range(count)))
+        if allowed is not None:
+            allow_file = tmp_path / ci_coverage.MULTI_TEST_ALLOWLIST
+            allow_file.parent.mkdir(parents=True)
+            allow_file.write_text("# comment\n" + "".join(f"{line}\n" for line in allowed))
+        return tmp_path
+
+    return write
