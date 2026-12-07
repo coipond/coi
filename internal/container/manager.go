@@ -223,6 +223,22 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 	return flush()
 }
 
+// CreatedAt returns when Incus created the container.
+func (m *Manager) CreatedAt() (time.Time, error) {
+	out, err := m.incusQuery("GET", fmt.Sprintf("/1.0/instances/%s?project=%s",
+		url.PathEscape(m.ContainerName), url.QueryEscape(IncusProject)), "")
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to read instance %s: %w", m.ContainerName, err)
+	}
+	var inst struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal([]byte(out), &inst); err != nil {
+		return time.Time{}, fmt.Errorf("failed to parse instance %s: %w", m.ContainerName, err)
+	}
+	return inst.CreatedAt, nil
+}
+
 // incusQuery runs `incus query -X method [--data body] url` and returns stdout.
 // `incus query` rejects --project, so the project goes in the URL.
 func (m *Manager) incusQuery(method, queryURL, body string) (string, error) {

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -809,6 +810,30 @@ def poweroff_and_wait(child, coi_binary, container_name, timeout=60):
             timeout=30,
         )
     return deleted
+
+
+def kill_coi_and_stop_container(child, container_name, timeout=60):
+    """SIGKILL the coi process of child and force-stop its container, so the
+    container is left Stopped with its session data unsaved (as after a host
+    reboot or a killed coi). Return whether it reached STOPPED in timeout."""
+    os.kill(child.pid, signal.SIGKILL)
+    try:
+        child.expect(EOF, timeout=30)
+    except TIMEOUT:
+        pass
+    child.close(force=True)
+    subprocess.run(
+        ["incus", "stop", container_name, "--force"],
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if incus_status(container_name) == "STOPPED":
+            return True
+        time.sleep(1)
+    return False
 
 
 def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.5):

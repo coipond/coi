@@ -29,6 +29,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **`coi shell` saves a stopped leftover container's session before removing it (#1204)** — also without `--resume` or when resuming another session: the leftover's latest turns go to the session that ran in it, of any tool. If that save fails, coi warns, writes the failure to the session log, removes the container and goes on with the launch. A leftover created after the newest save that names it (its own session failed to set up, or was resumed on another slot) is still removed unsaved, with a log line.
 - [Bug Fix] **Environment values reach the tmux session without appearing on any command line** — coi hands the session's variables to tmux in a temporary file only the session user can read, removed after use; the tmux processes in the container no longer list them in their arguments.
 - [Bug Fix] **Ctrl+C or SIGTERM during `coi shell` setup no longer leaves the container behind** — a container the launch created is removed; a persistent one, or a stopped one the launch restarted, is stopped and kept.
 - [Bug Fix] **Session saves and tool data copies stop when the container stops sending data** — the one-stream session save gives up after 15 s without data (or after 30 minutes) and falls back to the file pull, and copying opencode2 plans out of a reused container skips FIFOs, sockets and devices it cannot read instead of waiting on them.
