@@ -23,10 +23,10 @@ from support.helpers import (
     calculate_container_name,
     child_output,
     exit_cli_to_bash,
-    incus_status,
     session_for_container,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_specific_container_deletion,
 )
@@ -72,8 +72,10 @@ def test_failed_save_on_poweroff(coi_binary, cleanup_containers, workspace_dir, 
 
         assert "Failed to save session data" in output, f"the save should fail. Output:\n{output}"
         if keep:
-            status = incus_status(container_name)
-            assert status == "STOPPED", f"container should be kept stopped, got {status!r}"
+            status = wait_for_incus_status(container_name, "STOPPED", timeout=30)
+            assert status == "STOPPED", (
+                f"container should be kept stopped, got {status!r}. Output:\n{output}"
+            )
             assert "Container kept (stopped) - session data could NOT be saved" in output, output
             assert f"coi shell --resume={session_id}" in output, output
             assert f"coi kill {container_name}" in output, output

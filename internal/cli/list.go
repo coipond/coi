@@ -162,6 +162,9 @@ type ContainerInfo struct {
 	// last stopped or froze the container; "" when it did not.
 	StateReason   string
 	StateReasonAt string
+	// DiskUsage is the root disk usage in bytes (state.disk.root.usage); nil
+	// when the storage pool does not report it.
+	DiskUsage *int64
 }
 
 // markOutdatedImages sets ImageOutdated on each container whose image alias
@@ -258,6 +261,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 
 			StateReason:   stateReason,
 			StateReasonAt: stateReasonAt,
+			DiskUsage:     extractRootDiskUsage(c),
 		})
 	}
 
@@ -443,6 +447,20 @@ func extractRootPool(c map[string]interface{}) string {
 	}
 	pool, _ := root["pool"].(string)
 	return pool
+}
+
+// extractRootDiskUsage returns state.disk.root.usage in bytes, or nil when
+// Incus does not report it (e.g. a dir pool without quotas).
+func extractRootDiskUsage(c map[string]interface{}) *int64 {
+	state, _ := c["state"].(map[string]interface{})
+	disk, _ := state["disk"].(map[string]interface{})
+	root, _ := disk["root"].(map[string]interface{})
+	usage, ok := root["usage"].(float64)
+	if !ok {
+		return nil
+	}
+	n := int64(usage)
+	return &n
 }
 
 // poolDeviceName matches the synthetic device suffix of identity-mapped pool

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
 Verify that every test directory and standalone test file under tests/ is
-referenced by at least one group in the CI integration matrix.
+referenced by at least one group in the CI integration matrix, and that each
+test file holds one test.
 
 Run: python3 scripts/check-ci-coverage.py
-Exit 0 = all covered. Exit 1 = uncovered paths found.
+Exit 0 = all checks pass. Exit 1 = uncovered paths, -k filter drift, or a
+test file with more than one test.
 """
+import ast
 import re
 import sys
-import yaml
 from pathlib import Path
 
 # Files/dirs that intentionally live under tests/ but are not test groups.
@@ -17,6 +19,64 @@ NOT_TEST_ENTRIES = {
     "support",      # helper modules (helpers.py etc.)
     "__pycache__",
 }
+
+# Test files that held several tests before the one-test-per-file rule. Split a
+# file, then drop its line; the list only shrinks.
+MULTI_TEST_ALLOWLIST = "scripts/multi-test-files.txt"
+
+
+def is_fixture(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Tell whether a function is decorated with pytest.fixture or fixture."""
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+        if name == "fixture":
+            return True
+    return False
+
+
+def is_test(node: ast.stmt) -> bool:
+    """Tell whether pytest collects a function or method as a test."""
+    return (
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+        and not is_fixture(node)
+    )
+
+
+def count_tests(path: Path) -> int:
+    """Count the test functions pytest collects from a file.
+
+    Module-level `test_*` functions plus `test_*` methods of `Test*` classes,
+    matching python_functions/python_classes in pyproject.toml. Fixtures named
+    `test_*` are not collected, so they do not count. A parametrized test is one
+    function, so it counts once.
+    """
+    tree = ast.parse(path.read_text(), filename=str(path))
+    count = 0
+    for node in tree.body:
+        if is_test(node):
+            count += 1
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            count += sum(1 for item in node.body if is_test(item))
+    return count
+
+
+def check_one_test_per_file(repo: Path, test_files: list[str]) -> list[str]:
+    """Report test files with more than one test, and stale allow-list lines."""
+    allow_file = repo / MULTI_TEST_ALLOWLIST
+    lines = allow_file.read_text().splitlines() if allow_file.exists() else []
+    allowed = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+    errors: list[str] = []
+    for rel in test_files:
+        count = count_tests(repo / rel)
+        if count > 1 and rel not in allowed:
+            errors.append(f"{rel}: {count} tests; split it into one file per test")
+        elif count <= 1 and rel in allowed:
+            errors.append(f"{rel}: holds {count} test; remove it from {MULTI_TEST_ALLOWLIST}")
+    for rel in sorted(allowed - set(test_files)):
+        errors.append(f"{rel}: no such test file; remove it from {MULTI_TEST_ALLOWLIST}")
+    return errors
 
 
 def check_pytest_k_filters(ci: dict, repo: Path) -> list[str]:
@@ -88,6 +148,9 @@ def check_pytest_k_filters(ci: dict, repo: Path) -> list[str]:
 
 
 def main() -> int:
+    # Imported here so tests/meta can load the checks without PyYAML.
+    import yaml
+
     repo = Path(__file__).resolve().parent.parent
     ci_file = repo / ".github" / "workflows" / "ci.yml"
     tests_dir = repo / "tests"
@@ -134,11 +197,13 @@ def main() -> int:
     # directory: a lane can point at a subdirectory (tests/shell/ephemeral,
     # tests/security_monitoring/threats), and a new sibling directory would
     # otherwise never run.
+    test_files: list[str] = []
     for f in sorted(tests_dir.rglob("*.py")):
         rel_parts = f.relative_to(tests_dir).parts
         if f.name == "conftest.py" or any(p in NOT_TEST_ENTRIES or p.startswith("_") for p in rel_parts):
             continue
         rel = f"tests/{'/'.join(rel_parts)}"
+        test_files.append(rel)
         if rel in uncovered or any(rel.startswith(u + "/") for u in uncovered):
             continue
         if not any(rel == p or rel.startswith(p.rstrip("/") + "/") for p in covered):
@@ -161,6 +226,13 @@ def main() -> int:
         print()
         print("Update the lane's pytest_args -k filter in .github/workflows/ci.yml so the")
         print("union of selected classes matches the Test* classes declared in the file.")
+        return 1
+
+    split_errors = check_one_test_per_file(repo, test_files)
+    if split_errors:
+        print("ERROR: test files must hold one test each:")
+        for e in split_errors:
+            print(f"  {e}")
         return 1
 
     print(f"OK: all test paths are covered ({len(covered)} path entries across CI groups)")
