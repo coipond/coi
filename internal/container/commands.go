@@ -1343,6 +1343,11 @@ func ListContainerStatuses(filter string) ([]ContainerStatus, error) {
 // ListContainerStatusesKey is ListContainerStatuses that also reads one
 // config key per container (ContainerStatus.KeyValue) in the same listing.
 func ListContainerStatusesKey(filter, key string) ([]ContainerStatus, error) {
+	return ListContainerStatusesKeyContext(context.Background(), filter, key)
+}
+
+// ListContainerStatusesKeyContext is ListContainerStatusesKey bounded by ctx.
+func ListContainerStatusesKeyContext(ctx context.Context, filter, key string) ([]ContainerStatus, error) {
 	args := []string{"list"}
 	if filter != "" {
 		args = append(args, filter)
@@ -1351,7 +1356,7 @@ func ListContainerStatusesKey(filter, key string) ([]ContainerStatus, error) {
 	if key != "" {
 		columns += "," + key
 	}
-	output, err := IncusOutput(append(args, "--format=csv", "--columns="+columns)...)
+	output, err := IncusOutputContext(ctx, append(args, "--format=csv", "--columns="+columns)...)
 	if err != nil {
 		return nil, err
 	}
