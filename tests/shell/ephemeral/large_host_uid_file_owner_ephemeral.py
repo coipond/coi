@@ -7,7 +7,7 @@ Tests that:
 1. A host user with UID 200000 and a root:200000:1 delegation in /etc/subuid
    and /etc/subgid starts `coi shell --background`
 2. ~/.claude/.credentials.json and ~/.claude.json arrive owned by 1000:1000
-3. `coi shell --resume <id> --background` restores a saved ~/.claude with a
+3. `coi shell --resume=<id> --background` restores a saved ~/.claude with a
    file and a memory path (projects/) owned by 1000:1000. The new container is
    UID-isolated (65536 IDs), so a push that sends the host UID 200000 fails
    and the files are missing.
@@ -207,7 +207,7 @@ def test_large_host_uid_files_owned_by_code(coi_binary):
         r = sudo_run("-u", USER, "sh", "-c", seed, check=False)
         assert r.returncode == 0, f"seeding the saved session failed: {r.stderr}"
 
-        resumed = _as_user(["shell", "--resume", SESSION_ID, "--background"], cwd=workspace)
+        resumed = _as_user(["shell", f"--resume={SESSION_ID}", "--background"], cwd=workspace)
         assert resumed.returncode == 0, (
             f"coi shell --resume as UID {LARGE_UID} should start.\n"
             f"stdout: {resumed.stdout}\nstderr: {resumed.stderr}"
