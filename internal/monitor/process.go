@@ -353,6 +353,8 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// kill-on-sight false positive.
 		networkRelated := isNetworkRelated(cmdLower)
 
+		scope := newCommandScope(proc)
+
 		// Pick the strongest matching pattern rather than the first one in the
 		// table. A command that matches an interpreter one-liner (downgradeable
 		// via the reverse_shell_one_liners knob) AND an unambiguous indicator
@@ -361,7 +363,6 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// always-critical indicator. Without this, table order + first-match
 		// would tag `php -r $s=fsockopen(...)` as a one-liner and "off"/"warn"
 		// would suppress it (code-review #842).
-		scope := newCommandScope(proc)
 		matched := -1
 		for i := range reverseShellPatterns {
 			p := &reverseShellPatterns[i]
@@ -707,9 +708,14 @@ func isShellProcess(proc Process, cmdLower string) bool {
 	if i := strings.IndexAny(arg0, " \t\n"); i >= 0 {
 		arg0 = arg0[:i]
 	}
-	arg0 = strings.TrimPrefix(arg0[strings.LastIndexByte(arg0, '/')+1:], "-")
-	name := strings.TrimPrefix(strings.ToLower(proc.Name), "-")
-	return shellArgv0[arg0] || shellArgv0[name]
+	return shellArgv0[programName(arg0)] || shellArgv0[programName(proc.Name)]
+}
+
+// programName normalizes argv[0] or a kernel process name for a lookup: lower
+// case, the base name of a path, without the login-shell "-" ("-bash").
+func programName(s string) string {
+	s = strings.ToLower(s)
+	return strings.TrimPrefix(s[strings.LastIndexByte(s, '/')+1:], "-")
 }
 
 // perlIOSocketRe matches perl loading the IO bundle (`-MIO`, which pulls in

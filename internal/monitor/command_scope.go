@@ -14,7 +14,7 @@ const maxShellNesting = 4
 // patterns, commit messages, prompts passed to an agent) are left out: they
 // are text, not code the process runs. A command that a shell payload runs is
 // also a process of its own, so a pattern this scope misses in the payload is
-// still matched in that child's command line.
+// matched in that child's command line.
 type commandScope struct {
 	// heads holds "<program> <first argument>" of each command: the program as
 	// its base name, and also as the kernel process name when that differs.
@@ -76,7 +76,7 @@ var commandPrefixWords = map[string]bool{
 // takes a value, -w does not); heads and bodies are stored lower-cased.
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
-	s.addCommand(proc.Command, strings.TrimPrefix(strings.ToLower(proc.Name), "-"), 0)
+	s.addCommand(proc.Command, programName(proc.Name), 0)
 	return s
 }
 
@@ -127,7 +127,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 		cmd, pos = cmd[start:], pos-start
 		break
 	}
-	prog := strings.ToLower(strings.TrimPrefix(w[strings.LastIndexByte(w, '/')+1:], "-"))
+	prog := programName(w)
 
 	arg1, _, _, _ := nextShellWord(cmd, pos)
 	arg1 = strings.ToLower(arg1)

