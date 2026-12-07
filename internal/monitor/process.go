@@ -290,8 +290,8 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// Bash/sh reverse shells
 		{"bash -i", []string{"interactive bash"}, ReverseShellClassStrong},
 		{"sh -i", []string{"interactive shell"}, ReverseShellClassStrong},
-		// A pattern matches at the start of a program name (see commandScope), so
-		// the other shells that "sh -i" used to catch as a substring are listed.
+		// A pattern matches only at the start of a program name (see
+		// commandScope), so each interactive shell is listed by name.
 		{"zsh -i", []string{"interactive shell"}, ReverseShellClassStrong},
 		{"ksh -i", []string{"interactive shell"}, ReverseShellClassStrong},
 		{"dash -i", []string{"interactive shell"}, ReverseShellClassStrong},
