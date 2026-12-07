@@ -300,8 +300,9 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 		}
 	}
 
-	// Mask secret paths (issue #494) — independent of protected_paths. FAIL CLOSED:
-	// if a configured secret cannot be masked we must not launch with it exposed.
+	// Mask secret paths (issue #494) — independent of protected_paths. FAIL
+	// CLOSED: if a configured secret cannot be masked we must not launch with
+	// it exposed.
 	var masked []string
 	if len(opts.Security.SecretPaths) > 0 {
 		var skipped []string

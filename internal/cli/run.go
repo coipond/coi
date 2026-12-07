@@ -759,7 +759,8 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	// Extend read-only protection to the external git common dir for a worktree
 	// checkout (#533): the same #474 hook/config lockdown applied to the real
 	// internals the workspace-relative pass above cannot reach. Mount-only (the
-	// host-immutable belt is deferred; the read-only mount is the primary control).
+	// host-immutable belt is deferred; the read-only mount is the primary
+	// control).
 	var commonDir string
 	var cProtected []string
 	var cErr error
