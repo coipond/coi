@@ -60,7 +60,7 @@ Examples:
   coi snapshot create --stateful live     # Include process memory state
   coi snapshot create -c coi-abc-1 backup # Specific container
 `,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: snapshotCreateCommand,
 }
 
@@ -95,7 +95,7 @@ Examples:
   coi snapshot restore checkpoint-1 -f    # Restore without confirmation
   coi snapshot restore checkpoint-1 -c coi-abc-1  # Specific container
 `,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: snapshotRestoreCommand,
 }
 
@@ -110,7 +110,7 @@ Examples:
   coi snapshot delete --all               # Delete all snapshots (with confirmation)
   coi snapshot delete --all -f            # Delete all without confirmation
 `,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: snapshotDeleteCommand,
 }
 
@@ -124,7 +124,7 @@ Examples:
   coi snapshot info checkpoint-1          # Show details
   coi snapshot info checkpoint-1 --format json  # JSON output
 `,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: snapshotInfoCommand,
 }
 

@@ -8,13 +8,15 @@ import (
 	"testing"
 )
 
-// fakePauseIncus puts an `incus` on PATH that logs its calls and exits with
-// configSetExit for `config set` (0 for everything else).
-func fakePauseIncus(t *testing.T, configSetExit string) (logPath string) {
+// fakePauseIncus puts an `incus` on PATH that logs its calls and runs arms,
+// `case "$*"` clauses (e.g. `*"config set "*) exit 1 ;;`); a call no arm
+// matches exits 0.
+func fakePauseIncus(t *testing.T, arms ...string) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath = filepath.Join(dir, "calls")
-	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n  *\"config set \"*) exit " + configSetExit + " ;;\nesac\nexit 0\n"
+	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n" +
+		strings.Join(arms, "\n") + "\nesac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +25,7 @@ func fakePauseIncus(t *testing.T, configSetExit string) (logPath string) {
 }
 
 func TestResponder_PauseRecordsMonitorReason(t *testing.T) {
-	logPath := fakePauseIncus(t, "0")
+	logPath := fakePauseIncus(t)
 	r := NewResponder("c1", true, false, nil, nil)
 
 	if err := r.Handle(context.Background(), ThreatEvent{Level: ThreatLevelHigh, Category: "network", Title: "Reverse shell detected"}); err != nil {
@@ -39,7 +41,7 @@ func TestResponder_PauseRecordsMonitorReason(t *testing.T) {
 }
 
 func TestResponder_PauseSurvivesFailedReasonWrite(t *testing.T) {
-	fakePauseIncus(t, "1")
+	fakePauseIncus(t, `*"config set "*) exit 1 ;;`)
 	r := NewResponder("c1", true, false, nil, nil)
 	var errs []error
 	r.SetOnError(func(e error) { errs = append(errs, e) })

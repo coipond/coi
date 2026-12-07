@@ -798,14 +798,14 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	} else if len(effectivePaths) > 0 {
 		actualPaths := session.GetProtectedPathsForLogging(absWorkspace, effectivePaths)
 		if len(actualPaths) > 0 {
-			fmt.Fprintf(os.Stderr, "Protected paths (mounted read-only): %s\n", strings.Join(actualPaths, ", "))
+			fmt.Fprintf(os.Stderr, "Protected paths (mounted read-only): %d\n", len(actualPaths))
 		}
 	}
 	if len(effectivePaths) > 0 && a.cfg.Security.IsHostImmutableEnabled() {
 		logFn := stderrLogFn
 		immutablePaths := session.ApplyImmutable(absWorkspace, effectivePaths, containerName, logFn)
 		if len(immutablePaths) > 0 {
-			fmt.Fprintf(os.Stderr, "Host-side immutable protection applied: %s\n", strings.Join(immutablePaths, ", "))
+			fmt.Fprintf(os.Stderr, "Host-side immutable protection applied: %d\n", len(immutablePaths))
 		}
 	}
 	if worktree != nil {
@@ -814,7 +814,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 		}
 		policyaudit.WriteOrWarn(stderrLogFn, containerName, session.CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
-			fmt.Fprintf(os.Stderr, "Protected git common-dir paths (read-only): %s\n", strings.Join(cProtected, ", "))
+			fmt.Fprintf(os.Stderr, "Protected git common-dir paths (read-only): %d\n", len(cProtected))
 		}
 	}
 	if found := session.UnexpectedCommonDirs(absWorkspace, effectivePaths, nestedScan, commonDir, cProtected); len(found) > 0 {

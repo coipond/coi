@@ -22,7 +22,7 @@ Use this command to unfreeze the container after investigating the threat.
 Examples:
   coi unfreeze coi-abc123-1    # Unfreeze a specific frozen container
   coi unfreeze                  # Unfreeze all frozen Coi containers`,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: runUnfreeze,
 }
 
