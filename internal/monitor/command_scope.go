@@ -1,6 +1,9 @@
 package monitor
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // maxShellNesting bounds how deep commandScope follows `sh -c` and eval
 // payloads. A deeper command is matched as a whole, so nesting can't hide one.
@@ -24,11 +27,13 @@ type commandScope struct {
 // interpreterOptions describes the command-line options of an interpreter
 // that runs inline code.
 type interpreterOptions struct {
-	// code is the letter of the option whose value is inline code.
-	code byte
+	// code lists the letters of options whose value is inline code.
+	code string
 	// value lists the letters of options that take a value, which may be the
 	// next word.
 	value string
+	// longValue lists the long options that take the next word as their value.
+	longValue []string
 	// stop lists the letters after which the remaining words are arguments of
 	// a module (python -m), not interpreter options.
 	stop string
@@ -37,11 +42,12 @@ type interpreterOptions struct {
 // interpreters maps an interpreter, by name without its version suffix
 // (python3.12 is python), to its options.
 var interpreters = map[string]interpreterOptions{
-	"python": {code: 'c', value: "WX", stop: "m"},
-	"pypy":   {code: 'c', value: "WX", stop: "m"},
-	"perl":   {code: 'e', value: "I"},
-	"ruby":   {code: 'e', value: "ICEr"},
-	"php":    {code: 'r', value: "cdz"},
+	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
+	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
+	"perl":   {code: "e", value: "I"},
+	"ruby":   {code: "e", value: "ICEr"},
+	// php -B, -R and -E run code before, for each and after input lines.
+	"php": {code: "rBRE", value: "cdzfFSt"},
 }
 
 // interpreterFor returns the options of the interpreter prog names, ignoring a
@@ -126,15 +132,19 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 	arg1, _, _, _ := nextShellWord(cmd, pos)
 	arg1 = strings.ToLower(arg1)
 	s.heads = append(s.heads, prog+" "+arg1)
-	if name != "" && name != prog {
-		s.heads = append(s.heads, name+" "+arg1)
-	}
 
-	// busybox runs the applet named by its first argument in the same process,
-	// so no child process carries the applet's own command line.
-	if prog == "busybox" || name == "busybox" {
+	// busybox runs the applet named by argv[0], or by its first argument when
+	// argv[0] is busybox, in the same process: the kernel name stays busybox,
+	// so the applet's own command line is the one to scope.
+	if prog == "busybox" {
 		s.addCommand(cmd[pos:], "", depth+1)
 		return
+	}
+	if name == "busybox" {
+		name = ""
+	}
+	if name != "" && name != prog {
+		s.heads = append(s.heads, name+" "+arg1)
 	}
 
 	interp, isInterp := interpreterFor(prog)
@@ -207,11 +217,14 @@ func hasCodeOption(cmd string, pos int, o interpreterOptions) bool {
 		}
 		pos = end
 		if w[1] == '-' {
+			if slices.Contains(o.longValue, w) {
+				_, _, pos, _ = nextShellWord(cmd, pos)
+			}
 			continue
 		}
 		for i := 1; i < len(w); i++ {
 			switch c := w[i]; {
-			case c == o.code:
+			case strings.IndexByte(o.code, c) >= 0:
 				return true
 			case strings.IndexByte(o.stop, c) >= 0:
 				return false
