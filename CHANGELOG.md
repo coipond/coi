@@ -34,6 +34,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **The monitor no longer kills the container for reverse-shell commands named in another program's arguments** — a search pattern (`grep -rn "bash -i" .`), a commit message or an agent prompt that contained one was CRITICAL. The reverse-shell patterns now match the command a process runs and the code it passes to an interpreter (`sh -c`, `python -c`, `perl -e`, `ruby -e`, `php -r`); real reverse shells are still CRITICAL.
 - [Bug Fix] **`coi shell` saves a stopped leftover container's session before removing it (#1204)** — also without `--resume` or when resuming another session: the leftover's latest turns go to the session that ran in it, of any tool. If that save fails, coi warns, writes the failure to the session log, removes the container and goes on with the launch. A leftover created after the newest save that names it (its own session failed to set up, or was resumed on another slot) is still removed unsaved, with a log line.
 - [Bug Fix] **Environment values reach the tmux session without appearing on any command line** — coi hands the session's variables to tmux in a temporary file only the session user can read, removed after use; the tmux processes in the container no longer list them in their arguments.
 - [Bug Fix] **Ctrl+C or SIGTERM during `coi shell` setup no longer leaves the container behind** — a container the launch created is removed; a persistent one, or a stopped one the launch restarted, is stopped and kept.
