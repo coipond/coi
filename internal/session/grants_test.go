@@ -968,14 +968,20 @@ func TestGrantsRender_NoWorkspaceDevice(t *testing.T) {
 	}
 }
 
-// restoreFake pushes fine but can fail the chown that follows.
+// restoreFake pushes fine, has no mounts, but can fail the ownership fix
+// (healExistingCmd) that follows.
 type restoreFake struct {
 	container.ContainerManager
 	chownErr error
 }
 
 func (f *restoreFake) PushDirectory(string, string) error { return nil }
-func (f *restoreFake) Chown(string, int, int) error       { return f.chownErr }
+func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+	if strings.Contains(cmd, "chown") {
+		return "", f.chownErr
+	}
+	return "", nil
+}
 
 // A restore whose push landed but whose chown failed still put the saved
 // files in the container, so it reports them as pushed.
