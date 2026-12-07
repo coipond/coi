@@ -4,6 +4,7 @@ Test for scripts/check-ci-coverage.py - counting the tests in a file.
 Tests that:
 1. count_tests counts what pytest collects: module-level test_* functions and
    test_* methods of Test* classes, a parametrized test once, and no fixtures
+   at either level
 """
 
 import textwrap
@@ -72,6 +73,20 @@ COUNT_CASES = {
 
         def test_a(test_workspace):
             pass
+        """,
+        1,
+    ),
+    "test_ fixture in a Test class": (
+        """
+        import pytest
+
+        class TestThing:
+            @pytest.fixture
+            def test_setup(self):
+                return 1
+
+            def test_a(self, test_setup):
+                pass
         """,
         1,
     ),
