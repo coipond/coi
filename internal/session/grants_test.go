@@ -894,7 +894,7 @@ func TestLimitLines_MemoryAndSwap(t *testing.T) {
 	got := strings.Join(limitLines(map[string]string{
 		"limits.memory": "4GiB", "limits.memory.enforce": "soft", "limits.memory.swap": "true",
 	}, nil), ", ")
-	if got != "memory 4GiB (soft: may be exceeded while the host has memory free)" {
+	if got != "memory 4GiB (soft: throttled above it, not killed)" {
 		t.Errorf("soft limit = %q", got)
 	}
 	got = strings.Join(limitLines(map[string]string{

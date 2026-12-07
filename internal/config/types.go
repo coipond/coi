@@ -1029,12 +1029,13 @@ type LimitsConfig struct {
 	Runtime RuntimeLimits `toml:"runtime"`
 }
 
-// HasAny reports whether any resource limit applied through
-// limits.ApplyResourceLimits is set (non-empty string or non-zero int). It is
-// the single source of truth for both the shell (session.Setup) and run
-// (coi run) launch paths, so a new limit field can never be honored on one
-// path but silently dropped on the other. Note: Disk.TmpfsSize is deliberately
-// excluded — /tmp sizing is applied separately from the resource-limit applier.
+// HasAny reports whether any resource limit applied on create
+// (limits.InitConfigPairs, limits.ApplyDiskLimits) is set (non-empty string or
+// non-zero int). It is the single source of truth for both the shell
+// (session.Setup) and run (coi run) launch paths, so a new limit field can
+// never be honored on one path but silently dropped on the other. Note:
+// Disk.TmpfsSize is deliberately excluded — /tmp sizing is applied separately
+// from the resource-limit applier.
 func (c *LimitsConfig) HasAny() bool {
 	if c == nil {
 		return false
@@ -1056,13 +1057,13 @@ func (c *LimitsConfig) HasAny() bool {
 // CPULimits contains CPU resource limits
 type CPULimits struct {
 	Count     string `toml:"count"`     // "2", "0-3", "" (unlimited)
-	Allowance string `toml:"allowance"` // "50%", "25ms/100ms"
+	Allowance string `toml:"allowance"` // "50%" (default; relative weight), "25ms/100ms", "100%" (Incus default weight)
 	Priority  int    `toml:"priority"`  // 0-10
 }
 
 // MemoryLimits contains memory resource limits
 type MemoryLimits struct {
-	Limit   string `toml:"limit"`   // "512MiB", "2GiB", "50%", "" (unlimited)
+	Limit   string `toml:"limit"`   // "512MiB", "2GiB", "80%" (default), "100%" (no limit)
 	Enforce string `toml:"enforce"` // "hard" or "soft"
 	Swap    string `toml:"swap"`    // "true", "false", or size
 }
@@ -1082,7 +1083,7 @@ type DiskLimits struct {
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
 	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited)
-	MaxProcesses *int   `toml:"max_processes"` // 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
+	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
 }
@@ -1100,7 +1101,7 @@ type NFTMonitoringConfig struct {
 type MonitoringConfig struct {
 	Enabled                   *bool               `toml:"enabled"`                      // Enable background monitoring
 	AutoPauseOnHigh           *bool               `toml:"auto_pause_on_high"`           // Pause container on high-severity threats
-	AutoKillOnCritical        *bool               `toml:"auto_kill_on_critical"`        // Kill container on critical threats
+	AutoKillOnCritical        *bool               `toml:"auto_kill_on_critical"`        // Kill container on critical threats; a persistent one is paused instead
 	PollIntervalSec           int                 `toml:"poll_interval_sec"`            // How often to collect stats
 	FileReadThresholdMB       float64             `toml:"file_read_threshold_mb"`       // MB read in poll interval before alert
 	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert

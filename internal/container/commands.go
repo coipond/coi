@@ -207,8 +207,14 @@ func IncusOutputContext(ctx context.Context, args ...string) (string, error) {
 
 // incusOutputUncached is IncusOutputContext without the config cache.
 func incusOutputUncached(ctx context.Context, args ...string) (string, error) {
+	return incusOutputInput(ctx, nil, args...)
+}
+
+// incusOutputInput is incusOutputUncached with in as the command's stdin.
+func incusOutputInput(ctx context.Context, in io.Reader, args ...string) (string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -1337,6 +1343,11 @@ func ListContainerStatuses(filter string) ([]ContainerStatus, error) {
 // ListContainerStatusesKey is ListContainerStatuses that also reads one
 // config key per container (ContainerStatus.KeyValue) in the same listing.
 func ListContainerStatusesKey(filter, key string) ([]ContainerStatus, error) {
+	return ListContainerStatusesKeyContext(context.Background(), filter, key)
+}
+
+// ListContainerStatusesKeyContext is ListContainerStatusesKey bounded by ctx.
+func ListContainerStatusesKeyContext(ctx context.Context, filter, key string) ([]ContainerStatus, error) {
 	args := []string{"list"}
 	if filter != "" {
 		args = append(args, filter)
@@ -1345,7 +1356,7 @@ func ListContainerStatusesKey(filter, key string) ([]ContainerStatus, error) {
 	if key != "" {
 		columns += "," + key
 	}
-	output, err := IncusOutput(append(args, "--format=csv", "--columns="+columns)...)
+	output, err := IncusOutputContext(ctx, append(args, "--format=csv", "--columns="+columns)...)
 	if err != nil {
 		return nil, err
 	}

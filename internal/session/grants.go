@@ -344,9 +344,9 @@ var limitNames = map[string]string{
 }
 
 // limitLines formats the limits the container runs with. Memory enforcement
-// qualifies the memory limit: "soft" lets the container exceed it while the
-// host has memory to spare (Incus's own default is hard), so it is shown with
-// the limit; alone it caps nothing. Swap is listed only when turned off (on is
+// qualifies the memory limit: "soft" throttles the container above it instead
+// of killing it (Incus's own default is hard), so it is shown with the limit;
+// alone it caps nothing. Swap is listed only when turned off (on is
 // the default). A root disk size is flagged when its pool can't enforce it.
 func limitLines(limits map[string]string, sizeEnforced func() (bool, string)) []string {
 	var lines []string
@@ -358,7 +358,7 @@ func limitLines(limits map[string]string, sizeEnforced func() (bool, string)) []
 		switch k {
 		case "limits.memory":
 			if limits["limits.memory.enforce"] == "soft" {
-				v += " (soft: may be exceeded while the host has memory free)"
+				v += " (soft: throttled above it, not killed)"
 			}
 		case "limits.memory.enforce":
 			continue // shown with the memory limit

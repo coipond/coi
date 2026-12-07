@@ -68,7 +68,7 @@ Examples:
   coi shell --debug                 # Launch bash for debugging
   coi shell --background --json     # Effective grants as one JSON line on stderr
 `,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: app.shellCommand,
 }
 
@@ -570,38 +570,58 @@ func sortedEnvKeys(env map[string]string) []string {
 	return keys
 }
 
-// buildTmuxNewSessionCmd builds the shell command that creates a detached tmux
-// session. Forwarded variables are passed via tmux's `-e KEY=VALUE` flags
-// rather than as `export` statements, so they don't appear in `ps` output and
-// are not part of the inherited shell environment.
+// tmuxQuote quotes s as one word of a tmux command file. Only letters,
+// digits and " +,-./:=@_" stay as they are; every other byte is an octal
+// escape, so no quote, "$", "~", "#", control byte or non-UTF-8 byte is
+// interpreted by tmux's parser.
+func tmuxQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte(" +,-./:=@_", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "\\%03o", c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// buildTmuxNewSessionCmd builds the tmux command (for a command file run with
+// source-file) that creates a detached tmux session. Forwarded variables are
+// passed via `-e KEY=VALUE` flags rather than as `export` statements, so they
+// are not part of the pane's shell command.
 func buildTmuxNewSessionCmd(sessionName, workspacePath, cliCmd string, env map[string]string) string {
 	var envFlags strings.Builder
 	for _, k := range sortedEnvKeys(env) {
 		envFlags.WriteString(" -e ")
-		envFlags.WriteString(shellQuote(k + "=" + env[k]))
+		envFlags.WriteString(tmuxQuote(k + "=" + env[k]))
 	}
 	return fmt.Sprintf(
-		"tmux new-session -d -s %s%s -c %s \"bash -c 'trap : INT; %s; exec bash'\"",
-		shellQuote(sessionName),
+		"new-session -d -s %s%s -c %s %s",
+		tmuxQuote(sessionName),
 		envFlags.String(),
-		shellQuote(workspacePath),
-		cliCmd,
+		tmuxQuote(workspacePath),
+		tmuxQuote("bash -c 'trap : INT; "+cliCmd+"; exec bash'"),
 	)
 }
 
-// buildTmuxSetEnvironmentCmds returns one `tmux set-environment` command per
-// entry in env, scoped to the given session so values don't leak across other
-// tmux sessions sharing the same server. Running these after `new-session`
-// makes the variables available to any window or pane created later (which
-// would otherwise inherit the tmux server's near-empty environment).
+// buildTmuxSetEnvironmentCmds returns one `set-environment` tmux command (for
+// a command file run with source-file) per entry in env, scoped to the given
+// session so values don't leak across other tmux sessions sharing the same
+// server. Running these after `new-session` makes the variables available to
+// any window or pane created later (which would otherwise inherit the tmux
+// server's near-empty environment).
 func buildTmuxSetEnvironmentCmds(sessionName string, env map[string]string) []string {
 	cmds := make([]string, 0, len(env))
 	for _, k := range sortedEnvKeys(env) {
 		cmds = append(cmds, fmt.Sprintf(
-			"tmux set-environment -t %s %s %s",
-			shellQuote(sessionName),
-			shellQuote(k),
-			shellQuote(env[k]),
+			"set-environment -t %s %s %s",
+			tmuxQuote(sessionName),
+			tmuxQuote(k),
+			tmuxQuote(env[k]),
 		))
 	}
 	return cmds
@@ -667,8 +687,13 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	// Ctrl+C still works in the tool; exec bash avoids nested shells.
 	createCmd := buildTmuxNewSessionCmd(l.session, l.workspacePath, l.cliCmd, containerEnv)
 	prepOut, prepErr := result.Manager.ExecCommand(
-		buildTmuxPrepScript(l.session, createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv), buildTmuxOptionCmds(a.cfg.Shell)),
-		container.ExecCommandOptions{Capture: true, User: userPtr, Cwd: l.workspacePath},
+		buildTmuxPrepScript(l.session, buildTmuxOptionCmds(a.cfg.Shell)),
+		container.ExecCommandOptions{
+			Capture: true,
+			User:    userPtr,
+			Cwd:     l.workspacePath,
+			Stdin:   strings.NewReader(buildTmuxPrepInput(createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv))),
+		},
 	)
 	l.existing = strings.Contains(prepOut, tmuxPrepExisting)
 	if !l.existing && !strings.Contains(prepOut, tmuxPrepCreated) {
@@ -752,20 +777,34 @@ func buildTmuxOptionCmds(cfg config.ShellConfig) []string {
 	return cmds
 }
 
-// buildTmuxPrepScript returns one shell script that reuses the named tmux
-// session or creates it with createCmd, then runs the set-environment
-// commands and the option commands. It prints tmuxPrepExisting or
-// tmuxPrepCreated (nothing if the create failed) and tmuxPrepEnvFailed if any
-// env command failed. A failed option command does not fail the launch.
-func buildTmuxPrepScript(sessionName, createCmd string, envCmds, optionCmds []string) string {
+// buildTmuxPrepInput returns the prep script's stdin: createCmd on the first
+// line, then the env commands.
+func buildTmuxPrepInput(createCmd string, envCmds []string) string {
 	var b strings.Builder
+	for _, c := range append([]string{createCmd}, envCmds...) {
+		b.WriteString(c)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// buildTmuxPrepScript returns one shell script that reuses the named tmux
+// session or creates it, then sets its env and runs the option commands. The
+// create and env commands (buildTmuxPrepInput) come on stdin and run from
+// 0600 files with source-file: they carry the env values, which must not
+// appear in any process's command line. It prints tmuxPrepExisting or
+// tmuxPrepCreated (nothing if the create failed) and tmuxPrepEnvFailed if the
+// env commands failed. A failed option command does not fail the launch.
+func buildTmuxPrepScript(sessionName string, optionCmds []string) string {
+	var b strings.Builder
+	b.WriteString("c=$(mktemp) && e=$(mktemp) || exit 1\n")
+	b.WriteString("trap 'rm -f \"$c\" \"$e\"' EXIT\n")
+	b.WriteString("{ IFS= read -r l && printf '%s\\n' \"$l\" >\"$c\" && cat >\"$e\"; } || exit 1\n")
 	// "=" makes the target an exact name: a bare name also matches any
 	// session it prefixes (e.g. a user's "coi-<container>-dev").
-	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else %s || exit 1; echo %s; fi\n",
-		shellQuote("="+sessionName), tmuxPrepExisting, createCmd, tmuxPrepCreated)
-	for _, c := range envCmds {
-		fmt.Fprintf(&b, "%s || echo %s\n", c, tmuxPrepEnvFailed)
-	}
+	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else tmux start-server \\; source-file \"$c\" || exit 1; echo %s; fi\n",
+		shellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated)
+	fmt.Fprintf(&b, "tmux source-file \"$e\" || echo %s\n", tmuxPrepEnvFailed)
 	for _, c := range optionCmds {
 		fmt.Fprintf(&b, "%s || true\n", c)
 	}
