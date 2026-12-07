@@ -101,6 +101,11 @@ func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOption
 	m.execs = append(m.execs, cmd)
 	m.users = append(m.users, opts.User)
 	m.log = append(m.log, cmd)
+	// A heal command (healExistingCmd) stands for a chown of its path.
+	if _, rest, ok := strings.Cut(cmd, "export COI_P='"); ok {
+		path, _, _ := strings.Cut(rest, "'")
+		m.chowns = append(m.chowns, path)
+	}
 	return m.probe, m.err
 }
 
