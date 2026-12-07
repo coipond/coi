@@ -1,0 +1,320 @@
+package monitor
+
+import "strings"
+
+// maxShellNesting bounds how deep commandScope follows `sh -c` and eval
+// payloads. A deeper command is matched as a whole, so nesting can't hide one.
+const maxShellNesting = 4
+
+// commandScope holds the parts of a lower-cased command line that the
+// reverse-shell patterns are matched in. Arguments of other programs (grep
+// patterns, commit messages, prompts passed to an agent) are left out: they
+// are text, not code the process runs. A command that a shell payload runs is
+// also a process of its own, so a pattern this scope misses in the payload is
+// still matched in that child's command line.
+type commandScope struct {
+	// heads holds "<program> <first argument>" of each command: the program as
+	// its base name, and also as the kernel process name when that differs.
+	heads []string
+	// bodies holds whole commands whose arguments are code or socat addresses:
+	// an interpreter run with an inline-code flag, powershell or socat.
+	bodies []string
+}
+
+// interpreterCodeFlags maps an interpreter to the letter of the option whose
+// value is inline code (python -c, perl -e, ruby -e, php -r).
+var interpreterCodeFlags = map[string]byte{
+	"python": 'c', "python2": 'c', "python3": 'c', "pypy": 'c', "pypy3": 'c',
+	"perl": 'e', "ruby": 'e', "php": 'r',
+}
+
+// wholeArgvPrograms run every argument as code or a network address.
+var wholeArgvPrograms = map[string]bool{
+	"socat": true, "powershell": true, "pwsh": true,
+}
+
+// commandPrefixWords are shell keywords and exec wrappers that come before the
+// program a simple command runs.
+var commandPrefixWords = map[string]bool{
+	"if": true, "then": true, "elif": true, "else": true, "do": true,
+	"while": true, "until": true, "!": true, "{": true, "time": true,
+	"exec": true, "nohup": true, "setsid": true, "command": true,
+	"builtin": true, "env": true,
+}
+
+// newCommandScope builds the scope of a process from its lower-cased command
+// line and kernel process name.
+func newCommandScope(proc Process, cmdLower string) commandScope {
+	var s commandScope
+	s.addCommand(cmdLower, strings.TrimPrefix(strings.ToLower(proc.Name), "-"), 0)
+	return s
+}
+
+// contains reports whether pat starts a head or occurs at a token start in a
+// body.
+func (s *commandScope) contains(pat string) bool {
+	for _, h := range s.heads {
+		if strings.HasPrefix(h, pat) {
+			return true
+		}
+	}
+	for _, b := range s.bodies {
+		if containsAtTokenStart(b, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// addCommand adds one command: a process's argv joined by spaces, or a simple
+// command from a shell payload. name is the kernel process name, "" inside a
+// payload.
+func (s *commandScope) addCommand(cmd, name string, depth int) {
+	if depth > maxShellNesting {
+		s.bodies = append(s.bodies, cmd)
+		return
+	}
+	var w string
+	pos := 0
+	for afterWrapper := false; ; {
+		var start int
+		var ok bool
+		w, start, pos, ok = nextShellWord(cmd, pos)
+		if !ok {
+			return
+		}
+		if commandPrefixWords[w] {
+			afterWrapper = w != "{" && w != "!"
+			continue
+		}
+		if isShellAssignment(w) || afterWrapper && strings.HasPrefix(w, "-") {
+			continue
+		}
+		if w == "eval" {
+			s.addShellCode(joinShellWords(cmd[pos:]), depth+1)
+			return
+		}
+		cmd, pos = cmd[start:], pos-start
+		break
+	}
+	prog := strings.TrimPrefix(w[strings.LastIndexByte(w, '/')+1:], "-")
+
+	arg1, _, _, _ := nextShellWord(cmd, pos)
+	s.heads = append(s.heads, prog+" "+arg1)
+	if name != "" && name != prog {
+		s.heads = append(s.heads, name+" "+arg1)
+	}
+
+	switch {
+	case shellArgv0[prog] || shellArgv0[name]:
+		if payload, ok := shellPayload(cmd, pos); ok {
+			s.addShellCode(payload, depth+1)
+		}
+	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
+		s.bodies = append(s.bodies, cmd)
+	case interpreterCodeFlags[prog] != 0 || interpreterCodeFlags[name] != 0:
+		flag := interpreterCodeFlags[prog]
+		if flag == 0 {
+			flag = interpreterCodeFlags[name]
+		}
+		if hasShortOption(cmd, pos, flag) {
+			s.bodies = append(s.bodies, cmd)
+		}
+	case isRenamedSocat(cmd, pos):
+		s.bodies = append(s.bodies, cmd)
+	}
+}
+
+// addShellCode adds each simple command of a shell payload.
+func (s *commandScope) addShellCode(code string, depth int) {
+	for _, c := range splitShellCommands(code) {
+		s.addCommand(c, "", depth)
+	}
+}
+
+// shellPayload returns the code of a shell run as `sh [options] -c <code>`:
+// everything after the options. ok is false without a -c option (an
+// interactive shell or a script file).
+func shellPayload(cmd string, pos int) (string, bool) {
+	hasC := false
+	for {
+		w, start, end, ok := nextShellWord(cmd, pos)
+		if !ok {
+			return "", false
+		}
+		switch {
+		case w == "--":
+			pos = end
+			continue
+		case w == "-o" || w == "+o" || w == "-O" || w == "+O":
+			_, _, pos, _ = nextShellWord(cmd, end) // the option's value
+			continue
+		case len(w) > 1 && (w[0] == '-' || w[0] == '+') && w[1] != '-':
+			hasC = hasC || strings.IndexByte(w[1:], 'c') >= 0
+			pos = end
+			continue
+		case strings.HasPrefix(w, "--"):
+			pos = end
+			continue
+		}
+		if !hasC {
+			return "", false
+		}
+		return cmd[start:], true
+	}
+}
+
+// hasShortOption reports whether a word after pos is a short-option cluster
+// containing letter (python -c, perl -le, php -r). Interpreter options can
+// take values (python -W ignore -c), so every word is checked.
+func hasShortOption(cmd string, pos int, letter byte) bool {
+	for {
+		w, _, end, ok := nextShellWord(cmd, pos)
+		if !ok {
+			return false
+		}
+		if len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.IndexByte(w[1:], letter) >= 0 {
+			return true
+		}
+		pos = end
+	}
+}
+
+// isRenamedSocat reports whether a program's first two non-option arguments
+// are socat addresses: a network address and an EXEC:/SYSTEM: one, in either
+// order. It catches a copied or renamed socat binary.
+func isRenamedSocat(cmd string, pos int) bool {
+	var addrs []string
+	for len(addrs) < 2 {
+		w, _, end, ok := nextShellWord(cmd, pos)
+		if !ok {
+			return false
+		}
+		pos = end
+		if !strings.HasPrefix(w, "-") {
+			addrs = append(addrs, w)
+		}
+	}
+	isExec := func(a string) bool { return strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") }
+	return (socatNetAddrRe.MatchString(addrs[0]) && isExec(addrs[1])) ||
+		(isExec(addrs[0]) && socatNetAddrRe.MatchString(addrs[1]))
+}
+
+// isShellAssignment reports whether w is a NAME=value prefix of a command.
+func isShellAssignment(w string) bool {
+	eq := strings.IndexByte(w, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		if !isWordByte(w[i]) || (i == 0 && w[i] >= '0' && w[i] <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// joinShellWords returns the words of s with quotes removed, joined by
+// spaces: the code eval runs.
+func joinShellWords(s string) string {
+	var words []string
+	for pos := 0; ; {
+		w, _, end, ok := nextShellWord(s, pos)
+		if !ok {
+			return strings.Join(words, " ")
+		}
+		words = append(words, w)
+		pos = end
+	}
+}
+
+// nextShellWord returns the next shell word of s at or after from, with its
+// quotes and backslash escapes removed, and its start and end offsets in s.
+// ok is false when only whitespace is left. An unclosed quote runs to the end.
+func nextShellWord(s string, from int) (word string, start, end int, ok bool) {
+	i := from
+	for i < len(s) && isShellSpace(s[i]) {
+		i++
+	}
+	if i >= len(s) {
+		return "", i, i, false
+	}
+	start = i
+	var b strings.Builder
+	for i < len(s) && !isShellSpace(s[i]) {
+		switch c := s[i]; c {
+		case '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				j = len(s) - i - 1
+			}
+			b.WriteString(s[i+1 : i+1+j])
+			i += j + 2
+		case '"':
+			i++
+			for i < len(s) && s[i] != '"' {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\"\\$`", s[i+1]) >= 0 {
+					i++
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			i++
+		case '\\':
+			if i+1 < len(s) {
+				b.WriteByte(s[i+1])
+			}
+			i += 2
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	if i > len(s) {
+		i = len(s)
+	}
+	return b.String(), start, i, true
+}
+
+// isShellSpace reports whether c separates shell words.
+func isShellSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n'
+}
+
+// splitShellCommands splits shell code into simple commands at the unquoted
+// separators ; & | ( ) ` and newlines. Quoted text, and the commands of a
+// substitution inside double quotes, stay in their word.
+func splitShellCommands(code string) []string {
+	var cmds []string
+	start := 0
+	cut := func(i int) {
+		if c := strings.TrimSpace(code[start:i]); c != "" {
+			cmds = append(cmds, c)
+		}
+		start = i + 1
+	}
+	for i := 0; i < len(code); i++ {
+		switch code[i] {
+		case '\\':
+			i++
+		case '\'':
+			if j := strings.IndexByte(code[i+1:], '\''); j >= 0 {
+				i += j + 1
+			} else {
+				i = len(code)
+			}
+		case '"':
+			for i++; i < len(code) && code[i] != '"'; i++ {
+				if code[i] == '\\' {
+					i++
+				}
+			}
+		case ';', '&', '|', '(', ')', '`', '\n':
+			cut(i)
+		}
+	}
+	if start < len(code) {
+		cut(len(code))
+	}
+	return cmds
+}

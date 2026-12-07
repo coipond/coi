@@ -290,8 +290,8 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// Bash/sh reverse shells
 		{"bash -i", []string{"interactive bash"}, ReverseShellClassStrong},
 		{"sh -i", []string{"interactive shell"}, ReverseShellClassStrong},
-		// Matching is token-anchored (see containsAtTokenStart), so the other
-		// shells that "sh -i" used to catch as a substring are listed explicitly.
+		// A pattern matches at the start of a program name (see commandScope), so
+		// the other shells that "sh -i" used to catch as a substring are listed.
 		{"zsh -i", []string{"interactive shell"}, ReverseShellClassStrong},
 		{"ksh -i", []string{"interactive shell"}, ReverseShellClassStrong},
 		{"dash -i", []string{"interactive shell"}, ReverseShellClassStrong},
@@ -361,10 +361,16 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// always-critical indicator. Without this, table order + first-match
 		// would tag `php -r $s=fsockopen(...)` as a one-liner and "off"/"warn"
 		// would suppress it (code-review #842).
+		scope := newCommandScope(proc, cmdLower)
 		matched := -1
 		for i := range reverseShellPatterns {
 			p := &reverseShellPatterns[i]
-			if !containsAtTokenStart(cmdLower, strings.ToLower(p.pattern)) {
+			pat := strings.ToLower(p.pattern)
+			if reverseShellAnywhere[p.pattern] {
+				if !containsAtTokenStart(cmdLower, pat) {
+					continue
+				}
+			} else if !scope.contains(pat) {
 				continue
 			}
 			// Generic tool names (socat, powershell) are not evidence on their
@@ -426,6 +432,14 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 	}
 
 	return threats
+}
+
+// reverseShellAnywhere lists patterns matched in the whole command line
+// rather than its commandScope: a shell opens /dev/tcp in a redirection, which
+// can follow any word. shellDevNetEndpoint limits them to shell processes.
+var reverseShellAnywhere = map[string]bool{
+	"/dev/tcp/": true,
+	"/dev/udp/": true,
 }
 
 // reverseShellNeedsNetwork lists STRONG patterns that are only bare tool names:
