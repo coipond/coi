@@ -270,7 +270,9 @@ func StripSecurityDevices(mgr securityDeviceStripper, logger func(string)) {
 // existing protected path could not be mounted read-only (ErrProtectFailed), or
 // a configured secret could not be masked. The caller must abort start rather
 // than launch with the path writable or the secret exposed. Refused protected
-// paths and unpinned parent dirs are logged and non-fatal.
+// paths and unpinned parent dirs are logged and non-fatal. A mgr that queues
+// devices (deviceBatch) is flushed after the mounts and before any log, audit
+// record or immutable flag; a failed flush is returned.
 func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, containerWorkspacePath string, useShift bool, worktreeLayout *GitWorktreeLayout, worktreeWritableHooks bool, containerName string, nestedScan NestedGitScan) (effectivePaths []string, hasImmutable bool, err error) {
 	securityPaths := opts.Security.ProtectedPaths
 	if worktreeLayout != nil {
@@ -283,33 +285,58 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if errors.Is(mErr, ErrProtectFailed) {
 		return effectivePaths, false, mErr
 	}
-	policyaudit.WriteOrWarn(opts.Logger, containerName, ProtectedPathDecisions(opts.WorkspacePath, effectivePaths, mErr)...)
-	if mErr != nil {
-		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
-	} else if len(effectivePaths) > 0 {
-		if actual := GetProtectedPathsForLogging(opts.WorkspacePath, effectivePaths); len(actual) > 0 {
-			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %s", strings.Join(actual, ", ")))
-		}
-	}
 
 	// Extend the read-only protection to the external git common dir (issue #533):
 	// the same #474 hook/config lockdown applied to the worktree's real internals,
 	// which the workspace-relative pass above cannot reach.
 	var commonDir string
 	var cProtected []string
+	var cErr error
 	if worktreeLayout != nil {
 		commonDir = worktreeLayout.CommonDir
-		var cErr error
 		cProtected, cErr = SetupCommonDirProtection(mgr, commonDir, useShift, worktreeWritableHooks, opts.Security.Config)
 		if errors.Is(cErr, ErrProtectFailed) {
 			return effectivePaths, false, cErr
 		}
+	}
+
+	// Mask secret paths (issue #494) — independent of protected_paths. FAIL
+	// CLOSED: if a configured secret cannot be masked we must not launch with
+	// it exposed.
+	var masked []string
+	if len(opts.Security.SecretPaths) > 0 {
+		var skipped []string
+		var sErr error
+		masked, skipped, sErr = SetupSecretMasks(mgr, opts.WorkspacePath, containerWorkspacePath, opts.Security.SecretPaths, useShift)
+		for _, s := range skipped {
+			opts.Logger(fmt.Sprintf("Warning: secret_paths entry %q is NOT masked (missing, or a symlink resolving outside the workspace) — it is not hidden from the agent", s))
+		}
+		if sErr != nil {
+			return effectivePaths, false, fmt.Errorf("failed to mask secret paths: %w", sErr)
+		}
+	}
+
+	// Nothing is logged, audited or made immutable as protected before its
+	// device exists.
+	if err := FlushDevices(mgr); err != nil {
+		return effectivePaths, false, err
+	}
+
+	policyaudit.WriteOrWarn(opts.Logger, containerName, ProtectedPathDecisions(opts.WorkspacePath, effectivePaths, mErr)...)
+	if mErr != nil {
+		opts.Logger(fmt.Sprintf("Warning: Failed to setup security mounts: %v", mErr))
+	} else if len(effectivePaths) > 0 {
+		if actual := GetProtectedPathsForLogging(opts.WorkspacePath, effectivePaths); len(actual) > 0 {
+			opts.Logger(fmt.Sprintf("Protected paths (mounted read-only): %d", len(actual)))
+		}
+	}
+	if worktreeLayout != nil {
 		if cErr != nil {
 			opts.Logger(fmt.Sprintf("Warning: some git common-dir protections not applied: %v", cErr))
 		}
 		policyaudit.WriteOrWarn(opts.Logger, containerName, CommonDirDecisions(commonDir, cProtected, cErr)...)
 		if len(cProtected) > 0 {
-			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %s", strings.Join(cProtected, ", ")))
+			opts.Logger(fmt.Sprintf("Protected git common-dir paths (read-only): %d", len(cProtected)))
 		}
 	}
 	if found := UnexpectedCommonDirs(opts.WorkspacePath, effectivePaths, nestedScan, commonDir, cProtected); len(found) > 0 {
@@ -321,23 +348,11 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	if len(effectivePaths) > 0 && opts.Security.HostImmutable {
 		if immutablePaths := ApplyImmutable(opts.WorkspacePath, effectivePaths, containerName, opts.Logger); len(immutablePaths) > 0 {
 			hasImmutable = true
-			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %s", strings.Join(immutablePaths, ", ")))
+			opts.Logger(fmt.Sprintf("Host-side immutable protection applied: %d", len(immutablePaths)))
 		}
 	}
-
-	// Mask secret paths (issue #494) — independent of protected_paths. FAIL CLOSED:
-	// if a configured secret cannot be masked we must not launch with it exposed.
-	if len(opts.Security.SecretPaths) > 0 {
-		masked, skipped, sErr := SetupSecretMasks(mgr, opts.WorkspacePath, containerWorkspacePath, opts.Security.SecretPaths, useShift)
-		for _, s := range skipped {
-			opts.Logger(fmt.Sprintf("Warning: secret_paths entry %q is NOT masked (missing, or a symlink resolving outside the workspace) — it is not hidden from the agent", s))
-		}
-		if sErr != nil {
-			return effectivePaths, hasImmutable, fmt.Errorf("failed to mask secret paths: %w", sErr)
-		}
-		if len(masked) > 0 {
-			opts.Logger(fmt.Sprintf("Masked secret paths (hidden read-only): %s", strings.Join(masked, ", ")))
-		}
+	if len(masked) > 0 {
+		opts.Logger(fmt.Sprintf("Masked secret paths (hidden read-only): %s", strings.Join(masked, ", ")))
 	}
 	return effectivePaths, hasImmutable, nil
 }
@@ -1248,11 +1263,12 @@ func pathToDeviceName(path string) string {
 	// Nested git and linked worktree paths come from repo-controlled names:
 	// hash them so they cannot collide with each other or exceed the device
 	// name limit. Hash names Incus rejects too. Dropping dots makes ".irbrc"
-	// and "irbrc" one name, so a dotted path is hashed too, and so is a
-	// dotless one taking a plain-named default's name. The defaults of
-	// plainNamedPaths keep their names for existing containers.
+	// and "irbrc" one name and "/" becomes "-", so a path with a dot or a
+	// dash is hashed too, and so is one taking a plain-named default's name
+	// or the form of a hashed name. The defaults of plainNamedPaths keep their
+	// names for existing containers.
 	if isNestedGitPath(path) || isWorktreeGitPath(path) || !deviceNameRe.MatchString(name) ||
-		!plainNamedPaths[path] && (strings.Contains(path, ".") || plainNamedDevices[name]) {
+		!plainNamedPaths[path] && (strings.ContainsAny(path, ".-") || plainNamedDevices[name] || hashedNameRe.MatchString(path)) {
 		return hashedDeviceName(path)
 	}
 	return name
@@ -1286,6 +1302,9 @@ var plainNamedDevices = func() map[string]bool {
 	}
 	return names
 }()
+
+// hashedNameRe matches the part of a hashed device name after the prefix.
+var hashedNameRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // hashedDeviceName is the protect device name derived from a hash of path.
 func hashedDeviceName(path string) string {

@@ -8,24 +8,31 @@ import (
 	"testing"
 )
 
-// fakeCasesIncus puts an `incus` on PATH (fakeDfIncus) that logs its calls,
-// runs the shell `case` lines cases, and exits 0. It returns the log path.
-func fakeCasesIncus(t *testing.T, cases string) (logPath string) {
+// fakePauseIncus puts an `incus` on PATH that logs its calls and runs arms,
+// `case "$*"` clauses (e.g. `*"config set "*) exit 1 ;;`); a call no arm
+// matches exits 0.
+func fakePauseIncus(t *testing.T, arms ...string) (logPath string) {
 	t.Helper()
-	logPath = filepath.Join(t.TempDir(), "calls")
-	fakeDfIncus(t, "echo \"$*\" >> "+logPath+"\ncase \"$*\" in\n"+cases+"esac\nexit 0")
+	dir := t.TempDir()
+	logPath = filepath.Join(dir, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n" +
+		strings.Join(arms, "\n") + "\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return logPath
 }
 
-// fakePauseIncus is fakeCasesIncus that exits with configSetExit for
-// `config set`.
-func fakePauseIncus(t *testing.T, configSetExit string) (logPath string) {
+// fakeCasesIncus is fakePauseIncus with the arms as one block of `case`
+// clauses.
+func fakeCasesIncus(t *testing.T, cases string) (logPath string) {
 	t.Helper()
-	return fakeCasesIncus(t, "  *\"config set \"*) exit "+configSetExit+" ;;\n")
+	return fakePauseIncus(t, cases)
 }
 
 func TestResponder_PauseRecordsMonitorReason(t *testing.T) {
-	logPath := fakePauseIncus(t, "0")
+	logPath := fakePauseIncus(t)
 	r := NewResponder("c1", true, false, nil, nil)
 
 	if err := r.Handle(context.Background(), ThreatEvent{Level: ThreatLevelHigh, Category: "network", Title: "Reverse shell detected"}); err != nil {
@@ -41,7 +48,7 @@ func TestResponder_PauseRecordsMonitorReason(t *testing.T) {
 }
 
 func TestResponder_PauseSurvivesFailedReasonWrite(t *testing.T) {
-	fakePauseIncus(t, "1")
+	fakePauseIncus(t, `*"config set "*) exit 1 ;;`)
 	r := NewResponder("c1", true, false, nil, nil)
 	var errs []error
 	r.SetOnError(func(e error) { errs = append(errs, e) })

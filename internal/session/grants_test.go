@@ -11,7 +11,6 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -631,7 +630,7 @@ func TestGrantsRender_Full(t *testing.T) {
 		"Mounts       /data -> /mnt/data (read-only)\n",
 		"             /cache -> /mnt/cache (read-write)\n",
 		"             volume default/shared -> /shared (read-write)\n",
-		"Protected    .git/hooks, .husky (read-only)\n",
+		"Protected    2 path(s) (read-only)\n",
 		"Masked       .env (hidden)\n",
 		"Network      allowlist: github.com, api.anthropic.com\n",
 		"             LAN and metadata endpoint blocked\n",
@@ -894,7 +893,7 @@ func TestLimitLines_MemoryAndSwap(t *testing.T) {
 	got := strings.Join(limitLines(map[string]string{
 		"limits.memory": "4GiB", "limits.memory.enforce": "soft", "limits.memory.swap": "true",
 	}, nil), ", ")
-	if got != "memory 4GiB (soft: may be exceeded while the host has memory free)" {
+	if got != "memory 4GiB (soft: throttled above it, not killed)" {
 		t.Errorf("soft limit = %q", got)
 	}
 	got = strings.Join(limitLines(map[string]string{
@@ -968,14 +967,20 @@ func TestGrantsRender_NoWorkspaceDevice(t *testing.T) {
 	}
 }
 
-// restoreFake pushes fine but can fail the chown that follows.
+// restoreFake pushes fine, has no mounts, but can fail the ownership fix
+// (healExistingCmd) that follows.
 type restoreFake struct {
 	container.ContainerManager
 	chownErr error
 }
 
 func (f *restoreFake) PushDirectory(string, string) error { return nil }
-func (f *restoreFake) Chown(string, int, int) error       { return f.chownErr }
+func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+	if strings.Contains(cmd, "chown") {
+		return "", f.chownErr
+	}
+	return "", nil
+}
 
 // A restore whose push landed but whose chown failed still put the saved
 // files in the container, so it reports them as pushed.
@@ -1051,31 +1056,5 @@ func TestBuildGrants_FallbackWorktreeProtections(t *testing.T) {
 	}
 	if strings.Contains(got, "git internals of") {
 		t.Errorf("fallback still summarizes: %v", g.Protected)
-	}
-}
-
-// fakeMetadataManager is a network manager reporting whether open mode's
-// metadata block was left unenforced.
-type fakeMetadataManager struct {
-	network.NetworkManager
-	unenforced bool
-}
-
-func (f fakeMetadataManager) MetadataUnenforced() bool { return f.unenforced }
-
-// The report claims the open-mode metadata block only when it is enforced.
-func TestBuildGrants_OpenMetadataUnenforced(t *testing.T) {
-	for _, unenforced := range []bool{false, true} {
-		st := &setupState{
-			opts: SetupOptions{Network: NetworkOptions{Config: &config.NetworkConfig{
-				Mode:                  config.NetworkModeOpen,
-				BlockMetadataEndpoint: boolPtr(true),
-			}}},
-			result:      &SetupResult{Manager: &fakeGrantsManager{}, NetworkManager: fakeMetadataManager{unenforced: unenforced}},
-			contextInfo: tool.ContextInfo{WorkspacePath: "/workspace", NetworkMode: "open"},
-		}
-		if got := buildGrants(st).Network.MetadataBlock; got == unenforced {
-			t.Errorf("unenforced=%v: MetadataBlock = %v", unenforced, got)
-		}
 	}
 }

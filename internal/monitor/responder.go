@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/session"
 )
 
 // Responder handles automated responses to threats
@@ -144,16 +146,7 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 		if r.autoPauseOnHigh {
 			// Frozen by an earlier pause or by the user (`coi freeze`): only
 			// log. Asked each time, so a pause after `coi unfreeze` still fires.
-			if r.containerFrozen() {
-				threat.Action = "logged (already paused)"
-				return r.logThreat(threat)
-			}
-			threat.Action = "paused"
-			r.alert(threat)
-			if err := r.logThreat(threat); err != nil {
-				return err
-			}
-			return r.pauseContainer(ctx, threat)
+			return r.pauseOnThreat(ctx, threat, r.containerFrozen())
 		}
 		threat.Action = "alerted"
 		r.alert(threat)
@@ -161,6 +154,12 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 
 	case ThreatLevelCritical:
 		if r.autoKillOnCritical {
+			// A persistent container holds the user's work: pause it, so a
+			// false positive cannot delete it. Asked now, as `coi persist`
+			// can mark a running container.
+			if persistent, frozen := r.persistentState(ctx); persistent {
+				return r.pauseOnThreat(ctx, threat, frozen)
+			}
 			threat.Action = "killed"
 			r.alert(threat)
 			if err := r.logThreat(threat); err != nil {
@@ -198,6 +197,37 @@ func (r *Responder) containerFrozen() bool {
 	return err == nil && listed && container.StatusIsFrozen(status)
 }
 
+// persistentState reports whether the container is marked persistent and
+// whether it is frozen now, from one listing. A failed lookup reports
+// neither, so the caller keeps the kill.
+func (r *Responder) persistentState(ctx context.Context) (persistent, frozen bool) {
+	statuses, err := container.ListContainerStatusesKeyContext(ctx, "^"+regexp.QuoteMeta(r.containerName)+"$", session.PersistentConfigKey)
+	if err != nil {
+		return false, false
+	}
+	for _, c := range statuses {
+		if c.Name == r.containerName {
+			return c.KeyValue == "true", container.StatusIsFrozen(c.Status)
+		}
+	}
+	return false, false
+}
+
+// pauseOnThreat pauses the container for threat, or only logs threat when
+// the container is already paused.
+func (r *Responder) pauseOnThreat(ctx context.Context, threat ThreatEvent, alreadyPaused bool) error {
+	if alreadyPaused {
+		threat.Action = "logged (already paused)"
+		return r.logThreat(threat)
+	}
+	threat.Action = "paused"
+	r.alert(threat)
+	if err := r.logThreat(threat); err != nil {
+		return err
+	}
+	return r.pauseContainer(ctx, threat)
+}
+
 // pauseContainer pauses the container and records threat as the reason.
 func (r *Responder) pauseContainer(ctx context.Context, threat ThreatEvent) error {
 	// Use IncusOutputWithStderr to capture error messages from Incus
@@ -222,7 +252,11 @@ func (r *Responder) pauseContainer(ctx context.Context, threat ThreatEvent) erro
 
 	// Notify about the pause action
 	if r.onAction != nil {
-		r.onAction("paused", fmt.Sprintf("Container %s PAUSED due to security threat. Unfreeze with: coi unfreeze %s", r.containerName, r.containerName))
+		msg := fmt.Sprintf("Container %s PAUSED due to security threat. Unfreeze with: coi unfreeze %s", r.containerName, r.containerName)
+		if threat.Level == ThreatLevelCritical {
+			msg = fmt.Sprintf("Container %s PAUSED, not deleted because it is persistent, due to critical security threat: %s. Unfreeze with: coi unfreeze %s", r.containerName, threat.Title, r.containerName)
+		}
+		r.onAction("paused", msg)
 	}
 
 	return nil

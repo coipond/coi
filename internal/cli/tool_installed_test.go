@@ -168,7 +168,12 @@ func TestGuardToolInstalled_Tmux(t *testing.T) {
 	})
 
 	guarded := guardToolInstalled("codex", "coi-no-such-agent")
-	sh(buildTmuxNewSessionCmd(session.TmuxSessionName("c1"), dir, guarded, nil))
+	prep := exec.Command("bash", "-c", buildTmuxPrepScript(session.TmuxSessionName("c1"), nil))
+	prep.Env = env
+	prep.Stdin = strings.NewReader(buildTmuxPrepInput(buildTmuxNewSessionCmd(session.TmuxSessionName("c1"), dir, guarded, nil), nil))
+	if out, err := prep.CombinedOutput(); err != nil {
+		t.Fatalf("prep: %v: %s", err, out)
+	}
 	waitForHints := func(n int) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)

@@ -5,7 +5,7 @@
   "properties": {
     "limit": {
       "type": "string",
-      "description": "Maximum memory, e.g. \"512MiB\", \"2GiB\", \"50%\". Empty means unlimited."
+      "description": "Maximum memory, e.g. \"512MiB\", \"2GiB\", \"50%\". Default \"80%\"; \"100%\" means no limit."
     },
     "enforce": {
       "type": "string",

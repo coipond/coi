@@ -18,22 +18,19 @@ type OpenMetadataBlock struct {
 
 // ApplyOpenMetadataBlock installs open mode's rules with the metadata reject
 // for containerName. A stale rule or allowlist set of a container that held
-// the IP before is removed in the same script. It returns nil with a warning
-// when the reject cannot be installed (no usable nft, no IP, nft failed):
-// open mode does not fail on that, as in SetupForContainer.
-func ApplyOpenMetadataBlock(cfg *config.NetworkConfig, containerName string) (*OpenMetadataBlock, []string) {
-	notEnforced := func(why string, err error) []string {
-		return []string{fmt.Sprintf("Warning: block_metadata_endpoint is not enforced in open mode: %s: %v", why, err)}
-	}
+// the IP before is removed in the same script. It fails when the reject
+// cannot be installed (no usable nft, no IP, nft failed), as SetupForContainer
+// does: block_metadata_endpoint is never left unenforced.
+func ApplyOpenMetadataBlock(cfg *config.NetworkConfig, containerName string) (*OpenMetadataBlock, error) {
 	if !NftUsable(cfg) {
-		return nil, []string{"Warning: block_metadata_endpoint is not enforced in open mode: nft is not usable"}
+		return nil, metadataNotEnforced(errNftNotUsable)
 	}
 	ip, err := GetContainerIP(containerName)
 	if err != nil {
-		return nil, notEnforced("no container IP", err)
+		return nil, metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
 	}
 	if err := applyOpenMetadataRules(ip); err != nil {
-		return nil, notEnforced("nft failed", err)
+		return nil, metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
 	}
 	return &OpenMetadataBlock{ip: ip}, nil
 }

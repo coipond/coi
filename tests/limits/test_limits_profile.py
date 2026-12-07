@@ -127,7 +127,7 @@ limit = "{memory}"
 
 
 def test_profile_partial_limits(coi_binary, workspace_dir, cleanup_containers):
-    """Test that profile can define only some limits (others remain unset)."""
+    """Test that profile can define only some limits (others keep the defaults)."""
     # Create profile with only CPU limit
     profile_dir = Path(workspace_dir) / ".coi" / "profiles" / "cpu_only"
     profile_dir.mkdir(parents=True)
@@ -147,11 +147,9 @@ count = "2"
         coi_binary, workspace_dir, extra_args=["--profile", "cpu_only"]
     )
 
-    # Verify only CPU limit is set
     assert 'limits.cpu: "2"' in config_output, "CPU limit should be set from profile"
-    # Memory should not be set (or be empty)
-    assert "limits.memory:" not in config_output or 'limits.memory: ""' in config_output, (
-        "Memory limit should not be set (profile didn't specify it)"
+    assert "limits.memory: 80%" in config_output, (
+        "Memory limit should be the default (profile didn't specify it)"
     )
 
 

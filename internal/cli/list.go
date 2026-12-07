@@ -132,6 +132,10 @@ type ContainerInfo struct {
 	// being used, not the configured one.
 	Pool  string
 	Alias string
+	// LastUsed is Incus last_used_at (set when the container starts, not
+	// when it stops), or created_at for a container never started (Incus
+	// then reports the Unix epoch, also on an `incus copy` target).
+	LastUsed time.Time
 	// Workspace and Persistent come from the user.coi.workspace and
 	// user.coi.persistent keys launch sets; PersistentSet is false when the
 	// container lacks the persistence key. Managed is user.coi.managed.
@@ -158,6 +162,9 @@ type ContainerInfo struct {
 	// last stopped or froze the container; "" when it did not.
 	StateReason   string
 	StateReasonAt string
+	// DiskUsage is the root disk usage in bytes (state.disk.root.usage); nil
+	// when the storage pool does not report it.
+	DiskUsage *int64
 }
 
 // markOutdatedImages sets ImageOutdated on each container whose image alias
@@ -220,6 +227,12 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			createdTime = t.Format("2006-01-02 15:04:05")
 		}
 
+		lastUsedAt, _ := c["last_used_at"].(string)
+		lastUsed, _ := time.Parse(time.RFC3339, lastUsedAt)
+		if !lastUsed.After(time.Unix(0, 0)) {
+			lastUsed, _ = time.Parse(time.RFC3339, createdAt)
+		}
+
 		// Extract IPv4 address from eth0 interface
 		ipv4 := extractEth0IPv4(c)
 
@@ -236,6 +249,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			IPv4:      ipv4,
 			Pool:      pool,
 			Alias:     containerAlias,
+			LastUsed:  lastUsed,
 			Ports:     extractPublishedPorts(c),
 
 			Workspace:     workspace,
@@ -247,6 +261,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 
 			StateReason:   stateReason,
 			StateReasonAt: stateReasonAt,
+			DiskUsage:     extractRootDiskUsage(c),
 		})
 	}
 
@@ -432,6 +447,20 @@ func extractRootPool(c map[string]interface{}) string {
 	}
 	pool, _ := root["pool"].(string)
 	return pool
+}
+
+// extractRootDiskUsage returns state.disk.root.usage in bytes, or nil when
+// Incus does not report it (e.g. a dir pool without quotas).
+func extractRootDiskUsage(c map[string]interface{}) *int64 {
+	state, _ := c["state"].(map[string]interface{})
+	disk, _ := state["disk"].(map[string]interface{})
+	root, _ := disk["root"].(map[string]interface{})
+	usage, ok := root["usage"].(float64)
+	if !ok {
+		return nil
+	}
+	n := int64(usage)
+	return &n
 }
 
 // poolDeviceName matches the synthetic device suffix of identity-mapped pool

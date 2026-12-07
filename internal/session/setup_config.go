@@ -38,14 +38,17 @@ func restoreSessionData(mgr container.ContainerManager, resumeID, homeDir, sessi
 	// PushDirectory extracts the parent from the path and pushes to create the directory there
 	// So we pass the full destination path where the config dir should end up
 	destConfigPath := filepath.Join(homeDir, configDirName)
-	if err := mgr.PushDirectory(sourceConfigDir, destConfigPath); err != nil {
+	mounts, err := guestMountPoints(mgr, destConfigPath)
+	if err != nil {
+		logger(fmt.Sprintf("Warning: Could not read the container's mounts: %v", err))
+	}
+	if err := pushSkippingMounts(mgr, sourceConfigDir, destConfigPath, mounts); err != nil {
 		return false, fmt.Errorf("failed to push %s directory: %w", configDirName, err)
 	}
 
 	// Fix ownership if running as non-root user
-	if homeDir != "/root" {
-		statePath := destConfigPath
-		if err := mgr.Chown(statePath, container.CodeUID, container.CodeUID); err != nil {
+	if cmd := healExistingCmd(destConfigPath, homeDir, ""); cmd != "" {
+		if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{}); err != nil {
 			return true, fmt.Errorf("failed to set ownership: %w", err)
 		}
 	}
@@ -193,10 +196,14 @@ func injectCredentials(mgr container.ContainerManager, hostCLIConfigPath, homeDi
 	// existing state file: a push sets the owner only of a file it creates.
 	if homeDir != "/root" {
 		chown := appendCmdOps(nil,
-			fmt.Sprintf("chown -R %d:%d %s", container.CodeUID, container.CodeUID, stateDir),
-			healExistingCmd(stateFile.ContainerPath, homeDir, ""))
-		if err := runGuestOps(mgr, chown, container.ExecCommandOptions{}); err != nil {
+			healOrWarnCmd(stateDir, homeDir, ""),
+			healOrWarnCmd(stateFile.ContainerPath, homeDir, ""))
+		out, err := runGuestOpsOutput(mgr, chown, container.ExecCommandOptions{})
+		if err != nil {
 			logger(fmt.Sprintf("Warning: Failed to set %s directory ownership: %v", configDirName, err))
+		}
+		for _, p := range healFailures(out) {
+			logger(fmt.Sprintf("Warning: Failed to set the owner of existing %s", p))
 		}
 	}
 
@@ -302,6 +309,11 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		return fmt.Errorf("no saved session data found for %s", resumeID)
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
+	// A memory path, or a path below one, may be a user mount (#1232).
+	mounts, err := guestMountPoints(mgr, dir)
+	if err != nil {
+		logger(fmt.Sprintf("Warning: Could not read the container's mounts: %v", err))
+	}
 	restored := 0
 	for _, p := range tmp.MemoryPaths() {
 		src := filepath.Join(saved, p)
@@ -310,16 +322,19 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 			continue
 		}
 		dest := filepath.Join(dir, p)
-		if info.IsDir() {
-			err = mgr.PushDirectory(src, dest)
-		} else {
+		switch {
+		case info.IsDir():
+			err = pushSkippingMounts(mgr, src, dest, mounts)
+		case isMountPoint(dest, mounts):
+			continue
+		default:
 			err = mgr.PushFile(src, dest)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to restore %s: %w", p, err)
 		}
-		if homeDir != "/root" {
-			if err := mgr.Chown(dest, container.CodeUID, container.CodeUID); err != nil {
+		if cmd := healExistingCmd(dest, homeDir, ""); cmd != "" {
+			if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{}); err != nil {
 				return fmt.Errorf("failed to set ownership of %s: %w", p, err)
 			}
 		}
@@ -343,13 +358,20 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 	settingsPath := filepath.Join(stateDir, sandboxTarget)
 
 	// A push sets the owner only of a file it creates, so after this every
-	// file is owned correctly, even if setup aborts.
+	// file is owned correctly, even if setup aborts. The heal skips mount
+	// points and only warns on a path it cannot fix: a user [[mounts]] entry
+	// under the config dir (e.g. ~/.claude/skills read-only) must not stop
+	// the login files being copied in (#1232).
 	logger(fmt.Sprintf("Creating %s directory in container...", configDirName))
 	prepare := appendCmdOps(seedDirOps([]string{stateDir}, essentialFiles, homeDir),
-		healExistingCmd(stateDir, homeDir, ""),
-		healExistingCmd(stateFile.ContainerPath, homeDir, ""))
-	if err := runGuestOps(mgr, prepare, container.ExecCommandOptions{}); err != nil {
+		healOrWarnCmd(stateDir, homeDir, ""),
+		healOrWarnCmd(stateFile.ContainerPath, homeDir, ""))
+	out, err := runGuestOpsOutput(mgr, prepare, container.ExecCommandOptions{})
+	if err != nil {
 		return copied, fmt.Errorf("failed to create %s directory: %w", configDirName, err)
+	}
+	for _, p := range healFailures(out) {
+		logger(fmt.Sprintf("Warning: Failed to set the owner of existing %s", p))
 	}
 
 	logger(fmt.Sprintf("Copying essential CLI config files from %s", hostCLIConfigPath))
@@ -392,12 +414,15 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 			return copied, fmt.Errorf("failed to merge sandbox settings: %w", err)
 		}
 		if err := mgr.CreateFileWithOwner(settingsPath, string(merged), owner, owner, "0600"); err != nil {
-			return copied, fmt.Errorf("failed to write %s: %w", sandboxTarget, err)
+			// e.g. settings.json mounted read-only: the rest of the config
+			// (the state file below) is still copied in.
+			logger(fmt.Sprintf("Warning: Failed to write %s, sandbox settings not applied: %v", sandboxTarget, err))
+		} else {
+			if settingsFile != nil {
+				copied = append(copied, *settingsFile)
+			}
+			logger(fmt.Sprintf("%s config copied and sandbox settings merged into %s", tcf.Name(), sandboxTarget))
 		}
-		if settingsFile != nil {
-			copied = append(copied, *settingsFile)
-		}
-		logger(fmt.Sprintf("%s config copied and sandbox settings merged into %s", tcf.Name(), sandboxTarget))
 	} else {
 		logger(fmt.Sprintf("%s config copied (no sandbox settings needed)", tcf.Name()))
 	}
@@ -422,7 +447,10 @@ func setupCLIConfig(mgr container.ContainerManager, hostCLIConfigPath, homeDir s
 			merged = mergedStateConfig(tcf, stateConfigPath, sandboxSettings, logger)
 		}
 		if err := pushMergedHostFile(mgr, stateConfigPath, stateJsonDest, homeDir, merged, logger); err != nil {
-			return copied, fmt.Errorf("failed to copy %s: %w", stateConfigFilename, err)
+			// e.g. ~/.claude.json mounted read-only: the rest of the config is
+			// in, so this is a warning for the one file, as on resume.
+			logger(fmt.Sprintf("Warning: Failed to copy %s: %v", stateConfigFilename, err))
+			return copied, nil
 		}
 		logger(fmt.Sprintf("%s copied to %s", stateConfigFilename, stateJsonDest))
 		copied = append(copied, stateFile)

@@ -94,6 +94,7 @@
     "security":   { "$ref": "#/$defs/SecurityConfig" },
     "monitoring": { "$ref": "#/$defs/MonitoringConfig" },
     "timezone":   { "$ref": "#/$defs/TimezoneConfig" },
-    "shell":      { "$ref": "#/$defs/ShellConfig" }
+    "shell":      { "$ref": "#/$defs/ShellConfig" },
+    "clean":      { "$ref": "#/$defs/CleanConfig" }
   }
 }

@@ -207,8 +207,14 @@ func IncusOutputContext(ctx context.Context, args ...string) (string, error) {
 
 // incusOutputUncached is IncusOutputContext without the config cache.
 func incusOutputUncached(ctx context.Context, args ...string) (string, error) {
+	return incusOutputInput(ctx, nil, args...)
+}
+
+// incusOutputInput is incusOutputUncached with in as the command's stdin.
+func incusOutputInput(ctx context.Context, in io.Reader, args ...string) (string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -248,6 +254,14 @@ func IncusOutputAllProjects(args ...string) (string, error) {
 
 // IncusOutputRawContext executes an Incus command with context support and returns the output (not trimmed)
 func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) {
+	output, _, err := incusOutputStreams(ctx, args...)
+	return output, err
+}
+
+// incusOutputStreams executes an Incus command and returns its stdout and
+// stderr separately, neither trimmed. On failure the error also carries the
+// trimmed stderr.
+func incusOutputStreams(ctx context.Context, args ...string) (string, string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
 
@@ -256,13 +270,11 @@ func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) 
 	cmd.Stderr = &stderr
 
 	err := runIncus(cmd)
-	output := stdout.String()
-
 	if err != nil {
-		return output, toExitError(err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), stderr.String(), toExitError(err, strings.TrimSpace(stderr.String()))
 	}
 
-	return output, nil
+	return stdout.String(), stderr.String(), nil
 }
 
 // IncusOutputRaw executes an Incus command and returns the output (not trimmed)
@@ -673,6 +685,10 @@ const BaseImageConfigKey = "volatile.base_image"
 
 // ImageAliasConfigKey records the image alias coi created the container from.
 const ImageAliasConfigKey = "user.coi.image"
+
+// MountSourcesConfigKey records, as a JSON object, the resolved host path of
+// each [[mounts]] device when it was added, keyed by device name.
+const MountSourcesConfigKey = "user.coi.mount_sources"
 
 // LaunchContainer launches an ephemeral container on the given storage pool.
 // An empty pool means "use Incus's default pool".
@@ -1327,6 +1343,11 @@ func ListContainerStatuses(filter string) ([]ContainerStatus, error) {
 // ListContainerStatusesKey is ListContainerStatuses that also reads one
 // config key per container (ContainerStatus.KeyValue) in the same listing.
 func ListContainerStatusesKey(filter, key string) ([]ContainerStatus, error) {
+	return ListContainerStatusesKeyContext(context.Background(), filter, key)
+}
+
+// ListContainerStatusesKeyContext is ListContainerStatusesKey bounded by ctx.
+func ListContainerStatusesKeyContext(ctx context.Context, filter, key string) ([]ContainerStatus, error) {
 	args := []string{"list"}
 	if filter != "" {
 		args = append(args, filter)
@@ -1335,7 +1356,7 @@ func ListContainerStatusesKey(filter, key string) ([]ContainerStatus, error) {
 	if key != "" {
 		columns += "," + key
 	}
-	output, err := IncusOutput(append(args, "--format=csv", "--columns="+columns)...)
+	output, err := IncusOutputContext(ctx, append(args, "--format=csv", "--columns="+columns)...)
 	if err != nil {
 		return nil, err
 	}

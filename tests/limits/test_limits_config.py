@@ -110,17 +110,31 @@ def test_environment_variables_removed(coi_binary, workspace_dir, cleanup_contai
     )
 
 
-def test_empty_limits_means_unlimited(coi_binary, workspace_dir, cleanup_containers):
-    """Test that empty/missing limits result in unlimited (no limits applied)."""
+def test_default_limits_applied(coi_binary, workspace_dir, cleanup_containers):
+    """Without [limits] in any config, the default profile's limits are set."""
     write_workspace_container_config(workspace_dir, persistent=True)
 
-    # Launch without any limits configured
     config_output = run_and_show_config(coi_binary, workspace_dir)
 
-    # Check that no custom limits were applied (Incus defaults)
-    # Should not have custom CPU/memory limits (only Docker security flags)
-    # We're checking that we didn't explicitly set limits
-    # Note: security.nesting and other Docker flags are OK, we're just checking resource limits
-    assert 'limits.cpu: "' not in config_output or 'limits.cpu: ""' in config_output, (
-        "No CPU limit should be set"
+    assert "limits.cpu.allowance: 50%" in config_output, config_output
+    assert "limits.memory: 80%" in config_output, config_output
+    assert "limits.memory.enforce: soft" in config_output, config_output
+    assert 'limits.processes: "10000"' in config_output, config_output
+    assert 'limits.cpu: "' not in config_output, "No CPU count should be set"
+
+
+def test_lifted_default_limits(coi_binary, workspace_dir, cleanup_containers):
+    """A config can lift the default limits: "100%" and max_processes = 0."""
+    write_workspace_container_config(workspace_dir, persistent=True)
+    config_file = Path(workspace_dir) / ".coi" / "config.toml"
+    config_file.write_text(
+        config_file.read_text()
+        + '\n[limits.cpu]\nallowance = "100%"\n\n[limits.memory]\nlimit = "100%"\n'
+        + "\n[limits.runtime]\nmax_processes = 0\n"
     )
+
+    config_output = run_and_show_config(coi_binary, workspace_dir)
+
+    assert "limits.cpu.allowance: 100%" in config_output, config_output
+    assert "limits.memory: 100%" in config_output, config_output
+    assert "limits.processes" not in config_output, config_output

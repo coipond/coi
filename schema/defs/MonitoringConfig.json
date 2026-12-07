@@ -13,7 +13,7 @@
     },
     "auto_kill_on_critical": {
       "type": "boolean",
-      "description": "Automatically kill the container when a critical-severity threat is detected"
+      "description": "Automatically kill the container when a critical-severity threat is detected; a persistent container is paused instead"
     },
     "poll_interval_sec": {
       "type": "integer",

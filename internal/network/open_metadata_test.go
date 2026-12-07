@@ -57,13 +57,18 @@ func TestOpenMetadataCmds(t *testing.T) {
 	}
 }
 
-// Without usable nft the block is not installed, and the caller gets a
-// warning to show.
+// Without usable nft the block is not installed, and the caller gets an
+// error that says why and how to fix it.
 func TestApplyOpenMetadataBlock_NoNft(t *testing.T) {
 	off := false
-	b, warnings := ApplyOpenMetadataBlock(&config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &off}, "c1")
-	if b != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "block_metadata_endpoint is not enforced in open mode") {
-		t.Errorf("block = %v, warnings = %q", b, warnings)
+	b, err := ApplyOpenMetadataBlock(&config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &off}, "c1")
+	if b != nil || err == nil {
+		t.Fatalf("block = %v, err = %v; want no block and an error", b, err)
+	}
+	for _, want := range []string{"cannot block the cloud metadata endpoint", errNftNotUsable, "block_metadata_endpoint = false", "coi health --fix"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q:\n%v", want, err)
+		}
 	}
 	if err := b.Teardown(t.Context(), "c1"); err != nil {
 		t.Errorf("nil block teardown: %v", err)

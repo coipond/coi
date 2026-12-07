@@ -1,0 +1,97 @@
+package session
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// signalGrace is how long a failed Setup waits for a signal to cancel ctx. A
+// terminal Ctrl+C reaches coi's incus children (same process group) as well
+// as coi, so a phase can fail from the signal before signal.NotifyContext
+// has cancelled ctx.
+const signalGrace = 200 * time.Millisecond
+
+// runSetupPipeline runs Setup's phases. When ctx is cancelled (SIGINT or
+// SIGTERM), it runs the teardowns the phases registered, so an interrupted
+// launch does not leave the container it started behind. When a phase fails
+// after a teardown is registered, it first waits up to signalGrace for that
+// cancellation. A phase that fails on its own leaves the container as it is.
+func runSetupPipeline(ctx context.Context, phases []Phase) error {
+	pipe := &Pipeline{}
+	err := pipe.Run(ctx, phases...)
+	if err != nil && ctx.Err() == nil && pipe.HasTeardowns() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(signalGrace):
+		}
+	}
+	if ctx.Err() != nil {
+		pipe.Teardown()
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	return err
+}
+
+// launchTeardown undoes the container start of an interrupted launch. A
+// container this launch created is removed unless the session is persistent;
+// a persistent one, or an existing container this launch restarted, is
+// stopped and kept.
+func (st *setupState) launchTeardown(created bool) Teardown {
+	return func() {
+		name := st.result.ContainerName
+		RemoveImmutable(name, st.opts.Logger)
+		mgr := st.result.Manager
+		exists, err := retryCheck(mgr.Exists)
+		if err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: could not check container %s after the interrupted launch: %v", name, err))
+			return
+		}
+		if !exists {
+			return
+		}
+		if created && !st.opts.Persistent {
+			st.opts.Logger("Launch interrupted, removing the container...")
+			if st.result.NetworkManager != nil {
+				if err := st.result.NetworkManager.Teardown(context.Background(), name); err != nil {
+					st.opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
+				}
+			}
+			if err := retryOnce(func() error { return mgr.Delete(true) }); err != nil {
+				st.opts.Logger(fmt.Sprintf("Warning: Failed to delete container: %v", err))
+			}
+			return
+		}
+		running, err := retryCheck(mgr.Running)
+		if err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: could not check container %s after the interrupted launch: %v", name, err))
+			return
+		}
+		if !running {
+			return
+		}
+		st.opts.Logger("Launch interrupted, stopping the container (kept)...")
+		if err := retryOnce(func() error { return mgr.Stop(true) }); err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: Failed to stop container: %v", err))
+		}
+	}
+}
+
+// retryOnce runs fn again if it fails: a second Ctrl+C also kills the
+// teardown's own incus child.
+func retryOnce(fn func() error) error {
+	if err := fn(); err != nil {
+		return fn()
+	}
+	return nil
+}
+
+// retryCheck is retryOnce for a check that returns a value.
+func retryCheck[T any](fn func() (T, error)) (T, error) {
+	if v, err := fn(); err == nil {
+		return v, nil
+	}
+	return fn()
+}

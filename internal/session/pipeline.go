@@ -88,6 +88,13 @@ func (p *Pipeline) Run(ctx context.Context, phases ...Phase) error {
 	return nil
 }
 
+// HasTeardowns reports whether a phase has registered a teardown.
+func (p *Pipeline) HasTeardowns() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.teardowns) > 0
+}
+
 // Teardown invokes all registered teardowns in reverse order (LIFO). It is
 // safe to call from multiple goroutines simultaneously; only the first call
 // executes — subsequent calls are no-ops. Callers must not call Teardown

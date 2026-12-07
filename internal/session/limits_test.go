@@ -10,6 +10,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/limits"
 )
 
 // fakeLimitsIncus puts an `incus` on PATH that logs each argv line and
@@ -30,7 +31,8 @@ func fakeLimitsIncusStatus(t *testing.T, name, configYAML, status string) (logPa
 }
 
 // fakeLimitsIncusCases is fakeLimitsIncusStatus with extra shell `case` lines
-// tried first; they can use $d, the directory of the returned log.
+// tried first; they can use $d, the directory of the returned log. It answers
+// the instance GET of a batched device add.
 func fakeLimitsIncusCases(t *testing.T, name, configYAML, status, cases string) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,6 +49,7 @@ case "$*" in
   *" exec "*"coi-tar-pull"*) [ -d ` + filepath.Join(dir, "home") + ` ] && exec tar -C ` + filepath.Join(dir, "home") + ` -cf - "${*##* }" ;;
   *"list "*"--columns=ns"*) [ -n "` + status + `" ] && echo "` + name + `,` + status + `" ;;
   *"list "*"--columns=n"*) [ -n "` + status + `" ] && echo "` + name + `" ;;
+  *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
 esac
 exit 0
 `
@@ -303,5 +306,20 @@ func TestPhaseReconcileExisting_RunningReuseWarnsOnLimitDrift(t *testing.T) {
 	}
 	if got := limitWrites(t, logPath); len(got) != 0 {
 		t.Errorf("writes = %q, want none on a running container", got)
+	}
+}
+
+// The default config sets the CPU, memory and process limits on a container.
+func TestLimitsApplyOptions_DefaultConfigSetsLimits(t *testing.T) {
+	desired := limits.DesiredLimits(LimitsApplyOptions("c", "default", &config.GetDefaultConfig().Limits))
+	for k, want := range map[string]string{
+		"limits.cpu.allowance":  "50%",
+		"limits.memory":         "80%",
+		"limits.memory.enforce": "soft",
+		"limits.processes":      "10000",
+	} {
+		if desired[k] != want {
+			t.Errorf("%s = %q, want %q", k, desired[k], want)
+		}
 	}
 }

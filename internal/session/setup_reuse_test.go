@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -67,14 +70,21 @@ func TestToolConfigSeeded(t *testing.T) {
 	})
 }
 
-// stoppedLeftoverFake is a stopped container whose config dir holds files; it
-// records the pull and delete calls in order
+// stoppedLeftoverFake is a stopped container created at created whose config
+// dir holds files; it records the pull and delete calls in order
 type stoppedLeftoverFake struct {
 	container.ContainerManager
-	files   map[string]string
-	pullErr error
-	calls   []string
+	files      map[string]string
+	pullErr    error
+	created    time.Time
+	createdErr error
+	calls      []string
 }
+
+func (f *stoppedLeftoverFake) CreatedAt() (time.Time, error) { return f.created, f.createdErr }
+
+// The real manager must satisfy creationTimeReader, or no leftover is saved.
+var _ creationTimeReader = (*container.Manager)(nil)
 
 func (f *stoppedLeftoverFake) Exists() (bool, error)  { return true, nil }
 func (f *stoppedLeftoverFake) Running() (bool, error) { return false, nil }
@@ -135,7 +145,7 @@ func TestPhaseReconcileExisting_ResumeSavesStoppedLeftoverBeforeDelete(t *testin
 	}
 }
 
-func TestPhaseReconcileExisting_ResumeSkipsAnotherSessionsLeftover(t *testing.T) {
+func TestPhaseReconcileExisting_ResumeSavesAnotherSessionsLeftoverIntoIt(t *testing.T) {
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	// The newer session's id sorts first, so a last-listed-wins pick fails.
 	writeLeftoverSession(t, sessions, "zzz", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
@@ -145,28 +155,31 @@ func TestPhaseReconcileExisting_ResumeSkipsAnotherSessionsLeftover(t *testing.T)
 	if err := reconcileStoppedLeftover(sessions, "zzz", mgr); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(mgr.calls, ","); got != "delete" {
-		t.Errorf("calls = %s, want delete only", got)
+	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %s, want pull,delete", got)
 	}
 	assertSavedCopy(t, filepath.Join(sessions, "zzz", ".claude"), "old")
+	assertSavedCopy(t, filepath.Join(sessions, "aaa", ".claude"), "latest")
 }
 
-func TestPhaseReconcileExisting_ResumeSkipsAnotherToolsLeftover(t *testing.T) {
+func TestPhaseReconcileExisting_ResumeSavesAnotherToolsLeftoverIntoIt(t *testing.T) {
 	// Container names have no tool part; "abc" also covers the same id.
 	for _, id := range []string{"def", "abc"} {
 		t.Run("codex session "+id, func(t *testing.T) {
 			sessions := filepath.Join(t.TempDir(), "sessions-claude")
+			codexSessions := filepath.Join(filepath.Dir(sessions), "sessions-codex")
 			writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
-			writeLeftoverSession(t, filepath.Join(filepath.Dir(sessions), "sessions-codex"), id, "coi-leftover-1", "2026-11-22T11:00:00Z", "other")
+			writeLeftoverSession(t, codexSessions, id, "coi-leftover-1", "2026-11-22T11:00:00Z", "other")
 			mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
 
 			if err := reconcileStoppedLeftover(sessions, "abc", mgr); err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Join(mgr.calls, ","); got != "delete" {
-				t.Errorf("calls = %s, want delete only", got)
+			if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
+				t.Errorf("calls = %s, want pull,delete", got)
 			}
 			assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
+			assertSavedCopy(t, filepath.Join(codexSessions, id, ".codex"), "latest")
 		})
 	}
 }
@@ -201,7 +214,7 @@ func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenSaveFails(t *testing.T) {
 	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
 }
 
-func TestPhaseReconcileExisting_NewSessionDeletesStoppedLeftoverUnsaved(t *testing.T) {
+func TestPhaseReconcileExisting_NewSessionSavesStoppedLeftoverBeforeDelete(t *testing.T) {
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
@@ -209,8 +222,141 @@ func TestPhaseReconcileExisting_NewSessionDeletesStoppedLeftoverUnsaved(t *testi
 	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
 		t.Fatal(err)
 	}
+	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %s, want pull,delete", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "latest")
+	m, err := LoadSessionMetadata(filepath.Join(sessions, "abc", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ProfileName != "work" || m.Workspace != "/w" || m.ContainerName != "coi-leftover-1" {
+		t.Errorf("metadata = %+v, want the session's profile, workspace and container kept", m)
+	}
+}
+
+func TestPhaseReconcileExisting_NewSessionDeletesLeftoverNoSessionNames(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-2", "2026-11-22T10:00:00Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
+
+	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+		t.Fatal(err)
+	}
 	if got := strings.Join(mgr.calls, ","); got != "delete" {
 		t.Errorf("calls = %s, want delete only", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
+}
+
+func TestPhaseReconcileExisting_NewSessionLogsFailedLeftoverSave(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
+	mgr := &stoppedLeftoverFake{pullErr: errors.New("permission denied")}
+	sl := logger.New("coi-leftover-1", t.TempDir())
+	var logged []string
+	st := &setupState{
+		opts:   SetupOptions{SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(msg string) { logged = append(logged, msg) }},
+		result: &SetupResult{Manager: mgr, ContainerName: "coi-leftover-1", Logger: sl},
+	}
+
+	if _, err := st.phaseReconcileExisting(context.Background()); err != nil {
+		t.Fatalf("err = %v, want the launch to go on", err)
+	}
+	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %s, want pull,delete", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
+	const want = "failed to save session data of session abc from stopped container coi-leftover-1 before deleting it (failed to pull .claude directory: permission denied)"
+	if !strings.Contains(strings.Join(logged, "\n"), want) {
+		t.Errorf("logged = %q, want %q", logged, want)
+	}
+	if err := sl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(sl.OutPath())
+	if err != nil || !strings.Contains(string(b), "[setup] Warning: "+want) {
+		t.Errorf("session log = %q, %v, want %q", b, err, want)
+	}
+}
+
+// created parses an RFC 3339 time for a test
+func created(t *testing.T, value string) time.Time {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ts
+}
+
+func TestPhaseReconcileExisting_LeftoverCreatedAfterNewestSaveIsNotSaved(t *testing.T) {
+	// Its own session's setup failed (no metadata), or it was resumed on
+	// another slot: only an older session names the container.
+	for _, resumeID := range []string{"", "aaa"} {
+		t.Run("resume "+resumeID, func(t *testing.T) {
+			sessions := filepath.Join(t.TempDir(), "sessions-claude")
+			writeLeftoverSession(t, sessions, "aaa", "coi-leftover-1", "2026-11-20T10:00:00Z", "A-history")
+			mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "B-fresh"}, created: created(t, "2026-11-21T09:00:00Z")}
+			var logged []string
+			st := &setupState{
+				opts:   SetupOptions{ResumeFromID: resumeID, SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(msg string) { logged = append(logged, msg) }},
+				result: &SetupResult{Manager: mgr, ContainerName: "coi-leftover-1"},
+			}
+
+			if _, err := st.phaseReconcileExisting(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(mgr.calls, ","); got != "delete" {
+				t.Errorf("calls = %s, want delete only", got)
+			}
+			assertSavedCopy(t, filepath.Join(sessions, "aaa", ".claude"), "A-history")
+			if want := "created after session aaa last saved"; !strings.Contains(strings.Join(logged, "\n"), want) {
+				t.Errorf("logged = %q, want %q", logged, want)
+			}
+		})
+	}
+}
+
+func TestPhaseReconcileExisting_LeftoverCreatedInTheSavedSecondIsSaved(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.9Z")}
+
+	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %s, want pull,delete", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "latest")
+}
+
+func TestPhaseReconcileExisting_LeftoverCreationUnknownIsNotSaved(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}
+
+	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(mgr.calls, ","); got != "delete" {
+		t.Errorf("calls = %s, want delete only", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
+}
+
+func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenCreationUnknown(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}
+
+	err := reconcileStoppedLeftover(sessions, "abc", mgr)
+	if err == nil || !strings.Contains(err.Error(), "leaving it in place") || !strings.Contains(err.Error(), "incus query failed") {
+		t.Fatalf("err = %v, want a failed save that keeps the container", err)
+	}
+	if len(mgr.calls) != 0 {
+		t.Errorf("calls = %v, want no pull and no delete", mgr.calls)
 	}
 	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
 }

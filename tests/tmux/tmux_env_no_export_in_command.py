@@ -140,8 +140,7 @@ forward_env = ["COI_NO_EXPORT_SECRET"]
     )
 
     # Verify the secret value doesn't appear in bash command lines.
-    # (The tmux server process may show `-e KEY=VAL` in its own command line,
-    # which is expected — the key fix is that bash shells don't inline secrets.)
+    # (tmux_env_not_leaked_in_ps.py checks every process, tmux included.)
     import json as _json
 
     try:

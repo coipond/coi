@@ -27,7 +27,7 @@ var containerCmd = &cobra.Command{
 var containerLaunchCmd = &cobra.Command{
 	Use:   "launch <image> <name>",
 	Short: "Launch a new container from an image",
-	Args:  cobra.ExactArgs(2),
+	Args:  usageArgs(cobra.ExactArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		image := args[0]
 		name := args[1]
@@ -73,12 +73,16 @@ var containerLaunchCmd = &cobra.Command{
 var containerStartCmd = &cobra.Command{
 	Use:   "start <name>",
 	Short: "Start a stopped container",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
 		// See containerLaunchCmd: the [defaults] profile before anything else.
 		if err := app.applyDefaultProfileForOps(cmd); err != nil {
+			return err
+		}
+
+		if err := session.RefuseMovedMountSources(name, session.MountSourcesRemedy(name, true)); err != nil {
 			return err
 		}
 
@@ -187,7 +191,7 @@ func stopUnisolated(name string, isolateErr error) error {
 var containerStopCmd = &cobra.Command{
 	Use:   "stop <name>",
 	Short: "Stop a running container",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		force, _ := cmd.Flags().GetBool("force")
@@ -235,7 +239,7 @@ func recordUserStop(ctx context.Context, name, indent string) {
 var containerDeleteCmd = &cobra.Command{
 	Use:   "delete <name>",
 	Short: "Delete a container",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		force, _ := cmd.Flags().GetBool("force")
@@ -279,7 +283,7 @@ Examples:
 
   # Capture output as JSON
   coi container exec my-container --capture -- echo "hello world"`,
-	Args: cobra.MinimumNArgs(2),
+	Args: usageArgs(cobra.MinimumNArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		containerName := args[0]
 		commandArgs := args[1:] // Keep as separate arguments
@@ -309,7 +313,8 @@ Examples:
 		}
 
 		if capture {
-			// For capture mode, use ExecArgsCapture (no bash -c wrapping, preserves whitespace)
+			// For capture mode, use ExecArgsCaptureStreams (no bash -c
+			// wrapping, preserves whitespace)
 			// Parse flags
 			userFlag, _ := cmd.Flags().GetInt("user")
 			groupFlag, _ := cmd.Flags().GetInt("group")
@@ -342,7 +347,7 @@ Examples:
 				opts.Group = &groupFlag
 			}
 
-			output, err := mgr.ExecArgsCapture(commandArgs, opts)
+			output, stderr, err := mgr.ExecArgsCaptureStreams(commandArgs, opts)
 
 			// Handle raw format - output stdout and exit with proper code
 			if format == "raw" {
@@ -356,8 +361,9 @@ Examples:
 			// Handle JSON format (default)
 			result := map[string]interface{}{
 				"stdout":    output,
-				"stderr":    captureStderr(err),
+				"stderr":    stderr,
 				"exit_code": captureExitCode(err),
+				"error":     captureError(err),
 			}
 			jsonOutput, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Println(string(jsonOutput))
@@ -410,7 +416,7 @@ Examples:
 var containerExistsCmd = &cobra.Command{
 	Use:   "exists <name>",
 	Short: "Check if a container exists",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -432,7 +438,7 @@ var containerExistsCmd = &cobra.Command{
 var containerRunningCmd = &cobra.Command{
 	Use:   "running <name>",
 	Short: "Check if a container is running",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -458,7 +464,7 @@ var containerMountCmd = &cobra.Command{
 
 Example:
   coi container mount my-container workspace /home/user/project /workspace --shift`,
-	Args: cobra.ExactArgs(4),
+	Args: usageArgs(cobra.ExactArgs(4)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		deviceName := args[1]
@@ -526,7 +532,7 @@ Examples:
 var containerInfoCmd = &cobra.Command{
 	Use:   "info <name>",
 	Short: "Show detailed container information",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		format, _ := cmd.Flags().GetString("format")
@@ -555,10 +561,10 @@ var containerInfoCmd = &cobra.Command{
 	},
 }
 
-// captureExitCode maps an ExecArgsCapture error to the reported exit status.
-// ClassifyIncusErr may wrap the *container.ExitError in a sentinel join, so
-// match with errors.As to keep the command's real exit code; a failure that
-// carries no exit status reports ExitGeneric. nil reports success.
+// captureExitCode maps an ExecArgsCaptureStreams error to the reported exit
+// status. ClassifyIncusErr may wrap the *container.ExitError in a sentinel
+// join, so match with errors.As to keep the command's real exit code; a
+// failure that carries no exit status reports ExitGeneric. nil reports success.
 func captureExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -570,11 +576,11 @@ func captureExitCode(err error) int {
 	return ExitGeneric
 }
 
-// captureStderr returns the stderr text exec --capture reports for an
-// ExecArgsCapture error. When the error carries a *container.ExitError its
-// message alone is reported, so a sentinel wrapped around it by
-// ClassifyIncusErr does not prefix the captured output.
-func captureStderr(err error) string {
+// captureError returns the error text exec --capture reports for an
+// ExecArgsCaptureStreams error. When the error carries a *container.ExitError
+// its message alone is reported, so a sentinel wrapped around it by
+// ClassifyIncusErr does not prefix the error field.
+func captureError(err error) string {
 	if err == nil {
 		return ""
 	}

@@ -125,11 +125,13 @@ func CheckNft(netCfg config.NetworkConfig) HealthCheck {
 		"use_sudo":      sudoAllowed,
 	}
 
-	if mode == config.NetworkModeOpen {
+	// Open mode needs nft only for block_metadata_endpoint: coi refuses to
+	// start when it cannot enforce it.
+	if mode == config.NetworkModeOpen && !config.BoolVal(netCfg.BlockMetadataEndpoint) {
 		return HealthCheck{
 			Name:    "nft",
 			Status:  StatusOK,
-			Message: "nft not required for open mode",
+			Message: "nft not required for open mode with block_metadata_endpoint = false",
 			Details: details,
 		}
 	}
@@ -138,19 +140,23 @@ func CheckNft(netCfg config.NetworkConfig) HealthCheck {
 	// with an incompatible mode. Surface it as a warning (not a hard failure)
 	// pointing at the fix, rather than nagging about configuring sudo.
 	if !sudoAllowed {
+		message := fmt.Sprintf("use_sudo=false but network mode is %q, which needs nft — set [network] mode = \"open\" and block_metadata_endpoint = false (restricted/allowlist require passwordless sudo)", mode)
+		if mode == config.NetworkModeOpen {
+			message = "use_sudo=false but block_metadata_endpoint = true needs nft in open mode — set [network] block_metadata_endpoint = false"
+		}
 		return HealthCheck{
 			Name:    "nft",
 			Status:  StatusWarning,
-			Message: fmt.Sprintf("use_sudo=false but network mode is %q, which needs nft — set [network] mode = \"open\" (restricted/allowlist require passwordless sudo)", mode),
+			Message: message,
 			Details: details,
 		}
 	}
 
-	// Required for restricted/allowlist modes
+	// Required for restricted/allowlist modes, and open mode's metadata block
 	if !installed {
 		message := fmt.Sprintf("nft not installed (required for %s mode) — install with: sudo apt install nftables", mode)
 		if isColima {
-			message = "nft not installed — on Colima, set mode = \"open\" in [network] section of your config.toml"
+			message = "nft not installed — on Colima, set mode = \"open\" and block_metadata_endpoint = false in [network] section of your config.toml"
 		}
 		return HealthCheck{
 			Name:    "nft",
@@ -163,7 +169,7 @@ func CheckNft(netCfg config.NetworkConfig) HealthCheck {
 	if !available {
 		message := "nft installed but passwordless sudo not configured — run: coi health --fix"
 		if isColima {
-			message = "nft sudo not configured — on Colima, set mode = \"open\" in [network] section of your config.toml"
+			message = "nft sudo not configured — on Colima, set mode = \"open\" and block_metadata_endpoint = false in [network] section of your config.toml"
 		}
 		return HealthCheck{
 			Name:    "nft",

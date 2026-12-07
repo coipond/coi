@@ -379,8 +379,7 @@ func prepareCommonDirSink(commonDir string, s commonDirSink, useShift bool) (con
 }
 
 // commonDirDeviceName derives a unique, valid Incus device name for a common-dir sink.
-// Hashing (like maskDeviceName) is collision-free across arbitrary worktree names, which
-// pathToDeviceName is not (it strips '.' and maps '/'→'-').
+// Hashing (like maskDeviceName) is collision-free across arbitrary worktree names.
 func commonDirDeviceName(rel string) string {
 	sum := sha256.Sum256([]byte("gitcommon/" + rel))
 	return gitcDevicePrefix + hex.EncodeToString(sum[:])[:16]
