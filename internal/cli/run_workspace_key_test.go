@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,12 +21,7 @@ func TestLaunchContainerRunPhase_FreshLaunchRecordsWorkspace(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ws := t.TempDir()
 	// An incus that knows no container: the phase creates a fresh one.
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte("#!/bin/sh\necho \"$*\" >> "+logPath+"\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logPath := fakeIncusCases(t, "run-wsfresh", "", "", "")
 	s := &runState{absWorkspace: ws, containerName: "run-wsfresh", img: "coi-default", slot: 1}
 
 	if _, err := runWorkspaceKeyApp(false).launchContainerRunPhase(s).Run(context.Background()); err != nil {
