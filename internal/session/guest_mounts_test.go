@@ -91,7 +91,6 @@ func TestPushSkippingMounts(t *testing.T) {
 		t.Errorf("with mounts: pushed %q, want %q", m.pushed, want)
 	}
 
-	// Under /root every push around the mounts is root's.
 	const rootDest = "/root/.claude"
 	m = &pushRecordingManager{}
 	rootMounts := []string{rootDest + "/skills", rootDest + "/statusline-command.sh", rootDest + "/plugins/b"}

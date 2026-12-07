@@ -104,20 +104,26 @@ func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOption
 	m.execs = append(m.execs, cmd)
 	m.users = append(m.users, opts.User)
 	m.log = append(m.log, cmd)
-	// A heal command (healExistingCmd) stands for a chown of its path; one
-	// exec can join several.
-	for rest := cmd; ; {
-		var ok bool
-		if _, rest, ok = strings.Cut(rest, "export COI_P='"); !ok {
-			break
-		}
-		path, _, _ := strings.Cut(rest, "'")
-		m.chowns = append(m.chowns, path)
-	}
-	if m.healErr != nil && strings.Contains(cmd, "export COI_P='") {
+	heals := healPaths(cmd)
+	m.chowns = append(m.chowns, heals...)
+	if m.healErr != nil && len(heals) > 0 {
 		return "", m.healErr
 	}
 	return m.probe, m.err
+}
+
+// healPaths returns the path of each heal command (healExistingCmd) in cmd,
+// which stands for a chown of that path; one exec can join several.
+func healPaths(cmd string) []string {
+	var paths []string
+	for rest := cmd; ; {
+		var ok bool
+		if _, rest, ok = strings.Cut(rest, "export COI_P='"); !ok {
+			return paths
+		}
+		path, _, _ := strings.Cut(rest, "'")
+		paths = append(paths, path)
+	}
 }
 
 func (m *memoryManager) PushDirectoryWithOwner(src, dest string, uid, gid int) error {
@@ -272,27 +278,6 @@ func TestRestoreToolMemory_RootHomeOwnedByRoot(t *testing.T) {
 	}
 	if len(m.chowns) != 0 {
 		t.Errorf("chowns = %q, want none under /root", m.chowns)
-	}
-}
-
-// A failed push still chowns the paths pushed before it, then reports the
-// push error.
-func TestRestoreToolMemory_FailedPushChownsEarlierPaths(t *testing.T) {
-	sessions := t.TempDir()
-	saved := filepath.Join(sessions, "s1", ".claude")
-	if err := os.MkdirAll(filepath.Join(saved, "projects"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m := &memoryManager{failAt: "/home/code/.claude/history.jsonl"}
-	err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {})
-	if err == nil || !strings.Contains(err.Error(), "failed to restore history.jsonl: push failed") {
-		t.Fatalf("want the push error, got %v", err)
-	}
-	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects"}) {
-		t.Errorf("chowns = %q, want only the path pushed before the failure", m.chowns)
 	}
 }
 

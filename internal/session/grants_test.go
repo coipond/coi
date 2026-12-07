@@ -985,8 +985,7 @@ func (f *restoreFake) PushDirectoryWithOwner(_, dest string, uid, gid int) error
 }
 
 func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
-	if _, rest, ok := strings.Cut(cmd, "export COI_P='"); ok {
-		path, _, _ := strings.Cut(rest, "'")
+	for _, path := range healPaths(cmd) {
 		f.owners = append(f.owners, "heal "+path)
 	}
 	if strings.Contains(cmd, "chown") {
