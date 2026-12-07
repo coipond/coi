@@ -89,14 +89,15 @@ func TestClearToolMemory_ExecErrorFails(t *testing.T) {
 // and user and answers probe and err; pushes and chowns are recorded.
 type memoryManager struct {
 	container.ContainerManager
-	probe  string
-	err    error
-	execs  []string
-	users  []*int
-	pushed []string
-	chowns []string
-	log    []string // execs and pushes in call order
-	failAt string   // a push to this dest fails
+	probe   string
+	err     error
+	execs   []string
+	users   []*int
+	pushed  []string
+	chowns  []string
+	log     []string // execs and pushes in call order
+	failAt  string   // a push to this dest fails
+	healErr error    // returned by an exec holding a heal command
 }
 
 func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOptions) (string, error) {
@@ -112,6 +113,9 @@ func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOption
 		}
 		path, _, _ := strings.Cut(rest, "'")
 		m.chowns = append(m.chowns, path)
+	}
+	if m.healErr != nil && strings.Contains(cmd, "export COI_P='") {
+		return "", m.healErr
 	}
 	return m.probe, m.err
 }
@@ -289,6 +293,34 @@ func TestRestoreToolMemory_FailedPushChownsEarlierPaths(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects"}) {
 		t.Errorf("chowns = %q, want only the path pushed before the failure", m.chowns)
+	}
+}
+
+// After a failed push no later path is pushed, and a failed ownership fix of
+// the earlier paths does not hide the push error.
+func TestRestoreToolMemory_FailedPushStopsAndKeepsPushError(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	for _, d := range []string{"projects", "todos"} {
+		if err := os.MkdirAll(filepath.Join(saved, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{failAt: "/home/code/.claude/history.jsonl", healErr: errors.New("chown failed")}
+	err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "failed to restore history.jsonl: push failed") {
+		t.Fatalf("want the push error, got %v", err)
+	}
+	for _, p := range m.pushed {
+		if strings.Contains(p, "/todos") {
+			t.Errorf("a path after the failed push was pushed: %q", m.pushed)
+		}
+	}
+	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects"}) {
+		t.Errorf("chowns = %q, want the ownership fix of the path pushed before the failure", m.chowns)
 	}
 }
 

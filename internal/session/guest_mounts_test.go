@@ -91,6 +91,22 @@ func TestPushSkippingMounts(t *testing.T) {
 		t.Errorf("with mounts: pushed %q, want %q", m.pushed, want)
 	}
 
+	// Under /root every push around the mounts is root's.
+	const rootDest = "/root/.claude"
+	m = &pushRecordingManager{}
+	rootMounts := []string{rootDest + "/skills", rootDest + "/statusline-command.sh", rootDest + "/plugins/b"}
+	if err := pushSkippingMounts(m, src, rootDest, "/root", rootMounts); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{
+		"file " + rootDest + "/history.jsonl 0:0 0600",
+		"dir " + rootDest + "/plugins/a 0:0",
+		"dir " + rootDest + "/projects 0:0",
+	}
+	if !reflect.DeepEqual(m.pushed, want) {
+		t.Errorf("/root with mounts: pushed %q, want %q", m.pushed, want)
+	}
+
 	m = &pushRecordingManager{}
 	if err := pushSkippingMounts(m, src, dest, "/home/code", []string{dest}); err != nil || len(m.pushed) != 0 {
 		t.Errorf("dir itself mounted: pushed %q, err %v", m.pushed, err)
