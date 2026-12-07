@@ -193,16 +193,6 @@ tests/shell/ephemeral/tool_pre_launch_ephemeral.py
 tests/shell/persistent/resume_running_container_bug.py
 tests/shutdown/shutdown_close_alias.py
 tests/shutdown/shutdown_with_timeout.py
-tests/snapshot/snapshot_container_resolution.py
-tests/snapshot/snapshot_create.py
-tests/snapshot/snapshot_critical_scenarios.py
-tests/snapshot/snapshot_decline.py
-tests/snapshot/snapshot_delete.py
-tests/snapshot/snapshot_error_cases.py
-tests/snapshot/snapshot_help.py
-tests/snapshot/snapshot_info.py
-tests/snapshot/snapshot_list.py
-tests/snapshot/snapshot_restore.py
 tests/tmux/tmux_escape_time.py
 tests/tmux/tmux_user_socket.py
 tests/top/test_top.py
