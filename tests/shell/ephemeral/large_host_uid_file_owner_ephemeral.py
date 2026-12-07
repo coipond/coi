@@ -38,6 +38,15 @@ HOME = f"/home/{USER}"
 COI = "/usr/local/bin/coi-largeuid"
 SOCKET = "/var/lib/incus/unix.socket"
 SESSION_ID = "3f2a9c1e-7b4d-4e8a-9c6f-1d2e3f4a5b6c"
+# A clean environment: CI runners export XDG_CONFIG_HOME=/home/runner/.config,
+# which the incus client prefers over HOME and cannot read as this user.
+USER_ENV = [
+    "env",
+    "-i",
+    f"HOME={HOME}",
+    f"USER={USER}",
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+]
 
 
 def _restart_incus(socket_mode):
@@ -58,9 +67,7 @@ def _wait_incus_as_user():
     """Wait until the user's incus client reaches the daemon, or fail with why."""
     deadline = time.time() + 60
     while True:
-        r = sudo_run(
-            "-u", USER, "env", f"HOME={HOME}", "incus", "--project", "default", "info", check=False
-        )
+        r = sudo_run("-u", USER, *USER_ENV, "incus", "--project", "default", "info", check=False)
         if r.returncode == 0:
             return
         if time.time() >= deadline:
@@ -75,14 +82,25 @@ def _wait_incus_as_user():
 def _as_user(args, cwd):
     """Run coi as the large-UID user in cwd (its home is not readable by us)."""
     env = [
-        f"HOME={HOME}",
         "COI_USE_DUMMY=1",
         "COI_TRUST_ALL=1",
         f"COI_CONTAINER_PREFIX={os.environ.get('COI_CONTAINER_PREFIX', 'coi-')}",
     ]
     script = 'cd "$1" && shift && exec "$@"'
     return sudo_run(
-        "-u", USER, "sh", "-c", script, "sh", cwd, "env", *env, COI, *args, timeout=300, check=False
+        "-u",
+        USER,
+        "sh",
+        "-c",
+        script,
+        "sh",
+        cwd,
+        *USER_ENV,
+        *env,
+        COI,
+        *args,
+        timeout=300,
+        check=False,
     )
 
 
