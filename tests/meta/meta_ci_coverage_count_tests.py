@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-CASES = {
+COUNT_CASES = {
     "two module tests": (
         """
         def test_a():
@@ -88,7 +88,7 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("name", list(COUNT_CASES))
 def test_count_tests_matches_pytest_collection(ci_coverage, tmp_path, name):
     """
     Test that count_tests counts each kind of definition as pytest collects it.
@@ -97,7 +97,7 @@ def test_count_tests_matches_pytest_collection(ci_coverage, tmp_path, name):
     1. Write the case's source to a file
     2. Verify count_tests returns the expected count
     """
-    source, expected = CASES[name]
+    source, expected = COUNT_CASES[name]
     path = tmp_path / "case.py"
     path.write_text(textwrap.dedent(source))
 

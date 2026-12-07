@@ -11,7 +11,7 @@ import pytest
 ONE_TEST = "def test_a():\n    pass\n"
 TWO_TESTS = ONE_TEST + "\n\ndef test_b():\n    pass\n"
 
-CASES = {
+CHECK_CASES = {
     "one-test file, empty allow-list": ({"tests/x/one.py": ONE_TEST}, [], []),
     "multi-test file not listed": (
         {"tests/x/two.py": TWO_TESTS},
@@ -37,7 +37,7 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("name", list(CHECK_CASES))
 def test_one_test_per_file_check(ci_coverage, tmp_path, name):
     """
     Test that check_one_test_per_file reports exactly the expected errors.
@@ -46,7 +46,7 @@ def test_one_test_per_file_check(ci_coverage, tmp_path, name):
     1. Write the case's test files and allow-list into a temporary repo
     2. Verify check_one_test_per_file returns the expected errors
     """
-    files, allowed, expected = CASES[name]
+    files, allowed, expected = CHECK_CASES[name]
     for rel, source in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(source)
