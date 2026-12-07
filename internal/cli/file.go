@@ -32,7 +32,7 @@ Examples:
   # Push directory (creates /workspace/app; into an existing
   # directory it creates <dir>/src)
   coi file push -r ./src my-container:/workspace/app`,
-	Args: cobra.ExactArgs(2),
+	Args: usageArgs(cobra.ExactArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		localPath := args[0]
 		destination := args[1]
@@ -99,7 +99,7 @@ Examples:
 
   # Pull a directory (e.g., save Claude session data)
   coi file pull -r my-container:/root/.claude ./saved-sessions/session-123`,
-	Args: cobra.ExactArgs(2),
+	Args: usageArgs(cobra.ExactArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		source := args[0]
 		localPath := args[1]

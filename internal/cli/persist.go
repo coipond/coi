@@ -77,7 +77,7 @@ func persistCommand(cmd *cobra.Command, args []string) error {
 	} else {
 		// Use containers from args
 		if len(args) == 0 {
-			return fmt.Errorf("no container names provided - use 'coi list' to see active containers")
+			return &ExitCodeError{Code: ExitUsage, Message: "no container names provided - use 'coi list' to see active containers"}
 		}
 		containerNames = args
 
