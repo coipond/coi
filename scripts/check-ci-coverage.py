@@ -10,7 +10,6 @@ Exit 0 = all covered. Exit 1 = uncovered paths found.
 import ast
 import re
 import sys
-import yaml
 from pathlib import Path
 
 # Files/dirs that intentionally live under tests/ but are not test groups.
@@ -25,36 +24,48 @@ NOT_TEST_ENTRIES = {
 MULTI_TEST_ALLOWLIST = "scripts/multi-test-files.txt"
 
 
+def is_fixture(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Tell whether a function is decorated with pytest.fixture or fixture."""
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+        if name == "fixture":
+            return True
+    return False
+
+
+def is_test(node: ast.stmt) -> bool:
+    """Tell whether pytest collects a function or method as a test."""
+    return (
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+        and not is_fixture(node)
+    )
+
+
 def count_tests(path: Path) -> int:
     """Count the test functions pytest collects from a file.
 
     Module-level `test_*` functions plus `test_*` methods of `Test*` classes,
-    matching python_functions/python_classes in pyproject.toml. A parametrized
-    test is one function, so it counts once.
+    matching python_functions/python_classes in pyproject.toml. Fixtures named
+    `test_*` are not collected, so they do not count. A parametrized test is one
+    function, so it counts once.
     """
     tree = ast.parse(path.read_text(), filename=str(path))
     count = 0
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+        if is_test(node):
             count += 1
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            count += sum(
-                1
-                for item in node.body
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and item.name.startswith("test_")
-            )
+            count += sum(1 for item in node.body if is_test(item))
     return count
 
 
 def check_one_test_per_file(repo: Path, test_files: list[str]) -> list[str]:
     """Report test files with more than one test, and stale allow-list lines."""
     allow_file = repo / MULTI_TEST_ALLOWLIST
-    allowed = {
-        line.strip()
-        for line in allow_file.read_text().splitlines()
-        if line.strip() and not line.startswith("#")
-    }
+    lines = allow_file.read_text().splitlines() if allow_file.exists() else []
+    allowed = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
     errors: list[str] = []
     for rel in test_files:
         count = count_tests(repo / rel)
@@ -136,6 +147,9 @@ def check_pytest_k_filters(ci: dict, repo: Path) -> list[str]:
 
 
 def main() -> int:
+    # Imported here so tests/meta can load the checks without PyYAML.
+    import yaml
+
     repo = Path(__file__).resolve().parent.parent
     ci_file = repo / ".github" / "workflows" / "ci.yml"
     tests_dir = repo / "tests"
