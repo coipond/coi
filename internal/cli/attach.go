@@ -32,7 +32,7 @@ Examples:
   coi attach --slot=1           # Attach to slot 1 for current workspace
   coi attach --bash             # Attach to bash shell instead of tmux session
   coi attach coi-123 --bash     # Attach to specific container with bash`,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: app.attachCommand,
 }
 

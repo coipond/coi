@@ -68,7 +68,7 @@ Examples:
   coi shell --debug                 # Launch bash for debugging
   coi shell --background --json     # Effective grants as one JSON line on stderr
 `,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: app.shellCommand,
 }
 
