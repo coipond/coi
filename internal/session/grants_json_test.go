@@ -76,7 +76,7 @@ func TestGrantsRender_Golden(t *testing.T) {
   Workspace    /home/u/proj -> /workspace (read-write)
   Mounts       /data -> /mnt/data (read-only)
                volume default/shared -> /shared (read-write)
-  Protected    .git/hooks, .husky (read-only)
+  Protected    2 path(s) (read-only)
   Masked       .env (hidden)
   Network      allowlist: github.com, api.anthropic.com
                LAN and metadata endpoint blocked

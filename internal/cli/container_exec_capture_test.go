@@ -1,7 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
@@ -37,7 +41,7 @@ func TestCaptureExitCode(t *testing.T) {
 	}
 }
 
-func TestCaptureStderr(t *testing.T) {
+func TestCaptureError(t *testing.T) {
 	tests := []struct {
 		name string
 		err  error
@@ -59,9 +63,78 @@ func TestCaptureStderr(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := captureStderr(tt.err); got != tt.want {
-				t.Errorf("captureStderr(%v) = %q, want %q", tt.err, got, tt.want)
+			if got := captureError(tt.err); got != tt.want {
+				t.Errorf("captureError(%v) = %q, want %q", tt.err, got, tt.want)
 			}
 		})
+	}
+}
+
+// fakeExecIncus puts an incus on PATH whose `exec` runs body and whose other
+// calls fail, so exec --capture falls back to /workspace as its cwd.
+func fakeExecIncus(t *testing.T, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *\" exec \"*|exec*) " + body + " ;; *) exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestContainerExecCaptureJSONReportsStreams(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want map[string]any
+	}{
+		{
+			"success keeps stderr",
+			`printf 'out\n'; printf 'err\n' >&2; exit 0`,
+			map[string]any{"stdout": "out\n", "stderr": "err\n", "exit_code": float64(0), "error": ""},
+		},
+		{
+			"failure reports the raw stream and the error apart",
+			`printf ' err \n\n' >&2; exit 3`,
+			map[string]any{"stdout": "", "stderr": " err \n\n", "exit_code": float64(3), "error": "exit status 3: err"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupProfilesHome(t, nil, "")
+			fakeExecIncus(t, tt.body)
+
+			var err error
+			out := captureOutput(t, &os.Stdout, func() {
+				err = executeArgs(t, "container", "exec", "c1", "--capture", "--", "sh", "-c", "x")
+			})
+			if err != nil {
+				t.Fatalf("exec --capture: %v", err)
+			}
+			var got map[string]any
+			if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+				t.Fatalf("output %q is not JSON: %v", out, jerr)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("exec --capture JSON = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestContainerExecCaptureRawPrintsStdoutOnly(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	fakeExecIncus(t, `printf 'out\n'; printf 'err\n' >&2; exit 3`)
+
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--format", "raw", "--", "sh", "-c", "x")
+	})
+	var codeErr *ExitCodeError
+	if !errors.As(err, &codeErr) || codeErr.Code != 3 {
+		t.Fatalf("exec --capture --format raw error = %v, want exit code 3", err)
+	}
+	if out != "out\n" {
+		t.Errorf("exec --capture --format raw stdout = %q, want %q", out, "out\n")
 	}
 }

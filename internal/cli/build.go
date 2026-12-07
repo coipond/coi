@@ -38,7 +38,7 @@ Examples:
   coi build --all
   coi build --all --force
 `,
-	Args: cobra.NoArgs,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: app.buildCommand,
 }
 
@@ -54,7 +54,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Check minimum Incus version
-	if err := container.CheckMinimumVersion(); err != nil {
+	if err := checkIncusVersion(); err != nil {
 		return err
 	}
 

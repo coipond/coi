@@ -630,7 +630,7 @@ func TestGrantsRender_Full(t *testing.T) {
 		"Mounts       /data -> /mnt/data (read-only)\n",
 		"             /cache -> /mnt/cache (read-write)\n",
 		"             volume default/shared -> /shared (read-write)\n",
-		"Protected    .git/hooks, .husky (read-only)\n",
+		"Protected    2 path(s) (read-only)\n",
 		"Masked       .env (hidden)\n",
 		"Network      allowlist: github.com, api.anthropic.com\n",
 		"             LAN and metadata endpoint blocked\n",
@@ -893,7 +893,7 @@ func TestLimitLines_MemoryAndSwap(t *testing.T) {
 	got := strings.Join(limitLines(map[string]string{
 		"limits.memory": "4GiB", "limits.memory.enforce": "soft", "limits.memory.swap": "true",
 	}, nil), ", ")
-	if got != "memory 4GiB (soft: may be exceeded while the host has memory free)" {
+	if got != "memory 4GiB (soft: throttled above it, not killed)" {
 		t.Errorf("soft limit = %q", got)
 	}
 	got = strings.Join(limitLines(map[string]string{
@@ -967,14 +967,20 @@ func TestGrantsRender_NoWorkspaceDevice(t *testing.T) {
 	}
 }
 
-// restoreFake pushes fine but can fail the chown that follows.
+// restoreFake pushes fine, has no mounts, but can fail the ownership fix
+// (healExistingCmd) that follows.
 type restoreFake struct {
 	container.ContainerManager
 	chownErr error
 }
 
 func (f *restoreFake) PushDirectory(string, string) error { return nil }
-func (f *restoreFake) Chown(string, int, int) error       { return f.chownErr }
+func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+	if strings.Contains(cmd, "chown") {
+		return "", f.chownErr
+	}
+	return "", nil
+}
 
 // A restore whose push landed but whose chown failed still put the saved
 // files in the container, so it reports them as pushed.

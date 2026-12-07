@@ -136,8 +136,9 @@ func TestMeetsRecommendedVersion(t *testing.T) {
 		minor int
 		want  bool
 	}{
-		{"below", 7, 4, false},
-		{"exact", 7, 5, true},
+		{"below", 7, 5, false},
+		{"lower major", 6, 9, false},
+		{"exact", 7, 6, true},
 		{"higher major", 8, 0, true},
 	}
 
@@ -163,5 +164,45 @@ func TestFormatMinVersionError(t *testing.T) {
 	}
 	if !strings.Contains(msg, "zabbly") {
 		t.Error("message should contain zabbly URL")
+	}
+}
+
+func TestCheckIncusVersion(t *testing.T) {
+	tests := []struct {
+		name        string
+		script      string
+		wantErr     bool
+		wantWarning bool
+	}{
+		{"below minimum", "echo 'Server version: 6.0.3'", true, false},
+		{"minimum, below recommended", "echo 'Server version: 6.1'", false, true},
+		{"just below recommended", "printf 'Client version: 7.5\\nServer version: 7.5.1\\n'", false, true},
+		{"recommended", "echo 'Server version: 7.6.0'", false, false},
+		{"newer", "echo 'Server version: 8.0'", false, false},
+		{"incus fails", "exit 1", false, false},
+		{"unparseable", "echo 'Server version: unknown-dev'", false, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeIncusScript(t, tt.script)
+			warning, err := CheckIncusVersion()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if (warning != "") != tt.wantWarning {
+				t.Fatalf("warning = %q, wantWarning %v", warning, tt.wantWarning)
+			}
+		})
+	}
+}
+
+func TestFormatRecommendedVersionWarning(t *testing.T) {
+	msg := FormatRecommendedVersionWarning(&IncusVersion{Major: 7, Minor: 5, Raw: "7.5.1"})
+
+	for _, want := range []string{"7.5.1", "7.6", "security fixes", "still runs", "zabbly"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("warning should contain %q, got %q", want, msg)
+		}
 	}
 }

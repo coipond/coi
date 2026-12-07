@@ -43,7 +43,7 @@ var imagePublishCmd = &cobra.Command{
 Examples:
   coi image publish my-container my-image --description "Custom build with Python 3.11"
   coi image publish my-container my-image --compression none`,
-	Args: cobra.ExactArgs(2),
+	Args: usageArgs(cobra.ExactArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		containerName := args[0]
 		aliasName := args[1]
@@ -73,7 +73,7 @@ Examples:
 var imageDeleteCmd = &cobra.Command{
 	Use:   "delete <alias>",
 	Short: "Delete an image by alias",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		aliasName := args[0]
 
@@ -90,7 +90,7 @@ var imageDeleteCmd = &cobra.Command{
 var imageExistsCmd = &cobra.Command{
 	Use:   "exists <alias>",
 	Short: "Check if an image exists",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		aliasName := args[0]
 
@@ -118,7 +118,7 @@ Image aliases must follow format: prefix-YYYYMMDD-HHMMSS
 Example:
   # Keep only the 3 most recent versions of node-42 images
   coi image cleanup claudeyard-node-42- --keep 3`,
-	Args: cobra.ExactArgs(1),
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		prefix := args[0]
 		keepCount, _ := cmd.Flags().GetInt("keep")
@@ -154,7 +154,7 @@ Example:
 var imageInfoCmd = &cobra.Command{
 	Use:   "info <alias>",
 	Short: "Show detailed image information",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		alias := args[0]
 		format, _ := cmd.Flags().GetString("format")

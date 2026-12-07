@@ -37,21 +37,21 @@ Examples:
 var hostsAddCmd = &cobra.Command{
 	Use:   "add <container> <ip> <hostname> [hostname...]",
 	Short: "Add a host entry to a running container",
-	Args:  cobra.MinimumNArgs(3),
+	Args:  usageArgs(cobra.MinimumNArgs(3)),
 	RunE:  app.hostsAddCommand,
 }
 
 var hostsListCmd = &cobra.Command{
 	Use:   "list <container>",
 	Short: "List a running container's coi-managed host entries",
-	Args:  cobra.ExactArgs(1),
+	Args:  usageArgs(cobra.ExactArgs(1)),
 	RunE:  app.hostsListCommand,
 }
 
 var hostsRemoveCmd = &cobra.Command{
 	Use:   "remove <container> <hostname> [hostname...]",
 	Short: "Remove host entries from a running container",
-	Args:  cobra.MinimumNArgs(2),
+	Args:  usageArgs(cobra.MinimumNArgs(2)),
 	RunE:  app.hostsRemoveCommand,
 }
 

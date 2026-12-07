@@ -8,6 +8,7 @@ import (
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/policyaudit"
+	"github.com/coipond/coi/internal/tool"
 )
 
 // 4. Check if the container already exists and decide whether to reuse,
@@ -62,6 +63,12 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 								"stop that session first (coi container stop %s) or launch from that workspace",
 							st.result.ContainerName, src, st.result.ContainerName)
 					}
+				}
+				// Incus can start a persistent container itself (autostart
+				// after a host restart), mounting a moved source unchecked.
+				if err := RefuseMovedMountSources(st.result.ContainerName,
+					runningMountSourcesRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
+					return nil, err
 				}
 				// Also for an explicit --container: without sudo, Docker on
 				// a running container would still hand out root.
@@ -130,11 +137,13 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				if st.opts.ContainerName == "" {
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
 				}
+				teardown := st.launchTeardown(false)
 				if err := restartStoppedContainer(st.result, &st.opts, st.result.ContainerName); err != nil {
-					return nil, err
+					return teardown, err
 				}
 				st.skipLaunch = true
 				st.restarted = st.opts.ContainerName == ""
+				return teardown, nil
 			} else {
 				if err := st.saveStoppedLeftover(); err != nil {
 					return nil, err
@@ -215,39 +224,99 @@ func (st *setupState) phasePreflightPorts(_ context.Context) (Teardown, error) {
 	return nil, nil
 }
 
-// saveStoppedLeftover saves the session data of a stopped ephemeral leftover
-// into the resumed session before the container is deleted: after a host
-// reboot or a killed coi the container holds the only copy of the session's
-// last turns. Container names have no tool part, so the leftover is saved
-// only when the newest session metadata naming it, across every tool's
-// sessions dir, is the resumed session's: another session's leftover on the
-// same slot never lands in it. A failed save keeps the container and the
-// previous saved copy.
+// saveStoppedLeftover saves the session data of a stopped leftover into the
+// session that owns it before the container is deleted: after a host reboot,
+// a killed coi or a kept failed save the container holds the only copy of
+// that session's last turns. Container names have no tool part, so the owner
+// is the session whose metadata names the container with the newest
+// saved_at, across every tool's sessions dir, and only if it saved after
+// Incus created the container: a session whose setup failed writes no
+// metadata, and a session resumed on another slot names that slot, so an
+// older session on the slot never owns a later container. When the owner is
+// the resumed session, a failed save or an unreadable creation time keeps
+// the container and fails the launch; for any other owner the launch goes on
+// and the failure is logged.
 func (st *setupState) saveStoppedLeftover() error {
-	if st.opts.ResumeFromID == "" || st.opts.SessionsDir == "" || st.opts.Tool == nil || st.opts.Tool.ConfigDirName() == "" {
+	if st.opts.SessionsDir == "" || st.opts.Tool == nil {
 		return nil
 	}
-	dirs := AllSessionsDirs(filepath.Dir(st.opts.SessionsDir), st.opts.Tool)
-	ownerDir, owner, metadata := newestSessionForContainer(dirs, st.result.ContainerName)
-	if ownerDir != st.opts.SessionsDir || owner != st.opts.ResumeFromID {
+	baseDir := filepath.Dir(st.opts.SessionsDir)
+	ownerTool, owner, metadata, savedAt := newestSessionForContainer(baseDir, allSessionsTools(st.opts.Tool), st.result.ContainerName)
+	if owner == "" || ownerTool.ConfigDirName() == "" {
 		return nil
 	}
-	st.opts.Logger("Found stopped leftover container of the resumed session, saving its session data first...")
-	if err := saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger, st.sessionDebug); err != nil {
-		return fmt.Errorf("failed to save session data from stopped container %s, leaving it in place (retry, or delete it with 'coi kill %s' to resume from the older saved copy): %w",
-			st.result.ContainerName, st.result.ContainerName, err)
+	sessionsDir := GetSessionsDir(baseDir, ownerTool)
+	resumed := sessionsDir == st.opts.SessionsDir && owner == st.opts.ResumeFromID
+	created, err := leftoverCreatedAt(st.result.Manager)
+	if err != nil {
+		if resumed {
+			return st.leftoverSaveError(fmt.Errorf("failed to read when it was created: %w", err))
+		}
+		st.logLeftover(fmt.Sprintf("Could not read when stopped container %s was created (%v), so session %s may not own it: deleting it unsaved",
+			st.result.ContainerName, err, owner))
+		return nil
 	}
+	if savedAt.Before(created.Truncate(time.Second)) {
+		st.logLeftover(fmt.Sprintf("Stopped container %s was created after session %s last saved, so no saved session owns it: deleting it unsaved",
+			st.result.ContainerName, owner))
+		return nil
+	}
+	if resumed {
+		st.opts.Logger("Found stopped leftover container of the resumed session, saving its session data first...")
+	} else {
+		st.opts.Logger(fmt.Sprintf("Found stopped leftover container of session %s, saving its session data first...", owner))
+	}
+	err = saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, sessionsDir, ownerTool, st.opts.Logger, st.sessionDebug)
+	if err == nil {
+		return nil
+	}
+	if resumed {
+		return st.leftoverSaveError(err)
+	}
+	msg := fmt.Sprintf("Warning: failed to save session data of session %s from stopped container %s before deleting it (%v): the conversation since its last saved copy is lost",
+		owner, st.result.ContainerName, err)
+	st.logLeftover(msg)
 	return nil
 }
 
-// newestSessionForContainer returns the sessions dir and id of the saved
-// session in sessionsDirs whose metadata names containerName with the newest
-// saved_at, or "" when none does.
-func newestSessionForContainer(sessionsDirs []string, containerName string) (string, string, *SessionMetadata) {
-	var newestDir, newest string
+// leftoverSaveError is the launch error when the resumed session's stopped
+// leftover cannot be saved: the container is kept.
+func (st *setupState) leftoverSaveError(err error) error {
+	return fmt.Errorf("failed to save session data from stopped container %s, leaving it in place (retry, or delete it with 'coi kill %s' to resume from the older saved copy): %w",
+		st.result.ContainerName, st.result.ContainerName, err)
+}
+
+// creationTimeReader reads when Incus created a container.
+type creationTimeReader interface {
+	CreatedAt() (time.Time, error)
+}
+
+// leftoverCreatedAt returns when Incus created the container of mgr.
+func leftoverCreatedAt(mgr container.ContainerManager) (time.Time, error) {
+	c, ok := mgr.(creationTimeReader)
+	if !ok {
+		return time.Time{}, fmt.Errorf("creation time not available")
+	}
+	return c.CreatedAt()
+}
+
+// logLeftover writes msg to the output and to the session log.
+func (st *setupState) logLeftover(msg string) {
+	st.opts.Logger(msg)
+	st.sessionDebug(msg)
+}
+
+// newestSessionForContainer returns the tool, id, metadata and saved_at of
+// the saved session in the sessions dirs of tools under baseDir whose
+// metadata names containerName with the newest saved_at, or "" when none
+// does.
+func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName string) (tool.Tool, string, *SessionMetadata, time.Time) {
+	var newestTool tool.Tool
+	var newest string
 	var newestMetadata *SessionMetadata
 	var newestTime time.Time
-	for _, dir := range sessionsDirs {
+	for _, t := range tools {
+		dir := GetSessionsDir(baseDir, t)
 		sessions, err := ListSavedSessions(dir)
 		if err != nil {
 			continue
@@ -262,11 +331,11 @@ func newestSessionForContainer(sessionsDirs []string, containerName string) (str
 				continue
 			}
 			if newest == "" || savedTime.After(newestTime) {
-				newestDir, newest, newestMetadata, newestTime = dir, sessionID, metadata, savedTime
+				newestTool, newest, newestMetadata, newestTime = t, sessionID, metadata, savedTime
 			}
 		}
 	}
-	return newestDir, newest, newestMetadata
+	return newestTool, newest, newestMetadata, newestTime
 }
 
 // sessionDebug writes msg to the session log only, as sessionDebug does for

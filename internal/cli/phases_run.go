@@ -117,7 +117,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			if !container.Available() {
 				return nil, container.IncusNotAvailableError()
 			}
-			if err := container.CheckMinimumVersion(); err != nil {
+			if err := checkIncusVersion(); err != nil {
 				return nil, err
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
@@ -221,6 +221,20 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				s.mountConfig = session.WithToolDataMounts(s.mountConfig, filepath.Join(hostHome, ".coi"), t, s.absWorkspace)
 			}
+			if kv := session.MountSourcesInitConfig(s.mountConfig); kv != "" {
+				mgr.InitConfig = append(mgr.InitConfig, kv)
+			}
+			// Instance limits ride on init; a reused container reconciles
+			// them in preRestart instead.
+			limitsConfig := &a.cfg.Limits
+			limitOpts := session.LimitsApplyOptions(s.containerName, a.cfg.Incus.Project, limitsConfig)
+			if limitsConfig.HasAny() {
+				pairs, err := limits.InitConfigPairs(limitOpts)
+				if err != nil {
+					return nil, fmt.Errorf("failed to apply resource limits: %w", err)
+				}
+				mgr.InitConfig = append(mgr.InitConfig, pairs...)
+			}
 
 			// A reused persistent container still carries the previous
 			// session's port devices; strip them while it is STOPPED so they
@@ -291,13 +305,10 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 					// against a workspace it cannot write.
 					return idmapErr
 				}
-				// Resource limits before first boot (shell parity), so the start
-				// needs no extra calls for them; a reused container reconciles
-				// them in preRestart instead.
-				if limitsConfig := &a.cfg.Limits; limitsConfig.HasAny() {
-					fmt.Fprintf(os.Stderr, "Applying resource limits...\n")
-					applyOpts := session.LimitsApplyOptions(s.containerName, a.cfg.Incus.Project, limitsConfig)
-					if err := limits.ApplyResourceLimits(applyOpts); err != nil {
+				// Root disk limits before first boot (shell parity); the
+				// instance limits rode on init.
+				if limitsConfig.HasAny() {
+					if err := limits.ApplyDiskLimits(limitOpts); err != nil {
 						return fmt.Errorf("failed to apply resource limits: %w", err)
 					}
 				}
@@ -342,6 +353,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// workspace mount, re-resolve the worktree layout, strip those devices,
 			// and re-run the SAME security setup fresh launch uses (applySecurityMounts).
 			preRestart := func() error {
+				if err := session.RefuseMovedMountSources(s.containerName, session.MountSourcesRemedy(s.containerName, false)); err != nil {
+					return err
+				}
 				// Reconcile the kernel-surface policy while the container is
 				// stopped — the only window where security.nesting and the
 				// syscall deny list can change — so a persistent container

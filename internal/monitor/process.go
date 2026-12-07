@@ -290,8 +290,8 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// Bash/sh reverse shells
 		{"bash -i", []string{"interactive bash"}, ReverseShellClassStrong},
 		{"sh -i", []string{"interactive shell"}, ReverseShellClassStrong},
-		// Matching is token-anchored (see containsAtTokenStart), so the other
-		// shells that "sh -i" used to catch as a substring are listed explicitly.
+		// A pattern matches only at the start of a program name (see
+		// commandScope), so each interactive shell is listed by name.
 		{"zsh -i", []string{"interactive shell"}, ReverseShellClassStrong},
 		{"ksh -i", []string{"interactive shell"}, ReverseShellClassStrong},
 		{"dash -i", []string{"interactive shell"}, ReverseShellClassStrong},
@@ -353,6 +353,8 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// kill-on-sight false positive.
 		networkRelated := isNetworkRelated(cmdLower)
 
+		scope := newCommandScope(proc)
+
 		// Pick the strongest matching pattern rather than the first one in the
 		// table. A command that matches an interpreter one-liner (downgradeable
 		// via the reverse_shell_one_liners knob) AND an unambiguous indicator
@@ -364,7 +366,12 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		matched := -1
 		for i := range reverseShellPatterns {
 			p := &reverseShellPatterns[i]
-			if !containsAtTokenStart(cmdLower, strings.ToLower(p.pattern)) {
+			pat := strings.ToLower(p.pattern)
+			if reverseShellAnywhere[p.pattern] {
+				if !containsAtTokenStart(cmdLower, pat) {
+					continue
+				}
+			} else if !scope.contains(pat) {
 				continue
 			}
 			// Generic tool names (socat, powershell) are not evidence on their
@@ -426,6 +433,14 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 	}
 
 	return threats
+}
+
+// reverseShellAnywhere lists patterns matched in the whole command line
+// rather than its commandScope: a shell opens /dev/tcp in a redirection, which
+// can follow any word. shellDevNetEndpoint limits them to shell processes.
+var reverseShellAnywhere = map[string]bool{
+	"/dev/tcp/": true,
+	"/dev/udp/": true,
 }
 
 // reverseShellNeedsNetwork lists STRONG patterns that are only bare tool names:
@@ -693,9 +708,14 @@ func isShellProcess(proc Process, cmdLower string) bool {
 	if i := strings.IndexAny(arg0, " \t\n"); i >= 0 {
 		arg0 = arg0[:i]
 	}
-	arg0 = strings.TrimPrefix(arg0[strings.LastIndexByte(arg0, '/')+1:], "-")
-	name := strings.TrimPrefix(strings.ToLower(proc.Name), "-")
-	return shellArgv0[arg0] || shellArgv0[name]
+	return shellArgv0[programName(arg0)] || shellArgv0[programName(proc.Name)]
+}
+
+// programName normalizes argv[0] or a kernel process name for a lookup: lower
+// case, the base name of a path, without the login-shell "-" ("-bash").
+func programName(s string) string {
+	s = strings.ToLower(s)
+	return strings.TrimPrefix(s[strings.LastIndexByte(s, '/')+1:], "-")
 }
 
 // perlIOSocketRe matches perl loading the IO bundle (`-MIO`, which pulls in

@@ -61,7 +61,7 @@ Examples:
   coi top --procs               # every container's processes, busiest first
   coi top --watch 2             # re-render every 2s until Ctrl+C
   coi top --json                # machine-readable output`,
-	Args: cobra.MaximumNArgs(1),
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: runTop,
 }
 

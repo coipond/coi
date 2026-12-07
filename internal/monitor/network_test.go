@@ -544,7 +544,7 @@ func TestParseConnectionsReadsNestedNetnsFromCgroupWalk(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(cgroupDir, "lxc.payload.c1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.procs"), []byte("42\n40\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.threads"), []byte("42\n40\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -560,6 +560,64 @@ func TestParseConnectionsReadsNestedNetnsFromCgroupWalk(t *testing.T) {
 	}
 }
 
+func TestParseConnectionsReadsNetnsOfNonLeaderThread(t *testing.T) {
+	procDir := fakeSocketProc(t)
+	cgroupDir := fakeCgroupRoot(t)
+	fakeDfIncus(t, "exit 1")
+	fakeNetTables(t, procDir, 40)
+	// 41 is a thread of 40 in another network namespace (unshare or setns
+	// by that thread alone); 42 is a thread of 40 in its namespace; 43
+	// exited after the cgroup was read.
+	fakeNetTables(t, procDir, 41, nestedC2Line)
+	shareNetns(t, procDir, 42, 40)
+	if err := os.MkdirAll(filepath.Join(cgroupDir, "lxc.payload.c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.procs"), []byte("40\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.threads"), []byte("40\n41\n42\n43\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pid != 40 {
+		t.Errorf("got pid %d, want 40", pid)
+	}
+	if len(conns) != 1 || conns[0].Inode != 777 {
+		t.Errorf("got %+v, want only the connection of thread 41's namespace", conns)
+	}
+}
+
+func TestParseConnectionsReadsNetnsJoinedBySetns(t *testing.T) {
+	procDir := fakeSocketProc(t)
+	cgroupDir := fakeCgroupRoot(t)
+	fakeDfIncus(t, "exit 1")
+	fakeNetTables(t, procDir, 40)
+	// 50 made a namespace and joined back the container's one with setns;
+	// its threads 51 and 52 joined the new one with setns. It is read once.
+	shareNetns(t, procDir, 50, 40)
+	fakeNetTables(t, procDir, 51, nestedC2Line)
+	shareNetns(t, procDir, 52, 51)
+	if err := os.MkdirAll(filepath.Join(cgroupDir, "lxc.payload.c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.threads"), []byte("40\n50\n51\n52\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	conns, _, err := parseConnections(t.Context(), "c1", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(conns) != 1 || conns[0].Inode != 777 {
+		t.Errorf("got %+v, want the joined namespace's connection once", conns)
+	}
+}
+
 func TestParseConnectionsReadsNestedNetnsOnIncusFallback(t *testing.T) {
 	procDir := fakeSocketProc(t)
 	cgroupDir := fakeCgroupRoot(t)
@@ -571,10 +629,10 @@ func TestParseConnectionsReadsNestedNetnsOnIncusFallback(t *testing.T) {
 	if err := os.MkdirAll(initScope, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(initScope, "cgroup.procs"), []byte("40\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(initScope, "cgroup.threads"), []byte("40\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cgroupDir, "machine.slice", "c1", "cgroup.procs"), []byte("42\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cgroupDir, "machine.slice", "c1", "cgroup.threads"), []byte("42\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(procDir, "40", "cgroup"), []byte("0::/machine.slice/c1/init.scope\n"), 0o644); err != nil {

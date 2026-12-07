@@ -15,8 +15,9 @@ import (
 )
 
 // fakeBridgeHost puts fake `incus`, `sudo` and `iptables` on PATH: container
-// c has an IPv4 address on network, the default profile is on incusbr0, the
-// FORWARD policy is DROP and coi's rules are missing. Returns the sudo log.
+// c has an IPv4 address on network and the eth0 anti-spoofing keys, the
+// default profile is on incusbr0, the FORWARD policy is DROP and coi's rules
+// are missing. Returns the sudo log.
 func fakeBridgeHost(t *testing.T, c, net string) string {
 	t.Helper()
 	return fakeBridgeHostNft(t, c, net, 0)
@@ -33,6 +34,7 @@ func fakeBridgeHostNft(t *testing.T, c, net string, scriptExit int) string {
 case "$*" in
   *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","expanded_devices":{"eth0":{"type":"nic","network":"%[2]s"}},"state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
   *"profile device show default"*) printf 'eth0:\n  network: incusbr0\n' ;;
+  *"config show --expanded %[1]s") printf 'devices:\n  eth0:\n    security.ipv4_filtering: "true"\n    security.mac_filtering: "true"\n    security.port_isolation: "true"\n' ;;
   *"--columns=ns"*) echo '%[1]s,RUNNING' ;;
 esac
 exit 0

@@ -129,7 +129,7 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 
 // validateEnvPhase determines the effective tmux mode ([shell.tmux] enabled,
 // default true) and verifies that Incus is available and at the minimum
-// required version.
+// required version, warning below the recommended one.
 func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "validate-env",
@@ -139,7 +139,7 @@ func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase 
 
 			// Both are independent incus round trips: run them side by side.
 			versionErr := make(chan error, 1)
-			go func() { versionErr <- container.CheckMinimumVersion() }()
+			go func() { versionErr <- checkIncusVersion() }()
 			if !container.Available() {
 				return nil, container.IncusNotAvailableError()
 			}
