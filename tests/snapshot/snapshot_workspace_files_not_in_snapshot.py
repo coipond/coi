@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - workspace files are NOT included in snapshots.
+Test for coi snapshot restore - workspace files are NOT included in snapshots.
 
 Tests that:
 1. Workspace files are NOT included in snapshots

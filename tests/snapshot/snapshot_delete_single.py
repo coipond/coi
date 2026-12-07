@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - deleting a single snapshot.
+Test for coi snapshot delete - deleting a single snapshot.
 
 Tests that:
 1. Deleting a single snapshot

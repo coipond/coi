@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - restore fails for nonexistent container.
+Test for coi snapshot restore - restore fails for nonexistent container.
 
 Tests that:
 1. Restore fails for nonexistent container

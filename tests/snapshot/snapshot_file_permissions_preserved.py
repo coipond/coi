@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - file permissions are preserved across snapshot restore.
+Test for coi snapshot restore - file permissions are preserved across snapshot restore.
 
 Tests that:
 1. File permissions are preserved across snapshot restore

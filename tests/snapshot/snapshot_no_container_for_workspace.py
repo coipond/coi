@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot fails when no container exists for workspace.
+Test for coi snapshot create - snapshot fails when no container exists for workspace.
 
 Tests that:
 1. Snapshot fails when no container exists for workspace

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - listing snapshots in JSON format.
+Test for coi snapshot list - listing snapshots in JSON format.
 
 Tests that:
 1. Listing snapshots in JSON format

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - auto-resolving container when exactly one exists for workspace.
+Test for coi snapshot create - auto-resolving container when exactly one exists for workspace.
 
 Tests that:
 1. Auto-resolving container when exactly one exists for workspace

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - declining 'coi snapshot restore' does not restore.
+Test for coi snapshot restore - declining 'coi snapshot restore' does not restore.
 
 Tests that:
 1. Declining 'coi snapshot restore' does not restore

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - delete with both name and --all is valid (--all takes precedence).
+Test for coi snapshot delete - delete with both name and --all is valid (--all takes precedence).
 
 Tests that:
 1. Delete with both name and --all is valid (--all takes precedence)

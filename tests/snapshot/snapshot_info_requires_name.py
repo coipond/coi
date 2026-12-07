@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - info requires snapshot name.
+Test for coi snapshot info - info requires snapshot name.
 
 Tests that:
 1. Info requires snapshot name

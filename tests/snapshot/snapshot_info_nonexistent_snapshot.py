@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - info fails for nonexistent snapshot.
+Test for coi snapshot info - info fails for nonexistent snapshot.
 
 Tests that:
 1. Info fails for nonexistent snapshot

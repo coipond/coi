@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot delete subcommand help.
+Test for coi snapshot delete - snapshot delete subcommand help.
 
 Tests that:
 1. Snapshot delete subcommand help

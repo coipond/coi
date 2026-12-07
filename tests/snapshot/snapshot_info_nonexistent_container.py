@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - info fails for nonexistent container.
+Test for coi snapshot info - info fails for nonexistent container.
 
 Tests that:
 1. Info fails for nonexistent container

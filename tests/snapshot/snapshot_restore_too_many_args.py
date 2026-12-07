@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - restore with too many arguments fails.
+Test for coi snapshot restore - restore with too many arguments fails.
 
 Tests that:
 1. Restore with too many arguments fails

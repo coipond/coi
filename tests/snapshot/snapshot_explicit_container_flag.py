@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - --container flag takes precedence.
+Test for coi snapshot create - --container flag takes precedence.
 
 Tests that:
 1. --container flag takes precedence

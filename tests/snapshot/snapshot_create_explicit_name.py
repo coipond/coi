@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - creating a snapshot with explicit name.
+Test for coi snapshot create - creating a snapshot with explicit name.
 
 Tests that:
 1. Creating a snapshot with explicit name

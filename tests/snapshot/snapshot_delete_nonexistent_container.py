@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - delete fails for nonexistent container.
+Test for coi snapshot delete - delete fails for nonexistent container.
 
 Tests that:
 1. Delete fails for nonexistent container

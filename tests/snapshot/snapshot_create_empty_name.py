@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - create with empty string name uses auto-generated name.
+Test for coi snapshot create - create with empty string name uses auto-generated name.
 
 Tests that:
 1. Create with empty string name uses auto-generated name

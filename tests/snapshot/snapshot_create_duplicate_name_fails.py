@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - creating a snapshot with duplicate name fails.
+Test for coi snapshot create - creating a snapshot with duplicate name fails.
 
 Tests that:
 1. Creating a snapshot with duplicate name fails

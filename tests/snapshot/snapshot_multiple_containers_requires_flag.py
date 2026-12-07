@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot fails when multiple containers exist for workspace.
+Test for coi snapshot create - snapshot fails when multiple containers exist for workspace.
 
 Tests that:
 1. Snapshot fails when multiple containers exist for workspace

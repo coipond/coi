@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - declining 'coi snapshot delete --all' deletes no snapshot.
+Test for coi snapshot delete - declining 'coi snapshot delete --all' deletes no snapshot.
 
 Tests that:
 1. Declining 'coi snapshot delete --all' deletes no snapshot

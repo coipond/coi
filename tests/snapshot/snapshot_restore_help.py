@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot restore subcommand help.
+Test for coi snapshot restore - snapshot restore subcommand help.
 
 Tests that:
 1. Snapshot restore subcommand help

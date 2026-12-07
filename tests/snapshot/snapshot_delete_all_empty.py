@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - delete --all when there are no snapshots.
+Test for coi snapshot delete - delete --all when there are no snapshots.
 
 Tests that:
 1. Delete --all when there are no snapshots

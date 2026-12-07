@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - create with too many arguments fails.
+Test for coi snapshot create - create with too many arguments fails.
 
 Tests that:
 1. Create with too many arguments fails

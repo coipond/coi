@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - --container flag takes precedence over COI_CONTAINER env var.
+Test for coi snapshot list - --container flag takes precedence over COI_CONTAINER env var.
 
 Tests that:
 1. --container flag takes precedence over COI_CONTAINER env var

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - listing all snapshots when no Coi containers exist.
+Test for coi snapshot list - listing all snapshots when no Coi containers exist.
 
 Tests that:
 1. Listing all snapshots when no Coi containers exist

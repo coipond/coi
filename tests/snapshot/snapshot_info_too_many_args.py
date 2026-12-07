@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - info with too many arguments fails.
+Test for coi snapshot info - info with too many arguments fails.
 
 Tests that:
 1. Info with too many arguments fails

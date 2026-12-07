@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot list subcommand help.
+Test for coi snapshot list - snapshot list subcommand help.
 
 Tests that:
 1. Snapshot list subcommand help

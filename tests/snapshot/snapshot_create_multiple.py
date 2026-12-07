@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - creating multiple snapshots.
+Test for coi snapshot create - creating multiple snapshots.
 
 Tests that:
 1. Creating multiple snapshots

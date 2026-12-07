@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - deleting all snapshots with --all and --force flags.
+Test for coi snapshot delete - deleting all snapshots with --all and --force flags.
 
 Tests that:
 1. Deleting all snapshots with --all and --force flags

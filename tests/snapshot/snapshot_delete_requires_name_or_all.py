@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - delete requires either name or --all flag.
+Test for coi snapshot delete - delete requires either name or --all flag.
 
 Tests that:
 1. Delete requires either name or --all flag

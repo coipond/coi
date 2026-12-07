@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot info subcommand help.
+Test for coi snapshot info - snapshot info subcommand help.
 
 Tests that:
 1. Snapshot info subcommand help

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - cOI_CONTAINER environment variable is used.
+Test for coi snapshot create - COI_CONTAINER environment variable is used.
 
 Tests that:
 1. COI_CONTAINER environment variable is used

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - creating multiple snapshots and restoring to an earlier state.
+Test for coi snapshot restore - creating multiple snapshots and restoring to an earlier state.
 
 Tests that:
 1. Creating multiple snapshots and restoring to an earlier state

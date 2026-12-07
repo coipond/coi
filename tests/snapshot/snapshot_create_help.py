@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot create subcommand help.
+Test for coi snapshot create - snapshot create subcommand help.
 
 Tests that:
 1. Snapshot create subcommand help

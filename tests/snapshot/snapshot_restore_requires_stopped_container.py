@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - restore fails when container is running.
+Test for coi snapshot restore - restore fails when container is running.
 
 Tests that:
 1. Restore fails when container is running

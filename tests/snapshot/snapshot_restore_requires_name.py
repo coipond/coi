@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - restore requires snapshot name.
+Test for coi snapshot restore - restore requires snapshot name.
 
 Tests that:
 1. Restore requires snapshot name

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - successful restore with --force flag (skip confirmation).
+Test for coi snapshot restore - successful restore with --force flag (skip confirmation).
 
 Tests that:
 1. Successful restore with --force flag (skip confirmation)

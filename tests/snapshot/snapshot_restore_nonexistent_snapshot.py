@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - restoring nonexistent snapshot fails.
+Test for coi snapshot restore - restoring nonexistent snapshot fails.
 
 Tests that:
 1. Restoring nonexistent snapshot fails

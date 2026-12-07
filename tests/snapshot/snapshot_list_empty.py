@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - listing snapshots when there are none.
+Test for coi snapshot list - listing snapshots when there are none.
 
 Tests that:
 1. Listing snapshots when there are none

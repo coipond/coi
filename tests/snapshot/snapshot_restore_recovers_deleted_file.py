@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - restoring snapshot recovers files that were deleted after snapshot.
+Test for coi snapshot restore - restoring snapshot recovers files that were deleted after snapshot.
 
 Tests that:
 1. Restoring snapshot recovers files that were deleted after snapshot

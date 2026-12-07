@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - creating a snapshot with auto-generated name.
+Test for coi snapshot create - creating a snapshot with auto-generated name.
 
 Tests that:
 1. Creating a snapshot with auto-generated name

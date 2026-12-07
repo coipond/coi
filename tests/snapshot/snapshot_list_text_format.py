@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - listing snapshots in text format (default).
+Test for coi snapshot list - listing snapshots in text format (default).
 
 Tests that:
 1. Listing snapshots in text format (default)

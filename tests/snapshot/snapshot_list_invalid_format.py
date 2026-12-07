@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - invalid format value is rejected.
+Test for coi snapshot list - invalid format value is rejected.
 
 Tests that:
 1. Invalid format value is rejected

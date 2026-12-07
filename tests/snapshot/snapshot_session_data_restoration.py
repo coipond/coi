@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - session data (.claude/) is properly restored.
+Test for coi snapshot restore - session data (.claude/) is properly restored.
 
 Tests that:
 1. Session data (.claude/) is properly restored

@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - deleting nonexistent snapshot fails.
+Test for coi snapshot delete - deleting nonexistent snapshot fails.
 
 Tests that:
 1. Deleting nonexistent snapshot fails

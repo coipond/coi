@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - snapshot list fails for nonexistent container.
+Test for coi snapshot list - snapshot list fails for nonexistent container.
 
 Tests that:
 1. Snapshot list fails for nonexistent container

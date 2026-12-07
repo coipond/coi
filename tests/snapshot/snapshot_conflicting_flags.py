@@ -1,5 +1,5 @@
 """
-Test for coi snapshot - handling of potentially conflicting flags.
+Test for coi snapshot create - handling of potentially conflicting flags.
 
 Tests that:
 1. Handling of potentially conflicting flags
