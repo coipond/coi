@@ -361,7 +361,7 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 		// always-critical indicator. Without this, table order + first-match
 		// would tag `php -r $s=fsockopen(...)` as a one-liner and "off"/"warn"
 		// would suppress it (code-review #842).
-		scope := newCommandScope(proc, cmdLower)
+		scope := newCommandScope(proc)
 		matched := -1
 		for i := range reverseShellPatterns {
 			p := &reverseShellPatterns[i]

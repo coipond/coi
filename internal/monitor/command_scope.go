@@ -21,11 +21,34 @@ type commandScope struct {
 	bodies []string
 }
 
-// interpreterCodeFlags maps an interpreter to the letter of the option whose
-// value is inline code (python -c, perl -e, ruby -e, php -r).
-var interpreterCodeFlags = map[string]byte{
-	"python": 'c', "python2": 'c', "python3": 'c', "pypy": 'c', "pypy3": 'c',
-	"perl": 'e', "ruby": 'e', "php": 'r',
+// interpreterOptions describes the command-line options of an interpreter
+// that runs inline code.
+type interpreterOptions struct {
+	// code is the letter of the option whose value is inline code.
+	code byte
+	// value lists the letters of options that take a value, which may be the
+	// next word.
+	value string
+	// stop lists the letters after which the remaining words are arguments of
+	// a module (python -m), not interpreter options.
+	stop string
+}
+
+// interpreters maps an interpreter, by name without its version suffix
+// (python3.12 is python), to its options.
+var interpreters = map[string]interpreterOptions{
+	"python": {code: 'c', value: "WX", stop: "m"},
+	"pypy":   {code: 'c', value: "WX", stop: "m"},
+	"perl":   {code: 'e', value: "I"},
+	"ruby":   {code: 'e', value: "ICEr"},
+	"php":    {code: 'r', value: "cdz"},
+}
+
+// interpreterFor returns the options of the interpreter prog names, ignoring a
+// version suffix (python3.12, php8.3, perl5.36).
+func interpreterFor(prog string) (interpreterOptions, bool) {
+	o, ok := interpreters[strings.TrimRight(prog, "0123456789.")]
+	return o, ok
 }
 
 // wholeArgvPrograms run every argument as code or a network address.
@@ -42,11 +65,12 @@ var commandPrefixWords = map[string]bool{
 	"builtin": true, "env": true,
 }
 
-// newCommandScope builds the scope of a process from its lower-cased command
-// line and kernel process name.
-func newCommandScope(proc Process, cmdLower string) commandScope {
+// newCommandScope builds the scope of a process from its command line and
+// kernel process name. Options are parsed in their original case (python -W
+// takes a value, -w does not); heads and bodies are stored lower-cased.
+func newCommandScope(proc Process) commandScope {
 	var s commandScope
-	s.addCommand(cmdLower, strings.TrimPrefix(strings.ToLower(proc.Name), "-"), 0)
+	s.addCommand(proc.Command, strings.TrimPrefix(strings.ToLower(proc.Name), "-"), 0)
 	return s
 }
 
@@ -71,7 +95,7 @@ func (s *commandScope) contains(pat string) bool {
 // payload.
 func (s *commandScope) addCommand(cmd, name string, depth int) {
 	if depth > maxShellNesting {
-		s.bodies = append(s.bodies, cmd)
+		s.bodies = append(s.bodies, strings.ToLower(cmd))
 		return
 	}
 	var w string
@@ -83,45 +107,53 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 		if !ok {
 			return
 		}
-		if commandPrefixWords[w] {
-			afterWrapper = w != "{" && w != "!"
+		if lw := strings.ToLower(w); commandPrefixWords[lw] {
+			afterWrapper = lw != "{" && lw != "!"
 			continue
 		}
 		if isShellAssignment(w) || afterWrapper && strings.HasPrefix(w, "-") {
 			continue
 		}
-		if w == "eval" {
+		if strings.EqualFold(w, "eval") {
 			s.addShellCode(joinShellWords(cmd[pos:]), depth+1)
 			return
 		}
 		cmd, pos = cmd[start:], pos-start
 		break
 	}
-	prog := strings.TrimPrefix(w[strings.LastIndexByte(w, '/')+1:], "-")
+	prog := strings.ToLower(strings.TrimPrefix(w[strings.LastIndexByte(w, '/')+1:], "-"))
 
 	arg1, _, _, _ := nextShellWord(cmd, pos)
+	arg1 = strings.ToLower(arg1)
 	s.heads = append(s.heads, prog+" "+arg1)
 	if name != "" && name != prog {
 		s.heads = append(s.heads, name+" "+arg1)
 	}
 
+	// busybox runs the applet named by its first argument in the same process,
+	// so no child process carries the applet's own command line.
+	if prog == "busybox" || name == "busybox" {
+		s.addCommand(cmd[pos:], "", depth+1)
+		return
+	}
+
+	interp, isInterp := interpreterFor(prog)
+	if !isInterp {
+		interp, isInterp = interpreterFor(name)
+	}
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
 			s.addShellCode(payload, depth+1)
 		}
 	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
-		s.bodies = append(s.bodies, cmd)
-	case interpreterCodeFlags[prog] != 0 || interpreterCodeFlags[name] != 0:
-		flag := interpreterCodeFlags[prog]
-		if flag == 0 {
-			flag = interpreterCodeFlags[name]
-		}
-		if hasShortOption(cmd, pos, flag) {
-			s.bodies = append(s.bodies, cmd)
+		s.bodies = append(s.bodies, strings.ToLower(cmd))
+	case isInterp:
+		if hasCodeOption(cmd, pos, interp) {
+			s.bodies = append(s.bodies, strings.ToLower(cmd))
 		}
 	case isRenamedSocat(cmd, pos):
-		s.bodies = append(s.bodies, cmd)
+		s.bodies = append(s.bodies, strings.ToLower(cmd))
 	}
 }
 
@@ -164,19 +196,32 @@ func shellPayload(cmd string, pos int) (string, bool) {
 	}
 }
 
-// hasShortOption reports whether a word after pos is a short-option cluster
-// containing letter (python -c, perl -le, php -r). Interpreter options can
-// take values (python -W ignore -c), so every word is checked.
-func hasShortOption(cmd string, pos int, letter byte) bool {
+// hasCodeOption reports whether the interpreter options after pos include the
+// inline-code option (python -c, perl -le, php -r). The options end at the
+// first other word: the script, whose own arguments are not code.
+func hasCodeOption(cmd string, pos int, o interpreterOptions) bool {
 	for {
 		w, _, end, ok := nextShellWord(cmd, pos)
-		if !ok {
+		if !ok || w == "--" || len(w) < 2 || w[0] != '-' {
 			return false
 		}
-		if len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.IndexByte(w[1:], letter) >= 0 {
-			return true
-		}
 		pos = end
+		if w[1] == '-' {
+			continue
+		}
+		for i := 1; i < len(w); i++ {
+			switch c := w[i]; {
+			case c == o.code:
+				return true
+			case strings.IndexByte(o.stop, c) >= 0:
+				return false
+			case strings.IndexByte(o.value, c) >= 0:
+				if i == len(w)-1 {
+					_, _, pos, _ = nextShellWord(cmd, pos)
+				}
+				i = len(w)
+			}
+		}
 	}
 }
 
@@ -192,7 +237,7 @@ func isRenamedSocat(cmd string, pos int) bool {
 		}
 		pos = end
 		if !strings.HasPrefix(w, "-") {
-			addrs = append(addrs, w)
+			addrs = append(addrs, strings.ToLower(w))
 		}
 	}
 	isExec := func(a string) bool { return strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") }
