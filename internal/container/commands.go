@@ -1091,7 +1091,7 @@ func DeleteContainer(containerName string) error {
 // the full instance state (disk usage, network counters, processes), which
 // was a measurable part of every launch and exit for a yes/no answer.
 func ContainerRunning(containerName string) (bool, error) {
-	status, listed, err := listedStatus(containerName)
+	status, listed, err := ListedStatus(containerName)
 	return listed && StatusIsRunning(status), err
 }
 
@@ -1100,17 +1100,22 @@ func ContainerRunning(containerName string) (bool, error) {
 // a guest poweroff Incus answers Stopping or Error (unresponsive LXC
 // monitor) and then Running again while its stop hook runs.
 func ContainerStopped(containerName string) (bool, error) {
-	status, listed, err := listedStatus(containerName)
+	status, listed, err := ListedStatus(containerName)
 	if err != nil {
 		return false, err
 	}
 	return !listed || StatusIsStopped(status), nil
 }
 
-// listedStatus returns the container's Incus status and whether Incus lists
+// ListedStatus returns the container's Incus status and whether Incus lists
 // the container at all.
-func listedStatus(containerName string) (status string, listed bool, err error) {
-	statuses, err := ListContainerStatuses("^" + regexp.QuoteMeta(containerName) + "$")
+func ListedStatus(containerName string) (status string, listed bool, err error) {
+	return ListedStatusContext(context.Background(), containerName)
+}
+
+// ListedStatusContext is ListedStatus bounded by ctx.
+func ListedStatusContext(ctx context.Context, containerName string) (status string, listed bool, err error) {
+	statuses, err := ListContainerStatusesKeyContext(ctx, "^"+regexp.QuoteMeta(containerName)+"$", "")
 	if err != nil {
 		return "", false, err
 	}

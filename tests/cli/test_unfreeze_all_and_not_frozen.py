@@ -13,16 +13,7 @@ Setup: two containers from coi-default; the second is paused with `incus pause`.
 import json
 import subprocess
 
-from support.helpers import calculate_container_name, incus_status
-
-
-def _coi(coi_binary, *args):
-    return subprocess.run(
-        [coi_binary, *args],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+from support.helpers import calculate_container_name, incus_status, run_coi_command
 
 
 def _frozen_coi_containers():
@@ -59,7 +50,7 @@ def test_unfreeze_all_and_not_frozen(coi_binary, cleanup_containers, workspace_d
     # === Phase 1: One running, one frozen container ===
 
     for name in (running_name, frozen_name):
-        result = _coi(coi_binary, "container", "launch", "coi-default", name)
+        result = run_coi_command(coi_binary, "container", "launch", "coi-default", name)
         assert result.returncode == 0, f"launch of {name} failed: {result.stderr}"
 
     result = subprocess.run(
@@ -73,7 +64,7 @@ def test_unfreeze_all_and_not_frozen(coi_binary, cleanup_containers, workspace_d
 
     # === Phase 2: list --status frozen ===
 
-    result = _coi(coi_binary, "list", "--status", "frozen", "--format", "json")
+    result = run_coi_command(coi_binary, "list", "--status", "frozen", "--format", "json")
     assert result.returncode == 0, f"list --status frozen failed: {result.stderr}"
     containers = json.loads(result.stdout)["active_containers"]
     names = {c["name"] for c in containers}
@@ -84,7 +75,7 @@ def test_unfreeze_all_and_not_frozen(coi_binary, cleanup_containers, workspace_d
 
     # === Phase 3: Named unfreeze of a running container fails ===
 
-    result = _coi(coi_binary, "unfreeze", running_name)
+    result = run_coi_command(coi_binary, "unfreeze", running_name)
     output = result.stdout + result.stderr
     assert result.returncode != 0, f"unfreezing a running container must fail:\n{output}"
     assert f"container {running_name} is not frozen (status: running)" in output.lower(), (
@@ -96,7 +87,7 @@ def test_unfreeze_all_and_not_frozen(coi_binary, cleanup_containers, workspace_d
     frozen = _frozen_coi_containers()
     assert frozen_name in frozen, f"the paused container is not listed as frozen: {frozen}"
 
-    result = _coi(coi_binary, "unfreeze")
+    result = run_coi_command(coi_binary, "unfreeze")
     output = result.stdout + result.stderr
     assert result.returncode == 0, f"coi unfreeze failed:\n{output}"
     assert f"Unfroze container: {frozen_name}" in output, output
@@ -108,7 +99,7 @@ def test_unfreeze_all_and_not_frozen(coi_binary, cleanup_containers, workspace_d
 
     # === Phase 5: Nothing left to unfreeze ===
 
-    result = _coi(coi_binary, "unfreeze")
+    result = run_coi_command(coi_binary, "unfreeze")
     output = result.stdout + result.stderr
     assert result.returncode == 0, f"coi unfreeze failed:\n{output}"
     assert "No frozen Coi containers found" in output, output
