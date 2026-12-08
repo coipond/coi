@@ -863,12 +863,6 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 
 	auditLogPath := filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl")
 
-	// In allowlist mode, keep the monitor in lockstep with the firewall: read the
-	// live nft allowlist set on every collection instead of trusting the static,
-	// independently-resolved snapshot. Without this the monitor and firewall
-	// resolve rotating frontends separately and drift, so a connection the firewall
-	// permits (and the container reached via /etc/hosts) looks unauthorized to the
-	// monitor and — under auto_pause_on_high — pauses the container mid-task.
 	daemonCfg := monitorDaemonConfig(cfg, containerName, workspacePath, auditLogPath, allowedCIDRs, permitted, permitsReady, portPermitted)
 	daemonCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(cfg, containerName, network.GetContainerIP)
 	daemonCfg.OnThreat = func(threat monitor.ThreatEvent) {

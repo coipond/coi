@@ -157,23 +157,18 @@ func (a *App) monitorSetup(ctx context.Context, containerName string, watch bool
 	ip := sync.OnceValues(func() (string, error) { return getIP(containerName) })
 	lookupIP := func(string) (string, error) { return ip() }
 
-	session := &App{cfg: a.monitoredSessionConfig(containerName)}
-	cfg := session.cfg
+	sessionApp := &App{cfg: a.monitoredSessionConfig(containerName)}
+	cfg := sessionApp.cfg
 	allowedCIDRs, policy, resolved := monitorAllowlist(cfg)
 	pctx, cancel := context.WithCancel(ctx)
 	var permitted monitor.PermittedDestinationFunc
 	var permitsReady <-chan struct{}
-	if permits := session.newEgressPermits(containerName, lookupIP); permits != nil {
+	if permits := sessionApp.newEgressPermits(containerName, lookupIP); permits != nil {
 		permitted, permitsReady = monitorPermitted(pctx, permits, watch)
 	}
-	portPermits := network.NewExplicitPortPermits(containerName, cfg.Network.Hosts, policy, resolved)
-	if watch {
-		portPermits.Start(pctx, 5*time.Second)
-	} else {
-		portPermits.Refresh()
-	}
+	portPermitted, _ := startExplicitPortPermits(pctx, containerName, cfg.Network.Hosts, policy, resolved, watch)
 
-	collectorCfg := monitorDaemonConfig(cfg, containerName, "", "", allowedCIDRs, permitted, permitsReady, portPermits.Permits)
+	collectorCfg := monitorDaemonConfig(cfg, containerName, "", "", allowedCIDRs, permitted, permitsReady, portPermitted)
 	collectorCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(cfg, containerName, lookupIP)
 	return collectorCfg, newMonitorDetector(cfg), cancel
 }

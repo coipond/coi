@@ -40,7 +40,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	allowedCIDRs, policy, resolved := monitorAllowlist(a.cfg)
 	nftEnabled := config.BoolVal(a.cfg.Monitoring.NFT.Enabled) && a.cfg.Network.SudoAllowed()
 	permitted, permitsReady, stopPermits := a.startEgressPermits(ctx, containerName)
-	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved)
+	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved, true)
 
 	if err := startMonitoringDaemon(ctx, containerName, workspacePath, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start security monitor: %v\n", err)
@@ -101,9 +101,11 @@ func monitorAllowlist(cfg *config.Config) (allowedCIDRs []string, policy *networ
 // allowlistCIDRsProvider returns the security monitor's live allowlist: in
 // allowlist mode it reads the container's nft allowlist sets on every
 // collection, so the monitor checks against what the firewall enforces even
-// as a rotating frontend's addresses change. nil outside allowlist mode or
-// when getIP finds no IP for the container; a failed read returns nil, and
-// the collector then falls back to its static CIDRs.
+// as a rotating frontend's addresses change. A drifted static list would flag
+// permitted traffic and, under auto_pause_on_high, pause the container. nil
+// outside allowlist mode or when getIP finds no IP for the container; a
+// failed read returns nil, and the collector then falls back to its static
+// CIDRs.
 func allowlistCIDRsProvider(cfg *config.Config, containerName string, getIP func(string) (string, error)) func() []string {
 	if cfg.Network.Mode != config.NetworkModeAllowlist {
 		return nil
@@ -158,10 +160,15 @@ func (a *App) newEgressPermits(containerName string, getIP func(string) (string,
 }
 
 // startExplicitPortPermits returns the check both monitors share for "did the
-// user permit this exact host:port?" (network.ExplicitPortPermits), refreshed
-// in the background until the returned stop is called.
-func startExplicitPortPermits(ctx context.Context, containerName string, hosts []config.HostEntry, policy *network.AllowPolicy, resolved map[string][]string) (func(proto, ip string, port int) bool, func()) {
+// user permit this exact host:port?" (network.ExplicitPortPermits). With
+// watch it is refreshed in the background until the returned stop is called;
+// without, it is read once now, for a one-shot collection.
+func startExplicitPortPermits(ctx context.Context, containerName string, hosts []config.HostEntry, policy *network.AllowPolicy, resolved map[string][]string, watch bool) (func(proto, ip string, port int) bool, func()) {
 	permits := network.NewExplicitPortPermits(containerName, hosts, policy, resolved)
+	if !watch {
+		permits.Refresh()
+		return permits.Permits, func() {}
+	}
 	pctx, cancel := context.WithCancel(ctx)
 	permits.Start(pctx, 5*time.Second)
 	return permits.Permits, cancel
