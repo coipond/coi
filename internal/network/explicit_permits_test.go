@@ -103,7 +103,7 @@ func TestExplicitPortPermits_NameFollowsFirewallAddresses(t *testing.T) {
 		"proxy.example.com": {"203.0.113.31"},
 		"api.example.com":   {"203.0.113.40"},
 	}, nil)
-	p.refresh()
+	p.Refresh()
 	for _, tc := range []struct {
 		ip   string
 		port int
@@ -120,7 +120,7 @@ func TestExplicitPortPermits_NameFollowsFirewallAddresses(t *testing.T) {
 	}
 
 	failedAtStart := NewExplicitPortPermits("c", nil, policy, nil)
-	failedAtStart.refresh()
+	failedAtStart.Refresh()
 	if !failedAtStart.Permits("tcp", "203.0.113.31", 8080) {
 		t.Error("a lookup failed at monitor start must not drop the permit once the firewall's addresses are read")
 	}
