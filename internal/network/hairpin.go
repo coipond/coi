@@ -27,7 +27,13 @@ import (
 // Incus network forward masquerades (SNAT runs before this hook) all carry
 // another source address. So one rule per container closes the path:
 //
-//	chain coi-hp-<name> { type filter hook output priority filter; ip saddr <ip> drop }
+//	chain coi-hp-<name> { type filter hook output priority filter;
+//	                      ip saddr <ip> meta obrname "<bridge>" drop }
+//
+// The rule matches the container's own bridge only (meta obrname, the bridge
+// the frame leaves through): the host routing the container's packets onto
+// ANOTHER Incus bridge is ordinary routing, which the ip coi forward chain
+// decides (LAN under allow_local_network_access).
 //
 // It goes in for every mode with usable nft, open and learn included: an open
 // container would otherwise be the one sending into a restricted sibling.
@@ -38,40 +44,56 @@ func hairpinChain(containerName string) string {
 }
 
 // hairpinCmds builds the nft commands that create chain, dropping what the
-// host sends onto a bridge with source address ip. Pure, for testing.
-func hairpinCmds(chain, ip string) [][]string {
+// host sends onto bridge with source address ip. Pure, for testing.
+func hairpinCmds(chain, ip, bridge string) [][]string {
 	return [][]string{
 		{"add", "table", "bridge", "coi"},
 		{
 			"add", "chain", "bridge", "coi", chain,
 			"{", "type", "filter", "hook", "output", "priority", "filter", ";", "policy", "accept", ";", "}",
 		},
-		{"add", "rule", "bridge", "coi", chain, "ip", "saddr", ip, "counter", "drop", "comment", fmt.Sprintf(`"%s"`, chain)},
+		{
+			"add", "rule", "bridge", "coi", chain, "ip", "saddr", ip, "meta", "obrname", fmt.Sprintf(`"%s"`, bridge),
+			"counter", "drop", "comment", fmt.Sprintf(`"%s"`, chain),
+		},
 	}
 }
 
 // hairpinInPlace reports whether a `nft list chain bridge coi <chain>`
-// listing already drops ip. Pure, for testing.
-func hairpinInPlace(listing, ip string) bool {
-	return strings.Contains(listing, "ip saddr "+ip+" ")
+// listing already drops ip on bridge. Pure, for testing.
+func hairpinInPlace(listing, ip, bridge string) bool {
+	return strings.Contains(listing, fmt.Sprintf(`ip saddr %s meta obrname "%s" `, ip, bridge))
 }
 
 // ApplyHairpinBlock installs the container's hairpin chain for its address
-// ip (see above). A chain for ip is kept; one for another address (a lease
-// that changed, a stop that skipped cleanup) is replaced in one transaction.
+// ip on the bridge its eth0 is attached to (see above).
 func ApplyHairpinBlock(containerName, ip string) error {
+	bridge, err := containerNetworkName(containerName)
+	if err != nil {
+		return fmt.Errorf("could not determine the bridge of %s for the hairpin block: %w", containerName, err)
+	}
+	return applyHairpinBlock(containerName, ip, bridge)
+}
+
+// applyHairpinBlock is ApplyHairpinBlock for a known bridge. A chain for ip
+// on bridge is kept; any other (a lease that changed, a stop that skipped
+// cleanup, another network) is replaced in one transaction.
+func applyHairpinBlock(containerName, ip, bridge string) error {
 	if parsed := net.ParseIP(ip); parsed == nil || parsed.To4() == nil {
 		return fmt.Errorf("container %s: %q is not an IPv4 address", containerName, ip)
+	}
+	if !hostInterfaceNameRE.MatchString(bridge) {
+		return fmt.Errorf("container %s: network %q is not a bridge interface name", containerName, bridge)
 	}
 	chain := hairpinChain(containerName)
 	var cmds [][]string
 	if output, err := runNFTCommand("list", "chain", "bridge", "coi", chain); err == nil {
-		if hairpinInPlace(string(output), ip) {
+		if hairpinInPlace(string(output), ip, bridge) {
 			return nil
 		}
 		cmds = append(cmds, []string{"delete", "chain", "bridge", "coi", chain})
 	}
-	if err := runNFTScript(append(cmds, hairpinCmds(chain, ip)...)); err != nil {
+	if err := runNFTScript(append(cmds, hairpinCmds(chain, ip, bridge)...)); err != nil {
 		return fmt.Errorf("failed to install the hairpin block for %s (%s): %w", containerName, ip, err)
 	}
 	return nil

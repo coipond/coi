@@ -254,7 +254,7 @@ func TestTeardownRulesAtomically_Integration(t *testing.T) {
 	if err := runNFTScript(bridgeIsolationCmds(bridgeIsolationChain(name), dev)); err != nil {
 		t.Fatal(err)
 	}
-	if err := runNFTScript(hairpinCmds(hairpinChain(name), batchTestIP)); err != nil {
+	if err := runNFTScript(hairpinCmds(hairpinChain(name), batchTestIP, "incusbr0")); err != nil {
 		t.Fatal(err)
 	}
 

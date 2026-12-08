@@ -16,7 +16,8 @@ import (
 // host routes its packets back onto the bridge and they arrive in the victim
 // (one way: the victim's replies go back directly and port isolation drops
 // them); with the chain none arrive. The gateway, a routed peer on another
-// link and the victim's own traffic keep working.
+// link, a container on ANOTHER bridge (LAN, decided by the forward chain) and
+// the victim's own traffic keep working.
 func TestHairpinBlock_DropsRoutedHairpin_Integration(t *testing.T) {
 	if !NftAvailable() {
 		t.Skip("nft not available")
@@ -29,21 +30,25 @@ func TestHairpinBlock_DropsRoutedHairpin_Integration(t *testing.T) {
 		return err
 	}
 	const (
-		bridge = "coihpbr0"
-		attNS  = "coihpA"
-		vicNS  = "coihpB"
-		peerNS = "coihpC"
-		name   = "coi-hp-integration-1"
-		attIP  = "10.253.11.10"
-		vicIP  = "10.253.11.20"
-		peerIP = "10.253.12.5"
+		bridge  = "coihpbr0"
+		bridge2 = "coihpbr1"
+		attNS   = "coihpA"
+		vicNS   = "coihpB"
+		peerNS  = "coihpC"
+		otherNS = "coihpD"
+		name    = "coi-hp-integration-1"
+		attIP   = "10.253.11.10"
+		vicIP   = "10.253.11.20"
+		peerIP  = "10.253.12.5"
+		otherIP = "10.253.13.30"
 	)
 	cleanup := func() {
 		_ = RemoveHairpinBlock(name)
-		for _, ns := range []string{attNS, vicNS, peerNS} {
+		for _, ns := range []string{attNS, vicNS, peerNS, otherNS} {
 			_ = exec.Command("sudo", "-n", "ip", "netns", "del", ns).Run()
 		}
 		_ = exec.Command("sudo", "-n", "ip", "link", "del", bridge).Run()
+		_ = exec.Command("sudo", "-n", "ip", "link", "del", bridge2).Run()
 		_ = exec.Command("sudo", "-n", "ip", "link", "del", "coihpC0").Run()
 	}
 	cleanup()
@@ -55,16 +60,24 @@ func TestHairpinBlock_DropsRoutedHairpin_Integration(t *testing.T) {
 		{"sysctl", "-qw", "net.ipv4.ip_forward=1"},
 		{"ip", "addr", "add", "10.253.11.1/24", "dev", bridge},
 		{"ip", "link", "set", bridge, "up"},
+		// A second bridge, as another Incus network.
+		{"ip", "link", "add", bridge2, "type", "bridge"},
+		{"ip", "addr", "add", "10.253.13.1/24", "dev", bridge2},
+		{"ip", "link", "set", bridge2, "up"},
 	}
-	for _, p := range []struct{ ns, dev, ip string }{{attNS, "coihpA0", attIP}, {vicNS, "coihpB0", vicIP}} {
+	for _, p := range []struct{ ns, dev, ip, br, gw string }{
+		{attNS, "coihpA0", attIP, bridge, "10.253.11.1"},
+		{vicNS, "coihpB0", vicIP, bridge, "10.253.11.1"},
+		{otherNS, "coihpD0", otherIP, bridge2, "10.253.13.1"},
+	} {
 		steps = append(steps,
 			[]string{"ip", "netns", "add", p.ns},
 			[]string{"ip", "link", "add", p.dev, "type", "veth", "peer", "name", "eth0", "netns", p.ns},
-			[]string{"ip", "link", "set", p.dev, "master", bridge, "up"},
+			[]string{"ip", "link", "set", p.dev, "master", p.br, "up"},
 			[]string{"bridge", "link", "set", "dev", p.dev, "isolated", "on"},
 			[]string{"ip", "netns", "exec", p.ns, "ip", "addr", "add", p.ip + "/24", "dev", "eth0"},
 			[]string{"ip", "netns", "exec", p.ns, "ip", "link", "set", "eth0", "up"},
-			[]string{"ip", "netns", "exec", p.ns, "ip", "route", "add", "default", "via", "10.253.11.1"},
+			[]string{"ip", "netns", "exec", p.ns, "ip", "route", "add", "default", "via", p.gw},
 		)
 	}
 	steps = append(steps,
@@ -107,7 +120,7 @@ func TestHairpinBlock_DropsRoutedHairpin_Integration(t *testing.T) {
 		t.Skipf("the routed path did not deliver even without the chain (arrived %d)", before)
 	}
 
-	if err := runNFTScript(hairpinCmds(hairpinChain(name), attIP)); err != nil {
+	if err := runNFTScript(hairpinCmds(hairpinChain(name), attIP, bridge)); err != nil {
 		t.Fatal(err)
 	}
 	_ = ping(attNS, vicIP)
@@ -119,6 +132,8 @@ func TestHairpinBlock_DropsRoutedHairpin_Integration(t *testing.T) {
 		{attNS, peerIP, "attacker -> routed peer"},
 		{peerNS, attIP, "routed peer -> attacker"},
 		{vicNS, peerIP, "victim -> routed peer"},
+		{attNS, otherIP, "attacker -> container on another bridge"},
+		{otherNS, attIP, "container on another bridge -> attacker"},
 	} {
 		if !ping(c.ns, c.ip) {
 			t.Errorf("%s lost with the chain in place", c.what)

@@ -13,36 +13,44 @@ import (
 )
 
 func TestHairpinCmds(t *testing.T) {
-	got := joinCmds(hairpinCmds("coi-hp-coi-abc-1", "10.0.0.2"))
+	got := joinCmds(hairpinCmds("coi-hp-coi-abc-1", "10.0.0.2", "incusbr0"))
 	want := []string{
 		"add table bridge coi",
 		"add chain bridge coi coi-hp-coi-abc-1 { type filter hook output priority filter ; policy accept ; }",
-		`add rule bridge coi coi-hp-coi-abc-1 ip saddr 10.0.0.2 counter drop comment "coi-hp-coi-abc-1"`,
+		`add rule bridge coi coi-hp-coi-abc-1 ip saddr 10.0.0.2 meta obrname "incusbr0" counter drop comment "coi-hp-coi-abc-1"`,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// hairpinListing is how nft lists the chain for ip.
+// hairpinListing is how nft lists the chain for ip on incusbr0.
 func hairpinListing(chain, ip string) string {
+	return hairpinListingOn(chain, ip, "incusbr0")
+}
+
+func hairpinListingOn(chain, ip, bridge string) string {
 	return fmt.Sprintf(`table bridge coi {
 	chain %[1]s {
 		type filter hook output priority filter; policy accept;
-		ip saddr %[2]s counter packets 0 bytes 0 drop comment "%[1]s"
+		ip saddr %[2]s meta obrname "%[3]s" counter packets 0 bytes 0 drop comment "%[1]s"
 	}
 }
-`, chain, ip)
+`, chain, ip, bridge)
 }
 
 func TestHairpinInPlace(t *testing.T) {
 	listing := hairpinListing("coi-hp-c", "10.0.0.2")
-	if !hairpinInPlace(listing, "10.0.0.2") {
+	if !hairpinInPlace(listing, "10.0.0.2", "incusbr0") {
 		t.Error("the chain for the current address must be in place")
 	}
 	// 10.0.0.2 is a prefix of 10.0.0.20: the match must not take one for the other.
-	if hairpinInPlace(listing, "10.0.0.20") || hairpinInPlace(hairpinListing("coi-hp-c", "10.0.0.20"), "10.0.0.2") {
+	if hairpinInPlace(listing, "10.0.0.20", "incusbr0") || hairpinInPlace(hairpinListing("coi-hp-c", "10.0.0.20"), "10.0.0.2", "incusbr0") {
 		t.Error("a chain for another address must not be in place")
+	}
+	// Nor one for another bridge (the container moved networks).
+	if hairpinInPlace(listing, "10.0.0.2", "coibr1") || hairpinInPlace(hairpinListingOn("coi-hp-c", "10.0.0.2", "incusbr"), "10.0.0.2", "incusbr0") {
+		t.Error("a chain for another bridge must not be in place")
 	}
 }
 
@@ -63,15 +71,18 @@ func TestApplyHairpinBlock(t *testing.T) {
 		name, listing string
 		want          []string // script lines, in order; nil: no script
 	}{
-		{"new", "", []string{"add table bridge coi", "add chain bridge coi " + chain, "ip saddr 10.0.0.2 counter drop"}},
+		{"new", "", []string{"add table bridge coi", "add chain bridge coi " + chain, `ip saddr 10.0.0.2 meta obrname "incusbr0" counter drop`}},
 		{"in place", hairpinListing(chain, "10.0.0.2"), nil},
+		{"other bridge", hairpinListingOn(chain, "10.0.0.2", "coibr1"), []string{
+			"delete chain bridge coi " + chain, "add table bridge coi", "add chain bridge coi " + chain, `ip saddr 10.0.0.2 meta obrname "incusbr0" counter drop`,
+		}},
 		{"other address", hairpinListing(chain, "10.0.0.9"), []string{
-			"delete chain bridge coi " + chain, "add table bridge coi", "add chain bridge coi " + chain, "ip saddr 10.0.0.2 counter drop",
+			"delete chain bridge coi " + chain, "add table bridge coi", "add chain bridge coi " + chain, `ip saddr 10.0.0.2 meta obrname "incusbr0" counter drop`,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logPath := fakeBridgeNft(t, chain, tc.listing)
-			if err := ApplyHairpinBlock(c, "10.0.0.2"); err != nil {
+			if err := applyHairpinBlock(c, "10.0.0.2", "incusbr0"); err != nil {
 				t.Fatal(err)
 			}
 			calls := readCalls(t, logPath)
@@ -101,8 +112,13 @@ func TestApplyHairpinBlock(t *testing.T) {
 // Anything but an IPv4 address never reaches an nft rule.
 func TestApplyHairpinBlock_RefusesBadAddress(t *testing.T) {
 	for _, ip := range []string{"", "10.0.0.2 accept", "fd00::2", "not-an-ip"} {
-		if err := ApplyHairpinBlock("c", ip); err == nil {
+		if err := applyHairpinBlock("c", ip, "incusbr0"); err == nil {
 			t.Errorf("address %q must be refused", ip)
+		}
+	}
+	for _, bridge := range []string{"", `br" accept`, "br 0", "averyveryverylongname"} {
+		if err := applyHairpinBlock("c", "10.0.0.2", bridge); err == nil {
+			t.Errorf("bridge %q must be refused", bridge)
 		}
 	}
 }
@@ -125,7 +141,7 @@ func TestSetupForContainer_OpenInstallsHairpinBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := readCalls(t, logPath)
-	if !strings.Contains(calls, "ip saddr 10.0.0.2 counter drop") {
+	if !strings.Contains(calls, `ip saddr 10.0.0.2 meta obrname "incusbr0" counter drop`) {
 		t.Errorf("open mode must install the hairpin chain, got:\n%s", calls)
 	}
 	if strings.Contains(calls, "delete chain bridge coi "+hairpinChain(c)) {
