@@ -203,6 +203,36 @@ func TestCleanCommand_SessionsKeepPersistentMark(t *testing.T) {
 	}
 }
 
+func TestCleanCommand_SessionsListOnlyForPersistentSession(t *testing.T) {
+	tests := []struct {
+		name       string
+		persistent bool
+		args       []string
+		wantList   bool
+	}{
+		{"no persistent session", false, []string{"--sessions", "--force"}, false},
+		{"dry run", true, []string{"--sessions", "--dry-run"}, false},
+		{"persistent session", true, []string{"--sessions", "--force"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", tt.persistent)
+			captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, tt.args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			if listed := strings.Contains(string(calls), " list "); listed != tt.wantList {
+				t.Errorf("listed containers = %v, want %v; calls:\n%s", listed, tt.wantList, calls)
+			}
+		})
+	}
+}
+
 func TestCleanCommand_DryRunMarksNothing(t *testing.T) {
 	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
 `)

@@ -112,17 +112,22 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 
 	// One listing for every step, read before --sessions deletes the saved
 	// sessions that mark containers created before the persistence key as
-	// persistent. --sessions alone works without it.
-	containers, err := listActiveContainers()
-	switch {
-	case err != nil && (cleanStopped || cleanPoolsStep):
-		return fmt.Errorf("failed to list containers: %w", err)
-	case err != nil:
-		fmt.Fprintf(os.Stderr, "Warning: could not list containers to keep persistent ones marked: %v\n", err)
-	}
-	_, persistent := containerSessionInfo(containers, sessionsDirs)
-	if !cleanDryRun {
-		markSessionPersistent(containers, persistent)
+	// persistent. --sessions alone needs it only to delete such a session,
+	// and works without it.
+	var containers []ContainerInfo
+	var persistent map[string]bool
+	if cleanStopped || cleanPoolsStep || (!cleanDryRun && hasPersistentSession(sessionsDir)) {
+		containers, err = listActiveContainers()
+		switch {
+		case err != nil && (cleanStopped || cleanPoolsStep):
+			return fmt.Errorf("failed to list containers: %w", err)
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "Warning: could not list containers to keep persistent ones marked: %v\n", err)
+		}
+		_, persistent = containerSessionInfo(containers, sessionsDirs)
+		if !cleanDryRun {
+			markSessionPersistent(containers, persistent)
+		}
 	}
 
 	// Clean stopped containers
@@ -330,6 +335,22 @@ func markSessionPersistent(containers []ContainerInfo, persistent map[string]boo
 			fmt.Fprintf(os.Stderr, "Warning: Failed to mark %s persistent: %v\n", c.Name, err)
 		}
 	}
+}
+
+// hasPersistentSession reports whether a saved session in sessionsDir is of a
+// persistent container.
+func hasPersistentSession(sessionsDir string) bool {
+	entries, _ := os.ReadDir(sessionsDir)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		md, err := session.LoadSessionMetadata(filepath.Join(sessionsDir, entry.Name(), "metadata.json"))
+		if err == nil && md.Persistent {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanSavedSessions finds and removes saved session data.
