@@ -91,7 +91,7 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	collectorCfg, stopPermits := a.monitorCollectorConfig(ctx, containerName, monitorWatch > 0, monitorContainerIP)
 	defer stopPermits()
 	collector := monitor.NewDaemonCollector(collectorCfg)
-	detector := newMonitorDetector(a.cfg)
+	detector := newMonitorDetector(a.monitoredSessionConfig(containerName))
 
 	// Watch mode or one-shot
 	if monitorWatch > 0 {
@@ -149,28 +149,54 @@ func monitorContainerIP(containerName string) (string, error) {
 }
 
 // monitorCollectorConfig builds the collector config of coi monitor from the
-// inputs the session monitor gets: network mode, gateway, allowlist CIDRs,
-// firewall permits and explicit port permits. getIP looks up the container's
-// IP, at most once. The returned stop ends the permits' background refreshes.
+// inputs the session monitor gets (monitoredSessionConfig): network mode,
+// gateway, allowlist CIDRs, firewall permits and explicit port permits. A
+// one-shot collection gets the permits read first. getIP looks up the
+// container's IP, at most once. The returned stop ends the permits'
+// background refreshes.
 func (a *App) monitorCollectorConfig(ctx context.Context, containerName string, watch bool, getIP func(string) (string, error)) (monitor.DaemonConfig, func()) {
 	ip := sync.OnceValues(func() (string, error) { return getIP(containerName) })
 	lookupIP := func(string) (string, error) { return ip() }
 
-	allowedCIDRs, policy, resolved := monitorAllowlist(a.cfg)
+	session := &App{cfg: a.monitoredSessionConfig(containerName)}
+	cfg := session.cfg
+	allowedCIDRs, policy, resolved := monitorAllowlist(cfg)
 	pctx, cancel := context.WithCancel(ctx)
 	var permitted monitor.PermittedDestinationFunc
 	var permitsReady <-chan struct{}
-	if permits := a.newEgressPermits(containerName, lookupIP); permits != nil {
+	if permits := session.newEgressPermits(containerName, lookupIP); permits != nil {
 		permitted, permitsReady = monitorPermitted(pctx, permits, watch)
 	}
-	portPermitted, stopPortPermits := startExplicitPortPermits(pctx, containerName, a.cfg.Network.Hosts, policy, resolved)
-
-	collectorCfg := monitorDaemonConfig(a.cfg, containerName, "", "", allowedCIDRs, permitted, permitsReady, portPermitted)
-	collectorCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(a.cfg, containerName, lookupIP)
-	return collectorCfg, func() {
-		stopPortPermits()
-		cancel()
+	portPermits := network.NewExplicitPortPermits(containerName, cfg.Network.Hosts, policy, resolved)
+	if watch {
+		portPermits.Start(pctx, 5*time.Second)
+	} else {
+		portPermits.Refresh()
 	}
+
+	collectorCfg := monitorDaemonConfig(cfg, containerName, "", "", allowedCIDRs, permitted, permitsReady, portPermits.Permits)
+	collectorCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(cfg, containerName, lookupIP)
+	return collectorCfg, cancel
+}
+
+// monitoredSessionConfig returns the config coi monitor checks containerName
+// with: cfg with the [network] and [monitoring] sections `coi shell` saved for
+// the container's supervisor, as the session monitor runs with them. Without
+// that state (a `coi run` container, or a session with neither monitoring nor
+// a runtime limit) it is a's own config.
+func (a *App) monitoredSessionConfig(containerName string) *config.Config {
+	statePath, _, err := supervisorPaths(containerName)
+	if err != nil {
+		return a.cfg
+	}
+	state, err := readSupervisorState(statePath)
+	if err != nil {
+		return a.cfg
+	}
+	cfg := *a.cfg
+	cfg.Network = state.Network
+	cfg.Monitoring = state.Monitoring
+	return &cfg
 }
 
 // newMonitorDetector builds the detector of coi monitor from cfg's
