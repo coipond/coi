@@ -52,7 +52,8 @@ var containerLaunchCmd = &cobra.Command{
 		policy := app.hardeningPolicy()
 		warnDockerHardeningConflict(app.cfg)
 		mgr := container.NewManager(name)
-		if err := mgr.LaunchWithPolicy(image, ephemeral, pool, policy); err != nil {
+		preStart := func() error { return app.enableNICSecurityBeforeBoot(name) }
+		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
 			return fmt.Errorf("failed to launch container: %v", err)
 		}
 
@@ -98,6 +99,10 @@ var containerStartCmd = &cobra.Command{
 		session.ResolveStartUIDMapping(name, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
 		})
+
+		if err := app.reconcileNICSecurityBeforeStart(name); err != nil {
+			return err
+		}
 
 		// Recover from the #678 idmapped-mount start failure here too, rather
 		// than handing back a raw Incus error the user can't act on (#685). The
@@ -166,6 +171,43 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nil
+}
+
+// enableNICSecurityBeforeBoot sets the eth0 anti-spoofing keys on a coi
+// container `coi container launch` created, before its first boot, as `coi
+// shell` does: restricted/allowlist fail closed without them, open mode warns.
+func (a *App) enableNICSecurityBeforeBoot(name string) error {
+	if a.cfg == nil || !isCoiContainerName(name) {
+		return nil
+	}
+	if err := container.EnableNICSecurity(name); err != nil {
+		if err := session.NICSecurityError(a.cfg.Network.Mode, err); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "Warning: NIC security hardening not applied: %v\n", err)
+	}
+	return nil
+}
+
+// reconcileNICSecurityBeforeStart sets the eth0 anti-spoofing keys a stopped
+// coi container lacks before `coi container start` boots it in
+// restricted/allowlist mode, and fails closed when they cannot be set. Only a
+// stopped container is changed: setting port_isolation re-plugs a running
+// one's eth0, and Incus refuses to start it anyway.
+func (a *App) reconcileNICSecurityBeforeStart(name string) error {
+	if a.cfg == nil || !isCoiContainerName(name) || !session.NICSecurityRequired(a.cfg.Network.Mode) {
+		return nil
+	}
+	status, listed, err := container.ListedStatus(name)
+	if err != nil {
+		return err
+	}
+	if !listed || !container.StatusIsStopped(status) {
+		return nil
+	}
+	return session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+	})
 }
 
 // isCoiContainerName reports whether name follows coi's container naming.

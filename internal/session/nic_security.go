@@ -8,10 +8,10 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
-// nicSecurityRequired reports whether mode needs the eth0 anti-spoofing keys:
+// NICSecurityRequired reports whether mode needs the eth0 anti-spoofing keys:
 // restricted and allowlist enforce egress with saddr-keyed nft rules that a
 // second source IP bypasses. Open mode and no network config do not.
-func nicSecurityRequired(mode config.NetworkMode) bool {
+func NICSecurityRequired(mode config.NetworkMode) bool {
 	return mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist
 }
 
@@ -27,7 +27,7 @@ func networkMode(cfg *config.NetworkConfig) config.NetworkMode {
 // restricted/allowlist mode, and returns nil in open mode (the caller then
 // warns).
 func NICSecurityError(mode config.NetworkMode, err error) error {
-	if !nicSecurityRequired(mode) {
+	if !NICSecurityRequired(mode) {
 		return nil
 	}
 	return fmt.Errorf("NIC anti-spoofing (eth0 security.ipv4_filtering, security.mac_filtering, security.port_isolation) could not be applied in %s mode: without it the container can bypass the egress rules with a second source IP; use a bridged eth0 or network mode open: %w", mode, err)
@@ -38,7 +38,7 @@ func NICSecurityError(mode config.NetworkMode, err error) error {
 // persistent container created by an older coi lacks them), and fails closed
 // when they cannot be set. Open mode is left as it is.
 func ReconcileNICSecurity(containerName string, mode config.NetworkMode, logger func(string)) error {
-	if !nicSecurityRequired(mode) {
+	if !NICSecurityRequired(mode) {
 		return nil
 	}
 	changed, err := container.ReconcileNICSecurity(containerName)
@@ -58,7 +58,7 @@ func ReconcileNICSecurity(containerName string, mode config.NetworkMode, logger 
 // port_isolation re-plugs eth0 mid-session), nor a --container one it does not
 // manage. remedy tells the user what to do instead.
 func refuseMissingNICSecurity(containerName string, mode config.NetworkMode, remedy string) error {
-	if !nicSecurityRequired(mode) {
+	if !NICSecurityRequired(mode) {
 		return nil
 	}
 	missing, err := container.MissingNICSecurityKeys(containerName)
