@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -209,5 +210,34 @@ func TestSaveSessionData_SavesProfileFromDefault(t *testing.T) {
 		if out.ProfileName != "work" || out.ProfileFromDefault != fromDefault {
 			t.Errorf("metadata profile = %q, from default %v; want %q, %v", out.ProfileName, out.ProfileFromDefault, "work", fromDefault)
 		}
+	}
+}
+
+func TestSaveMetadataEarly_Overwrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s", "metadata.json")
+	if err := SaveMetadataEarly(dir, "s", "coi-abcdef12-3", "/w", true, "prof", true); err != nil {
+		t.Fatal(err)
+	}
+	out, err := LoadSessionMetadata(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Persistent {
+		t.Error("Persistent: got false, want true")
+	}
+	if _, err := time.Parse(time.RFC3339, out.SavedAt); err != nil {
+		t.Errorf("SavedAt %q is not RFC 3339: %v", out.SavedAt, err)
+	}
+
+	if err := SaveMetadataEarly(dir, "s", "coi-abcdef12-3", "/w", false, "", false); err != nil {
+		t.Fatal(err)
+	}
+	out, err = LoadSessionMetadata(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Persistent || out.ProfileName != "" || out.ProfileFromDefault {
+		t.Errorf("after overwrite: got %+v, want not persistent, no profile", *out)
 	}
 }
