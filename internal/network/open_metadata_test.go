@@ -9,7 +9,7 @@ import (
 
 func TestOpenMetadataCmds(t *testing.T) {
 	const ip = "10.0.0.2"
-	rules := openModeRuleTexts(ip, "", true)
+	rules := openModeRuleTexts(ip, true)
 	table := func(forward, input, sets string) string {
 		return "table ip coi { # handle 1\n" + sets +
 			"\tchain forward { # handle 1\n\t\ttype filter hook forward priority filter + 10; policy accept;\n" + forward + "\t}\n" +
@@ -40,7 +40,7 @@ func TestOpenMetadataCmds(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmds, inPlace := openMetadataCmds(tc.listing, ip, "")
+			cmds, inPlace := openMetadataCmds(tc.listing, ip)
 			if inPlace != tc.inPlace {
 				t.Fatalf("inPlace = %v, want %v", inPlace, tc.inPlace)
 			}

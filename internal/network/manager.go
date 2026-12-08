@@ -164,12 +164,12 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 			} else {
 				m.containerIP = containerIP
 				m.nft = NewNftManager(containerIP, "")
-				// Open mode degrades: without the bridge, no sibling reject.
-				bridge, err := containerBridge(containerName)
-				if err != nil {
-					m.logger.Errorf("Warning: could not determine the container's bridge, so a route via the gateway can reach sibling containers: %v", err)
+				// An open container could otherwise route into a restricted
+				// sibling via the gateway (hairpin.go). Open mode degrades.
+				if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
+					m.logger.Errorf("Warning: %v; a route via the gateway can reach sibling containers", err)
 				}
-				if err := m.applyOpenRules(containerIP, bridge); err != nil {
+				if err := m.applyOpenRules(containerIP); err != nil {
 					if blockMetadata {
 						return metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
 					}
@@ -371,15 +371,14 @@ func openModeRuleText(ip string) string {
 	return fmt.Sprintf(`ip saddr %s accept comment "coi-%s"`, ip, ip)
 }
 
-// openModeCmds returns the nft commands for open mode's rules for ip: the
-// sibling reject for bridge (see sibling.go; none when bridge is ""), under
+// openModeCmds returns the nft commands for open mode's rules for ip: under
 // block_metadata_endpoint a metadataCIDR reject, then the accept.
-func openModeCmds(ip, bridge string, blockMetadata bool) [][]string {
+func openModeCmds(ip string, blockMetadata bool) [][]string {
 	comment := []string{"comment", fmt.Sprintf(`"coi-%s"`, ip)}
 	rule := func(match ...string) []string {
 		return append(append([]string{"add", "rule", "ip", "coi", "forward", "ip", "saddr", ip}, match...), comment...)
 	}
-	cmds := siblingRejectCmds(ip, bridge)
+	var cmds [][]string
 	if blockMetadata {
 		cmds = append(cmds,
 			rule(append([]string{"ip", "daddr", metadataCIDR}, tcpReset...)...),
@@ -389,8 +388,8 @@ func openModeCmds(ip, bridge string, blockMetadata bool) [][]string {
 }
 
 // openModeRuleTexts is how nft lists openModeCmds' rules.
-func openModeRuleTexts(ip, bridge string, blockMetadata bool) []string {
-	texts := siblingRejectTexts(ip, bridge)
+func openModeRuleTexts(ip string, blockMetadata bool) []string {
+	var texts []string
 	if blockMetadata {
 		texts = append(texts,
 			fmt.Sprintf(`ip saddr %s ip daddr %s reject with tcp reset comment "coi-%s"`, ip, metadataCIDR, ip),
@@ -402,12 +401,12 @@ func openModeRuleTexts(ip, bridge string, blockMetadata bool) []string {
 // applyOpenRules installs open mode's rules for ip (openModeCmds). A reused
 // container whose rules are already exactly those is left untouched; anything
 // else is replaced in one transaction.
-func (m *Manager) applyOpenRules(ip, bridge string) error {
+func (m *Manager) applyOpenRules(ip string) error {
 	if err := EnsureBaseRules(); err != nil {
 		m.logger.Errorf("Warning: failed to ensure base rules: %v", err)
 	}
 	blockMetadata := config.BoolVal(m.config.BlockMetadataEndpoint)
-	openCmds, openTexts := openModeCmds(ip, bridge, blockMetadata), openModeRuleTexts(ip, bridge, blockMetadata)
+	openCmds, openTexts := openModeCmds(ip, blockMetadata), openModeRuleTexts(ip, blockMetadata)
 	learn := m.config.Mode == config.NetworkModeLearn
 	if learn {
 		openCmds, openTexts = withLearnCmds(openCmds, ip), withLearnText(openTexts, ip)
@@ -534,8 +533,10 @@ func (m *Manager) teardownRulesAtomically(containerName string) bool {
 		return false
 	}
 	if br, err := runNFTCommand("list", "table", "bridge", "coi"); err == nil {
-		if chain := bridgeIsolationChain(containerName); strings.Contains(string(br), "chain "+chain+" {") {
-			cmds = append(cmds, []string{"delete", "chain", "bridge", "coi", chain})
+		for _, chain := range []string{bridgeIsolationChain(containerName), hairpinChain(containerName)} {
+			if strings.Contains(string(br), "chain "+chain+" {") {
+				cmds = append(cmds, []string{"delete", "chain", "bridge", "coi", chain})
+			}
 		}
 	} else if !strings.Contains(err.Error(), "No such file or directory") {
 		return false
@@ -594,13 +595,13 @@ func (m *Manager) setupRestricted(ctx context.Context, containerName string) err
 	if err := ApplyBridgeIsolation(containerName); err != nil {
 		return fmt.Errorf("failed to isolate the container on its bridge: %w", err)
 	}
-
-	// Create nft manager
-	nft := NewNftManager(containerIP, gatewayIP)
-	if err := m.setSiblingBridge(nft, containerName); err != nil {
+	// And from the routed path back onto the bridge (hairpin.go).
+	if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
 		return err
 	}
-	m.nft = nft
+
+	// Create nft manager
+	m.nft = NewNftManager(containerIP, gatewayIP)
 
 	// Replace any rules this IP still carries (a previous session of this
 	// container, or a prior holder of a recycled DHCP lease) with this
@@ -615,19 +616,6 @@ func (m *Manager) setupRestricted(ctx context.Context, containerName string) err
 
 	m.logRestrictedPrivateAccess()
 
-	return nil
-}
-
-// setSiblingBridge gives nft the bridge for the sibling reject (see
-// sibling.go). Restricted and allowlist mode fail closed without it: eth0 is
-// a bridged NIC there (port isolation requires one), so not knowing its bridge
-// is an error, not a NIC type to tolerate.
-func (m *Manager) setSiblingBridge(nft *NftManager, containerName string) error {
-	bridge, err := containerBridge(containerName)
-	if err != nil {
-		return fmt.Errorf("failed to determine the container's bridge (needed to keep sibling containers apart): %w", err)
-	}
-	nft.SetBridge(bridge)
 	return nil
 }
 
@@ -731,13 +719,13 @@ func (m *Manager) setupAllowlist(ctx context.Context, containerName string) erro
 	if err := ApplyBridgeIsolation(containerName); err != nil {
 		return fmt.Errorf("failed to isolate the container on its bridge: %w", err)
 	}
-
-	// Create nft manager
-	nft := NewNftManager(containerIP, gatewayIP)
-	if err := m.setSiblingBridge(nft, containerName); err != nil {
+	// And from the routed path back onto the bridge (hairpin.go).
+	if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
 		return err
 	}
-	m.nft = nft
+
+	// Create nft manager
+	m.nft = NewNftManager(containerIP, gatewayIP)
 	m.purgeStaleRulesForIP(containerIP)
 
 	// Install the rules and the static (literal IP/CIDR) entries. The rules name
@@ -1122,9 +1110,9 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 	if err := RemoveIPv6BlockForContainer(containerName); err != nil {
 		m.logger.Errorf("Warning: failed to remove IPv6 block rule for %s: %v", containerName, err)
 	}
-	// Likewise the bridge isolation chain.
-	if err := RemoveBridgeIsolation(containerName); err != nil {
-		m.logger.Errorf("Warning: failed to remove bridge isolation for %s: %v", containerName, err)
+	// Likewise the bridge isolation and hairpin chains.
+	if err := RemoveBridgeChains(containerName); err != nil {
+		m.logger.Errorf("Warning: failed to remove the bridge chains for %s: %v", containerName, err)
 	}
 
 	// Clean up any residual boot-block rule (idempotent — no-op if already removed

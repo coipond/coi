@@ -22,9 +22,6 @@ import (
 type NftManager struct {
 	containerIP string
 	gatewayIP   string
-	// bridge is the bridge eth0 is attached to, for the sibling reject (see
-	// sibling.go); "" adds none.
-	bridge string
 
 	// dynSeen tracks the DNS-learned addresses already installed in the dynamic
 	// address set, and dynSeenTuples the (address . port) elements in the dynamic
@@ -70,10 +67,6 @@ func NewNftManager(containerIP, gatewayIP string) *NftManager {
 		dynSeen:     make(map[string]time.Time),
 	}
 }
-
-// SetBridge names the bridge the container's eth0 is attached to, so the
-// rules start with the sibling reject (see sibling.go).
-func (f *NftManager) SetBridge(bridge string) { f.bridge = bridge }
 
 // ApplyRestricted applies restricted mode rules (block private networks, allow
 // internet).
@@ -128,11 +121,6 @@ func (f *NftManager) applyRestricted(cfg *config.NetworkConfig, prefix [][]strin
 
 // addRestrictedRules emits restricted mode's rules, in order.
 func (f *NftManager) addRestrictedRules(cfg *config.NetworkConfig, dnsServers []string, allowedPorts []int) error {
-	// First, so no accept below (local access, the internet catch-all) lets a
-	// route via the gateway reach a sibling on the bridge.
-	if err := f.addSiblingReject(); err != nil {
-		return err
-	}
 	if f.gatewayIP != "" {
 		if err := f.addRule(f.containerIP, f.gatewayIP+"/32", "accept"); err != nil {
 			return fmt.Errorf("failed to add gateway allow rule: %w", err)
@@ -257,12 +245,6 @@ func (f *NftManager) ApplyAllowlist(cfg *config.NetworkConfig, _ []string) error
 	// would be reachable on port 53 and could hand the container any address it
 	// liked. Traffic to the bridge's own resolver is addressed to the host, so it
 	// never traverses the forward chain at all; only an input rule can stop it.
-	//
-	// The sibling reject goes first of all, ahead of allow_local_network_access's
-	// LAN accept (see sibling.go).
-	if err := f.addSiblingReject(); err != nil {
-		return err
-	}
 	if err := f.blockDNS(); err != nil {
 		return err
 	}

@@ -423,15 +423,15 @@ func TestApplyOpenRules_MetadataBlock(t *testing.T) {
 	}{
 		{"blocked", &on, "", []string{"ip daddr 169.254.0.0/16 meta l4proto tcp reject with tcp reset", "ip daddr 169.254.0.0/16 reject", "ip saddr 10.0.0.2 accept"}},
 		{"not blocked", &off, "", []string{"ip saddr 10.0.0.2 accept"}},
-		{"blocked, reused", &on, listing(openModeRuleTexts(ip, "", true)), nil},
-		{"blocked, reused without the reject", &on, listing(openModeRuleTexts(ip, "", false)), []string{"handle 5", "169.254.0.0/16 meta l4proto tcp reject", "169.254.0.0/16 reject", "accept"}},
-		{"not blocked, reused with the reject", &off, listing(openModeRuleTexts(ip, "", true)), []string{"handle 5", "handle 6", "handle 7", "ip saddr 10.0.0.2 accept"}},
+		{"blocked, reused", &on, listing(openModeRuleTexts(ip, true)), nil},
+		{"blocked, reused without the reject", &on, listing(openModeRuleTexts(ip, false)), []string{"handle 5", "169.254.0.0/16 meta l4proto tcp reject", "169.254.0.0/16 reject", "accept"}},
+		{"not blocked, reused with the reject", &off, listing(openModeRuleTexts(ip, true)), []string{"handle 5", "handle 6", "handle 7", "ip saddr 10.0.0.2 accept"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logPath := fakeNftSudo(t, "table ip coi {\n\tchain forward { # handle 1\n"+tc.listing+"\t}\n}\n", "")
 			fakeIncus(t)
 			m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: tc.block}, logger.NewDiscard())
-			m.applyOpenRules(ip, "")
+			m.applyOpenRules(ip)
 			calls := readCalls(t, logPath)
 			script := calls[strings.Index(calls, "-f -\n")+1:]
 			if tc.want == nil {
@@ -502,7 +502,7 @@ func TestApplyOpenRules_FallbackKeepsMetadataBlock(t *testing.T) {
 
 	on := true
 	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, logger.NewDiscard())
-	if err := m.applyOpenRules("10.0.0.2", ""); err != nil {
+	if err := m.applyOpenRules("10.0.0.2"); err != nil {
 		t.Fatalf("fallback failed: %v", err)
 	}
 	calls := readCalls(t, logPath)
