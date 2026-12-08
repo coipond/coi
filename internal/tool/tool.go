@@ -463,11 +463,12 @@ func (c *ClaudeTool) GetContainerEnv(_ string) map[string]string {
 
 // BuildCommandLaunch implements ToolWithPrompt for Claude. It layers the
 // launch dynamics onto the normal command: an optional system prompt via
-// --append-system-prompt "$(cat <file>)", and the initial user prompt on
-// stdin, which Claude Code reads as the prompt when no positional is given
-// and then opens the terminal for the session. A positional starting with "-"
-// is parsed as options, and one argv string is capped at 128 KiB. In print
-// mode piped input follows the prompt (see stdinPrompt).
+// --append-system-prompt-file <file>, and the initial user prompt on stdin,
+// which Claude Code reads as the prompt when no positional is given and then
+// opens the terminal for the session. A positional starting with "-" is
+// parsed as options, and one argv string is capped at 128 KiB, so neither
+// prompt rides in argv. In print mode piped input follows the prompt (see
+// stdinPrompt).
 func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	cmd := c.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 	// Resume-latest with no id: BuildCommand emits bare `claude --resume`, which opens Claude's
@@ -492,7 +493,7 @@ func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 		cmd = append(cmd, "-p")
 	}
 	if spec.SystemPromptFile != "" {
-		cmd = append(cmd, "--append-system-prompt", catSubst(spec.SystemPromptFile))
+		cmd = append(cmd, "--append-system-prompt-file", spec.SystemPromptFile)
 	}
 	if spec.PromptFile != "" && spec.Print {
 		cmd = append(cmd, stdinPrompt(spec.PromptFile))

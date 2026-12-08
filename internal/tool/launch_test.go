@@ -36,7 +36,7 @@ func TestClaudeBuildCommandLaunch_PromptAndSystem(t *testing.T) {
 	if !strings.Contains(joined, "--session-id sid-1") {
 		t.Errorf("missing --session-id: %q", joined)
 	}
-	if !strings.Contains(joined, `--append-system-prompt "$(cat /run/s)"`) {
+	if !strings.Contains(joined, "--append-system-prompt-file /run/s") {
 		t.Errorf("missing system prompt: %q", joined)
 	}
 	if last := cmd[len(cmd)-1]; last != "</run/p" {
@@ -150,6 +150,28 @@ func TestClaudeBuildCommandLaunch_PromptOnStdin(t *testing.T) {
 				t.Errorf("argv must end with the session id and carry no prompt, got %.200q", argv)
 			}
 		})
+	}
+}
+
+// claude reads the system prompt from its file, so one of 128 KiB or more is
+// not refused with "Argument list too long", in either launch mode.
+func TestClaudeBuildCommandLaunch_SystemPromptFromFile(t *testing.T) {
+	sys := filepath.Join(t.TempDir(), "s.sys")
+	if err := os.WriteFile(sys, []byte(strings.Repeat("s", 200*1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, printMode := range []bool{false, true} {
+		spec := LaunchSpec{SessionID: "sid-1", SystemPromptFile: sys, Print: printMode}
+		argv, stdin, err := runLaunch(t, NewClaude().(ToolWithPrompt), spec, "do it", nil)
+		if err != nil {
+			t.Fatalf("print=%v: %v", printMode, err)
+		}
+		if !strings.Contains(argv, "\n--append-system-prompt-file\n"+sys+"\n") {
+			t.Errorf("print=%v: argv must name the system prompt file, got %.200q", printMode, argv)
+		}
+		if stdin != "do it" {
+			t.Errorf("print=%v: stdin = %q, want the prompt", printMode, stdin)
+		}
 	}
 }
 
