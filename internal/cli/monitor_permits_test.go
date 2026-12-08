@@ -338,6 +338,36 @@ func TestMonitorSetup_ReadsPortPermits(t *testing.T) {
 	}
 }
 
+// coi monitor --watch keeps reading the firewall's addresses for an
+// allowed_domains name with :ports, so an address the firewall installs
+// during the watch gets the name's permit.
+func TestMonitorSetup_WatchRereadsPortPermits(t *testing.T) {
+	prev := explicitPortPermitsRefresh
+	explicitPortPermitsRefresh = 20 * time.Millisecond
+	t.Cleanup(func() { explicitPortPermitsRefresh = prev })
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeAllowlist)
+	cfg.Network.AllowedDomains = []string{"proxy.example.invalid:8080"}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	getIP, _ := countingIP("")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", true, getIP)
+	defer stop()
+
+	cache := &network.IPCache{Domains: map[string][]string{"proxy.example.invalid": {"203.0.113.32"}}}
+	if err := network.NewCacheManager(home).Save("c1", cache); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !got.ExplicitPortPermit("tcp", "203.0.113.32", 8080) {
+		if time.Now().After(deadline) {
+			t.Fatal("an address the firewall installed during the watch never got the name's permit")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // Open mode needs no container IP: no firewall permits, no allowlist.
 func TestMonitorSetup_Open(t *testing.T) {
 	cfg := monitorCollectorTestConfig(t, config.NetworkModeOpen)

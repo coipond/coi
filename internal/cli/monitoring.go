@@ -170,6 +170,10 @@ func startExplicitPortPermits(ctx context.Context, containerName string, hosts [
 		return permits.Permits, func() {}
 	}
 	pctx, cancel := context.WithCancel(ctx)
-	permits.Start(pctx, 5*time.Second)
+	permits.Start(pctx, explicitPortPermitsRefresh)
 	return permits.Permits, cancel
 }
+
+// explicitPortPermitsRefresh is how often startExplicitPortPermits re-reads
+// the firewall's name addresses in watch mode. Same-package tests shorten it.
+var explicitPortPermitsRefresh = 5 * time.Second
