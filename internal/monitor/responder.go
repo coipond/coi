@@ -146,7 +146,7 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 		if r.autoPauseOnHigh {
 			// Frozen by an earlier pause or by the user (`coi freeze`): only
 			// log. Asked each time, so a pause after `coi unfreeze` still fires.
-			return r.pauseOnThreat(ctx, threat, r.containerFrozen())
+			return r.pauseOnThreat(ctx, threat, r.containerFrozen(ctx))
 		}
 		threat.Action = "alerted"
 		r.alert(threat)
@@ -192,8 +192,8 @@ func (r *Responder) alert(threat ThreatEvent) {
 
 // containerFrozen reports whether the container is frozen now. A failed
 // lookup reports false, so the pause is still tried.
-func (r *Responder) containerFrozen() bool {
-	status, listed, err := container.ListedStatus(r.containerName)
+func (r *Responder) containerFrozen(ctx context.Context) bool {
+	status, listed, err := container.ListedStatusContext(ctx, r.containerName)
 	return err == nil && listed && container.StatusIsFrozen(status)
 }
 

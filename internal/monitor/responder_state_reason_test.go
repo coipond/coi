@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakePauseIncus puts an `incus` on PATH that logs its calls and runs arms,
@@ -153,5 +154,19 @@ func TestResponder_FailedStatusLookupStillPauses(t *testing.T) {
 	}
 	if n := countPauses(t, logPath); n != 1 {
 		t.Errorf("pauses = %d, want 1: a failed status lookup must not skip the pause", n)
+	}
+}
+
+func TestResponder_HighStatusLookupHonorsContext(t *testing.T) {
+	fakePauseIncus(t, `*"list "*|*"pause c1") exec sleep 30 ;;`)
+	r := NewResponder("c1", true, false, nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_ = r.Handle(ctx, ThreatEvent{Level: ThreatLevelHigh, Title: "x"})
+
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("Handle took %v, want it bounded by ctx", elapsed)
 	}
 }

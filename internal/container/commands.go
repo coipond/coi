@@ -1110,7 +1110,12 @@ func ContainerStopped(containerName string) (bool, error) {
 // ListedStatus returns the container's Incus status and whether Incus lists
 // the container at all.
 func ListedStatus(containerName string) (status string, listed bool, err error) {
-	statuses, err := ListContainerStatuses("^" + regexp.QuoteMeta(containerName) + "$")
+	return ListedStatusContext(context.Background(), containerName)
+}
+
+// ListedStatusContext is ListedStatus bounded by ctx.
+func ListedStatusContext(ctx context.Context, containerName string) (status string, listed bool, err error) {
+	statuses, err := ListContainerStatusesKeyContext(ctx, "^"+regexp.QuoteMeta(containerName)+"$", "")
 	if err != nil {
 		return "", false, err
 	}
