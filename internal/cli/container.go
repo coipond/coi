@@ -145,7 +145,7 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	}
 	netCfg := a.cfg.Network
 	if m := netCfg.Mode; m != "" && !m.IsOpen() {
-		if err := network.ApplyBootBlockRule(name); err != nil {
+		if err := network.ApplyBootIsolation(name, m); err != nil {
 			return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
 		}
 		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {

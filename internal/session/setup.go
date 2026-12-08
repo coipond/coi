@@ -610,7 +610,7 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 	// would otherwise phone home during the boot window before
 	// SetupForContainer installs proper isolation rules.
 	if opts.Network.Config != nil {
-		if err := network.ApplyBootBlockRule(result.ContainerName); err != nil {
+		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
 			// Fail closed in restricted/allowlist mode: rather than let
 			// the container run unblocked during the boot window, stop it
 			// and abort. Open mode opts into unrestricted egress.
@@ -841,7 +841,7 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Block network immediately after first boot as well: defence-in-depth
 	// against a malicious base image that runs something on init.
 	if opts.Network.Config != nil {
-		if err := network.ApplyBootBlockRule(result.ContainerName); err != nil {
+		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
 			// Fail closed in restricted/allowlist mode: stop the just-started
 			// container and abort rather than leave an unprotected boot window.
 			// Open mode opts into unrestricted egress.

@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 )
 
 func TestBridgeIsolationCmds(t *testing.T) {
@@ -163,14 +167,52 @@ func TestApplyBridgeIsolation(t *testing.T) {
 
 // A veth name that is not an interface name never reaches an nft rule.
 func TestApplyBridgeIsolation_RefusesBadVeth(t *testing.T) {
-	const c = "coi-iso-test-bad"
-	fakeBridgeNft(t, bridgeIsolationChain(c), "")
-	// hostInterfaceExists refuses names with "/" or ".", so this cached
-	// answer is only trusted for the duration of the check below.
-	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: `x" accept`, network: "incusbr0", at: time.Now()})
+	logPath := fakeBridgeNft(t, bridgeIsolationChain("c"), "")
+	for _, veth := range []string{`x" accept`, "veth 1", "", "averyveryverylongname", "a/b"} {
+		if err := applyBridgeIsolation("c", veth); err == nil {
+			t.Errorf("veth %q must be refused", veth)
+		}
+	}
+	if calls, err := os.ReadFile(logPath); err == nil && len(calls) > 0 {
+		t.Errorf("a refused veth must not reach nft, got:\n%s", calls)
+	}
+	if !hostInterfaceNameRE.MatchString("veth1a2B_3.x-") {
+		t.Error("a valid interface name must pass")
+	}
+}
+
+// The boot block comes with the bridge isolation chain in restricted and
+// allowlist mode, so a neighbour without port isolation cannot reach the
+// container while it boots; open mode gets the boot block only.
+func TestApplyBootIsolation(t *testing.T) {
+	if !hostInterfaceExists("lo") {
+		t.Skip("no /sys/class/net/lo")
+	}
+	const c = "coi-iso-boot-1"
+	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", network: "incusbr0", at: time.Now()})
 	t.Cleanup(func() { instanceNetCache.Delete(c) })
-	if err := ApplyBridgeIsolation(c); err == nil {
-		t.Error("a veth name that is not an interface name must be refused")
+	for _, tc := range []struct {
+		mode  config.NetworkMode
+		chain bool
+	}{
+		{config.NetworkModeRestricted, true},
+		{config.NetworkModeAllowlist, true},
+		{config.NetworkModeOpen, false},
+		{config.NetworkModeLearn, false},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			logPath := fakeBridgeNft(t, bridgeIsolationChain(c), "")
+			if err := ApplyBootIsolation(c, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			calls := readCalls(t, logPath)
+			if !strings.Contains(calls, bootBlockComment(c)) {
+				t.Errorf("no boot block, got:\n%s", calls)
+			}
+			if got := strings.Contains(calls, "add chain bridge coi "+bridgeIsolationChain(c)); got != tc.chain {
+				t.Errorf("bridge isolation chain installed = %v, want %v; calls:\n%s", got, tc.chain, calls)
+			}
+		})
 	}
 }
 
@@ -183,5 +225,27 @@ func TestRemoveBridgeIsolation(t *testing.T) {
 	}
 	if calls := readCalls(t, logPath); !strings.Contains(calls, "delete chain bridge coi "+bridgeIsolationChain(c)) {
 		t.Errorf("no delete, got:\n%s", calls)
+	}
+}
+
+// Open mode removes a bridge isolation chain left on the container's veth (a
+// restricted session that ended without teardown, or the boot block), so a
+// container reused in open mode is not cut off from its bridge.
+func TestSetupForContainer_OpenRemovesBridgeIsolation(t *testing.T) {
+	if !hostInterfaceExists("lo") {
+		t.Skip("no /sys/class/net/lo")
+	}
+	const c = "coi-iso-open-1"
+	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", network: "incusbr0", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete(c) })
+	logPath := fakeBridgeNft(t, bridgeIsolationChain(c), bridgeChainListing(bridgeIsolationChain(c), "lo"))
+	fakeIncus(t)
+	off := false
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &off}, logger.NewDiscard())
+	if err := m.SetupForContainer(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readCalls(t, logPath); !strings.Contains(calls, "delete chain bridge coi "+bridgeIsolationChain(c)) {
+		t.Errorf("open mode must remove the bridge isolation chain, got:\n%s", calls)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/coipond/coi/internal/config"
 )
 
 // hostInterfaceNameRE is what a Linux interface (the container's host-side
@@ -64,9 +66,17 @@ func ApplyBridgeIsolation(containerName string) error {
 		return fmt.Errorf("nft not installed, bridge isolation skipped")
 	}
 	vethName, err := GetContainerVethName(containerName)
-	if err != nil || vethName == "" {
+	if err != nil {
 		return fmt.Errorf("could not resolve veth for bridge isolation on %s: %w", containerName, err)
 	}
+	if vethName == "" {
+		return fmt.Errorf("could not resolve veth for bridge isolation on %s: no host-side veth", containerName)
+	}
+	return applyBridgeIsolation(containerName, vethName)
+}
+
+// applyBridgeIsolation is ApplyBridgeIsolation for a known veth.
+func applyBridgeIsolation(containerName, vethName string) error {
 	if !hostInterfaceNameRE.MatchString(vethName) {
 		return fmt.Errorf("container %s: veth %q is not an interface name", containerName, vethName)
 	}
@@ -82,6 +92,24 @@ func ApplyBridgeIsolation(containerName string) error {
 		return fmt.Errorf("failed to install bridge isolation for %s (veth %s): %w", containerName, vethName, err)
 	}
 	return nil
+}
+
+// ApplyBootIsolation installs the boot block (ApplyBootBlockRule) and, in
+// restricted and allowlist mode, the bridge isolation chain with it. The boot
+// block is a netdev ingress chain on the veth, so it only stops what the
+// container sends: without the bridge chain this early, a container on the
+// bridge without port isolation could reach the container's services until
+// mode setup installed it. Mode setup applies the chain again, which keeps
+// the one in place. Open mode gets no chain (and removes a stale one at
+// setup).
+func ApplyBootIsolation(containerName string, mode config.NetworkMode) error {
+	if err := ApplyBootBlockRule(containerName); err != nil {
+		return err
+	}
+	if mode.IsOpen() || !SudoEnabled() {
+		return nil
+	}
+	return ApplyBridgeIsolation(containerName)
 }
 
 // RemoveBridgeIsolation removes the chain ApplyBridgeIsolation installed. A

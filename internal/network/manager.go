@@ -185,6 +185,14 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 				}
 			}
 		}
+		// A restricted or allowlist session of this container that ended
+		// without teardown, or the boot block, can leave a bridge isolation
+		// chain on the current veth; open mode does not isolate.
+		if nftUsable {
+			if err := RemoveBridgeIsolation(containerName); err != nil {
+				m.logger.Errorf("Warning: could not remove the bridge isolation chain: %v", err)
+			}
+		}
 		// Open mode lifts the boot block: the errors above that do not return
 		// are non-fatal, as the user has opted into unrestricted network
 		// access. The metadata block's errors return with the boot block in

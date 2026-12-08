@@ -587,8 +587,11 @@ func ApplyIPv6BlockForContainer(containerName string) error {
 		return fmt.Errorf("nft not installed, IPv6 block skipped")
 	}
 	vethName, err := GetContainerVethName(containerName)
-	if err != nil || vethName == "" {
+	if err != nil {
 		return fmt.Errorf("could not resolve veth for IPv6 block on %s: %w", containerName, err)
+	}
+	if vethName == "" {
+		return fmt.Errorf("could not resolve veth for IPv6 block on %s: no host-side veth", containerName)
 	}
 	if err := installVethIngressChain(ipv6BlockComment(containerName), vethName, ipv6BlockRules); err != nil {
 		return fmt.Errorf("failed to install IPv6 block rule for %s (veth %s): %w", containerName, vethName, err)
