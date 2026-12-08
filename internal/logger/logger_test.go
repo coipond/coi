@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -130,5 +131,25 @@ func TestNewDiscard(t *testing.T) {
 	}
 	if err := l.Close(); err != nil {
 		t.Fatalf("Close on discard: %v", err)
+	}
+}
+
+func TestNewStderr(t *testing.T) {
+	old := os.Stderr
+	rp, wp, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = wp
+	defer func() { os.Stderr = old }()
+
+	l := NewStderr()
+	l.Printf("info %d", 1)
+	l.Errorf("error %d", 2)
+	_ = wp.Close()
+	data, _ := io.ReadAll(rp)
+
+	if got, want := string(data), "info 1\nerror 2\n"; got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
 	}
 }

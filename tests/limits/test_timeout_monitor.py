@@ -272,7 +272,7 @@ def test_zero_duration_means_unlimited(coi_binary, workspace_dir, cleanup_contai
 
 
 def test_timeout_logging_message(coi_binary, workspace_dir, cleanup_containers):
-    """Test that timeout start message appears in logs."""
+    """Test that coi run prints the runtime limit stop on stderr."""
 
     # Create config with short timeout
     config_dir = Path(workspace_dir) / ".coi"
@@ -309,14 +309,10 @@ sleep 15
         cwd=workspace_dir,
     )
 
-    # Check stderr for timeout message
-    stderr = result.stderr
-    # The message might appear in the setup phase
-    # We're verifying the timeout feature is acknowledged
-    # (exact message format may vary)
-    assert (
-        "limit" in stderr.lower()
-        or "timeout" in stderr.lower()
-        or "duration" in stderr.lower()
-        or result.returncode != 0  # Stopped by timeout
-    ), f"Should indicate timeout configuration. stderr: {stderr}"
+    assert "[limits] Runtime limit reached (5s), stopping container" in result.stderr, (
+        f"stderr: {result.stderr}"
+    )
+    assert "[limits] Container stopped due to runtime limit" in result.stderr, (
+        f"stderr: {result.stderr}"
+    )
+    assert "[limits]" not in result.stdout, f"stdout: {result.stdout}"
