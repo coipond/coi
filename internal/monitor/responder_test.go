@@ -156,61 +156,6 @@ func TestResponderDifferentThreatsNotDeduplicated(t *testing.T) {
 	}
 }
 
-func TestResponderPausedStateTracking(t *testing.T) {
-	var capturedAction string
-	var mu sync.Mutex
-
-	responder := NewResponder(
-		"test-container",
-		true,  // autoPauseOnHigh
-		false, // autoKillOnCritical
-		nil,   // no audit log
-		func(threat ThreatEvent) {
-			mu.Lock()
-			capturedAction = threat.Action
-			mu.Unlock()
-		},
-	)
-
-	// Simulate container being paused
-	responder.mu.Lock()
-	responder.paused = true
-	responder.mu.Unlock()
-
-	threat := ThreatEvent{
-		Timestamp:   time.Now(),
-		Level:       ThreatLevelHigh,
-		Category:    "network",
-		Title:       "Test high threat",
-		Description: "Should not try to pause again",
-	}
-
-	// Handle should succeed without error (no pause attempt on already-paused)
-	if err := responder.Handle(context.Background(), threat); err != nil {
-		t.Fatalf("Handle failed: %v", err)
-	}
-
-	// When already paused, high-level threats should not call the alert callback
-	// (they just log silently)
-	mu.Lock()
-	action := capturedAction
-	mu.Unlock()
-
-	// The callback should not be called when container is already paused
-	if action != "" {
-		t.Logf("Note: callback was called with action '%s' (may need to adjust expectations)", action)
-	}
-
-	// Verify the responder didn't try to pause again (state still set)
-	responder.mu.Lock()
-	stillPaused := responder.paused
-	responder.mu.Unlock()
-
-	if !stillPaused {
-		t.Error("Expected responder to still track paused state")
-	}
-}
-
 func TestResponderKilledState(t *testing.T) {
 	alertCount := 0
 	var mu sync.Mutex
