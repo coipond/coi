@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -107,18 +108,21 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 
 	cleanStopped := cleanAll || !cleanSessions
 	cleanPoolsStep := cleanAll || cleanPools
+	cleanSessionsStep := cleanAll || cleanSessions
 
-	// One listing for both container steps, read before --sessions deletes
-	// the saved sessions that mark containers created before the persistence
-	// key as persistent.
-	var containers []ContainerInfo
-	var persistent map[string]bool
-	if cleanStopped || cleanPoolsStep {
-		containers, err = listActiveContainers()
-		if err != nil {
-			return fmt.Errorf("failed to list containers: %w", err)
-		}
-		_, persistent = containerSessionInfo(containers, sessionsDirs)
+	// One listing for every step, read before --sessions deletes the saved
+	// sessions that mark containers created before the persistence key as
+	// persistent. --sessions alone works without it.
+	containers, err := listActiveContainers()
+	switch {
+	case err != nil && (cleanStopped || cleanPoolsStep):
+		return fmt.Errorf("failed to list containers: %w", err)
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "Warning: could not list containers to keep persistent ones marked: %v\n", err)
+	}
+	_, persistent := containerSessionInfo(containers, sessionsDirs)
+	if !cleanDryRun {
+		markSessionPersistent(containers, persistent)
 	}
 
 	// Clean stopped containers
@@ -139,7 +143,7 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Clean saved sessions
-	if cleanAll || cleanSessions {
+	if cleanSessionsStep {
 		count, cancelled, err := cleanSavedSessions(sessionsDir)
 		if err != nil {
 			return err
@@ -311,6 +315,20 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 func printKeptPersistent(kept int, what string) {
 	if kept > 0 {
 		fmt.Printf("Kept %d %s; add --include-persistent to delete them.\n", kept, what)
+	}
+}
+
+// markSessionPersistent sets the persistence key on the containers only a
+// saved session marks persistent, so they stay persistent once that session
+// is deleted (coi clean --sessions).
+func markSessionPersistent(containers []ContainerInfo, persistent map[string]bool) {
+	for _, c := range containers {
+		if c.PersistentSet || !persistent[c.Name] {
+			continue
+		}
+		if err := container.ConfigSet(context.Background(), c.Name, session.PersistentConfigKey, "true"); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: Failed to mark %s persistent: %v\n", c.Name, err)
+		}
 	}
 }
 

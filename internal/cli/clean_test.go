@@ -171,6 +171,89 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 	}
 }
 
+func TestCleanCommand_SessionsKeepPersistentMark(t *testing.T) {
+	for _, args := range [][]string{{"--all", "--force"}, {"--sessions", "--force"}, {"--force"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			// The listing reports the key once coi clean set it.
+			marked := filepath.Join(t.TempDir(), "marked")
+			legacy := strings.Replace(cleanPersistentListJSON, `{"name":"coi-legacy-1","status":"Stopped"}`,
+				`{"name":"coi-legacy-1","status":"Stopped","config":{"user.coi.persistent":"true"}}`, 1)
+			logPath := fakeIncusCases(t, "none", "", "", `  *"config set coi-legacy-1 user.coi.persistent=true"*) touch `+marked+` ;;
+  *"list "*"--format=json"*) if [ -f `+marked+` ]; then echo '`+legacy+`'; else echo '`+cleanPersistentListJSON+`'; fi ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
+			for _, run := range [][]string{append([]string{"clean"}, args...), {"clean", "--force"}} {
+				// Flags keep their values between Execute calls.
+				cleanAll, cleanSessions = false, false
+				captureOutput(t, &os.Stdout, func() {
+					if err := executeArgs(t, run...); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			calls, _ := os.ReadFile(logPath)
+			if strings.Contains(string(calls), "delete coi-legacy-1") || strings.Contains(string(calls), "delete coi-pers-1") {
+				t.Errorf("a persistent container was deleted:\n%s", calls)
+			}
+			if n := strings.Count(string(calls), "config set"); n != 1 {
+				t.Errorf("%d config set calls, want 1 for coi-legacy-1:\n%s", n, calls)
+			}
+		})
+	}
+}
+
+func TestCleanCommand_DryRunMarksNothing(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
+	captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--all", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "config set") {
+		t.Errorf("--dry-run set a key:\n%s", calls)
+	}
+}
+
+func TestCleanCommand_SessionsWithoutIncus(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) exit 1 ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	sessionsDir := filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude")
+	writeSavedSession(t, sessionsDir, "s1", "coi-legacy-1", "/home/u/proj", true)
+	stderr := captureOutput(t, &os.Stderr, func() {
+		captureOutput(t, &os.Stdout, func() {
+			if err := executeArgs(t, "clean", "--sessions", "--force"); err != nil {
+				t.Errorf("coi clean --sessions without a container listing: %v", err)
+			}
+		})
+	})
+	if !strings.Contains(stderr, "Warning: could not list containers to keep persistent ones marked") {
+		t.Errorf("stderr lacks the warning:\n%s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "s1")); !os.IsNotExist(err) {
+		t.Errorf("saved session not deleted: %v", err)
+	}
+}
+
+func TestCleanCommand_PoolsFailWithoutListing(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"list ^coi-"*) exit 1 ;;
+`+cleanPoolsIncusCases)
+	var err error
+	captureOutput(t, &os.Stdout, func() {
+		err = executeWithProfiles(t, nil, noSudoConfig, "clean", "--pools", "--sessions", "--force")
+	})
+	if err == nil || !strings.Contains(err.Error(), "failed to list containers") {
+		t.Errorf("coi clean --pools --sessions = %v, want the listing error", err)
+	}
+	if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "delete") {
+		t.Errorf("deleted without knowing which containers are persistent:\n%s", calls)
+	}
+}
+
 func TestCleanCommand_OnlyPersistentStopped(t *testing.T) {
 	for _, config := range []string{noSudoConfig, noSudoConfig + "[clean]\nstopped_older_than = \"7d\"\n"} {
 		logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '[{"name":"coi-pers-1","status":"Stopped","last_used_at":"2026-01-01T00:00:00Z","config":{"user.coi.persistent":"true"}}]' ;;
