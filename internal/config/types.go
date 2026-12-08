@@ -674,8 +674,11 @@ type NetworkConfig struct {
 	// AllowedPorts restricts outbound destination ports. When set, only these
 	// TCP/UDP dports are allowed to permitted destinations (ICMP echo still
 	// works); everything else is rejected. In restricted mode it caps the
-	// otherwise-open internet egress; in allowlist mode it further constrains the
-	// allowlisted hosts. The cap applies to LAN traffic too — even when
+	// otherwise-open internet egress. In allowlist mode it is the default port set
+	// for allowed_domains entries (and [[network.hosts]] entries) that name no
+	// port: an entry with its own ":ports" uses those instead, so
+	// "api.anthropic.com:443" stays on 443 alone and is not widened or narrowed by
+	// allowed_ports. The cap applies to LAN traffic too — even when
 	// allow_local_network_access is set, the local network is reachable only on
 	// these ports (so a compromised container cannot pivot to SSH/DBs on the LAN).
 	// nil/empty keeps the default (all ports). Bridge-provided DNS is unaffected,

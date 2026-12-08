@@ -2186,6 +2186,16 @@ def run_audit(coi_binary, *args, cwd=None, timeout=60):
     )
 
 
+def run_coi_command(coi_binary, *args, timeout=60):
+    """Run `coi <args>`, capturing output."""
+    return subprocess.run(
+        [coi_binary, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
 def image_fingerprint(alias):
     """Return the fingerprint of the image `alias` points to, or None."""
     r = subprocess.run(
