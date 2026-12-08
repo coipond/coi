@@ -107,6 +107,17 @@ func (f *stoppedLeftoverFake) Delete(_ bool) error {
 func writeLeftoverSession(t *testing.T, sessions, id, containerName, savedAt, content string) {
 	t.Helper()
 	writeSavedCopy(t, filepath.Join(sessions, id, ".claude"), content)
+	writeSessionSavedAt(t, sessions, id, containerName, savedAt)
+}
+
+// writeSessionSavedAt writes the metadata of session id under sessions,
+// naming containerName and saved at savedAt, with profile work and
+// workspace /w.
+func writeSessionSavedAt(t *testing.T, sessions, id, containerName, savedAt string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(sessions, id), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	m := SessionMetadata{SessionID: id, ContainerName: containerName, ProfileName: "work", Workspace: "/w", SavedAt: savedAt}
 	if err := saveMetadata(filepath.Join(sessions, id, "metadata.json"), m); err != nil {
 		t.Fatal(err)

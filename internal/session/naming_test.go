@@ -2,6 +2,7 @@ package session
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -202,6 +203,32 @@ func TestParseContainerName(t *testing.T) {
 			containerName: "claude-abc12345-abc",
 			wantErr:       true,
 		},
+		{
+			name:          "slot 0",
+			containerName: "coi-abcdef12-0",
+			wantHash:      "abcdef12",
+			wantSlot:      0,
+		},
+		{
+			name:          "invalid - slot overflows int",
+			containerName: "coi-abcdef12-99999999999999999999",
+			wantErr:       true,
+		},
+		{
+			name:          "invalid - upper-case hash",
+			containerName: "coi-ABCDEF12-1",
+			wantErr:       true,
+		},
+		{
+			name:          "invalid - negative slot",
+			containerName: "coi-abcdef12--1",
+			wantErr:       true,
+		},
+		{
+			name:          "invalid - empty slot",
+			containerName: "coi-abcdef12-",
+			wantErr:       true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -231,14 +258,96 @@ func TestParseContainerName(t *testing.T) {
 	}
 }
 
-// TestAllocateSlot is an integration test that would need container mocking
-// Skipping for now as it requires Incus interaction
-func TestAllocateSlotLogic(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
+// stubSlotInstances makes listSlotInstances return list and err for the
+// rest of the test.
+func stubSlotInstances(t *testing.T, list []container.ContainerStatus, err error) {
+	t.Helper()
+	orig := listSlotInstances
+	t.Cleanup(func() { listSlotInstances = orig })
+	listSlotInstances = func() ([]container.ContainerStatus, error) { return list, err }
+}
+
+func TestAllocateSlot(t *testing.T) {
+	const ws = "/tmp/ws-slots"
+	allStopped := make([]container.ContainerStatus, 0, MaxSlots)
+	for slot := 1; slot <= MaxSlots; slot++ {
+		allStopped = append(allStopped, container.ContainerStatus{Name: ContainerName(ws, "", slot), Status: "STOPPED"})
 	}
-	// This would test AllocateSlot but requires mocking Incus commands
-	// TODO: Add integration test
+
+	tests := []struct {
+		name        string
+		workspace   string
+		sessionName string
+		instances   []container.ContainerStatus
+		want        int
+		wantErr     string
+	}{
+		{
+			name:      "stopped container occupies its slot",
+			workspace: ws,
+			instances: []container.ContainerStatus{
+				{Name: ContainerName(ws, "", 1), Status: "RUNNING"},
+				{Name: ContainerName(ws, "", 2), Status: "STOPPED"},
+				{Name: ContainerName("/tmp/other", "", 3), Status: "RUNNING"},
+				{Name: ContainerName(ws, "", 3) + "x", Status: "RUNNING"},
+			},
+			want: 3,
+		},
+		{name: "all slots used", workspace: ws, instances: allStopped, wantErr: "all 10 slots are in use"},
+		{
+			name:      "slot above the maximum does not block",
+			workspace: ws,
+			instances: []container.ContainerStatus{{Name: ContainerName(ws, "", 11), Status: "RUNNING"}},
+			want:      1,
+		},
+		{
+			name:        "named session from another path",
+			workspace:   "/b",
+			sessionName: "proj",
+			instances:   []container.ContainerStatus{{Name: ContainerName("/a", "proj", 1), Status: "RUNNING"}},
+			want:        2,
+		},
+		{
+			name:      "unnamed session ignores a named one",
+			workspace: "/b",
+			instances: []container.ContainerStatus{{Name: ContainerName("/a", "proj", 1), Status: "RUNNING"}},
+			want:      1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubSlotInstances(t, tt.instances, nil)
+			got, err := AllocateSlot(tt.workspace, tt.sessionName, 0)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("AllocateSlot() = %d, %v; want error %q", got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("AllocateSlot() = %d, %v; want %d", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestAllocateSlot_ListError(t *testing.T) {
+	stubSlotInstances(t, nil, errors.New("incus down"))
+	if _, err := AllocateSlot("/tmp/ws-slots", "", 0); err == nil {
+		t.Fatal("AllocateSlot() = nil error, want the list error")
+	}
+}
+
+func TestContainerPattern(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "coi.test+")
+	if got := ContainerPattern(); got != `^coi\.test\+` {
+		t.Errorf("ContainerPattern() = %q, want %q", got, `^coi\.test\+`)
+	}
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	if got := ContainerPattern(); got != "^coi-" {
+		t.Errorf("ContainerPattern() = %q, want %q", got, "^coi-")
+	}
 }
 
 func TestAllocateSlotFrom(t *testing.T) {
