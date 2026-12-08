@@ -18,7 +18,8 @@ import (
 // filesystem. The pull logs each entry as `incus --verbose` does (logrus
 // quoting), then opens the source before it creates the target, as Incus
 // does: a FIFO blocks, a socket fails with an SFTP status, a `*.slow` file
-// grows by a byte every 0.2 s for SLOW_TICKS ticks. Each file reached is
+// is truncated, as Incus opens the target with O_TRUNC, then grows by a byte
+// every 0.2 s for SLOW_TICKS ticks. Each file reached is
 // appended to PULLED if set. Without RUNNING every exec fails, as on a
 // stopped container. VANISH is removed right after the listing.
 const fakeFileIncusScript = `
@@ -38,7 +39,7 @@ pull() {
   [ -n "$PULLED" ] && echo "$1" >> "$PULLED"
   [ -S "$ROOT$1" ] && { echo 'Error: sftp: "no such device or address" (SSH_FX_FAILURE)' >&2; return 1; }
   case "$1" in *.slow)
-    i=0; while [ $i -lt "$SLOW_TICKS" ]; do printf x >> "$2"; sleep 0.2; i=$((i+1)); done; return 0 ;;
+    : > "$2"; i=0; while [ $i -lt "$SLOW_TICKS" ]; do printf x >> "$2"; sleep 0.2; i=$((i+1)); done; return 0 ;;
   esac
   exec 3< "$ROOT$1" || return 1
   cat <&3 > "$2"; rc=$?; exec 3<&-
@@ -619,4 +620,34 @@ func TestPullDirectoryBounded_ByteCapCountsRepulledFilesOnce(t *testing.T) {
 	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a1"]; n != 2 {
 		t.Errorf("a1 pulled %d times, want 2 (the batch retried); calls %q", n, calls(t, log))
 	}
+}
+
+// A growing file pulled again after an entry vanished is counted once while
+// it grows.
+func TestPullDirectoryBounded_ByteCapCountsRepulledGrowingFileOnce(t *testing.T) {
+	setMaxPullBytes(t, 6) // a.slow (5 bytes) and b
+	origInterval := pullProgressInterval
+	pullProgressInterval = 50 * time.Millisecond
+	t.Cleanup(func() { pullProgressInterval = origInterval })
+	root := t.TempDir()
+	src := filepath.Join(root, "home", "code", ".claude")
+	writeFiles(t, src, "a.slow", "b", "gone.tmp")
+	mkfifo(t, filepath.Join(src, "fifo"))
+	fakeFileIncus(t, root, true)
+	t.Setenv("VANISH", "/home/code/.claude/gone.tmp")
+	t.Setenv("SLOW_TICKS", "5")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a.slow"]; n != 2 {
+		t.Errorf("a.slow pulled %d times, want 2 (the batch retried)", n)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a.slow")); err != nil || len(b) != 5 {
+		t.Errorf("a.slow: %d bytes, %v; want 5", len(b), err)
+	}
+	assertRealFiles(t, dest, "b")
 }
