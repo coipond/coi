@@ -86,8 +86,11 @@
 # dns_servers = ["192.168.1.2"]
 
 # Restrict outbound destination ports. In restricted mode this caps the open
-# internet egress to just these dports (ICMP echo still works); in allowlist mode
-# it further constrains the allowlisted hosts. Everything else is rejected.
+# internet egress to just these dports (ICMP echo still works). In allowlist mode
+# it is only the default for allowed_domains / [[network.hosts]] entries that
+# name no port: an entry with its own ":ports" replaces it, so with
+# allowed_ports = [80, 443], "api.anthropic.com:443" is reachable on 443 only and
+# "api.anthropic.com" on 80 and 443. Everything else is rejected.
 # Applies to the LAN too: even with allow_local_network_access, the local network
 # is reachable only on these ports (so local access can't silently reopen SSH/DB
 # ports). Bridge-provided DNS is unaffected — add 53 here if the container resolves
