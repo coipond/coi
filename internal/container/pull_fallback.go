@@ -168,15 +168,27 @@ func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall ti
 }
 
 // boundedPull is one PullDirectoryBounded: the container directory, the
-// in-container listing (nil on a stopped container), the skipped paths and
-// the bytes of the files pulled whole so far.
+// in-container listing (nil on a stopped container), the skipped paths, and
+// the host size of each file pulled whole so far with their sum.
 type boundedPull struct {
 	m      *Manager
 	base   string
 	tree   *pulledTree
 	stall  time.Duration
 	skip   map[string]bool
+	sizes  map[string]int64
 	pulled int64
+}
+
+// setPulled records size as the host size of the pulled file target. A batch
+// retried without a vanished entry pulls its files again: their new size
+// replaces the old one.
+func (p *boundedPull) setPulled(target string, size int64) {
+	if p.sizes == nil {
+		p.sizes = map[string]int64{}
+	}
+	p.pulled += size - p.sizes[target]
+	p.sizes[target] = size
 }
 
 // skipEntryError names an entry the pull skips: the container path it
@@ -363,7 +375,7 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 	// when the next entry is logged.
 	finishFile := func() {
 		if lastType == "file" {
-			p.pulled += regularFileSize(lastTarget)
+			p.setPulled(lastTarget, regularFileSize(lastTarget))
 			lastType = ""
 		}
 		if p.pulled > maxPullBytes && !tooLarge {
@@ -442,7 +454,7 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 			if fi, err := os.Lstat(lastTarget); err == nil && fi.Mode().IsRegular() && fi.Size() != lastSize {
 				lastSize = fi.Size()
 				lastProgress = time.Now()
-				if lastType == "file" && p.pulled+lastSize > maxPullBytes && !tooLarge {
+				if lastType == "file" && p.pulled-p.sizes[lastTarget]+lastSize > maxPullBytes && !tooLarge {
 					tooLarge = true
 					cancel()
 				}

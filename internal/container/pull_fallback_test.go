@@ -577,3 +577,46 @@ func TestPullDirectoryBounded_ByteCapStopsGrowingFile(t *testing.T) {
 	}
 	assertNothingKept(t, dest, tmp)
 }
+
+// Whole files past maxPullBytes stop the pull: the entries after them are
+// never pulled.
+func TestPullDirectoryBounded_ByteCapStopsPull(t *testing.T) {
+	setMaxPullBytes(t, 60) // the config tree plus the first z file
+	root, src := configRoot(t)
+	for i := range 100 {
+		writeFiles(t, src, fmt.Sprintf("z/f%03d", i))
+	}
+	fakeFileIncus(t, root, true)
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "more than 60 bytes") {
+		t.Fatalf("err = %v, want the byte cap error", err)
+	}
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/z/f099"]; n != 0 {
+		t.Errorf("z/f099 pulled %d times, want the pull stopped before it", n)
+	}
+	assertNothingKept(t, dest, tmp)
+}
+
+// A batch pulled again without a vanished entry counts its files once.
+func TestPullDirectoryBounded_ByteCapCountsRepulledFilesOnce(t *testing.T) {
+	setMaxPullBytes(t, 60) // the config tree, a1 and a2
+	root, src := configRoot(t)
+	mkfifo(t, filepath.Join(src, "fifo"))
+	writeFiles(t, src, "a1", "a2", "gone.tmp")
+	log := fakeFileIncus(t, root, true)
+	t.Setenv("VANISH", "/home/code/.claude/gone.tmp")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRealFiles(t, dest, "a1", "a2", "history.jsonl", "projects/p/s.jsonl", "clean/c.json", "ide/lock.json")
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a1"]; n != 2 {
+		t.Errorf("a1 pulled %d times, want 2 (the batch retried); calls %q", n, calls(t, log))
+	}
+}
