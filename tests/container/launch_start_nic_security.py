@@ -15,9 +15,7 @@ Tests that:
 import os
 import subprocess
 
-from support.helpers import calculate_container_name, container_device_get
-
-NIC_KEYS = ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation")
+from support.helpers import NIC_SECURITY_KEYS, calculate_container_name, container_device_get
 
 
 def _coi(coi_binary, env, *args):
@@ -49,7 +47,7 @@ def test_launch_start_nic_security(coi_binary, workspace_dir, cleanup_containers
 
     launched = _coi(coi_binary, env, "launch", "coi-default", container_name)
     assert launched.returncode == 0, f"launch should succeed. stderr: {launched.stderr}"
-    for key in NIC_KEYS:
+    for key in NIC_SECURITY_KEYS:
         val = container_device_get(container_name, "eth0", key)
         assert val == "true", f"eth0 {key} should be 'true' after the launch, got {val!r}"
 
@@ -72,6 +70,6 @@ def test_launch_start_nic_security(coi_binary, workspace_dir, cleanup_containers
 
     started = _coi(coi_binary, env, "start", container_name)
     assert started.returncode == 0, f"start should succeed. stderr: {started.stderr}"
-    for key in NIC_KEYS:
+    for key in NIC_SECURITY_KEYS:
         val = container_device_get(container_name, "eth0", key)
         assert val == "true", f"eth0 {key} should be 'true' after the start, got {val!r}"
