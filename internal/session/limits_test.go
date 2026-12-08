@@ -180,8 +180,10 @@ func TestWarnLimitsDrift_RunningContainerWarnsAndDoesNotSet(t *testing.T) {
 
 	var logged []string
 	warnLimitsDrift("rl-running", "default", cfg, func(s string) { logged = append(logged, s) })
-	if len(logged) != 1 || !strings.Contains(logged[0], "(limits.processes)") || !strings.Contains(logged[0], "restart it") {
-		t.Errorf("log = %q, want one warning naming limits.processes", logged)
+	if len(logged) != 1 || !strings.Contains(logged[0], "(limits.processes)") ||
+		!strings.Contains(logged[0], "stop it (coi container stop rl-running) and launch again") ||
+		strings.Contains(logged[0], "coi shutdown") {
+		t.Errorf("log = %q, want one warning naming limits.processes and coi container stop", logged)
 	}
 	if got := limitWrites(t, logPath); len(got) != 0 {
 		t.Errorf("writes = %q, want none on a running container", got)

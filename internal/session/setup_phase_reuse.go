@@ -126,7 +126,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				// so without sudo its Docker settings are checked here.
 				if st.opts.ContainerName != "" {
 					if err := refuseDockerWithoutSudo(st.result.ContainerName, hardeningPolicyFrom(&st.opts),
-						fmt.Sprintf("unset the listed keys (incus config unset %s <key>) or launch without --container", st.result.ContainerName)); err != nil {
+						stoppedDockerSudoRemedy(st.result.ContainerName)); err != nil {
 						return nil, err
 					}
 					if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),

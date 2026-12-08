@@ -78,7 +78,7 @@ func nicSecurityRemedy(containerName string, explicit bool) string {
 	if explicit {
 		return fmt.Sprintf("stop it and %s, or launch without --container", nicSecurityKeysHint(containerName))
 	}
-	return fmt.Sprintf("stop it (coi container stop %s) and launch again so coi sets them", containerName)
+	return restartRemedy(containerName) + " so coi sets them"
 }
 
 // configureNICSecurityRemedy is the refuseMissingNICSecurity remedy for
