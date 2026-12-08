@@ -24,9 +24,9 @@ from pathlib import Path
 from support.helpers import (
     calculate_container_name,
     exit_tool_and_poweroff,
-    get_container_list,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     write_trusted_coi_config,
 )
@@ -65,11 +65,11 @@ def test_shell_resume_after_removed_protected_path(coi_binary, cleanup_container
     )
 
     exit_tool_and_poweroff(child)
-    time.sleep(3)
 
     # Container is kept (persistent) and stopped.
-    assert container_name in get_container_list(), (
-        f"Persistent container {container_name} should still exist (stopped) after poweroff"
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", (
+        f"Persistent container {container_name} should be STOPPED after poweroff, got {status!r}"
     )
 
     # === Phase 2: remove the protected source while stopped, then resume ===
