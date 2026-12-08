@@ -85,7 +85,7 @@ func infoCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	if metadata.SavedAt != "" {
-		fmt.Printf("Saved At:       %s\n", metadata.SavedAt)
+		fmt.Printf("Saved At:       %s\n", session.DisplaySavedAt(metadata.SavedAt))
 	}
 
 	fmt.Printf("Session Data:   ")

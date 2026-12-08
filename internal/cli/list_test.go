@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/session"
+	"github.com/coipond/coi/internal/tool"
 )
 
 func TestListRejectsPositionalArgs(t *testing.T) {
@@ -231,5 +235,21 @@ func TestListOutput_StateReason(t *testing.T) {
 	})
 	if strings.Count(text, "Reason:") != 1 || !strings.Contains(text, "    Reason: monitor:Reverse shell detected (2026-11-28T03:00:00Z)\n") {
 		t.Errorf("text = %q; want one Reason line for the frozen container", text)
+	}
+}
+
+func TestListSavedSessions_PrintsSavedAtAtWholeSeconds(t *testing.T) {
+	sessionsDir := t.TempDir()
+	writeSessionMetadata(t, sessionsDir, session.SessionMetadata{SessionID: "s1", SavedAt: "2026-03-29T09:00:00.123456789+02:00"})
+	if err := os.Mkdir(filepath.Join(sessionsDir, "s1", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := listSavedSessions(sessionsDir, tool.NewClaude())
+	if err != nil || len(got) != 1 {
+		t.Fatalf("listSavedSessions() = %v, %v; want one session", got, err)
+	}
+	if got[0].SavedAt != "2026-03-29T09:00:00+02:00" {
+		t.Errorf("SavedAt = %q, want %q", got[0].SavedAt, "2026-03-29T09:00:00+02:00")
 	}
 }
