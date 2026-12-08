@@ -30,12 +30,7 @@ func ApplyOpenMetadataBlock(cfg *config.NetworkConfig, containerName string) (*O
 	if err != nil {
 		return nil, metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
 	}
-	// Like coi shell's open mode, a missing bridge only skips the sibling reject.
-	bridge, err := containerBridge(containerName)
-	if err != nil {
-		logWarnf("Warning: could not determine the container's bridge, so a route via the gateway can reach sibling containers: %v", err)
-	}
-	if err := applyOpenMetadataRules(ip, bridge); err != nil {
+	if err := applyOpenMetadataRules(ip); err != nil {
 		return nil, metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
 	}
 	// As in coi shell's open mode, keep the container from routing into a
@@ -47,9 +42,9 @@ func ApplyOpenMetadataBlock(cfg *config.NetworkConfig, containerName string) (*O
 }
 
 // applyOpenMetadataRules makes the coi table hold exactly open mode's rules
-// with the metadata reject for ip (and the sibling reject for bridge): one
-// listing, then one script unless they are in place.
-func applyOpenMetadataRules(ip, bridge string) error {
+// with the metadata reject for ip: one listing, then one script unless they
+// are in place.
+func applyOpenMetadataRules(ip string) error {
 	listing, err := runNFTCommand("-t", "-a", "list", "table", "ip", "coi")
 	if err != nil {
 		if !strings.Contains(err.Error(), "No such file or directory") {
@@ -57,7 +52,7 @@ func applyOpenMetadataRules(ip, bridge string) error {
 		}
 		listing = nil // no table: the output is nft's error
 	}
-	cmds, inPlace := openMetadataCmds(string(listing), ip, bridge)
+	cmds, inPlace := openMetadataCmds(string(listing), ip)
 	if inPlace {
 		return nil
 	}
@@ -68,7 +63,7 @@ func applyOpenMetadataRules(ip, bridge string) error {
 // open mode's rules with the metadata reject for ip, given the table's terse
 // listing ("" when there is no table); inPlace means the rules are already
 // exactly those (a reused container).
-func openMetadataCmds(listing, ip, bridge string) (cmds [][]string, inPlace bool) {
+func openMetadataCmds(listing, ip string) (cmds [][]string, inPlace bool) {
 	chains := splitChains(listing)
 	forward, hasForward := chains["forward"]
 	comment := "coi-" + ip
@@ -80,7 +75,7 @@ func openMetadataCmds(listing, ip, bridge string) (cmds [][]string, inPlace bool
 			sets = append(sets, name)
 		}
 	}
-	if len(input) == 0 && len(sets) == 0 && ruleTextsEqual(rules, openModeRuleTexts(ip, bridge, true)) {
+	if len(input) == 0 && len(sets) == 0 && ruleTextsEqual(rules, openModeRuleTexts(ip, true)) {
 		return nil, true
 	}
 	if listing == "" {
@@ -97,7 +92,7 @@ func openMetadataCmds(listing, ip, bridge string) (cmds [][]string, inPlace bool
 	for _, name := range sets {
 		cmds = append(cmds, []string{"delete", "set", "ip", "coi", name})
 	}
-	return append(cmds, openModeCmds(ip, bridge, true)...), false
+	return append(cmds, openModeCmds(ip, true)...), false
 }
 
 // splitChains returns each chain's part of a table listing, by chain name.
