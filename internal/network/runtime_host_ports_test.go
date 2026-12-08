@@ -106,7 +106,7 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", sudoDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	instanceNetCache.Store(c, instanceNet{ip: "10.47.0.5", veth: "lo", at: time.Now()})
+	instanceNetCache.Store(c, instanceNet{ip: "10.47.0.5", veth: "lo", network: "incusbr0", at: time.Now()})
 	t.Cleanup(func() { instanceNetCache.Delete(c) })
 
 	entry := config.HostEntry{IP: "192.168.1.50", Hostnames: []string{"svc.lan"}, Ports: []int{8080}}
