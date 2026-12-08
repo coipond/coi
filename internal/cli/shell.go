@@ -948,7 +948,7 @@ func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, audit
 }
 
 // startNFTMonitoringDaemon starts the nftables network monitor
-func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *config.Config, allowedCIDRs []string, permitted, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *nftmonitor.NFTMonitorDaemon) error {
+func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *nftmonitor.NFTMonitorDaemon) error {
 	// Route the nft monitor's COI_NFT_DEBUG diagnostics to the session log
 	// instead of the user's attached terminal (issue #372 class).
 	nftmonitor.SetLogger(log)
@@ -979,7 +979,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	auditLogPath := filepath.Join(homeDir, ".coi", "audit", containerName+"-nft.jsonl")
 
 	// Create NFT daemon config
-	nftCfg := nftMonitorConfig(cfg, containerName, containerIP, gatewayIP, auditLogPath, allowedCIDRs, permitted, portPermitted)
+	nftCfg := nftMonitorConfig(cfg, containerName, containerIP, gatewayIP, auditLogPath, allowedCIDRs, permitted, permitsReady, portPermitted)
 	nftCfg.OnThreat = func(threat nftmonitor.ThreatEvent) {
 		log.Printf("[nft] threat detected: %s severity=%s", threat.Title, threat.Level)
 	}
@@ -1011,25 +1011,26 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 
 // nftMonitorConfig builds the nft monitor's config from cfg, without its
 // callbacks.
-func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP, auditLogPath string, allowedCIDRs []string, permitted, portPermitted func(proto, ip string, port int) bool) nftmonitor.Config {
+func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) nftmonitor.Config {
 	return nftmonitor.Config{
-		ContainerName:          containerName,
-		ContainerIP:            containerIP,
-		AllowedCIDRs:           allowedCIDRs,
-		NetworkMode:            cfg.Network.Mode,
-		PermittedDestination:   permitted,
-		ExplicitPortPermit:     portPermitted,
-		GatewayIP:              gatewayIP,
-		AuditLogPath:           auditLogPath,
-		RateLimitPerSecond:     cfg.Monitoring.NFT.RateLimitPerSecond,
-		DNSQueryThreshold:      cfg.Monitoring.NFT.DNSQueryThreshold,
-		RejectedBurstThreshold: cfg.Monitoring.RejectedBurstThreshold,
-		RejectedBurstWindowSec: cfg.Monitoring.RejectedBurstWindowSec,
-		LogDNSQueries:          config.BoolVal(cfg.Monitoring.NFT.LogDNSQueries),
-		LimaHost:               cfg.Monitoring.NFT.LimaHost,
-		ForensicsOnKill:        cfg.Monitoring.IsForensicsOnKillEnabled(),
-		AutoPauseOnHigh:        config.BoolVal(cfg.Monitoring.AutoPauseOnHigh),
-		AutoKillOnCritical:     config.BoolVal(cfg.Monitoring.AutoKillOnCritical),
+		ContainerName:             containerName,
+		ContainerIP:               containerIP,
+		AllowedCIDRs:              allowedCIDRs,
+		NetworkMode:               cfg.Network.Mode,
+		PermittedDestination:      permitted,
+		PermittedDestinationReady: permitsReady,
+		ExplicitPortPermit:        portPermitted,
+		GatewayIP:                 gatewayIP,
+		AuditLogPath:              auditLogPath,
+		RateLimitPerSecond:        cfg.Monitoring.NFT.RateLimitPerSecond,
+		DNSQueryThreshold:         cfg.Monitoring.NFT.DNSQueryThreshold,
+		RejectedBurstThreshold:    cfg.Monitoring.RejectedBurstThreshold,
+		RejectedBurstWindowSec:    cfg.Monitoring.RejectedBurstWindowSec,
+		LogDNSQueries:             config.BoolVal(cfg.Monitoring.NFT.LogDNSQueries),
+		LimaHost:                  cfg.Monitoring.NFT.LimaHost,
+		ForensicsOnKill:           cfg.Monitoring.IsForensicsOnKillEnabled(),
+		AutoPauseOnHigh:           config.BoolVal(cfg.Monitoring.AutoPauseOnHigh),
+		AutoKillOnCritical:        config.BoolVal(cfg.Monitoring.AutoKillOnCritical),
 	}
 }
 

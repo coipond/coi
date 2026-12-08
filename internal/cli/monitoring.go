@@ -62,7 +62,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	if config.BoolVal(a.cfg.Monitoring.NFT.Enabled) {
 		if !nftEnabled {
 			fmt.Fprintf(os.Stderr, "NFT network monitoring skipped: [network] use_sudo = false\n")
-		} else if err := startNFTMonitoringDaemon(ctx, containerName, a.cfg, allowedCIDRs, permitted, portPermitted, log, nft); err != nil {
+		} else if err := startNFTMonitoringDaemon(ctx, containerName, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, nft); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to start NFT monitoring: %v\n", err)
 		}
 	}
