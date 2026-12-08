@@ -14,8 +14,14 @@ it. Every coi container now rejects traffic forwarded from it back out onto its
 own bridge (internal/network/sibling.go).
 
 A container on ANOTHER Incus bridge is reached by ordinary routing. That is
-LAN traffic, which allow_local_network_access opens on purpose, and the last
-test pins that behavior.
+LAN traffic, which allow_local_network_access opens on purpose, and a test pins
+that behavior.
+
+The supported way for two containers on one bridge to talk is through the
+host: the server publishes its port on the bridge's gateway address
+([[ports.map]] listen = "<gateway>"), and the client is granted that host
+address and port ([[network.hosts]] or `coi hosts add --ports`). The last test
+covers it.
 """
 
 import os
@@ -26,7 +32,12 @@ import uuid
 
 import pytest
 
-from support.helpers import container_ipv4, count_forward_rules, forward_rule_packets
+from support.helpers import (
+    container_ipv4,
+    count_forward_rules,
+    forward_rule_packets,
+    free_host_port,
+)
 
 LISTEN_PORT = 8099
 NODE_SERVER = f"require('http').createServer((q,s)=>s.end('ok')).listen({LISTEN_PORT},'0.0.0.0')"
@@ -243,3 +254,82 @@ def test_other_bridge_follows_local_access(
         f"container on another bridge ({other_bridge_listener}) reachable={reached}, "
         f"want {local_access} with allow_local_network_access={local_access}"
     )
+
+
+def _gateway(coi_binary, container_name):
+    """The bridge gateway, as the container's default route names it."""
+    r = _exec(coi_binary, container_name, ["sh", "-c", "ip -4 route show default"])
+    parts = (r.stdout + r.stderr).split()
+    assert "via" in parts, f"no default route in {container_name}: {r.stdout}{r.stderr}"
+    return parts[parts.index("via") + 1]
+
+
+PUBLISHED_CLIENT_CONFIGS = {
+    "restricted": '[network]\nmode = "restricted"\n',
+    "allowlist": '[network]\nmode = "allowlist"\nallowed_domains = ["1.1.1.1:443"]\n',
+}
+
+
+@pytest.mark.parametrize(
+    "client_mode", list(PUBLISHED_CLIENT_CONFIGS), ids=list(PUBLISHED_CLIENT_CONFIGS)
+)
+def test_containers_talk_through_published_port(
+    coi_binary, workspace_dir, cleanup_containers, client_mode
+):
+    """Two containers on one bridge talk through the host: the server
+    publishes its port on the gateway address, and the client reaches it once
+    `coi hosts add --ports` grants that address and port, and not before. The
+    server's own address stays unreachable, so the grant opens one port in one
+    direction, not the sibling."""
+    configs = []
+    try:
+        client, client_config = _start(
+            coi_binary, workspace_dir, PUBLISHED_CLIENT_CONFIGS[client_mode]
+        )
+        configs.append(client_config)
+        gateway = _gateway(coi_binary, client)
+        port = free_host_port(gateway)
+
+        server, server_config = _start(
+            coi_binary,
+            workspace_dir,
+            '[network]\nmode = "restricted"\n\n'
+            f'[[ports.map]]\nname = "api"\ncontainer = {LISTEN_PORT}\nhost = {port}\n'
+            f'listen = "{gateway}"\n',
+        )
+        configs.append(server_config)
+        assert server != client, "could not start a distinct second container"
+        server_ip = container_ipv4(server)
+        assert server_ip, f"no IPv4 for {server}"
+        _serve(lambda argv: _exec(coi_binary, server, argv), server)
+
+        def fetch(host, p):
+            r = _exec(coi_binary, client, ["curl", "-s", "-m", "4", f"http://{host}:{p}"])
+            return "ok" in r.stdout + r.stderr
+
+        assert not fetch(gateway, port), (
+            f"{client_mode} client reached the published port {gateway}:{port} before any grant"
+        )
+
+        env = os.environ.copy()
+        env["COI_CONFIG"] = client_config
+        added = subprocess.run(
+            [coi_binary, "hosts", "add", client, gateway, "api.local", "--ports", str(port)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+            check=False,
+        )
+        assert added.returncode == 0, f"coi hosts add failed: {added.stdout}{added.stderr}"
+
+        assert fetch("api.local", port), (
+            f"{client_mode} client did not reach the published port api.local:{port} "
+            f"({gateway}) after coi hosts add --ports {port}"
+        )
+        assert not fetch(server_ip, LISTEN_PORT), (
+            f"the grant must not open the sibling itself ({server_ip}:{LISTEN_PORT})"
+        )
+    finally:
+        for config_file in configs:
+            os.unlink(config_file)
