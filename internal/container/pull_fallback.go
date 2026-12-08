@@ -62,7 +62,8 @@ var pullProgressInterval = time.Second
 // status reply, such as a socket's) is skipped the same way. Past
 // pullStallBudget of stall waits, pullMaxEntryFailures such entries or
 // pullTotalLimit, the pull is stopped, what was pulled is kept at localPath
-// and the error wraps ErrPullStopped.
+// and the error wraps ErrPullStopped. Past maxPullBytes of file content
+// written on the host, the pull fails and nothing is kept.
 func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, debug, warn func(string)) error {
 	if !strings.HasPrefix(containerPath, "/") {
 		containerPath = "/" + containerPath
@@ -167,13 +168,15 @@ func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall ti
 }
 
 // boundedPull is one PullDirectoryBounded: the container directory, the
-// in-container listing (nil on a stopped container) and the skipped paths.
+// in-container listing (nil on a stopped container), the skipped paths and
+// the bytes of the files pulled whole so far.
 type boundedPull struct {
-	m     *Manager
-	base  string
-	tree  *pulledTree
-	stall time.Duration
-	skip  map[string]bool
+	m      *Manager
+	base   string
+	tree   *pulledTree
+	stall  time.Duration
+	skip   map[string]bool
+	pulled int64
 }
 
 // skipEntryError names an entry the pull skips: the container path it
@@ -237,6 +240,14 @@ func (p *boundedPull) pullDirtyDir(ctx context.Context, dirty map[string]bool, d
 		batch = batch[n:]
 	}
 	return nil
+}
+
+// regularFileSize is the size of the regular file p on the host, or 0.
+func regularFileSize(p string) int64 {
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+		return fi.Size()
+	}
+	return 0
 }
 
 // pathOnHost reports whether p exists on the host.
@@ -347,6 +358,19 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 	var mu sync.Mutex
 	var lastSource, lastTarget, lastType string
 	var errLines []string
+	var tooLarge bool
+	// The pull reaches entries one at a time, so the previous file is whole
+	// when the next entry is logged.
+	finishFile := func() {
+		if lastType == "file" {
+			p.pulled += regularFileSize(lastTarget)
+			lastType = ""
+		}
+		if p.pulled > maxPullBytes && !tooLarge {
+			tooLarge = true
+			cancel()
+		}
+	}
 	lastProgress := time.Now()
 	scanDone := make(chan struct{})
 	go func() {
@@ -356,6 +380,7 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 			line := sc.Text()
 			mu.Lock()
 			if target, source, typ, ok := parsePullingLine(line, p.base); ok {
+				finishFile()
 				lastTarget, lastSource, lastType = target, source, typ
 				lastProgress = time.Now()
 			} else {
@@ -380,6 +405,12 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 	for {
 		select {
 		case err := <-waitDone:
+			if err == nil {
+				finishFile()
+			}
+			if tooLarge {
+				return fmt.Errorf("pull of %s: more than %d bytes", p.base, maxPullBytes)
+			}
 			if stalled != "" {
 				return &skipEntryError{
 					path: stalled, target: stalledTarget, waited: stalledWait,
@@ -411,6 +442,10 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 			if fi, err := os.Lstat(lastTarget); err == nil && fi.Mode().IsRegular() && fi.Size() != lastSize {
 				lastSize = fi.Size()
 				lastProgress = time.Now()
+				if lastType == "file" && p.pulled+lastSize > maxPullBytes && !tooLarge {
+					tooLarge = true
+					cancel()
+				}
 			}
 			if stalled == "" && time.Since(lastProgress) > p.stall {
 				stalled, stalledTarget = lastSource, lastTarget

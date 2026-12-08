@@ -498,3 +498,82 @@ func TestPullOnce_ErrorAfterTargetCreatedIsNotASkip(t *testing.T) {
 		t.Fatalf("err = %v, want a plain pull error", err)
 	}
 }
+
+// setMaxPullBytes sets maxPullBytes for one test.
+func setMaxPullBytes(t *testing.T, n int64) {
+	t.Helper()
+	orig := maxPullBytes
+	maxPullBytes = n
+	t.Cleanup(func() { maxPullBytes = orig })
+}
+
+// pullBoundedTmp is pullBounded with TMPDIR in a test dir, returned so the
+// test can check what the pull left there.
+func pullBoundedTmp(t *testing.T, stall time.Duration) (dest, tmp string, err error) {
+	t.Helper()
+	tmp = t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	dest, _, _, err = pullBounded(t, stall)
+	return dest, tmp, err
+}
+
+// assertNothingKept fails if dest exists or tmp holds anything.
+func assertNothingKept(t *testing.T, dest, tmp string) {
+	t.Helper()
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Errorf("dest: %v, want it absent", err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("TMPDIR holds %v (%v), want it empty", left, err)
+	}
+}
+
+// Files pulled whole that add up past maxPullBytes fail the pull, and
+// nothing is kept on the host.
+func TestPullDirectoryBounded_ByteCapFails(t *testing.T) {
+	setMaxPullBytes(t, 55) // the config tree holds 56 bytes
+	root, _ := configRoot(t)
+	fakeFileIncus(t, root, true)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 55 bytes") {
+		t.Fatalf("err = %v, want the byte cap error", err)
+	}
+	assertNothingKept(t, dest, tmp)
+}
+
+// A tree of exactly maxPullBytes is pulled.
+func TestPullDirectoryBounded_ByteCapAllowsEqual(t *testing.T) {
+	setMaxPullBytes(t, 56)
+	root, _ := configRoot(t)
+	fakeFileIncus(t, root, true)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRealFiles(t, dest, "history.jsonl", "projects/p/s.jsonl", "clean/c.json", "ide/lock.json")
+}
+
+// A file that grows past maxPullBytes while it is pulled stops the pull long
+// before the total limit, and nothing is kept on the host.
+func TestPullDirectoryBounded_ByteCapStopsGrowingFile(t *testing.T) {
+	setMaxPullBytes(t, 60) // the config tree plus 4 bytes of zz.slow
+	origInterval, origTotal := pullProgressInterval, pullTotalLimit
+	pullProgressInterval, pullTotalLimit = 50*time.Millisecond, 8*time.Second
+	t.Cleanup(func() { pullProgressInterval, pullTotalLimit = origInterval, origTotal })
+	root, src := configRoot(t)
+	writeFiles(t, src, "zz.slow")
+	fakeFileIncus(t, root, false)
+	t.Setenv("SLOW_TICKS", "100000")
+
+	start := time.Now()
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 60 bytes") {
+		t.Fatalf("err = %v, want the byte cap error", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("pull took %s", d)
+	}
+	assertNothingKept(t, dest, tmp)
+}
