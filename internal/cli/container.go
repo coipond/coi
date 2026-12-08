@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -145,7 +144,7 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		return err
 	}
 	netCfg := a.cfg.Network
-	if m := netCfg.Mode; m != "" && m != config.NetworkModeOpen {
+	if m := netCfg.Mode; m != "" && !m.IsOpen() {
 		if err := network.ApplyBootBlockRule(name); err != nil {
 			return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
 		}

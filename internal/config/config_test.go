@@ -1563,3 +1563,18 @@ func TestIsPrivateNetworkIP(t *testing.T) {
 		})
 	}
 }
+
+// Learn mode allows all egress, as open mode does; the others do not.
+func TestNetworkModeIsOpen(t *testing.T) {
+	for mode, want := range map[NetworkMode]bool{
+		NetworkModeOpen:       true,
+		NetworkModeLearn:      true,
+		NetworkModeRestricted: false,
+		NetworkModeAllowlist:  false,
+		"":                    false,
+	} {
+		if got := mode.IsOpen(); got != want {
+			t.Errorf("%q.IsOpen() = %v, want %v", mode, got, want)
+		}
+	}
+}

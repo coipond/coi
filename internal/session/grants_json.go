@@ -50,7 +50,7 @@ func (n NetworkGrants) effective() effectiveNetwork {
 	}
 	e := effectiveNetwork{Mode: string(mode), Hosts: []grantedHost{}}
 	switch mode {
-	case config.NetworkModeOpen:
+	case config.NetworkModeOpen, config.NetworkModeLearn:
 		if n.Mode == "" {
 			break // no network config: nothing known
 		}

@@ -907,6 +907,13 @@ func TestProfileValidation(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "valid network mode learn",
+			profile: ProfileConfig{
+				Network: &NetworkConfig{Mode: "learn"},
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tt := range tests {

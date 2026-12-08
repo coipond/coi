@@ -60,13 +60,14 @@ func unescapeMountinfo(s string) string {
 	return b.String()
 }
 
-// pushSkippingMounts pushes the host directory src to dest in the container
-// like PushDirectory, but leaves every path in mounts alone: a saved session
-// can hold the content of a mount under the config dir (the save reads the
-// running container), and pushing it back onto a read-only mount fails and
-// stops the push part way (#1232). Without a mount at or below dest it is one
-// PushDirectory; otherwise it walks down to the mounts, pushing each sibling.
-func pushSkippingMounts(mgr container.ContainerManager, src, dest string, mounts []string) error {
+// pushSkippingMounts pushes the host directory src to dest in the container,
+// owned by the session user of homeDir, but leaves every path in mounts alone:
+// a saved session can hold the content of a mount under the config dir (the
+// save reads the running container), and pushing it back onto a read-only
+// mount fails and stops the push part way (#1232). Without a mount at or
+// below dest it is one PushDirectoryWithOwner; otherwise it walks down to the
+// mounts, pushing each sibling.
+func pushSkippingMounts(mgr container.ContainerManager, src, dest, homeDir string, mounts []string) error {
 	below := false
 	for _, m := range mounts {
 		if m == dest {
@@ -77,7 +78,8 @@ func pushSkippingMounts(mgr container.ContainerManager, src, dest string, mounts
 		}
 	}
 	if !below {
-		return mgr.PushDirectory(src, dest)
+		owner := homeFileOwner(homeDir)
+		return mgr.PushDirectoryWithOwner(src, dest, owner, owner)
 	}
 	entries, err := os.ReadDir(src)
 	if err != nil {
@@ -87,12 +89,12 @@ func pushSkippingMounts(mgr container.ContainerManager, src, dest string, mounts
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dest, e.Name())
 		switch {
 		case e.IsDir():
-			err = pushSkippingMounts(mgr, s, d, mounts)
+			err = pushSkippingMounts(mgr, s, d, homeDir, mounts)
 		case e.Type().IsRegular():
 			if isMountPoint(d, mounts) {
 				continue
 			}
-			err = mgr.PushFile(s, d)
+			err = pushHomeFile(mgr, s, d, homeDir, "")
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", d, err)

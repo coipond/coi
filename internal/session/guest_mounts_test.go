@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,13 +42,13 @@ type pushRecordingManager struct {
 	pushed []string
 }
 
-func (m *pushRecordingManager) PushDirectory(_, dest string) error {
-	m.pushed = append(m.pushed, "dir "+dest)
+func (m *pushRecordingManager) PushDirectoryWithOwner(_, dest string, uid, gid int) error {
+	m.pushed = append(m.pushed, fmt.Sprintf("dir %s %d:%d", dest, uid, gid))
 	return nil
 }
 
-func (m *pushRecordingManager) PushFile(_, dest string) error {
-	m.pushed = append(m.pushed, "file "+dest)
+func (m *pushRecordingManager) PushFileWithOwner(_, dest string, uid, gid int, mode string) error {
+	m.pushed = append(m.pushed, fmt.Sprintf("file %s %d:%d %s", dest, uid, gid, mode))
 	return nil
 }
 
@@ -69,29 +70,44 @@ func TestPushSkippingMounts(t *testing.T) {
 	const dest = "/home/code/.claude"
 
 	m := &pushRecordingManager{}
-	if err := pushSkippingMounts(m, src, dest, nil); err != nil {
+	if err := pushSkippingMounts(m, src, dest, "/home/code", nil); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"dir " + dest}; !reflect.DeepEqual(m.pushed, want) {
+	if want := []string{"dir " + dest + " 1000:1000"}; !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("no mounts: pushed %q, want %q", m.pushed, want)
 	}
 
 	m = &pushRecordingManager{}
 	mounts := []string{dest + "/skills", dest + "/statusline-command.sh", dest + "/plugins/b"}
-	if err := pushSkippingMounts(m, src, dest, mounts); err != nil {
+	if err := pushSkippingMounts(m, src, dest, "/home/code", mounts); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"file " + dest + "/history.jsonl",
-		"dir " + dest + "/plugins/a",
-		"dir " + dest + "/projects",
+		"file " + dest + "/history.jsonl 1000:1000 0600",
+		"dir " + dest + "/plugins/a 1000:1000",
+		"dir " + dest + "/projects 1000:1000",
 	}
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("with mounts: pushed %q, want %q", m.pushed, want)
 	}
 
+	const rootDest = "/root/.claude"
 	m = &pushRecordingManager{}
-	if err := pushSkippingMounts(m, src, dest, []string{dest}); err != nil || len(m.pushed) != 0 {
+	rootMounts := []string{rootDest + "/skills", rootDest + "/statusline-command.sh", rootDest + "/plugins/b"}
+	if err := pushSkippingMounts(m, src, rootDest, "/root", rootMounts); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{
+		"file " + rootDest + "/history.jsonl 0:0 0600",
+		"dir " + rootDest + "/plugins/a 0:0",
+		"dir " + rootDest + "/projects 0:0",
+	}
+	if !reflect.DeepEqual(m.pushed, want) {
+		t.Errorf("/root with mounts: pushed %q, want %q", m.pushed, want)
+	}
+
+	m = &pushRecordingManager{}
+	if err := pushSkippingMounts(m, src, dest, "/home/code", []string{dest}); err != nil || len(m.pushed) != 0 {
 		t.Errorf("dir itself mounted: pushed %q, err %v", m.pushed, err)
 	}
 }

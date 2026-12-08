@@ -66,10 +66,10 @@ func (p *ProfileConfig) Validate(name string) error {
 	// Validate network mode if set
 	if p.Network != nil && p.Network.Mode != "" {
 		switch p.Network.Mode {
-		case "open", "restricted", "allowlist":
+		case NetworkModeOpen, NetworkModeRestricted, NetworkModeAllowlist, NetworkModeLearn:
 			// valid
 		default:
-			return fmt.Errorf("profile '%s': invalid network mode %q (must be open, restricted, or allowlist)", name, p.Network.Mode)
+			return fmt.Errorf("profile '%s': invalid network mode %q (must be open, restricted, allowlist, or learn)", name, p.Network.Mode)
 		}
 	}
 

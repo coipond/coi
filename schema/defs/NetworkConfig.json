@@ -5,8 +5,8 @@
   "properties": {
     "mode": {
       "type": "string",
-      "enum": ["open", "restricted", "allowlist", ""],
-      "description": "Network isolation mode: \"open\" (unrestricted), \"restricted\" (internet only, no LAN), or \"allowlist\" (explicit domain list only)"
+      "enum": ["open", "restricted", "allowlist", "learn", ""],
+      "description": "Network isolation mode: \"open\" (unrestricted), \"restricted\" (internet only, no LAN), \"allowlist\" (explicit domain list only), or \"learn\" (open, and suggests an allowed_domains list from the destinations the session reached)"
     },
     "block_private_networks": {
       "type": "boolean",
