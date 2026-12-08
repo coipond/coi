@@ -221,6 +221,11 @@ func TestCleanCommand_PoolsKeepPersistent(t *testing.T) {
 			wantLines:   []string{"Kept 2 stopped persistent container(s)", "Kept 2 persistent container(s) in unreferenced pools"},
 		},
 		{
+			args:        []string{"--pools", "--sessions", "--force"},
+			wantDeleted: []string{"coi-eph-1"},
+			wantLines:   []string{"Kept 2 persistent container(s) in unreferenced pools"},
+		},
+		{
 			args:        []string{"--pools", "--force", "--include-persistent"},
 			wantDeleted: []string{"coi-pers-1", "coi-eph-1", "coi-legacy-1"},
 			wantLines:   []string{"    - coi-pers-1 (persistent)\n", "    - coi-eph-1\n", "    - coi-legacy-1 (persistent)\n"},
@@ -248,6 +253,10 @@ func TestCleanCommand_PoolsKeepPersistent(t *testing.T) {
 			}
 			if !slices.Equal(deleted, tt.wantDeleted) {
 				t.Errorf("deleted %v, want %v; calls:\n%s", deleted, tt.wantDeleted, calls)
+			}
+			before, _, _ := strings.Cut(string(calls), "storage list")
+			if n := strings.Count(before, " list ^coi- --format=json"); n != 1 {
+				t.Errorf("%d coi container listings before the pools step, want 1; calls:\n%s", n, calls)
 			}
 			for _, want := range tt.wantLines {
 				if !strings.Contains(out, want) {

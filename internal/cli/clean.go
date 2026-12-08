@@ -105,24 +105,30 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	sessionsDirs := session.AllSessionsDirs(baseDir, toolInstance)
 	cleaned := 0
 
-	// Read before --sessions deletes the saved sessions that mark containers
-	// created before the persistence key as persistent.
-	var poolsPersistent map[string]bool
-	if cleanAll || cleanPools {
-		poolsPersistent, err = persistentContainers(sessionsDirs)
+	cleanStopped := cleanAll || !cleanSessions
+	cleanPoolsStep := cleanAll || cleanPools
+
+	// One listing for both container steps, read before --sessions deletes
+	// the saved sessions that mark containers created before the persistence
+	// key as persistent.
+	var containers []ContainerInfo
+	var persistent map[string]bool
+	if cleanStopped || cleanPoolsStep {
+		containers, err = listActiveContainers()
 		if err != nil {
 			return fmt.Errorf("failed to list containers: %w", err)
 		}
+		_, persistent = containerSessionInfo(containers, sessionsDirs)
 	}
 
 	// Clean stopped containers
-	if cleanAll || (!cleanSessions) {
+	if cleanStopped {
 		retention := a.cleanRetention(cmd)
 		olderThan, err := retention.StoppedOlderThanDuration()
 		if err != nil {
 			return &config.ConfigError{Err: err}
 		}
-		count, cancelled, err := cleanStoppedContainers(olderThan, retention.StoppedOlderThan, sessionsDirs)
+		count, cancelled, err := cleanStoppedContainers(containers, persistent, olderThan, retention.StoppedOlderThan)
 		if err != nil {
 			return err
 		}
@@ -154,8 +160,8 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Clean Coi containers in unreferenced storage pools
-	if cleanAll || cleanPools {
-		count, cancelled, err := a.cleanUnreferencedPools(poolsPersistent)
+	if cleanPoolsStep {
+		count, cancelled, err := a.cleanUnreferencedPools(persistent)
 		if err != nil {
 			return err
 		}
@@ -210,20 +216,13 @@ func (a *App) cleanRetention(cmd *cobra.Command) config.CleanConfig {
 	return retention
 }
 
-// cleanStoppedContainers finds and removes stopped containers last used more
-// than olderThan ago (0: all stopped containers); limit is the configured
-// value, for messages. Persistent ones are kept unless --include-persistent;
-// sessionsDirs are read for containers created before coi set the
-// persistence key, as coi list does.
+// cleanStoppedContainers removes the stopped containers among containers last
+// used more than olderThan ago (0: all stopped containers); limit is the
+// configured value, for messages. Those persistent marks are kept unless
+// --include-persistent.
 // Returns (count cleaned, was cancelled, error).
-func cleanStoppedContainers(olderThan time.Duration, limit string, sessionsDirs []string) (int, bool, error) {
+func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration, limit string) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
-
-	containers, err := listActiveContainers()
-	if err != nil {
-		return 0, false, fmt.Errorf("failed to list containers: %w", err)
-	}
-	_, persistent := containerSessionInfo(containers, sessionsDirs)
 
 	stoppedContainers, keptPersistent := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
 
@@ -313,17 +312,6 @@ func printKeptPersistent(kept int, what string) {
 	if kept > 0 {
 		fmt.Printf("Kept %d %s; add --include-persistent to delete them.\n", kept, what)
 	}
-}
-
-// persistentContainers maps coi container names to whether they are
-// persistent, read as coi list does.
-func persistentContainers(sessionsDirs []string) (map[string]bool, error) {
-	containers, err := listActiveContainers()
-	if err != nil {
-		return nil, err
-	}
-	_, persistent := containerSessionInfo(containers, sessionsDirs)
-	return persistent, nil
 }
 
 // cleanSavedSessions finds and removes saved session data.
