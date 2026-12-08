@@ -683,9 +683,20 @@ func saveMetadata(path string, metadata SessionMetadata) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-// getCurrentTime returns current time in RFC3339 format
+// getCurrentTime returns the current time for saved_at, with sub-second
+// precision so the newer of two saves in one second is the latest session.
 func getCurrentTime() string {
-	return time.Now().Format(time.RFC3339)
+	return time.Now().Format(time.RFC3339Nano)
+}
+
+// DisplaySavedAt returns savedAt at whole seconds, as coi prints saved_at;
+// a value it cannot parse is returned as is.
+func DisplaySavedAt(savedAt string) string {
+	t, err := time.Parse(time.RFC3339, savedAt)
+	if err != nil {
+		return savedAt
+	}
+	return t.Format(time.RFC3339)
 }
 
 // SaveMetadataEarly saves session metadata at session start so coi list can show correct status

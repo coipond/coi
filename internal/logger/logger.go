@@ -81,6 +81,16 @@ func NewDiscard() *SessionLogger {
 	return newDiscard()
 }
 
+// NewStderr returns a logger that writes all output to the terminal's stderr,
+// for commands without a session log whose progress lines go to stderr
+// (coi run), keeping the command's stdout clean.
+func NewStderr() *SessionLogger {
+	return &SessionLogger{
+		out: log.New(os.Stderr, "", 0),
+		err: log.New(os.Stderr, "", 0),
+	}
+}
+
 func newDiscard() *SessionLogger {
 	return &SessionLogger{
 		out: log.New(io.Discard, "", 0),

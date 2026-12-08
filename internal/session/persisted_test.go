@@ -25,15 +25,11 @@ func TestAllocateSlotPreferPersisted(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logPath := fakeLimitsIncus(t, ContainerName(workspace, "", 2), "")
-			orig := listSlotInstances
-			t.Cleanup(func() { listSlotInstances = orig })
-			listSlotInstances = func() ([]container.ContainerStatus, error) {
-				return []container.ContainerStatus{
-					{Name: ContainerName(workspace, "", 1), Status: "STOPPED", KeyValue: "false"},
-					{Name: ContainerName(workspace, "", 2), Status: tt.status2, KeyValue: "true"},
-					{Name: ContainerName(workspace, "", 3), Status: "RUNNING"},
-				}, nil
-			}
+			stubSlotInstances(t, []container.ContainerStatus{
+				{Name: ContainerName(workspace, "", 1), Status: "STOPPED", KeyValue: "false"},
+				{Name: ContainerName(workspace, "", 2), Status: tt.status2, KeyValue: "true"},
+				{Name: ContainerName(workspace, "", 3), Status: "RUNNING"},
+			}, nil)
 
 			got, persisted, err := AllocateSlotPreferPersisted(workspace, "", MaxSlots)
 			if err != nil {
