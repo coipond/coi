@@ -19,9 +19,9 @@ import (
 // quoting), then opens the source before it creates the target, as Incus
 // does: a FIFO blocks, a socket fails with an SFTP status, a `*.slow` file
 // is truncated, as Incus opens the target with O_TRUNC, then grows by a byte
-// every 0.2 s for SLOW_TICKS ticks. Each file reached is
-// appended to PULLED if set. Without RUNNING every exec fails, as on a
-// stopped container. VANISH is removed right after the listing.
+// every 0.2 s for SLOW_TICKS ticks. Each file reached is appended to PULLED
+// if set. Without RUNNING every exec fails, as on a stopped container. VANISH
+// is removed right after the listing.
 const fakeFileIncusScript = `
 [ "$1" = --project ] && shift 2
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -582,7 +582,7 @@ func TestPullDirectoryBounded_ByteCapStopsGrowingFile(t *testing.T) {
 // Whole files past maxPullBytes stop the pull: the entries after them are
 // never pulled.
 func TestPullDirectoryBounded_ByteCapStopsPull(t *testing.T) {
-	setMaxPullBytes(t, 60) // the config tree plus the first z file
+	setMaxPullBytes(t, 60) // the config tree (56 bytes) plus z/f000 (6) is over
 	root, src := configRoot(t)
 	for i := range 100 {
 		writeFiles(t, src, fmt.Sprintf("z/f%03d", i))
