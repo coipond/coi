@@ -181,7 +181,7 @@ right_click_menu = false
 mode = "host"
 
 [clean]
-# stopped_older_than = "7d"  # unset: coi clean deletes every stopped container
+# stopped_older_than = "7d"  # unset: coi clean deletes every stopped container (not persistent ones)
 
 [detection]
 gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"
