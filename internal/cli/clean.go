@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	cleanAll      bool
-	cleanForce    bool
-	cleanSessions bool
-	cleanOrphans  bool
-	cleanPools    bool
-	cleanDryRun   bool
+	cleanAll               bool
+	cleanForce             bool
+	cleanSessions          bool
+	cleanOrphans           bool
+	cleanPools             bool
+	cleanDryRun            bool
+	cleanIncludePersistent bool
 )
 
 // cleanNow is the clock [clean] stopped_older_than is measured against.
@@ -35,12 +36,16 @@ var cleanCmd = &cobra.Command{
 By default, cleans only stopped containers. Use flags to control what gets cleaned.
 Running and frozen containers are never deleted.
 
+Stopped persistent containers are kept (stopped is their normal idle state):
+coi clean prints how many it kept. Add --include-persistent to delete them
+too; the list marks them "(persistent)". --all does not include them.
+
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
 containers whose Incus last_used_at is older than that. Incus sets
 last_used_at when a container starts, not when it stops, so the age counts
 from the container's last start (its creation, if never started: also for a
-forensic copy). Unset, every stopped container is deleted, forensic copies
+forensic copy). Unset, stopped containers of any age are deleted, forensic copies
 included. A profile's value applies with --profile, else from the
 [defaults] profile. A project's .coi/config.toml or .coi/profiles cannot set
 it: use ~/.coi/config.toml, a profile under ~/.coi/profiles or COI_CONFIG.
@@ -58,7 +63,8 @@ profiles in ~/.coi/ and the current ./.coi/ — pools may still be in use by
 other projects on this machine.
 
 Examples:
-  coi clean                    # Clean stopped containers
+  coi clean                    # Clean stopped containers, keep persistent ones
+  coi clean --include-persistent # Also delete stopped persistent containers
   coi clean --sessions         # Clean saved session data
   coi clean --orphans          # Clean orphaned veths and nft rules
   coi clean --pools            # Clean Coi containers in unreferenced pools
@@ -70,12 +76,13 @@ Examples:
 }
 
 func init() {
-	cleanCmd.Flags().BoolVarP(&cleanAll, "all", "a", false, "Clean all containers, sessions, and orphaned resources")
+	cleanCmd.Flags().BoolVarP(&cleanAll, "all", "a", false, "Clean stopped containers (not persistent ones), sessions, and orphaned resources")
 	cleanCmd.Flags().BoolVarP(&cleanForce, "force", "f", false, "Skip confirmation prompts")
 	cleanCmd.Flags().BoolVar(&cleanSessions, "sessions", false, "Clean saved session data")
 	cleanCmd.Flags().BoolVar(&cleanOrphans, "orphans", false, "Clean orphaned veths and nft rules")
 	cleanCmd.Flags().BoolVar(&cleanPools, "pools", false, "Clean Coi containers in unreferenced storage pools")
 	cleanCmd.Flags().BoolVar(&cleanDryRun, "dry-run", false, "Show what would be cleaned without making changes")
+	cleanCmd.Flags().BoolVar(&cleanIncludePersistent, "include-persistent", false, "Also delete stopped persistent containers")
 }
 
 func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
@@ -102,7 +109,7 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return &config.ConfigError{Err: err}
 		}
-		count, cancelled, err := cleanStoppedContainers(olderThan, retention.StoppedOlderThan)
+		count, cancelled, err := cleanStoppedContainers(olderThan, retention.StoppedOlderThan, session.AllSessionsDirs(baseDir, toolInstance))
 		if err != nil {
 			return err
 		}
@@ -192,17 +199,20 @@ func (a *App) cleanRetention(cmd *cobra.Command) config.CleanConfig {
 
 // cleanStoppedContainers finds and removes stopped containers last used more
 // than olderThan ago (0: all stopped containers); limit is the configured
-// value, for messages.
+// value, for messages. Persistent ones are kept unless --include-persistent;
+// sessionsDirs are read for containers created before coi set the
+// persistence key, as coi list does.
 // Returns (count cleaned, was cancelled, error).
-func cleanStoppedContainers(olderThan time.Duration, limit string) (int, bool, error) {
+func cleanStoppedContainers(olderThan time.Duration, limit string, sessionsDirs []string) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
 
 	containers, err := listActiveContainers()
 	if err != nil {
 		return 0, false, fmt.Errorf("failed to list containers: %w", err)
 	}
+	_, persistent := containerSessionInfo(containers, sessionsDirs)
 
-	stoppedContainers := stoppedContainerNames(containers, olderThan, cleanNow())
+	stoppedContainers, keptPersistent := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
 
 	if len(stoppedContainers) == 0 {
 		if olderThan > 0 {
@@ -210,13 +220,19 @@ func cleanStoppedContainers(olderThan time.Duration, limit string) (int, bool, e
 		} else {
 			fmt.Println("  (no stopped containers found)")
 		}
+		printKeptPersistent(keptPersistent)
 		return 0, false, nil
 	}
 
 	fmt.Printf("Found %d stopped container(s):\n", len(stoppedContainers))
 	for _, name := range stoppedContainers {
-		fmt.Printf("  - %s\n", name)
+		if persistent[name] {
+			fmt.Printf("  - %s (persistent)\n", name)
+		} else {
+			fmt.Printf("  - %s\n", name)
+		}
 	}
+	printKeptPersistent(keptPersistent)
 
 	if cleanDryRun {
 		return 0, false, nil
@@ -253,9 +269,12 @@ func cleanStoppedContainers(olderThan time.Duration, limit string) (int, bool, e
 }
 
 // stoppedContainerNames returns the stopped containers whose LastUsed is more
-// than olderThan before now; olderThan 0 returns every stopped container.
-func stoppedContainerNames(containers []ContainerInfo, olderThan time.Duration, now time.Time) []string {
+// than olderThan before now (olderThan 0: every stopped container), and how
+// many of those it left out because persistent marks them and
+// includePersistent is false.
+func stoppedContainerNames(containers []ContainerInfo, persistent map[string]bool, includePersistent bool, olderThan time.Duration, now time.Time) ([]string, int) {
 	names := []string{}
+	kept := 0
 	for _, c := range containers {
 		if !container.StatusIsStopped(c.Status) {
 			continue
@@ -263,9 +282,21 @@ func stoppedContainerNames(containers []ContainerInfo, olderThan time.Duration, 
 		if olderThan > 0 && (c.LastUsed.IsZero() || now.Sub(c.LastUsed) <= olderThan) {
 			continue
 		}
+		if persistent[c.Name] && !includePersistent {
+			kept++
+			continue
+		}
 		names = append(names, c.Name)
 	}
-	return names
+	return names, kept
+}
+
+// printKeptPersistent says how many stopped persistent containers coi clean
+// kept and how to delete them.
+func printKeptPersistent(kept int) {
+	if kept > 0 {
+		fmt.Printf("Kept %d stopped persistent container(s); add --include-persistent to delete them.\n", kept)
+	}
 }
 
 // cleanSavedSessions finds and removes saved session data.
