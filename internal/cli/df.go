@@ -32,9 +32,10 @@ var dfCmd = &cobra.Command{
 and saved sessions, and how much of it coi clean can reclaim.
 
 Reclaimable space is what coi clean really removes: stopped containers
-(coi clean; with [clean] stopped_older_than set, only those last used longer
-ago than that) and saved sessions (coi clean --sessions). coi clean does not
-remove images; use coi image cleanup for old image versions.
+that are not persistent (coi clean; with [clean] stopped_older_than set, only
+those last used longer ago than that) and saved sessions (coi clean
+--sessions). coi clean does not remove images; use coi image cleanup for old
+image versions.
 
 A container whose storage pool reports no usage (for example a dir pool
 without quotas) has size "unknown"; it is never counted as 0.
@@ -140,10 +141,11 @@ func (a *App) dfCommand(cmd *cobra.Command, args []string) error {
 
 // dfContainerResources turns coi containers into resources. Reclaimable are
 // the stopped containers coi clean removes with [clean] stopped_older_than
-// olderThan (0: every stopped one), persistent ones too.
+// olderThan (0: every stopped one); persistent ones are not.
 func dfContainerResources(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration) []dfResource {
 	reclaimable := map[string]bool{}
-	for _, name := range stoppedContainerNames(containers, olderThan, cleanNow()) {
+	names, _ := stoppedContainerNames(containers, persistent, false, olderThan, cleanNow())
+	for _, name := range names {
 		reclaimable[name] = true
 	}
 	result := make([]dfResource, 0, len(containers))

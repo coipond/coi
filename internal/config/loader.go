@@ -709,8 +709,8 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 		refuse("network.allow_host_access=true")
 		n.AllowHostAccess = nil
 	}
-	if n.Mode == NetworkModeOpen {
-		refuse("network.mode=open")
+	if n.Mode.IsOpen() {
+		refuse("network.mode=" + string(n.Mode))
 		n.Mode = ""
 	}
 	if len(n.Hosts) > 0 {

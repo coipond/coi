@@ -34,7 +34,7 @@ var validateProfileCmd = &cobra.Command{
 Text output (default):
   Profile is valid.
   Profile validation failed:
-    /network/mode: value must be one of "open", "restricted", "allowlist"
+    /network/mode: value must be one of "open", "restricted", "allowlist", "learn"
 
 JSON output (--format json):
   {"valid": true,  "errors": []}

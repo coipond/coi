@@ -706,7 +706,7 @@ type ContextInfo struct {
 	HomeDir            string      // Home directory inside container (e.g., "/home/code")
 	Persistent         bool        // Whether the container persists between sessions
 	MemoryCleared      bool        // [tool] memory = "fresh" removed the tool's memory in this reused container
-	NetworkMode        string      // "restricted", "open", "allowlist", or ""
+	NetworkMode        string      // "restricted", "open", "allowlist", "learn", or ""
 	AllowedPorts       []int       // Egress destination-port allowlist (empty = all ports)
 	DNSServers         []string    // Pinned DNS resolvers, :53 restricted to these (empty = unrestricted)
 	AllowedDomains     []string    // Allowlist-mode reachable destinations (hostnames/IPs/CIDRs)
@@ -853,6 +853,8 @@ func RenderContextFileContent(info ContextInfo) string {
 		data.NetworkLimitation = "Internet access is allowed, but connections to local/private networks are blocked by firewall rules"
 	case "open":
 		data.NetworkDesc = "Open (all network access allowed)"
+	case "learn":
+		data.NetworkDesc = "Learn (all network access allowed; each destination is recorded to suggest an allowlist)"
 	case "allowlist":
 		data.NetworkDesc = "Allowlist (only pre-approved domains allowed)"
 		data.NetworkLimitation = "Only pre-approved domains are reachable; all other outbound connections and private networks are blocked"
@@ -1082,7 +1084,7 @@ type SandboxContextJSON struct {
 // open mode all ports are reachable regardless of a configured allowed_ports).
 // This avoids a consumer misreading an inert config value as an installed cap.
 type SandboxNetworkJSON struct {
-	Mode           string   `json:"mode"` // restricted | open | allowlist | ""
+	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | ""
 	AllowedPorts   []int    `json:"allowed_ports"`
 	DNSServers     []string `json:"dns_servers"`
 	AllowedDomains []string `json:"allowed_domains"`

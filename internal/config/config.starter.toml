@@ -54,7 +54,7 @@
 # code_user = "code"
 
 [network]
-# mode = "restricted"            # restricted | open | allowlist
+# mode = "restricted"            # restricted | open | allowlist | learn
 # block_private_networks = true  # block RFC1918 / 100.64.0.0/10 from the container
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode; needs nft
 # allow_local_network_access = false
@@ -247,7 +247,7 @@
 # name = "Europe/Warsaw"         # only when mode = "fixed"
 
 [clean]
-# stopped_older_than = "7d"      # coi clean keeps stopped containers whose last start (Incus last_used_at) is newer; unset = clean all stopped
+# stopped_older_than = "7d"      # coi clean keeps stopped containers whose last start (Incus last_used_at) is newer; unset = clean all stopped (not persistent ones)
 
 [detection]
 # gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"

@@ -126,7 +126,7 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 	if st.opts.Network.Config != nil {
 		// phaseEnsureBridge covered the default profile's bridge; a reused
 		// container can be on another network.
-		if m := st.opts.Network.Config.Mode; m != "" && m != config.NetworkModeOpen {
+		if m := st.opts.Network.Config.Mode; m != "" && !m.IsOpen() {
 			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(st.result.ContainerName); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
 			} else if changed {
@@ -135,7 +135,7 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 		}
 		st.result.NetworkManager = network.NewManager(st.opts.Network.Config, st.result.Logger)
 		if err := st.result.NetworkManager.SetupForContainer(ctx, st.result.ContainerName); err != nil {
-			if st.opts.Network.Config.Mode == config.NetworkModeOpen {
+			if st.opts.Network.Config.Mode.IsOpen() {
 				// Open mode's boot block is best effort, so it may not hold
 				// the container (block_metadata_endpoint without usable nft).
 				return nil, st.stopOpenUnisolated(err)

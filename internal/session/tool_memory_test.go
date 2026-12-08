@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -88,41 +89,55 @@ func TestClearToolMemory_ExecErrorFails(t *testing.T) {
 // and user and answers probe and err; pushes and chowns are recorded.
 type memoryManager struct {
 	container.ContainerManager
-	probe  string
-	err    error
-	execs  []string
-	users  []*int
-	pushed []string
-	chowns []string
-	log    []string // execs and pushes in call order
+	probe   string
+	err     error
+	execs   []string
+	users   []*int
+	pushed  []string
+	chowns  []string
+	log     []string // execs and pushes in call order
+	failAt  string   // a push to this dest fails
+	healErr error    // returned by an exec holding a heal command
 }
 
 func (m *memoryManager) ExecCommand(cmd string, opts container.ExecCommandOptions) (string, error) {
 	m.execs = append(m.execs, cmd)
 	m.users = append(m.users, opts.User)
 	m.log = append(m.log, cmd)
-	// A heal command (healExistingCmd) stands for a chown of its path.
-	if _, rest, ok := strings.Cut(cmd, "export COI_P='"); ok {
-		path, _, _ := strings.Cut(rest, "'")
-		m.chowns = append(m.chowns, path)
+	heals := healPaths(cmd)
+	m.chowns = append(m.chowns, heals...)
+	if m.healErr != nil && len(heals) > 0 {
+		return "", m.healErr
 	}
 	return m.probe, m.err
 }
 
-func (m *memoryManager) PushDirectory(src, dest string) error {
-	m.pushed = append(m.pushed, "dir "+filepath.Base(src)+" -> "+dest)
+// healPaths returns the path of each heal command (healExistingCmd) in cmd,
+// which stands for a chown of that path; one exec can join several.
+func healPaths(cmd string) []string {
+	var paths []string
+	for rest := cmd; ; {
+		var ok bool
+		if _, rest, ok = strings.Cut(rest, "export COI_P='"); !ok {
+			return paths
+		}
+		path, _, _ := strings.Cut(rest, "'")
+		paths = append(paths, path)
+	}
+}
+
+func (m *memoryManager) PushDirectoryWithOwner(src, dest string, uid, gid int) error {
+	m.pushed = append(m.pushed, fmt.Sprintf("dir %s -> %s %d:%d", filepath.Base(src), dest, uid, gid))
 	m.log = append(m.log, "push "+dest)
 	return nil
 }
 
-func (m *memoryManager) PushFile(src, dest string) error {
-	m.pushed = append(m.pushed, "file "+filepath.Base(src)+" -> "+dest)
+func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode string) error {
+	m.pushed = append(m.pushed, fmt.Sprintf("file %s -> %s %d:%d %s", filepath.Base(src), dest, uid, gid, mode))
 	m.log = append(m.log, "push "+dest)
-	return nil
-}
-
-func (m *memoryManager) Chown(path string, _, _ int) error {
-	m.chowns = append(m.chowns, path)
+	if dest == m.failAt {
+		return errors.New("push failed")
+	}
 	return nil
 }
 
@@ -225,14 +240,72 @@ func TestRestoreToolMemory_PushesOnlyMemoryPaths(t *testing.T) {
 		t.Fatalf("restoreToolMemory: %v", err)
 	}
 	want := []string{
-		"dir projects -> /home/code/.claude/projects",
-		"file history.jsonl -> /home/code/.claude/history.jsonl",
+		"dir projects -> /home/code/.claude/projects 1000:1000",
+		"file history.jsonl -> /home/code/.claude/history.jsonl 1000:1000 0600",
 	}
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
 	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects", "/home/code/.claude/history.jsonl"}) {
 		t.Errorf("chowns = %q", m.chowns)
+	}
+	if len(m.execs) != 2 {
+		t.Errorf("want the mount read and one ownership fix for all paths, got %d execs: %q", len(m.execs), m.execs)
+	}
+}
+
+// Under /root the restored memory is root's, never the host user's: a host
+// UID outside the container's ID range cannot own a file there.
+func TestRestoreToolMemory_RootHomeOwnedByRoot(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	if err := os.MkdirAll(filepath.Join(saved, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{}
+	if err := restoreToolMemory(m, "s1", "/root", sessions, mustTool(t, "claude"), func(string) {}); err != nil {
+		t.Fatalf("restoreToolMemory: %v", err)
+	}
+	want := []string{
+		"dir projects -> /root/.claude/projects 0:0",
+		"file history.jsonl -> /root/.claude/history.jsonl 0:0 0600",
+	}
+	if !reflect.DeepEqual(m.pushed, want) {
+		t.Errorf("pushed = %q, want %q", m.pushed, want)
+	}
+	if len(m.chowns) != 0 {
+		t.Errorf("chowns = %q, want none under /root", m.chowns)
+	}
+}
+
+// After a failed push no later path is pushed, and a failed ownership fix of
+// the earlier paths does not hide the push error.
+func TestRestoreToolMemory_FailedPushStopsAndKeepsPushError(t *testing.T) {
+	sessions := t.TempDir()
+	saved := filepath.Join(sessions, "s1", ".claude")
+	for _, d := range []string{"projects", "todos"} {
+		if err := os.MkdirAll(filepath.Join(saved, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(saved, "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{failAt: "/home/code/.claude/history.jsonl", healErr: errors.New("chown failed")}
+	err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "failed to restore history.jsonl: push failed") {
+		t.Fatalf("want the push error, got %v", err)
+	}
+	for _, p := range m.pushed {
+		if strings.Contains(p, "/todos") {
+			t.Errorf("a path after the failed push was pushed: %q", m.pushed)
+		}
+	}
+	if !reflect.DeepEqual(m.chowns, []string{"/home/code/.claude/projects"}) {
+		t.Errorf("chowns = %q, want the ownership fix of the path pushed before the failure", m.chowns)
 	}
 }
 
@@ -345,7 +418,7 @@ func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
 	if err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {}); err != nil {
 		t.Fatalf("restoreToolMemory: %v", err)
 	}
-	if want := []string{"dir -workspace -> /home/code/.claude/projects/-workspace"}; !reflect.DeepEqual(m.pushed, want) {
+	if want := []string{"dir -workspace -> /home/code/.claude/projects/-workspace 1000:1000"}; !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
 }

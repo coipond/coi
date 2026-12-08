@@ -34,19 +34,17 @@ func restoreSessionData(mgr container.ContainerManager, resumeID, homeDir, sessi
 
 	logger(fmt.Sprintf("Restoring session data from %s", resumeID))
 
-	// Push config directory to container
-	// PushDirectory extracts the parent from the path and pushes to create the directory there
-	// So we pass the full destination path where the config dir should end up
 	destConfigPath := filepath.Join(homeDir, configDirName)
 	mounts, err := guestMountPoints(mgr, destConfigPath)
 	if err != nil {
 		logger(fmt.Sprintf("Warning: Could not read the container's mounts: %v", err))
 	}
-	if err := pushSkippingMounts(mgr, sourceConfigDir, destConfigPath, mounts); err != nil {
+	if err := pushSkippingMounts(mgr, sourceConfigDir, destConfigPath, homeDir, mounts); err != nil {
 		return false, fmt.Errorf("failed to push %s directory: %w", configDirName, err)
 	}
 
-	// Fix ownership if running as non-root user
+	// The push sets the owner only of entries in the saved tree; others
+	// already in the config dir are fixed here.
 	if cmd := healExistingCmd(destConfigPath, homeDir, ""); cmd != "" {
 		if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{}); err != nil {
 			return true, fmt.Errorf("failed to set ownership: %w", err)
@@ -315,6 +313,8 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		logger(fmt.Sprintf("Warning: Could not read the container's mounts: %v", err))
 	}
 	restored := 0
+	var heals []string
+	var pushErr error
 	for _, p := range tmp.MemoryPaths() {
 		src := filepath.Join(saved, p)
 		info, err := os.Stat(src)
@@ -324,21 +324,30 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 		dest := filepath.Join(dir, p)
 		switch {
 		case info.IsDir():
-			err = pushSkippingMounts(mgr, src, dest, mounts)
+			err = pushSkippingMounts(mgr, src, dest, homeDir, mounts)
 		case isMountPoint(dest, mounts):
 			continue
 		default:
-			err = mgr.PushFile(src, dest)
+			err = pushHomeFile(mgr, src, dest, homeDir, "")
 		}
 		if err != nil {
-			return fmt.Errorf("failed to restore %s: %w", p, err)
-		}
-		if cmd := healExistingCmd(dest, homeDir, ""); cmd != "" {
-			if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{}); err != nil {
-				return fmt.Errorf("failed to set ownership of %s: %w", p, err)
-			}
+			pushErr = fmt.Errorf("failed to restore %s: %w", p, err)
+			break
 		}
 		restored++
+		if cmd := healExistingCmd(dest, homeDir, ""); cmd != "" {
+			heals = append(heals, cmd)
+		}
+	}
+	// The push sets the owner only of entries in the saved tree; others
+	// already under these paths are fixed here, in one exec for all paths.
+	if len(heals) > 0 {
+		if _, err := mgr.ExecCommand(strings.Join(heals, " && "), container.ExecCommandOptions{}); err != nil && pushErr == nil {
+			return fmt.Errorf("failed to set ownership of restored memory: %w", err)
+		}
+	}
+	if pushErr != nil {
+		return pushErr
 	}
 	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", restored, t.Name(), resumeID))
 	return nil

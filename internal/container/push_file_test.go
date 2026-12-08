@@ -62,3 +62,16 @@ func TestPushFile_EmptyDestination(t *testing.T) {
 		t.Errorf("incus calls = %q, want two pushes to c1/", logged)
 	}
 }
+
+// CreateFile pushes as root, never as the host user running coi.
+func TestCreateFile_RootOwned(t *testing.T) {
+	log := fakeIncusScript(t, "exit 0")
+	if err := NewManager("c1").CreateFile("/etc/x", "y"); err != nil {
+		t.Fatalf("CreateFile() error = %v", err)
+	}
+	logged := calls(t, log)
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "--project "+IncusProject+" file push --uid 0 --gid 0 --mode 0600 ") ||
+		!strings.HasSuffix(logged[0], " c1/etc/x") {
+		t.Errorf("incus calls = %q, want a root-owned 0600 push to c1/etc/x", logged)
+	}
+}

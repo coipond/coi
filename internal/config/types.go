@@ -297,7 +297,8 @@ type TimezoneConfig struct {
 type CleanConfig struct {
 	// StoppedOlderThan makes `coi clean` delete only stopped containers whose
 	// Incus last_used_at (the last start, not the stop) is older than this:
-	// "7d", "36h". Unset = every stopped container.
+	// "7d", "36h". Unset = every stopped container. Persistent containers
+	// are kept either way unless --include-persistent.
 	StoppedOlderThan string `toml:"stopped_older_than"`
 }
 

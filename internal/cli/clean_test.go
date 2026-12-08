@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +37,19 @@ func fakeCleanIncus(t *testing.T) string {
 `)
 }
 
+// deletedContainers returns the containers an incus call log deletes, in
+// order.
+func deletedContainers(calls string) []string {
+	var deleted []string
+	for _, line := range strings.Split(calls, "\n") {
+		f := strings.Fields(line)
+		if i := slices.Index(f, "delete"); i >= 0 && i+1 < len(f) {
+			deleted = append(deleted, f[i+1])
+		}
+	}
+	return deleted
+}
+
 func TestStoppedContainerNames(t *testing.T) {
 	fakeCleanIncus(t)
 	containers, err := listActiveContainers()
@@ -54,7 +68,7 @@ func TestStoppedContainerNames(t *testing.T) {
 		{30 * 24 * time.Hour, nil},
 	}
 	for _, tt := range tests {
-		got := stoppedContainerNames(containers, tt.olderThan, cleanFixedNow)
+		got, _ := stoppedContainerNames(containers, nil, false, tt.olderThan, cleanFixedNow)
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("olderThan %v: got %v, want %v", tt.olderThan, got, tt.want)
 		}
@@ -63,11 +77,324 @@ func TestStoppedContainerNames(t *testing.T) {
 
 func TestStoppedContainerNames_UnknownLastUsedKept(t *testing.T) {
 	containers := []ContainerInfo{{Name: "coi-x-1", Status: "Stopped"}}
-	if got := stoppedContainerNames(containers, time.Hour, cleanFixedNow); len(got) != 0 {
+	if got, _ := stoppedContainerNames(containers, nil, false, time.Hour, cleanFixedNow); len(got) != 0 {
 		t.Errorf("container without a time: got %v, want it kept", got)
 	}
-	if got := stoppedContainerNames(containers, 0, cleanFixedNow); !slices.Equal(got, []string{"coi-x-1"}) {
+	if got, _ := stoppedContainerNames(containers, nil, false, 0, cleanFixedNow); !slices.Equal(got, []string{"coi-x-1"}) {
 		t.Errorf("no age limit: got %v, want it listed", got)
+	}
+}
+
+func TestStoppedContainerNames_Persistent(t *testing.T) {
+	old := cleanFixedNow.Add(-30 * 24 * time.Hour)
+	recent := cleanFixedNow.Add(-time.Hour)
+	containers := []ContainerInfo{
+		{Name: "coi-eph-1", Status: "Stopped", LastUsed: old},
+		{Name: "coi-pers-1", Status: "Stopped", LastUsed: old},
+		{Name: "coi-pers-2", Status: "Stopped", LastUsed: recent},
+		{Name: "coi-pers-3", Status: "Running", LastUsed: old},
+	}
+	persistent := map[string]bool{"coi-pers-1": true, "coi-pers-2": true, "coi-pers-3": true}
+	tests := []struct {
+		include   bool
+		olderThan time.Duration
+		want      []string
+		kept      int
+	}{
+		{false, 0, []string{"coi-eph-1"}, 2},
+		{true, 0, []string{"coi-eph-1", "coi-pers-1", "coi-pers-2"}, 0},
+		{false, 7 * 24 * time.Hour, []string{"coi-eph-1"}, 1},
+		{true, 7 * 24 * time.Hour, []string{"coi-eph-1", "coi-pers-1"}, 0},
+	}
+	for _, tt := range tests {
+		got, kept := stoppedContainerNames(containers, persistent, tt.include, tt.olderThan, cleanFixedNow)
+		if !slices.Equal(got, tt.want) || kept != tt.kept {
+			t.Errorf("include %v, olderThan %v: got %v kept %d, want %v kept %d", tt.include, tt.olderThan, got, kept, tt.want, tt.kept)
+		}
+	}
+}
+
+// cleanPersistentListJSON holds a stopped ephemeral container, a stopped one
+// with user.coi.persistent "true" and a stopped one created before coi set
+// that key, persistent by its saved session.
+const cleanPersistentListJSON = `[` +
+	`{"name":"coi-eph-1","status":"Stopped","config":{"user.coi.persistent":"false"}},` +
+	`{"name":"coi-pers-1","status":"Stopped","config":{"user.coi.persistent":"true"}},` +
+	`{"name":"coi-legacy-1","status":"Stopped"}` +
+	`]`
+
+func TestCleanCommand_KeepsPersistent(t *testing.T) {
+	tests := []struct {
+		args        []string
+		wantDeleted []string
+		wantLines   []string
+		notLines    []string
+	}{
+		{
+			args:        []string{"--force"},
+			wantDeleted: []string{"coi-eph-1"},
+			wantLines:   []string{"Found 1 stopped container(s):\n  - coi-eph-1\n", "Kept 2 stopped persistent container(s); add --include-persistent to delete them.\n"},
+			notLines:    []string{"coi-pers-1", "coi-legacy-1"},
+		},
+		{
+			args:        []string{"--force", "--all"},
+			wantDeleted: []string{"coi-eph-1"},
+			wantLines:   []string{"Kept 2 stopped persistent container(s)"},
+		},
+		{
+			args:        []string{"--force", "--include-persistent"},
+			wantDeleted: []string{"coi-eph-1", "coi-pers-1", "coi-legacy-1"},
+			wantLines:   []string{"  - coi-eph-1\n", "  - coi-pers-1 (persistent)\n", "  - coi-legacy-1 (persistent)\n"},
+			notLines:    []string{"Kept"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, tt.args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			deleted := deletedContainers(string(calls))
+			if !slices.Equal(deleted, tt.wantDeleted) {
+				t.Errorf("deleted %v, want %v; calls:\n%s", deleted, tt.wantDeleted, calls)
+			}
+			for _, want := range tt.wantLines {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+			for _, not := range tt.notLines {
+				if strings.Contains(out, not) {
+					t.Errorf("output has %q:\n%s", not, out)
+				}
+			}
+		})
+	}
+}
+
+func TestCleanCommand_SessionsKeepPersistentMark(t *testing.T) {
+	for _, args := range [][]string{{"--all", "--force"}, {"--sessions", "--force"}, {"--force"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			// The listing reports the key once coi clean set it.
+			marked := filepath.Join(t.TempDir(), "marked")
+			legacy := strings.Replace(cleanPersistentListJSON, `{"name":"coi-legacy-1","status":"Stopped"}`,
+				`{"name":"coi-legacy-1","status":"Stopped","config":{"user.coi.persistent":"true"}}`, 1)
+			logPath := fakeIncusCases(t, "none", "", "", `  *"config set coi-legacy-1 user.coi.persistent=true"*) touch `+marked+` ;;
+  *"list "*"--format=json"*) if [ -f `+marked+` ]; then echo '`+legacy+`'; else echo '`+cleanPersistentListJSON+`'; fi ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
+			for _, run := range [][]string{append([]string{"clean"}, args...), {"clean", "--force"}} {
+				// Flags keep their values between Execute calls.
+				cleanAll, cleanSessions = false, false
+				captureOutput(t, &os.Stdout, func() {
+					if err := executeArgs(t, run...); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			calls, _ := os.ReadFile(logPath)
+			if strings.Contains(string(calls), "delete coi-legacy-1") || strings.Contains(string(calls), "delete coi-pers-1") {
+				t.Errorf("a persistent container was deleted:\n%s", calls)
+			}
+			if n := strings.Count(string(calls), "config set"); n != 1 {
+				t.Errorf("%d config set calls, want 1 for coi-legacy-1:\n%s", n, calls)
+			}
+		})
+	}
+}
+
+func TestCleanCommand_SessionsListOnlyForPersistentSession(t *testing.T) {
+	tests := []struct {
+		name       string
+		persistent bool
+		args       []string
+		wantList   bool
+	}{
+		{"no persistent session", false, []string{"--sessions", "--force"}, false},
+		{"dry run", true, []string{"--sessions", "--dry-run"}, false},
+		{"persistent session", true, []string{"--sessions", "--force"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", tt.persistent)
+			captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, tt.args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			if listed := strings.Contains(string(calls), " list "); listed != tt.wantList {
+				t.Errorf("listed containers = %v, want %v; calls:\n%s", listed, tt.wantList, calls)
+			}
+		})
+	}
+}
+
+func TestCleanCommand_DryRunMarksNothing(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
+	captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--all", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "config set") {
+		t.Errorf("--dry-run set a key:\n%s", calls)
+	}
+}
+
+func TestCleanCommand_SessionsWithoutIncus(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) exit 1 ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	sessionsDir := filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude")
+	writeSavedSession(t, sessionsDir, "s1", "coi-legacy-1", "/home/u/proj", true)
+	stderr := captureOutput(t, &os.Stderr, func() {
+		captureOutput(t, &os.Stdout, func() {
+			if err := executeArgs(t, "clean", "--sessions", "--force"); err != nil {
+				t.Errorf("coi clean --sessions without a container listing: %v", err)
+			}
+		})
+	})
+	if !strings.Contains(stderr, "Warning: could not list containers to keep persistent ones marked") {
+		t.Errorf("stderr lacks the warning:\n%s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "s1")); !os.IsNotExist(err) {
+		t.Errorf("saved session not deleted: %v", err)
+	}
+}
+
+func TestCleanCommand_PoolsFailWithoutListing(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"list ^coi-"*) exit 1 ;;
+`+cleanPoolsIncusCases)
+	var err error
+	captureOutput(t, &os.Stdout, func() {
+		err = executeWithProfiles(t, nil, noSudoConfig, "clean", "--pools", "--sessions", "--force")
+	})
+	if err == nil || !strings.Contains(err.Error(), "failed to list containers") {
+		t.Errorf("coi clean --pools --sessions = %v, want the listing error", err)
+	}
+	if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "delete") {
+		t.Errorf("deleted without knowing which containers are persistent:\n%s", calls)
+	}
+}
+
+func TestCleanCommand_OnlyPersistentStopped(t *testing.T) {
+	for _, config := range []string{noSudoConfig, noSudoConfig + "[clean]\nstopped_older_than = \"7d\"\n"} {
+		logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '[{"name":"coi-pers-1","status":"Stopped","last_used_at":"2026-01-01T00:00:00Z","config":{"user.coi.persistent":"true"}}]' ;;
+`)
+		out := captureOutput(t, &os.Stdout, func() {
+			if err := executeWithProfiles(t, nil, config, "clean", "--force"); err != nil {
+				t.Error(err)
+			}
+		})
+		if !strings.Contains(out, "  (no stopped containers to delete)\nKept 1 stopped persistent container(s); add --include-persistent to delete them.\n") {
+			t.Errorf("output lacks the kept line:\n%s", out)
+		}
+		if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "delete") {
+			t.Errorf("a persistent container was deleted:\n%s", calls)
+		}
+	}
+}
+
+// cleanPoolsIncusCases answers with a stopped persistent, a stopped
+// ephemeral container and one created before coi set the persistence key
+// (persistent by its saved session), all with root disks in pool "old",
+// which no profile references.
+const cleanPoolsIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[` +
+	`{"name":"coi-pers-1","status":"Stopped","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-eph-1","status":"Stopped","config":{"user.coi.persistent":"false"},"expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-legacy-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}` +
+	`]' ;;
+`
+
+func TestCleanCommand_PoolsKeepPersistent(t *testing.T) {
+	tests := []struct {
+		args        []string
+		wantDeleted []string
+		wantLines   []string
+	}{
+		{
+			args:        []string{"--pools", "--force"},
+			wantDeleted: []string{"coi-eph-1"},
+			wantLines:   []string{"    - coi-eph-1\n", "Kept 2 persistent container(s) in unreferenced pools; add --include-persistent to delete them.\n"},
+		},
+		{
+			args:        []string{"--all", "--force"},
+			wantDeleted: []string{"coi-eph-1"},
+			wantLines:   []string{"Kept 2 stopped persistent container(s)", "Kept 2 persistent container(s) in unreferenced pools"},
+		},
+		{
+			args:        []string{"--pools", "--sessions", "--force"},
+			wantDeleted: []string{"coi-eph-1"},
+			wantLines:   []string{"Kept 2 persistent container(s) in unreferenced pools"},
+		},
+		{
+			args:        []string{"--pools", "--force", "--include-persistent"},
+			wantDeleted: []string{"coi-pers-1", "coi-eph-1", "coi-legacy-1"},
+			wantLines:   []string{"    - coi-pers-1 (persistent)\n", "    - coi-eph-1\n", "    - coi-legacy-1 (persistent)\n"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", cleanPoolsIncusCases)
+			setupProfilesHome(t, nil, noSudoConfig)
+			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, tt.args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			// The stopped-container step runs first: count the pools step only.
+			_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+			deleted := deletedContainers(poolCalls)
+			if !slices.Equal(deleted, tt.wantDeleted) {
+				t.Errorf("deleted %v, want %v; calls:\n%s", deleted, tt.wantDeleted, calls)
+			}
+			before, _, _ := strings.Cut(string(calls), "storage list")
+			if n := strings.Count(before, " list ^coi- --format=json"); n != 1 {
+				t.Errorf("%d coi container listings before the pools step, want 1; calls:\n%s", n, calls)
+			}
+			for _, want := range tt.wantLines {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+func TestCleanCommand_PoolsOnlyPersistent(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"old"}]' ;;
+  *"list "*"--format=json"*) echo '[{"name":"coi-pers-1","status":"Running","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}}]' ;;
+`)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "  (no Coi containers to delete in unreferenced pools)\nKept 1 persistent container(s) in unreferenced pools; add --include-persistent to delete them.\n") {
+		t.Errorf("output lacks the kept line:\n%s", out)
+	}
+	if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "delete") || strings.Contains(string(calls), "stop") {
+		t.Errorf("a persistent container was stopped or deleted:\n%s", calls)
 	}
 }
 
@@ -135,13 +462,7 @@ func TestCleanCommand_ForceDeletesOnlyOldStopped(t *testing.T) {
 		}
 	})
 	calls, _ := os.ReadFile(logPath)
-	var deleted []string
-	for _, line := range strings.Split(string(calls), "\n") {
-		f := strings.Fields(line)
-		if i := slices.Index(f, "delete"); i >= 0 && i+1 < len(f) {
-			deleted = append(deleted, f[i+1])
-		}
-	}
+	deleted := deletedContainers(string(calls))
 	if want := []string{"coi-old-1", "coi-never-1"}; !slices.Equal(deleted, want) {
 		t.Errorf("deleted %v, want %v; calls:\n%s", deleted, want, calls)
 	}

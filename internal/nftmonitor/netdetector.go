@@ -65,7 +65,7 @@ func (nd *NetworkDetector) Analyze(event *NetworkEvent) *ThreatEvent {
 	}
 
 	// 1. Private addresses (blocked by the firewall unless in open mode)
-	if nd.config.NetworkMode != config.NetworkModeOpen && config.IsPrivateNetworkIP(event.DstIP) && event.DstIP != nd.config.GatewayIP && !permitted() {
+	if !nd.config.NetworkMode.IsOpen() && config.IsPrivateNetworkIP(event.DstIP) && event.DstIP != nd.config.GatewayIP && !permitted() {
 		level, rejected := nd.rejectedLevel(event)
 		return &ThreatEvent{
 			Timestamp:   event.Timestamp,
