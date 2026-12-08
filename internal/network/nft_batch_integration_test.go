@@ -251,6 +251,10 @@ func TestTeardownRulesAtomically_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := runNFTScript(bridgeIsolationCmds(bridgeIsolationChain(name), dev)); err != nil {
+		t.Fatal(err)
+	}
+
 	m := NewManager(restrictedTestConfig(), logger.NewDiscard())
 	m.nft = NewNftManager(batchTestIP, "10.253.7.1")
 	if !m.teardownRulesAtomically(name) {
@@ -267,6 +271,9 @@ func TestTeardownRulesAtomically_Integration(t *testing.T) {
 	}
 	if v6, _ := runNFTCommand("list", "chain", "ip6", "coi", "forward"); strings.Contains(string(v6), ipv6BlockComment(name)) {
 		t.Errorf("legacy IPv6 rule left:\n%s", v6)
+	}
+	if br, err := runNFTCommand("list", "chain", "bridge", "coi", bridgeIsolationChain(name)); err == nil {
+		t.Errorf("bridge isolation chain left:\n%s", br)
 	}
 }
 

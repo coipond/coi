@@ -677,13 +677,21 @@ func RemoveIPv6BlockForContainer(containerName string) error {
 }
 
 // ListDropChainContainers returns the container names that own a coi6-<name>
-// or coi-boot-<name> chain in the netdev coi table, or a coi6-<name> rule
+// or coi-boot-<name> chain in the netdev coi table, a coi-iso-<name> chain in
+// the bridge coi table (bridge_isolation.go), or a coi6-<name> rule
 // older coi versions put in the ip6 coi forward chain. Used by orphan
 // detection to find drop chains whose containers are no longer running.
 func ListDropChainContainers() ([]string, error) {
 	var names []string
 	if output, err := runNFTCommand("list", "table", "netdev", "coi"); err == nil {
 		names = parseDropChainContainers(string(output))
+	}
+	if output, err := runNFTCommand("list", "table", "bridge", "coi"); err == nil {
+		for _, n := range parseBridgeIsolationContainers(string(output)) {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
 	}
 	if output, err := runNFTCommand("list", "chain", "ip6", "coi", "forward"); err == nil {
 		for _, n := range parseLegacyIP6RuleContainers(string(output)) {

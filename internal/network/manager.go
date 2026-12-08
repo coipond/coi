@@ -519,6 +519,13 @@ func (m *Manager) teardownRulesAtomically(containerName string) bool {
 	} else if !strings.Contains(err.Error(), "No such file or directory") {
 		return false
 	}
+	if br, err := runNFTCommand("list", "table", "bridge", "coi"); err == nil {
+		if chain := bridgeIsolationChain(containerName); strings.Contains(string(br), "chain "+chain+" {") {
+			cmds = append(cmds, []string{"delete", "chain", "bridge", "coi", chain})
+		}
+	} else if !strings.Contains(err.Error(), "No such file or directory") {
+		return false
+	}
 	if err := runNFTScript(cmds); err != nil {
 		return false
 	}
@@ -565,6 +572,13 @@ func (m *Manager) setupRestricted(ctx context.Context, containerName string) err
 	// the drop cannot be installed the boot block stays in place and setup aborts.
 	if err := ApplyIPv6BlockForContainer(containerName); err != nil {
 		return fmt.Errorf("failed to enforce IPv6 egress block: %w", err)
+	}
+
+	// Keep the container apart from every other port on its bridge, also one
+	// without port isolation (a container coi did not create): that traffic is
+	// switched at L2 and never meets the rules below. Fail closed.
+	if err := ApplyBridgeIsolation(containerName); err != nil {
+		return fmt.Errorf("failed to isolate the container on its bridge: %w", err)
 	}
 
 	// Create nft manager
@@ -678,6 +692,13 @@ func (m *Manager) setupAllowlist(ctx context.Context, containerName string) erro
 	// the drop cannot be installed the boot block stays in place and setup aborts.
 	if err := ApplyIPv6BlockForContainer(containerName); err != nil {
 		return fmt.Errorf("failed to enforce IPv6 egress block: %w", err)
+	}
+
+	// Keep the container apart from every other port on its bridge, also one
+	// without port isolation (a container coi did not create): that traffic is
+	// switched at L2 and never meets the rules below. Fail closed.
+	if err := ApplyBridgeIsolation(containerName); err != nil {
+		return fmt.Errorf("failed to isolate the container on its bridge: %w", err)
 	}
 
 	// Create nft manager
@@ -1065,6 +1086,10 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 	// restricted/allowlist modes, but safe to call for all modes).
 	if err := RemoveIPv6BlockForContainer(containerName); err != nil {
 		m.logger.Errorf("Warning: failed to remove IPv6 block rule for %s: %v", containerName, err)
+	}
+	// Likewise the bridge isolation chain.
+	if err := RemoveBridgeIsolation(containerName); err != nil {
+		m.logger.Errorf("Warning: failed to remove bridge isolation for %s: %v", containerName, err)
 	}
 
 	// Clean up any residual boot-block rule (idempotent — no-op if already removed
