@@ -50,7 +50,11 @@ func (tm *TimeoutMonitor) Start() {
 		return
 	}
 
-	tm.Logger.Printf("[limits] Container will auto-stop after %s", tm.MaxDuration)
+	if tm.AutoStop {
+		tm.Logger.Printf("[limits] Container will auto-stop after %s", tm.MaxDuration)
+	} else {
+		tm.Logger.Printf("[limits] Runtime limit is %s; auto_stop is disabled, the container will not be stopped", tm.MaxDuration)
+	}
 
 	go tm.run()
 }

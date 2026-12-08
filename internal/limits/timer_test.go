@@ -164,3 +164,29 @@ func TestRecordStopReason_LogsOnlyRealFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestStart_LogsWhetherTheContainerWillBeStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		autoStop bool
+		want     string
+		notWant  string
+	}{
+		{"auto_stop on", true, "[limits] Container will auto-stop after 1h0m0s", "auto_stop is disabled"},
+		{"auto_stop off", false, "[limits] Runtime limit is 1h0m0s; auto_stop is disabled, the container will not be stopped", "will auto-stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := logger.New("c1", t.TempDir())
+			tm := NewTimeoutMonitor(context.Background(), "c1", time.Hour, tc.autoStop, false, "", log)
+
+			tm.Start()
+			tm.Stop()
+			_ = log.Close()
+
+			b, _ := os.ReadFile(log.OutPath())
+			if !strings.Contains(string(b), tc.want) || strings.Contains(string(b), tc.notWant) {
+				t.Errorf("log = %q, want %q and no %q", b, tc.want, tc.notWant)
+			}
+		})
+	}
+}

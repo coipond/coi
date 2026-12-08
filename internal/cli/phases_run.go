@@ -729,7 +729,8 @@ func (a *App) runCommandPhase(args []string, s *runState) session.Phase {
 
 // startRunTimeoutMonitor starts the [limits.runtime] max_duration monitor for a
 // run container, or returns nil when no max_duration is configured. Shared by
-// the command and prompt run phases. Call Stop() on the result when done.
+// the command and prompt run phases. Call Stop() on the result when done. The
+// monitor logs to stderr, so a run stopped at max_duration says so.
 func (a *App) startRunTimeoutMonitor(ctx context.Context, containerName string) *limits.TimeoutMonitor {
 	if a.cfg.Limits.Runtime.MaxDuration == "" {
 		return nil
@@ -740,7 +741,7 @@ func (a *App) startRunTimeoutMonitor(ctx context.Context, containerName string) 
 		autoStop = true
 	}
 	stopGraceful := config.BoolVal(a.cfg.Limits.Runtime.StopGraceful)
-	mon := limits.NewTimeoutMonitor(ctx, containerName, maxDur, autoStop, stopGraceful, a.cfg.Incus.Project, logger.NewDiscard())
+	mon := limits.NewTimeoutMonitor(ctx, containerName, maxDur, autoStop, stopGraceful, a.cfg.Incus.Project, logger.NewStderr())
 	mon.Start()
 	return mon
 }
