@@ -92,8 +92,10 @@ func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 		name, mode, container, status string
 		fail                          bool
 		wantSet                       bool
+		listFails                     bool
 		wantErr                       string
 	}{
+		{name: "restricted status unreadable", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", listFails: true, wantErr: "exit status 1"},
 		{name: "restricted stopped", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", wantSet: true},
 		{name: "allowlist stopped", mode: "allowlist", container: "coi-abc12345-1", status: "STOPPED", wantSet: true},
 		{name: "restricted keys fail", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", fail: true, wantErr: "NIC anti-spoofing"},
@@ -103,7 +105,12 @@ func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \""+tc.mode+"\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
-			logPath := fakeIncusCases(t, tc.container, nicBareConfig, tc.status, nicDeviceCases(t, tc.fail))
+			cases := nicDeviceCases(t, tc.fail)
+			if tc.listFails {
+				cases = `  *"list "*"--columns=ns"*) exit 1 ;;
+` + cases
+			}
+			logPath := fakeIncusCases(t, tc.container, nicBareConfig, tc.status, cases)
 
 			var err error
 			_ = captureOutput(t, &os.Stderr, func() {
@@ -121,8 +128,49 @@ func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 			if tc.wantSet != (write >= 0) || start < 0 || write > start {
 				t.Errorf("want keys set=%v before the start; calls:\n%s", tc.wantSet, log)
 			}
-			if lists := strings.Count(log[:max(start, 0)], "--columns=ns"); tc.mode == "open" && lists != 1 {
-				t.Errorf("open mode: want only the start's status read before the start, got %d; calls:\n%s", lists, log)
+			if lists := strings.Count(log[:max(start, 0)], "--columns=ns"); lists != 1 {
+				t.Errorf("want one status read before the start, got %d; calls:\n%s", lists, log)
+			}
+		})
+	}
+}
+
+// coi container start reads the container's status once and skips the UID
+// mapping heal of a running container, or one whose status it cannot read.
+func TestContainerStart_UIDHealUsesStatusRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		listFails    bool
+		wantHeal     bool
+	}{
+		{name: "stopped", status: "STOPPED", wantHeal: true},
+		{name: "running", status: "RUNNING"},
+		{name: "status unreadable", status: "STOPPED", listFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+			cfg := "config: {}\ndevices:\n  workspace:\n    type: disk\n    source: " + t.TempDir() + "\n    path: /workspace\n    shift: \"true\"\n"
+			cases := ""
+			if tc.listFails {
+				cases = `  *"list "*"--columns=ns"*) exit 1 ;;
+`
+			}
+			logPath := fakeIncusCases(t, "coi-abc12345-2", cfg, tc.status, cases)
+
+			_ = captureOutput(t, &os.Stderr, func() {
+				_ = executeArgs(t, "container", "start", "coi-abc12345-2")
+			})
+			b, _ := os.ReadFile(logPath)
+			log := string(b)
+			start := callIndex(log, "start coi-abc12345-2")
+			if start < 0 {
+				t.Fatalf("want a start; calls:\n%s", log)
+			}
+			if heal := strings.Contains(log[:start], "config device show coi-abc12345-2"); heal != tc.wantHeal {
+				t.Errorf("heal = %v, want %v; calls:\n%s", heal, tc.wantHeal, log)
+			}
+			if lists := strings.Count(log[:start], "--columns=ns"); lists != 1 {
+				t.Errorf("want one status read before the start, got %d; calls:\n%s", lists, log)
 			}
 		})
 	}

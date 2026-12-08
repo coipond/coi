@@ -96,11 +96,14 @@ var containerStartCmd = &cobra.Command{
 		if app.cfg != nil {
 			disableShift = app.cfg.Incus.DisableShift
 		}
-		session.ResolveStartUIDMapping(name, disableShift, func(msg string) {
+		status, listed, statusErr := container.ListedStatus(name)
+		running := statusErr != nil || listed && container.StatusIsRunning(status)
+		session.ResolveStartUIDMapping(name, running, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
 		})
 
-		if err := app.reconcileNICSecurityBeforeStart(name); err != nil {
+		stopped := listed && container.StatusIsStopped(status)
+		if err := app.reconcileNICSecurityBeforeStart(name, stopped, statusErr); err != nil {
 			return err
 		}
 
@@ -193,16 +196,16 @@ func (a *App) enableNICSecurityBeforeBoot(name string) error {
 // coi container lacks before `coi container start` boots it in
 // restricted/allowlist mode, and fails closed when they cannot be set. Only a
 // stopped container is changed: setting port_isolation re-plugs a running
-// one's eth0, and Incus refuses to start it anyway.
-func (a *App) reconcileNICSecurityBeforeStart(name string) error {
+// one's eth0, and Incus refuses to start it anyway. stopped and statusErr are
+// the caller's read of the container's state.
+func (a *App) reconcileNICSecurityBeforeStart(name string, stopped bool, statusErr error) error {
 	if a.cfg == nil || !isCoiContainerName(name) || !session.NICSecurityRequired(a.cfg.Network.Mode) {
 		return nil
 	}
-	status, listed, err := container.ListedStatus(name)
-	if err != nil {
-		return err
+	if statusErr != nil {
+		return statusErr
 	}
-	if !listed || !container.StatusIsStopped(status) {
+	if !stopped {
 		return nil
 	}
 	return session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
