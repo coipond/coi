@@ -25,13 +25,6 @@ func fakePauseIncus(t *testing.T, arms ...string) (logPath string) {
 	return logPath
 }
 
-// fakeCasesIncus is fakePauseIncus with the arms as one block of `case`
-// clauses.
-func fakeCasesIncus(t *testing.T, cases string) (logPath string) {
-	t.Helper()
-	return fakePauseIncus(t, cases)
-}
-
 func TestResponder_PauseRecordsMonitorReason(t *testing.T) {
 	logPath := fakePauseIncus(t)
 	r := NewResponder("c1", true, false, nil, nil)
@@ -80,7 +73,7 @@ func fakeFreezableIncus(t *testing.T) (logPath string, setState func(string)) {
 		}
 	}
 	setState("RUNNING")
-	logPath = fakeCasesIncus(t, `  *"list "*) echo "c1,$(cat `+state+`)" ;;
+	logPath = fakePauseIncus(t, `  *"list "*) echo "c1,$(cat `+state+`)" ;;
   *"pause c1")
     if [ "$(cat `+state+`)" = FROZEN ]; then echo "Error: The instance is already frozen" >&2; exit 1; fi
     echo FROZEN > `+state+` ;;
@@ -146,7 +139,7 @@ func TestResponder_PausesAgainAfterUnfreeze(t *testing.T) {
 }
 
 func TestResponder_FailedStatusLookupStillPauses(t *testing.T) {
-	logPath := fakeCasesIncus(t, "  *\"list \"*) echo \"Error: daemon unreachable\" >&2; exit 1 ;;\n")
+	logPath := fakePauseIncus(t, "  *\"list \"*) echo \"Error: daemon unreachable\" >&2; exit 1 ;;\n")
 	r := NewResponder("c1", true, false, nil, nil)
 
 	if err := r.Handle(context.Background(), ThreatEvent{Level: ThreatLevelHigh, Title: "x"}); err != nil {
