@@ -9,31 +9,6 @@ import (
 	"github.com/coipond/coi/internal/tool"
 )
 
-// writeRawSessionMetadata writes body as the metadata.json of session id
-// under sessionsDir.
-func writeRawSessionMetadata(t *testing.T, sessionsDir, id, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(sessionsDir, id), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessionsDir, id, "metadata.json"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// writeSessionSavedAt writes the metadata of session id under sessionsDir,
-// naming containerName and saved at savedAt.
-func writeSessionSavedAt(t *testing.T, sessionsDir, id, containerName, savedAt string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(sessionsDir, id), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	m := SessionMetadata{SessionID: id, ContainerName: containerName, SavedAt: savedAt}
-	if err := saveMetadata(filepath.Join(sessionsDir, id, "metadata.json"), m); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // waitForSecondStart returns early in a wall-clock second, so the saves
 // that follow share it.
 func waitForSecondStart(t *testing.T) {
@@ -63,9 +38,7 @@ func TestListSavedSessions_SkipsEntriesWithoutMetadataFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "metadata-dir", "metadata.json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "stray-file"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(dir, "stray-file"), "x")
 
 	got, err := ListSavedSessions(dir)
 	if err != nil || len(got) != 1 || got[0] != "good" {
@@ -90,9 +63,9 @@ func TestGetLatestSession_MissingOrEmptyDir(t *testing.T) {
 func TestGetLatestSession_SkipsInvalidMetadata(t *testing.T) {
 	dir := t.TempDir()
 	writeSessionSavedAt(t, dir, "ok", "coi-abcdef12-1", "2026-01-01T00:00:00Z")
-	writeRawSessionMetadata(t, dir, "corrupt", `{"session_id":"corrupt","saved_at":"2027-`)
-	writeRawSessionMetadata(t, dir, "empty", ``)
-	writeRawSessionMetadata(t, dir, "no-id", `{"saved_at":"2028-01-01T00:00:00Z"}`)
+	writeFile(t, filepath.Join(dir, "corrupt", "metadata.json"), `{"session_id":"corrupt","saved_at":"2027-`)
+	writeFile(t, filepath.Join(dir, "empty", "metadata.json"), ``)
+	writeFile(t, filepath.Join(dir, "no-id", "metadata.json"), `{"saved_at":"2028-01-01T00:00:00Z"}`)
 	writeSessionSavedAt(t, dir, "bad-time", "coi-abcdef12-1", "2028-01-01 00:00:00")
 	writeSessionSavedAt(t, dir, "no-time", "coi-abcdef12-1", "")
 
@@ -104,7 +77,7 @@ func TestGetLatestSession_SkipsInvalidMetadata(t *testing.T) {
 
 func TestGetLatestSession_AllInvalid(t *testing.T) {
 	dir := t.TempDir()
-	writeRawSessionMetadata(t, dir, "corrupt", `{`)
+	writeFile(t, filepath.Join(dir, "corrupt", "metadata.json"), `{`)
 	writeSessionSavedAt(t, dir, "bad-time", "coi-abcdef12-1", "2028-01-01 00:00:00")
 	if _, err := GetLatestSession(dir); err == nil || err.Error() != "no valid sessions found" {
 		t.Fatalf("GetLatestSession() error = %v, want %q", err, "no valid sessions found")
