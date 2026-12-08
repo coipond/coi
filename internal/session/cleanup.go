@@ -689,6 +689,16 @@ func getCurrentTime() string {
 	return time.Now().Format(time.RFC3339Nano)
 }
 
+// DisplaySavedAt returns savedAt at whole seconds, as coi prints saved_at;
+// a value it cannot parse is returned as is.
+func DisplaySavedAt(savedAt string) string {
+	t, err := time.Parse(time.RFC3339, savedAt)
+	if err != nil {
+		return savedAt
+	}
+	return t.Format(time.RFC3339)
+}
+
 // SaveMetadataEarly saves session metadata at session start so coi list can show correct status
 func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, persistent bool, profileName string, profileFromDefault bool) error {
 	// Create session directory if it doesn't exist

@@ -241,3 +241,18 @@ func TestSaveMetadataEarly_Overwrites(t *testing.T) {
 		t.Errorf("after overwrite: got %+v, want not persistent, no profile", *out)
 	}
 }
+
+func TestDisplaySavedAt(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{in: "2026-03-29T09:00:00.123456789Z", want: "2026-03-29T09:00:00Z"},
+		{in: "2026-03-29T09:00:00.5+02:00", want: "2026-03-29T09:00:00+02:00"},
+		{in: "2026-03-29T09:00:00Z", want: "2026-03-29T09:00:00Z"},
+		{in: "2026-03-29 09:00:00", want: "2026-03-29 09:00:00"},
+		{in: "", want: ""},
+	}
+	for _, tt := range tests {
+		if got := DisplaySavedAt(tt.in); got != tt.want {
+			t.Errorf("DisplaySavedAt(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

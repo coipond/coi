@@ -410,7 +410,7 @@ func listSavedSessions(sessionsDir string, toolInstance tool.Tool) ([]SessionInf
 		if data, err := os.ReadFile(metadataPath); err == nil {
 			var metadata session.SessionMetadata
 			if err := json.Unmarshal(data, &metadata); err == nil {
-				savedAt = metadata.SavedAt
+				savedAt = session.DisplaySavedAt(metadata.SavedAt)
 				workspace = metadata.Workspace
 			}
 		}

@@ -199,6 +199,22 @@ func TestGetLatestSessionForWorkspace_NamedBeatsNewerLegacy(t *testing.T) {
 	}
 }
 
+func TestGetLatestSessionForWorkspace_NewestLegacyWins(t *testing.T) {
+	ws := "/tmp/ws-legacy"
+	for _, order := range [][2]string{{"aa-older", "zz-newer"}, {"zz-older", "aa-newer"}} {
+		older, newer := order[0], order[1]
+		t.Run(older+"_then_"+newer, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSessionSavedAt(t, dir, older, ContainerName(ws, "", 1), "2026-01-01T00:00:00.1Z")
+			writeSessionSavedAt(t, dir, newer, ContainerName(ws, "", 2), "2026-01-01T00:00:00.2Z")
+
+			if got, err := GetLatestSessionForWorkspace(dir, ws, "proj"); err != nil || got != newer {
+				t.Errorf("GetLatestSessionForWorkspace() = %q, %v; want %q", got, err, newer)
+			}
+		})
+	}
+}
+
 func TestGetLatestSessionForWorkspace_OtherToolsDirIsSeparate(t *testing.T) {
 	base := t.TempDir()
 	ws := "/tmp/ws-tools"
