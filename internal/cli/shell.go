@@ -868,23 +868,9 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	// independently-resolved snapshot. Without this the monitor and firewall
 	// resolve rotating frontends separately and drift, so a connection the firewall
 	// permits (and the container reached via /etc/hosts) looks unauthorized to the
-	// monitor and — under auto_pause_on_high — pauses the container mid-task. The
-	// static allowedCIDRs stay as the fallback (unresolvable IP / unreadable set).
-	var allowedCIDRsProvider func() []string
-	if cfg.Network.Mode == config.NetworkModeAllowlist {
-		if ip, ipErr := network.GetContainerIP(containerName); ipErr == nil && ip != "" {
-			allowedCIDRsProvider = func() []string {
-				cidrs, err := network.CurrentAllowlistCIDRs(ip)
-				if err != nil {
-					return nil // read failed — collector falls back to the static snapshot
-				}
-				return cidrs
-			}
-		}
-	}
-
+	// monitor and — under auto_pause_on_high — pauses the container mid-task.
 	daemonCfg := monitorDaemonConfig(cfg, containerName, workspacePath, auditLogPath, allowedCIDRs, permitted, permitsReady, portPermitted)
-	daemonCfg.AllowedCIDRsProvider = allowedCIDRsProvider
+	daemonCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(cfg, containerName, network.GetContainerIP)
 	daemonCfg.OnThreat = func(threat monitor.ThreatEvent) {
 		log.Printf("[monitor] threat detected: %s severity=%s", threat.Title, threat.Level)
 	}

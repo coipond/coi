@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coipond/coi/internal/alias"
@@ -87,23 +88,9 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "Monitoring container: %s\n", containerName)
 
-	// Get allowed CIDRs from network config
-	allowedCIDRs := []string{}
-	if a.cfg.Network.Mode == config.NetworkModeAllowlist {
-		// Convert allowed domains to CIDRs (simplified - in full implementation would resolve)
-		// For now, just pass empty list
-		allowedCIDRs = []string{}
-	}
-
-	var permitted monitor.PermittedDestinationFunc
-	var permitsReady <-chan struct{}
-	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
-		pctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		permitted, permitsReady = monitorPermitted(pctx, permits, monitorWatch > 0)
-	}
-
-	collector := newMonitorCollector(containerName, allowedCIDRs, permitted, permitsReady)
+	collectorCfg, stopPermits := a.monitorCollectorConfig(ctx, containerName, monitorWatch > 0, monitorContainerIP)
+	defer stopPermits()
+	collector := monitor.NewDaemonCollector(collectorCfg)
 	detector := newMonitorDetector(a.cfg)
 
 	// Watch mode or one-shot
@@ -161,14 +148,29 @@ func monitorContainerIP(containerName string) (string, error) {
 	return network.GetContainerIPWithRetries(containerName, 1)
 }
 
-// newMonitorCollector builds the collector of coi monitor. permitted (nil:
-// no verdict) marks the connections the firewall rejects; the first
-// collection waits for permitsReady (nil: no wait).
-func newMonitorCollector(containerName string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}) *monitor.Collector {
-	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
-	collector.SetPermittedDestination(permitted)
-	collector.SetPermittedDestinationReady(permitsReady)
-	return collector
+// monitorCollectorConfig builds the collector config of coi monitor from the
+// inputs the session monitor gets: network mode, gateway, allowlist CIDRs,
+// firewall permits and explicit port permits. getIP looks up the container's
+// IP, at most once. The returned stop ends the permits' background refreshes.
+func (a *App) monitorCollectorConfig(ctx context.Context, containerName string, watch bool, getIP func(string) (string, error)) (monitor.DaemonConfig, func()) {
+	ip := sync.OnceValues(func() (string, error) { return getIP(containerName) })
+	lookupIP := func(string) (string, error) { return ip() }
+
+	allowedCIDRs, policy, resolved := monitorAllowlist(a.cfg)
+	pctx, cancel := context.WithCancel(ctx)
+	var permitted monitor.PermittedDestinationFunc
+	var permitsReady <-chan struct{}
+	if permits := a.newEgressPermits(containerName, lookupIP); permits != nil {
+		permitted, permitsReady = monitorPermitted(pctx, permits, watch)
+	}
+	portPermitted, stopPortPermits := startExplicitPortPermits(pctx, containerName, a.cfg.Network.Hosts, policy, resolved)
+
+	collectorCfg := monitorDaemonConfig(a.cfg, containerName, "", "", allowedCIDRs, permitted, permitsReady, portPermitted)
+	collectorCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(a.cfg, containerName, lookupIP)
+	return collectorCfg, func() {
+		stopPortPermits()
+		cancel()
+	}
 }
 
 // newMonitorDetector builds the detector of coi monitor from cfg's
