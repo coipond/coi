@@ -37,6 +37,19 @@ func fakeCleanIncus(t *testing.T) string {
 `)
 }
 
+// deletedContainers returns the containers an incus call log deletes, in
+// order.
+func deletedContainers(calls string) []string {
+	var deleted []string
+	for _, line := range strings.Split(calls, "\n") {
+		f := strings.Fields(line)
+		if i := slices.Index(f, "delete"); i >= 0 && i+1 < len(f) {
+			deleted = append(deleted, f[i+1])
+		}
+	}
+	return deleted
+}
+
 func TestStoppedContainerNames(t *testing.T) {
 	fakeCleanIncus(t)
 	containers, err := listActiveContainers()
@@ -147,13 +160,7 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 				}
 			})
 			calls, _ := os.ReadFile(logPath)
-			var deleted []string
-			for _, line := range strings.Split(string(calls), "\n") {
-				f := strings.Fields(line)
-				if i := slices.Index(f, "delete"); i >= 0 && i+1 < len(f) {
-					deleted = append(deleted, f[i+1])
-				}
-			}
+			deleted := deletedContainers(string(calls))
 			if !slices.Equal(deleted, tt.wantDeleted) {
 				t.Errorf("deleted %v, want %v; calls:\n%s", deleted, tt.wantDeleted, calls)
 			}
@@ -357,13 +364,7 @@ func TestCleanCommand_PoolsKeepPersistent(t *testing.T) {
 			calls, _ := os.ReadFile(logPath)
 			// The stopped-container step runs first: count the pools step only.
 			_, poolCalls, _ := strings.Cut(string(calls), "storage list")
-			var deleted []string
-			for _, line := range strings.Split(poolCalls, "\n") {
-				f := strings.Fields(line)
-				if i := slices.Index(f, "delete"); i >= 0 && i+1 < len(f) {
-					deleted = append(deleted, f[i+1])
-				}
-			}
+			deleted := deletedContainers(poolCalls)
 			if !slices.Equal(deleted, tt.wantDeleted) {
 				t.Errorf("deleted %v, want %v; calls:\n%s", deleted, tt.wantDeleted, calls)
 			}
@@ -461,13 +462,7 @@ func TestCleanCommand_ForceDeletesOnlyOldStopped(t *testing.T) {
 		}
 	})
 	calls, _ := os.ReadFile(logPath)
-	var deleted []string
-	for _, line := range strings.Split(string(calls), "\n") {
-		f := strings.Fields(line)
-		if i := slices.Index(f, "delete"); i >= 0 && i+1 < len(f) {
-			deleted = append(deleted, f[i+1])
-		}
-	}
+	deleted := deletedContainers(string(calls))
 	if want := []string{"coi-old-1", "coi-never-1"}; !slices.Equal(deleted, want) {
 		t.Errorf("deleted %v, want %v; calls:\n%s", deleted, want, calls)
 	}

@@ -106,7 +106,7 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	sessionsDirs := session.AllSessionsDirs(baseDir, toolInstance)
 	cleaned := 0
 
-	cleanStopped := cleanAll || !cleanSessions
+	cleanStoppedStep := cleanAll || !cleanSessions
 	cleanPoolsStep := cleanAll || cleanPools
 	cleanSessionsStep := cleanAll || cleanSessions
 
@@ -116,10 +116,10 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	// and works without it.
 	var containers []ContainerInfo
 	var persistent map[string]bool
-	if cleanStopped || cleanPoolsStep || (!cleanDryRun && hasPersistentSession(sessionsDir)) {
+	if cleanStoppedStep || cleanPoolsStep || (!cleanDryRun && hasPersistentSession(sessionsDir)) {
 		containers, err = listActiveContainers()
 		switch {
-		case err != nil && (cleanStopped || cleanPoolsStep):
+		case err != nil && (cleanStoppedStep || cleanPoolsStep):
 			return fmt.Errorf("failed to list containers: %w", err)
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "Warning: could not list containers to keep persistent ones marked: %v\n", err)
@@ -131,7 +131,7 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Clean stopped containers
-	if cleanStopped {
+	if cleanStoppedStep {
 		retention := a.cleanRetention(cmd)
 		olderThan, err := retention.StoppedOlderThanDuration()
 		if err != nil {
@@ -227,8 +227,8 @@ func (a *App) cleanRetention(cmd *cobra.Command) config.CleanConfig {
 
 // cleanStoppedContainers removes the stopped containers among containers last
 // used more than olderThan ago (0: all stopped containers); limit is the
-// configured value, for messages. Those persistent marks are kept unless
-// --include-persistent.
+// configured value, for messages. Containers that persistent maps to true
+// are kept unless --include-persistent.
 // Returns (count cleaned, was cancelled, error).
 func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration, limit string) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
@@ -527,8 +527,8 @@ func doCleanOrphanedResources(orphans *cleanup.OrphanedResources) int {
 
 // cleanUnreferencedPools detects Coi containers in storage pools that are not
 // referenced by any profile loaded in the current context, and offers to remove
-// the containers. The pool itself is never deleted. Containers persistent
-// maps as true are kept unless --include-persistent.
+// the containers. The pool itself is never deleted. Containers that
+// persistent maps to true are kept unless --include-persistent.
 //
 // "Coi containers" are identified by name prefix (the configured container
 // prefix, default "coi-") AND verified via the container's expanded_devices
