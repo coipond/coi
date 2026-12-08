@@ -692,7 +692,7 @@ type NetworkConfig struct {
 //
 // Ports optionally scopes the firewall reachability of this host to specific
 // TCP/UDP destination ports (e.g. [443]) — the same per-destination cap Phase 3
-// gives allowed_domains, so you can open a single LAN service (redmine:443)
+// gives allowed_domains, so you can open a single LAN service (git:443)
 // without widening the rest of egress. Empty inherits the global allowed_ports
 // (else all ports). Applied in restricted and allowlist mode; ignored in open
 // mode, which blocks nothing. A private host in allowlist mode requires a port

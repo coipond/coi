@@ -102,7 +102,7 @@
 # a public IP to the firewall set; metadata IPs are refused).
 # Add an optional per-entry `ports` to reach that host on specific ports only —
 # empty inherits allowed_ports (else all ports). This is what opens ONE LAN
-# service (e.g. redmine:443): in restricted mode alongside open internet, in
+# service (e.g. git:443): in restricted mode alongside open internet, in
 # allowlist mode alongside only allowed_domains. In allowlist mode a private IP
 # needs ports (or allowed_ports), and 53/853 are refused (allowlist blocks all DNS).
 # Trusted-scope only — ignored from a project ./.coi/config.toml. Add on the fly
@@ -112,13 +112,13 @@
 # hostnames = ["db.internal", "cache.internal"]
 # ports     = [443]        # optional: reach this host on 443 only
 #
-# Example — "internet open, LAN only redmine:443, Pi-hole resolves":
+# Example — "internet open, LAN only git:443, Pi-hole resolves":
 # [network]
 # mode        = "restricted"
 # dns_servers = ["192.168.1.2"]     # your Pi-hole
 # [[network.hosts]]
 # ip        = "192.168.1.50"
-# hostnames = ["redmine.susanoo.pl"]
+# hostnames = ["git.example.com"]
 # ports     = [443]
 
 [tool]

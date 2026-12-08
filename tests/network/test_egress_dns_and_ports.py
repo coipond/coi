@@ -315,9 +315,9 @@ def test_restricted_host_entry_per_entry_ports_decouple(
 ):
     """Phase 4: a [[network.hosts]] entry with its OWN ports scopes just that host
     while the internet stays wide open — the decoupling the global allowed_ports
-    can't do. This is the "internet open, on the LAN only redmine:443" posture.
+    can't do. This is the "internet open, on the LAN only git:443" posture.
 
-    restricted + NO allowed_ports + a redmine-style entry with ports=[443]:
+    restricted + NO allowed_ports + a LAN-service entry with ports=[443]:
       - the LAN host's targeted allow is scoped to 443 (has a dport match), AND
       - the container still has a blanket internet accept (no daddr, no dport),
         proving per-entry ports did NOT cap the internet."""
@@ -327,7 +327,7 @@ def test_restricted_host_entry_per_entry_ports_decouple(
         'mode = "restricted"\n\n'
         "[[network.hosts]]\n"
         f'ip = "{host_ip}"\n'
-        'hostnames = ["redmine.susanoo.pl"]\n'
+        'hostnames = ["git.example.com"]\n'
         "ports = [443]\n"
     )
     name = _start_firewalled_shell(coi_binary, workspace_dir, env)
@@ -357,7 +357,7 @@ def test_restricted_host_entry_per_entry_ports_decouple(
 def test_allowlist_private_host_entry_scoped(coi_binary, workspace_dir, cleanup_containers):
     """allowlist + a private [[network.hosts]] entry with ports=[443] and NO
     allow_local_network_access: "only GitHub/Anthropic, and on the LAN only
-    redmine:443". The host gets a targeted accept scoped to 443 that sits AHEAD of
+    git:443". The host gets a targeted accept scoped to 443 that sits AHEAD of
     the RFC1918 reject (else it would be dead), and the rest of the LAN is NOT
     opened (no RFC1918 accept)."""
     host_ip = "192.168.77.20"
@@ -367,7 +367,7 @@ def test_allowlist_private_host_entry_scoped(coi_binary, workspace_dir, cleanup_
         'allowed_domains = ["1.1.1.1/32"]\n\n'
         "[[network.hosts]]\n"
         f'ip = "{host_ip}"\n'
-        'hostnames = ["redmine.susanoo.pl"]\n'
+        'hostnames = ["git.example.com"]\n'
         "ports = [443]\n"
     )
     name = _start_firewalled_shell(coi_binary, workspace_dir, env)
@@ -394,32 +394,32 @@ def test_allowlist_private_host_entry_scoped(coi_binary, workspace_dir, cleanup_
 
 def _allowlist_with_lan_host(host_ip, ports="[443]"):
     """Trusted allowlist config: one public allowlist entry plus a LAN
-    [[network.hosts]] entry (redmine.lan) — "only these internet hosts, and on the
-    LAN only redmine"."""
+    [[network.hosts]] entry (git.lan) — "only these internet hosts, and on the
+    LAN only git"."""
     return write_trusted_coi_config(
         "[network]\n"
         'mode = "allowlist"\n'
         'allowed_domains = ["1.1.1.1/32"]\n\n'
         "[[network.hosts]]\n"
         f'ip = "{host_ip}"\n'
-        'hostnames = ["redmine.lan"]\n'
+        'hostnames = ["git.lan"]\n'
         f"ports = {ports}\n"
     )
 
 
 def test_allowlist_lan_host_real_traffic(coi_binary, workspace_dir, cleanup_containers):
     """Real traffic through a fake LAN (a netns behind the host's FORWARD path):
-    allowlist + redmine.lan -> <lan>.20 with ports=[443] reaches exactly that
+    allowlist + git.lan -> <lan>.20 with ports=[443] reaches exactly that
     service, BY NAME. Each block is paired with an allowed connection to the same
     host or port, so it can't pass because the target is simply down."""
-    with fake_lan("192.168.201") as (redmine, other):
-        name = _start_firewalled_shell(coi_binary, workspace_dir, _allowlist_with_lan_host(redmine))
+    with fake_lan("192.168.201") as (git_ip, other):
+        name = _start_firewalled_shell(coi_binary, workspace_dir, _allowlist_with_lan_host(git_ip))
 
-        assert _can_connect(coi_binary, name, "redmine.lan", 443), (
-            "redmine.lan:443 must be reachable by name (/etc/hosts + targeted accept)"
+        assert _can_connect(coi_binary, name, "git.lan", 443), (
+            "git.lan:443 must be reachable by name (/etc/hosts + targeted accept)"
         )
-        assert _can_connect(coi_binary, name, redmine, 443)
-        assert not _can_connect(coi_binary, name, redmine, 8080), (
+        assert _can_connect(coi_binary, name, git_ip, 443)
+        assert not _can_connect(coi_binary, name, git_ip, 8080), (
             "the LAN host must be reachable on its listed ports only"
         )
         assert not _can_connect(coi_binary, name, other, 443), (
@@ -431,13 +431,13 @@ def test_allowlist_lan_unreachable_without_host_entry(
     coi_binary, workspace_dir, cleanup_containers
 ):
     """Control for the test above: the same fake LAN with NO host entry is fully
-    blocked in allowlist mode, so it is the entry that opens redmine:443."""
-    with fake_lan("192.168.202") as (redmine, _other):
+    blocked in allowlist mode, so it is the entry that opens git:443."""
+    with fake_lan("192.168.202") as (git_ip, _other):
         env = write_trusted_coi_config(
             '[network]\nmode = "allowlist"\nallowed_domains = ["1.1.1.1/32"]\n'
         )
         name = _start_firewalled_shell(coi_binary, workspace_dir, env)
-        assert not _can_connect(coi_binary, name, redmine, 443), (
+        assert not _can_connect(coi_binary, name, git_ip, 443), (
             "allowlist mode must block the LAN when no host entry opens it"
         )
 
@@ -446,23 +446,23 @@ def test_coi_hosts_add_opens_lan_host_in_allowlist(coi_binary, workspace_dir, cl
     """`coi hosts add --ports 443` on a RUNNING allowlist container opens just that
     LAN service; adding a LAN host without a port scope is refused and opens
     nothing."""
-    with fake_lan("192.168.203") as (redmine, other):
+    with fake_lan("192.168.203") as (git_ip, other):
         env = write_trusted_coi_config(
             '[network]\nmode = "allowlist"\nallowed_domains = ["1.1.1.1/32"]\n'
         )
         name = _start_firewalled_shell(coi_binary, workspace_dir, env)
-        assert not _can_connect(coi_binary, name, redmine, 443)
+        assert not _can_connect(coi_binary, name, git_ip, 443)
 
         added = subprocess.run(
-            [coi_binary, "hosts", "add", name, redmine, "redmine.lan", "--ports", "443"],
+            [coi_binary, "hosts", "add", name, git_ip, "git.lan", "--ports", "443"],
             capture_output=True,
             text=True,
             timeout=60,
             env=env,
         )
         assert added.returncode == 0, f"coi hosts add should succeed: {added.stderr}"
-        assert _can_connect(coi_binary, name, "redmine.lan", 443)
-        assert not _can_connect(coi_binary, name, redmine, 8080)
+        assert _can_connect(coi_binary, name, "git.lan", 443)
+        assert not _can_connect(coi_binary, name, git_ip, 8080)
 
         refused = subprocess.run(
             [coi_binary, "hosts", "add", name, other, "other.lan"],
@@ -504,7 +504,7 @@ def test_allowlist_private_host_entry_requires_ports(coi_binary, workspace_dir, 
         'allowed_domains = ["1.1.1.1/32"]\n\n'
         "[[network.hosts]]\n"
         'ip = "192.168.77.20"\n'
-        'hostnames = ["redmine.susanoo.pl"]\n'
+        'hostnames = ["git.example.com"]\n'
     )
     _run_fails_closed(coi_binary, workspace_dir, env, "explicit ports")
 

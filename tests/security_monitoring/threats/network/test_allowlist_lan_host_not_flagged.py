@@ -3,7 +3,7 @@ treats the configured LAN service as a private-network threat, nor a permitted
 port on it as a C2 port, while traffic outside the permit is still flagged.
 
 Tests that:
-- redmine.lan:443 and redmine.lan:8080 (8080 is a suspicious port, permitted
+- git.lan:443 and git.lan:8080 (8080 is a suspicious port, permitted
   explicitly by the entry's ports) raise no threat in either monitor;
 - the same host on a suspicious port it has no permit for (4444) is flagged;
 - a LAN host without an entry is flagged on 8080;
@@ -50,7 +50,7 @@ def _nft_threat(ip, port):
 
 def test_allowlist_lan_host_not_flagged(test_workspace, coi_binary):
     with fake_lan("192.168.204", hosts=(20, 21, 22), ports=(443, 8080, 4444)) as (
-        redmine,
+        git_ip,
         portless,
         other,
     ):
@@ -61,8 +61,8 @@ allowed_domains = ["1.1.1.1/32"]
 allowed_ports = [443, 8080]
 
 [[network.hosts]]
-ip = "{redmine}"
-hostnames = ["redmine.lan"]
+ip = "{git_ip}"
+hostnames = ["git.lan"]
 ports = [443, 8080]
 
 [[network.hosts]]
@@ -87,8 +87,8 @@ enabled = true
             # The configured service, on both of its ports, held open while the
             # controls below are detected.
             for port in (443, 8080):
-                holders.append(hold_connect(container_name, "redmine.lan", port))
-                assert_established(container_name, holders[-1], redmine, port)
+                holders.append(hold_connect(container_name, "git.lan", port))
+                assert_established(container_name, holders[-1], git_ip, port)
 
             # Firewall-permitted through allowed_ports, but not on an explicit
             # port: both monitors reach the C2-port check and flag it.
@@ -102,9 +102,9 @@ enabled = true
 
             # Controls, as UDP: the firewall rejects them, and a connected UDP
             # socket stays in /proc/net/udp for the process monitor.
-            holders.append(hold_connect(container_name, redmine, 4444, proto="udp"))
+            holders.append(hold_connect(container_name, git_ip, 4444, proto="udp"))
             holders.append(hold_connect(container_name, other, 8080, proto="udp"))
-            for ip, port in ((redmine, 4444), (other, 8080)):
+            for ip, port in ((git_ip, 4444), (other, 8080)):
                 for monitor, match in (("process", _proc_threat), ("nft", _nft_threat)):
                     assert wait_for_threats(container_name, match(ip, port), nft=True), (
                         f"the {monitor} monitor must flag {ip}:{port}; "
@@ -116,8 +116,8 @@ enabled = true
                 e
                 for e in get_threat_events(container_name, nft=True)
                 if any(
-                    _proc_threat(redmine, port)(e) or _nft_threat(redmine, port)(e)
+                    _proc_threat(git_ip, port)(e) or _nft_threat(git_ip, port)(e)
                     for port in (443, 8080)
                 )
             ]
-            assert not flagged, f"redmine.lan:443 and :8080 must not be flagged, got: {flagged}"
+            assert not flagged, f"git.lan:443 and :8080 must not be flagged, got: {flagged}"
