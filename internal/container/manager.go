@@ -225,18 +225,35 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 
 // CreatedAt returns when Incus created the container.
 func (m *Manager) CreatedAt() (time.Time, error) {
+	times, err := m.instanceTimes()
+	return times.CreatedAt, err
+}
+
+// LastUsedAt returns when Incus last started the container (its
+// last_used_at, set at start, not at stop).
+func (m *Manager) LastUsedAt() (time.Time, error) {
+	times, err := m.instanceTimes()
+	return times.LastUsedAt, err
+}
+
+// instanceTimes holds the timestamps of an Incus instance.
+type instanceTimes struct {
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
+}
+
+// instanceTimes reads the container's timestamps from Incus.
+func (m *Manager) instanceTimes() (instanceTimes, error) {
+	var inst instanceTimes
 	out, err := m.incusQuery("GET", fmt.Sprintf("/1.0/instances/%s?project=%s",
 		url.PathEscape(m.ContainerName), url.QueryEscape(IncusProject)), "")
 	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to read instance %s: %w", m.ContainerName, err)
-	}
-	var inst struct {
-		CreatedAt time.Time `json:"created_at"`
+		return inst, fmt.Errorf("failed to read instance %s: %w", m.ContainerName, err)
 	}
 	if err := json.Unmarshal([]byte(out), &inst); err != nil {
-		return time.Time{}, fmt.Errorf("failed to parse instance %s: %w", m.ContainerName, err)
+		return inst, fmt.Errorf("failed to parse instance %s: %w", m.ContainerName, err)
 	}
-	return inst.CreatedAt, nil
+	return inst, nil
 }
 
 // incusQuery runs `incus query -X method [--data body] url` and returns stdout.
