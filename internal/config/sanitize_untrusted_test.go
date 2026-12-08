@@ -97,6 +97,18 @@ func TestSanitizeUntrustedConfig_DropsDowngrades(t *testing.T) {
 	}
 }
 
+// Learn mode runs with open network, so untrusted config cannot set it either.
+func TestSanitizeUntrustedConfig_DropsLearnMode(t *testing.T) {
+	cfg := &Config{}
+	cfg.Network.Mode = NetworkModeLearn
+
+	sanitizeUntrustedConfig(cfg, untrustedSource{path: "/ws/.coi/config.toml"})
+
+	if cfg.Network.Mode != "" {
+		t.Errorf("mode=learn should be dropped, got %q", cfg.Network.Mode)
+	}
+}
+
 // Strengthening / neutral network settings from untrusted config must be kept.
 func TestSanitizeUntrustedConfig_KeepsStrengthening(t *testing.T) {
 	yes := true

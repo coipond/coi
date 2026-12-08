@@ -405,7 +405,7 @@ func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []st
 	// container keeps a socket to it even where the firewall drops the packets.
 	// By port only: any other port on the gateway is still checked. In open mode
 	// nothing below flags these ports, so the gateway is not asked.
-	if mode != config.NetworkModeOpen && (port == 53 || (port == 67 && strings.HasPrefix(conn.Protocol, "udp"))) && gateway != nil {
+	if !mode.IsOpen() && (port == 53 || (port == 67 && strings.HasPrefix(conn.Protocol, "udp"))) && gateway != nil {
 		if gw := net.ParseIP(gateway()); gw != nil && gw.Equal(ip) {
 			return ""
 		}
@@ -419,7 +419,7 @@ func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []st
 
 	// The firewall blocks private destinations in every mode except open, which
 	// allows LAN traffic.
-	if mode != config.NetworkModeOpen && config.IsPrivateNetworkIP(remoteIP) && !firewallPermits() {
+	if !mode.IsOpen() && config.IsPrivateNetworkIP(remoteIP) && !firewallPermits() {
 		return "Private address (should be blocked by firewall)"
 	}
 

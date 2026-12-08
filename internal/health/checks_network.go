@@ -127,7 +127,7 @@ func CheckNft(netCfg config.NetworkConfig) HealthCheck {
 
 	// Open mode needs nft only for block_metadata_endpoint: coi refuses to
 	// start when it cannot enforce it.
-	if mode == config.NetworkModeOpen && !config.BoolVal(netCfg.BlockMetadataEndpoint) {
+	if mode.IsOpen() && !config.BoolVal(netCfg.BlockMetadataEndpoint) {
 		return HealthCheck{
 			Name:    "nft",
 			Status:  StatusOK,

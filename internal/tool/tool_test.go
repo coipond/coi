@@ -918,6 +918,7 @@ func TestRenderContextFileContent_AllNetworkModes(t *testing.T) {
 	}{
 		{"restricted", "Restricted", true, "local/private networks are blocked"},
 		{"open", "Open", false, ""},
+		{"learn", "Learn (all network access allowed", false, ""},
 		{"allowlist", "Allowlist", true, "pre-approved domains"},
 		{"", "Default", false, ""},
 	}
