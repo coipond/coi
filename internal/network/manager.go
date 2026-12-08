@@ -164,6 +164,11 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 			} else {
 				m.containerIP = containerIP
 				m.nft = NewNftManager(containerIP, "")
+				// An open container could otherwise route into a restricted
+				// sibling via the gateway (hairpin.go). Open mode degrades.
+				if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
+					m.logger.Errorf("Warning: %v; a route via the gateway can reach sibling containers", err)
+				}
 				if err := m.applyOpenRules(containerIP); err != nil {
 					if blockMetadata {
 						return metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
@@ -528,8 +533,10 @@ func (m *Manager) teardownRulesAtomically(containerName string) bool {
 		return false
 	}
 	if br, err := runNFTCommand("list", "table", "bridge", "coi"); err == nil {
-		if chain := bridgeIsolationChain(containerName); strings.Contains(string(br), "chain "+chain+" {") {
-			cmds = append(cmds, []string{"delete", "chain", "bridge", "coi", chain})
+		for _, chain := range []string{bridgeIsolationChain(containerName), hairpinChain(containerName)} {
+			if strings.Contains(string(br), "chain "+chain+" {") {
+				cmds = append(cmds, []string{"delete", "chain", "bridge", "coi", chain})
+			}
 		}
 	} else if !strings.Contains(err.Error(), "No such file or directory") {
 		return false
@@ -587,6 +594,10 @@ func (m *Manager) setupRestricted(ctx context.Context, containerName string) err
 	// switched at L2 and never meets the rules below. Fail closed.
 	if err := ApplyBridgeIsolation(containerName); err != nil {
 		return fmt.Errorf("failed to isolate the container on its bridge: %w", err)
+	}
+	// And from the routed path back onto the bridge (hairpin.go).
+	if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
+		return err
 	}
 
 	// Create nft manager
@@ -707,6 +718,10 @@ func (m *Manager) setupAllowlist(ctx context.Context, containerName string) erro
 	// switched at L2 and never meets the rules below. Fail closed.
 	if err := ApplyBridgeIsolation(containerName); err != nil {
 		return fmt.Errorf("failed to isolate the container on its bridge: %w", err)
+	}
+	// And from the routed path back onto the bridge (hairpin.go).
+	if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
+		return err
 	}
 
 	// Create nft manager
@@ -1095,9 +1110,9 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 	if err := RemoveIPv6BlockForContainer(containerName); err != nil {
 		m.logger.Errorf("Warning: failed to remove IPv6 block rule for %s: %v", containerName, err)
 	}
-	// Likewise the bridge isolation chain.
-	if err := RemoveBridgeIsolation(containerName); err != nil {
-		m.logger.Errorf("Warning: failed to remove bridge isolation for %s: %v", containerName, err)
+	// Likewise the bridge isolation and hairpin chains.
+	if err := RemoveBridgeChains(containerName); err != nil {
+		m.logger.Errorf("Warning: failed to remove the bridge chains for %s: %v", containerName, err)
 	}
 
 	// Clean up any residual boot-block rule (idempotent — no-op if already removed

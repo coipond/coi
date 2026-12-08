@@ -254,6 +254,9 @@ func TestTeardownRulesAtomically_Integration(t *testing.T) {
 	if err := runNFTScript(bridgeIsolationCmds(bridgeIsolationChain(name), dev)); err != nil {
 		t.Fatal(err)
 	}
+	if err := runNFTScript(hairpinCmds(hairpinChain(name), batchTestIP)); err != nil {
+		t.Fatal(err)
+	}
 
 	m := NewManager(restrictedTestConfig(), logger.NewDiscard())
 	m.nft = NewNftManager(batchTestIP, "10.253.7.1")
@@ -274,6 +277,9 @@ func TestTeardownRulesAtomically_Integration(t *testing.T) {
 	}
 	if br, err := runNFTCommand("list", "chain", "bridge", "coi", bridgeIsolationChain(name)); err == nil {
 		t.Errorf("bridge isolation chain left:\n%s", br)
+	}
+	if hp, err := runNFTCommand("list", "chain", "bridge", "coi", hairpinChain(name)); err == nil {
+		t.Errorf("hairpin chain left:\n%s", hp)
 	}
 }
 

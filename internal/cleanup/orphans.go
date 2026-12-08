@@ -129,8 +129,8 @@ func DetectOrphanedDropChains() ([]string, error) {
 	return orphaned, nil
 }
 
-// CleanupOrphanedDropChains removes the IPv6, boot and bridge isolation drop
-// chains of each given container name. Returns the number cleaned.
+// CleanupOrphanedDropChains removes the IPv6, boot, bridge isolation and
+// hairpin drop chains of each given container name. Returns the number cleaned.
 func CleanupOrphanedDropChains(names []string, logger func(string)) (int, error) {
 	if logger == nil {
 		logger = func(msg string) { log.Println(msg) }
@@ -146,8 +146,8 @@ func CleanupOrphanedDropChains(names []string, logger func(string)) (int, error)
 			logger(fmt.Sprintf("  Warning: Failed to remove boot block for %s: %v", name, err))
 			continue
 		}
-		if err := network.RemoveBridgeIsolation(name); err != nil {
-			logger(fmt.Sprintf("  Warning: Failed to remove bridge isolation for %s: %v", name, err))
+		if err := network.RemoveBridgeChains(name); err != nil {
+			logger(fmt.Sprintf("  Warning: Failed to remove bridge chains for %s: %v", name, err))
 			continue
 		}
 		cleaned++

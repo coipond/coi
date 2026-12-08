@@ -115,10 +115,16 @@ func ApplyBootIsolation(containerName string, mode config.NetworkMode) error {
 // RemoveBridgeIsolation removes the chain ApplyBridgeIsolation installed. A
 // missing chain (or table) is not an error.
 func RemoveBridgeIsolation(containerName string) error {
+	return deleteBridgeChain(bridgeIsolationChain(containerName))
+}
+
+// deleteBridgeChain deletes chain from the bridge coi table. A missing chain
+// (or table) is not an error.
+func deleteBridgeChain(chain string) error {
 	if !SudoEnabled() {
 		return nil
 	}
-	_, err := runNFTCommand("delete", "chain", "bridge", "coi", bridgeIsolationChain(containerName))
+	_, err := runNFTCommand("delete", "chain", "bridge", "coi", chain)
 	if err != nil && strings.Contains(err.Error(), "No such file or directory") {
 		return nil
 	}
@@ -126,8 +132,8 @@ func RemoveBridgeIsolation(containerName string) error {
 }
 
 // parseBridgeIsolationContainers extracts the container names of the
-// coi-iso-<name> chains in `nft list table bridge coi` output. Pure, for
-// testing.
+// coi-iso-<name> and coi-hp-<name> (hairpin.go) chains in `nft list table
+// bridge coi` output. Pure, for testing.
 func parseBridgeIsolationContainers(output string) []string {
 	var names []string
 	seen := make(map[string]bool)
@@ -137,9 +143,11 @@ func parseBridgeIsolationContainers(output string) []string {
 			continue
 		}
 		chain := strings.Trim(fields[1], `"`)
-		if name, ok := strings.CutPrefix(chain, "coi-iso-"); ok && name != "" && !seen[name] {
-			seen[name] = true
-			names = append(names, name)
+		for _, prefix := range []string{"coi-iso-", "coi-hp-"} {
+			if name, ok := strings.CutPrefix(chain, prefix); ok && name != "" && !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
 		}
 	}
 	return names

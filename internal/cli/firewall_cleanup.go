@@ -48,8 +48,8 @@ func cleanupContainerFirewall(name, containerIP string) {
 		if err := network.RemoveBootBlockRule(name); err != nil {
 			fmt.Fprintf(os.Stderr, "  Warning: Failed to cleanup boot block rule: %v\n", err)
 		}
-		if err := network.RemoveBridgeIsolation(name); err != nil {
-			fmt.Fprintf(os.Stderr, "  Warning: Failed to cleanup bridge isolation: %v\n", err)
+		if err := network.RemoveBridgeChains(name); err != nil {
+			fmt.Fprintf(os.Stderr, "  Warning: Failed to cleanup bridge chains: %v\n", err)
 		}
 	}
 }
