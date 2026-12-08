@@ -2,12 +2,18 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/network"
 )
 
@@ -77,20 +83,308 @@ func TestMonitorPermitted_ReadsRules(t *testing.T) {
 	}
 }
 
-// The first collection of coi monitor --watch waits until the permits' first
-// read has finished.
-func TestNewMonitorCollector_FirstCollectWaitsForPermits(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	ready := make(chan struct{})
-	const hold = 300 * time.Millisecond
-	time.AfterFunc(hold, func() { close(ready) })
-	c := newMonitorCollector("c1", nil, func(string, string, int) bool { return false }, ready)
-	start := time.Now()
-	if _, err := c.Collect(t.Context()); err != nil {
+// monitorCollectorTestConfig returns the default config in mode with a
+// [[network.hosts]] entry that names port 8080, and turns sudo off so the
+// permits' rule reads fail at once.
+func monitorCollectorTestConfig(t *testing.T, mode config.NetworkMode) *config.Config {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir()) // no runtime host ports record
+	prev := network.SudoEnabled()
+	network.SetSudoAllowed(false)
+	t.Cleanup(func() { network.SetSudoAllowed(prev) })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = mode
+	cfg.Network.Hosts = []config.HostEntry{{IP: "192.168.1.50", Ports: []int{8080}}}
+	return cfg
+}
+
+// countingIP returns a container IP lookup answering ip and the count of its
+// calls.
+func countingIP(ip string) (func(string) (string, error), *int) {
+	calls := 0
+	return func(string) (string, error) {
+		calls++
+		return ip, nil
+	}, &calls
+}
+
+// coi monitor gives its collector the session monitor's network inputs: the
+// mode, the gateway, the firewall permits and the explicit port permits of
+// [[network.hosts]].
+func TestMonitorSetup_Restricted(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeRestricted)
+	getIP, calls := countingIP("10.47.0.5")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", false, getIP)
+	defer stop()
+
+	if got.NetworkMode != config.NetworkModeRestricted {
+		t.Errorf("NetworkMode = %q, want restricted", got.NetworkMode)
+	}
+	if got.Gateway == nil {
+		t.Error("no gateway lookup: DNS to the gateway would be flagged")
+	}
+	if got.PermittedDestination == nil {
+		t.Error("no firewall-permit check")
+	}
+	if got.PermittedDestinationReady != nil {
+		t.Error("a one-shot collection reads the rules first and must not wait")
+	}
+	if got.ExplicitPortPermit == nil || !got.ExplicitPortPermit("tcp", "192.168.1.50", 8080) {
+		t.Error("the [[network.hosts]] port 8080 has no explicit permit")
+	}
+	if got.ExplicitPortPermit("tcp", "192.168.1.50", 4444) {
+		t.Error("port 4444 is not named in [[network.hosts]] but has an explicit permit")
+	}
+	if got.AllowedCIDRs != nil || got.AllowedCIDRsProvider != nil {
+		t.Error("restricted mode has no allowlist")
+	}
+	if *calls != 1 {
+		t.Errorf("container IP looked up %d times, want 1", *calls)
+	}
+}
+
+// In watch mode the first collection of coi monitor waits until the
+// firewall permits' first read has finished.
+func TestMonitorSetup_WatchWaitsForPermits(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeRestricted)
+	getIP, _ := countingIP("10.47.0.5")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", true, getIP)
+	defer stop()
+	if got.PermittedDestinationReady == nil {
+		t.Fatal("the first collection does not wait for the permits")
+	}
+	select {
+	case <-got.PermittedDestinationReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ready not closed after the first refresh")
+	}
+}
+
+// In allowlist mode coi monitor checks connections against the allowed
+// domains, reads the live nft allowlist, and counts a :ports suffix as an
+// explicit port permit. The container IP is looked up once for both.
+func TestMonitorSetup_Allowlist(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeAllowlist)
+	cfg.Network.AllowedDomains = []string{"203.0.113.7", "198.51.100.9:4444"}
+	getIP, calls := countingIP("10.47.0.5")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", false, getIP)
+	defer stop()
+
+	if got.NetworkMode != config.NetworkModeAllowlist {
+		t.Errorf("NetworkMode = %q, want allowlist", got.NetworkMode)
+	}
+	if !slices.Contains(got.AllowedCIDRs, "203.0.113.7/32") {
+		t.Errorf("AllowedCIDRs = %v, want 203.0.113.7/32", got.AllowedCIDRs)
+	}
+	if got.AllowedCIDRsProvider == nil {
+		t.Error("no live allowlist read")
+	}
+	if !got.ExplicitPortPermit("tcp", "198.51.100.9", 4444) {
+		t.Error("the allowed_domains :4444 suffix has no explicit permit")
+	}
+	if *calls != 1 {
+		t.Errorf("container IP looked up %d times, want 1", *calls)
+	}
+}
+
+// Allowed domains that all fail to resolve leave the allowlist check on.
+func TestMonitorSetup_AllowlistUnresolved(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeAllowlist)
+	cfg.Network.AllowedDomains = nil
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", false, func(string) (string, error) { return "", nil })
+	defer stop()
+	if !slices.Equal(got.AllowedCIDRs, []string{"255.255.255.255/32"}) {
+		t.Errorf("AllowedCIDRs = %v, want the no-match placeholder", got.AllowedCIDRs)
+	}
+	if got.AllowedCIDRsProvider != nil {
+		t.Error("a live allowlist read without a container IP")
+	}
+}
+
+// writeSessionState writes the supervisor state of c1 with network and
+// monitoring, and makes containerStartedAt report started.
+func writeSessionState(t *testing.T, network config.NetworkConfig, monitoring config.MonitoringConfig, started time.Time) {
+	t.Helper()
+	statePath, _, err := supervisorPaths("c1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(start); elapsed < hold {
-		t.Fatalf("first collection took %s, want it to wait %s for the permits", elapsed, hold)
+	data, err := json.Marshal(supervisorState{ContainerName: "c1", Network: network, Monitoring: monitoring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := containerStartedAt
+	containerStartedAt = func(string) (time.Time, error) { return started, nil }
+	t.Cleanup(func() { containerStartedAt = prev })
+}
+
+// rejectedAttemptLevels rates two firewall-rejected attempts to private
+// addresses, one second apart, with d.
+func rejectedAttemptLevels(d *monitor.Detector) []monitor.ThreatLevel {
+	ts := time.Now()
+	var levels []monitor.ThreatLevel
+	for i := range 2 {
+		conn := monitor.Connection{
+			Protocol:         "udp",
+			LocalAddr:        "10.47.62.50:40000",
+			RemoteAddr:       fmt.Sprintf("10.0.0.%d:80", i+1),
+			Suspicious:       true,
+			SuspectReason:    "Private address (should be blocked by firewall)",
+			FirewallRejected: true,
+		}
+		threats := d.Analyze(monitor.MonitorSnapshot{
+			Timestamp: ts.Add(time.Duration(i) * time.Second),
+			Network:   monitor.NetworkStats{Connections: []monitor.Connection{conn}},
+		})
+		for _, th := range threats {
+			levels = append(levels, th.Level)
+		}
+	}
+	return levels
+}
+
+// coi monitor checks a container with the network and monitoring settings
+// its `coi shell` session saved for the supervisor, not with the config of
+// the directory it runs in.
+func TestMonitorSetup_SessionState(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeRestricted)
+	writeSessionState(t, config.NetworkConfig{Mode: config.NetworkModeOpen},
+		config.MonitoringConfig{RejectedBurstThreshold: 2, RejectedBurstWindowSec: 60}, time.Now().Add(-time.Minute))
+	getIP, calls := countingIP("10.47.0.5")
+	got, detector, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", false, getIP)
+	defer stop()
+
+	if got.NetworkMode != config.NetworkModeOpen {
+		t.Errorf("NetworkMode = %q, want the session's open", got.NetworkMode)
+	}
+	if got.PermittedDestination != nil || *calls != 0 {
+		t.Error("an open-mode session has no firewall permits")
+	}
+	if got.ExplicitPortPermit("tcp", "192.168.1.50", 8080) {
+		t.Error("the cwd config's [[network.hosts]] permit must not apply")
+	}
+	want := []monitor.ThreatLevel{monitor.ThreatLevelWarning, monitor.ThreatLevelHigh}
+	if levels := rejectedAttemptLevels(detector); !slices.Equal(levels, want) {
+		t.Errorf("levels = %v, want %v from the session's rejected_burst_threshold 2", levels, want)
+	}
+}
+
+// A state written before the container's current start belongs to an earlier
+// session: coi monitor uses the cwd config.
+func TestMonitorSetup_StaleSessionState(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeRestricted)
+	writeSessionState(t, config.NetworkConfig{Mode: config.NetworkModeOpen},
+		config.MonitoringConfig{RejectedBurstThreshold: 2, RejectedBurstWindowSec: 60}, time.Now().Add(time.Minute))
+	getIP, _ := countingIP("10.47.0.5")
+	got, detector, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", false, getIP)
+	defer stop()
+
+	if got.NetworkMode != config.NetworkModeRestricted {
+		t.Errorf("NetworkMode = %q, want the cwd config's restricted", got.NetworkMode)
+	}
+	want := []monitor.ThreatLevel{monitor.ThreatLevelWarning, monitor.ThreatLevelWarning}
+	if levels := rejectedAttemptLevels(detector); !slices.Equal(levels, want) {
+		t.Errorf("levels = %v, want %v from the cwd config's threshold", levels, want)
+	}
+}
+
+// Without the container's start time coi monitor cannot tell whether the
+// state is the current session's: it uses the cwd config.
+func TestMonitorSetup_SessionStateUnknownStart(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeRestricted)
+	writeSessionState(t, config.NetworkConfig{Mode: config.NetworkModeOpen}, config.MonitoringConfig{}, time.Time{})
+	containerStartedAt = func(string) (time.Time, error) { return time.Time{}, errors.New("incus down") }
+	getIP, _ := countingIP("10.47.0.5")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", false, getIP)
+	defer stop()
+	if got.NetworkMode != config.NetworkModeRestricted {
+		t.Errorf("NetworkMode = %q, want the cwd config's restricted", got.NetworkMode)
+	}
+}
+
+// coi monitor reads the addresses the firewall installed for an
+// allowed_domains name with :ports: before a one-shot collection, and in the
+// background in watch mode. So a connection to one its own lookup missed is
+// not rated a suspicious port.
+func TestMonitorSetup_ReadsPortPermits(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		cfg := monitorCollectorTestConfig(t, config.NetworkModeAllowlist)
+		cfg.Network.AllowedDomains = []string{"proxy.example.invalid:8080"}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache := &network.IPCache{Domains: map[string][]string{"proxy.example.invalid": {"203.0.113.31"}}}
+		if err := network.NewCacheManager(home).Save("c1", cache); err != nil {
+			t.Fatal(err)
+		}
+		getIP, _ := countingIP("")
+		got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", watch, getIP)
+		permitted := got.ExplicitPortPermit("tcp", "203.0.113.31", 8080)
+		for deadline := time.Now().Add(5 * time.Second); watch && !permitted && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+			permitted = got.ExplicitPortPermit("tcp", "203.0.113.31", 8080)
+		}
+		stop()
+		if !permitted {
+			t.Errorf("watch=%t: the firewall's address for the :8080 name has no explicit permit", watch)
+		}
+	}
+}
+
+// coi monitor --watch keeps reading the firewall's addresses for an
+// allowed_domains name with :ports, so an address the firewall installs
+// during the watch gets the name's permit.
+func TestMonitorSetup_WatchRereadsPortPermits(t *testing.T) {
+	prev := explicitPortPermitsRefresh
+	explicitPortPermitsRefresh = 20 * time.Millisecond
+	t.Cleanup(func() { explicitPortPermitsRefresh = prev })
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeAllowlist)
+	cfg.Network.AllowedDomains = []string{"proxy.example.invalid:8080"}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	getIP, _ := countingIP("")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", true, getIP)
+	defer stop()
+
+	cache := &network.IPCache{Domains: map[string][]string{"proxy.example.invalid": {"203.0.113.32"}}}
+	if err := network.NewCacheManager(home).Save("c1", cache); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !got.ExplicitPortPermit("tcp", "203.0.113.32", 8080) {
+		if time.Now().After(deadline) {
+			t.Fatal("an address the firewall installed during the watch never got the name's permit")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Open mode needs no container IP: no firewall permits, no allowlist.
+func TestMonitorSetup_Open(t *testing.T) {
+	cfg := monitorCollectorTestConfig(t, config.NetworkModeOpen)
+	getIP, calls := countingIP("10.47.0.5")
+	got, _, stop := (&App{cfg: cfg}).monitorSetup(t.Context(), "c1", true, getIP)
+	defer stop()
+	if got.NetworkMode != config.NetworkModeOpen {
+		t.Errorf("NetworkMode = %q, want open", got.NetworkMode)
+	}
+	if got.PermittedDestination != nil || got.PermittedDestinationReady != nil || got.AllowedCIDRsProvider != nil {
+		t.Error("open mode has no firewall permits or allowlist")
+	}
+	if !got.ExplicitPortPermit("tcp", "192.168.1.50", 8080) {
+		t.Error("the [[network.hosts]] port 8080 has no explicit permit")
+	}
+	if *calls != 0 {
+		t.Errorf("container IP looked up %d times, want 0", *calls)
 	}
 }
 

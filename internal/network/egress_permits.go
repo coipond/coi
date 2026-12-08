@@ -102,8 +102,12 @@ func parseContainerEgressRules(output []byte, containerIP string) ([]egressRule,
 		if item.Rule == nil || item.Rule.Comment != comment {
 			continue
 		}
-		r, ok, accepts := parseEgressRule(item.Rule.Expr, containerIP)
+		r, ok, accepts, onBridge := parseEgressRule(item.Rule.Expr, containerIP)
 		switch {
+		case onBridge:
+			// The sibling reject: it matches only traffic routed back onto the
+			// container's own bridge, a path no Permits question takes (see
+			// sibling.go), so it is not a catch-all reject.
 		case ok:
 			rules = append(rules, r)
 		case !accepts:
@@ -114,8 +118,11 @@ func parseContainerEgressRules(output []byte, containerIP string) ([]egressRule,
 }
 
 // parseEgressRule returns the rule, whether it was fully understood, and whether
-// its verdict is accept (used for a rule that was not understood).
-func parseEgressRule(exprs []json.RawMessage, containerIP string) (r egressRule, ok, accepts bool) {
+// its verdict is accept (used for a rule that was not understood). onBridge
+// means the rule matches only traffic forwarded out onto a given interface
+// (`oifname == ...`, the sibling reject), which no destination Permits is
+// asked about takes; an `oifname != ...` match is ignored for the same reason.
+func parseEgressRule(exprs []json.RawMessage, containerIP string) (r egressRule, ok, accepts, onBridge bool) {
 	sawSaddr, sawVerdict, understood := false, false, true
 	for _, raw := range exprs {
 		var e map[string]json.RawMessage
@@ -131,6 +138,16 @@ func parseEgressRule(exprs []json.RawMessage, containerIP string) (r egressRule,
 		case e["counter"] != nil, e["log"] != nil:
 			// no effect on the verdict
 		case e["match"] != nil:
+			if op, isOif := oifnameMatchOp(e["match"]); isOif {
+				switch op {
+				case "==":
+					onBridge = true
+				case "!=":
+				default:
+					understood = false
+				}
+				continue
+			}
 			if !parseEgressMatch(e["match"], containerIP, &r, &sawSaddr) {
 				understood = false
 			}
@@ -138,7 +155,22 @@ func parseEgressRule(exprs []json.RawMessage, containerIP string) (r egressRule,
 			understood = false
 		}
 	}
-	return r, understood && sawSaddr && sawVerdict, accepts
+	return r, understood && sawSaddr && sawVerdict, accepts, onBridge
+}
+
+// oifnameMatchOp returns the operator of an `oifname` match; isOif is false for
+// any other match.
+func oifnameMatchOp(raw json.RawMessage) (op string, isOif bool) {
+	var m struct {
+		Op   string `json:"op"`
+		Left struct {
+			Meta *struct{ Key string } `json:"meta"`
+		} `json:"left"`
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Left.Meta == nil || m.Left.Meta.Key != "oifname" {
+		return "", false
+	}
+	return m.Op, true
 }
 
 type nftPayload struct{ Protocol, Field string }

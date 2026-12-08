@@ -259,7 +259,7 @@ func TestStartExplicitPortPermits(t *testing.T) {
 	permits, stop := startExplicitPortPermits(t.Context(), "c", []config.HostEntry{
 		{IP: "192.168.1.50", Ports: []int{8080}},
 		{IP: "192.168.1.60"},
-	}, nil, nil)
+	}, nil, nil, true)
 	defer stop()
 	if !permits("tcp", "192.168.1.50", 8080) {
 		t.Error("a host entry with ports should permit its port")
@@ -286,7 +286,7 @@ func TestStartExplicitPortPermits_FollowsNameAddresses(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".coi", "network-cache", "c.json"), []byte(cache), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	permits, stop := startExplicitPortPermits(t.Context(), "c", nil, policy, map[string][]string{"proxy.example.com": {"203.0.113.30"}})
+	permits, stop := startExplicitPortPermits(t.Context(), "c", nil, policy, map[string][]string{"proxy.example.com": {"203.0.113.30"}}, true)
 	defer stop()
 	deadline := time.Now().Add(5 * time.Second)
 	for !permits("tcp", "203.0.113.31", 8080) {
