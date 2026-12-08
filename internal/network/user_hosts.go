@@ -185,8 +185,12 @@ func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNet
 		if err != nil {
 			return fmt.Errorf("failed to get container IP for host reachability: %w", err)
 		}
+		bridge, err := containerBridge(containerName)
+		if err != nil {
+			return fmt.Errorf("failed to determine the container's bridge for host reachability: %w", err)
+		}
 		for _, e := range entries {
-			if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, e, allowedPorts); err != nil {
+			if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, bridge, e, allowedPorts); err != nil {
 				return err
 			}
 		}
@@ -270,7 +274,11 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 	// relative to the container's launch config, but scoping to the caller's
 	// allowed_ports is strictly tighter than the previous all-ports hole.
 	if mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist {
-		if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, entry, allowedPorts); err != nil {
+		bridge, err := containerBridge(containerName)
+		if err != nil {
+			return fmt.Errorf("failed to determine the container's bridge for host reachability: %w", err)
+		}
+		if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, bridge, entry, allowedPorts); err != nil {
 			return err
 		}
 	}
@@ -386,7 +394,7 @@ func mergeHostEntry(entries []config.HostEntry, add config.HostEntry) []config.H
 // applyHostFirewall applies reachability for a single entry under an enforcing
 // mode (caller ensures mode is restricted/allowlist and the entry passed
 // checkHostReachable and checkHostPortsEnforceable).
-func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, containerIP string, entry config.HostEntry, allowedPorts []int) error {
+func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, containerIP, bridge string, entry config.HostEntry, allowedPorts []int) error {
 	class := classifyHostIP(entry.IP)
 	// This entry's own ports scope its reachability (e.g. redmine on 443 only);
 	// with none configured it inherits the global allowed_ports (else all ports).
@@ -438,7 +446,7 @@ func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, co
 		// checkHostPortsEnforceable insists on a port scope without 53. (With
 		// allow_local_network_access on, allowlist's LAN accept already covers
 		// the host, so no rule is added.)
-		if err := insertContainerAcceptRule(containerIP, entry.IP, hostPorts); err != nil {
+		if err := insertContainerAcceptRule(containerIP, entry.IP, bridge, hostPorts); err != nil {
 			return fmt.Errorf("failed to allow private host %s in %s mode: %w", entry.IP, mode, err)
 		}
 	}
@@ -457,8 +465,15 @@ func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, co
 // guarantee allowed_ports makes for every other destination. ICMP echo to the
 // host still works via the mode's global rate-limited echo-request accept. With
 // no cap it stays the historic all-protocol accept.
-func insertContainerAcceptRule(containerIP, destIP string, allowedPorts []int) error {
-	if _, err := runNFTCommand(containerAcceptRuleArgs(containerIP, destIP, allowedPorts)...); err != nil {
+//
+// The rule goes in ahead of every other rule, the sibling reject included, so
+// it does not accept traffic forwarded back out onto the container's own
+// bridge (oifname != bridge): an entry naming a sibling container's address
+// must not open the route via the gateway that the sibling reject closes (see
+// sibling.go). A host on the bridge that port isolation lets through is
+// reached directly and never meets this rule.
+func insertContainerAcceptRule(containerIP, destIP, bridge string, allowedPorts []int) error {
+	if _, err := runNFTCommand(containerAcceptRuleArgs(containerIP, destIP, bridge, allowedPorts)...); err != nil {
 		return fmt.Errorf("nft insert accept rule failed: %w", err)
 	}
 	return nil
@@ -467,11 +482,14 @@ func insertContainerAcceptRule(containerIP, destIP string, allowedPorts []int) e
 // containerAcceptRuleArgs builds the nft `insert` token slice for a host-entry
 // accept. Split out from insertContainerAcceptRule so the port-scoping is unit
 // testable without invoking nft.
-func containerAcceptRuleArgs(containerIP, destIP string, allowedPorts []int) []string {
+func containerAcceptRuleArgs(containerIP, destIP, bridge string, allowedPorts []int) []string {
 	args := []string{
 		"insert", "rule", "ip", "coi", "forward",
 		"ip", "saddr", containerIP,
 		"ip", "daddr", destIP + "/32",
+	}
+	if bridge != "" {
+		args = append(args, "oifname", "!=", fmt.Sprintf(`"%s"`, bridge))
 	}
 	if len(allowedPorts) > 0 {
 		args = append(args, l4PortMatch(allowedPorts)...)

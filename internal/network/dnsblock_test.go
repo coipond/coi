@@ -120,7 +120,7 @@ func TestApplyOpenRules_RestoresResolverOnReuse(t *testing.T) {
 			logPath := fakeIncus(t)
 			m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen}, logger.NewDiscard())
 			m.containerName = "c1"
-			m.applyOpenRules("10.0.0.2")
+			m.applyOpenRules("10.0.0.2", "")
 			calls := readCalls(t, logPath)
 			if got := strings.Contains(calls, "unmask --runtime systemd-resolved.service"); got != tc.exec {
 				t.Errorf("resolver restore = %v, want %v; incus calls:\n%s", got, tc.exec, calls)

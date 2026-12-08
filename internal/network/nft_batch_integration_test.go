@@ -138,13 +138,13 @@ func TestApplyOpenRules_ReuseIsNoop_Integration(t *testing.T) {
 	requireNft(t)
 	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen}, logger.NewDiscard())
 
-	m.applyOpenRules(batchTestIP)
+	m.applyOpenRules(batchTestIP, "")
 	first, err := forwardRulesWithComment("coi-" + batchTestIP)
 	if err != nil || len(first) != 1 || first[0].text != openModeRuleText(batchTestIP) {
 		t.Fatalf("open rule not as expected: %+v (err %v); want text %q", first, err, openModeRuleText(batchTestIP))
 	}
 
-	m.applyOpenRules(batchTestIP)
+	m.applyOpenRules(batchTestIP, "")
 	second, _ := forwardRulesWithComment("coi-" + batchTestIP)
 	if len(second) != 1 || second[0].handle != first[0].handle {
 		t.Errorf("reuse must keep the existing rule (handle %s), got %+v", first[0].handle, second)
@@ -155,7 +155,7 @@ func TestApplyOpenRules_ReuseIsNoop_Integration(t *testing.T) {
 	if err := NewNftManager(batchTestIP, "").ApplyRestricted(restrictedTestConfig()); err != nil {
 		t.Fatal(err)
 	}
-	m.applyOpenRules(batchTestIP)
+	m.applyOpenRules(batchTestIP, "")
 	got := ruleTexts(t)
 	if len(got) != 1 || got[0] != openModeRuleText(batchTestIP) {
 		t.Errorf("leftover restricted rules must be replaced by the open rule, got %v", got)
@@ -170,12 +170,12 @@ func TestApplyOpenRules_MetadataBlock_Integration(t *testing.T) {
 	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, logger.NewDiscard())
 	_ = DeleteCOIFilterRulesForIP(batchTestIP)
 
-	m.applyOpenRules(batchTestIP)
+	m.applyOpenRules(batchTestIP, "")
 	first, err := forwardRulesWithComment("coi-" + batchTestIP)
-	if err != nil || !ruleTextsEqual(first, openModeRuleTexts(batchTestIP, true)) {
-		t.Fatalf("open rules = %+v (err %v), want texts %q", first, err, openModeRuleTexts(batchTestIP, true))
+	if err != nil || !ruleTextsEqual(first, openModeRuleTexts(batchTestIP, "", true)) {
+		t.Fatalf("open rules = %+v (err %v), want texts %q", first, err, openModeRuleTexts(batchTestIP, "", true))
 	}
-	m.applyOpenRules(batchTestIP)
+	m.applyOpenRules(batchTestIP, "")
 	second, _ := forwardRulesWithComment("coi-" + batchTestIP)
 	if len(second) != len(first) || second[0].handle != first[0].handle {
 		t.Errorf("reuse must keep the existing rules, got %+v", second)
@@ -193,11 +193,11 @@ func TestOpenMetadataBlock_Integration(t *testing.T) {
 		out, _ := runNFTCommand("-a", "list", "table", "ip", "coi")
 		return string(out)
 	}
-	if err := applyOpenMetadataRules(batchTestIP); err != nil {
+	if err := applyOpenMetadataRules(batchTestIP, ""); err != nil {
 		t.Fatal(err)
 	}
 	first := listing()
-	if err := applyOpenMetadataRules(batchTestIP); err != nil {
+	if err := applyOpenMetadataRules(batchTestIP, ""); err != nil {
 		t.Fatal(err)
 	}
 	if second := listing(); second != first {
@@ -206,12 +206,12 @@ func TestOpenMetadataBlock_Integration(t *testing.T) {
 	if err := NewNftManager(batchTestIP, "").ApplyRestricted(restrictedTestConfig()); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyOpenMetadataRules(batchTestIP); err != nil {
+	if err := applyOpenMetadataRules(batchTestIP, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := forwardRulesWithComment("coi-" + batchTestIP)
-	if !ruleTextsEqual(got, openModeRuleTexts(batchTestIP, true)) {
-		t.Fatalf("rules = %+v, want %q", got, openModeRuleTexts(batchTestIP, true))
+	if !ruleTextsEqual(got, openModeRuleTexts(batchTestIP, "", true)) {
+		t.Fatalf("rules = %+v, want %q", got, openModeRuleTexts(batchTestIP, "", true))
 	}
 	if err := (&OpenMetadataBlock{ip: batchTestIP}).Teardown(t.Context(), ""); err != nil {
 		t.Fatal(err)
@@ -297,5 +297,55 @@ func TestInstallVethIngressChain_RebindsStaleDevice_Integration(t *testing.T) {
 	}
 	if err := deleteVethIngressChain(chain); err != nil {
 		t.Errorf("deleting a missing chain: %v", err)
+	}
+}
+
+// The sibling reject goes in first in open mode, the reuse check finds it in
+// place (pinning siblingRejectTexts to how nft lists it), and teardown by IP
+// removes it with the container's other rules.
+func TestApplyOpenRules_SiblingReject_Integration(t *testing.T) {
+	requireNft(t)
+	on := true
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, logger.NewDiscard())
+
+	if err := m.applyOpenRules(batchTestIP, "incusbr0"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := forwardRulesWithComment("coi-" + batchTestIP)
+	if err != nil || !ruleTextsEqual(first, openModeRuleTexts(batchTestIP, "incusbr0", true)) {
+		t.Fatalf("open rules = %+v (err %v), want texts %q", first, err, openModeRuleTexts(batchTestIP, "incusbr0", true))
+	}
+	if err := m.applyOpenRules(batchTestIP, "incusbr0"); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := forwardRulesWithComment("coi-" + batchTestIP)
+	if len(second) != len(first) || second[0].handle != first[0].handle {
+		t.Errorf("reuse must keep the existing rules, got %+v", second)
+	}
+
+	if err := DeleteCOIFilterRulesForIP(batchTestIP); err != nil {
+		t.Fatal(err)
+	}
+	if got := ruleTexts(t); len(got) != 0 {
+		t.Errorf("teardown left rules: %q", got)
+	}
+}
+
+// Restricted mode with the bridge set: the sibling reject applies on real nft
+// as the container's first rules.
+func TestApplyRestricted_SiblingReject_Integration(t *testing.T) {
+	requireNft(t)
+	f := NewNftManager(batchTestIP, "")
+	f.SetBridge("incusbr0")
+	cfg := restrictedTestConfig()
+	tr := true
+	cfg.AllowLocalNetworkAccess = &tr
+	if err := f.ApplyRestricted(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := ruleTexts(t)
+	want := siblingRejectTexts(batchTestIP, "incusbr0")
+	if len(got) < 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("rules must start with %q, got %q", want, got)
 	}
 }

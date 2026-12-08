@@ -77,7 +77,7 @@ func TestContainerAcceptRuleArgs(t *testing.T) {
 	joined := func(a []string) string { return strings.Join(a, " ") }
 
 	t.Run("no cap keeps the all-protocol accept", func(t *testing.T) {
-		got := joined(containerAcceptRuleArgs(c, d, nil))
+		got := joined(containerAcceptRuleArgs(c, d, "", nil))
 		want := `insert rule ip coi forward ip saddr 10.1.2.3 ip daddr 192.168.1.50/32 accept comment "coi-10.1.2.3"`
 		if got != want {
 			t.Fatalf("unscoped rule mismatch:\n got: %s\nwant: %s", got, want)
@@ -85,7 +85,7 @@ func TestContainerAcceptRuleArgs(t *testing.T) {
 	})
 
 	t.Run("cap scopes the accept to allowed dports", func(t *testing.T) {
-		got := joined(containerAcceptRuleArgs(c, d, []int{80, 443}))
+		got := joined(containerAcceptRuleArgs(c, d, "", []int{80, 443}))
 		// The l4 match must sit between the daddr and the accept verb so the host is
 		// reachable ONLY on the capped ports.
 		want := `insert rule ip coi forward ip saddr 10.1.2.3 ip daddr 192.168.1.50/32 ` +
@@ -99,7 +99,7 @@ func TestContainerAcceptRuleArgs(t *testing.T) {
 	})
 
 	t.Run("a capped host is not reachable on an un-listed port", func(t *testing.T) {
-		got := joined(containerAcceptRuleArgs(c, d, []int{443}))
+		got := joined(containerAcceptRuleArgs(c, d, "", []int{443}))
 		if strings.Contains(got, "22") {
 			t.Errorf("cap=[443] must not mention port 22 (SSH): %s", got)
 		}
