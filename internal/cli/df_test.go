@@ -130,6 +130,17 @@ func TestDf_JSONWithoutVerboseHasNoResources(t *testing.T) {
 	}
 }
 
+func TestDfContainerResources_StoppedPersistentNotReclaimable(t *testing.T) {
+	containers := []ContainerInfo{
+		{Name: "coi-eph-1", Status: "Stopped"},
+		{Name: "coi-pers-1", Status: "Stopped"},
+	}
+	got := dfContainerResources(containers, map[string]bool{"coi-pers-1": true}, 0)
+	if !got[0].Reclaimable || got[1].Reclaimable || !got[1].Persistent {
+		t.Errorf("resources = %+v; want coi-eph-1 reclaimable, coi-pers-1 persistent and not", got)
+	}
+}
+
 func TestDf_RejectsPositionalArgs(t *testing.T) {
 	err := executeWithProfiles(t, nil, "", "df", "foo")
 	if ExitCodeFor(err) != ExitUsage {

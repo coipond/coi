@@ -97,7 +97,7 @@ def test_default_clean_reclaims_stopped_container_ipv6_block(
 
             # Default reap path (NOT --orphans) must now clean the block.
             clean = subprocess.run(
-                [coi_binary, "clean", "--force"],
+                [coi_binary, "clean", "--force", "--include-persistent"],
                 capture_output=True,
                 text=True,
                 timeout=90,
