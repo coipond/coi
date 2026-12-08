@@ -38,7 +38,7 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	daemonCtx, cancel := context.WithCancel(ctx)
 
 	// Create components
-	collector := newDaemonCollector(cfg)
+	collector := NewDaemonCollector(cfg)
 	detector := NewDetector(cfg.FileReadThresholdMB, cfg.FileReadRateMBPerSec).
 		WithProcessCountThreshold(cfg.ProcessCountThreshold).
 		WithProcessSpawnRateThreshold(cfg.ProcessSpawnRateThreshold).
@@ -113,8 +113,9 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	return daemon, nil
 }
 
-// newDaemonCollector builds the collector StartDaemon polls.
-func newDaemonCollector(cfg DaemonConfig) *Collector {
+// NewDaemonCollector builds the collector StartDaemon polls; coi monitor
+// builds its own from the same config.
+func NewDaemonCollector(cfg DaemonConfig) *Collector {
 	collector := NewCollector(cfg.ContainerName, "", cfg.WorkspacePath, cfg.AllowedCIDRs)
 	collector.SetNetworkMode(cfg.NetworkMode)
 	collector.SetAllowedCIDRsProvider(cfg.AllowedCIDRsProvider)
