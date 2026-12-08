@@ -2,10 +2,12 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -968,18 +970,52 @@ func TestGrantsRender_NoWorkspaceDevice(t *testing.T) {
 }
 
 // restoreFake pushes fine, has no mounts, but can fail the ownership fix
-// (healExistingCmd) that follows.
+// (healExistingCmd) that follows. It records the owner of each push and the
+// path of each fix.
 type restoreFake struct {
 	container.ContainerManager
 	chownErr error
+	owners   []string
 }
 
-func (f *restoreFake) PushDirectory(string, string) error { return nil }
+func (f *restoreFake) PushDirectoryWithOwner(_, dest string, uid, gid int) error {
+	f.owners = append(f.owners, fmt.Sprintf("push %s %d:%d", dest, uid, gid))
+	return nil
+}
+
 func (f *restoreFake) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+	for _, path := range healPaths(cmd) {
+		f.owners = append(f.owners, "heal "+path)
+	}
 	if strings.Contains(cmd, "chown") {
 		return "", f.chownErr
 	}
 	return "", nil
+}
+
+// A restored config dir is the session user's, under /root too: never the
+// host user's, whose UID may be outside the container's ID range.
+func TestRestoreSessionData_OwnedBySessionUser(t *testing.T) {
+	claude, err := tool.Get("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sessions, "abc", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for home, want := range map[string][]string{
+		"/home/code": {"push /home/code/.claude 1000:1000", "heal /home/code/.claude"},
+		"/root":      {"push /root/.claude 0:0"},
+	} {
+		f := &restoreFake{}
+		if _, err := restoreSessionData(f, "abc", home, sessions, claude, func(string) {}); err != nil {
+			t.Fatalf("%s: %v", home, err)
+		}
+		if !slices.Equal(f.owners, want) {
+			t.Errorf("%s: owners = %q, want %q", home, f.owners, want)
+		}
+	}
 }
 
 // A restore whose push landed but whose chown failed still put the saved
