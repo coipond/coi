@@ -86,7 +86,8 @@ func pushedTarEntries(t *testing.T, p string) map[string]string {
 // The skipped container paths at or below the destination are left out of
 // the one stream with everything below them, and so is a non-directory on
 // the way to one; paths elsewhere, or sharing only a name prefix, change
-// nothing. A skip at the destination itself sends an empty archive.
+// nothing, also when the destination is /. A skip at the destination itself
+// sends an empty archive.
 func TestPushDirectoryWithOwner_LeavesOutSkippedPaths(t *testing.T) {
 	saved := filepath.Join(t.TempDir(), "stdin.tar")
 	log := fakeIncusScript(t, "cat > "+saved)
@@ -131,6 +132,13 @@ func TestPushDirectoryWithOwner_LeavesOutSkippedPaths(t *testing.T) {
 	}
 	if got := pushedTarEntries(t, saved); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("tar entries = %v, want %v", got, want)
+	}
+
+	if err := NewManager("c1").PushDirectoryWithOwner(src, "/", 0, 0, []string{"/skills", "/plugins"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pushedTarEntries(t, saved); got["./history.jsonl"] == "" || got["./skills/"] != "" || got["./plugins/"] != "" {
+		t.Errorf("destination /: tar entries = %v, want skills and plugins left out", got)
 	}
 
 	if err := NewManager("c1").PushDirectoryWithOwner(src, dest, 0, 0, []string{dest}); err != nil {
