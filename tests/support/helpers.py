@@ -2250,6 +2250,88 @@ def stale_ubuntu_cache_alias(alias, target="coi-default"):
         )
 
 
+def coi_list_entry(coi_binary, container_name):
+    """Return container_name's entry in `coi list --format=json`, or None."""
+    result = subprocess.run(
+        [coi_binary, "list", "--format=json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"coi list failed: {result.stderr}"
+    for c in json.loads(result.stdout)["active_containers"]:
+        if c["name"] == container_name:
+            return c
+    return None
+
+
+@contextlib.contextmanager
+def rebuildable_image_alias(alias, target="coi-default"):
+    """Create image alias `alias` on the `target` image for the block. Yields
+    a function that moves `alias` to a new minimal image (as `coi build
+    --force` moves an alias to the rebuilt image) and returns its fingerprint.
+    Removes `alias` and the minimal images afterwards."""
+    fingerprint = image_fingerprint(target)
+    assert fingerprint, f"image {target} not found"
+    subprocess.run(["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30)
+    subprocess.run(
+        ["incus", "image", "alias", "create", alias, fingerprint],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    imported = []
+
+    def rebuild():
+        work = tempfile.mkdtemp(prefix="coi-test-image-")
+        try:
+            # A unique description gives each import its own fingerprint.
+            metadata = (
+                f"architecture: {os.uname().machine}\n"
+                f"creation_date: {int(time.time())}\n"
+                f"properties:\n  description: coi test image {os.urandom(8).hex()}\n"
+            )
+            Path(work, "metadata.yaml").write_text(metadata)
+            Path(work, "rootfs").mkdir()
+            tarball = Path(work, "image.tar")
+            subprocess.run(
+                ["tar", "-cf", str(tarball), "-C", work, "metadata.yaml", "rootfs"],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            # Incus fingerprints a unified image as the sha256 of its tarball.
+            new = hashlib.sha256(tarball.read_bytes()).hexdigest()
+            subprocess.run(
+                ["incus", "image", "import", str(tarball)],
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        imported.append(new)
+        subprocess.run(
+            ["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30
+        )
+        subprocess.run(
+            ["incus", "image", "alias", "create", alias, new],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        return new
+
+    try:
+        yield rebuild
+    finally:
+        subprocess.run(
+            ["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30
+        )
+        for fp in imported:
+            subprocess.run(["incus", "image", "delete", fp], capture_output=True, timeout=60)
+
+
 def netdev_coi():
     """The host's `nft list table netdev coi` (coi's drop chains), or "" if absent."""
     r = subprocess.run(
