@@ -70,6 +70,9 @@ func CheckSavedSessions(cfg *config.Config) HealthCheck {
 		toolName = "claude"
 	}
 	toolInstance, err := tool.Get(toolName)
+	if check, ok := toolDefinitionCheck("saved_sessions", StatusWarning, err); ok {
+		return check
+	}
 	if err != nil {
 		toolInstance = tool.GetDefault()
 	}

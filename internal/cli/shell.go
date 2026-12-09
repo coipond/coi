@@ -316,11 +316,29 @@ func guardToolInstalled(toolName, cmd string) string {
 	binary := fields[0]
 	return fmt.Sprintf(
 		"if command -v %[1]s >/dev/null 2>&1; then %[2]s; else echo coi: %[1]s not found in this container. "+
-			"If %[3]s is missing from the image, add it to \\[container.build\\] agents, "+
-			"run coi build --force, then recreate a persistent container. >&2; (exit %[4]d); fi",
-		binary, cmd, toolName, toolMissingExitCode,
+			"%[3]s >&2; (exit %[4]d); fi",
+		binary, cmd, toolInstallHint(toolName), toolMissingExitCode,
 	)
 }
+
+// toolInstallHint is the remedy guardToolInstalled prints. Brackets are
+// escaped: the hint runs through bash, where an unquoted [x] is a glob.
+func toolInstallHint(toolName string) string {
+	if !tool.IsBuiltin(toolName) {
+		return fmt.Sprintf("%s is a declared tool, and coi build does not install it: %s.", toolName, escapedDeclaredToolRemedy)
+	}
+	return fmt.Sprintf("If %s is missing from the image, add it to \\[container.build\\] agents, "+
+		"run coi build --force, then recreate a persistent container.", toolName)
+}
+
+// declaredToolRemedy is how a declared tool gets into the container: coi
+// build installs only built-in tools, so its binary must come from the
+// user's own build or pre-launch steps.
+const declaredToolRemedy = "install its binary with [container.build] script or commands or [tool] pre_launch"
+
+// escapedDeclaredToolRemedy is declaredToolRemedy for toolInstallHint,
+// escaped once rather than on every launch.
+var escapedDeclaredToolRemedy = strings.NewReplacer("[", `\[`, "]", `\]`).Replace(declaredToolRemedy)
 
 // buildContainerEnv constructs the environment variables map and user pointer for container execution.
 // It sets HOME, TERM (sanitized), IS_SANDBOX, merges config environment, resolves forward_env, and
