@@ -45,6 +45,7 @@ var runCmd = &cobra.Command{
 	Long: `Execute a command in an isolated Incus container with the full sandbox
 (workspace mount, protected paths, secret masking, network isolation, limits,
 monitoring). Output streams live and the command's exit code is propagated.
+When [limits.runtime] max_duration stops the container, coi run exits 124.
 
 With no command, coi looks for an executable ` + runScriptName + ` at the workspace
 root and runs it inside the container directly from the workspace mount. The

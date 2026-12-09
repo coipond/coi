@@ -1086,7 +1086,7 @@ type DiskLimits struct {
 
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
-	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited)
+	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
