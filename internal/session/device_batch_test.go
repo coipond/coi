@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,5 +248,64 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "cas-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
 		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	}
+}
+
+// On the shell reuse path (persistent or --container) the reconciler wraps
+// the batch: a refused batch leaves no success line, no applied audit record
+// and no immutable flag, and an accepted one reports the paths as protected.
+func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T) {
+	for _, tc := range []struct{ refused, explicit bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		refused := tc.refused
+		t.Run(fmt.Sprintf("refused=%v/explicit=%v", tc.refused, tc.explicit), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			ws := t.TempDir()
+			for _, d := range []string{".husky", ".vscode"} {
+				if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := fmt.Sprintf("rsc-batch-%v-%v", tc.refused, tc.explicit)
+			cases := ""
+			if refused {
+				cases = `  *"query -X PATCH"*'"path":"/workspace/.vscode"'*) echo "Error: refused" >&2; exit 1 ;;
+`
+			}
+			logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n", "", cases)
+			var logs []string
+			opts := &SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+			if tc.explicit {
+				opts.ContainerName = name
+			}
+			opts.Security.ProtectedPaths = []string{".husky", ".vscode"}
+			opts.Security.HostImmutable = true
+			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+
+			err := restartStoppedContainer(result, opts, name)
+			all := strings.Join(logs, "\n")
+			audit, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", name+".jsonl"))
+			if !refused {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(all, "Protected paths (mounted read-only): 2") || !strings.Contains(string(audit), `"applied"`) {
+					t.Errorf("protection not reported; logs:\n%s\naudit:\n%s", all, audit)
+				}
+				return
+			}
+			if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), "/workspace/.vscode: ") {
+				t.Fatalf("want ErrProtectFailed naming .vscode, got %v", err)
+			}
+			if strings.Contains(all, "Protected paths (mounted read-only)") || strings.Contains(all, "mmutable") || result.HasImmutableProtection {
+				t.Errorf("protection reported for a refused batch; logs:\n%s", all)
+			}
+			if strings.Contains(string(audit), `"applied"`) {
+				t.Errorf("applied audit record for a refused batch:\n%s", audit)
+			}
+			if b, _ := os.ReadFile(logPath); strings.Contains(string(b), " start ") {
+				t.Errorf("want no start, calls:\n%s", b)
+			}
+		})
 	}
 }

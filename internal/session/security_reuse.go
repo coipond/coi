@@ -108,6 +108,13 @@ func (r *SecurityDeviceReconciler) MountDisk(name, source, path string, shift, r
 	return r.ContainerManager.MountDisk(name, source, path, shift, readonly)
 }
 
+// Flush applies the device changes queued by the device API it wraps (a
+// deviceBatch on the shell reuse path), so applySessionSecurity's flush
+// reaches the batch before anything is logged, audited or made immutable.
+func (r *SecurityDeviceReconciler) Flush() error {
+	return FlushDevices(r.ContainerManager)
+}
+
 // Finish removes the snapshot's security devices this session did not
 // request (e.g. a protected path the config dropped, or one whose host path
 // turned into a symlink). Must run before the container starts.
