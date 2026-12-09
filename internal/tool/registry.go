@@ -1,7 +1,9 @@
 package tool
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"sort"
 	"strings"
 )
@@ -17,13 +19,23 @@ var registry = map[string]func() Tool{
 	"goose":     NewGoose,
 }
 
-// Get returns a tool by name
+// Get returns a tool by name: a built-in, else one declared in
+// ~/.coi/tools/<name>/tool.toml. A built-in name always resolves to the
+// built-in, so a definition cannot replace it. An invalid definition returns
+// a *config.ConfigError.
 func Get(name string) (Tool, error) {
-	factory, ok := registry[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown tool: %s (supported: %s)", name, strings.Join(ListSupported(), ", "))
+	if factory, ok := registry[name]; ok {
+		return factory(), nil
 	}
-	return factory(), nil
+	def, err := loadDeclared(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("unknown tool: %s (supported: %s, or one declared in ~/.coi/tools/<name>/%s)",
+			name, strings.Join(ListSupported(), ", "), DefinitionFileName)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return NewDeclared(def), nil
 }
 
 // GetDefault returns the default tool (Claude)
