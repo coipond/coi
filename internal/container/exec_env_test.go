@@ -3,6 +3,7 @@ package container
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -195,6 +196,17 @@ func TestStageExecEnv_StagesAsExecUser(t *testing.T) {
 	assertNoSecretOnArgv(t, logPath, execEnvSecret)
 }
 
+func TestStageExecEnv_FilesWithoutEnv(t *testing.T) {
+	fakeRunningIncus(t)
+	path := filepath.Join(t.TempDir(), "f")
+	if _, err := StageExecEnv(context.Background(), "c1", nil, nil, nil, StagedFile{Path: path, Content: "x"}); err != nil {
+		t.Fatalf("StageExecEnv: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "x" {
+		t.Errorf("file = %q (err %v), want %q", got, err, "x")
+	}
+}
+
 func TestStageExecEnv_NoPathIsError(t *testing.T) {
 	fakeIncusScript(t, "exit 0")
 	if _, err := StageExecEnv(context.Background(), "c1", nil, nil, map[string]string{"A": "b"}); err == nil ||
@@ -223,4 +235,34 @@ func TestIncusArgsLabel_RedactsEnvValues(t *testing.T) {
 	if got != want {
 		t.Errorf("label = %q, want %q", got, want)
 	}
+}
+
+func TestStageExecEnv_WritesFilesInSameExec(t *testing.T) {
+	logPath := fakeRunningIncus(t)
+	dir := t.TempDir()
+	files := []StagedFile{
+		{Path: filepath.Join(dir, "a.prompt"), Content: "12\nline two\n" + execEnvSecret},
+		{Path: filepath.Join(dir, "empty"), Content: ""},
+	}
+	words, err := StageExecEnv(context.Background(), "c1", nil, nil, map[string]string{"SECRET": execEnvSecret}, files...)
+	if err != nil {
+		t.Fatalf("StageExecEnv: %v", err)
+	}
+	if calls := incusCalls(t, logPath); len(calls) != 1 {
+		t.Fatalf("calls = %q, want one exec", calls)
+	}
+	for _, f := range files {
+		got, err := os.ReadFile(f.Path)
+		if err != nil || string(got) != f.Content {
+			t.Errorf("%s = %q (err %v), want %q", f.Path, got, err, f.Content)
+		}
+		if info, err := os.Stat(f.Path); err == nil && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %o, want 600", f.Path, info.Mode().Perm())
+		}
+	}
+	out, err := exec.Command(words[0], append(words[1:], "printenv", "SECRET")...).Output()
+	if err != nil || string(out) != execEnvSecret+"\n" {
+		t.Errorf("staged env SECRET = %q (err %v), want %q", out, err, execEnvSecret)
+	}
+	assertNoSecretOnArgv(t, logPath, execEnvSecret)
 }

@@ -637,14 +637,18 @@ type tmuxLaunch struct {
 	// existing is set when the session was already there, so the tool in it
 	// keeps running with the env it started with.
 	existing bool
+	// attachEnvFile is the container file the prep exec wrote env to for the
+	// attach of a new session ("" if it wrote none).
+	attachEnvFile string
 }
 
 // prepareTmux readies the tool's tmux session for background/monitoring
 // support: it runs the pre-launch steps, then reuses the session if it
 // exists, else creates it, which starts the tool. The caller reports the
 // grants next, knowing whether this launch started the tool or reaches one
-// already running; nothing is visible until enterTmux attaches.
-func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]string, userPtr *int, sessionID string, useResumeFlag, restoreOnly bool, sessionsDir, resumeID string, t tool.Tool) (*tmuxLaunch, error) {
+// already running; nothing is visible until enterTmux attaches. With attach,
+// a new session's prep also writes the env file for the attach.
+func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]string, userPtr *int, sessionID string, useResumeFlag, restoreOnly, attach bool, sessionsDir, resumeID string, t tool.Tool) (*tmuxLaunch, error) {
 	l := &tmuxLaunch{
 		session:       session.TmuxSessionName(result.ContainerName),
 		workspacePath: session.ContainerWorkspace(result),
@@ -686,16 +690,24 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	// sudo shutdown 0 (stop). trap : INT keeps bash alive on Ctrl+C while
 	// Ctrl+C still works in the tool; exec bash avoids nested shells.
 	createCmd := buildTmuxNewSessionCmd(l.session, l.workspacePath, l.cliCmd, containerEnv)
+	var attachEnv string
+	if attach {
+		var err error
+		if attachEnv, err = container.EnvScript(containerEnv); err != nil {
+			return nil, err
+		}
+	}
 	prepOut, prepErr := result.Manager.ExecCommand(
 		buildTmuxPrepScript(l.session, buildTmuxOptionCmds(a.cfg.Shell)),
 		container.ExecCommandOptions{
 			Capture: true,
 			User:    userPtr,
 			Cwd:     l.workspacePath,
-			Stdin:   strings.NewReader(buildTmuxPrepInput(createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv))),
+			Stdin:   strings.NewReader(buildTmuxPrepInput(createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv), attachEnv)),
 		},
 	)
 	l.existing = strings.Contains(prepOut, tmuxPrepExisting)
+	l.attachEnvFile = tmuxPrepAttachEnvFile(prepOut)
 	if !l.existing && !strings.Contains(prepOut, tmuxPrepCreated) {
 		return nil, fmt.Errorf("failed to create tmux session: %w", prepErr)
 	}
@@ -734,6 +746,14 @@ func (a *App) enterTmux(result *session.SetupResult, l *tmuxLaunch, detached boo
 		fmt.Fprintf(os.Stderr, "Use 'coi tmux capture %s' to view output\n", result.ContainerName)
 		fmt.Fprintf(os.Stderr, "Use 'coi tmux send %s \"<command>\"' to send commands\n", result.ContainerName)
 		return nil
+	case l.attachEnvFile != "":
+		return result.Manager.ExecArgs(
+			append(container.EnvFileArgs(l.attachEnvFile), "bash", "-c", "tmux attach -t "+target),
+			container.ExecCommandOptions{
+				User:        l.userPtr,
+				Cwd:         l.workspacePath,
+				Interactive: true,
+			})
 	default:
 		_, err := result.Manager.ExecCommand("tmux attach -t "+target, container.ExecCommandOptions{
 			User:        l.userPtr,
@@ -750,7 +770,20 @@ const (
 	tmuxPrepExisting  = "coi:tmux-existing"
 	tmuxPrepCreated   = "coi:tmux-created"
 	tmuxPrepEnvFailed = "coi:tmux-env-failed"
+	// tmuxPrepAttachEnv starts the line that names the attach env file.
+	tmuxPrepAttachEnv = "coi:tmux-attach-env "
 )
+
+// tmuxPrepAttachEnvFile returns the attach env file the prep script named in
+// out, or "".
+func tmuxPrepAttachEnvFile(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(line, tmuxPrepAttachEnv); ok {
+			return strings.TrimSpace(p)
+		}
+	}
+	return ""
+}
 
 // tmuxRightClickMenuKeys are the root-table bindings that open tmux's
 // right-click pane menu: a plain right-click, and Alt+right-click, which
@@ -778,13 +811,17 @@ func buildTmuxOptionCmds(cfg config.ShellConfig) []string {
 }
 
 // buildTmuxPrepInput returns the prep script's stdin: createCmd on the first
-// line, then the env commands.
-func buildTmuxPrepInput(createCmd string, envCmds []string) string {
+// line, the number of env commands, the env commands (one line each:
+// tmuxQuote escapes newlines), then attachEnv, the env script for the
+// attach (EnvScript; "" when nothing attaches).
+func buildTmuxPrepInput(createCmd string, envCmds []string, attachEnv string) string {
 	var b strings.Builder
-	for _, c := range append([]string{createCmd}, envCmds...) {
+	fmt.Fprintf(&b, "%s\n%d\n", createCmd, len(envCmds))
+	for _, c := range envCmds {
 		b.WriteString(c)
 		b.WriteByte('\n')
 	}
+	b.WriteString(attachEnv)
 	return b.String()
 }
 
@@ -794,16 +831,22 @@ func buildTmuxPrepInput(createCmd string, envCmds []string) string {
 // 0600 files with source-file: they carry the env values, which must not
 // appear in any process's command line. It prints tmuxPrepExisting or
 // tmuxPrepCreated (nothing if the create failed) and tmuxPrepEnvFailed if the
-// env commands failed. A failed option command does not fail the launch.
+// env commands failed. When it creates the session and stdin ends with an
+// attach env script, it keeps that in a 0600 file and names it after
+// tmuxPrepAttachEnv; otherwise it deletes the file. A failed option command
+// does not fail the launch.
 func buildTmuxPrepScript(sessionName string, optionCmds []string) string {
 	var b strings.Builder
-	b.WriteString("c=$(mktemp) && e=$(mktemp) || exit 1\n")
-	b.WriteString("trap 'rm -f \"$c\" \"$e\"' EXIT\n")
-	b.WriteString("{ IFS= read -r l && printf '%s\\n' \"$l\" >\"$c\" && cat >\"$e\"; } || exit 1\n")
+	b.WriteString("c=$(mktemp) && e=$(mktemp) && a=$(mktemp) || exit 1\n")
+	b.WriteString("trap 'rm -f \"$c\" \"$e\" ${a:+\"$a\"}' EXIT\n")
+	b.WriteString("{ IFS= read -r l && printf '%s\\n' \"$l\" >\"$c\" && IFS= read -r k && i=0 && " +
+		"while [ \"$i\" -lt \"$k\" ]; do IFS= read -r l && printf '%s\\n' \"$l\" && i=$((i+1)) || exit 1; done >\"$e\" && " +
+		"cat >\"$a\"; } || exit 1\n")
 	// "=" makes the target an exact name: a bare name also matches any
 	// session it prefixes (e.g. a user's "coi-<container>-dev").
-	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else tmux start-server \\; source-file \"$c\" || exit 1; echo %s; fi\n",
-		container.ShellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated)
+	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else tmux start-server \\; source-file \"$c\" || exit 1; echo %s; "+
+		"if [ -s \"$a\" ]; then echo \"%s$a\"; a=; fi; fi\n",
+		container.ShellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated, tmuxPrepAttachEnv)
 	fmt.Fprintf(&b, "tmux source-file \"$e\" || echo %s\n", tmuxPrepEnvFailed)
 	for _, c := range optionCmds {
 		fmt.Fprintf(&b, "%s || true\n", c)

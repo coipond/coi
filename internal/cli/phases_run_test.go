@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -195,5 +196,29 @@ func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
 	}
 	if execs != 2 {
 		t.Errorf("incus execs = %d, want 2 (stage env, run):\n%s", execs, log)
+	}
+}
+
+// runExecArgs writes the files it is given (the --prompt file) in the exec
+// that stages the env: one exec before the command.
+func TestRunExecArgs_StagesFilesWithEnv(t *testing.T) {
+	logPath := fakeIncusCases(t, "c1", "", "", `  *" exec "*) while [ "$1" != "--" ]; do shift; done; shift; exec "$@" ;;
+`)
+	prompt := filepath.Join(t.TempDir(), "id.prompt")
+	a := &App{cfg: config.GetDefaultConfig()}
+	argv, err := a.runExecArgs(t.Context(), "c1", 1000, "/workspace", "/home/code", "", nil, []string{"true"},
+		container.StagedFile{Path: prompt, Content: "do it\n"})
+	if err != nil {
+		t.Fatalf("runExecArgs: %v", err)
+	}
+	if got, err := os.ReadFile(prompt); err != nil || string(got) != "do it\n" {
+		t.Errorf("prompt file = %q (err %v), want %q", got, err, "do it\n")
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), " exec c1 "); n != 1 {
+		t.Errorf("incus execs = %d, want 1:\n%s", n, b)
+	}
+	if !slices.Contains(argv, "true") {
+		t.Errorf("argv = %q, want the command", argv)
 	}
 }

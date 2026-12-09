@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 )
 
 func TestSelectAttachTarget(t *testing.T) {
@@ -180,11 +181,14 @@ func TestAttach_OnlyStoppedHasNoActiveSessions(t *testing.T) {
 }
 
 // fakeAttachManager is a container.ContainerManager double whose tmux attach
-// fails with execErr.
+// fails with execErr. It records the last ExecArgs call (argv, opts) and the
+// opts of the last ExecCommand.
 type fakeAttachManager struct {
 	container.ContainerManager
 	execErr error
 	running bool
+	argv    []string
+	opts    container.ExecCommandOptions
 }
 
 func (f *fakeAttachManager) GetWorkspacePath() string { return "/workspace" }
@@ -193,8 +197,28 @@ func (f *fakeAttachManager) ExecArgsCapture(_ []string, _ container.ExecCommandO
 	return "1000\n", nil
 }
 
-func (f *fakeAttachManager) ExecArgs(_ []string, _ container.ExecCommandOptions) error {
+func (f *fakeAttachManager) ExecArgs(argv []string, opts container.ExecCommandOptions) error {
+	f.argv, f.opts = argv, opts
 	return f.execErr
+}
+
+// coi attach sets only TERM, with env(1) on the argv, so no exec stages an
+// env file.
+func TestAttachToContainer_TermOnArgvNoEnvStage(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	mgr := &fakeAttachManager{running: true}
+	if err := attachToContainer(mgr, "coi-abc12345-1"); err != nil {
+		t.Fatalf("attachToContainer = %v", err)
+	}
+	want := []string{"env", "TERM=xterm-256color", "tmux", "attach", "-t", session.TmuxSessionTarget("coi-abc12345-1")}
+	if !slices.Equal(mgr.argv, want) || len(mgr.opts.Env) != 0 || !mgr.opts.Interactive {
+		t.Errorf("attach exec = %q env %v interactive %v, want %q, no env, interactive", mgr.argv, mgr.opts.Env, mgr.opts.Interactive, want)
+	}
+}
+
+func (f *fakeAttachManager) ExecCommand(_ string, opts container.ExecCommandOptions) (string, error) {
+	f.opts = opts
+	return "", f.execErr
 }
 
 func (f *fakeAttachManager) Running() (bool, error) { return f.running, nil }

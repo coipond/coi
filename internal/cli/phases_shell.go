@@ -631,7 +631,7 @@ func (a *App) runToolPhase(s *shellState) session.Phase {
 					return nil, err
 				}
 			} else {
-				if tl, err = a.prepareTmux(s.result, containerEnv, userPtr, s.sessionID, useResumeFlag, restoreOnly, s.sessionsDir, s.resumeID, s.toolInstance); err != nil {
+				if tl, err = a.prepareTmux(s.result, containerEnv, userPtr, s.sessionID, useResumeFlag, restoreOnly, !background, s.sessionsDir, s.resumeID, s.toolInstance); err != nil {
 					return nil, err
 				}
 				if tl.existing {

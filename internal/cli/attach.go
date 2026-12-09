@@ -162,14 +162,13 @@ func attachToContainer(mgr container.ContainerManager, containerName string) err
 		User:        user,
 		Cwd:         workspacePath,
 		Interactive: true,
-		Env: map[string]string{
-			"TERM": termEnv,
-		},
 	}
 
 	// Use ExecArgs instead of ExecCommand to avoid bash -c wrapper
-	// tmux attach needs direct terminal access
-	commandArgs := []string{"tmux", "attach", "-t", session.TmuxSessionTarget(containerName)}
+	// tmux attach needs direct terminal access. TERM is set with env(1) on
+	// the argv: it is no secret, and staging it (ExecCommandOptions.Env) would
+	// cost an incus exec per attach.
+	commandArgs := []string{"env", "TERM=" + termEnv, "tmux", "attach", "-t", session.TmuxSessionTarget(containerName)}
 	err = mgr.ExecArgs(commandArgs, opts)
 	if err != nil {
 		errStr := err.Error()

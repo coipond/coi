@@ -850,16 +850,14 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 					return nil, err
 				}
 
-				// Stage the prompt as an in-container file owned by the run user
-				// (shared runs-dir helper with `coi tool spec`).
+				// The prompt goes to an in-container file owned by the run user
+				// (shared runs-dir helper with `coi tool spec`), written by the
+				// exec that stages the env (runExecArgs).
 				runsDir, err := ensureContainerRunsDir(s.mgr, homeDir, uid)
 				if err != nil {
 					return nil, err
 				}
 				promptPath := filepath.Join(runsDir, s.promptSessionID+".prompt")
-				if err := s.mgr.CreateFileWithOwner(promptPath, s.promptText, uid, uid, "0600"); err != nil {
-					return nil, fmt.Errorf("failed to stage prompt file in container: %w", err)
-				}
 
 				script, err := buildPromptRunScript(t, s.promptSessionID, promptPath)
 				if err != nil {
@@ -874,7 +872,8 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 				// effort reach the agent via SeedToolConfigForRun (container-level env
 				// + settings.json), so no per-exec tool env is needed here.
 				incusArgs, err := a.runExecArgs(ctx, s.containerName, uid, s.containerWorkspace,
-					homeDir, s.tz, s.socketEnv, []string{"bash", "-c", script})
+					homeDir, s.tz, s.socketEnv, []string{"bash", "-c", script},
+					container.StagedFile{Path: promptPath, Content: s.promptText})
 				if err != nil {
 					return nil, err
 				}
