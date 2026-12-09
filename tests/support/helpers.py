@@ -1537,6 +1537,54 @@ def container_device_get(container_name, device, key):
     return r.stdout.strip()
 
 
+def container_devices(container_name):
+    """Return the container's own devices from `incus query`, keyed by name."""
+    r = subprocess.run(
+        ["incus", "query", f"/1.0/instances/{container_name}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, f"incus query {container_name} failed: {r.stderr}"
+    return json.loads(r.stdout).get("devices") or {}
+
+
+def devices_on_path(devices, path):
+    """Return the sorted names of the devices mounted at container path."""
+    return sorted(n for n, d in devices.items() if d.get("path") == path)
+
+
+def rename_container_device(container_name, old, new):
+    """Move device old of a stopped container to name new, same config."""
+    device = container_devices(container_name)[old]
+    for argv in (
+        ["incus", "config", "device", "remove", container_name, old],
+        ["incus", "config", "device", "add", container_name, new, device["type"]]
+        + [f"{k}={v}" for k, v in device.items() if k != "type"],
+    ):
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, f"{argv} failed: {r.stderr}"
+
+
+def hashed_protect_device_name(path):
+    """Return the hashed Incus device name coi gives protected path."""
+    return "protect-" + hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
+# sh -c script: for each workspace-relative dir given as an argument, create
+# <dir>/probe and print "<dir> => WROTE" or "<dir> => <touch error>".
+TOUCH_PROBE_SCRIPT = (
+    'for p in "$@"; do '
+    'if err=$(touch "/workspace/$p/probe" 2>&1); then echo "$p => WROTE"; '
+    'else echo "$p => $err"; fi; done'
+)
+
+
+def touch_probe_results(output):
+    """Parse TOUCH_PROBE_SCRIPT output into {dir: "WROTE" or the error}."""
+    return dict(line.split(" => ", 1) for line in output.splitlines() if " => " in line)
+
+
 def container_ipv4(container_name):
     """Return the container's eth0 IPv4 address from `incus list`, or None."""
     r = subprocess.run(
@@ -1779,6 +1827,10 @@ def tmux_pane_in_mode(coi_binary, container_name, target):
     ).strip()
 
 
+# Where coi saves claude sessions (the dummy tool runs as claude).
+CLAUDE_SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
+
+
 def session_for_container(sessions_dir, container_name):
     """Return the id of the saved session in sessions_dir whose metadata names
     container_name, or None."""
@@ -1786,6 +1838,17 @@ def session_for_container(sessions_dir, container_name):
         if json.loads(metadata.read_text()).get("container_name") == container_name:
             return metadata.parent.name
     return None
+
+
+def saved_sessions(sessions_dir, workspace_dir):
+    """Map of saved session id to metadata for the sessions in sessions_dir
+    whose metadata names workspace_dir."""
+    sessions = {}
+    for metadata_path in Path(sessions_dir).glob("*/metadata.json"):
+        metadata = json.loads(metadata_path.read_text())
+        if metadata.get("workspace") == workspace_dir:
+            sessions[metadata_path.parent.name] = metadata
+    return sessions
 
 
 def session_log_path(container_name, stream="stdout"):
@@ -1834,6 +1897,7 @@ def start_background_shell(
     debug=True,
     timeout=120,
     extra_args=(),
+    cwd=None,
 ):
     """Start `coi shell --background` for the workspace and assert it started.
 
@@ -1841,6 +1905,7 @@ def start_background_shell(
     name with calculate_container_name; otherwise reads it from the launch output
     (extract_container_name). With profile, passes `--profile` and runs from the
     workspace, as project profiles are discovered under <cwd>/.coi/profiles.
+    cwd, when given, is the directory coi runs from instead.
     extra_args are appended to the argv. env None inherits os.environ.
     """
     argv = [coi_binary, "shell", "--workspace", workspace_dir]
@@ -1852,13 +1917,15 @@ def start_background_shell(
     if debug:
         argv.append("--debug")
     argv += extra_args
+    if cwd is None and profile is not None:
+        cwd = workspace_dir
     result = subprocess.run(
         argv,
         capture_output=True,
         text=True,
         timeout=timeout,
         env=env,
-        cwd=workspace_dir if profile is not None else None,
+        cwd=cwd,
     )
     assert result.returncode == 0, f"background shell should start. stderr: {result.stderr}"
     if slot is not None:
@@ -2076,6 +2143,14 @@ def make_workspace_writable(workspace_dir):
     subprocess.run(["chmod", "-R", "a+rwX", workspace_dir], check=True, capture_output=True)
 
 
+def assert_read_only_error(output, what):
+    """Assert that output carries the error of a write to a read-only path."""
+    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
+    assert any(m in output.lower() for m in ("read-only file system", "operation not permitted")), (
+        f"{what}: expected read-only error, got: {output}"
+    )
+
+
 def foreign_container_state(names):
     """Snapshot what coi must never change on non-coi containers: status,
     user.* config, profiles, devices and snapshots, keyed by name."""
@@ -2166,10 +2241,10 @@ def kill_workspace_containers(coi_binary, workspace_dir, env):
         assert result.returncode == 0, f"coi kill {name} failed:\n{result.stderr}"
 
 
-def launch_container(coi_binary, container_name):
-    """`coi container launch coi-default <name>`; assert it succeeds."""
+def launch_container(coi_binary, container_name, image="coi-default"):
+    """`coi container launch <image> <name>`; assert it succeeds."""
     result = subprocess.run(
-        [coi_binary, "container", "launch", "coi-default", container_name],
+        [coi_binary, "container", "launch", image, container_name],
         capture_output=True,
         text=True,
         timeout=120,
@@ -2215,6 +2290,24 @@ def image_fingerprint(alias):
     return None
 
 
+def delete_image_alias(alias, check=False):
+    """`incus image alias delete <alias>`; with check, assert it succeeds."""
+    subprocess.run(
+        ["incus", "image", "alias", "delete", alias], check=check, capture_output=True, timeout=30
+    )
+
+
+def set_image_alias(alias, fingerprint):
+    """Point image alias `alias` at the image with `fingerprint`."""
+    delete_image_alias(alias)
+    subprocess.run(
+        ["incus", "image", "alias", "create", alias, fingerprint],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
 @contextlib.contextmanager
 def stale_ubuntu_cache_alias(alias, target="coi-default"):
     """Add `alias` (a superseded coi-ubuntu-<ver> cache name) to the `target`
@@ -2238,19 +2331,72 @@ def stale_ubuntu_cache_alias(alias, target="coi-default"):
     if in_use:
         yield None
         return
-    subprocess.run(["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30)
-    subprocess.run(
-        ["incus", "image", "alias", "create", alias, fingerprint],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
+    set_image_alias(alias, fingerprint)
     try:
         yield fingerprint
     finally:
-        subprocess.run(
-            ["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30
-        )
+        delete_image_alias(alias)
+
+
+def coi_list_entry(coi_binary, container_name):
+    """Return container_name's entry in `coi list --format=json`, or None."""
+    result = run_coi_command(coi_binary, "list", "--format=json")
+    assert result.returncode == 0, f"coi list failed: {result.stderr}"
+    for c in json.loads(result.stdout)["active_containers"]:
+        if c["name"] == container_name:
+            return c
+    return None
+
+
+@contextlib.contextmanager
+def rebuildable_image_alias(alias, target="coi-default"):
+    """Create image alias `alias` on the `target` image for the block. Yields
+    a function that moves `alias` to a new minimal image (as `coi build
+    --force` moves an alias to the rebuilt image) and returns its fingerprint.
+    Removes `alias` and the minimal images afterwards."""
+    fingerprint = image_fingerprint(target)
+    assert fingerprint, f"image {target} not found"
+    set_image_alias(alias, fingerprint)
+    imported = []
+
+    def rebuild():
+        work = tempfile.mkdtemp(prefix="coi-test-image-")
+        try:
+            # A unique description gives each import its own fingerprint.
+            metadata = (
+                f"architecture: {os.uname().machine}\n"
+                f"creation_date: {int(time.time())}\n"
+                f"properties:\n  description: coi test image {os.urandom(8).hex()}\n"
+            )
+            Path(work, "metadata.yaml").write_text(metadata)
+            Path(work, "rootfs").mkdir()
+            tarball = Path(work, "image.tar")
+            subprocess.run(
+                ["tar", "-cf", str(tarball), "-C", work, "metadata.yaml", "rootfs"],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            # Incus fingerprints a unified image as the sha256 of its tarball.
+            new = hashlib.sha256(tarball.read_bytes()).hexdigest()
+            subprocess.run(
+                ["incus", "image", "import", str(tarball)],
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        imported.append(new)
+        set_image_alias(alias, new)
+        return new
+
+    try:
+        yield rebuild
+    finally:
+        delete_image_alias(alias)
+        for fp in imported:
+            subprocess.run(["incus", "image", "delete", fp], capture_output=True, timeout=60)
 
 
 def netdev_coi():

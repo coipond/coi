@@ -13,7 +13,7 @@ import (
 
 // 4. Check if the container already exists and decide whether to reuse,
 // restart, or delete-and-recreate it; sets skipLaunch accordingly.
-func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error) {
+func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, error) {
 	exists, err := st.result.Manager.Exists()
 	if err != nil {
 		return nil, fmt.Errorf("failed to check if container exists: %w", err)
@@ -137,7 +137,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				if st.opts.ContainerName == "" {
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
 				}
-				teardown := st.launchTeardown(false)
+				teardown := st.launchTeardown(ctx, false)
 				if err := restartStoppedContainer(st.result, &st.opts, st.result.ContainerName); err != nil {
 					return teardown, err
 				}
