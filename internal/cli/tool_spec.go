@@ -273,7 +273,7 @@ func ensureContainerRunsDir(mgr container.ContainerManager, homeDir string, uid 
 	runsDir := filepath.Join(homeDir, ".coi", "runs")
 	if _, err := mgr.ExecCommand(fmt.Sprintf("%s && mkdir -p %s && chown %d:%d %s",
 		session.HomeMkdirCmd(filepath.Dir(runsDir), homeDir, uid),
-		shellQuote(runsDir), uid, uid, shellQuote(runsDir)),
+		container.ShellQuote(runsDir), uid, uid, container.ShellQuote(runsDir)),
 		container.ExecCommandOptions{Capture: true}); err != nil {
 		return "", fmt.Errorf("failed to create runs dir: %w", err)
 	}

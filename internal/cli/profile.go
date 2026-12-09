@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/spf13/cobra"
 )
 
@@ -161,11 +162,6 @@ func (a *App) profileInfoRunE(cmd *cobra.Command, args []string) error {
 	printProfileTimezone(p)
 	printProfileClean(p)
 	return nil
-}
-
-// shellQuote wraps a string in single quotes for safe shell interpolation.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 func formatStringSlice(ss []string) string {
@@ -478,7 +474,7 @@ func (a *App) profileEditRunE(cmd *cobra.Command, args []string) error {
 
 	// Use sh -c to support multi-word editor values like "code --wait".
 	// editor comes from $VISUAL/$EDITOR set by the user — taint is intentional.
-	editorCmd := exec.Command("sh", "-c", editor+" "+shellQuote(sourcePath)) //nolint:gosec
+	editorCmd := exec.Command("sh", "-c", editor+" "+container.ShellQuote(sourcePath)) //nolint:gosec
 	editorCmd.Stdin = os.Stdin
 	editorCmd.Stdout = os.Stdout
 	editorCmd.Stderr = os.Stderr

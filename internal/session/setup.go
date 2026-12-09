@@ -238,8 +238,7 @@ func ConfigureDockerDaemon(mgr container.ContainerExecution, logFn func(string))
 
 // shellEscape single-quotes a string for safe interpolation in a shell command.
 func shellEscape(s string) string {
-	escaped := strings.ReplaceAll(s, "'", "'\"'\"'")
-	return "'" + escaped + "'"
+	return container.ShellQuote(s)
 }
 
 // ErrNotReady is the sentinel wrapped by WaitForReady's timeout error, so

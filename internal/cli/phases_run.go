@@ -700,16 +700,11 @@ func (a *App) runCommandPhase(args []string, s *runState) session.Phase {
 					fmt.Fprintf(os.Stderr, "Executing: %s\n", strings.Join(args, " "))
 				}
 
-				incusArgs := []string{
-					"exec", s.containerName, "--user", fmt.Sprintf("%d", container.CodeUID),
-					"--group", fmt.Sprintf("%d", container.CodeUID), "--cwd", s.containerWorkspace,
-				}
-				incusArgs, err := a.appendEnvArgs(incusArgs, "/home/"+container.CodeUser, s.tz, s.socketEnv)
+				incusArgs, err := a.runExecArgs(ctx, s.containerName, container.CodeUID, s.containerWorkspace,
+					"/home/"+container.CodeUser, s.tz, s.socketEnv, execArgs)
 				if err != nil {
 					return nil, err
 				}
-				incusArgs = append(incusArgs, "--")
-				incusArgs = append(incusArgs, execArgs...)
 
 				// Streamed exec: output appears live (a long build isn't silent
 				// until completion) and stdin is connected for piped input.
@@ -878,15 +873,11 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 				// config was seeded (matters for a no-code-user/root image). Model and
 				// effort reach the agent via SeedToolConfigForRun (container-level env
 				// + settings.json), so no per-exec tool env is needed here.
-				incusArgs := []string{
-					"exec", s.containerName, "--user", fmt.Sprintf("%d", uid),
-					"--group", fmt.Sprintf("%d", uid), "--cwd", s.containerWorkspace,
-				}
-				incusArgs, err = a.appendEnvArgs(incusArgs, homeDir, s.tz, s.socketEnv)
+				incusArgs, err := a.runExecArgs(ctx, s.containerName, uid, s.containerWorkspace,
+					homeDir, s.tz, s.socketEnv, []string{"bash", "-c", script})
 				if err != nil {
 					return nil, err
 				}
-				incusArgs = append(incusArgs, "--", "bash", "-c", script)
 
 				// A ToolWithHeadlessPrompt tool (opencode) creates its own session
 				// id, so coi's id would mislead there.

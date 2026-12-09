@@ -246,7 +246,7 @@ func TestEnsureContainerRunsDir_ChownsCreatedDirs(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	logPath := filepath.Join(bin, "chown.log")
-	script := "#!/bin/sh\necho \"$*\" >> " + shellQuote(logPath) + "\n"
+	script := "#!/bin/sh\necho \"$*\" >> " + container.ShellQuote(logPath) + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "chown"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

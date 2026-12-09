@@ -357,7 +357,7 @@ func (a *App) buildContainerEnv(result *session.SetupResult) (map[string]string,
 	}
 
 	// Apply the config-sourced env layers (defaults.environment -> forward_env ->
-	// env_commands, last-wins), shared with coi run's appendEnvArgs.
+	// env_commands, last-wins), shared with coi run's runEnv.
 	envSources, err := a.applyConfigEnv(containerEnv)
 	if err != nil {
 		return nil, nil, session.EnvGrants{}, err
@@ -484,7 +484,7 @@ coi_pre_launch() {
 }
 `, timeoutSec, killGraceSec)
 	for _, c := range cmds {
-		b.WriteString("coi_pre_launch " + shellQuote(c) + "\n")
+		b.WriteString("coi_pre_launch " + container.ShellQuote(c) + "\n")
 	}
 	return b.String()
 }
@@ -708,7 +708,7 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 // enterTmux attaches to the prepared session, or (detached) leaves it running
 // in the background, sending the tool command into it if it already existed.
 func (a *App) enterTmux(result *session.SetupResult, l *tmuxLaunch, detached bool) error {
-	target := shellQuote(session.TmuxSessionTarget(result.ContainerName))
+	target := container.ShellQuote(session.TmuxSessionTarget(result.ContainerName))
 	switch {
 	case l.existing && detached:
 		// Send command to existing session
@@ -803,7 +803,7 @@ func buildTmuxPrepScript(sessionName string, optionCmds []string) string {
 	// "=" makes the target an exact name: a bare name also matches any
 	// session it prefixes (e.g. a user's "coi-<container>-dev").
 	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else tmux start-server \\; source-file \"$c\" || exit 1; echo %s; fi\n",
-		shellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated)
+		container.ShellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated)
 	fmt.Fprintf(&b, "tmux source-file \"$e\" || echo %s\n", tmuxPrepEnvFailed)
 	for _, c := range optionCmds {
 		fmt.Fprintf(&b, "%s || true\n", c)

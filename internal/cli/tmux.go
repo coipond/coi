@@ -109,7 +109,7 @@ func tmuxSendCommand(cmd *cobra.Command, args []string) error {
 // mode on, a wheel scroll leaves the pane in copy mode, which would swallow
 // the keys, so it leaves any mode first.
 func tmuxSendKeysCmd(containerName, command string) string {
-	pane := shellQuote(session.TmuxPaneTarget(containerName))
+	pane := container.ShellQuote(session.TmuxPaneTarget(containerName))
 	return fmt.Sprintf("tmux copy-mode -q -t %s \\; send-keys -t %s %q Enter", pane, pane, command)
 }
 
@@ -133,7 +133,7 @@ func tmuxCaptureCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Capture tmux pane output
-	tmuxCmd := fmt.Sprintf("tmux capture-pane -t %s -p", shellQuote(session.TmuxPaneTarget(containerName)))
+	tmuxCmd := fmt.Sprintf("tmux capture-pane -t %s -p", container.ShellQuote(session.TmuxPaneTarget(containerName)))
 
 	opts := container.ExecCommandOptions{
 		Interactive: false,
@@ -189,7 +189,7 @@ func tmuxListCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		// Check if tmux session exists
-		checkCmd := fmt.Sprintf("tmux has-session -t %s 2>/dev/null", shellQuote(session.TmuxSessionTarget(c)))
+		checkCmd := fmt.Sprintf("tmux has-session -t %s 2>/dev/null", container.ShellQuote(session.TmuxSessionTarget(c)))
 
 		opts := container.ExecCommandOptions{
 			Interactive: false,
