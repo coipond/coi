@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -14,13 +13,7 @@ func writeToolDefinition(t *testing.T, name, content string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir := filepath.Join(home, ".coi", "tools", name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, tool.DefinitionFileName), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(home, ".coi", "tools", name, tool.DefinitionFileName), content)
 }
 
 // A [tool] name declared in ~/.coi/tools launches with its launch_args, and
@@ -46,13 +39,7 @@ files = "history/*.md"
 	}
 
 	sessionsDir := t.TempDir()
-	hist := filepath.Join(sessionsDir, "saved", ".aider", "history")
-	if err := os.MkdirAll(hist, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(hist, "chat-1.md"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(sessionsDir, "saved", ".aider", "history", "chat-1.md"), "")
 	if cmd := buildCLICommand("sid", true, false, sessionsDir, "saved", tl); cmd != "aider --chat=chat-1" {
 		t.Errorf("resume command = %q, want %q", cmd, "aider --chat=chat-1")
 	}

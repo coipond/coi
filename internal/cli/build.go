@@ -385,9 +385,8 @@ func prepareBuildAgents(agents []string, toolName string) error {
 		}
 		fmt.Fprintf(os.Stderr,
 			"Warning: your configured tool %q is declared in ~/.coi/tools, and coi build does not install it; "+
-				"install its binary with [container.build] script or commands or [tool] pre_launch, "+
-				"or coi shell/run will fail\n",
-			toolName)
+				"%s, or coi shell/run will fail\n",
+			toolName, declaredToolRemedy)
 		return nil
 	}
 	// An unset selection installs the default agent set, which does not include

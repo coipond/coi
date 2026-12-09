@@ -1,7 +1,6 @@
 package session
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -32,13 +31,7 @@ func TestAllSessionsDirs_IncludesDeclaredTools(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	for name, def := range map[string]string{"aider": `binary = "aider"`, "broken": `binary = "x; id"`} {
-		dir := filepath.Join(home, ".coi", "tools", name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, tool.DefinitionFileName), []byte(def), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(home, ".coi", "tools", name, tool.DefinitionFileName), def)
 	}
 
 	dirs := AllSessionsDirs("/base", tool.NewClaude())

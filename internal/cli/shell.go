@@ -321,18 +321,21 @@ func guardToolInstalled(toolName, cmd string) string {
 	)
 }
 
-// toolInstallHint is the remedy guardToolInstalled prints. coi build installs
-// only built-in tools, so a declared tool's binary must come from the user's
-// own build steps. Brackets are escaped: the hint runs through bash, where an
-// unquoted [x] is a glob.
+// toolInstallHint is the remedy guardToolInstalled prints. Brackets are
+// escaped: the hint runs through bash, where an unquoted [x] is a glob.
 func toolInstallHint(toolName string) string {
-	if !tool.IsBuiltin(toolName) {
-		return fmt.Sprintf("%s is a declared tool, and coi build does not install it: "+
-			"install its binary with \\[container.build\\] script or commands or \\[tool\\] pre_launch.", toolName)
-	}
-	return fmt.Sprintf("If %s is missing from the image, add it to \\[container.build\\] agents, "+
+	hint := fmt.Sprintf("If %s is missing from the image, add it to [container.build] agents, "+
 		"run coi build --force, then recreate a persistent container.", toolName)
+	if !tool.IsBuiltin(toolName) {
+		hint = fmt.Sprintf("%s is a declared tool, and coi build does not install it: %s.", toolName, declaredToolRemedy)
+	}
+	return strings.NewReplacer("[", `\[`, "]", `\]`).Replace(hint)
 }
+
+// declaredToolRemedy is how a declared tool gets into the container: coi
+// build installs only built-in tools, so its binary must come from the
+// user's own build or pre-launch steps.
+const declaredToolRemedy = "install its binary with [container.build] script or commands or [tool] pre_launch"
 
 // buildContainerEnv constructs the environment variables map and user pointer for container execution.
 // It sets HOME, TERM (sanitized), IS_SANDBOX, merges config environment, resolves forward_env, and

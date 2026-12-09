@@ -15,9 +15,14 @@ import (
 // writeDefinition writes ~/.coi/tools/<name>/tool.toml under a fresh HOME.
 func writeDefinition(t *testing.T, name, content string) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	dir := filepath.Join(home, ".coi", "tools", name)
+	t.Setenv("HOME", t.TempDir())
+	addDefinition(t, name, content)
+}
+
+// addDefinition writes ~/.coi/tools/<name>/tool.toml under the current HOME.
+func addDefinition(t *testing.T, name, content string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".coi", "tools", name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +52,7 @@ AIDER_HISTORY_DIR = "{workspace}/.aider-history"
 files = "history/*.md"
 `
 
+// Get loads a declared tool with every interface setup uses.
 func TestGet_DeclaredTool(t *testing.T) {
 	writeDefinition(t, "aider", aiderDefinition)
 
@@ -97,6 +103,7 @@ func TestGet_DeclaredTool(t *testing.T) {
 	}
 }
 
+// Launch, resume with an ID and resume without one pick their args.
 func TestDeclaredTool_BuildCommand(t *testing.T) {
 	writeDefinition(t, "aider", aiderDefinition)
 	got, err := Get("aider")
@@ -123,6 +130,8 @@ func TestDeclaredTool_BuildCommand(t *testing.T) {
 	}
 }
 
+// The newest file matching [session] files names the session; a directory
+// or an unsafe name does not.
 func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 	writeDefinition(t, "aider", aiderDefinition)
 	got, err := Get("aider")
@@ -178,6 +187,7 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 	}
 }
 
+// Without auto_context_file, env or args the tool adds nothing.
 func TestDeclaredTool_NoAutoContextFileSkipsContext(t *testing.T) {
 	writeDefinition(t, "mini", "binary = \"mini\"\nconfig_dir = \".mini\"")
 	got, err := Get("mini")
@@ -195,6 +205,7 @@ func TestDeclaredTool_NoAutoContextFileSkipsContext(t *testing.T) {
 	}
 }
 
+// A definition named like a built-in is not read.
 func TestGet_BuiltinWinsOverDefinition(t *testing.T) {
 	writeDefinition(t, "claude", `binary = "not-claude"`)
 	got, err := Get("claude")
@@ -206,6 +217,7 @@ func TestGet_BuiltinWinsOverDefinition(t *testing.T) {
 	}
 }
 
+// A missing or unsafe name is an unknown tool, not a config error.
 func TestGet_UnknownDeclaredTool(t *testing.T) {
 	writeDefinition(t, "Upper", `binary = "upper"`)
 	for _, name := range []string{"nope", "../evil", "Upper"} {
@@ -217,6 +229,7 @@ func TestGet_UnknownDeclaredTool(t *testing.T) {
 	}
 }
 
+// An invalid definition is a config error naming the file and the key.
 func TestGet_InvalidDefinition(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -269,6 +282,7 @@ func TestDeclaredTool_ResumeWithoutResumeArgs(t *testing.T) {
 	}
 }
 
+// An unsafe [tool] binary keeps the definition's binary.
 func TestDeclaredTool_SetBinaryIgnoresUnsafeValue(t *testing.T) {
 	got := NewDeclared(&Definition{Name: "x", Binary: "x"})
 	got.SetBinary("x; id")
@@ -282,13 +296,7 @@ func TestDeclaredTools(t *testing.T) {
 	writeDefinition(t, "aider", `binary = "aider"`)
 	home := os.Getenv("HOME")
 	for name, def := range map[string]string{"claude": `binary = "x"`, "broken": `binary = "x; id"`} {
-		dir := filepath.Join(home, ".coi", "tools", name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, DefinitionFileName), []byte(def), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		addDefinition(t, name, def)
 	}
 	if err := os.WriteFile(filepath.Join(home, ".coi", "tools", "notes.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
