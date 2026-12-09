@@ -5,12 +5,16 @@ reach each other (tests/network/test_sibling_*.py and friends).
 Two containers on one bridge talk directly at L2, and security.port_isolation
 on eth0 drops that. Root in a container can instead route a sibling's address
 via the gateway: the host routes the packet back out onto the same bridge,
-where port isolation lets it through. Every coi container rejects traffic
-forwarded from it back out onto its own bridge (internal/network/sibling.go).
+where port isolation lets it through. The sibling's replies go back directly
+and are dropped, so this is one-way delivery (a TCP connect fails either way);
+the tests check it with UDP. Every coi container gets a chain on the bridge
+output hook that drops what the host sends onto the bridge with the
+container's address (internal/network/hairpin.go).
 """
 
 import contextlib
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -22,6 +26,9 @@ from support.helpers import container_ipv4
 
 LISTEN_PORT = 8099
 NODE_SERVER = f"require('http').createServer((q,s)=>s.end('ok')).listen({LISTEN_PORT},'0.0.0.0')"
+
+UDP_PORT = 9099
+UDP_LOG = "/tmp/coi-udp-received"
 
 RESTRICTED = '[network]\nmode = "restricted"\n'
 
@@ -89,6 +96,51 @@ def route_via_gateway(coi_binary, container_name, ip):
     assert r.returncode == 0, f"could not add the route via the gateway: {r.stdout}{r.stderr}"
 
 
+def udp_listen(coi_binary, container_name):
+    """Start a UDP listener in the container that logs each datagram."""
+    js = (
+        "require('dgram').createSocket('udp4')"
+        f".on('message',()=>require('fs').appendFileSync('{UDP_LOG}','x\\n'))"
+        f".bind({UDP_PORT})"
+    )
+    coi_exec(
+        coi_binary,
+        container_name,
+        ["bash", "-c", f'rm -f {UDP_LOG}; setsid node -e "{js}" >/dev/null 2>&1 </dev/null &'],
+    )
+    time.sleep(1)
+
+
+def udp_send(coi_binary, container_name, ip, count=5):
+    """Send count datagrams from the container to ip."""
+    js = (
+        "const s=require('dgram').createSocket('udp4');let n=0;"
+        f"const f=()=>s.send('x',{UDP_PORT},'{ip}',()=>{{if(++n<{count})setTimeout(f,100);else s.close()}});f()"
+    )
+    r = coi_exec(coi_binary, container_name, ["node", "-e", js])
+    assert r.returncode == 0, f"could not send UDP from {container_name}: {r.stdout}{r.stderr}"
+
+
+def udp_received(coi_binary, container_name):
+    """How many datagrams the container's UDP listener has logged."""
+    time.sleep(1)
+    r = coi_exec(coi_binary, container_name, ["sh", "-c", f"cat {UDP_LOG} 2>/dev/null | wc -l"])
+    return int((r.stdout + r.stderr).strip().split()[-1] or 0)
+
+
+def hairpin_packets(container_name):
+    """Packets the container's hairpin chain dropped; -1 without the chain."""
+    r = subprocess.run(
+        ["sudo", "-n", "nft", "list", "chain", "bridge", "coi", f"coi-hp-{container_name}"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    m = re.search(r"packets (\d+)", r.stdout) if r.returncode == 0 else None
+    return int(m.group(1)) if m else -1
+
+
 class CoiSessions:
     """Starts background coi shells, each with its own trusted config file."""
 
@@ -126,11 +178,13 @@ class CoiSessions:
         raise AssertionError(f"Could not find container name in output: {output}")
 
     def victim(self):
-        """Start a restricted container serving the listener; return (name, ip)."""
+        """Start a restricted container serving the HTTP and UDP listeners;
+        return (name, ip)."""
         name = self.start(RESTRICTED)
         ip = container_ipv4(name)
         assert ip, f"no IPv4 for {name}"
         serve(lambda argv: coi_exec(self.coi_binary, name, argv), name)
+        udp_listen(self.coi_binary, name)
         return name, ip
 
     def close(self):

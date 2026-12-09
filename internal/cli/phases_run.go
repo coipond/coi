@@ -477,7 +477,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// so installing one there would strand the container with no
 			// network. Fail closed.
 			if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
-				if err := network.ApplyBootBlockRule(s.containerName); err != nil {
+				if err := network.ApplyBootIsolation(s.containerName, m); err != nil {
 					return teardown, fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
 				}
 			}
