@@ -153,6 +153,18 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 		t.Errorf("DiscoverSessionID = %q, want newer", id)
 	}
 
+	dirMatch := filepath.Join(hist, "dir.md")
+	if err := os.Mkdir(dirMatch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(dirMatch, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if id := got.DiscoverSessionID(state); id != "newer" {
+		t.Errorf("newest match a directory: DiscoverSessionID = %q, want newer", id)
+	}
+
 	unsafe := filepath.Join(hist, "x$(id).md")
 	future := time.Now().Add(2 * time.Hour)
 	if err := os.WriteFile(unsafe, nil, 0o644); err != nil {
@@ -167,7 +179,7 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 }
 
 func TestDeclaredTool_NoAutoContextFileSkipsContext(t *testing.T) {
-	writeDefinition(t, "mini", `binary = "mini"`)
+	writeDefinition(t, "mini", "binary = \"mini\"\nconfig_dir = \".mini\"")
 	got, err := Get("mini")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -195,7 +207,7 @@ func TestGet_BuiltinWinsOverDefinition(t *testing.T) {
 }
 
 func TestGet_UnknownDeclaredTool(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	writeDefinition(t, "Upper", `binary = "upper"`)
 	for _, name := range []string{"nope", "../evil", "Upper"} {
 		_, err := Get(name)
 		var cfgErr *config.ConfigError
