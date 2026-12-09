@@ -266,3 +266,34 @@ sys.exit(subprocess.call(sys.argv[1:], stdin=b))' "$@"`)
 	}
 	assertNoSecretOnArgv(t, logPath, execEnvSecret)
 }
+
+// The env may set any name: f (a name a wrapper might keep the path in) and
+// PATH (where rm and cat are found) must not change which file is deleted or
+// stop the deletion.
+func TestExecArgs_StagedEnvMaySetAnyName(t *testing.T) {
+	logPath := fakeRunningIncus(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("victim", []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out")
+	err := NewManager("c1").ExecArgs(
+		[]string{"/bin/sh", "-c", `printf '%s|%s|%s' "$f" "$PATH" "$SECRET" > "$1"`, "sh", out},
+		ExecCommandOptions{Env: map[string]string{"f": "victim", "PATH": "/nonexistent", "SECRET": execEnvSecret}, Interactive: true},
+	)
+	if err != nil {
+		t.Fatalf("ExecArgs: %v", err)
+	}
+	if got, _ := os.ReadFile(out); string(got) != "victim|/nonexistent|"+execEnvSecret {
+		t.Errorf("command env = %q, want f, PATH and SECRET as set", got)
+	}
+	if _, err := os.Stat("victim"); err != nil {
+		t.Errorf("./victim deleted: %v", err)
+	}
+	for _, p := range stagedEnvFiles(t, logPath) {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("staged env file %s left behind (err %v)", p, err)
+		}
+	}
+}

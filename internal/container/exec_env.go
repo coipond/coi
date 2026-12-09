@@ -23,8 +23,10 @@ const (
 	// exec, also as root.
 	envFromStdinScript = `eval "$(cat)" && exec "$@"`
 	// envFromFileScript runs "$@" with the env from the staged file "$1",
-	// deleting the file before the command starts.
-	envFromFileScript = `f=$1; shift; . "$f" && rm -f -- "$f" && exec "$@"`
+	// deleting the file before the command starts. It opens the file, deletes
+	// it and only then reads it, and keeps the path in "$1": the env may set
+	// any variable, PATH included, so it is applied last.
+	envFromFileScript = `{ rm -f -- "$1" && eval "$(cat)"; } <"$1" && shift && exec "$@"`
 )
 
 // envNameRe matches the names a POSIX shell can export.

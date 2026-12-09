@@ -385,3 +385,49 @@ func TestPrepareTmux_AttachEnvOnPrepStdin(t *testing.T) {
 		}
 	}
 }
+
+// runToolPhase in tmux mode: an attached new session gets its env in the
+// prep's file and attaches through it with no env (no push); a --background
+// one sends no attach env, so no env file is kept, and attaches nothing.
+func TestRunToolPhase_TmuxAttachEnvFileOnlyWhenAttached(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	t.Setenv("COI_TEST_SECRET", "s3cret")
+	for _, bg := range []bool{false, true} {
+		prev := background
+		background = bg
+		t.Cleanup(func() { background = prev })
+
+		mgr := &fakeDiscoveryManager{out: "[]", prepOut: tmuxPrepAttachEnv + "/tmp/coi-attach.env\n"}
+		a := &App{cfg: &config.Config{Defaults: config.DefaultsConfig{ForwardEnv: []string{"COI_TEST_SECRET"}}}}
+		s := &shellState{
+			useTmux:      true,
+			sessionID:    "coi-id",
+			sessionsDir:  t.TempDir(),
+			toolInstance: tool.NewOpencode(),
+			result:       &session.SetupResult{ContainerName: "coi-test-1", Manager: mgr, ContainerWorkspacePath: "/workspace", HomeDir: "/home/code"},
+		}
+		captureOutput(t, &os.Stderr, func() {
+			if _, err := a.runToolPhase(s).Run(t.Context()); err != nil {
+				t.Fatalf("background=%v: run-tool: %v", bg, err)
+			}
+		})
+
+		if len(mgr.execCommands) != 1 {
+			t.Fatalf("background=%v: prep execs = %d, want 1", bg, len(mgr.execCommands))
+		}
+		hasAttachEnv := strings.Contains(mgr.execCommands[0], "export COI_TEST_SECRET='s3cret'")
+		if hasAttachEnv == bg {
+			t.Errorf("background=%v: prep stdin has the attach env script = %v, want %v", bg, hasAttachEnv, !bg)
+		}
+		if bg {
+			if mgr.execArgs != nil {
+				t.Errorf("background: attach exec %q, want none", mgr.execArgs)
+			}
+			continue
+		}
+		want := container.EnvFileArgs("/tmp/coi-attach.env")
+		if len(mgr.execArgs) < len(want) || !slices.Equal(mgr.execArgs[:len(want)], want) || mgr.execArgsOpts.Env != nil {
+			t.Errorf("attached: attach = %q env %v, want it through %q with no env", mgr.execArgs, mgr.execArgsOpts.Env, want)
+		}
+	}
+}

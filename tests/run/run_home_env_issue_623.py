@@ -1,7 +1,7 @@
 """
 Regression repro for #623: `coi run -- <cmd>` executes with no $HOME.
 
-`coi run` builds its container-exec environment in `appendEnvArgs`
+`coi run` builds its container-exec environment in `runEnv`
 (internal/cli/run.go): it passes TZ, forwarded sockets, `[defaults].environment`
 and `forward_env`, but never HOME (or USER). `incus exec` does not synthesize
 HOME for a `--user` exec, so the command lands with no HOME — and anything that
@@ -10,7 +10,7 @@ resolves `~` or reads `--global` config breaks (`git config --global` fails with
 two paths are inconsistent.
 
 These tests assert the behavior (HOME present; `git config --global` works). The
-fix wires HOME/USER/LOGNAME into `appendEnvArgs` (internal/cli/run.go), so these
+fix wires HOME/USER/LOGNAME into `runEnv` (internal/cli/run.go), so these
 now pass and guard against a re-regression.
 """
 

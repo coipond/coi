@@ -185,7 +185,7 @@ func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
 				t.Errorf("exec not run as the code user: %s", line)
 			}
 		}
-		if i := strings.LastIndex(line, " sh /"); i >= 0 && strings.Contains(line, `. "$f"`) {
+		if i := strings.LastIndex(line, " sh /"); i >= 0 && strings.Contains(line, `rm -f -- "$1"`) {
 			staged := strings.Fields(line[i+4:])[0]
 			if _, err := os.Stat(staged); !os.IsNotExist(err) {
 				t.Errorf("staged env file %s left behind (err %v)", staged, err)

@@ -29,6 +29,15 @@ type fakeDiscoveryManager struct {
 	// by prepOut.
 	execCommands []string
 	prepOut      string
+
+	// execArgs records the last ExecArgs call (the tmux attach).
+	execArgs     []string
+	execArgsOpts container.ExecCommandOptions
+}
+
+func (f *fakeDiscoveryManager) ExecArgs(argv []string, opts container.ExecCommandOptions) error {
+	f.execArgs, f.execArgsOpts = argv, opts
+	return nil
 }
 
 func (f *fakeDiscoveryManager) ExecCommand(cmd string, opts container.ExecCommandOptions) (string, error) {
