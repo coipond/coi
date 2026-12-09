@@ -11,7 +11,6 @@ spin up a second container. Existing tests cover stopped-container reuse via
 """
 
 import subprocess
-import time
 
 from support.helpers import (
     calculate_container_name,
@@ -20,6 +19,7 @@ from support.helpers import (
     get_container_list,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     write_workspace_container_config,
 )
@@ -38,7 +38,8 @@ def test_fresh_session_reuses_stopped_persistent_container(
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
     exit_tool_and_poweroff(child)
-    time.sleep(3)
+    status = wait_for_incus_status(slot1, "STOPPED")
+    assert status == "STOPPED", f"{slot1} should be STOPPED after poweroff, got {status!r}"
 
     # === Phase 2: fresh `coi shell` (NO --resume) must reuse the stopped box ===
     child2 = spawn_coi(coi_binary, ["shell"], cwd=workspace_dir, env=env, timeout=120)
@@ -50,7 +51,7 @@ def test_fresh_session_reuses_stopped_persistent_container(
     containers = get_container_list()
 
     exit_tool_and_poweroff(child2)
-    time.sleep(3)
+    status = wait_for_incus_status(slot1, "STOPPED")
     for name in (slot1, slot2):
         subprocess.run(
             [coi_binary, "container", "delete", name, "--force"],
@@ -58,6 +59,7 @@ def test_fresh_session_reuses_stopped_persistent_container(
             timeout=30,
         )
 
+    assert status == "STOPPED", f"{slot1} should be STOPPED after poweroff, got {status!r}"
     # Primary, output-independent signal: no second (slot-2) container was forked
     # — a fork would leave slot-2 running alongside the stopped slot-1.
     assert slot2 not in containers, (

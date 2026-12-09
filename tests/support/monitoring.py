@@ -866,3 +866,22 @@ def wait_for_threats(container_name, match, max_wait=45, nft=False, action=None)
             return found
         time.sleep(2)
     return [e for e in get_threat_events(container_name, nft) if match(e)]
+
+
+def wait_for_monitor_command_threats(coi_binary, container_name, destination, max_wait=45):
+    """Run `coi monitor --format json` until it reports a threat about
+    destination ("<ip>:<port>"); return those threats."""
+    deadline = time.monotonic() + max_wait
+    while True:
+        result = subprocess.run(
+            [coi_binary, "monitor", container_name, "--format", "json"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"coi monitor failed: {result.stderr}"
+        threats = json.loads(result.stdout).get("threats") or []
+        found = [t for t in threats if f"to {destination}: " in t.get("description", "")]
+        if found or time.monotonic() >= deadline:
+            return found
+        time.sleep(2)

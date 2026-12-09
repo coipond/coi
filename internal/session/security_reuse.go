@@ -108,14 +108,25 @@ func (r *SecurityDeviceReconciler) MountDisk(name, source, path string, shift, r
 	return r.ContainerManager.MountDisk(name, source, path, shift, readonly)
 }
 
+// Flush runs Finish and then applies the device changes queued by the device
+// API it wraps (a deviceBatch on the shell reuse path), so the removals and
+// the added devices reach Incus in one flush, before anything is logged,
+// audited or made immutable.
+func (r *SecurityDeviceReconciler) Flush() error {
+	r.Finish()
+	return FlushDevices(r.ContainerManager)
+}
+
 // Finish removes the snapshot's security devices this session did not
 // request (e.g. a protected path the config dropped, or one whose host path
-// turned into a symlink). Must run before the container starts.
+// turned into a symlink). Must run before the container starts; a second call
+// removes nothing.
 func (r *SecurityDeviceReconciler) Finish() {
 	for name := range r.existing {
 		if r.wanted[name] {
 			continue
 		}
+		delete(r.existing, name)
 		if err := r.RemoveDevice(name); err != nil {
 			r.logger(fmt.Sprintf("Warning: could not remove stale security device %s: %v", name, err))
 		}

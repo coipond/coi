@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/alias"
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -171,5 +174,68 @@ func TestShellCleanupOptions_ProfileFromDefault(t *testing.T) {
 	launchAndRegister(t, a, cmd, sessionsDir, ws, "")
 	if opts := a.shellCleanupOptions(s); opts.ProfileName != "resumed" || opts.ProfileFromDefault {
 		t.Errorf("cleanup profile = %q, from default %v; want %q, false", opts.ProfileName, opts.ProfileFromDefault, "resumed")
+	}
+}
+
+// An alias conflict stops coi shell before Setup creates a container, which
+// the conflict would otherwise leave behind.
+func TestSetupContainerPhase_AliasConflictCreatesNoContainer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "coi-conflict-1", "config: {}\ndevices: {}\n", "", "")
+	reg, err := alias.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register("proj", t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	a.cfg.Container.Alias = "proj"
+	s := &shellState{sessionID: "sess-c", sessionsDir: t.TempDir(), absWorkspace: t.TempDir()}
+	s.setupOpts.WorkspacePath = s.absWorkspace
+	var td session.Teardown
+	captureOutput(t, &os.Stderr, func() { td, err = a.setupContainerPhase(s).Run(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), "alias conflict") {
+		t.Fatalf("err = %v, want the alias conflict", err)
+	}
+	if td != nil {
+		t.Error("teardown returned although no container was set up")
+	}
+	if b, _ := os.ReadFile(logPath); len(b) > 0 {
+		t.Errorf("incus ran before the alias check:\n%s", b)
+	}
+}
+
+func TestSetupContainerPhase_OwnAliasReachesSetup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "coi-own-1", "config: {}\ndevices: {}\n", "", `  *) echo "Error: stop here" >&2; exit 1 ;;
+`)
+	ws := t.TempDir()
+	reg, err := alias.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register("proj", ws, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	a.cfg.Container.Alias = "proj"
+	s := &shellState{sessionID: "sess-o", sessionsDir: t.TempDir(), absWorkspace: ws}
+	s.setupOpts.WorkspacePath = ws
+	s.setupOpts.Logger = func(string) {}
+	captureOutput(t, &os.Stderr, func() { _, err = a.setupContainerPhase(s).Run(t.Context()) })
+	if err != nil && strings.Contains(err.Error(), "alias conflict") {
+		t.Fatalf("own alias refused: %v", err)
+	}
+	if b, _ := os.ReadFile(logPath); len(b) == 0 {
+		t.Error("Setup never ran incus")
 	}
 }

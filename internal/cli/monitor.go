@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coipond/coi/internal/alias"
@@ -87,24 +88,9 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "Monitoring container: %s\n", containerName)
 
-	// Get allowed CIDRs from network config
-	allowedCIDRs := []string{}
-	if a.cfg.Network.Mode == config.NetworkModeAllowlist {
-		// Convert allowed domains to CIDRs (simplified - in full implementation would resolve)
-		// For now, just pass empty list
-		allowedCIDRs = []string{}
-	}
-
-	var permitted monitor.PermittedDestinationFunc
-	var permitsReady <-chan struct{}
-	if permits := a.newEgressPermits(containerName, monitorContainerIP); permits != nil {
-		pctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		permitted, permitsReady = monitorPermitted(pctx, permits, monitorWatch > 0)
-	}
-
-	collector := newMonitorCollector(containerName, allowedCIDRs, permitted, permitsReady)
-	detector := newMonitorDetector(a.cfg)
+	collectorCfg, detector, stopPermits := a.monitorSetup(ctx, containerName, monitorWatch > 0, monitorContainerIP)
+	defer stopPermits()
+	collector := monitor.NewDaemonCollector(collectorCfg)
 
 	// Watch mode or one-shot
 	if monitorWatch > 0 {
@@ -161,14 +147,64 @@ func monitorContainerIP(containerName string) (string, error) {
 	return network.GetContainerIPWithRetries(containerName, 1)
 }
 
-// newMonitorCollector builds the collector of coi monitor. permitted (nil:
-// no verdict) marks the connections the firewall rejects; the first
-// collection waits for permitsReady (nil: no wait).
-func newMonitorCollector(containerName string, allowedCIDRs []string, permitted monitor.PermittedDestinationFunc, permitsReady <-chan struct{}) *monitor.Collector {
-	collector := monitor.NewCollector(containerName, "", "", allowedCIDRs)
-	collector.SetPermittedDestination(permitted)
-	collector.SetPermittedDestinationReady(permitsReady)
-	return collector
+// monitorSetup builds the collector config and the detector of coi monitor
+// from the settings the session monitor runs with (monitoredSessionConfig):
+// network mode, gateway, allowlist CIDRs, firewall permits, explicit port
+// permits and the [monitoring] thresholds. A one-shot collection gets the
+// permits read first. getIP looks up the container's IP, at most once. The
+// returned stop ends the permits' background refreshes.
+func (a *App) monitorSetup(ctx context.Context, containerName string, watch bool, getIP func(string) (string, error)) (monitor.DaemonConfig, *monitor.Detector, func()) {
+	ip := sync.OnceValues(func() (string, error) { return getIP(containerName) })
+	lookupIP := func(string) (string, error) { return ip() }
+
+	sessionApp := &App{cfg: a.monitoredSessionConfig(containerName)}
+	cfg := sessionApp.cfg
+	allowedCIDRs, policy, resolved := monitorAllowlist(cfg)
+	pctx, cancel := context.WithCancel(ctx)
+	var permitted monitor.PermittedDestinationFunc
+	var permitsReady <-chan struct{}
+	if permits := sessionApp.newEgressPermits(containerName, lookupIP); permits != nil {
+		permitted, permitsReady = monitorPermitted(pctx, permits, watch)
+	}
+	portPermitted, _ := startExplicitPortPermits(pctx, containerName, cfg.Network.Hosts, policy, resolved, watch)
+
+	collectorCfg := monitorDaemonConfig(cfg, containerName, "", "", allowedCIDRs, permitted, permitsReady, portPermitted)
+	collectorCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(cfg, containerName, lookupIP)
+	return collectorCfg, newMonitorDetector(cfg), cancel
+}
+
+// containerStartedAt returns when the container was last started.
+var containerStartedAt = func(containerName string) (time.Time, error) {
+	return container.NewManager(containerName).LastUsedAt()
+}
+
+// monitoredSessionConfig returns the config coi monitor checks containerName
+// with: cfg with the [network] and [monitoring] sections `coi shell` saved for
+// the container's supervisor, as the session monitor runs with them. Without
+// that state (a `coi run` container, or a session with neither monitoring nor
+// a runtime limit) it is a's own config. The state file outlives its session,
+// so one written before the container's current start is not used.
+func (a *App) monitoredSessionConfig(containerName string) *config.Config {
+	statePath, _, err := supervisorPaths(containerName)
+	if err != nil {
+		return a.cfg
+	}
+	info, err := os.Stat(statePath)
+	if err != nil {
+		return a.cfg
+	}
+	started, err := containerStartedAt(containerName)
+	if err != nil || info.ModTime().Before(started) {
+		return a.cfg
+	}
+	state, err := readSupervisorState(statePath)
+	if err != nil {
+		return a.cfg
+	}
+	cfg := *a.cfg
+	cfg.Network = state.Network
+	cfg.Monitoring = state.Monitoring
+	return &cfg
 }
 
 // newMonitorDetector builds the detector of coi monitor from cfg's
