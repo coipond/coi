@@ -1862,13 +1862,15 @@ def start_background_shell(
     if debug:
         argv.append("--debug")
     argv += extra_args
+    if cwd is None and profile is not None:
+        cwd = workspace_dir
     result = subprocess.run(
         argv,
         capture_output=True,
         text=True,
         timeout=timeout,
         env=env,
-        cwd=cwd if cwd is not None else workspace_dir if profile is not None else None,
+        cwd=cwd,
     )
     assert result.returncode == 0, f"background shell should start. stderr: {result.stderr}"
     if slot is not None:

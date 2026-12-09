@@ -28,6 +28,22 @@ def _older_and_latest(sessions_dir, workspace_dir):
     return older, latest
 
 
+def _assert_resumes(coi_binary, workspace_dir, env, older, args, ignored):
+    """Run coi shell --background with args; assert it resumes older with the
+    warning naming ignored and no auto-detect, then kill the container."""
+    _, result = start_background_shell(coi_binary, workspace_dir, env, extra_args=args)
+    shown = " ".join(args)
+    warning = f"Warning: resuming session {older} from --resume; ignoring {ignored}"
+    assert warning in result.stderr, f"{shown} should warn {warning!r}:\n{result.stderr}"
+    assert f"Resuming session: {older}" in result.stderr, (
+        f"{shown} should resume {older}, not the latest session:\n{result.stderr}"
+    )
+    assert "Auto-detected session" not in result.stderr, (
+        f"{shown} should not auto-detect the latest session:\n{result.stderr}"
+    )
+    kill_workspace_containers(coi_binary, workspace_dir, env)
+
+
 def test_resume_id_wins_over_continue(coi_binary, cleanup_containers, workspace_dir, tmp_path):
     """
     A --resume=<id> session id wins over a bare --continue in either order and
@@ -54,25 +70,38 @@ def test_resume_id_wins_over_continue(coi_binary, cleanup_containers, workspace_
         start_background_shell(coi_binary, workspace_dir, env, slot=1)
         kill_workspace_containers(coi_binary, workspace_dir, env)
 
-    # === Phase 2-4: the --resume id wins ===
+    # === Phase 2: --resume=<older> --continue ===
 
-    for case in range(3):
-        older, latest = _older_and_latest(sessions_dir, workspace_dir)
-        resume = f"--resume={older}"
-        args, ignored = [
-            ((resume, "--continue"), "bare --continue"),
-            (("--continue", resume), "bare --continue"),
-            ((resume, f"--continue={latest}"), f"--continue={latest}"),
-        ][case]
-        _, result = start_background_shell(coi_binary, workspace_dir, env, extra_args=args)
-        warning = f"Warning: resuming session {older} from --resume; ignoring {ignored}"
-        assert warning in result.stderr, (
-            f"{' '.join(args)} should warn {warning!r}:\n{result.stderr}"
-        )
-        assert f"Resuming session: {older}" in result.stderr, (
-            f"{' '.join(args)} should resume {older}, not the latest {latest}:\n{result.stderr}"
-        )
-        assert "Auto-detected session" not in result.stderr, (
-            f"{' '.join(args)} should not auto-detect the latest session:\n{result.stderr}"
-        )
-        kill_workspace_containers(coi_binary, workspace_dir, env)
+    older, _ = _older_and_latest(sessions_dir, workspace_dir)
+    _assert_resumes(
+        coi_binary,
+        workspace_dir,
+        env,
+        older,
+        (f"--resume={older}", "--continue"),
+        "bare --continue",
+    )
+
+    # === Phase 3: --continue --resume=<older> ===
+
+    older, _ = _older_and_latest(sessions_dir, workspace_dir)
+    _assert_resumes(
+        coi_binary,
+        workspace_dir,
+        env,
+        older,
+        ("--continue", f"--resume={older}"),
+        "bare --continue",
+    )
+
+    # === Phase 4: --resume=<older> --continue=<latest> ===
+
+    older, latest = _older_and_latest(sessions_dir, workspace_dir)
+    _assert_resumes(
+        coi_binary,
+        workspace_dir,
+        env,
+        older,
+        (f"--resume={older}", f"--continue={latest}"),
+        f"--continue={latest}",
+    )
