@@ -5,7 +5,7 @@
   "properties": {
     "max_duration": {
       "type": "string",
-      "description": "Maximum session duration, e.g. \"2h\", \"30m\", \"1h30m\". Empty means unlimited."
+      "description": "Maximum session duration, e.g. \"2h\", \"30m\", \"1h30m\". Empty means unlimited. A coi run stopped at this limit exits 124."
     },
     "max_processes": {
       "type": "integer",

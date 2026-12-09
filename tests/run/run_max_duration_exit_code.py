@@ -17,7 +17,7 @@ def test_run_max_duration_exit_code(coi_binary, cleanup_containers, workspace_di
 
     Flow:
     1. Write a workspace config with max_duration = "5s"
-    2. Run coi run "sleep 60"
+    2. Run a command that outlives the limit
     3. Verify exit code 124 (max_duration) and the stop line on stderr
     """
     # === Phase 1: Config ===
