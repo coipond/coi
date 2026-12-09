@@ -22,6 +22,9 @@ type skillPushManager struct {
 
 func (m *skillPushManager) PushDirectoryWithOwner(src, dest string, uid, gid int, _ []string) error {
 	m.pushed = append(m.pushed, fmt.Sprintf("%s -> %s %d:%d", src, dest, uid, gid))
+	if src == "/" {
+		return nil
+	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
@@ -45,6 +48,11 @@ func writeSkill(t *testing.T, parent, name, body string) string {
 type noSkillsTool struct{ tool.Tool }
 
 func (noSkillsTool) Name() string { return "noskills" }
+
+// emptySkillsDirTool implements ToolWithSkillsDir without a dir.
+type emptySkillsDirTool struct{ noSkillsTool }
+
+func (emptySkillsDirTool) SkillsDir() string { return "" }
 
 // Each skill folder lands under the tool's skills dir by its own name; the
 // created dirs go to the session user, and a copy left by an earlier launch
@@ -181,6 +189,12 @@ func TestInstallSkills_NoSkillsDirOrNoSkills(t *testing.T) {
 	}
 	if want := []string{"Warning: [tool] skills ignored: noskills has no skills directory"}; !reflect.DeepEqual(logs, want) {
 		t.Errorf("logs %q, want %q", logs, want)
+	}
+
+	logs = nil
+	installSkills(m, t.TempDir(), emptySkillsDirTool{}, []string{skill}, func(s string) { logs = append(logs, s) })
+	if len(m.pushed) != 0 || len(logs) != 1 {
+		t.Errorf("empty skills dir: logs %q, pushed %q", logs, m.pushed)
 	}
 
 	logs = nil
