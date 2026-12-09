@@ -46,7 +46,7 @@ Examples:
 
 The grace window is configurable via [container] shutdown_timeout (seconds).
 `,
-	Args: cobra.ArbitraryArgs, // variadic: names, or none with --all
+	Args: cobra.ArbitraryArgs,
 	RunE: shutdownCommand,
 }
 

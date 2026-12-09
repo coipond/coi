@@ -78,8 +78,8 @@ Examples:
   coi snapshot list --all                 # All Coi containers
   coi snapshot list --format json         # JSON output
 `,
-	RunE: snapshotListCommand,
 	Args: usageArgs(cobra.NoArgs),
+	RunE: snapshotListCommand,
 }
 
 // snapshotRestoreCmd restores from a snapshot

@@ -34,8 +34,8 @@ Profiles are defined as directories under profiles/, each containing a config.to
 Examples:
   coi profile list
   coi profile list --format json`,
-	RunE: app.profileListRunE,
 	Args: usageArgs(cobra.NoArgs),
+	RunE: app.profileListRunE,
 }
 
 func (a *App) profileListRunE(cmd *cobra.Command, args []string) error {

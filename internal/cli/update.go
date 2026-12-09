@@ -72,8 +72,8 @@ Examples:
   coi update core --check  # Only check for updates, don't install
   coi update core --force  # Skip confirmation prompt
 `,
-	RunE: updateCoreCommand,
 	Args: usageArgs(cobra.NoArgs),
+	RunE: updateCoreCommand,
 }
 
 func init() {

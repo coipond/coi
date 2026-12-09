@@ -31,7 +31,7 @@ Examples:
   coi kill --all                       # Force kill all containers (with confirmation)
   coi kill --all --force               # Force kill all without confirmation
 `,
-	Args: cobra.ArbitraryArgs, // variadic: names, or none with --all
+	Args: cobra.ArbitraryArgs,
 	RunE: killCommand,
 }
 

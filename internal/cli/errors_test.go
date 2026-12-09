@@ -121,10 +121,24 @@ func TestCommandArgsErrorsExitUsage(t *testing.T) {
 }
 
 // Every command's positional-argument check, including ones added later, must
-// fail with ExitUsage: a plain cobra validator would exit 1.
+// fail with ExitUsage: a plain cobra validator would exit 1. The walk also
+// pins which commands may have no check: a runnable command with a nil Args
+// silently accepts extra positional arguments (cobra defaults to
+// ArbitraryArgs), so every runnable command must declare one — except the
+// root, which must keep Args nil: only then does cobra's Find apply
+// legacyArgs and reject any positional as "unknown command" before Run; an
+// Args validator cannot replace that path (help's Run calls Find).
 func TestAllCommandArgsChecksUseExitUsage(t *testing.T) {
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
+		if cmd.Run != nil || cmd.RunE != nil {
+			switch {
+			case cmd == rootCmd && cmd.Args != nil:
+				t.Errorf("rootCmd must keep Args nil so cobra's Find rejects unknown commands")
+			case cmd != rootCmd && cmd.Args == nil:
+				t.Errorf("%s is runnable but has no Args check: extra positional arguments would be silently accepted", cmd.CommandPath())
+			}
+		}
 		if cmd.Args != nil {
 			for _, args := range [][]string{nil, make([]string, 9)} {
 				err := cmd.Args(cmd, args)
@@ -132,30 +146,6 @@ func TestAllCommandArgsChecksUseExitUsage(t *testing.T) {
 				if err != nil && (!errors.As(err, &ece) || ece.Code != ExitUsage) {
 					t.Errorf("%s with %d args: %v, want an ExitCodeError with code %d", cmd.CommandPath(), len(args), err, ExitUsage)
 				}
-			}
-		}
-		for _, sub := range cmd.Commands() {
-			walk(sub)
-		}
-	}
-	walk(rootCmd)
-}
-
-// A runnable command with a nil Args silently accepts extra positional
-// arguments (cobra defaults to ArbitraryArgs), so every command that can run
-// must declare its check. The root is the one exception: with Args nil,
-// cobra's Find applies legacyArgs to a root that has subcommands and rejects
-// any positional as "unknown command" before Run; an Args validator cannot
-// replace that path (help's Run calls Find), so the root must keep Args nil.
-func TestEveryRunnableCommandHasArgsCheck(t *testing.T) {
-	var walk func(cmd *cobra.Command)
-	walk = func(cmd *cobra.Command) {
-		if cmd.Run != nil || cmd.RunE != nil {
-			switch {
-			case cmd == rootCmd && cmd.Args != nil:
-				t.Errorf("rootCmd must keep Args nil so cobra's Find rejects unknown commands, got a set Args")
-			case cmd != rootCmd && cmd.Args == nil:
-				t.Errorf("%s is runnable but has no Args check: extra positional arguments would be silently accepted", cmd.CommandPath())
 			}
 		}
 		for _, sub := range cmd.Commands() {
@@ -181,73 +171,48 @@ func TestRootRejectsUnknownCommand(t *testing.T) {
 	}
 }
 
-// Each Args check must match its Use line: accept the documented maximum and
-// reject one more. max is the largest accepted count (-1: any number).
-func TestArgsChecksMatchTheirUseLine(t *testing.T) {
-	byPath := map[string]*cobra.Command{}
-	var walk func(cmd *cobra.Command)
-	walk = func(cmd *cobra.Command) {
-		byPath[cmd.CommandPath()] = cmd
-		for _, sub := range cmd.Commands() {
-			walk(sub)
-		}
-	}
-	walk(rootCmd)
-
+// Each Args check accepts the largest argument count its Use line documents
+// (max; -1: any number). Rejecting one more is pinned by
+// TestCommandArgsErrorsExitUsage through the real CLI.
+func TestArgsChecksAcceptDocumentedMax(t *testing.T) {
 	cases := []struct {
-		path string
+		path []string
 		max  int
 	}{
-		{"coi audit", 1},
-		{"coi clean", 0},
-		{"coi container list", 0},
-		{"coi health", 0},
-		{"coi image list", 0},
-		{"coi kill", -1},
-		{"coi logs", 1},
-		{"coi monitor", 1},
-		{"coi persist", -1},
-		{"coi profile list", 0},
-		{"coi schema profile", 0},
-		{"coi shutdown", -1},
-		{"coi snapshot list", 0},
-		{"coi tmux list", 0},
-		{"coi tool spec", 0},
-		{"coi trust", 0},
-		{"coi untrust", 0},
-		{"coi update", 0},
-		{"coi update core", 0},
-		{"coi update patterns", 0},
-		{"coi version", 0},
+		{[]string{"audit"}, 1},
+		{[]string{"clean"}, 0},
+		{[]string{"container", "list"}, 0},
+		{[]string{"health"}, 0},
+		{[]string{"image", "list"}, 0},
+		{[]string{"kill"}, -1},
+		{[]string{"logs"}, 1},
+		{[]string{"monitor"}, 1},
+		{[]string{"persist"}, -1},
+		{[]string{"profile", "list"}, 0},
+		{[]string{"schema", "profile"}, 0},
+		{[]string{"shutdown"}, -1},
+		{[]string{"snapshot", "list"}, 0},
+		{[]string{"tmux", "list"}, 0},
+		{[]string{"tool", "spec"}, 0},
+		{[]string{"trust"}, 0},
+		{[]string{"untrust"}, 0},
+		{[]string{"update"}, 0},
+		{[]string{"update", "core"}, 0},
+		{[]string{"update", "patterns"}, 0},
+		{[]string{"version"}, 0},
 	}
 	for _, tc := range cases {
-		t.Run(tc.path, func(t *testing.T) {
-			cmd, ok := byPath[tc.path]
-			if !ok {
-				t.Fatalf("%s not in the command tree", tc.path)
+		t.Run(strings.Join(tc.path, " "), func(t *testing.T) {
+			cmd, _, err := rootCmd.Find(tc.path)
+			if err != nil {
+				t.Fatalf("Find(%v): %v", tc.path, err)
 			}
-			if cmd.Args == nil {
-				t.Fatalf("%s has no Args check", tc.path)
+			n := tc.max
+			if n < 0 {
+				n = 10
 			}
-			if tc.max >= 0 {
-				if err := cmd.Args(cmd, make([]string, tc.max)); err != nil {
-					t.Errorf("%s with %d args: %v, want no error", tc.path, tc.max, err)
-				}
-			}
-			probe := tc.max + 1
-			if probe < 0 {
-				probe = 10
-			}
-			err := cmd.Args(cmd, make([]string, probe))
-			var ece *ExitCodeError
-			if tc.max < 0 {
-				if err != nil {
-					t.Errorf("%s with %d args: %v, want no error (variadic)", tc.path, probe, err)
-				}
-				return
-			}
-			if !errors.As(err, &ece) || ece.Code != ExitUsage {
-				t.Errorf("%s with %d args: %v, want an ExitCodeError with code %d", tc.path, probe, err, ExitUsage)
+			if err := cmd.Args(cmd, make([]string, n)); err != nil {
+				t.Errorf("%s with %d args: %v, want no error", strings.Join(tc.path, " "), n, err)
 			}
 		})
 	}

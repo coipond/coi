@@ -33,7 +33,7 @@ Examples:
   coi persist --all                       # Persist all containers (with confirmation)
   coi persist --all --force               # Persist all without confirmation
 `,
-	Args: cobra.ArbitraryArgs, // variadic: names, or none with --all
+	Args: cobra.ArbitraryArgs,
 	RunE: persistCommand,
 }
 

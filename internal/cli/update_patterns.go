@@ -38,8 +38,8 @@ Examples:
   coi update patterns            # clone/update both databases
   coi update patterns --dry-run  # show what would be done, don't execute
 `,
-	RunE: updatePatternsCommand,
 	Args: usageArgs(cobra.NoArgs),
+	RunE: updatePatternsCommand,
 }
 
 func init() {
