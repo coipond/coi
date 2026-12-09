@@ -295,6 +295,11 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 				if !strings.Contains(all, "Protected paths (mounted read-only): 2") || !strings.Contains(string(audit), `"applied"`) {
 					t.Errorf("protection not reported; logs:\n%s\naudit:\n%s", all, audit)
 				}
+				// ApplyImmutable logs either outcome; which one depends on
+				// CAP_LINUX_IMMUTABLE.
+				if !strings.Contains(all, "Host-side immutable protection applied: 2") && !strings.Contains(all, "Cannot set immutable attribute") {
+					t.Errorf("ApplyImmutable did not run; logs:\n%s", all)
+				}
 				return
 			}
 			if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), "/workspace/.vscode: ") {
@@ -314,7 +319,7 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 }
 
 // A stopped restart that drops a security device removes it in the same flush
-// as the PATCH, before it, and reads the devices once.
+// as the PATCH, before it, and reads no devices after it.
 func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ws := t.TempDir()
@@ -344,7 +349,11 @@ func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 	if n := strings.Count(calls, "config device remove"); n != 1 {
 		t.Errorf("device removals = %d, want 1; calls:\n%s", n, calls)
 	}
-	if n := strings.Count(calls, "config show "+name); n != 1 {
-		t.Errorf("config show calls = %d, want 1; calls:\n%s", n, calls)
+	// Before the PATCH the count depends on the host UID: a raw.idmap write
+	// clears the config cache.
+	if patch >= 0 {
+		if n := strings.Count(calls[patch:], "config show "+name); n != 0 {
+			t.Errorf("config show calls after the PATCH = %d, want 0; calls:\n%s", n, calls)
+		}
 	}
 }
