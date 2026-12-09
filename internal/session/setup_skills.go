@@ -105,7 +105,7 @@ func installSkills(mgr container.ContainerManager, homeDir string, t tool.Tool, 
 	owner := homeFileOwner(homeDir)
 	if err := mgr.PushDirectoriesWithOwner(dirs, base, prepare, owner, owner); err != nil {
 		if strings.Contains(err.Error(), skillsMountMarker) {
-			logger(fmt.Sprintf("Warning: [tool] skills skipped: %s is under a mount", base))
+			logger(fmt.Sprintf("Warning: [tool] skills skipped: a mount overlaps %s", base))
 			return
 		}
 		logger(fmt.Sprintf("Warning: Failed to install skills: %v", err))

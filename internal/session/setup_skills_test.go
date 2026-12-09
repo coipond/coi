@@ -24,9 +24,10 @@ type skillPushManager struct {
 	pushed []string
 }
 
+// PushDirectoriesWithOwner stands in for the container push: it runs prepare,
+// copies each folder to <base>/<Name> with read-only files, and reports a
+// failure with the command's stderr only, like the real push.
 func (m *skillPushManager) PushDirectoriesWithOwner(dirs []container.PushedDir, base, prepare string, uid, gid int) error {
-	// The real push reports only the guest's stderr on failure, so the fake
-	// must not leak the command's stdout into the error.
 	if _, err := exec.Command("bash", "-c", prepare).Output(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -79,11 +80,13 @@ func writeSkill(t *testing.T, parent, name, body string) string {
 // noSkillsTool is a tool without a skills directory.
 type noSkillsTool struct{ tool.Tool }
 
+// Name reports the fake tool's name.
 func (noSkillsTool) Name() string { return "noskills" }
 
 // emptySkillsDirTool implements ToolWithSkillsDir without a dir.
 type emptySkillsDirTool struct{ noSkillsTool }
 
+// SkillsDir reports no skills directory.
 func (emptySkillsDirTool) SkillsDir() string { return "" }
 
 // Each skill folder lands under the tool's skills dir by its own name, its
@@ -296,7 +299,7 @@ func TestInstallSkills_SkipsMountedSkillsDir(t *testing.T) {
 				if len(m.pushed) != 0 {
 					t.Errorf("pushed %q through a mount", m.pushed)
 				}
-				want := "Warning: [tool] skills skipped: " + base + " is under a mount"
+				want := "Warning: [tool] skills skipped: a mount overlaps " + base
 				if len(logs) != 1 || logs[0] != want {
 					t.Errorf("logs %q, want [%q]", logs, want)
 				}

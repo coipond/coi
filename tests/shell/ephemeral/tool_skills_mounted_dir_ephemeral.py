@@ -34,7 +34,7 @@ def test_tool_skills_skipped_under_mount(coi_binary, cleanup_containers, workspa
 
     # === Phase 2: the launch skips the install ===
     _, result = start_background_shell(coi_binary, workspace_dir, env, slot=1)
-    assert "skills skipped: /home/code/.claude/skills is under a mount" in result.stderr, (
+    assert "skills skipped: a mount overlaps /home/code/.claude/skills" in result.stderr, (
         f"expected the mount warning:\n{result.stderr}"
     )
 
