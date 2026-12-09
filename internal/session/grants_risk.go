@@ -7,19 +7,19 @@ import (
 	"github.com/coipond/coi/internal/config"
 )
 
-// riskLeg is one leg of the exfiltration risk the grants hold.
-type riskLeg string
+// riskKind is the kind of an exfiltration risk leg.
+type riskKind string
 
 const (
-	riskToolFiles   riskLeg = "tool_files"  // the tool's config and login files
-	riskCredentials riskLeg = "credentials" // [[credentials]] files
-	riskMounts      riskLeg = "mounts"      // host disks besides the workspace
-	riskHostEnv     riskLeg = "host_env"    // forward_env and env_commands names
-	riskEgress      riskLeg = "egress"      // the mode that lets public egress out
+	riskToolFiles   riskKind = "tool_files"  // the tool's config and login files
+	riskCredentials riskKind = "credentials" // [[credentials]] files
+	riskMounts      riskKind = "mounts"      // host disks besides the workspace
+	riskHostEnv     riskKind = "host_env"    // forward_env and env_commands names
+	riskEgress      riskKind = "egress"      // the mode that lets public egress out
 )
 
-// riskLabels is the text report's name for each riskLeg.
-var riskLabels = map[riskLeg]string{
+// riskLabels is the text report's name for each riskKind.
+var riskLabels = map[riskKind]string{
 	riskToolFiles:   "tool config",
 	riskCredentials: "credentials",
 	riskMounts:      "mounts",
@@ -31,7 +31,7 @@ var riskLabels = map[riskLeg]string{
 // the host paths of copied files, the container paths of mounts (a storage
 // volume has no host path), env names, or the network mode.
 type exfiltrationLeg struct {
-	Kind  riskLeg  `json:"kind"`
+	Kind  riskKind `json:"kind"`
 	Items []string `json:"items"`
 }
 
@@ -45,7 +45,7 @@ func (g *Grants) exfiltrationRisk() []exfiltrationLeg {
 		return nil
 	}
 	var legs []exfiltrationLeg
-	add := func(kind riskLeg, items []string) {
+	add := func(kind riskKind, items []string) {
 		if len(items) > 0 {
 			legs = append(legs, exfiltrationLeg{Kind: kind, Items: items})
 		}
