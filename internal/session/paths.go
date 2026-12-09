@@ -30,14 +30,18 @@ func AllSessionsDirs(baseDir string, configured tool.Tool) []string {
 // in the same order.
 func allSessionsTools(configured tool.Tool) []tool.Tool {
 	tools := []tool.Tool{configured}
-	for _, name := range append(tool.ListSupported(), tool.ListDeclared()...) {
-		t, err := tool.Get(name)
-		if err != nil {
-			continue
-		}
+	add := func(t tool.Tool) {
 		if !slices.ContainsFunc(tools, func(seen tool.Tool) bool { return seen.SessionsDirName() == t.SessionsDirName() }) {
 			tools = append(tools, t)
 		}
+	}
+	for _, name := range tool.ListSupported() {
+		if t, err := tool.Get(name); err == nil {
+			add(t)
+		}
+	}
+	for _, t := range tool.DeclaredTools() {
+		add(t)
 	}
 	return tools
 }

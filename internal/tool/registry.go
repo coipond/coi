@@ -46,10 +46,10 @@ func IsBuiltin(name string) bool {
 	return ok
 }
 
-// ListDeclared returns the sorted names of the valid tools declared in
-// ~/.coi/tools that do not clash with a built-in. Invalid definitions are
-// left out; Get reports their error.
-func ListDeclared() []string {
+// DeclaredTools returns the valid tools declared in ~/.coi/tools that do not
+// clash with a built-in, sorted by name. Invalid definitions are left out;
+// Get reports their error.
+func DeclaredTools() []Tool {
 	dir, err := toolsDir()
 	if err != nil {
 		return nil
@@ -58,16 +58,16 @@ func ListDeclared() []string {
 	if err != nil {
 		return nil
 	}
-	var names []string
+	var tools []Tool
 	for _, e := range entries {
 		if !e.IsDir() || IsBuiltin(e.Name()) {
 			continue
 		}
-		if _, err := loadDeclared(e.Name()); err == nil {
-			names = append(names, e.Name())
+		if def, err := loadDeclared(e.Name()); err == nil {
+			tools = append(tools, NewDeclared(def))
 		}
 	}
-	return names
+	return tools
 }
 
 // GetDefault returns the default tool (Claude)
