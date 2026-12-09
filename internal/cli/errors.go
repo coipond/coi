@@ -18,6 +18,9 @@ const (
 	ExitIncusUnavailable  = 3 // incus not installed or daemon unreachable
 	ExitContainerNotFound = 4 // targeted container does not exist
 	ExitConfig            = 5 // configuration could not be loaded/parsed/validated
+	// ExitMaxDuration: coi run stopped the container at [limits.runtime]
+	// max_duration. 124 is timeout(1)'s code for the same end.
+	ExitMaxDuration = 124
 )
 
 // ExitCodeError is returned by commands that need to exit with a specific

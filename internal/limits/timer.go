@@ -3,6 +3,7 @@ package limits
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coipond/coi/internal/container"
@@ -21,6 +22,7 @@ type TimeoutMonitor struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	fired  atomic.Bool
 }
 
 // NewTimeoutMonitor creates a new timeout monitor.
@@ -129,6 +131,7 @@ func (tm *TimeoutMonitor) handleTimeout() {
 		tm.Logger.Errorf("[limits] Container still running after stop attempts; runtime limit may not be enforced")
 		return
 	}
+	tm.fired.Store(true)
 	tm.Logger.Println("[limits] Container stopped due to runtime limit")
 	tm.recordStopReason()
 }
@@ -167,4 +170,10 @@ func (tm *TimeoutMonitor) Stop() {
 	tm.cancel()
 	// Wait for the background goroutine to finish
 	<-tm.done
+}
+
+// Fired reports whether the monitor stopped the container at max_duration.
+// It is final only after Stop returned.
+func (tm *TimeoutMonitor) Fired() bool {
+	return tm.fired.Load()
 }

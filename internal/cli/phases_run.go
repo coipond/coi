@@ -720,11 +720,7 @@ func (a *App) runCommandPhase(args []string, s *runState) session.Phase {
 			// Streamed exec: output appears live (a long build isn't silent
 			// until completion) and stdin is connected for piped input.
 			if err := container.IncusExecStreamedContext(ctx, incusArgs...); err != nil {
-				if exitErr, ok := err.(*container.ExitError); ok {
-					fmt.Fprintf(os.Stderr, "\nCommand exited with code %d\n", exitErr.ExitCode)
-					return nil, &ExitCodeError{Code: exitErr.ExitCode}
-				}
-				return nil, fmt.Errorf("command failed: %w", err)
+				return nil, runExitError(timeoutMon, "Command", err, "command failed")
 			}
 
 			fmt.Fprintf(os.Stderr, "\nCommand completed successfully\n")
@@ -750,6 +746,24 @@ func (a *App) startRunTimeoutMonitor(ctx context.Context, containerName string) 
 	mon := limits.NewTimeoutMonitor(ctx, containerName, maxDur, autoStop, stopGraceful, a.cfg.Incus.Project, logger.NewStderr())
 	mon.Start()
 	return mon
+}
+
+// runExitError turns a failed run exec into the error coi run exits with:
+// ExitMaxDuration when the timeout monitor stopped the container, else the
+// exit code of the command or agent (who), else err wrapped with failMsg.
+func runExitError(mon *limits.TimeoutMonitor, who string, err error, failMsg string) error {
+	if mon != nil {
+		mon.Stop()
+		if mon.Fired() {
+			fmt.Fprintf(os.Stderr, "\n%s stopped: max_duration reached\n", who)
+			return &ExitCodeError{Code: ExitMaxDuration}
+		}
+	}
+	if exitErr, ok := err.(*container.ExitError); ok {
+		fmt.Fprintf(os.Stderr, "\n%s exited with code %d\n", who, exitErr.ExitCode)
+		return &ExitCodeError{Code: exitErr.ExitCode}
+	}
+	return fmt.Errorf("%s: %w", failMsg, err)
 }
 
 // runPromptPhase runs the AI agent headlessly with a predefined prompt and
@@ -881,11 +895,7 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 				fmt.Fprintf(os.Stderr, "Running headless prompt with %s (session %s)...\n", t.Name(), s.promptSessionID)
 			}
 			if err := container.IncusExecStreamedContext(ctx, incusArgs...); err != nil {
-				if exitErr, ok := err.(*container.ExitError); ok {
-					fmt.Fprintf(os.Stderr, "\nAgent exited with code %d\n", exitErr.ExitCode)
-					return nil, &ExitCodeError{Code: exitErr.ExitCode}
-				}
-				return nil, fmt.Errorf("headless prompt run failed: %w", err)
+				return nil, runExitError(timeoutMon, "Agent", err, "headless prompt run failed")
 			}
 
 			fmt.Fprintf(os.Stderr, "\nPrompt run completed successfully\n")
