@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strings"
 )
@@ -36,6 +37,37 @@ func Get(name string) (Tool, error) {
 		return nil, err
 	}
 	return NewDeclared(def), nil
+}
+
+// IsBuiltin reports whether name is a tool compiled into coi, as opposed to
+// one declared in ~/.coi/tools.
+func IsBuiltin(name string) bool {
+	_, ok := registry[name]
+	return ok
+}
+
+// ListDeclared returns the sorted names of the valid tools declared in
+// ~/.coi/tools that do not clash with a built-in. Invalid definitions are
+// left out; Get reports their error.
+func ListDeclared() []string {
+	dir, err := toolsDir()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() || IsBuiltin(e.Name()) {
+			continue
+		}
+		if _, err := loadDeclared(e.Name()); err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
 
 // GetDefault returns the default tool (Claude)

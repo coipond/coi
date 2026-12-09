@@ -160,11 +160,12 @@ func (d *Definition) Validate() error {
 	return nil
 }
 
-// validateRelPath rejects a path that is empty, absolute or leaves its base
-// directory.
+// validateRelPath rejects a path that is empty, absolute, the base directory
+// itself or outside it. A config_dir of "." would make session save pull and
+// restore the whole home directory.
 func validateRelPath(key, p string) error {
 	clean := filepath.Clean(p)
-	if p == "" || filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, "../") {
+	if p == "" || filepath.IsAbs(p) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("%s %q must be a relative path inside its directory", key, p)
 	}
 	return nil

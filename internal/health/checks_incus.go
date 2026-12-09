@@ -2,6 +2,7 @@ package health
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -248,6 +249,14 @@ func CheckTool(toolName string) HealthCheck {
 	}
 
 	_, err := tool.Get(toolName)
+	var cfgErr *config.ConfigError
+	if errors.As(err, &cfgErr) {
+		return HealthCheck{
+			Name:    "tool",
+			Status:  StatusFailed,
+			Message: err.Error(),
+		}
+	}
 	if err != nil {
 		return HealthCheck{
 			Name:    "tool",

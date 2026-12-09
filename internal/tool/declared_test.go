@@ -231,6 +231,9 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"unsafe resume arg", "binary = \"x\"\nresume_args = [\"$(id)\"]", "resume_args value"},
 		{"unsafe continue arg", "binary = \"x\"\ncontinue_args = [\"'\"]", "continue_args value"},
 		{"absolute config dir", "binary = \"x\"\nconfig_dir = \"/etc\"", "config_dir"},
+		{"home as config dir", "binary = \"x\"\nconfig_dir = \".\"", "config_dir"},
+		{"home via dot-dot", "binary = \"x\"\nconfig_dir = \"a/..\"", "config_dir"},
+		{"parent config dir", "binary = \"x\"\nconfig_dir = \"..\"", "config_dir"},
 		{"escaping config file", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"../.ssh/id_rsa\"]", "config_files"},
 		{"files without config dir", "binary = \"x\"\nconfig_files = [\"a\"]", "need config_dir"},
 		{"settings without file", "binary = \"x\"\nconfig_dir = \".x\"\n[sandbox_settings]\na = 1", "needs sandbox_settings_file"},
@@ -251,5 +254,25 @@ func TestGet_InvalidDefinition(t *testing.T) {
 				t.Errorf("Get error = %q, want it to contain %q and the file name", err, tt.want)
 			}
 		})
+	}
+}
+
+// Without resume_args, a resume with a found session ID uses continue_args.
+func TestDeclaredTool_ResumeWithoutResumeArgs(t *testing.T) {
+	writeDefinition(t, "cont", "binary = \"cont\"\ncontinue_args = [\"--continue\"]")
+	got, err := Get("cont")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if cmd := got.BuildCommand("s", true, "abc"); !reflect.DeepEqual(cmd, []string{"cont", "--continue"}) {
+		t.Errorf("BuildCommand = %v, want [cont --continue]", cmd)
+	}
+}
+
+func TestDeclaredTool_SetBinaryIgnoresUnsafeValue(t *testing.T) {
+	got := NewDeclared(&Definition{Name: "x", Binary: "x"})
+	got.SetBinary("x; id")
+	if got.Binary() != "x" {
+		t.Errorf("Binary = %q after an unsafe SetBinary, want x", got.Binary())
 	}
 }

@@ -1,6 +1,7 @@
 package health
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,6 +81,14 @@ func CheckSessionsDirectory(cfg *config.Config) HealthCheck {
 		toolName = "claude"
 	}
 	toolInstance, err := tool.Get(toolName)
+	var cfgErr *config.ConfigError
+	if errors.As(err, &cfgErr) {
+		return HealthCheck{
+			Name:    "sessions_directory",
+			Status:  StatusFailed,
+			Message: err.Error(),
+		}
+	}
 	if err != nil {
 		toolInstance = tool.GetDefault()
 	}

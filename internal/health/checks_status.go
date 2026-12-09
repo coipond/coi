@@ -2,6 +2,7 @@ package health
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,6 +71,14 @@ func CheckSavedSessions(cfg *config.Config) HealthCheck {
 		toolName = "claude"
 	}
 	toolInstance, err := tool.Get(toolName)
+	var cfgErr *config.ConfigError
+	if errors.As(err, &cfgErr) {
+		return HealthCheck{
+			Name:    "saved_sessions",
+			Status:  StatusWarning,
+			Message: err.Error(),
+		}
+	}
 	if err != nil {
 		toolInstance = tool.GetDefault()
 	}
