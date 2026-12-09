@@ -329,10 +329,38 @@ func TestPhaseReconcileExisting_LeftoverCreatedAfterNewestSaveIsNotSaved(t *test
 	}
 }
 
-func TestPhaseReconcileExisting_LeftoverCreatedInTheSavedSecondIsSaved(t *testing.T) {
+func TestPhaseReconcileExisting_LeftoverCreatedInAWholeSecondSaveIsSaved(t *testing.T) {
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.9Z")}
+
+	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(mgr.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %s, want pull,delete", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "latest")
+}
+
+func TestPhaseReconcileExisting_LeftoverCreatedAfterSubSecondSaveIsNotSaved(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00.3Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "fresh"}, created: created(t, "2026-11-22T10:00:00.9Z")}
+
+	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(mgr.calls, ","); got != "delete" {
+		t.Errorf("calls = %s, want delete only", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
+}
+
+func TestPhaseReconcileExisting_LeftoverCreatedBeforeSubSecondSaveIsSaved(t *testing.T) {
+	sessions := filepath.Join(t.TempDir(), "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00.9Z", "old")
+	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.3Z")}
 
 	if err := reconcileStoppedLeftover(sessions, "", mgr); err != nil {
 		t.Fatal(err)
