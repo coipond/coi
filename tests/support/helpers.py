@@ -1534,6 +1534,54 @@ def container_device_get(container_name, device, key):
     return r.stdout.strip()
 
 
+def container_devices(container_name):
+    """Return the container's own devices from `incus query`, keyed by name."""
+    r = subprocess.run(
+        ["incus", "query", f"/1.0/instances/{container_name}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, f"incus query {container_name} failed: {r.stderr}"
+    return json.loads(r.stdout).get("devices") or {}
+
+
+def devices_on_path(devices, path):
+    """Return the sorted names of the devices mounted at container path."""
+    return sorted(n for n, d in devices.items() if d.get("path") == path)
+
+
+def rename_container_device(container_name, old, new):
+    """Move device old of a stopped container to name new, same config."""
+    device = container_devices(container_name)[old]
+    for argv in (
+        ["incus", "config", "device", "remove", container_name, old],
+        ["incus", "config", "device", "add", container_name, new, device["type"]]
+        + [f"{k}={v}" for k, v in device.items() if k != "type"],
+    ):
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, f"{argv} failed: {r.stderr}"
+
+
+def hashed_protect_device_name(path):
+    """Return the hashed Incus device name coi gives protected path."""
+    return "protect-" + hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
+# sh -c script: for each workspace-relative dir given as an argument, create
+# <dir>/probe and print "<dir> => WROTE" or "<dir> => <touch error>".
+TOUCH_PROBE_SCRIPT = (
+    'for p in "$@"; do '
+    'if err=$(touch "/workspace/$p/probe" 2>&1); then echo "$p => WROTE"; '
+    'else echo "$p => $err"; fi; done'
+)
+
+
+def touch_probe_results(output):
+    """Parse TOUCH_PROBE_SCRIPT output into {dir: "WROTE" or the error}."""
+    return dict(line.split(" => ", 1) for line in output.splitlines() if " => " in line)
+
+
 def container_ipv4(container_name):
     """Return the container's eth0 IPv4 address from `incus list`, or None."""
     r = subprocess.run(
