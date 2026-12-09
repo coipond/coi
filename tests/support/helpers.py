@@ -1785,6 +1785,17 @@ def session_for_container(sessions_dir, container_name):
     return None
 
 
+def saved_sessions(sessions_dir, workspace_dir):
+    """Map of saved session id to metadata for the sessions in sessions_dir
+    whose metadata names workspace_dir."""
+    sessions = {}
+    for metadata_path in Path(sessions_dir).glob("*/metadata.json"):
+        metadata = json.loads(metadata_path.read_text())
+        if metadata.get("workspace") == workspace_dir:
+            sessions[metadata_path.parent.name] = metadata
+    return sessions
+
+
 def session_log_path(container_name, stream="stdout"):
     """Host path of coi's session log for container_name:
     ~/.coi/logs/<container>.<stream>.log (stream: "stdout" or "stderr")."""
@@ -1831,6 +1842,7 @@ def start_background_shell(
     debug=True,
     timeout=120,
     extra_args=(),
+    cwd=None,
 ):
     """Start `coi shell --background` for the workspace and assert it started.
 
@@ -1838,6 +1850,7 @@ def start_background_shell(
     name with calculate_container_name; otherwise reads it from the launch output
     (extract_container_name). With profile, passes `--profile` and runs from the
     workspace, as project profiles are discovered under <cwd>/.coi/profiles.
+    cwd, when given, is the directory coi runs from instead.
     extra_args are appended to the argv. env None inherits os.environ.
     """
     argv = [coi_binary, "shell", "--workspace", workspace_dir]
@@ -1855,7 +1868,7 @@ def start_background_shell(
         text=True,
         timeout=timeout,
         env=env,
-        cwd=workspace_dir if profile is not None else None,
+        cwd=cwd if cwd is not None else workspace_dir if profile is not None else None,
     )
     assert result.returncode == 0, f"background shell should start. stderr: {result.stderr}"
     if slot is not None:
