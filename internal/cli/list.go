@@ -189,6 +189,7 @@ type SessionInfo struct {
 	ID        string
 	SavedAt   string
 	Workspace string
+	session.Provenance
 }
 
 // listActiveContainers lists all active Coi containers
@@ -406,12 +407,14 @@ func listSavedSessions(sessionsDir string, toolInstance tool.Tool) ([]SessionInf
 		metadataPath := filepath.Join(sessionsDir, sessionID, "metadata.json")
 		savedAt := ""
 		workspace := ""
+		var provenance session.Provenance
 
 		if data, err := os.ReadFile(metadataPath); err == nil {
 			var metadata session.SessionMetadata
 			if err := json.Unmarshal(data, &metadata); err == nil {
 				savedAt = session.DisplaySavedAt(metadata.SavedAt)
 				workspace = metadata.Workspace
+				provenance = metadata.Provenance
 			}
 		}
 
@@ -423,9 +426,10 @@ func listSavedSessions(sessionsDir string, toolInstance tool.Tool) ([]SessionInf
 		}
 
 		result = append(result, SessionInfo{
-			ID:        sessionID,
-			SavedAt:   savedAt,
-			Workspace: workspace,
+			ID:         sessionID,
+			SavedAt:    savedAt,
+			Workspace:  workspace,
+			Provenance: provenance,
 		})
 	}
 
