@@ -341,9 +341,12 @@ func isShellSpace(c byte) bool {
 
 // splitShellCommands splits shell code into simple commands at the unquoted
 // separators ; & | ( ) ` and newlines. Quoted text, and the commands of a
-// substitution inside double quotes, stay in their word.
+// substitution inside double quotes, stay in their word. Comments, arithmetic
+// in (( )) and here-document bodies are left out: they are text, and a body
+// that a shell reads as code runs each command as a process of its own.
 func splitShellCommands(code string) []string {
 	var cmds []string
+	var heredocs []heredoc // opened on the current line, in order
 	start := 0
 	cut := func(i int) {
 		if c := strings.TrimSpace(code[start:i]); c != "" {
@@ -367,7 +370,43 @@ func splitShellCommands(code string) []string {
 					i++
 				}
 			}
-		case ';', '&', '|', '(', ')', '`', '\n':
+		case '#':
+			if i == 0 || isShellSpace(code[i-1]) || strings.IndexByte(";&|()`", code[i-1]) >= 0 {
+				cut(i)
+				if j := strings.IndexByte(code[i:], '\n'); j >= 0 {
+					i += j - 1 // the newline still ends the line
+				} else {
+					i = len(code)
+				}
+				start = i + 1
+			}
+		case '<':
+			if !strings.HasPrefix(code[i:], "<<") {
+				break
+			}
+			if strings.HasPrefix(code[i:], "<<<") {
+				i += 2
+				break
+			}
+			h, end := readHeredocOperator(code, i)
+			heredocs = append(heredocs, h)
+			i = end
+		case '(':
+			cut(i)
+			if strings.HasPrefix(code[i:], "((") {
+				if j := strings.Index(code[i+2:], "))"); j >= 0 {
+					i += j + 3
+					start = i + 1
+				}
+			}
+		case '\n':
+			cut(i)
+			for _, h := range heredocs {
+				i = h.bodyEnd(code, i+1)
+			}
+			heredocs = heredocs[:0]
+			start = i + 1
+		case ';', '&', '|', ')', '`':
 			cut(i)
 		}
 	}
@@ -375,4 +414,67 @@ func splitShellCommands(code string) []string {
 		cut(len(code))
 	}
 	return cmds
+}
+
+// heredoc is a here-document operator (<<WORD or <<-WORD) whose body starts
+// on the line after it.
+type heredoc struct {
+	// delim is the delimiter word with its quotes removed.
+	delim string
+	// stripTabs is set for <<-, which strips leading tabs from body lines.
+	stripTabs bool
+}
+
+// readHeredocOperator reads the here-document operator at code[i:], which
+// starts with "<<", and returns it with the offset of its last byte.
+func readHeredocOperator(code string, i int) (heredoc, int) {
+	var h heredoc
+	i += 2
+	if i < len(code) && code[i] == '-' {
+		h.stripTabs = true
+		i++
+	}
+	for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < len(code) && !isShellSpace(code[i]) && strings.IndexByte(";&|()<>`", code[i]) < 0 {
+		switch code[i] {
+		case '\\':
+			i++
+		case '\'', '"':
+			if j := strings.IndexByte(code[i+1:], code[i]); j >= 0 {
+				i += j + 1
+			} else {
+				i = len(code)
+			}
+		}
+		i++
+	}
+	i = min(i, len(code))
+	h.delim, _, _, _ = nextShellWord(code[start:i], 0)
+	return h, i - 1
+}
+
+// bodyEnd returns the offset of the newline that ends the delimiter line of
+// h's body, which starts at from. A body without a delimiter line runs to the
+// end of code.
+func (h heredoc) bodyEnd(code string, from int) int {
+	for from < len(code) {
+		end := strings.IndexByte(code[from:], '\n')
+		if end < 0 {
+			end = len(code)
+		} else {
+			end += from
+		}
+		line := code[from:end]
+		if h.stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == h.delim {
+			return end
+		}
+		from = end + 1
+	}
+	return len(code)
 }

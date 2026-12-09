@@ -16,6 +16,15 @@ func TestSplitShellCommands(t *testing.T) {
 		{`grep 'a; b' "c | d" e\;f`, []string{`grep 'a; b' "c | d" e\;f`}},
 		{`echo "a \" ; b"; c`, []string{`echo "a \" ; b"`, "c"}},
 		{"echo 'open", []string{"echo 'open"}},
+		{"cat <<EOF > f; a\nb; c\nEOF\nd", []string{"cat <<EOF > f", "a", "d"}},
+		{"cat <<-'E O' x\n\tb\n\tE O\nc", []string{"cat <<-'E O' x", "c"}},
+		{"cat <<\"A\" <<B\na\nA\nb\nB\nc", []string{`cat <<"A" <<B`, "c"}},
+		{"cat <<\\E|a\nb\nE\nc", []string{`cat <<\E`, "a", "c"}},
+		{"cat <<E\nb\nE\nc\nd", []string{"cat <<E", "c", "d"}},
+		{"cat <<EOF\nb\nEOFX", []string{"cat <<EOF"}},
+		{"cat <<<x; a", []string{"cat <<<x", "a"}},
+		{"x=$((1<<2)); a\nb", []string{"x=$", "a", "b"}},
+		{"a # b; c <<E\nd#e", []string{"a", "d#e"}},
 	} {
 		if got := splitShellCommands(tc.code); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("splitShellCommands(%q) = %q, want %q", tc.code, got, tc.want)
