@@ -297,3 +297,17 @@ func TestExecArgs_StagedEnvMaySetAnyName(t *testing.T) {
 		}
 	}
 }
+
+// A staged env file that cannot be read stops the command: it never runs
+// without its env.
+func TestEnvFileArgs_UnreadableFileStopsCommand(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	words := EnvFileArgs(filepath.Join(t.TempDir(), "missing"))
+	err := exec.Command(words[0], append(words[1:], "touch", marker)...).Run()
+	if err == nil {
+		t.Error("wrapper exited 0 for a missing env file")
+	}
+	if _, serr := os.Stat(marker); !os.IsNotExist(serr) {
+		t.Errorf("command ran without its env (stat err %v)", serr)
+	}
+}

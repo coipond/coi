@@ -202,8 +202,15 @@ func (f *fakeAttachManager) ExecArgs(argv []string, opts container.ExecCommandOp
 	return f.execErr
 }
 
-// coi attach sets only TERM, with env(1) on the argv, so no exec stages an
-// env file.
+func (f *fakeAttachManager) ExecCommand(_ string, opts container.ExecCommandOptions) (string, error) {
+	f.opts = opts
+	return "", f.execErr
+}
+
+func (f *fakeAttachManager) Running() (bool, error) { return f.running, nil }
+
+// coi attach sets only TERM, with env(1) on the argv, so no env file is
+// pushed.
 func TestAttachToContainer_TermOnArgvNoEnvStage(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	mgr := &fakeAttachManager{running: true}
@@ -215,13 +222,6 @@ func TestAttachToContainer_TermOnArgvNoEnvStage(t *testing.T) {
 		t.Errorf("attach exec = %q env %v interactive %v, want %q, no env, interactive", mgr.argv, mgr.opts.Env, mgr.opts.Interactive, want)
 	}
 }
-
-func (f *fakeAttachManager) ExecCommand(_ string, opts container.ExecCommandOptions) (string, error) {
-	f.opts = opts
-	return "", f.execErr
-}
-
-func (f *fakeAttachManager) Running() (bool, error) { return f.running, nil }
 
 func TestAttachToContainer_TmuxAttachFailureExitsNonZero(t *testing.T) {
 	for _, running := range []bool{true, false} {

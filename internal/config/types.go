@@ -582,7 +582,11 @@ type DefaultsConfig struct {
 	// project config redirecting the no-flag default could downgrade the user's
 	// chosen environment) — stripped from project config at load time. A name
 	// that does not resolve to a known profile is a hard error at startup.
-	Profile     string            `toml:"profile"`
+	Profile string `toml:"profile"`
+	// ForwardEnv, Environment and EnvCommands name container env variables. A
+	// name must be a shell name (letters, digits and _, not starting with a
+	// digit): coi applies the env with a shell script, so commands given an
+	// env with another name fail.
 	ForwardEnv  []string          `toml:"forward_env"`
 	Environment map[string]string `toml:"environment"`
 	// EnvCommands maps env var names to host commands run at session start; the
@@ -708,10 +712,10 @@ type HostEntry struct {
 type ProfileConfig struct {
 	Inherits    string                 `toml:"inherits"` // Parent profile name for inheritance
 	Container   ContainerConfig        `toml:"container"`
-	Context     string                 `toml:"context"` // Path to context .md file (resolved relative to profile dir)
-	Environment map[string]string      `toml:"environment"`
-	EnvCommands map[string]string      `toml:"env_commands"`
-	Prompts     map[string]PromptEntry `toml:"prompts"` // Named prompt registry (#701); file= resolved relative to profile dir
+	Context     string                 `toml:"context"`      // Path to context .md file (resolved relative to profile dir)
+	Environment map[string]string      `toml:"environment"`  // Shell names only, as in [defaults]
+	EnvCommands map[string]string      `toml:"env_commands"` // Shell names only, as in [defaults]
+	Prompts     map[string]PromptEntry `toml:"prompts"`      // Named prompt registry (#701); file= resolved relative to profile dir
 	// EnvCommandTimeout mirrors [defaults] env_command_timeout so the timeout
 	// governing this profile's env_commands can be set per profile (parity fix).
 	// Trusted-scope only, like EnvCommands itself.
@@ -723,8 +727,8 @@ type ProfileConfig struct {
 	Ports             *PortsConfig      `toml:"ports"`
 	Credentials       []CredentialEntry `toml:"credentials"`
 	Network           *NetworkConfig    `toml:"network"`
-	ForwardEnv        []string          `toml:"forward_env"`
-	Source            string            `toml:"-"` // Where this profile was loaded from (not serialized)
+	ForwardEnv        []string          `toml:"forward_env"` // Shell names only, as in [defaults]
+	Source            string            `toml:"-"`           // Where this profile was loaded from (not serialized)
 	// Trusted records whether the profile was loaded from a trusted scan root
 	// (~/.coi or the COI_CONFIG dir), stamped by loadProfileDirectories at
 	// load time — the authoritative signal for post-inheritance trust checks,

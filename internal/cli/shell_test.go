@@ -328,7 +328,7 @@ func TestApplyNetworkIsolation_OpenClearsRuntimeHostPorts(t *testing.T) {
 }
 
 // A new session's attach sources the env file the prep exec wrote, with no
-// env (no stage exec); without that file it passes the env to stage.
+// env (no env push); without that file it passes the env, which is pushed.
 func TestEnterTmux_AttachUsesPrepEnvFile(t *testing.T) {
 	env := map[string]string{"COI_TEST_SECRET": "v"}
 	for _, tc := range []struct {
