@@ -376,10 +376,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 	}
 }
 
-// setupContainerPhase calls session.Setup, saves early metadata for coi list,
-// and registers the alias in the global registry. Its teardown calls
-// session.Cleanup so the container and session data are handled correctly on
-// all exit paths.
+// setupContainerPhase checks the alias for a conflict, calls session.Setup,
+// saves early metadata for coi list, and registers the alias in the global
+// registry. Its teardown calls session.Cleanup so the container and session
+// data are handled correctly on all exit paths.
 func (a *App) setupContainerPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "setup-container",

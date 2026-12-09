@@ -210,7 +210,6 @@ func TestSetupContainerPhase_AliasConflictCreatesNoContainer(t *testing.T) {
 	}
 }
 
-// An alias registered to this workspace passes the check: Setup runs.
 func TestSetupContainerPhase_OwnAliasReachesSetup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	logPath := fakeIncusCases(t, "coi-own-1", "config: {}\ndevices: {}\n", "", `  *) echo "Error: stop here" >&2; exit 1 ;;
