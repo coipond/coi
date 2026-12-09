@@ -209,3 +209,34 @@ func TestSetupContainerPhase_AliasConflictCreatesNoContainer(t *testing.T) {
 		t.Errorf("incus ran before the alias check:\n%s", b)
 	}
 }
+
+// An alias registered to this workspace passes the check: Setup runs.
+func TestSetupContainerPhase_OwnAliasReachesSetup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "coi-own-1", "config: {}\ndevices: {}\n", "", `  *) echo "Error: stop here" >&2; exit 1 ;;
+`)
+	ws := t.TempDir()
+	reg, err := alias.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register("proj", ws, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	a.cfg.Container.Alias = "proj"
+	s := &shellState{sessionID: "sess-o", sessionsDir: t.TempDir(), absWorkspace: ws}
+	s.setupOpts.WorkspacePath = ws
+	s.setupOpts.Logger = func(string) {}
+	captureOutput(t, &os.Stderr, func() { _, err = a.setupContainerPhase(s).Run(t.Context()) })
+	if err != nil && strings.Contains(err.Error(), "alias conflict") {
+		t.Fatalf("own alias refused: %v", err)
+	}
+	if b, _ := os.ReadFile(logPath); len(b) == 0 {
+		t.Error("Setup never ran incus")
+	}
+}
