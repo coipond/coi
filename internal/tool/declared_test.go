@@ -298,3 +298,19 @@ func TestDeclaredTools(t *testing.T) {
 		t.Errorf("DeclaredTools = %v, want the aider tool only", got)
 	}
 }
+
+// A tool dir that is a symlink (dotfile managers) is listed.
+func TestDeclaredTools_SymlinkedDir(t *testing.T) {
+	writeDefinition(t, "aider", `binary = "aider"`)
+	home := os.Getenv("HOME")
+	tools := filepath.Join(home, ".coi", "tools")
+	if err := os.Rename(filepath.Join(tools, "aider"), filepath.Join(home, "aider-dotfiles")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "aider-dotfiles"), filepath.Join(tools, "aider")); err != nil {
+		t.Fatal(err)
+	}
+	if got := DeclaredTools(); len(got) != 1 || got[0].Name() != "aider" {
+		t.Errorf("DeclaredTools = %v, want the symlinked aider tool", got)
+	}
+}

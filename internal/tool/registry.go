@@ -60,7 +60,9 @@ func DeclaredTools() []Tool {
 	}
 	var tools []Tool
 	for _, e := range entries {
-		if !e.IsDir() || IsBuiltin(e.Name()) {
+		// No IsDir check: a symlinked tool dir (dotfile managers) reports
+		// false, and loadDeclared follows the link.
+		if IsBuiltin(e.Name()) {
 			continue
 		}
 		if def, err := loadDeclared(e.Name()); err == nil {
