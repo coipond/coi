@@ -1776,6 +1776,10 @@ def tmux_pane_in_mode(coi_binary, container_name, target):
     ).strip()
 
 
+# Where coi saves claude sessions (the dummy tool runs as claude).
+CLAUDE_SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
+
+
 def session_for_container(sessions_dir, container_name):
     """Return the id of the saved session in sessions_dir whose metadata names
     container_name, or None."""
