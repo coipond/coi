@@ -312,3 +312,39 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 		})
 	}
 }
+
+// A stopped restart that drops a security device removes it in the same flush
+// as the PATCH, before it, and reads the devices once.
+func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	for _, d := range []string{".husky", ".x"} {
+		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := "rsc-dropped"
+	logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n"+
+		"  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n"+
+		"  protect-dropped:\n    path: /workspace/.x\n    readonly: \"true\"\n    source: "+ws+"/.x\n    type: disk\n", "", "")
+	opts := &SetupOptions{ContainerName: name, WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = []string{".husky"}
+	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+
+	if err := restartStoppedContainer(result, opts, name); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	remove := strings.Index(calls, "config device remove "+name+" protect-dropped")
+	patch := strings.Index(calls, "query -X PATCH")
+	if remove < 0 || patch < 0 || remove > patch {
+		t.Errorf("want protect-dropped removed before the PATCH; calls:\n%s", calls)
+	}
+	if n := strings.Count(calls, "config device remove"); n != 1 {
+		t.Errorf("device removals = %d, want 1; calls:\n%s", n, calls)
+	}
+	if n := strings.Count(calls, "config show "+name); n != 1 {
+		t.Errorf("config show calls = %d, want 1; calls:\n%s", n, calls)
+	}
+}
