@@ -12,7 +12,7 @@ Tests that:
 import subprocess
 from pathlib import Path
 
-from support.helpers import make_workspace_writable, write_trusted_coi_config
+from support.helpers import make_workspace_writable
 
 PROBES = (".tool-cfg/probe", ".git/hooks/probe", "plain-probe")
 
@@ -26,7 +26,7 @@ def test_run_protected_path_symlinked_parent(
     Flow:
     1. git init the workspace, create .tool-cfg, link cfgdir to a dir outside
        the workspace
-    2. Protect cfgdir/tool.json and .tool-cfg in a trusted config
+    2. Protect cfgdir/tool.json and .tool-cfg in the workspace .coi/config.toml
     3. coi run a command that tries to create a file in .tool-cfg, .git/hooks
        and the workspace root
     4. Verify the warning, the empty outside dir and the write results
@@ -37,10 +37,11 @@ def test_run_protected_path_symlinked_parent(
     subprocess.run(["git", "init", "-q", workspace_dir], check=True, capture_output=True)
     (workspace / ".tool-cfg").mkdir()
     (workspace / "cfgdir").symlink_to(outside)
-    make_workspace_writable(workspace_dir)
-    env = write_trusted_coi_config(
+    (workspace / ".coi").mkdir()
+    (workspace / ".coi" / "config.toml").write_text(
         '[security]\nadditional_protected_paths = ["cfgdir/tool.json", ".tool-cfg"]\n'
     )
+    make_workspace_writable(workspace_dir)
 
     script = (
         f"for p in {' '.join(PROBES)}; do "
@@ -52,7 +53,6 @@ def test_run_protected_path_symlinked_parent(
         capture_output=True,
         text=True,
         timeout=180,
-        env=env,
     )
 
     combined = result.stdout + result.stderr
