@@ -688,43 +688,39 @@ func (a *App) runCommandPhase(args []string, s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "run-command",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
-			timeoutMon := a.startRunTimeoutMonitor(ctx, s.containerName)
-			defer func() {
-				if timeoutMon != nil {
-					timeoutMon.Stop()
+			return nil, a.runUnderTimeout(ctx, s.containerName, "Command", "Command completed successfully", func() (*container.ExitError, error) {
+				// Run-script mode: execute the script straight from the workspace
+				// mount — it comes from the host, nothing is pushed. It runs
+				// directly, so the shebang decides the interpreter.
+				execArgs := args
+				if s.runScript {
+					execArgs = []string{s.containerWorkspace + "/" + runScriptName}
+					fmt.Fprintf(os.Stderr, "Running workspace run script: %s\n", runScriptName)
+				} else {
+					fmt.Fprintf(os.Stderr, "Executing: %s\n", strings.Join(args, " "))
 				}
-			}()
 
-			// Run-script mode: execute the script straight from the workspace
-			// mount — it comes from the host, nothing is pushed. It runs
-			// directly, so the shebang decides the interpreter.
-			execArgs := args
-			if s.runScript {
-				execArgs = []string{s.containerWorkspace + "/" + runScriptName}
-				fmt.Fprintf(os.Stderr, "Running workspace run script: %s\n", runScriptName)
-			} else {
-				fmt.Fprintf(os.Stderr, "Executing: %s\n", strings.Join(args, " "))
-			}
+				incusArgs := []string{
+					"exec", s.containerName, "--user", fmt.Sprintf("%d", container.CodeUID),
+					"--group", fmt.Sprintf("%d", container.CodeUID), "--cwd", s.containerWorkspace,
+				}
+				incusArgs, err := a.appendEnvArgs(incusArgs, "/home/"+container.CodeUser, s.tz, s.socketEnv)
+				if err != nil {
+					return nil, err
+				}
+				incusArgs = append(incusArgs, "--")
+				incusArgs = append(incusArgs, execArgs...)
 
-			incusArgs := []string{
-				"exec", s.containerName, "--user", fmt.Sprintf("%d", container.CodeUID),
-				"--group", fmt.Sprintf("%d", container.CodeUID), "--cwd", s.containerWorkspace,
-			}
-			incusArgs, err := a.appendEnvArgs(incusArgs, "/home/"+container.CodeUser, s.tz, s.socketEnv)
-			if err != nil {
-				return nil, err
-			}
-			incusArgs = append(incusArgs, "--")
-			incusArgs = append(incusArgs, execArgs...)
-
-			// Streamed exec: output appears live (a long build isn't silent
-			// until completion) and stdin is connected for piped input.
-			if err := container.IncusExecStreamedContext(ctx, incusArgs...); err != nil {
-				return nil, runExitError(timeoutMon, "Command", err, "command failed")
-			}
-
-			fmt.Fprintf(os.Stderr, "\nCommand completed successfully\n")
-			return nil, nil
+				// Streamed exec: output appears live (a long build isn't silent
+				// until completion) and stdin is connected for piped input.
+				if err := container.IncusExecStreamedContext(ctx, incusArgs...); err != nil {
+					if exitErr, ok := err.(*container.ExitError); ok {
+						return exitErr, nil
+					}
+					return nil, fmt.Errorf("command failed: %w", err)
+				}
+				return nil, nil
+			})
 		},
 	}
 }
@@ -748,10 +744,18 @@ func (a *App) startRunTimeoutMonitor(ctx context.Context, containerName string) 
 	return mon
 }
 
-// runExitError turns a failed run exec into the error coi run exits with:
-// ExitMaxDuration when the timeout monitor stopped the container, else the
-// exit code of the command or agent (who), else err wrapped with failMsg.
-func runExitError(mon *limits.TimeoutMonitor, who string, err error, failMsg string) error {
+// runUnderTimeout runs fn under the [limits.runtime] max_duration monitor and
+// maps its result to coi run's exit. When the monitor stopped the container it
+// returns ExitMaxDuration whatever fn returned: a command may exit 0 on
+// SIGTERM, and a prompt run may fail before its agent starts. Otherwise a
+// failed exec (fn's ExitError) returns the exit code of the command or agent
+// (who), and success prints doneMsg.
+func (a *App) runUnderTimeout(ctx context.Context, containerName, who, doneMsg string, fn func() (*container.ExitError, error)) error {
+	mon := a.startRunTimeoutMonitor(ctx, containerName)
+	if mon != nil {
+		defer mon.Stop()
+	}
+	exitErr, err := fn()
 	if mon != nil {
 		mon.Stop()
 		if mon.Fired() {
@@ -759,11 +763,14 @@ func runExitError(mon *limits.TimeoutMonitor, who string, err error, failMsg str
 			return &ExitCodeError{Code: ExitMaxDuration}
 		}
 	}
-	if exitErr, ok := err.(*container.ExitError); ok {
+	if exitErr != nil {
 		fmt.Fprintf(os.Stderr, "\n%s exited with code %d\n", who, exitErr.ExitCode)
 		return &ExitCodeError{Code: exitErr.ExitCode}
 	}
-	return fmt.Errorf("%s: %w", failMsg, err)
+	if err == nil {
+		fmt.Fprintf(os.Stderr, "\n%s\n", doneMsg)
+	}
+	return err
 }
 
 // runPromptPhase runs the AI agent headlessly with a predefined prompt and
@@ -776,130 +783,126 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "run-prompt",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
-			timeoutMon := a.startRunTimeoutMonitor(ctx, s.containerName)
-			defer func() {
-				if timeoutMon != nil {
-					timeoutMon.Stop()
+			return nil, a.runUnderTimeout(ctx, s.containerName, "Agent", "Prompt run completed successfully", func() (*container.ExitError, error) {
+				// The tool was resolved and validated (a prompt-mode tool,
+				// non-interactive) in resolvePromptMode; reuse it rather than
+				// rebuilding.
+				t := s.promptTool
+				if t == nil {
+					return nil, fmt.Errorf("internal error: prompt tool was not resolved before run-prompt phase")
 				}
-			}()
 
-			// The tool was resolved and validated (a prompt-mode tool,
-			// non-interactive) in resolvePromptMode; reuse it rather than
-			// rebuilding.
-			t := s.promptTool
-			if t == nil {
-				return nil, fmt.Errorf("internal error: prompt tool was not resolved before run-prompt phase")
-			}
-
-			// Resolve the uid the agent runs as and the home its runs dir lives
-			// under (code user, or root when the image has none).
-			uid, homeDir, err := toolSpecUserHome(s.mgr)
-			if err != nil {
-				return nil, err
-			}
-
-			// Seed tool auth + context + model/effort env, exactly as an
-			// interactive `coi shell` session does — the lean run pipeline skips
-			// this, but a headless agent needs it to authenticate and load context.
-			hostHome, err := os.UserHomeDir()
-			if err != nil {
-				return nil, fmt.Errorf("failed to resolve host home directory: %w", err)
-			}
-			var cliConfigPath string
-			if dirName := t.ConfigDirName(); dirName != "" {
-				// VM-aware: fall back to the shared macOS home under Colima/Lima/
-				// OrbStack when the guest home lacks the tool config dir, matching
-				// the interactive `coi shell` seeding path (#817).
-				var configFiles []string
-				if tcf, ok := t.(tool.ToolWithConfigDirFiles); ok {
-					configFiles = tcf.EssentialConfigFiles()
+				// Resolve the uid the agent runs as and the home its runs dir lives
+				// under (code user, or root when the image has none).
+				uid, homeDir, err := toolSpecUserHome(s.mgr)
+				if err != nil {
+					return nil, err
 				}
-				// Headless run path: no interactive Keychain hint here (an
-				// orchestrator consumes this output); the hint is shell-only (#818).
-				cliConfigPath, _ = vmhost.HostToolConfigDir(hostHome, dirName, configFiles)
-			}
-			seedResult := &session.SetupResult{
-				Manager:                s.mgr,
-				ContainerName:          s.containerName,
-				ContainerWorkspacePath: s.containerWorkspace,
-				HomeDir:                homeDir,
-				Timezone:               s.tz,
-			}
-			seedOpts := session.SetupOptions{
-				Tool:          t,
-				CLIConfigPath: cliConfigPath,
-				LimitsConfig:  &a.cfg.Limits,
-				Persistent:    a.persistent,
-				Logger:        stderrLogFn,
-				Context: session.ContextOptions{
-					Auto:             a.cfg.Tool.AutoContext,
-					JSON:             a.cfg.Tool.ContextJSON,
-					FilePath:         a.cfg.Tool.ContextFile,
-					JSONFilePath:     a.cfg.Tool.ContextJSONFile,
-					ProfileFile:      a.cfg.ProfileContextFile,
-					ForwardedEnvVars: resolveForwardedEnvVarNames(a.cfg.Defaults.ForwardEnv),
-				},
-				Network: session.NetworkOptions{
-					Config: &a.cfg.Network,
-				},
-				// The branch guard is active on this run (installed earlier via
-				// SetupGitHooks); surface it in the generated context so a headless
-				// agent knows from startup not to commit/push to a protected branch.
-				Git: session.GitOptions{
-					ProtectedBranches: a.cfg.Git.EffectiveProtectedBranches(),
-				},
-				Security: a.seedSecurityOptions(),
-			}
-			if err := session.SeedToolConfigForRun(ctx, seedResult, seedOpts); err != nil {
-				return nil, err
-			}
 
-			// Stage the prompt as an in-container file owned by the run user
-			// (shared runs-dir helper with `coi tool spec`).
-			runsDir, err := ensureContainerRunsDir(s.mgr, homeDir, uid)
-			if err != nil {
-				return nil, err
-			}
-			promptPath := filepath.Join(runsDir, s.promptSessionID+".prompt")
-			if err := s.mgr.CreateFileWithOwner(promptPath, s.promptText, uid, uid, "0600"); err != nil {
-				return nil, fmt.Errorf("failed to stage prompt file in container: %w", err)
-			}
+				// Seed tool auth + context + model/effort env, exactly as an
+				// interactive `coi shell` session does — the lean run pipeline skips
+				// this, but a headless agent needs it to authenticate and load context.
+				hostHome, err := os.UserHomeDir()
+				if err != nil {
+					return nil, fmt.Errorf("failed to resolve host home directory: %w", err)
+				}
+				var cliConfigPath string
+				if dirName := t.ConfigDirName(); dirName != "" {
+					// VM-aware: fall back to the shared macOS home under Colima/Lima/
+					// OrbStack when the guest home lacks the tool config dir, matching
+					// the interactive `coi shell` seeding path (#817).
+					var configFiles []string
+					if tcf, ok := t.(tool.ToolWithConfigDirFiles); ok {
+						configFiles = tcf.EssentialConfigFiles()
+					}
+					// Headless run path: no interactive Keychain hint here (an
+					// orchestrator consumes this output); the hint is shell-only (#818).
+					cliConfigPath, _ = vmhost.HostToolConfigDir(hostHome, dirName, configFiles)
+				}
+				seedResult := &session.SetupResult{
+					Manager:                s.mgr,
+					ContainerName:          s.containerName,
+					ContainerWorkspacePath: s.containerWorkspace,
+					HomeDir:                homeDir,
+					Timezone:               s.tz,
+				}
+				seedOpts := session.SetupOptions{
+					Tool:          t,
+					CLIConfigPath: cliConfigPath,
+					LimitsConfig:  &a.cfg.Limits,
+					Persistent:    a.persistent,
+					Logger:        stderrLogFn,
+					Context: session.ContextOptions{
+						Auto:             a.cfg.Tool.AutoContext,
+						JSON:             a.cfg.Tool.ContextJSON,
+						FilePath:         a.cfg.Tool.ContextFile,
+						JSONFilePath:     a.cfg.Tool.ContextJSONFile,
+						ProfileFile:      a.cfg.ProfileContextFile,
+						ForwardedEnvVars: resolveForwardedEnvVarNames(a.cfg.Defaults.ForwardEnv),
+					},
+					Network: session.NetworkOptions{
+						Config: &a.cfg.Network,
+					},
+					// The branch guard is active on this run (installed earlier via
+					// SetupGitHooks); surface it in the generated context so a headless
+					// agent knows from startup not to commit/push to a protected branch.
+					Git: session.GitOptions{
+						ProtectedBranches: a.cfg.Git.EffectiveProtectedBranches(),
+					},
+					Security: a.seedSecurityOptions(),
+				}
+				if err := session.SeedToolConfigForRun(ctx, seedResult, seedOpts); err != nil {
+					return nil, err
+				}
 
-			script, err := buildPromptRunScript(t, s.promptSessionID, promptPath)
-			if err != nil {
-				return nil, err
-			}
+				// Stage the prompt as an in-container file owned by the run user
+				// (shared runs-dir helper with `coi tool spec`).
+				runsDir, err := ensureContainerRunsDir(s.mgr, homeDir, uid)
+				if err != nil {
+					return nil, err
+				}
+				promptPath := filepath.Join(runsDir, s.promptSessionID+".prompt")
+				if err := s.mgr.CreateFileWithOwner(promptPath, s.promptText, uid, uid, "0600"); err != nil {
+					return nil, fmt.Errorf("failed to stage prompt file in container: %w", err)
+				}
 
-			// incus exec as the run user; route through a non-login shell so the
-			// command's prompt-file redirect works without sourcing profile
-			// scripts (whose stdout would pollute the agent's output).
-			// HOME is pinned to the resolved home so it matches where the tool
-			// config was seeded (matters for a no-code-user/root image). Model and
-			// effort reach the agent via SeedToolConfigForRun (container-level env
-			// + settings.json), so no per-exec tool env is needed here.
-			incusArgs := []string{
-				"exec", s.containerName, "--user", fmt.Sprintf("%d", uid),
-				"--group", fmt.Sprintf("%d", uid), "--cwd", s.containerWorkspace,
-			}
-			incusArgs, err = a.appendEnvArgs(incusArgs, homeDir, s.tz, s.socketEnv)
-			if err != nil {
-				return nil, err
-			}
-			incusArgs = append(incusArgs, "--", "bash", "-c", script)
+				script, err := buildPromptRunScript(t, s.promptSessionID, promptPath)
+				if err != nil {
+					return nil, err
+				}
 
-			// A ToolWithHeadlessPrompt tool (opencode) creates its own session
-			// id, so coi's id would mislead there.
-			if _, ok := t.(tool.ToolWithHeadlessPrompt); ok {
-				fmt.Fprintf(os.Stderr, "Running headless prompt with %s...\n", t.Name())
-			} else {
-				fmt.Fprintf(os.Stderr, "Running headless prompt with %s (session %s)...\n", t.Name(), s.promptSessionID)
-			}
-			if err := container.IncusExecStreamedContext(ctx, incusArgs...); err != nil {
-				return nil, runExitError(timeoutMon, "Agent", err, "headless prompt run failed")
-			}
+				// incus exec as the run user; route through a non-login shell so the
+				// command's prompt-file redirect works without sourcing profile
+				// scripts (whose stdout would pollute the agent's output).
+				// HOME is pinned to the resolved home so it matches where the tool
+				// config was seeded (matters for a no-code-user/root image). Model and
+				// effort reach the agent via SeedToolConfigForRun (container-level env
+				// + settings.json), so no per-exec tool env is needed here.
+				incusArgs := []string{
+					"exec", s.containerName, "--user", fmt.Sprintf("%d", uid),
+					"--group", fmt.Sprintf("%d", uid), "--cwd", s.containerWorkspace,
+				}
+				incusArgs, err = a.appendEnvArgs(incusArgs, homeDir, s.tz, s.socketEnv)
+				if err != nil {
+					return nil, err
+				}
+				incusArgs = append(incusArgs, "--", "bash", "-c", script)
 
-			fmt.Fprintf(os.Stderr, "\nPrompt run completed successfully\n")
-			return nil, nil
+				// A ToolWithHeadlessPrompt tool (opencode) creates its own session
+				// id, so coi's id would mislead there.
+				if _, ok := t.(tool.ToolWithHeadlessPrompt); ok {
+					fmt.Fprintf(os.Stderr, "Running headless prompt with %s...\n", t.Name())
+				} else {
+					fmt.Fprintf(os.Stderr, "Running headless prompt with %s (session %s)...\n", t.Name(), s.promptSessionID)
+				}
+				if err := container.IncusExecStreamedContext(ctx, incusArgs...); err != nil {
+					if exitErr, ok := err.(*container.ExitError); ok {
+						return exitErr, nil
+					}
+					return nil, fmt.Errorf("headless prompt run failed: %w", err)
+				}
+				return nil, nil
+			})
 		},
 	}
 }

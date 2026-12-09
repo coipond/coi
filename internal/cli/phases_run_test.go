@@ -1,13 +1,14 @@
 package cli
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/tool"
 )
 
 func TestStartRunTimeoutMonitor_LogsToStderr(t *testing.T) {
@@ -48,9 +49,18 @@ func TestRunCommandPhase_MaxDurationExitCode(t *testing.T) {
 			wantCode: 124, wantLine: "Command stopped: max_duration reached", notLine: "exited with code",
 		},
 		{
+			name: "stopped at max_duration, command exits 0 on SIGTERM", maxDuration: "100ms", autoStop: true,
+			exec:     `while [ ! -f "$STOPPED" ]; do sleep 0.05; done; exit 0`,
+			wantCode: 124, wantLine: "Command stopped: max_duration reached", notLine: "completed successfully",
+		},
+		{
 			name: "auto_stop off keeps the command's code", maxDuration: "100ms", autoStop: false,
 			exec:     `sleep 0.5; exit 143`,
 			wantCode: 143, wantLine: "Command exited with code 143", notLine: "max_duration reached",
+		},
+		{
+			name: "no limit, command succeeds", exec: `exit 0`,
+			wantCode: 0, wantLine: "Command completed successfully", notLine: "max_duration reached",
 		},
 		{
 			name: "no limit keeps the command's code", exec: `exit 143`,
@@ -73,12 +83,53 @@ func TestRunCommandPhase_MaxDurationExitCode(t *testing.T) {
 				_, err = a.runCommandPhase([]string{"true"}, s).Run(t.Context())
 			})
 
-			var ece *ExitCodeError
-			if !errors.As(err, &ece) || ece.Code != tc.wantCode {
-				t.Fatalf("err = %v, want exit code %d; stderr:\n%s", err, tc.wantCode, stderr)
+			if got := ExitCodeFor(err); got != tc.wantCode {
+				t.Fatalf("exit code = %d (err %v), want %d; stderr:\n%s", got, err, tc.wantCode, stderr)
 			}
 			if !strings.Contains(stderr, tc.wantLine) || strings.Contains(stderr, tc.notLine) {
 				t.Errorf("stderr = %q, want %q and no %q", stderr, tc.wantLine, tc.notLine)
+			}
+		})
+	}
+}
+
+func TestRunPromptPhase_MaxDurationBeforeAgentExitCode(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		maxDuration string
+		wantCode    int
+	}{
+		{"stopped while seeding", "100ms", 124},
+		{"seeding fails without a limit", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stopped := filepath.Join(t.TempDir(), "stopped")
+			t.Setenv("STOPPED", stopped)
+			if tc.maxDuration == "" {
+				if err := os.WriteFile(stopped, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fakeIncusCases(t, "c1", "", "", `  *" exec "*) while [ ! -f "$STOPPED" ]; do sleep 0.05; done; echo "Error: Instance is not running" >&2; exit 1 ;;
+  *"stop c1"*) touch "$STOPPED" ;;
+`)
+			autoStop := true
+			cfg := config.GetDefaultConfig()
+			cfg.Limits.Runtime.MaxDuration = tc.maxDuration
+			cfg.Limits.Runtime.AutoStop = &autoStop
+			a := &App{cfg: cfg}
+			s := &runState{containerName: "c1", mgr: container.NewManager("c1"), promptTool: tool.NewClaude()}
+
+			var err error
+			stderr := captureOutput(t, &os.Stderr, func() {
+				_, err = a.runPromptPhase(s).Run(t.Context())
+			})
+
+			if got := ExitCodeFor(err); got != tc.wantCode {
+				t.Fatalf("exit code = %d (err %v), want %d; stderr:\n%s", got, err, tc.wantCode, stderr)
+			}
+			if got := strings.Contains(stderr, "Agent stopped: max_duration reached"); got != (tc.wantCode == 124) {
+				t.Errorf("stop line printed = %v; stderr:\n%s", got, stderr)
 			}
 		})
 	}
