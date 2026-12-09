@@ -3,7 +3,6 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -35,11 +34,6 @@ func TestStartRunTimeoutMonitor_LogsToStderr(t *testing.T) {
 		t.Errorf("stdout = %q, want it empty", stdout)
 	}
 }
-
-// stageEnvCase is a fake incus `case` line that answers the exec staging an
-// exec's env (container.StageExecEnv) with a file path.
-const stageEnvCase = `  *"mktemp"*) printf /tmp/coi-env ;;
-`
 
 func TestRunCommandPhase_MaxDurationExitCode(t *testing.T) {
 	for _, tc := range []struct {
@@ -75,7 +69,7 @@ func TestRunCommandPhase_MaxDurationExitCode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("STOPPED", filepath.Join(t.TempDir(), "stopped"))
-			fakeIncusCases(t, "c1", "", "", stageEnvCase+`  *" exec "*) `+tc.exec+` ;;
+			fakeIncusCases(t, "c1", "", "", `  *" exec "*) `+tc.exec+` ;;
   *"stop c1"*) touch "$STOPPED" ;;
 `)
 			cfg := config.GetDefaultConfig()
@@ -148,7 +142,8 @@ func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
 	t.Setenv("COI_TEST_FWD", fwdSecret)
 	out := filepath.Join(t.TempDir(), "out")
 	// The fake runs the command on the host: drop coi's own copy first.
-	logPath := fakeIncusCases(t, "c1", "", "", `  *" exec "*) while [ "$1" != "--" ]; do shift; done; shift; exec env -u COI_TEST_FWD "$@" ;;
+	logPath := fakeIncusCases(t, "c1", "", "", `  *"file push "*) for a; do :; done; cat > "/${a#*/}" ;;
+  *" exec "*) while [ "$1" != "--" ]; do shift; done; shift; exec env -u COI_TEST_FWD "$@" ;;
 `)
 	cfg := config.GetDefaultConfig()
 	cfg.Defaults.ForwardEnv = []string{"COI_TEST_FWD"}
@@ -179,8 +174,11 @@ func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
 			t.Errorf("%q on the incus argv:\n%s", v, log)
 		}
 	}
-	execs := 0
+	execs, pushes := 0, 0
 	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, " file push --uid 1000 --gid 1000 --mode 0600 - c1/tmp/coi-env-") {
+			pushes++
+		}
 		if strings.Contains(line, " exec c1 ") {
 			execs++
 			if !strings.Contains(line, " --user ") {
@@ -194,31 +192,7 @@ func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
 			}
 		}
 	}
-	if execs != 2 {
-		t.Errorf("incus execs = %d, want 2 (stage env, run):\n%s", execs, log)
-	}
-}
-
-// runExecArgs writes the files it is given (the --prompt file) in the exec
-// that stages the env: one exec before the command.
-func TestRunExecArgs_StagesFilesWithEnv(t *testing.T) {
-	logPath := fakeIncusCases(t, "c1", "", "", `  *" exec "*) while [ "$1" != "--" ]; do shift; done; shift; exec "$@" ;;
-`)
-	prompt := filepath.Join(t.TempDir(), "id.prompt")
-	a := &App{cfg: config.GetDefaultConfig()}
-	argv, err := a.runExecArgs(t.Context(), "c1", 1000, "/workspace", "/home/code", "", nil, []string{"true"},
-		container.StagedFile{Path: prompt, Content: "do it\n"})
-	if err != nil {
-		t.Fatalf("runExecArgs: %v", err)
-	}
-	if got, err := os.ReadFile(prompt); err != nil || string(got) != "do it\n" {
-		t.Errorf("prompt file = %q (err %v), want %q", got, err, "do it\n")
-	}
-	b, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(b), " exec c1 "); n != 1 {
-		t.Errorf("incus execs = %d, want 1:\n%s", n, b)
-	}
-	if !slices.Contains(argv, "true") {
-		t.Errorf("argv = %q, want the command", argv)
+	if execs != 1 || pushes != 1 {
+		t.Errorf("incus execs = %d, env pushes as the code user = %d, want 1 each:\n%s", execs, pushes, log)
 	}
 }

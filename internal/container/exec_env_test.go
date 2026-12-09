@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -13,14 +14,19 @@ import (
 const execEnvSecret = "s3cr'et \"$HOME\" `id`\nline2 \\x"
 
 // fakeRunningIncus is fakeIncusScript whose `incus exec` runs the command
-// after "--" on the host, with the exec's stdin, so a test sees the env the
-// command gets. It returns the call log.
+// after "--" on the host, with the exec's stdin, and whose `incus file push -`
+// writes its stdin to the host path of the destination, so a test sees the
+// env the command gets. It returns the call log.
 func fakeRunningIncus(t *testing.T) string {
 	t.Helper()
-	return fakeIncusScript(t, `case " $* " in *" exec "*)
+	return fakeIncusScript(t, `case " $* " in
+*" file push "*)
+  for a; do :; done
+  cat > "/${a#*/}" ;;
+*" exec "*)
   while [ "$1" != "--" ]; do shift; done
   shift
-  exec "$@"
+  exec "$@" ;;
 esac`)
 }
 
@@ -173,45 +179,47 @@ func TestExecCommand_InvalidEnvNameFailsBeforeIncus(t *testing.T) {
 	}
 }
 
-func TestStageExecEnv_StagesAsExecUser(t *testing.T) {
-	logPath := fakeRunningIncus(t)
+func TestStageExecEnv_PushesAsExecUser(t *testing.T) {
 	uid, gid := 1234, 1235
-	words, err := StageExecEnv(context.Background(), "c1", &uid, &gid, map[string]string{"SECRET": execEnvSecret})
-	if err != nil {
-		t.Fatalf("StageExecEnv: %v", err)
+	for _, tc := range []struct {
+		name        string
+		user, group *int
+		owner       string
+	}{
+		{name: "user and group", user: &uid, group: &gid, owner: "--uid 1234 --gid 1235"},
+		{name: "user", user: &uid, owner: "--uid 1234 --gid 1234"},
+		{name: "root", owner: "--uid 0 --gid 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := fakeRunningIncus(t)
+			words, err := StageExecEnv(context.Background(), "c1", tc.user, tc.group, map[string]string{"SECRET": execEnvSecret})
+			if err != nil {
+				t.Fatalf("StageExecEnv: %v", err)
+			}
+			path := words[len(words)-1]
+			t.Cleanup(func() { _ = os.Remove(path) })
+			calls := incusCalls(t, logPath)
+			want := "file push " + tc.owner + " --mode 0600 - c1" + path
+			if len(calls) != 1 || calls[0] != want || !regexp.MustCompile(`^/tmp/coi-env-[0-9a-f]{32}$`).MatchString(path) {
+				t.Fatalf("calls = %q (path %s), want one %q to /tmp/coi-env-<32 hex>", calls, path, want)
+			}
+			out, err := exec.Command(words[0], append(words[1:], "printenv", "SECRET")...).Output()
+			if err != nil || string(out) != execEnvSecret+"\n" {
+				t.Errorf("staged env SECRET = %q (err %v), want %q", out, err, execEnvSecret)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("staged env file %s left behind (err %v)", path, err)
+			}
+			assertNoSecretOnArgv(t, logPath, execEnvSecret)
+		})
 	}
-	calls := incusCalls(t, logPath)
-	if len(calls) != 1 || !strings.HasPrefix(calls[0], "exec c1 --user 1234 --group 1235 -- sh -c ") {
-		t.Fatalf("calls = %q, want one stage exec as 1234:1235", calls)
-	}
-	path := words[len(words)-1]
-	t.Cleanup(func() { _ = os.Remove(path) })
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("staged file: %v", err)
-	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Errorf("staged file mode = %o, want 600", mode)
-	}
-	assertNoSecretOnArgv(t, logPath, execEnvSecret)
 }
 
-func TestStageExecEnv_FilesWithoutEnv(t *testing.T) {
-	fakeRunningIncus(t)
-	path := filepath.Join(t.TempDir(), "f")
-	if _, err := StageExecEnv(context.Background(), "c1", nil, nil, nil, StagedFile{Path: path, Content: "x"}); err != nil {
-		t.Fatalf("StageExecEnv: %v", err)
-	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != "x" {
-		t.Errorf("file = %q (err %v), want %q", got, err, "x")
-	}
-}
-
-func TestStageExecEnv_NoPathIsError(t *testing.T) {
-	fakeIncusScript(t, "exit 0")
+func TestStageExecEnv_PushFailureIsError(t *testing.T) {
+	fakeIncusScript(t, "exit 1")
 	if _, err := StageExecEnv(context.Background(), "c1", nil, nil, map[string]string{"A": "b"}); err == nil ||
-		!strings.Contains(err.Error(), "no file path returned") {
-		t.Errorf("err = %v, want no file path error", err)
+		!strings.Contains(err.Error(), "failed to stage environment in container") {
+		t.Errorf("err = %v, want a stage error", err)
 	}
 }
 
@@ -235,36 +243,6 @@ func TestIncusArgsLabel_RedactsEnvValues(t *testing.T) {
 	if got != want {
 		t.Errorf("label = %q, want %q", got, want)
 	}
-}
-
-func TestStageExecEnv_WritesFilesInSameExec(t *testing.T) {
-	logPath := fakeRunningIncus(t)
-	dir := t.TempDir()
-	files := []StagedFile{
-		{Path: filepath.Join(dir, "a.prompt"), Content: "12\nline two\n" + execEnvSecret},
-		{Path: filepath.Join(dir, "empty"), Content: ""},
-	}
-	words, err := StageExecEnv(context.Background(), "c1", nil, nil, map[string]string{"SECRET": execEnvSecret}, files...)
-	if err != nil {
-		t.Fatalf("StageExecEnv: %v", err)
-	}
-	if calls := incusCalls(t, logPath); len(calls) != 1 {
-		t.Fatalf("calls = %q, want one exec", calls)
-	}
-	for _, f := range files {
-		got, err := os.ReadFile(f.Path)
-		if err != nil || string(got) != f.Content {
-			t.Errorf("%s = %q (err %v), want %q", f.Path, got, err, f.Content)
-		}
-		if info, err := os.Stat(f.Path); err == nil && info.Mode().Perm() != 0o600 {
-			t.Errorf("%s mode = %o, want 600", f.Path, info.Mode().Perm())
-		}
-	}
-	out, err := exec.Command(words[0], append(words[1:], "printenv", "SECRET")...).Output()
-	if err != nil || string(out) != execEnvSecret+"\n" {
-		t.Errorf("staged env SECRET = %q (err %v), want %q", out, err, execEnvSecret)
-	}
-	assertNoSecretOnArgv(t, logPath, execEnvSecret)
 }
 
 // An incus exec's stdin may not be reopenable through /proc (CI: "cannot open

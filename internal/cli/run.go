@@ -519,14 +519,13 @@ func (a *App) runEnv(homeDir, tz string, socketEnv map[string]string) (map[strin
 
 // runExecArgs returns the incus exec argv that runs command in containerName
 // as uid in cwd with the coi run environment (runEnv). The env is staged in
-// the container first, so no value is on the argv; files are written in the
-// same exec.
-func (a *App) runExecArgs(ctx context.Context, containerName string, uid int, cwd, homeDir, tz string, socketEnv map[string]string, command []string, files ...container.StagedFile) ([]string, error) {
+// the container first, so no value is on the argv.
+func (a *App) runExecArgs(ctx context.Context, containerName string, uid int, cwd, homeDir, tz string, socketEnv map[string]string, command []string) ([]string, error) {
 	env, err := a.runEnv(homeDir, tz, socketEnv)
 	if err != nil {
 		return nil, err
 	}
-	envArgs, err := container.StageExecEnv(ctx, containerName, &uid, &uid, env, files...)
+	envArgs, err := container.StageExecEnv(ctx, containerName, &uid, &uid, env)
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,8 @@ package container
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"regexp"
@@ -23,13 +25,6 @@ const (
 	// envFromFileScript runs "$@" with the env from the staged file "$1",
 	// deleting the file before the command starts.
 	envFromFileScript = `f=$1; shift; . "$f" && rm -f -- "$f" && exec "$@"`
-	// envStageScript first writes each StagedFile, named by its argument, from
-	// a line with its byte count and the bytes that follow (sh's read takes
-	// one byte at a time from a pipe, so head gets the rest). It then writes
-	// the rest of its stdin to a new file only the exec user can read (mktemp
-	// creates it 0600) and prints the file's path.
-	envStageScript = `for p; do IFS= read -r n && (umask 077 && head -c "$n" > "$p") || exit 1; done; ` +
-		`f=$(mktemp) && cat > "$f" && printf %s "$f"`
 )
 
 // envNameRe matches the names a POSIX shell can export.
@@ -71,43 +66,36 @@ func envFromStdin(env map[string]string) ([]string, io.Reader, error) {
 	return []string{"sh", "-c", envFromStdinScript, "sh"}, strings.NewReader(script), nil
 }
 
-// StagedFile is a file StageExecEnv writes in the container, mode 0600 and
-// owned by the exec user, in the same exec as the env.
-type StagedFile struct {
-	Path    string
-	Content string
-}
-
-// StageExecEnv writes env to a file in containerName that only the exec user
-// (user and group as for appendExecOpts; nil runs as root) can read, and
-// returns the argv words that run a command with that env (EnvFileArgs). The
-// words go after the exec's "--", before the command; the file is deleted
-// before the command starts. For an exec whose stdin stays free for the
-// command: interactive and streamed sessions. The same exec writes files, so
-// a caller that needs a file for the command pays no further exec. With no
-// env and no files it returns nothing and runs no exec.
-func StageExecEnv(ctx context.Context, containerName string, user, group *int, env map[string]string, files ...StagedFile) ([]string, error) {
-	if len(env) == 0 && len(files) == 0 {
+// StageExecEnv pushes env, as an EnvScript, from stdin to a new file in
+// containerName that only the exec user (user and group as for
+// appendExecOpts; nil is root) can read, and returns the argv words that run
+// a command with that env (EnvFileArgs). The words go after the exec's "--",
+// before the command; the file is deleted before the command starts. For an
+// exec whose stdin stays free for the command: interactive and streamed
+// sessions. A push, not an exec writing the file, because a push costs a
+// fraction of an incus exec. With no env it returns nothing and runs nothing.
+func StageExecEnv(ctx context.Context, containerName string, user, group *int, env map[string]string) ([]string, error) {
+	if len(env) == 0 {
 		return nil, nil
 	}
 	script, err := EnvScript(env)
 	if err != nil {
 		return nil, err
 	}
-	var in strings.Builder
-	args := appendExecOpts([]string{"exec", containerName}, ExecCommandOptions{User: user, Group: group})
-	args = append(args, "--", "sh", "-c", envStageScript, "sh")
-	for _, f := range files {
-		fmt.Fprintf(&in, "%d\n%s", len(f.Content), f.Content)
-		args = append(args, f.Path)
+	uid, gid := 0, 0
+	if user != nil {
+		uid, gid = *user, *user
 	}
-	in.WriteString(script)
-	path, err := incusOutputInput(ctx, strings.NewReader(in.String()), args...)
-	if err != nil {
+	if group != nil {
+		gid = *group
+	}
+	name := make([]byte, 16)
+	if _, err := rand.Read(name); err != nil {
 		return nil, fmt.Errorf("failed to stage environment in container: %w", err)
 	}
-	if path == "" {
-		return nil, fmt.Errorf("failed to stage environment in container: no file path returned")
+	path := "/tmp/coi-env-" + hex.EncodeToString(name)
+	if err := incusFilePushWithOwnerInput(ctx, strings.NewReader(script), "-", containerName+path, uid, gid, "0600"); err != nil {
+		return nil, fmt.Errorf("failed to stage environment in container: %w", err)
 	}
 	return EnvFileArgs(path), nil
 }

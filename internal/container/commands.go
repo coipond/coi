@@ -443,10 +443,17 @@ func IncusFilePush(source, destination string) error {
 // 7.0.2) a new file is root-owned with the source mode minus the umask. Pushing with the flags leaves no window or failure path where the
 // file exists with the wrong attributes.
 func IncusFilePushWithOwnerContext(ctx context.Context, source, destination string, uid, gid int, mode string) error {
+	return incusFilePushWithOwnerInput(ctx, nil, source, destination, uid, gid, mode)
+}
+
+// incusFilePushWithOwnerInput is IncusFilePushWithOwnerContext with in as
+// the command's stdin, the content for source "-".
+func incusFilePushWithOwnerInput(ctx context.Context, in io.Reader, source, destination string, uid, gid int, mode string) error {
 	cmdArgs := buildIncusCommand("file", "push",
 		"--uid", fmt.Sprintf("%d", uid), "--gid", fmt.Sprintf("%d", gid), "--mode", mode,
 		source, destination)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 	return runIncus(cmd)
 }
 

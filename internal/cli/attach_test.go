@@ -91,7 +91,7 @@ func fakeAttachIncus(t *testing.T, rows string) string {
 	script := `#!/bin/sh
 echo "$*" >> ` + logPath + `
 case "$*" in
-` + stageEnvCase + `  *"--format=csv --columns=ns"*) printf '` + rows + `' ;;
+  *"--format=csv --columns=ns"*) printf '` + rows + `' ;;
   *"--format=json"*) echo '[]' ;;
   *"id -u"*) echo 1000 ;;
 esac
