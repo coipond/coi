@@ -384,35 +384,36 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "setup-container",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
+			if err := checkShellAlias(a.cfg.Container.Alias, s.absWorkspace); err != nil {
+				return nil, err
+			}
 			fmt.Fprintf(os.Stderr, "Setting up session %s...\n", s.sessionID)
 			result, err := session.Setup(ctx, s.setupOpts)
 			if err != nil {
 				return nil, fmt.Errorf("failed to setup session: %w", err)
 			}
 			s.result = result
-			return a.finishShellSetup(s)
+
+			if err := a.saveEarlyMetadata(s); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
+			}
+
+			if err := a.registerShellAlias(s.absWorkspace); err != nil {
+				return nil, err
+			}
+
+			teardown := func() {
+				fmt.Fprintf(os.Stderr, "\nCleaning up session...\n")
+				if s.result.TimeoutMonitor != nil {
+					s.result.TimeoutMonitor.Stop()
+				}
+				if err := session.Cleanup(a.shellCleanupOptions(s)); err != nil {
+					fmt.Fprintf(os.Stderr, "Cleanup error: %v\n", err)
+				}
+			}
+			return teardown, nil
 		},
 	}
-}
-
-// finishShellSetup saves early metadata and registers the alias for the
-// container Setup returned. Its teardown comes back with an alias error too,
-// so the container and its host-side immutable flags are cleaned up.
-func (a *App) finishShellSetup(s *shellState) (session.Teardown, error) {
-	if err := a.saveEarlyMetadata(s); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
-	}
-
-	teardown := func() {
-		fmt.Fprintf(os.Stderr, "\nCleaning up session...\n")
-		if s.result.TimeoutMonitor != nil {
-			s.result.TimeoutMonitor.Stop()
-		}
-		if err := session.Cleanup(a.shellCleanupOptions(s)); err != nil {
-			fmt.Fprintf(os.Stderr, "Cleanup error: %v\n", err)
-		}
-	}
-	return teardown, a.registerShellAlias(s.absWorkspace)
 }
 
 // saveEarlyMetadata saves the session metadata for coi list and --resume once
@@ -706,6 +707,20 @@ func grantsReport(g *session.Grants, asJSON bool) (string, error) {
 		return "", fmt.Errorf("grants report: %w", err)
 	}
 	return string(b) + "\n", nil
+}
+
+// checkShellAlias fails on the conflict registerShellAlias would hit, before
+// Setup creates a container that the conflict would leave behind.
+func checkShellAlias(name, absWorkspace string) error {
+	if name == "" {
+		return nil
+	}
+	if reg, err := alias.Load(); err == nil {
+		if err := reg.CheckWorkspace(name, absWorkspace); err != nil {
+			return fmt.Errorf("alias conflict: %w", err)
+		}
+	}
+	return nil
 }
 
 // registerShellAlias saves the [container] alias, if any, into the alias

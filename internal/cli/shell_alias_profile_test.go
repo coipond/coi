@@ -2,7 +2,6 @@ package cli
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -178,12 +177,11 @@ func TestShellCleanupOptions_ProfileFromDefault(t *testing.T) {
 	}
 }
 
-// An alias conflict after Setup still hands back the session teardown, which
-// clears the container's host-side immutable flags.
-func TestFinishShellSetup_AliasConflictReturnsTeardown(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	fakeIncusCases(t, "coi-conflict-1", "config: {}\ndevices: {}\n", "", "")
+// An alias conflict stops coi shell before Setup creates a container, which
+// the conflict would otherwise leave behind.
+func TestSetupContainerPhase_AliasConflictCreatesNoContainer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "coi-conflict-1", "config: {}\ndevices: {}\n", "", "")
 	reg, err := alias.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -194,26 +192,20 @@ func TestFinishShellSetup_AliasConflictReturnsTeardown(t *testing.T) {
 	if err := reg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	manifest := filepath.Join(home, ".coi", "immutable-locks", "coi-conflict-1.json")
-	if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifest, []byte(`{"container_name":"coi-conflict-1","workspace":"`+t.TempDir()+`","paths":[".vscode"]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	a := &App{cfg: config.GetDefaultConfig()}
 	a.cfg.Container.Alias = "proj"
-	s := &shellState{sessionID: "sess-c", sessionsDir: t.TempDir(), absWorkspace: t.TempDir(), result: &session.SetupResult{ContainerName: "coi-conflict-1"}}
-	td, err := a.finishShellSetup(s)
+	s := &shellState{sessionID: "sess-c", sessionsDir: t.TempDir(), absWorkspace: t.TempDir()}
+	s.setupOpts.WorkspacePath = s.absWorkspace
+	var td session.Teardown
+	captureOutput(t, &os.Stderr, func() { td, err = a.setupContainerPhase(s).Run(t.Context()) })
 	if err == nil || !strings.Contains(err.Error(), "alias conflict") {
 		t.Fatalf("err = %v, want the alias conflict", err)
 	}
-	if td == nil {
-		t.Fatal("no teardown returned with the alias conflict")
+	if td != nil {
+		t.Error("teardown returned although no container was set up")
 	}
-	captureOutput(t, &os.Stderr, td)
-	if _, err := os.Stat(manifest); !os.IsNotExist(err) {
-		t.Errorf("immutable manifest kept after the teardown: %v", err)
+	if b, _ := os.ReadFile(logPath); len(b) > 0 {
+		t.Errorf("incus ran before the alias check:\n%s", b)
 	}
 }
