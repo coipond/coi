@@ -106,21 +106,22 @@ func (n NetworkGrants) effective() effectiveNetwork {
 // Lists are [] when empty; null marks a setting the network mode does not
 // enforce.
 type grantsJSON struct {
-	Workspace          *mountJSON       `json:"workspace"` // null: no workspace device
-	Mounts             []mountJSON      `json:"mounts"`
-	DevicesUnread      bool             `json:"devices_unread"`
-	Protected          []string         `json:"protected"`
-	Masked             []string         `json:"masked"`
-	Network            effectiveNetwork `json:"network"`
-	Ports              []portJSON       `json:"ports"`
-	Sockets            []socketJSON     `json:"sockets"`
-	Env                envJSON          `json:"env"`
-	ToolFiles          []copiedJSON     `json:"tool_files"`
-	Credentials        []copiedJSON     `json:"credentials"`
-	LeftoversUnchecked bool             `json:"leftovers_unchecked"`
-	Agent              agentJSON        `json:"agent"`
-	Limits             []string         `json:"limits"`
-	MaxDuration        string           `json:"max_duration,omitempty"`
+	Workspace          *mountJSON        `json:"workspace"` // null: no workspace device
+	Mounts             []mountJSON       `json:"mounts"`
+	DevicesUnread      bool              `json:"devices_unread"`
+	Protected          []string          `json:"protected"`
+	Masked             []string          `json:"masked"`
+	Network            effectiveNetwork  `json:"network"`
+	Ports              []portJSON        `json:"ports"`
+	Sockets            []socketJSON      `json:"sockets"`
+	Env                envJSON           `json:"env"`
+	ToolFiles          []copiedJSON      `json:"tool_files"`
+	Credentials        []copiedJSON      `json:"credentials"`
+	LeftoversUnchecked bool              `json:"leftovers_unchecked"`
+	Agent              agentJSON         `json:"agent"`
+	Limits             []string          `json:"limits"`
+	MaxDuration        string            `json:"max_duration,omitempty"`
+	ExfiltrationRisk   []exfiltrationLeg `json:"exfiltration_risk"` // [] when a leg is absent
 }
 
 type mountJSON struct {
@@ -193,8 +194,9 @@ func (g *Grants) JSON() ([]byte, error) {
 			DockerAvailable: !g.DockerUnavailable,
 			DockerNote:      g.dockerNote(),
 		},
-		Limits:      nonNil(g.Limits),
-		MaxDuration: g.MaxDuration,
+		Limits:           nonNil(g.Limits),
+		MaxDuration:      g.MaxDuration,
+		ExfiltrationRisk: nonNil(g.exfiltrationRisk()),
 	}
 	if g.Workspace.HostPath != "" {
 		ws := mountOf(g.Workspace)
