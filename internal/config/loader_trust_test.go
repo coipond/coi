@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -545,5 +546,52 @@ func TestSanitizeUntrustedSSH_KeepsFalse(t *testing.T) {
 	sanitizeUntrustedSSH(s, untrustedSource{path: "/ws/.coi/config.toml"})
 	if s.ForwardAgent == nil || *s.ForwardAgent {
 		t.Errorf("forward_agent = false must be kept, got %v", s.ForwardAgent)
+	}
+}
+
+// [tool] skills copies host folders into the container, so it is honored from
+// trusted scope only, and its paths get ~ expanded.
+func TestSkills_TrustedScopeOnly(t *testing.T) {
+	const body = "[tool]\nskills = [\"~/skills/release\", \"/opt/skills/review\"]\n"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trusted := GetDefaultConfig()
+	if err := loadConfigFileScoped(trusted, path, true); err != nil {
+		t.Fatal(err)
+	}
+	expandConfigPaths(trusted)
+	if want := []string{filepath.Join(home, "skills/release"), "/opt/skills/review"}; !reflect.DeepEqual(trusted.Tool.Skills, want) {
+		t.Errorf("trusted config skills = %q, want %q", trusted.Tool.Skills, want)
+	}
+	untrusted := GetDefaultConfig()
+	if err := loadConfigFileScoped(untrusted, path, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(untrusted.Tool.Skills) != 0 {
+		t.Errorf("project config must not set skills, got %v", untrusted.Tool.Skills)
+	}
+
+	root, _ := writeProfile(t, body)
+	tp := GetDefaultConfig()
+	if err := loadProfileDirectories(tp, root, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tp.ApplyProfile("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(home, "skills/release"), "/opt/skills/review"}; !reflect.DeepEqual(tp.Tool.Skills, want) {
+		t.Errorf("trusted profile skills = %q, want %q", tp.Tool.Skills, want)
+	}
+	up := GetDefaultConfig()
+	if err := loadProfileDirectories(up, root, false); err != nil {
+		t.Fatal(err)
+	}
+	if p := up.Profiles["dev"]; p.Tool != nil && len(p.Tool.Skills) != 0 {
+		t.Errorf("project profile must not set skills, got %v", p.Tool.Skills)
 	}
 }

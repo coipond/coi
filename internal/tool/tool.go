@@ -391,6 +391,10 @@ func (c *ClaudeTool) MemoryPaths() []string {
 // Claude needs credentials from ~/.claude, so skip setup when host dir is missing.
 func (c *ClaudeTool) AlwaysSetupConfig() bool { return mustBundle("claude").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: Claude Code loads user skills from
+// ~/.claude/skills/<name>/SKILL.md.
+func (c *ClaudeTool) SkillsDir() string { return ".claude/skills" }
+
 // AutoContextFile implements ToolWithAutoContextFile.
 // Claude Code automatically reads ~/.claude/CLAUDE.md as user-level instructions.
 func (c *ClaudeTool) AutoContextFile() string { return mustBundle("claude").AutoContextFile }
@@ -600,6 +604,15 @@ type ToolWithMemoryPaths interface {
 	// MemoryPaths returns paths, relative to the config dir, that hold the
 	// tool's memory of earlier sessions.
 	MemoryPaths() []string
+}
+
+// ToolWithSkillsDir is an optional interface for tools that load agent
+// skills (folders holding a SKILL.md) from a directory in the home dir.
+// [tool] skills copies each listed folder there at launch.
+type ToolWithSkillsDir interface {
+	Tool
+	// SkillsDir returns the skills directory, relative to the home dir.
+	SkillsDir() string
 }
 
 // ToolWithSessionExcludes is an optional interface for tools whose config dir

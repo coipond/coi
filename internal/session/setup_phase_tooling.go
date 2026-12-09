@@ -162,6 +162,13 @@ func (st *setupState) phaseSetupCLIConfig(_ context.Context) (Teardown, error) {
 	return nil, nil
 }
 
+// 11.05 Copy [tool] skills into the tool's skills dir. Runs on every launch,
+// reuse and resume included, so the container holds the host's current skills.
+func (st *setupState) phaseInstallSkills(_ context.Context) (Teardown, error) {
+	installSkills(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Skills, st.opts.Logger)
+	return nil, nil
+}
+
 // 11.1 Persist the tool's resolved env as container-level environment.* so
 // every exec inherits the profile's tool config (#744).
 func (st *setupState) phaseApplyToolEnv(ctx context.Context) (Teardown, error) {

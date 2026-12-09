@@ -118,6 +118,7 @@ func TestUntrustedRefusals_EachSetting(t *testing.T) {
 		"ssh.forward_agent=true": "[ssh]\nforward_agent = true\n",
 		"tool.pre_launch":        "[tool]\npre_launch = [\"claude update\"]\n",
 		"tool.context_file":      "[tool]\ncontext_file = \"~/.ssh/id_rsa\"\n",
+		"tool.skills":            "[tool]\nskills = [\"~/.ssh\"]\n",
 		"container.session_name": "[container]\nsession_name = \"other\"\n",
 		"container.docker":       "[container]\ndocker = true\n",
 		"defaults.profile":       "[defaults]\nprofile = \"weak\"\n",
