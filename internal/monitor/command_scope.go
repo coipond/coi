@@ -343,12 +343,12 @@ func isShellSpace(c byte) bool {
 // separators ; & | ( ) ` and newlines. Quoted text, and the commands of a
 // substitution inside double quotes, stay in their word. Comments and
 // here-document bodies are left out: they are text, and a body that a shell
-// reads as code runs each command as a process of its own. Inside ${ }, $[ ]
-// and (( )), << is a shift or text, not a here-document operator.
+// reads as code runs each command as a process of its own. Inside [ ], ${ },
+// $[ ] and (( )), << is a shift or text, not a here-document operator.
 func splitShellCommands(code string) []string {
 	var cmds []string
 	var heredocs []heredoc // opened on the current line, in order
-	// closers holds the byte that ends each open ${ }, $[ ] or (( ))
+	// closers holds the byte that ends each open [ ], ${ }, $[ ] or (( ))
 	// (arithClose for "))"), and each bracket nested in one, innermost last.
 	var closers []byte
 	inExpr := func() bool { return len(closers) > 0 }
@@ -404,10 +404,9 @@ func splitShellCommands(code string) []string {
 				closers = append(closers, closerOf(code[i+1]))
 				i++
 			}
-		case '{', '[':
-			if inExpr() {
-				closers = append(closers, closerOf(c))
-			}
+		case '[':
+			// bash reads << in an array subscript (a[1<<2]=x) as a shift.
+			closers = append(closers, ']')
 		case '}', ']':
 			if inExpr() && closers[len(closers)-1] == c {
 				closers = closers[:len(closers)-1]
