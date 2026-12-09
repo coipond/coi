@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from support.helpers import container_device_get, container_ipv4
+from support.helpers import NIC_SECURITY_KEYS, container_device_get, container_ipv4
 
 
 def _start_background_container(coi_binary, workspace_dir, network_mode, config_extra=""):
@@ -68,11 +68,7 @@ def test_nic_anti_spoof_keys_set_in_restricted_mode(coi_binary, workspace_dir, c
         coi_binary, workspace_dir, "restricted"
     )
     try:
-        for key in (
-            "security.ipv4_filtering",
-            "security.mac_filtering",
-            "security.port_isolation",
-        ):
+        for key in NIC_SECURITY_KEYS:
             value = container_device_get(container_name, "eth0", key)
             assert value == "true", f"eth0 {key} should be 'true', got {value!r}"
     finally:
@@ -217,11 +213,7 @@ def test_nic_keys_restored_on_persistent_reuse(coi_binary, workspace_dir, cleanu
         assert f"Container: {container_name}" in resumed.stdout + resumed.stderr, (
             f"want the same container reused: {resumed.stdout + resumed.stderr}"
         )
-        for key in (
-            "security.ipv4_filtering",
-            "security.mac_filtering",
-            "security.port_isolation",
-        ):
+        for key in NIC_SECURITY_KEYS:
             value = container_device_get(container_name, "eth0", key)
             assert value == "true", f"eth0 {key} should be 'true' after reuse, got {value!r}"
     finally:

@@ -318,11 +318,8 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				// shell path applies this; coi run must too, or a restricted/allowlist
 				// run can bypass its own egress allowlist (#726 follow-up). Must be set
 				// before first boot. Fails closed in restricted/allowlist mode.
-				if err := container.EnableNICSecurity(s.containerName); err != nil {
-					if err := session.NICSecurityError(a.cfg.Network.Mode, err); err != nil {
-						return err
-					}
-					logFn(fmt.Sprintf("Warning: NIC security hardening not applied: %v", err))
+				if err := session.EnableNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
+					return err
 				}
 				// Restricted/allowlist: kill IPv6 from the kernel's first instant so
 				// there is no IPv6 egress window before the host-side ip6 drop lands

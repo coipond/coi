@@ -821,11 +821,8 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// bridge port (so the container can't reach sibling containers at L2).
 	// Fail closed in restricted/allowlist mode: without it a second source IP
 	// bypasses every egress rule. Open mode degrades to a warning.
-	if err := container.EnableNICSecurity(result.ContainerName); err != nil {
-		if err := NICSecurityError(networkMode(opts.Network.Config), err); err != nil {
-			return err
-		}
-		opts.Logger(fmt.Sprintf("Warning: NIC security hardening not applied: %v", err))
+	if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
+		return err
 	}
 
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first

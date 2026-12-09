@@ -15,9 +15,7 @@ Tests that:
 import subprocess
 from pathlib import Path
 
-from support.helpers import calculate_container_name, container_device_get
-
-NIC_KEYS = ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation")
+from support.helpers import NIC_SECURITY_KEYS, calculate_container_name, container_device_get
 
 
 def _run(coi_binary, workspace_dir):
@@ -41,7 +39,7 @@ def test_run_reuse_restores_nic_security(coi_binary, workspace_dir, cleanup_cont
 
     first = _run(coi_binary, workspace_dir)
     assert first.returncode == 0, f"first coi run should succeed. stderr: {first.stderr}"
-    for key in NIC_KEYS:
+    for key in NIC_SECURITY_KEYS:
         assert container_device_get(container_name, "eth0", key) == "true", (
             f"eth0 {key} should be 'true' after the first run"
         )
@@ -60,6 +58,6 @@ def test_run_reuse_restores_nic_security(coi_binary, workspace_dir, cleanup_cont
 
     second = _run(coi_binary, workspace_dir)
     assert second.returncode == 0, f"reused coi run should succeed. stderr: {second.stderr}"
-    for key in NIC_KEYS:
+    for key in NIC_SECURITY_KEYS:
         val = container_device_get(container_name, "eth0", key)
         assert val == "true", f"eth0 {key} should be 'true' after the reuse, got {val!r}"
