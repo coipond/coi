@@ -172,11 +172,10 @@ func startSetupNestedGitScan(opts SetupOptions) NestedGitScan {
 //
 // It builds the container up in a fixed sequence of small phases (see
 // setup_phases.go), each mutating a shared setupState. The former ~600-line
-// body is now this driver plus one method per numbered step. Setup is
-// forward-only: on failure it leaves the container for the caller. The one
-// exception is a cancelled ctx (SIGINT/SIGTERM): the phases that create or
-// start the container register a teardown, and Setup runs it then (see
-// runSetupPipeline).
+// body is now this driver plus one method per numbered step. The phases that
+// create or start the container register a teardown, and Setup runs it when
+// a later step fails or ctx is cancelled (SIGINT/SIGTERM); see
+// runSetupPipeline.
 func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 	// Default logger
 	if opts.Logger == nil {
@@ -349,14 +348,37 @@ func waitForReady(ctx context.Context, mgr container.ContainerManager, timeout, 
 // stoppedDuringBootError builds the ErrStoppedDuringBoot error, quoting the
 // errors of the container's start log when they can be read.
 func stoppedDuringBootError(mgr container.ContainerManager) error {
-	const reason = "it is not running, so its start most likely failed"
+	e := &bootStoppedError{}
 	if r, ok := mgr.(startLogReader); ok {
-		if lines := r.StartLogErrors(6); len(lines) > 0 {
-			return fmt.Errorf("%w: %s; start log errors:\n  %s", ErrStoppedDuringBoot, reason, strings.Join(lines, "\n  "))
-		}
+		e.logErrors = r.StartLogErrors(6)
 	}
-	return fmt.Errorf("%w: %s (see `incus info --show-log <container>`)", ErrStoppedDuringBoot, reason)
+	return e
 }
+
+// bootStoppedError is ErrStoppedDuringBoot with the start log errors read
+// before the container is gone. Without them it points to the start log,
+// unless removed is set: a failed launch deletes the container it created,
+// and its log with it.
+type bootStoppedError struct {
+	logErrors []string
+	removed   bool
+}
+
+// Error explains the failure and where its cause is.
+func (e *bootStoppedError) Error() string {
+	const reason = "it is not running, so its start most likely failed"
+	switch {
+	case len(e.logErrors) > 0:
+		return fmt.Sprintf("%v: %s; start log errors:\n  %s", ErrStoppedDuringBoot, reason, strings.Join(e.logErrors, "\n  "))
+	case e.removed:
+		return fmt.Sprintf("%v: %s; no start log errors could be read before the container was removed", ErrStoppedDuringBoot, reason)
+	default:
+		return fmt.Sprintf("%v: %s (see `incus info --show-log <container>`)", ErrStoppedDuringBoot, reason)
+	}
+}
+
+// Unwrap makes errors.Is match ErrStoppedDuringBoot.
+func (e *bootStoppedError) Unwrap() error { return ErrStoppedDuringBoot }
 
 // AnnotateReadyTimeout appends a cause hint to a WaitForReady timeout when
 // disk I/O limits were active during boot: a low configured rate (e.g.
@@ -610,7 +632,7 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 	// would otherwise phone home during the boot window before
 	// SetupForContainer installs proper isolation rules.
 	if opts.Network.Config != nil {
-		if err := network.ApplyBootBlockRule(result.ContainerName); err != nil {
+		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
 			// Fail closed in restricted/allowlist mode: rather than let
 			// the container run unblocked during the boot window, stop it
 			// and abort. Open mode opts into unrestricted egress.
@@ -799,11 +821,8 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// bridge port (so the container can't reach sibling containers at L2).
 	// Fail closed in restricted/allowlist mode: without it a second source IP
 	// bypasses every egress rule. Open mode degrades to a warning.
-	if err := container.EnableNICSecurity(result.ContainerName); err != nil {
-		if err := NICSecurityError(networkMode(opts.Network.Config), err); err != nil {
-			return err
-		}
-		opts.Logger(fmt.Sprintf("Warning: NIC security hardening not applied: %v", err))
+	if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
+		return err
 	}
 
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first
@@ -841,7 +860,7 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Block network immediately after first boot as well: defence-in-depth
 	// against a malicious base image that runs something on init.
 	if opts.Network.Config != nil {
-		if err := network.ApplyBootBlockRule(result.ContainerName); err != nil {
+		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
 			// Fail closed in restricted/allowlist mode: stop the just-started
 			// container and abort rather than leave an unprotected boot window.
 			// Open mode opts into unrestricted egress.

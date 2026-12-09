@@ -376,14 +376,17 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 	}
 }
 
-// setupContainerPhase calls session.Setup, saves early metadata for coi list,
-// and registers the alias in the global registry. Its teardown calls
-// session.Cleanup so the container and session data are handled correctly on
-// all exit paths.
+// setupContainerPhase checks the alias for a conflict, calls session.Setup,
+// saves early metadata for coi list, and registers the alias in the global
+// registry. Its teardown calls session.Cleanup so the container and session
+// data are handled correctly on all exit paths.
 func (a *App) setupContainerPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "setup-container",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
+			if err := checkShellAlias(a.cfg.Container.Alias, s.absWorkspace); err != nil {
+				return nil, err
+			}
 			fmt.Fprintf(os.Stderr, "Setting up session %s...\n", s.sessionID)
 			result, err := session.Setup(ctx, s.setupOpts)
 			if err != nil {
@@ -704,6 +707,20 @@ func grantsReport(g *session.Grants, asJSON bool) (string, error) {
 		return "", fmt.Errorf("grants report: %w", err)
 	}
 	return string(b) + "\n", nil
+}
+
+// checkShellAlias fails on the conflict registerShellAlias would hit, before
+// Setup creates a container that the conflict would leave behind.
+func checkShellAlias(name, absWorkspace string) error {
+	if name == "" {
+		return nil
+	}
+	if reg, err := alias.Load(); err == nil {
+		if err := reg.CheckWorkspace(name, absWorkspace); err != nil {
+			return fmt.Errorf("alias conflict: %w", err)
+		}
+	}
+	return nil
 }
 
 // registerShellAlias saves the [container] alias, if any, into the alias
