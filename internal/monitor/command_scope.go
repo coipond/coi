@@ -349,7 +349,8 @@ func splitShellCommands(code string) []string {
 	var cmds []string
 	var heredocs []heredoc // opened on the current line, in order
 	// closers holds the byte that ends each open [ ], ${ }, $[ ] or (( ))
-	// (arithClose for "))"), and each bracket nested in one, innermost last.
+	// (arithClose for "))"), and each ( nested in one, innermost last. A {
+	// inside ${ } is not pushed: bash ends ${x:-{a} at the first }.
 	var closers []byte
 	inExpr := func() bool { return len(closers) > 0 }
 	start := 0
