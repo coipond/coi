@@ -34,14 +34,35 @@ func TestPushDirectoryWithOwner_StreamsOwnedTar(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := NewManager("c1").PushDirectoryWithOwner(src, "home/code/.claude/", 1000, 1000); err != nil {
+	if err := NewManager("c1").PushDirectoryWithOwner(src, "home/code/.claude/", 1000, 1000, nil); err != nil {
 		t.Fatalf("PushDirectoryWithOwner() error = %v", err)
 	}
 	want := "--project " + IncusProject + ` exec c1 -- sh -c mkdir -p "$1" && exec tar -xpf - --numeric-owner -C "$1" coi-tar-push /home/code/.claude`
 	if logged := calls(t, log); len(logged) != 1 || logged[0] != want {
 		t.Errorf("incus calls = %q, want [%q]", logged, want)
 	}
-	f, err := os.Open(saved)
+	got := pushedTarEntries(t, saved)
+	wantEntries := map[string]string{
+		"./":                 fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
+		"./projects/":        fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
+		"./projects/a.jsonl": fmt.Sprintf("%c 1000:1000 0600 hello", tar.TypeReg),
+		"./link":             fmt.Sprintf("%c 1000:1000 0777 projects/a.jsonl", tar.TypeSymlink),
+	}
+	if fmt.Sprint(got) != fmt.Sprint(wantEntries) {
+		t.Errorf("tar entries = %v, want %v", got, wantEntries)
+	}
+
+	fakeIncusScript(t, "cat >/dev/null; echo 'tar: Cannot open' >&2; exit 2")
+	if err := NewManager("c1").PushDirectoryWithOwner(src, "/x", 0, 0, nil); err == nil || !strings.Contains(err.Error(), "tar: Cannot open") {
+		t.Errorf("failed extract: err = %v, want the tar error", err)
+	}
+}
+
+// pushedTarEntries reads the tar archive at p into a map from entry name to
+// "<type> <uid>:<gid> <mode> <link target><content>".
+func pushedTarEntries(t *testing.T, p string) map[string]string {
+	t.Helper()
+	f, err := os.Open(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,19 +80,64 @@ func TestPushDirectoryWithOwner_StreamsOwnedTar(t *testing.T) {
 		body, _ := io.ReadAll(tr)
 		got[h.Name] = fmt.Sprintf("%c %d:%d %04o %s%s", h.Typeflag, h.Uid, h.Gid, h.Mode, h.Linkname, body)
 	}
-	wantEntries := map[string]string{
-		"./":                 fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
-		"./projects/":        fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
-		"./projects/a.jsonl": fmt.Sprintf("%c 1000:1000 0600 hello", tar.TypeReg),
-		"./link":             fmt.Sprintf("%c 1000:1000 0777 projects/a.jsonl", tar.TypeSymlink),
+	return got
+}
+
+// The skipped container paths at or below the destination are left out of
+// the one stream with everything below them, and so is a non-directory on
+// the way to one; paths elsewhere, or sharing only a name prefix, change
+// nothing. A skip at the destination itself sends an empty archive.
+func TestPushDirectoryWithOwner_LeavesOutSkippedPaths(t *testing.T) {
+	saved := filepath.Join(t.TempDir(), "stdin.tar")
+	log := fakeIncusScript(t, "cat > "+saved)
+	src := t.TempDir()
+	if err := os.Chmod(src, 0o750); err != nil {
+		t.Fatal(err)
 	}
-	if fmt.Sprint(got) != fmt.Sprint(wantEntries) {
-		t.Errorf("tar entries = %v, want %v", got, wantEntries)
+	for _, d := range []string{"skills/demo", "plugins/a", "plugins/b"} {
+		if err := os.MkdirAll(filepath.Join(src, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"history.jsonl", "statusline.sh", "skills/demo/SKILL.md", "plugins/a/x", "plugins/b/y"} {
+		if err := os.WriteFile(filepath.Join(src, f), []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"hooks": "plugins", "link": "history.jsonl"} {
+		if err := os.Symlink(target, filepath.Join(src, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const dest = "/home/code/.claude"
+	skip := []string{
+		dest + "/skills", dest + "/statusline.sh", dest + "/plugins/b/", dest + "/hooks/h",
+		"/workspace", "/home/code/.claude-other", dest + "/plugins/a/x2",
 	}
 
-	fakeIncusScript(t, "cat >/dev/null; echo 'tar: Cannot open' >&2; exit 2")
-	if err := NewManager("c1").PushDirectoryWithOwner(src, "/x", 0, 0); err == nil || !strings.Contains(err.Error(), "tar: Cannot open") {
-		t.Errorf("failed extract: err = %v, want the tar error", err)
+	if err := NewManager("c1").PushDirectoryWithOwner(src, dest, 1000, 1000, skip); err != nil {
+		t.Fatal(err)
+	}
+	if logged := calls(t, log); len(logged) != 1 || !strings.Contains(logged[0], "coi-tar-push "+dest) {
+		t.Errorf("incus calls = %q, want one tar push", logged)
+	}
+	want := map[string]string{
+		"./":              fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
+		"./history.jsonl": fmt.Sprintf("%c 1000:1000 0600 history.jsonl", tar.TypeReg),
+		"./link":          fmt.Sprintf("%c 1000:1000 0777 history.jsonl", tar.TypeSymlink),
+		"./plugins/":      fmt.Sprintf("%c 1000:1000 0700 ", tar.TypeDir),
+		"./plugins/a/":    fmt.Sprintf("%c 1000:1000 0700 ", tar.TypeDir),
+		"./plugins/a/x":   fmt.Sprintf("%c 1000:1000 0600 plugins/a/x", tar.TypeReg),
+	}
+	if got := pushedTarEntries(t, saved); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("tar entries = %v, want %v", got, want)
+	}
+
+	if err := NewManager("c1").PushDirectoryWithOwner(src, dest, 0, 0, []string{dest}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pushedTarEntries(t, saved); len(got) != 0 {
+		t.Errorf("skip at the destination: tar entries = %v, want none", got)
 	}
 }
 
@@ -89,7 +155,7 @@ func TestPushDirectoryWithOwner_UnreadableSourceFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "secret"), []byte("x"), 0o000); err != nil {
 		t.Fatal(err)
 	}
-	err := NewManager("c1").PushDirectoryWithOwner(src, "/x", 0, 0)
+	err := NewManager("c1").PushDirectoryWithOwner(src, "/x", 0, 0, nil)
 	if err == nil || !strings.Contains(err.Error(), "tar push of "+src) {
 		t.Errorf("err = %v, want a tar push of %s error", err, src)
 	}
