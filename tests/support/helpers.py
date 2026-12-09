@@ -2073,6 +2073,14 @@ def make_workspace_writable(workspace_dir):
     subprocess.run(["chmod", "-R", "a+rwX", workspace_dir], check=True, capture_output=True)
 
 
+def assert_read_only_error(output, what):
+    """Assert that output carries the error of a write to a read-only path."""
+    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
+    assert any(m in output.lower() for m in ("read-only file system", "operation not permitted")), (
+        f"{what}: expected read-only error, got: {output}"
+    )
+
+
 def foreign_container_state(names):
     """Snapshot what coi must never change on non-coi containers: status,
     user.* config, profiles, devices and snapshots, keyed by name."""

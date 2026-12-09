@@ -11,7 +11,12 @@ and `git worktree add` creates none, so a container could plant one. Tests that:
 import subprocess
 from pathlib import Path
 
-from support.helpers import GIT, make_workspace_writable, run_coi_in_workspace
+from support.helpers import (
+    GIT,
+    assert_read_only_error,
+    make_workspace_writable,
+    run_coi_in_workspace,
+)
 
 CONTAINER_PATH = "/workspace/.git/worktrees/wt/config.worktree"
 
@@ -44,9 +49,6 @@ def test_absent_per_worktree_config_readonly(coi_binary, workspace_dir, cleanup_
     output = result.stdout + result.stderr
     assert "EMPTY_FILE" in result.stdout, f"no empty config.worktree at launch: {output}"
     assert result.returncode != 0, f"write should have failed: {output}"
-    # EPERM: coi also sets the host immutable bit where allowed (CI)
-    assert any(m in output.lower() for m in ("read-only file system", "operation not permitted")), (
-        f"expected read-only error, got: {output}"
-    )
+    assert_read_only_error(output, CONTAINER_PATH)
     assert config_worktree.is_file(), "host config.worktree must exist after the session"
     assert config_worktree.read_text() == "", "host config.worktree must stay empty"
