@@ -34,7 +34,6 @@ def test_run_max_duration_exit_code(coi_binary, cleanup_containers, workspace_di
     )
 
     # === Phase 3: Verify ===
-    # 124: coi stopped the container at max_duration (timeout(1)'s code).
     assert result.returncode == 124, (
         f"Should exit 124 at max_duration. Got: {result.returncode}. stderr: {result.stderr}"
     )
