@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -54,9 +55,11 @@ func planSkills(homeDir string, t tool.Tool, skills []string, logger func(string
 }
 
 // installSkills copies each [tool] skills folder into t's skills dir, owned
-// by the session user. A copy already there is replaced, so the container
-// holds the host's current version, without files the host has removed.
-// Failures only warn: a missing skill must not stop the session.
+// by the session user, with its files read-only. Its directories stay
+// writable: a saved session pulls the config dir to the host, where a
+// read-only directory could not be deleted. A copy already there is replaced,
+// so the container holds the host's current version, without files the host
+// has removed. Failures only warn: a missing skill must not stop the session.
 func installSkills(mgr container.ContainerManager, homeDir string, t tool.Tool, skills []string, logger func(string)) {
 	if len(skills) == 0 || t == nil {
 		return
@@ -74,10 +77,19 @@ func installSkills(mgr container.ContainerManager, homeDir string, t tool.Tool, 
 		logger(fmt.Sprintf("Warning: Failed to create %s: %v", base, err))
 		return
 	}
+	var installed []string
 	for _, p := range plan {
 		logger(fmt.Sprintf("Installing skill %s -> %s", p.src, p.dest))
 		if err := pushSkippingMounts(mgr, p.src, p.dest, homeDir, nil); err != nil {
 			logger(fmt.Sprintf("Warning: Failed to install skill %s: %v", p.src, err))
+			continue
 		}
+		installed = append(installed, shellEscape(p.dest))
+	}
+	if len(installed) == 0 {
+		return
+	}
+	if err := runGuestOps(mgr, []guestOp{guestCmd("find " + strings.Join(installed, " ") + " -type f -exec chmod a-w {} +")}, container.ExecCommandOptions{}); err != nil {
+		logger(fmt.Sprintf("Warning: Failed to make skills read-only: %v", err))
 	}
 }

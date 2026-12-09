@@ -54,9 +54,9 @@ type emptySkillsDirTool struct{ noSkillsTool }
 
 func (emptySkillsDirTool) SkillsDir() string { return "" }
 
-// Each skill folder lands under the tool's skills dir by its own name; the
-// created dirs go to the session user, and a copy left by an earlier launch
-// is replaced, so a file the host removed is gone.
+// Each skill folder lands under the tool's skills dir by its own name, its
+// files read-only and its dirs writable; a copy left by an earlier launch is
+// replaced, so a file the host removed is gone.
 func TestInstallSkills_CopiesIntoToolSkillsDir(t *testing.T) {
 	home := t.TempDir()
 	hostSkills := t.TempDir()
@@ -69,6 +69,9 @@ func TestInstallSkills_CopiesIntoToolSkillsDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(stale, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stale, 0o444); err != nil {
 		t.Fatal(err)
 	}
 
@@ -89,6 +92,18 @@ func TestInstallSkills_CopiesIntoToolSkillsDir(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(home, ".claude/skills/release/SKILL.md"))
 	if err != nil || string(got) != "release v2" {
 		t.Errorf("SKILL.md = %q, %v", got, err)
+	}
+	for _, p := range []string{"release/SKILL.md", "review/SKILL.md"} {
+		info, err := os.Stat(filepath.Join(home, ".claude/skills", p))
+		if err != nil || info.Mode().Perm()&0o222 != 0 {
+			t.Errorf("%s must be read-only: %v", p, err)
+		}
+	}
+	for _, p := range []string{"", "release"} {
+		info, err := os.Stat(filepath.Join(home, ".claude/skills", p))
+		if err != nil || info.Mode().Perm()&0o200 == 0 {
+			t.Errorf("dir %q must stay writable: %v", p, err)
+		}
 	}
 	for _, l := range logs {
 		if strings.Contains(l, "Warning") {

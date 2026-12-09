@@ -4,7 +4,8 @@ Test for coi shell - [tool] skills copies host skill folders into the tool.
 Tests that:
 1. Each folder listed in trusted [tool] skills lands in the selected tool's
    skills dir (claude: ~/.claude/skills/<folder name>) with its files;
-2. The copy and the skills dir coi creates belong to the code user;
+2. The copy and the skills dir coi creates belong to the code user, and the
+   copied files are read-only;
 3. A listed path that is not a directory is skipped with a warning naming it.
 
 Flow:
@@ -54,3 +55,8 @@ def test_tool_skills_installed(coi_binary, cleanup_containers, workspace_dir, tm
     assert owners.stdout.split() == ["code", "code", "code"], (
         f"skill files must belong to the code user, got {owners.stdout!r}"
     )
+
+    writable = exec_as_code_user(
+        container_name, "test", "-w", "/home/code/.claude/skills/release-notes/SKILL.md"
+    )
+    assert writable.returncode == 1, "the copied SKILL.md must be read-only"
