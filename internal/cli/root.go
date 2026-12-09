@@ -138,9 +138,6 @@ Examples:
   coi list                     # List active sessions
 `,
 	Version: normalizeVersion(Version),
-	// Bare coi delegates to shell, whose single positional is an alias;
-	// accept at most one here too so extra arguments are rejected, not ignored.
-	Args: usageArgs(cobra.MaximumNArgs(1)),
 	// When called without subcommand, run shell command
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Execute shell command with the same args

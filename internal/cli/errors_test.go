@@ -47,7 +47,6 @@ func TestExitCodeFor_ExitCodeErrorBeatsSentinel(t *testing.T) {
 
 func TestCommandArgsErrorsExitUsage(t *testing.T) {
 	cases := [][]string{
-		{"alias", "extra"},
 		{"attach", "a", "b"},
 		{"audit", "c1", "extra"},
 		{"build", "x"},
@@ -144,18 +143,42 @@ func TestAllCommandArgsChecksUseExitUsage(t *testing.T) {
 
 // A runnable command with a nil Args silently accepts extra positional
 // arguments (cobra defaults to ArbitraryArgs), so every command that can run
-// must declare its check.
+// must declare its check. The root is the one exception: with Args nil,
+// cobra's Find applies legacyArgs to a root that has subcommands and rejects
+// any positional as "unknown command" before Run; an Args validator cannot
+// replace that path (help's Run calls Find), so the root must keep Args nil.
 func TestEveryRunnableCommandHasArgsCheck(t *testing.T) {
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
-		if (cmd.Run != nil || cmd.RunE != nil) && cmd.Args == nil {
-			t.Errorf("%s is runnable but has no Args check: extra positional arguments would be silently accepted", cmd.CommandPath())
+		if cmd.Run != nil || cmd.RunE != nil {
+			switch {
+			case cmd == rootCmd && cmd.Args != nil:
+				t.Errorf("rootCmd must keep Args nil so cobra's Find rejects unknown commands, got a set Args")
+			case cmd != rootCmd && cmd.Args == nil:
+				t.Errorf("%s is runnable but has no Args check: extra positional arguments would be silently accepted", cmd.CommandPath())
+			}
 		}
 		for _, sub := range cmd.Commands() {
 			walk(sub)
 		}
 	}
 	walk(rootCmd)
+}
+
+// A positional that names no subcommand is an unknown command on the root,
+// not a shell alias: the typo must not reach the alias path.
+func TestRootRejectsUnknownCommand(t *testing.T) {
+	err := executeWithProfiles(t, nil, "", "nosuch")
+	if err == nil || !strings.Contains(err.Error(), `unknown command "nosuch"`) {
+		t.Fatalf("coi nosuch = %v, want an unknown-command error", err)
+	}
+	err = executeWithProfiles(t, nil, "", "lst")
+	if err == nil || !strings.Contains(err.Error(), `unknown command "lst"`) {
+		t.Fatalf("coi lst = %v, want an unknown-command error", err)
+	}
+	if !strings.Contains(err.Error(), "Did you mean this?") {
+		t.Errorf("coi lst = %v, want a suggestion of list", err)
+	}
 }
 
 // Each Args check must match its Use line: accept the documented maximum and
@@ -175,7 +198,6 @@ func TestArgsChecksMatchTheirUseLine(t *testing.T) {
 		path string
 		max  int
 	}{
-		{"coi", 1}, // bare coi takes the shell alias
 		{"coi audit", 1},
 		{"coi clean", 0},
 		{"coi container list", 0},
