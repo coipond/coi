@@ -40,16 +40,20 @@ func callIndex(log, call string) int {
 	return strings.Index(log, call+"\n")
 }
 
-// coi container launch sets the eth0 anti-spoofing keys before the first boot
-// in restricted/allowlist mode, and refuses to boot without them; open mode
-// warns and boots.
+// coi container launch sets the eth0 anti-spoofing keys on a coi container
+// before the first boot in every mode, and refuses to boot without them in
+// restricted/allowlist mode; open mode warns and boots. A non-coi container is
+// left as it is.
 func TestContainerLaunch_NICSecurityBeforeBoot(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode string
+		container  string
 		fail       bool
 		wantErr    string
 		wantStart  bool
 	}{
+		{name: "not a coi container", mode: "restricted", container: "web-1", wantStart: true},
+		{name: "open", mode: "open", wantStart: true},
 		{name: "restricted", mode: "restricted", wantStart: true},
 		{name: "allowlist", mode: "allowlist", wantStart: true},
 		{name: "restricted keys fail", mode: "restricted", fail: true, wantErr: "NIC anti-spoofing"},
@@ -58,14 +62,24 @@ func TestContainerLaunch_NICSecurityBeforeBoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \""+tc.mode+"\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
-			logPath := fakeIncusCases(t, "coi-abc12345-1", nicBareConfig, "RUNNING", nicDeviceCases(t, tc.fail))
+			name := "coi-abc12345-1"
+			if tc.container != "" {
+				name = tc.container
+			}
+			logPath := fakeIncusCases(t, name, nicBareConfig, "RUNNING", nicDeviceCases(t, tc.fail))
 
 			var err error
 			stderr := captureOutput(t, &os.Stderr, func() {
-				err = executeArgs(t, "container", "launch", "coi-default", "coi-abc12345-1")
+				err = executeArgs(t, "container", "launch", "coi-default", name)
 			})
 			b, _ := os.ReadFile(logPath)
 			log := string(b)
+			if tc.container != "" {
+				if err != nil || strings.Contains(log, "config device override ") || callIndex(log, "start "+name) < 0 {
+					t.Fatalf("err = %v; want a start and no eth0 override; calls:\n%s", err, log)
+				}
+				return
+			}
 			override, start := callIndex(log, nicOverrideCall), callIndex(log, "start coi-abc12345-1")
 			if override < 0 {
 				t.Fatalf("want the eth0 keys set; calls:\n%s", log)
@@ -76,7 +90,7 @@ func TestContainerLaunch_NICSecurityBeforeBoot(t *testing.T) {
 			if tc.wantStart != (start >= 0) || start >= 0 && start < override {
 				t.Errorf("want start=%v after the keys; calls:\n%s", tc.wantStart, log)
 			}
-			if tc.mode == "open" && !strings.Contains(stderr, "Warning: NIC security hardening not applied") {
+			if tc.mode == "open" && tc.fail && !strings.Contains(stderr, "Warning: NIC security hardening not applied") {
 				t.Errorf("stderr = %q, want the open-mode warning", stderr)
 			}
 		})
@@ -85,21 +99,29 @@ func TestContainerLaunch_NICSecurityBeforeBoot(t *testing.T) {
 
 // coi container start sets the eth0 anti-spoofing keys a stopped coi
 // container lacks before it boots it in restricted/allowlist mode, and refuses
-// to start it when they cannot be set. Open mode, a running container and a
-// non-coi container are left as they are.
+// to start it when they cannot be set. A running or frozen one (Incus turns
+// the start into an unfreeze) is refused without the keys and not changed.
+// Open mode and a non-coi container are left as they are.
 func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, container, status string
 		fail                          bool
 		wantSet                       bool
 		listFails                     bool
+		hardened                      bool
 		wantErr                       string
 	}{
+		{name: "restricted frozen", mode: "restricted", container: "coi-abc12345-1", status: "FROZEN", wantErr: "no NIC anti-spoofing on eth0"},
+		{name: "allowlist frozen", mode: "allowlist", container: "coi-abc12345-1", status: "FROZEN", wantErr: "no NIC anti-spoofing on eth0"},
+		{name: "restricted frozen hardened", mode: "restricted", container: "coi-abc12345-3", status: "FROZEN", hardened: true},
+		{name: "restricted running hardened", mode: "restricted", container: "coi-abc12345-4", status: "RUNNING", hardened: true},
+		{name: "restricted not listed", mode: "restricted", container: "coi-abc12345-5", status: ""},
+		{name: "open frozen", mode: "open", container: "coi-abc12345-1", status: "FROZEN"},
 		{name: "restricted status unreadable", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", listFails: true, wantErr: "exit status 1"},
 		{name: "restricted stopped", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", wantSet: true},
 		{name: "allowlist stopped", mode: "allowlist", container: "coi-abc12345-1", status: "STOPPED", wantSet: true},
 		{name: "restricted keys fail", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", fail: true, wantErr: "NIC anti-spoofing"},
-		{name: "restricted running", mode: "restricted", container: "coi-abc12345-1", status: "RUNNING"},
+		{name: "restricted running", mode: "restricted", container: "coi-abc12345-1", status: "RUNNING", wantErr: "coi container stop coi-abc12345-1"},
 		{name: "open stopped", mode: "open", container: "coi-abc12345-1", status: "STOPPED"},
 		{name: "not a coi container", mode: "restricted", container: "web-1", status: "STOPPED"},
 	} {
@@ -110,7 +132,11 @@ func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 				cases = `  *"list "*"--columns=ns"*) exit 1 ;;
 ` + cases
 			}
-			logPath := fakeIncusCases(t, tc.container, nicBareConfig, tc.status, cases)
+			cfg := nicBareConfig
+			if tc.hardened {
+				cfg, cases = nicHardenedConfig, ""
+			}
+			logPath := fakeIncusCases(t, tc.container, cfg, tc.status, cases)
 
 			var err error
 			_ = captureOutput(t, &os.Stderr, func() {
@@ -126,7 +152,7 @@ func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 				return
 			}
 			if tc.wantSet != (write >= 0) || start < 0 || write > start {
-				t.Errorf("want keys set=%v before the start; calls:\n%s", tc.wantSet, log)
+				t.Errorf("err = %v; want keys set=%v before the start; calls:\n%s", err, tc.wantSet, log)
 			}
 			if lists := strings.Count(log[:max(start, 0)], "--columns=ns"); lists != 1 {
 				t.Errorf("want one status read before the start, got %d; calls:\n%s", lists, log)

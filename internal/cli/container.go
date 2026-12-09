@@ -103,7 +103,7 @@ var containerStartCmd = &cobra.Command{
 		})
 
 		stopped := listed && container.StatusIsStopped(status)
-		if err := app.reconcileNICSecurityBeforeStart(name, stopped, statusErr); err != nil {
+		if err := app.reconcileNICSecurityBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
 
@@ -195,18 +195,22 @@ func (a *App) enableNICSecurityBeforeBoot(name string) error {
 // reconcileNICSecurityBeforeStart sets the eth0 anti-spoofing keys a stopped
 // coi container lacks before `coi container start` boots it in
 // restricted/allowlist mode, and fails closed when they cannot be set. Only a
-// stopped container is changed: setting port_isolation re-plugs a running
-// one's eth0, and Incus refuses to start it anyway. stopped and statusErr are
-// the caller's read of the container's state.
-func (a *App) reconcileNICSecurityBeforeStart(name string, stopped bool, statusErr error) error {
+// stopped container is changed: setting port_isolation re-plugs a live one's
+// eth0. A listed container in any other state (frozen: Incus turns the start
+// into an unfreeze) is refused when it lacks the keys. listed, stopped and
+// statusErr are the caller's read of the container's state.
+func (a *App) reconcileNICSecurityBeforeStart(name string, listed, stopped bool, statusErr error) error {
 	if a.cfg == nil || !isCoiContainerName(name) || !session.NICSecurityRequired(a.cfg.Network.Mode) {
 		return nil
 	}
 	if statusErr != nil {
 		return statusErr
 	}
-	if !stopped {
+	if !listed {
 		return nil
+	}
+	if !stopped {
+		return session.RefuseMissingNICSecurity(name, a.cfg.Network.Mode, session.ContainerStartNICSecurityRemedy(name))
 	}
 	return session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
 		fmt.Fprintln(os.Stderr, msg)

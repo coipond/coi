@@ -79,7 +79,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				// Also for an explicit --container: the egress rules rely on
 				// the keys, and coi does not change a running container's NIC
 				// (applying port_isolation re-plugs eth0 mid-session).
-				if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+				if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
 					nicSecurityRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
@@ -129,7 +129,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 						fmt.Sprintf("unset the listed keys (incus config unset %s <key>) or launch without --container", st.result.ContainerName)); err != nil {
 						return nil, err
 					}
-					if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+					if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
 						nicSecurityRemedy(st.result.ContainerName, true)); err != nil {
 						return nil, err
 					}

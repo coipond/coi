@@ -51,13 +51,13 @@ func ReconcileNICSecurity(containerName string, mode config.NetworkMode, logger 
 	return nil
 }
 
-// refuseMissingNICSecurity fails a restricted/allowlist session that would use
-// a container coi does not reconcile (a running one, or a stopped one named
-// with --container) while its eth0 lacks the anti-spoofing keys. It is a
-// read-only check: coi does not change a running container's NIC (applying
-// port_isolation re-plugs eth0 mid-session), nor a --container one it does not
-// manage. remedy tells the user what to do instead.
-func refuseMissingNICSecurity(containerName string, mode config.NetworkMode, remedy string) error {
+// RefuseMissingNICSecurity fails a restricted/allowlist session or start that
+// would use a container coi does not reconcile (a running or frozen one, or a
+// stopped one named with --container) while its eth0 lacks the anti-spoofing
+// keys. It is a read-only check: coi does not change a live container's NIC
+// (applying port_isolation re-plugs eth0 mid-session), nor a --container one
+// it does not manage. remedy tells the user what to do instead.
+func RefuseMissingNICSecurity(containerName string, mode config.NetworkMode, remedy string) error {
 	if !NICSecurityRequired(mode) {
 		return nil
 	}
@@ -72,7 +72,7 @@ func refuseMissingNICSecurity(containerName string, mode config.NetworkMode, rem
 	return nil
 }
 
-// nicSecurityRemedy is the refuseMissingNICSecurity remedy. A normal launch
+// nicSecurityRemedy is the RefuseMissingNICSecurity remedy. A normal launch
 // sets the keys on the next restart; an explicit --container never does.
 func nicSecurityRemedy(containerName string, explicit bool) string {
 	if explicit {
@@ -81,7 +81,13 @@ func nicSecurityRemedy(containerName string, explicit bool) string {
 	return fmt.Sprintf("stop it (coi container stop %s) and launch again so coi sets them", containerName)
 }
 
-// configureNICSecurityRemedy is the refuseMissingNICSecurity remedy for
+// ContainerStartNICSecurityRemedy is the RefuseMissingNICSecurity remedy for
+// `coi container start` on a container it does not reconcile (not stopped).
+func ContainerStartNICSecurityRemedy(containerName string) string {
+	return fmt.Sprintf("stop it (coi container stop %s) and start it again so coi sets them", containerName)
+}
+
+// configureNICSecurityRemedy is the RefuseMissingNICSecurity remedy for
 // ConfigureContainer: the caller starts the container, so it sets the keys.
 func configureNICSecurityRemedy(containerName string) string {
 	return fmt.Sprintf("stop it and %s before it starts", nicSecurityKeysHint(containerName))
