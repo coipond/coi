@@ -267,6 +267,9 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 				}
 			}
 			name := fmt.Sprintf("rsc-batch-%v-%v", tc.refused, tc.explicit)
+			// With CAP_LINUX_IMMUTABLE an accepted batch sets +i, which would
+			// fail the TempDir cleanup.
+			t.Cleanup(func() { RemoveImmutable(name, func(string) {}) })
 			cases := ""
 			if refused {
 				cases = `  *"query -X PATCH"*'"path":"/workspace/.vscode"'*) echo "Error: refused" >&2; exit 1 ;;
