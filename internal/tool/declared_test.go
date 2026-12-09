@@ -276,3 +276,24 @@ func TestDeclaredTool_SetBinaryIgnoresUnsafeValue(t *testing.T) {
 		t.Errorf("Binary = %q after an unsafe SetBinary, want x", got.Binary())
 	}
 }
+
+// ListDeclared leaves out built-in names, invalid definitions and plain files.
+func TestListDeclared(t *testing.T) {
+	writeDefinition(t, "aider", `binary = "aider"`)
+	home := os.Getenv("HOME")
+	for name, def := range map[string]string{"claude": `binary = "x"`, "broken": `binary = "x; id"`} {
+		dir := filepath.Join(home, ".coi", "tools", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, DefinitionFileName), []byte(def), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".coi", "tools", "notes.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ListDeclared(); !reflect.DeepEqual(got, []string{"aider"}) {
+		t.Errorf("ListDeclared = %v, want [aider]", got)
+	}
+}
