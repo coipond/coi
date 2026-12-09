@@ -695,14 +695,16 @@ type Provenance struct {
 }
 
 // ContainerProvenance returns the provenance of a session run by t with coi
-// coiVersion in containerName. An image key it cannot read stays empty.
+// coiVersion in containerName. An image key it cannot read stays empty. It
+// reads the expanded config: Setup's applied-state read leaves it cached, so
+// a session start costs no Incus call here.
 func ContainerProvenance(ctx context.Context, containerName, coiVersion string, t tool.Tool) Provenance {
 	p := Provenance{CoiVersion: coiVersion}
 	if t != nil {
 		p.Tool = t.Name()
 	}
-	p.ImageAlias, _ = container.ConfigGet(ctx, containerName, container.ImageAliasConfigKey)
-	p.ImageFingerprint, _ = container.ConfigGet(ctx, containerName, container.BaseImageConfigKey)
+	p.ImageAlias, _ = container.ConfigGetExpanded(ctx, containerName, container.ImageAliasConfigKey)
+	p.ImageFingerprint, _ = container.ConfigGetExpanded(ctx, containerName, container.BaseImageConfigKey)
 	return p
 }
 

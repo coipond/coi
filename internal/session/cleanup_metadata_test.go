@@ -309,8 +309,17 @@ func TestSaveSessionData_KeepsProvenance(t *testing.T) {
 }
 
 func TestContainerProvenance(t *testing.T) {
-	fakeLimitsIncus(t, "coi-prov0001-1", "config:\n  user.coi.image: coi-default\n  volatile.base_image: abc123\n")
+	logPath := fakeLimitsIncus(t, "coi-prov0001-1", "config:\n  user.coi.image: coi-default\n  volatile.base_image: abc123\n")
+	if _, err := container.NewManager("coi-prov0001-1").AppliedState(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
 	got := ContainerProvenance(t.Context(), "coi-prov0001-1", "v0.9.0", tool.NewClaude())
+	if calls, err := os.ReadFile(logPath); err == nil {
+		t.Errorf("incus calls after the applied-state read: %s; want none", calls)
+	}
 	want := Provenance{CoiVersion: "v0.9.0", Tool: "claude", ImageAlias: "coi-default", ImageFingerprint: "abc123"}
 	if got != want {
 		t.Errorf("ContainerProvenance = %+v, want %+v", got, want)
