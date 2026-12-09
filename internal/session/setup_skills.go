@@ -59,7 +59,10 @@ func planSkills(homeDir string, t tool.Tool, skills []string, logger func(string
 // writable: a saved session pulls the config dir to the host, where a
 // read-only directory could not be deleted. A copy already there is replaced,
 // so the container holds the host's current version, without files the host
-// has removed. Failures only warn: a missing skill must not stop the session.
+// has removed. The whole list travels in one exec: the removals and the
+// base-dir creation ride with the tar, so the start-up cost does not grow
+// with the list. Failures only warn: a missing skill must not stop the
+// session.
 func installSkills(mgr container.ContainerManager, homeDir string, t tool.Tool, skills []string, logger func(string)) {
 	if len(skills) == 0 || t == nil {
 		return
@@ -68,28 +71,20 @@ func installSkills(mgr container.ContainerManager, homeDir string, t tool.Tool, 
 	if len(plan) == 0 {
 		return
 	}
-	ops := seedDirOps([]string{base}, nil, homeDir)
+	dirs := make([]container.PushedDir, 0, len(plan))
+	dests := make([]string, 0, len(plan))
 	for _, p := range plan {
-		// A failed removal (e.g. a read-only mount there) shows in the push.
-		ops = append(ops, guestCmd("rm -rf -- "+shellEscape(p.dest)+" 2>/dev/null || true"))
+		dirs = append(dirs, container.PushedDir{Local: p.src, Name: filepath.Base(p.src)})
+		dests = append(dests, shellEscape(p.dest))
 	}
-	if err := runGuestOps(mgr, ops, container.ExecCommandOptions{}); err != nil {
-		logger(fmt.Sprintf("Warning: Failed to create %s: %v", base, err))
+	// A failed removal (e.g. a read-only mount there) shows in the push.
+	prepare := "rm -rf -- " + strings.Join(dests, " ") + " 2>/dev/null; " + homeMkdirCmd(base, homeDir)
+	owner := homeFileOwner(homeDir)
+	if err := mgr.PushDirectoriesWithOwner(dirs, base, prepare, owner, owner); err != nil {
+		logger(fmt.Sprintf("Warning: Failed to install skills: %v", err))
 		return
 	}
-	var installed []string
 	for _, p := range plan {
 		logger(fmt.Sprintf("Installing skill %s -> %s", p.src, p.dest))
-		if err := pushSkippingMounts(mgr, p.src, p.dest, homeDir, nil); err != nil {
-			logger(fmt.Sprintf("Warning: Failed to install skill %s: %v", p.src, err))
-			continue
-		}
-		installed = append(installed, shellEscape(p.dest))
-	}
-	if len(installed) == 0 {
-		return
-	}
-	if err := runGuestOps(mgr, []guestOp{guestCmd("find " + strings.Join(installed, " ") + " -type f -exec chmod a-w {} +")}, container.ExecCommandOptions{}); err != nil {
-		logger(fmt.Sprintf("Warning: Failed to make skills read-only: %v", err))
 	}
 }

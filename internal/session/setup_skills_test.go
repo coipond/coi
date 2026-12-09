@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,25 +11,49 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
 )
 
-// skillPushManager is fakeShellManager whose directory push copies the host
-// folder into the temp dir standing in for the container, and records it.
+// skillPushManager is fakeShellManager whose multi-root push runs the prepare
+// command and copies each host folder into the temp dir standing in for the
+// container, regular files read-only like the real push sends them.
 type skillPushManager struct {
 	fakeShellManager
 	pushed []string
 }
 
-func (m *skillPushManager) PushDirectoryWithOwner(src, dest string, uid, gid int, _ []string) error {
-	m.pushed = append(m.pushed, fmt.Sprintf("%s -> %s %d:%d", src, dest, uid, gid))
-	if src == "/" {
-		return nil
+func (m *skillPushManager) PushDirectoriesWithOwner(dirs []container.PushedDir, base, prepare string, uid, gid int) error {
+	if out, err := exec.Command("bash", "-c", prepare).CombinedOutput(); err != nil {
+		return fmt.Errorf("prepare failed: %v: %s", err, out)
 	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return err
+	for _, d := range dirs {
+		dest := filepath.Join(base, d.Name)
+		m.pushed = append(m.pushed, fmt.Sprintf("%s -> %s %d:%d", d.Local, dest, uid, gid))
+		if d.Local == "/" {
+			continue
+		}
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			return err
+		}
+		if err := exec.Command("cp", "-a", d.Local+"/.", dest).Run(); err != nil {
+			return err
+		}
+		err := filepath.WalkDir(dest, func(p string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() {
+				return err
+			}
+			info, err := e.Info()
+			if err != nil {
+				return err
+			}
+			return os.Chmod(p, info.Mode().Perm()&^0o222)
+		})
+		if err != nil {
+			return err
+		}
 	}
-	return exec.Command("cp", "-a", src+"/.", dest).Run()
+	return nil
 }
 
 // writeSkill creates a skill folder named name holding a SKILL.md with body.
@@ -105,10 +130,12 @@ func TestInstallSkills_CopiesIntoToolSkillsDir(t *testing.T) {
 			t.Errorf("dir %q must stay writable: %v", p, err)
 		}
 	}
-	for _, l := range logs {
-		if strings.Contains(l, "Warning") {
-			t.Errorf("unexpected warning: %s", l)
-		}
+	wantLogs := []string{
+		"Installing skill " + release + " -> " + filepath.Join(home, ".claude/skills/release"),
+		"Installing skill " + review + " -> " + filepath.Join(home, ".claude/skills/review"),
+	}
+	if !reflect.DeepEqual(logs, wantLogs) {
+		t.Errorf("logs %q, want %q", logs, wantLogs)
 	}
 }
 
@@ -193,7 +220,7 @@ func TestInstallSkills_SkipsBadEntries(t *testing.T) {
 }
 
 // A tool without a skills dir installs nothing and says why; no skills
-// configured runs nothing at all.
+// configured, or no tool at all, runs nothing.
 func TestInstallSkills_NoSkillsDirOrNoSkills(t *testing.T) {
 	skill := writeSkill(t, t.TempDir(), "s", "x")
 	m := &skillPushManager{}
@@ -216,6 +243,12 @@ func TestInstallSkills_NoSkillsDirOrNoSkills(t *testing.T) {
 	installSkills(m, t.TempDir(), noSkillsTool{}, nil, func(s string) { logs = append(logs, s) })
 	if len(logs) != 0 || len(m.pushed) != 0 {
 		t.Errorf("no skills: logs %q, pushed %q", logs, m.pushed)
+	}
+
+	logs = nil
+	installSkills(m, t.TempDir(), nil, []string{skill}, func(s string) { logs = append(logs, s) })
+	if len(logs) != 0 || len(m.pushed) != 0 {
+		t.Errorf("nil tool: logs %q, pushed %q", logs, m.pushed)
 	}
 }
 
