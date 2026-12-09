@@ -5,7 +5,7 @@
   "properties": {
     "name": {
       "type": "string",
-      "description": "Tool name, e.g. \"claude\", \"aider\", \"cursor\""
+      "description": "Tool name: a built-in (\"claude\", \"codex\", \"goose\", \"omp\", \"opencode\", \"opencode2\", \"pi\") or a tool declared in ~/.coi/tools/<name>/tool.toml. A built-in name always selects the built-in."
     },
     "binary": {
       "type": "string",

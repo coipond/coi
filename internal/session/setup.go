@@ -1008,7 +1008,7 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
 	if opts.Tool != nil && config.BoolVal(opts.Context.Auto) && contextContent != "" {
-		if acf, ok := opts.Tool.(tool.ToolWithAutoContextFile); ok {
+		if acf, ok := opts.Tool.(tool.ToolWithAutoContextFile); ok && acf.AutoContextFile() != "" {
 			if op, err := autoContextFileOp(result.Manager, acf, contextContent, result.HomeDir, opts.Logger); err != nil {
 				opts.Logger(fmt.Sprintf("Warning: Failed to inject auto-context file: %v", err))
 			} else {
