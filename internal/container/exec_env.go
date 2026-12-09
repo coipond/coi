@@ -16,8 +16,10 @@ import (
 // from a 0600 file staged over stdin; only the wrapper below is on argv.
 const (
 	// envFromStdinScript runs "$@" with the env read from stdin, for an exec
-	// whose command reads no stdin (sourcing leaves stdin at EOF).
-	envFromStdinScript = `. /dev/stdin && exec "$@"`
+	// whose command reads no stdin (reading leaves stdin at EOF). It reads fd 0
+	// with cat: opening /dev/stdin fails with "Permission denied" in an incus
+	// exec, also as root.
+	envFromStdinScript = `eval "$(cat)" && exec "$@"`
 	// envFromFileScript runs "$@" with the env from the staged file "$1",
 	// deleting the file before the command starts.
 	envFromFileScript = `f=$1; shift; . "$f" && rm -f -- "$f" && exec "$@"`
