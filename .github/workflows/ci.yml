@@ -86,7 +86,7 @@ jobs:
   # and its logic is exactly what only a real Mac exercises, so run its unit tests
   # natively to catch darwin-specific regressions (e.g. path/mount handling).
   macos-unit-tests:
-    name: macOS Unit Tests (vmhost)
+    name: macOS Unit Tests (vmhost, install-macos)
     runs-on: macos-latest
     needs: build
     timeout-minutes: 8
@@ -102,6 +102,11 @@ jobs:
 
       - name: Run vmhost unit tests natively on macOS
         run: go test -v ./internal/vmhost/...
+
+      # The macOS installer's scenario tests, here with the Mac's own
+      # /bin/bash 3.2 and BSD userland (the Linux unit lane runs them on bash 5).
+      - name: Run install-macos.sh scenario tests natively on macOS
+        run: go test -v -run TestInstallMacos ./internal/installer/
 
   # Integration tests run in parallel with unit tests (after build passes)
   # Split into 15 test groups for parallel execution

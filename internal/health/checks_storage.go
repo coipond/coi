@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 	"github.com/coipond/coi/internal/tool"
+	"github.com/coipond/coi/internal/vmhost"
 )
 
 // CheckCOIDirectory verifies the Coi directory exists and is writable
@@ -176,30 +178,68 @@ func CheckDiskSpace() HealthCheck {
 	// Calculate available space in bytes
 	// #nosec G115 - Bsize is always positive on real filesystems
 	availableBytes := stat.Bavail * uint64(stat.Bsize)
-	availableGB := float64(availableBytes) / (1024 * 1024 * 1024)
+	return diskSpaceCheck(availableBytes, checkDir, os.Getenv(hostDiskFreeEnv), vmhost.Detect())
+}
+
+// hostDiskFreeEnv carries the VM host's free disk space in KiB into a VM.
+// macOS's coi command (install-macos.sh) sets it: inside a Lima VM, the
+// filesystem reports the VM's sparse disk (60 GB), not the Mac's free space
+// that actually backs it.
+const hostDiskFreeEnv = "COI_HOST_DISK_FREE_KIB"
+
+// hostDiskFreeGiB parses hostDiskFreeEnv; ok is false when unset or invalid.
+func hostDiskFreeGiB(value string) (gib float64, ok bool) {
+	kib, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+	if err != nil || kib == 0 {
+		return 0, false
+	}
+	return float64(kib) / (1024 * 1024), true
+}
+
+// diskSpaceCheck is the logic behind CheckDiskSpace. In a VM whose host
+// reported its free space, the smaller of the two is what is available.
+func diskSpaceCheck(availableBytes uint64, checkDir, hostFreeKiB string, kind vmhost.Kind) HealthCheck {
+	vmGB := float64(availableBytes) / (1024 * 1024 * 1024)
+	availableGB := vmGB
+	message := fmt.Sprintf("%.1f GB available", vmGB)
+	details := map[string]interface{}{"path": checkDir}
+
+	if hostGB, ok := hostDiskFreeGiB(hostFreeKiB); ok {
+		details["host_available_gb"] = hostGB
+		details["vm_available_gb"] = vmGB
+		if hostGB < vmGB {
+			availableGB = hostGB
+			message = fmt.Sprintf("%.1f GB available on the host (the VM's disk shows %.1f GB)", hostGB, vmGB)
+		}
+	} else if kind == vmhost.KindLimaLike {
+		message += " (VM disk; the host's free space is the real limit)"
+	}
+	details["available_gb"] = availableGB
 
 	// Warn if less than 5GB available
+	status := StatusOK
 	if availableGB < 5 {
-		return HealthCheck{
-			Name:    "disk_space",
-			Status:  StatusWarning,
-			Message: fmt.Sprintf("Low disk space: %.1f GB available", availableGB),
-			Details: map[string]interface{}{
-				"available_gb": availableGB,
-				"path":         checkDir,
-			},
-		}
+		status = StatusWarning
+		message = "Low disk space: " + message
 	}
+	return HealthCheck{Name: "disk_space", Status: status, Message: message, Details: details}
+}
 
-	return HealthCheck{
-		Name:    "disk_space",
-		Status:  StatusOK,
-		Message: fmt.Sprintf("%.1f GB available", availableGB),
-		Details: map[string]interface{}{
-			"available_gb": availableGB,
-			"path":         checkDir,
-		},
+// hostDiskLimit notes when a pool, which lives on the VM's sparse disk, has
+// more free space than the host can back, and rates the host's free space
+// with the pool thresholds. No note when the host has room for the pool.
+func hostDiskLimit(label string, poolFreeGiB, hostFreeGiB float64) (CheckStatus, string) {
+	if hostFreeGiB >= poolFreeGiB {
+		return StatusOK, ""
 	}
+	status := StatusOK
+	switch {
+	case hostFreeGiB < 2:
+		status = StatusFailed
+	case hostFreeGiB < 5:
+		status = StatusWarning
+	}
+	return status, fmt.Sprintf("%s: limited by the host's %.1f GiB free (the pool lives on the VM's sparse disk)", label, hostFreeGiB)
 }
 
 // defaultIncusPool returns the storage pool name used by Incus's "default"
@@ -309,6 +349,7 @@ func CheckIncusStoragePools(pools []string) HealthCheck {
 
 	drivers := listPoolDrivers()
 	nonThinLVM := listNonThinLVMPools()
+	hostFreeGiB, hostKnown := hostDiskFreeGiB(os.Getenv(hostDiskFreeEnv))
 
 	for _, pool := range unique {
 		u := gatherPoolUsage(pool)
@@ -323,6 +364,17 @@ func CheckIncusStoragePools(pools []string) HealthCheck {
 
 		status, msgs, entry := evaluatePool(pool, driver, u, nonThinLVM[pool])
 		worsen(status)
+		if poolFree, ok := entry["free_gib"].(float64); ok && hostKnown {
+			label := pool
+			if driver != "" {
+				label = fmt.Sprintf("%s (%s)", pool, driver)
+			}
+			if st, note := hostDiskLimit(label, poolFree, hostFreeGiB); note != "" {
+				worsen(st)
+				entry["host_free_gib"] = hostFreeGiB
+				msgs = append(msgs, note)
+			}
+		}
 		details[pool] = entry
 		messages = append(messages, msgs...)
 	}

@@ -1,0 +1,22 @@
+#!/bin/sh
+# macOS shim: answers `sysctl -n hw.ncpu` and `sysctl -n hw.memsize` from the
+# Linux host (or FAKE_MAC_NCPU / FAKE_MAC_MEMSIZE).
+[ "$1" = "-n" ] && shift
+case "$1" in
+    hw.ncpu)
+        echo "${FAKE_MAC_NCPU:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+        ;;
+    hw.memsize)
+        if [ -n "${FAKE_MAC_MEMSIZE:-}" ]; then
+            echo "$FAKE_MAC_MEMSIZE"
+        elif [ -r /proc/meminfo ]; then
+            awk '/^MemTotal:/ {printf "%d\n", $2 * 1024}' /proc/meminfo
+        else
+            echo $((16 * 1024 * 1024 * 1024))
+        fi
+        ;;
+    *)
+        echo "sysctl shim: unsupported key: $1" >&2
+        exit 1
+        ;;
+esac

@@ -120,7 +120,8 @@ detect_platform() {
         *)
             echo -e "${RED}✗ Unsupported OS: $os${NC}"
             echo "  Coi requires Linux (Incus is Linux-only)"
-            echo "  On macOS: Run inside a Colima or Lima VM"
+            echo "  On macOS: use install-macos.sh, which sets up a Lima VM for you:"
+            echo "    curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install-macos.sh | bash"
             echo "  See: https://github.com/coipond/coi/wiki/macOS-Setup-Guide"
             exit 1
             ;;
@@ -815,6 +816,14 @@ is_orbstack() {
 # CAP, not an upfront reservation — it does not consume the space until used,
 # which is why a generous cap (and the floor even on smaller disks) is safe.
 # Falls back to the 50GiB floor whenever the disk size can't be determined.
+# A Lima or Colima VM (macOS): the host's folders are mounted over virtiofs.
+# OrbStack also uses virtiofs but is handled on its own. COI_PROC_MOUNTS is for
+# tests.
+is_lima_vm() {
+    is_orbstack && return 1
+    grep -qs virtiofs "${COI_PROC_MOUNTS:-/proc/mounts}"
+}
+
 pool_size_gib() {
     local target="/var/lib/incus"
     [ -d "$target" ] || target="/"
@@ -846,6 +855,10 @@ setup_fast_storage() {
         echo "  OrbStack guests get their kernel from the host, with no headers or module"
         echo "  tree, so the out-of-tree ZFS module can never be built or loaded."
         echo "  Using btrfs instead, which is built into the OrbStack kernel."
+    elif is_lima_vm; then
+        echo -e "${YELLOW}⚠ Skipping ZFS in a Lima/Colima VM${NC}"
+        echo "  ZFS's cache (ARC) can take up to half of the VM's memory, which a"
+        echo "  small VM needs for the agent. Using btrfs instead, which is in the kernel."
     elif command -v zfs &> /dev/null || [ "$PKG_MANAGER" = "apt" ]; then
         # ZFS is already present, or we can install it cleanly (apt is a plain
         # userspace install). Try it; fall back to btrfs if the pool can't be made.

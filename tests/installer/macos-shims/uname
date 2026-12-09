@@ -1,0 +1,25 @@
+#!/bin/sh
+# macOS shim: `uname -s` says Darwin, `uname -m` says the Mac's arch.
+real_uname() {
+    for u in /usr/bin/uname /bin/uname; do
+        if [ -x "$u" ]; then
+            "$u" "$@"
+            return
+        fi
+    done
+    echo "uname shim: no real uname found" >&2
+    return 1
+}
+case "$*" in
+    -s) echo Darwin ;;
+    -m)
+        if [ -n "${FAKE_MAC_ARCH:-}" ]; then
+            echo "$FAKE_MAC_ARCH"
+        else
+            arch="$(real_uname -m)"
+            [ "$arch" = aarch64 ] && arch=arm64
+            echo "$arch"
+        fi
+        ;;
+    *) real_uname "$@" ;;
+esac
