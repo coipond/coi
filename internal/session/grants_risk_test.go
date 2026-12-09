@@ -38,7 +38,7 @@ func TestExfiltrationRisk(t *testing.T) {
 		{
 			name: "mounts, learn",
 			g:    &Grants{Mounts: []MountGrant{{HostPath: "shared", ContainerPath: "/shared", Pool: "default", Readonly: true}}, Network: NetworkGrants{Mode: "learn"}},
-			want: []exfiltrationLeg{{Kind: riskMounts, Items: []string{"volume default/shared"}}, egress("learn")},
+			want: []exfiltrationLeg{{Kind: riskMounts, Items: []string{"/shared"}}, egress("learn")},
 		},
 		{
 			name: "host env, no network config",
@@ -63,7 +63,7 @@ func TestExfiltrationRisk(t *testing.T) {
 			want: []exfiltrationLeg{
 				{Kind: riskToolFiles, Items: []string{"/home/u/.claude/.credentials.json"}},
 				{Kind: riskCredentials, Items: []string{"/home/u/.npmrc"}},
-				{Kind: riskMounts, Items: []string{"/data"}},
+				{Kind: riskMounts, Items: []string{"/mnt/data"}},
 				{Kind: riskHostEnv, Items: []string{"GH_TOKEN"}},
 				egress("restricted"),
 			},
@@ -85,7 +85,8 @@ func TestGrantsRender_ExfiltrationRisk(t *testing.T) {
 			{HostPath: "/home/u/.claude/.credentials.json", ContainerPath: "/home/code/.claude/.credentials.json"},
 			{HostPath: "/home/u/.claude.json", ContainerPath: "/home/code/.claude.json"},
 		},
-		Network: NetworkGrants{Mode: "restricted", LANBlocked: true, MetadataBlock: true},
+		Credentials: []CredentialGrant{{HostPath: "/home/u/.aws/credentials", ContainerPath: "/home/code/.aws/credentials"}},
+		Network:     NetworkGrants{Mode: "restricted", LANBlocked: true, MetadataBlock: true},
 	}
 	want := `Effective grants:
   Workspace    /p -> /workspace (read-write)
@@ -96,8 +97,9 @@ func TestGrantsRender_ExfiltrationRisk(t *testing.T) {
   Env          none
   Tool config  /home/u/.claude/.credentials.json -> /home/code/.claude/.credentials.json
                /home/u/.claude.json -> /home/code/.claude.json
+  Credentials  /home/u/.aws/credentials -> /home/code/.aws/credentials
   Agent        runs as non-root, Docker available
-  Risk         exfiltration: tool config (.credentials.json, .claude.json) + public egress (restricted)
+  Risk         exfiltration: tool config (.credentials.json, .claude.json) + credentials (credentials) + public egress (restricted)
                content the agent reads can steer it to send these out; remove a leg: [network] mode = "allowlist", or grant less
 `
 	if got := g.Render(); got != want {
@@ -112,6 +114,7 @@ func TestGrantsRender_ExfiltrationRisk(t *testing.T) {
 
 func TestGrantsJSON_ExfiltrationRisk(t *testing.T) {
 	g := &Grants{
+		Mounts:      []MountGrant{{HostPath: "shared", ContainerPath: "/shared", Pool: "default"}},
 		Credentials: []CredentialGrant{{HostPath: "/home/u/.aws/credentials", ContainerPath: "/home/code/.aws/credentials"}},
 		Network:     NetworkGrants{Mode: "open"},
 	}
@@ -121,7 +124,7 @@ func TestGrantsJSON_ExfiltrationRisk(t *testing.T) {
 	}
 	sameJSON(t, got, `{
 		"workspace": null,
-		"mounts": [],
+		"mounts": [{"pool": "default", "volume": "shared", "container_path": "/shared", "readonly": false}],
 		"devices_unread": false,
 		"protected": [],
 		"masked": [],
@@ -137,6 +140,7 @@ func TestGrantsJSON_ExfiltrationRisk(t *testing.T) {
 		"limits": [],
 		"exfiltration_risk": [
 			{"kind": "credentials", "items": ["/home/u/.aws/credentials"]},
+			{"kind": "mounts", "items": ["/shared"]},
 			{"kind": "egress", "items": ["open"]}
 		]
 	}`)

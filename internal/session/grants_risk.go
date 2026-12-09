@@ -13,7 +13,7 @@ type riskLeg string
 const (
 	riskToolFiles   riskLeg = "tool_files"  // the tool's config and login files
 	riskCredentials riskLeg = "credentials" // [[credentials]] files
-	riskMounts      riskLeg = "mounts"      // host paths besides the workspace
+	riskMounts      riskLeg = "mounts"      // host disks besides the workspace
 	riskHostEnv     riskLeg = "host_env"    // forward_env and env_commands names
 	riskEgress      riskLeg = "egress"      // the mode that lets public egress out
 )
@@ -28,7 +28,8 @@ var riskLabels = map[riskLeg]string{
 }
 
 // exfiltrationLeg is a leg present in the session and the grants behind it:
-// host paths, env names or the network mode.
+// the host paths of copied files, the container paths of mounts (a storage
+// volume has no host path), env names, or the network mode.
 type exfiltrationLeg struct {
 	Kind  riskLeg  `json:"kind"`
 	Items []string `json:"items"`
@@ -53,7 +54,7 @@ func (g *Grants) exfiltrationRisk() []exfiltrationLeg {
 	add(riskCredentials, hostPaths(g.Credentials))
 	var mounts []string
 	for _, m := range g.Mounts {
-		mounts = append(mounts, m.source())
+		mounts = append(mounts, m.ContainerPath)
 	}
 	add(riskMounts, mounts)
 	var env []string
