@@ -1546,6 +1546,23 @@ def container_devices(container_name):
     return json.loads(r.stdout).get("devices") or {}
 
 
+def devices_on_path(devices, path):
+    """Return the sorted names of the devices mounted at container path."""
+    return sorted(n for n, d in devices.items() if d.get("path") == path)
+
+
+def rename_container_device(container_name, old, new):
+    """Move device old of a stopped container to name new, same config."""
+    device = container_devices(container_name)[old]
+    for argv in (
+        ["incus", "config", "device", "remove", container_name, old],
+        ["incus", "config", "device", "add", container_name, new, device["type"]]
+        + [f"{k}={v}" for k, v in device.items() if k != "type"],
+    ):
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, f"{argv} failed: {r.stderr}"
+
+
 def hashed_protect_device_name(path):
     """Return the hashed Incus device name coi gives protected path."""
     return "protect-" + hashlib.sha256(path.encode()).hexdigest()[:16]

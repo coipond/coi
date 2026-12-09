@@ -17,8 +17,10 @@ from support.helpers import (
     TOUCH_PROBE_SCRIPT,
     calculate_container_name,
     container_devices,
+    devices_on_path,
     hashed_protect_device_name,
     make_workspace_writable,
+    rename_container_device,
     touch_probe_results,
     write_workspace_container_config,
 )
@@ -45,10 +47,6 @@ def _run(coi_binary, workspace_dir):
         text=True,
         timeout=180,
     )
-
-
-def _devices_on(devices, path):
-    return sorted(n for n, d in devices.items() if d.get("path") == f"/workspace/{path}")
 
 
 def test_run_protected_path_device_rename_reuse(coi_binary, cleanup_containers, workspace_dir):
@@ -88,25 +86,13 @@ def test_run_protected_path_device_rename_reuse(coi_binary, cleanup_containers, 
     # === Phase 2: give each path its old plain device name ===
     devices = container_devices(container_name)
     for path, old in OLD_NAMES.items():
-        assert _devices_on(devices, path) == [hashed_protect_device_name(path)], devices
-        device = devices[hashed_protect_device_name(path)]
-        for argv in (
-            [
-                "incus",
-                "config",
-                "device",
-                "remove",
-                container_name,
-                hashed_protect_device_name(path),
-            ],
-            ["incus", "config", "device", "add", container_name, old, "disk"]
-            + [f"{k}={v}" for k, v in device.items() if k != "type"],
-        ):
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
-            assert r.returncode == 0, f"{argv} failed: {r.stderr}"
+        assert devices_on_path(devices, f"/workspace/{path}") == [
+            hashed_protect_device_name(path)
+        ], devices
+        rename_container_device(container_name, hashed_protect_device_name(path), old)
     devices = container_devices(container_name)
     for path, old in OLD_NAMES.items():
-        assert _devices_on(devices, path) == [old], devices
+        assert devices_on_path(devices, f"/workspace/{path}") == [old], devices
 
     # === Phase 3: reuse renames the devices ===
     second = _run(coi_binary, workspace_dir)
@@ -121,6 +107,8 @@ def test_run_protected_path_device_rename_reuse(coi_binary, cleanup_containers, 
         assert "Read-only file system" in lines.get(path, ""), (
             f"{path} must stay read-only. Output:\n{combined}"
         )
-        assert _devices_on(devices, path) == [hashed_protect_device_name(path)], devices
+        assert devices_on_path(devices, f"/workspace/{path}") == [
+            hashed_protect_device_name(path)
+        ], devices
         assert old not in devices, f"stale {old} kept: {devices}"
         assert devices[hashed_protect_device_name(path)].get("readonly") == "true", devices

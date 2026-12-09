@@ -17,6 +17,7 @@ from support.helpers import (
     TOUCH_PROBE_SCRIPT,
     calculate_container_name,
     container_devices,
+    devices_on_path,
     hashed_protect_device_name,
     make_workspace_writable,
     touch_probe_results,
@@ -102,7 +103,7 @@ def test_run_protected_path_device_names(coi_binary, cleanup_containers, workspa
     # === Phase 2: one device per path ===
     devices = container_devices(calculate_container_name(workspace_dir, 1))
     for path in EXPECTED_DEVICES:
-        on_path = [n for n, d in devices.items() if d.get("path") == f"/workspace/{path}"]
+        on_path = devices_on_path(devices, f"/workspace/{path}")
         assert on_path == [_expected_name(path)], (
             f"{path} must have exactly device {_expected_name(path)}, got {on_path}"
         )
