@@ -1534,6 +1534,37 @@ def container_device_get(container_name, device, key):
     return r.stdout.strip()
 
 
+def container_devices(container_name):
+    """Return the container's own devices from `incus query`, keyed by name."""
+    r = subprocess.run(
+        ["incus", "query", f"/1.0/instances/{container_name}"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, f"incus query {container_name} failed: {r.stderr}"
+    return json.loads(r.stdout).get("devices") or {}
+
+
+def hashed_protect_device_name(path):
+    """Return the hashed Incus device name coi gives protected path."""
+    return "protect-" + hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
+# sh -c script: for each workspace-relative dir given as an argument, create
+# <dir>/probe and print "<dir> => WROTE" or "<dir> => <touch error>".
+TOUCH_PROBE_SCRIPT = (
+    'for p in "$@"; do '
+    'if err=$(touch "/workspace/$p/probe" 2>&1); then echo "$p => WROTE"; '
+    'else echo "$p => $err"; fi; done'
+)
+
+
+def touch_probe_results(output):
+    """Parse TOUCH_PROBE_SCRIPT output into {dir: "WROTE" or the error}."""
+    return dict(line.split(" => ", 1) for line in output.splitlines() if " => " in line)
+
+
 def container_ipv4(container_name):
     """Return the container's eth0 IPv4 address from `incus list`, or None."""
     r = subprocess.run(
