@@ -260,19 +260,20 @@ func TestCommandNeedsNoProfile(t *testing.T) {
 // flag error still prints usage.
 func TestExecute_ConfigErrorPrintsNoUsage(t *testing.T) {
 	tests := []struct {
-		name      string
-		args      []string
-		wantCode  int
-		wantUsage bool
+		name         string
+		args         []string
+		brokenConfig bool
+		wantCode     int
+		wantUsage    bool
 	}{
-		{"config error", []string{"list"}, ExitConfig, false},
-		{"unknown profile", []string{"list", "--profile", "nope"}, ExitGeneric, false},
-		{"flag error", []string{"list", "--bogus"}, ExitGeneric, true},
+		{"config error", []string{"list"}, true, ExitConfig, false},
+		{"unknown profile", []string{"list", "--profile", "nope"}, false, ExitGeneric, false},
+		{"flag error", []string{"list", "--bogus"}, false, ExitGeneric, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupProfilesHome(t, nil, "")
-			if tt.wantCode == ExitConfig {
+			if tt.brokenConfig {
 				dir := filepath.Join(os.Getenv("HOME"), ".coi", "config.toml")
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
