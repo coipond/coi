@@ -615,6 +615,10 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	}
 
 	metadataPath := filepath.Join(localSessionDir, "metadata.json")
+	// The session start recorded the provenance; the save keeps it.
+	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
+		metadata.Provenance = prev.Provenance
+	}
 	if err := saveMetadata(metadataPath, metadata); err != nil {
 		// Non-fatal - session data is already saved
 		logger(fmt.Sprintf("Warning: Failed to save metadata: %v", err))
@@ -674,6 +678,32 @@ type SessionMetadata struct {
 	// ProfileFromDefault is set when ProfileName came only from [defaults]
 	// profile.
 	ProfileFromDefault bool `json:"profile_from_default,omitempty"`
+	Provenance
+}
+
+// Provenance records what produced a session: the coi build, the tool and
+// the image the container was created from. A field is empty when unknown,
+// e.g. in metadata written by an older coi.
+type Provenance struct {
+	CoiVersion string `json:"coi_version,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	// ImageAlias is the alias coi created the container from (user.coi.image),
+	// ImageFingerprint the image it was created from (volatile.base_image):
+	// the alias can name a newer image after a rebuild.
+	ImageAlias       string `json:"image_alias,omitempty"`
+	ImageFingerprint string `json:"image_fingerprint,omitempty"`
+}
+
+// ContainerProvenance returns the provenance of a session run by t with coi
+// coiVersion in containerName. An image key it cannot read stays empty.
+func ContainerProvenance(ctx context.Context, containerName, coiVersion string, t tool.Tool) Provenance {
+	p := Provenance{CoiVersion: coiVersion}
+	if t != nil {
+		p.Tool = t.Name()
+	}
+	p.ImageAlias, _ = container.ConfigGet(ctx, containerName, container.ImageAliasConfigKey)
+	p.ImageFingerprint, _ = container.ConfigGet(ctx, containerName, container.BaseImageConfigKey)
+	return p
 }
 
 // saveMetadata saves session metadata to a JSON file
@@ -702,7 +732,7 @@ func DisplaySavedAt(savedAt string) string {
 }
 
 // SaveMetadataEarly saves session metadata at session start so coi list can show correct status
-func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, persistent bool, profileName string, profileFromDefault bool) error {
+func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, persistent bool, profileName string, profileFromDefault bool, provenance Provenance) error {
 	// Create session directory if it doesn't exist
 	sessionDir := filepath.Join(sessionsDir, sessionID)
 	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
@@ -717,6 +747,7 @@ func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, 
 		Workspace:          workspace,
 		SavedAt:            getCurrentTime(),
 		ProfileFromDefault: profileFromDefault,
+		Provenance:         provenance,
 	}
 
 	metadataPath := filepath.Join(sessionDir, "metadata.json")

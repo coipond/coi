@@ -2,12 +2,14 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
+	"github.com/coipond/coi/internal/tool"
 	"github.com/spf13/cobra"
 )
 
@@ -116,7 +118,7 @@ func TestRegisterShellAlias_ResumedDefaultProfileNotSaved(t *testing.T) {
 	a, cmd, sessionsDir := newResumeTestApp(t, "work")
 	launchAndRegister(t, a, cmd, sessionsDir, ws, "")
 	s := &shellState{sessionID: "sess2", sessionsDir: sessionsDir, absWorkspace: ws, result: &session.SetupResult{ContainerName: "coi-abcd1234-1"}}
-	if err := a.saveEarlyMetadata(s); err != nil {
+	if err := a.saveEarlyMetadata(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,5 +239,29 @@ func TestSetupContainerPhase_OwnAliasReachesSetup(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(logPath); len(b) == 0 {
 		t.Error("Setup never ran incus")
+	}
+}
+
+func TestSaveEarlyMetadata_RecordsProvenance(t *testing.T) {
+	fakeIncusCases(t, "coi-prov0002-1", "config:\n  user.coi.image: coi-default\n  volatile.base_image: abc123\n", "RUNNING", "")
+	oldVersion := Version
+	Version = "v0.9.0"
+	t.Cleanup(func() { Version = oldVersion })
+	sessionsDir := t.TempDir()
+	a := &App{cfg: config.GetDefaultConfig()}
+	s := &shellState{
+		sessionID: "s1", sessionsDir: sessionsDir, absWorkspace: "/ws", toolInstance: tool.NewCodex(),
+		result: &session.SetupResult{ContainerName: "coi-prov0002-1"},
+	}
+	if err := a.saveEarlyMetadata(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	md, err := session.LoadSessionMetadata(filepath.Join(sessionsDir, "s1", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := session.Provenance{CoiVersion: "v0.9.0", Tool: "codex", ImageAlias: "coi-default", ImageFingerprint: "abc123"}
+	if md.Provenance != want {
+		t.Errorf("provenance = %+v, want %+v", md.Provenance, want)
 	}
 }

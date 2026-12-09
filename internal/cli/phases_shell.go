@@ -394,7 +394,7 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 			}
 			s.result = result
 
-			if err := a.saveEarlyMetadata(s); err != nil {
+			if err := a.saveEarlyMetadata(ctx, s); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
 			}
 
@@ -418,8 +418,9 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 
 // saveEarlyMetadata saves the session metadata for coi list and --resume once
 // the container is set up.
-func (a *App) saveEarlyMetadata(s *shellState) error {
-	return session.SaveMetadataEarly(s.sessionsDir, s.sessionID, s.result.ContainerName, s.absWorkspace, a.persistent, a.profile, a.profileFromDefault)
+func (a *App) saveEarlyMetadata(ctx context.Context, s *shellState) error {
+	provenance := session.ContainerProvenance(ctx, s.result.ContainerName, Version, s.toolInstance)
+	return session.SaveMetadataEarly(s.sessionsDir, s.sessionID, s.result.ContainerName, s.absWorkspace, a.persistent, a.profile, a.profileFromDefault, provenance)
 }
 
 // shellCleanupOptions returns the options for the session's cleanup, which
