@@ -19,12 +19,12 @@ const PersistentConfigKey = "user.coi.persistent"
 
 // 5. Create and configure the container (unless reusing), and set/update
 // alias, workspace and persistence metadata for running-container lookup.
-func (st *setupState) phaseCreateContainer(_ context.Context) (Teardown, error) {
+func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error) {
 	// Always launch as non-ephemeral so we can save session data even if container is stopped
 	// (e.g., via 'sudo shutdown 0' from within). Cleanup will delete unless persistent mode is configured.
 	var teardown Teardown
 	if !st.skipLaunch {
-		teardown = st.launchTeardown(true)
+		teardown = st.launchTeardown(ctx, true)
 		if err := createAndStartContainer(st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
 			return teardown, err
 		}

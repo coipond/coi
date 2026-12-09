@@ -172,11 +172,10 @@ func startSetupNestedGitScan(opts SetupOptions) NestedGitScan {
 //
 // It builds the container up in a fixed sequence of small phases (see
 // setup_phases.go), each mutating a shared setupState. The former ~600-line
-// body is now this driver plus one method per numbered step. Setup is
-// forward-only: on failure it leaves the container for the caller. The one
-// exception is a cancelled ctx (SIGINT/SIGTERM): the phases that create or
-// start the container register a teardown, and Setup runs it then (see
-// runSetupPipeline).
+// body is now this driver plus one method per numbered step. The phases that
+// create or start the container register a teardown, and Setup runs it when
+// a later step fails or ctx is cancelled (SIGINT/SIGTERM); see
+// runSetupPipeline.
 func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 	// Default logger
 	if opts.Logger == nil {
