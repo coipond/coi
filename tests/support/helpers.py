@@ -1521,7 +1521,6 @@ def container_config_get(container_name, key):
     return r.stdout.strip()
 
 
-# The eth0 anti-spoofing keys coi sets in restricted/allowlist mode.
 NIC_SECURITY_KEYS = ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation")
 
 

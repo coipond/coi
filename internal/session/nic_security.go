@@ -33,6 +33,19 @@ func NICSecurityError(mode config.NetworkMode, err error) error {
 	return fmt.Errorf("NIC anti-spoofing (eth0 security.ipv4_filtering, security.mac_filtering, security.port_isolation) could not be applied in %s mode: without it the container can bypass the egress rules with a second source IP; use a bridged eth0 or network mode open: %w", mode, err)
 }
 
+// EnableNICSecurity sets the eth0 anti-spoofing keys on a new container before
+// its first boot. Restricted/allowlist fail closed when they cannot be set;
+// open mode logs a warning.
+func EnableNICSecurity(containerName string, mode config.NetworkMode, logger func(string)) error {
+	if err := container.EnableNICSecurity(containerName); err != nil {
+		if err := NICSecurityError(mode, err); err != nil {
+			return err
+		}
+		logger(fmt.Sprintf("Warning: NIC security hardening not applied: %v", err))
+	}
+	return nil
+}
+
 // ReconcileNICSecurity sets the eth0 anti-spoofing keys on a STOPPED reused
 // container in restricted/allowlist mode when they are not in effect (a
 // persistent container created by an older coi lacks them), and fails closed

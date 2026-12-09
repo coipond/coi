@@ -183,13 +183,9 @@ func (a *App) enableNICSecurityBeforeBoot(name string) error {
 	if a.cfg == nil || !isCoiContainerName(name) {
 		return nil
 	}
-	if err := container.EnableNICSecurity(name); err != nil {
-		if err := session.NICSecurityError(a.cfg.Network.Mode, err); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "Warning: NIC security hardening not applied: %v\n", err)
-	}
-	return nil
+	return session.EnableNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+	})
 }
 
 // reconcileNICSecurityBeforeStart sets the eth0 anti-spoofing keys a stopped

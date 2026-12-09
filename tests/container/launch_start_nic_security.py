@@ -12,10 +12,14 @@ Tests that:
    start
 """
 
-import os
 import subprocess
 
-from support.helpers import NIC_SECURITY_KEYS, calculate_container_name, container_device_get
+from support.helpers import (
+    NIC_SECURITY_KEYS,
+    calculate_container_name,
+    container_device_get,
+    write_trusted_coi_config,
+)
 
 
 def _coi(coi_binary, env, *args):
@@ -37,11 +41,7 @@ def test_launch_start_nic_security(coi_binary, workspace_dir, cleanup_containers
     3. Start it, check the keys again
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    config_file = os.path.join(workspace_dir, "nic-security.toml")
-    with open(config_file, "w") as f:
-        f.write('[network]\nmode = "restricted"\n')
-    env = os.environ.copy()
-    env["COI_CONFIG"] = config_file
+    env = write_trusted_coi_config('[network]\nmode = "restricted"\n')
 
     # === Phase 1: Launch ===
 
