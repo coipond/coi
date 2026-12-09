@@ -341,16 +341,19 @@ func isShellSpace(c byte) bool {
 
 // splitShellCommands splits shell code into simple commands at the unquoted
 // separators ; & | ( ) ` and newlines. Quoted text, and the commands of a
-// substitution inside double quotes, stay in their word. Comments, arithmetic
-// in (( )) and here-document bodies are left out: they are text, and a body
-// that a shell reads as code runs each command as a process of its own.
+// substitution inside double quotes, stay in their word. Comments and
+// here-document bodies are left out: they are text, and a body that a shell
+// reads as code runs each command as a process of its own. Inside ${ }, $[ ]
+// and (( )), << is a shift or text, not a here-document operator.
 func splitShellCommands(code string) []string {
 	var cmds []string
 	var heredocs []heredoc // opened on the current line, in order
-	// noArithEnd is set once a search finds no "))": no later "((" has one
-	// either, and searching again for each would make the split quadratic.
-	noArithEnd := false
+	// closers holds the byte that ends each open ${ }, $[ ] or (( ))
+	// (arithClose for "))"), and each bracket nested in one, innermost last.
+	var closers []byte
+	inExpr := func() bool { return len(closers) > 0 }
 	start := 0
+	wordStart := true
 	cut := func(i int) {
 		if c := strings.TrimSpace(code[start:i]); c != "" {
 			cmds = append(cmds, c)
@@ -358,7 +361,9 @@ func splitShellCommands(code string) []string {
 		start = i + 1
 	}
 	for i := 0; i < len(code); i++ {
-		switch code[i] {
+		atWordStart := wordStart
+		wordStart = false
+		switch c := code[i]; c {
 		case '\\':
 			i++
 		case '\'':
@@ -374,7 +379,7 @@ func splitShellCommands(code string) []string {
 				}
 			}
 		case '#':
-			if i == 0 || isShellSpace(code[i-1]) || strings.IndexByte(";&|()`", code[i-1]) >= 0 {
+			if atWordStart {
 				cut(i)
 				if j := strings.IndexByte(code[i:], '\n'); j >= 0 {
 					i += j - 1 // the newline still ends the line
@@ -387,38 +392,82 @@ func splitShellCommands(code string) []string {
 			if !strings.HasPrefix(code[i:], "<<") {
 				break
 			}
-			if strings.HasPrefix(code[i:], "<<<") {
+			if strings.HasPrefix(code[i:], "<<<") || inExpr() {
 				i += 2
 				break
 			}
 			h, end := readHeredocOperator(code, i)
 			heredocs = append(heredocs, h)
 			i = end
+		case '$':
+			if i+1 < len(code) && (code[i+1] == '{' || code[i+1] == '[') {
+				closers = append(closers, closerOf(code[i+1]))
+				i++
+			}
+		case '{', '[':
+			if inExpr() {
+				closers = append(closers, closerOf(c))
+			}
+		case '}', ']':
+			if inExpr() && closers[len(closers)-1] == c {
+				closers = closers[:len(closers)-1]
+			}
 		case '(':
 			cut(i)
-			if !noArithEnd && strings.HasPrefix(code[i:], "((") {
-				if j := strings.Index(code[i+2:], "))"); j >= 0 {
-					i += j + 3
-					start = i + 1
-				} else {
-					noArithEnd = true
-				}
+			wordStart = true
+			// dash reads (( as two subshells, so the commands inside are
+			// still split.
+			if strings.HasPrefix(code[i:], "((") {
+				closers = append(closers, arithClose)
+				i++
+				cut(i)
+			} else if inExpr() {
+				closers = append(closers, ')')
+			}
+		case ')':
+			cut(i)
+			wordStart = true
+			if !inExpr() {
+				break
+			}
+			switch top := closers[len(closers)-1]; {
+			case top == ')':
+				closers = closers[:len(closers)-1]
+			case top == arithClose && strings.HasPrefix(code[i:], "))"):
+				closers = closers[:len(closers)-1]
+				i++
+				cut(i)
 			}
 		case '\n':
 			cut(i)
+			wordStart = true
 			for _, h := range heredocs {
 				i = h.bodyEnd(code, i+1)
 			}
 			heredocs = heredocs[:0]
 			start = i + 1
-		case ';', '&', '|', ')', '`':
+		case ';', '&', '|', '`':
 			cut(i)
+			wordStart = true
+		case ' ', '\t':
+			wordStart = true
 		}
 	}
 	if start < len(code) {
 		cut(len(code))
 	}
 	return cmds
+}
+
+// arithClose stands for "))" in the closers of splitShellCommands.
+const arithClose = 0
+
+// closerOf returns the bracket that closes the opening bracket { or [.
+func closerOf(open byte) byte {
+	if open == '{' {
+		return '}'
+	}
+	return ']'
 }
 
 // heredoc is a here-document operator (<<WORD or <<-WORD) whose body starts

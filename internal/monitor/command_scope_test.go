@@ -23,8 +23,22 @@ func TestSplitShellCommands(t *testing.T) {
 		{"cat <<E\nb\nE\nc\nd", []string{"cat <<E", "c", "d"}},
 		{"cat <<EOF\nb\nEOFX", []string{"cat <<EOF"}},
 		{"cat <<<x; a", []string{"cat <<<x", "a"}},
-		{"x=$((1<<2)); a\nb", []string{"x=$", "a", "b"}},
+		{"x=$((1<<2)); a\nb", []string{"x=$", "1<<2", "a", "b"}},
+		{"((a <<b))\nc", []string{"a <<b", "c"}},
+		{"echo $(( $(a) + 1 ))\nb", []string{"echo $", "$", "a", "+ 1", "b"}},
+		{"echo $[x[1]<<2] ${y:-{<<E}}\na", []string{"echo $[x[1]<<2] ${y:-{<<E}}", "a"}},
 		{"a # b; c <<E\nd#e", []string{"a", "d#e"}},
+		{"a;#b; c\nd", []string{"a", "d"}},
+		{"a\n#b\nc", []string{"a", "c"}},
+		{"(#b\nc", []string{"c"}},
+		{"(a)#b; c\nd", []string{"a", "d"}},
+		{"echo ${x}; cat <<E\nb\nE\nc", []string{"echo ${x}", "cat <<E", "c"}},
+		{"((a))\ncat <<E\nb\nE\nc", []string{"a", "cat <<E", "c"}},
+		{"echo $(( (1+(2)) <<1 ))\nb\n1\nc", []string{"echo $", "1+", "2", "<<1", "b", "1", "c"}},
+		{"echo $(( $(a) ))\ncat <<E\nb\nE\nc", []string{"echo $", "$", "a", "cat <<E", "c"}},
+		{"echo \\ #; a\\\n#b; c", []string{"echo \\ #", "a\\\n#b", "c"}},
+		{"cat > f <<'E' # x\nb\nE\nc", []string{"cat > f <<'E'", "c"}},
+		{"cat <<E\\ F\nb\nE F\nc", []string{"cat <<E\\ F", "c"}},
 	} {
 		if got := splitShellCommands(tc.code); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("splitShellCommands(%q) = %q, want %q", tc.code, got, tc.want)
