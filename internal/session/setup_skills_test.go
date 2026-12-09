@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -24,8 +25,14 @@ type skillPushManager struct {
 }
 
 func (m *skillPushManager) PushDirectoriesWithOwner(dirs []container.PushedDir, base, prepare string, uid, gid int) error {
-	if out, err := exec.Command("bash", "-c", prepare).CombinedOutput(); err != nil {
-		return fmt.Errorf("prepare failed: %v: %s", err, out)
+	// The real push reports only the guest's stderr on failure, so the fake
+	// must not leak the command's stdout into the error.
+	if _, err := exec.Command("bash", "-c", prepare).Output(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return fmt.Errorf("prepare failed: %v: %s", err, ee.Stderr)
+		}
+		return err
 	}
 	for _, d := range dirs {
 		dest := filepath.Join(base, d.Name)
@@ -249,6 +256,56 @@ func TestInstallSkills_NoSkillsDirOrNoSkills(t *testing.T) {
 	installSkills(m, t.TempDir(), nil, []string{skill}, func(s string) { logs = append(logs, s) })
 	if len(logs) != 0 || len(m.pushed) != 0 {
 		t.Errorf("nil tool: logs %q, pushed %q", logs, m.pushed)
+	}
+}
+
+// A mount at the skills dir, below home on the way to it, or under it stops
+// the install with a warning: rm or tar there would touch the host's own
+// files through the mount. A mount at home, at /, or elsewhere changes
+// nothing.
+func TestInstallSkills_SkipsMountedSkillsDir(t *testing.T) {
+	skill := writeSkill(t, t.TempDir(), "s", "x")
+	home := t.TempDir()
+	base := filepath.Join(home, ".claude/skills")
+	cases := []struct {
+		name    string
+		mount   string
+		skipped bool
+	}{
+		{"at the skills dir", base, true},
+		{"at the config dir", filepath.Join(home, ".claude"), true},
+		{"under the skills dir", filepath.Join(base, "x"), true},
+		{"at home", home, false},
+		{"at the root", "/", false},
+		{"elsewhere", "/workspace", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mi := filepath.Join(t.TempDir(), "mountinfo")
+			line := fmt.Sprintf("36 35 8:1 / %s rw,relatime shared:2 - ext4 /dev/sda1 rw\n", c.mount)
+			if err := os.WriteFile(mi, []byte(line), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			mountInfoPath = mi
+			t.Cleanup(func() { mountInfoPath = "/proc/self/mountinfo" })
+			fakeChownOnPath(t)
+			m := &skillPushManager{}
+			var logs []string
+			installSkills(m, home, tool.NewClaude(), []string{skill}, func(s string) { logs = append(logs, s) })
+			if c.skipped {
+				if len(m.pushed) != 0 {
+					t.Errorf("pushed %q through a mount", m.pushed)
+				}
+				want := "Warning: [tool] skills skipped: " + base + " is under a mount"
+				if len(logs) != 1 || logs[0] != want {
+					t.Errorf("logs %q, want [%q]", logs, want)
+				}
+				return
+			}
+			if len(m.pushed) != 1 {
+				t.Errorf("pushed %q, want the skill installed", m.pushed)
+			}
+		})
 	}
 }
 
