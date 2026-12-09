@@ -266,3 +266,25 @@ func TestStageExecEnv_WritesFilesInSameExec(t *testing.T) {
 	}
 	assertNoSecretOnArgv(t, logPath, execEnvSecret)
 }
+
+// An incus exec's stdin may not be reopenable through /proc (CI: "cannot open
+// /dev/stdin: Permission denied"); a socket is not either. The env must still
+// reach the command, read from fd 0.
+func TestExecCommand_EnvFromUnreopenableStdin(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	logPath := fakeIncusScript(t, `while [ "$1" != "--" ]; do shift; done
+shift
+exec python3 -c 'import socket, subprocess, sys
+a, b = socket.socketpair()
+a.sendall(sys.stdin.buffer.read())
+a.shutdown(socket.SHUT_WR)
+sys.exit(subprocess.call(sys.argv[1:], stdin=b))' "$@"`)
+	out, err := NewManager("c1").ExecCommand(`printf %s "$SECRET"`,
+		ExecCommandOptions{Capture: true, Env: map[string]string{"SECRET": execEnvSecret}})
+	if err != nil || out != execEnvSecret {
+		t.Errorf("output = %q (err %v), want %q", out, err, execEnvSecret)
+	}
+	assertNoSecretOnArgv(t, logPath, execEnvSecret)
+}
