@@ -35,6 +35,7 @@ Examples:
   coi profile list
   coi profile list --format json`,
 	RunE: app.profileListRunE,
+	Args: usageArgs(cobra.NoArgs),
 }
 
 func (a *App) profileListRunE(cmd *cobra.Command, args []string) error {

@@ -544,6 +544,7 @@ Examples:
 
   # List containers in JSON format
   coi container list --format=json`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		format, _ := cmd.Flags().GetString("format")
 		applyJSONFormatAlias(cmd, &format)

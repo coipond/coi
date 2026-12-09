@@ -57,6 +57,7 @@ Examples:
   coi tmux list
   coi tmux list --format json`,
 	RunE: tmuxListCommand,
+	Args: usageArgs(cobra.NoArgs),
 }
 
 func init() {

@@ -138,6 +138,9 @@ Examples:
   coi list                     # List active sessions
 `,
 	Version: normalizeVersion(Version),
+	// Bare coi delegates to shell, whose single positional is an alias;
+	// accept at most one here too so extra arguments are rejected, not ignored.
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	// When called without subcommand, run shell command
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Execute shell command with the same args
@@ -420,11 +423,19 @@ func init() {
 			}
 		}
 	}
+	// cobra's help command takes a command path ("coi help container exec"),
+	// so it accepts any number of arguments; set it explicitly so every
+	// runnable command in the tree declares its Args.
+	rootCmd.InitDefaultHelpCmd()
+	if helpCmd, _, err := rootCmd.Find([]string{"help"}); err == nil {
+		helpCmd.Args = cobra.ArbitraryArgs
+	}
 }
 
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version information",
+	Args:  usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		format, _ := cmd.Flags().GetString("format")
 		applyJSONFormatAlias(cmd, &format)

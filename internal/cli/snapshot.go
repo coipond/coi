@@ -79,6 +79,7 @@ Examples:
   coi snapshot list --format json         # JSON output
 `,
 	RunE: snapshotListCommand,
+	Args: usageArgs(cobra.NoArgs),
 }
 
 // snapshotRestoreCmd restores from a snapshot

@@ -70,6 +70,7 @@ is rejected on this command; use --resume-latest or --resume-id.)
 
   coi tool spec --container <ctr> --session-id <id> --prompt-file <host> \
       [--system-prompt-file <host>] [--continue[=<id>] | --resume-id <id> | --resume-latest] --json`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return app.toolSpecCommand(cmd)
 	},

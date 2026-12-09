@@ -39,6 +39,7 @@ Examples:
   coi update patterns --dry-run  # show what would be done, don't execute
 `,
 	RunE: updatePatternsCommand,
+	Args: usageArgs(cobra.NoArgs),
 }
 
 func init() {

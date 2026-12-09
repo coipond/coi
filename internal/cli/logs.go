@@ -35,6 +35,7 @@ Examples:
   coi logs                     # Auto-detect container, print logs
   coi logs coi-abc-1           # Specific container, print logs
   coi logs coi-abc-1 -f        # Tail logs live`,
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: runLogs,
 }
 

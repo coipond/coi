@@ -47,10 +47,14 @@ func TestExitCodeFor_ExitCodeErrorBeatsSentinel(t *testing.T) {
 
 func TestCommandArgsErrorsExitUsage(t *testing.T) {
 	cases := [][]string{
+		{"alias", "extra"},
 		{"attach", "a", "b"},
+		{"audit", "c1", "extra"},
 		{"build", "x"},
+		{"clean", "x"},
 		{"completion", "bash", "x"},
 		{"container", "launch", "img"},
+		{"container", "list", "x"},
 		{"container", "start"},
 		{"container", "stop"},
 		{"container", "delete"},
@@ -61,9 +65,11 @@ func TestCommandArgsErrorsExitUsage(t *testing.T) {
 		{"container", "info"},
 		{"file", "push", "src"},
 		{"file", "pull", "c1:/src"},
+		{"health", "x"},
 		{"hosts", "add", "c1", "10.0.0.1"},
 		{"hosts", "list"},
 		{"hosts", "remove", "c1"},
+		{"image", "list", "x"},
 		{"image", "publish", "c1"},
 		{"image", "delete"},
 		{"image", "exists"},
@@ -72,24 +78,37 @@ func TestCommandArgsErrorsExitUsage(t *testing.T) {
 		{"info", "a", "b"},
 		{"kill"},
 		{"list", "foo"},
+		{"logs", "c1", "extra"},
+		{"monitor", "c1", "extra"},
 		{"persist"},
 		{"profile", "info"},
+		{"profile", "list", "x"},
 		{"profile", "show"},
 		{"profile", "create"},
 		{"profile", "edit"},
 		{"profile", "delete"},
+		{"schema", "profile", "x"},
 		{"shell", "a", "b"},
 		{"shutdown"},
 		{"snapshot", "create", "a", "b"},
+		{"snapshot", "list", "x"},
 		{"snapshot", "restore"},
 		{"snapshot", "delete", "a", "b"},
 		{"snapshot", "info"},
 		{"supervise", "x"},
 		{"tmux", "send", "s1"},
 		{"tmux", "capture"},
+		{"tmux", "list", "x"},
+		{"tool", "spec", "x"},
 		{"top", "a", "b"},
+		{"trust", "x"},
 		{"unfreeze", "a", "b"},
+		{"untrust", "x"},
+		{"update", "x"},
+		{"update", "core", "x"},
+		{"update", "patterns", "x"},
 		{"validate", "profile"},
+		{"version", "x"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -121,4 +140,93 @@ func TestAllCommandArgsChecksUseExitUsage(t *testing.T) {
 		}
 	}
 	walk(rootCmd)
+}
+
+// A runnable command with a nil Args silently accepts extra positional
+// arguments (cobra defaults to ArbitraryArgs), so every command that can run
+// must declare its check.
+func TestEveryRunnableCommandHasArgsCheck(t *testing.T) {
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if (cmd.Run != nil || cmd.RunE != nil) && cmd.Args == nil {
+			t.Errorf("%s is runnable but has no Args check: extra positional arguments would be silently accepted", cmd.CommandPath())
+		}
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+	}
+	walk(rootCmd)
+}
+
+// Each Args check must match its Use line: accept the documented maximum and
+// reject one more. max is the largest accepted count (-1: any number).
+func TestArgsChecksMatchTheirUseLine(t *testing.T) {
+	byPath := map[string]*cobra.Command{}
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		byPath[cmd.CommandPath()] = cmd
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+	}
+	walk(rootCmd)
+
+	cases := []struct {
+		path string
+		max  int
+	}{
+		{"coi", 1}, // bare coi takes the shell alias
+		{"coi audit", 1},
+		{"coi clean", 0},
+		{"coi container list", 0},
+		{"coi health", 0},
+		{"coi image list", 0},
+		{"coi kill", -1},
+		{"coi logs", 1},
+		{"coi monitor", 1},
+		{"coi persist", -1},
+		{"coi profile list", 0},
+		{"coi schema profile", 0},
+		{"coi shutdown", -1},
+		{"coi snapshot list", 0},
+		{"coi tmux list", 0},
+		{"coi tool spec", 0},
+		{"coi trust", 0},
+		{"coi untrust", 0},
+		{"coi update", 0},
+		{"coi update core", 0},
+		{"coi update patterns", 0},
+		{"coi version", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			cmd, ok := byPath[tc.path]
+			if !ok {
+				t.Fatalf("%s not in the command tree", tc.path)
+			}
+			if cmd.Args == nil {
+				t.Fatalf("%s has no Args check", tc.path)
+			}
+			if tc.max >= 0 {
+				if err := cmd.Args(cmd, make([]string, tc.max)); err != nil {
+					t.Errorf("%s with %d args: %v, want no error", tc.path, tc.max, err)
+				}
+			}
+			probe := tc.max + 1
+			if probe < 0 {
+				probe = 10
+			}
+			err := cmd.Args(cmd, make([]string, probe))
+			var ece *ExitCodeError
+			if tc.max < 0 {
+				if err != nil {
+					t.Errorf("%s with %d args: %v, want no error (variadic)", tc.path, probe, err)
+				}
+				return
+			}
+			if !errors.As(err, &ece) || ece.Code != ExitUsage {
+				t.Errorf("%s with %d args: %v, want an ExitCodeError with code %d", tc.path, probe, err, ExitUsage)
+			}
+		})
+	}
 }
