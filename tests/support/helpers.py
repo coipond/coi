@@ -2163,10 +2163,10 @@ def kill_workspace_containers(coi_binary, workspace_dir, env):
         assert result.returncode == 0, f"coi kill {name} failed:\n{result.stderr}"
 
 
-def launch_container(coi_binary, container_name):
-    """`coi container launch coi-default <name>`; assert it succeeds."""
+def launch_container(coi_binary, container_name, image="coi-default"):
+    """`coi container launch <image> <name>`; assert it succeeds."""
     result = subprocess.run(
-        [coi_binary, "container", "launch", "coi-default", container_name],
+        [coi_binary, "container", "launch", image, container_name],
         capture_output=True,
         text=True,
         timeout=120,
@@ -2212,6 +2212,24 @@ def image_fingerprint(alias):
     return None
 
 
+def delete_image_alias(alias, check=False):
+    """`incus image alias delete <alias>`; with check, assert it succeeds."""
+    subprocess.run(
+        ["incus", "image", "alias", "delete", alias], check=check, capture_output=True, timeout=30
+    )
+
+
+def set_image_alias(alias, fingerprint):
+    """Point image alias `alias` at the image with `fingerprint`."""
+    delete_image_alias(alias)
+    subprocess.run(
+        ["incus", "image", "alias", "create", alias, fingerprint],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
 @contextlib.contextmanager
 def stale_ubuntu_cache_alias(alias, target="coi-default"):
     """Add `alias` (a superseded coi-ubuntu-<ver> cache name) to the `target`
@@ -2235,29 +2253,16 @@ def stale_ubuntu_cache_alias(alias, target="coi-default"):
     if in_use:
         yield None
         return
-    subprocess.run(["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30)
-    subprocess.run(
-        ["incus", "image", "alias", "create", alias, fingerprint],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
+    set_image_alias(alias, fingerprint)
     try:
         yield fingerprint
     finally:
-        subprocess.run(
-            ["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30
-        )
+        delete_image_alias(alias)
 
 
 def coi_list_entry(coi_binary, container_name):
     """Return container_name's entry in `coi list --format=json`, or None."""
-    result = subprocess.run(
-        [coi_binary, "list", "--format=json"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    result = run_coi_command(coi_binary, "list", "--format=json")
     assert result.returncode == 0, f"coi list failed: {result.stderr}"
     for c in json.loads(result.stdout)["active_containers"]:
         if c["name"] == container_name:
@@ -2273,13 +2278,7 @@ def rebuildable_image_alias(alias, target="coi-default"):
     Removes `alias` and the minimal images afterwards."""
     fingerprint = image_fingerprint(target)
     assert fingerprint, f"image {target} not found"
-    subprocess.run(["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30)
-    subprocess.run(
-        ["incus", "image", "alias", "create", alias, fingerprint],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
+    set_image_alias(alias, fingerprint)
     imported = []
 
     def rebuild():
@@ -2311,23 +2310,13 @@ def rebuildable_image_alias(alias, target="coi-default"):
         finally:
             shutil.rmtree(work, ignore_errors=True)
         imported.append(new)
-        subprocess.run(
-            ["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30
-        )
-        subprocess.run(
-            ["incus", "image", "alias", "create", alias, new],
-            check=True,
-            capture_output=True,
-            timeout=30,
-        )
+        set_image_alias(alias, new)
         return new
 
     try:
         yield rebuild
     finally:
-        subprocess.run(
-            ["incus", "image", "alias", "delete", alias], capture_output=True, timeout=30
-        )
+        delete_image_alias(alias)
         for fp in imported:
             subprocess.run(["incus", "image", "delete", fp], capture_output=True, timeout=60)
 

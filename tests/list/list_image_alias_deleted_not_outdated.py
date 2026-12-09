@@ -8,9 +8,15 @@ Tests that:
 """
 
 import os
-import subprocess
 
-from support.helpers import calculate_container_name, coi_list_entry, rebuildable_image_alias
+from support.helpers import (
+    calculate_container_name,
+    coi_list_entry,
+    delete_image_alias,
+    launch_container,
+    rebuildable_image_alias,
+    run_coi_command,
+)
 
 
 def test_list_image_alias_deleted_not_outdated(coi_binary, cleanup_containers, workspace_dir):
@@ -25,22 +31,11 @@ def test_list_image_alias_deleted_not_outdated(coi_binary, cleanup_containers, w
     container_name = calculate_container_name(workspace_dir, 1)
 
     with rebuildable_image_alias(alias):
-        result = subprocess.run(
-            [coi_binary, "container", "launch", alias, container_name],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        assert result.returncode == 0, f"launch failed: {result.stderr}"
-        subprocess.run(
-            ["incus", "image", "alias", "delete", alias],
-            check=True,
-            capture_output=True,
-            timeout=30,
-        )
+        launch_container(coi_binary, container_name, image=alias)
+        delete_image_alias(alias, check=True)
 
         entry = coi_list_entry(coi_binary, container_name)
-        text = subprocess.run([coi_binary, "list"], capture_output=True, text=True, timeout=60)
+        text = run_coi_command(coi_binary, "list")
 
     assert entry is not None, f"{container_name} not listed"
     assert entry["image_outdated"] is False, f"listed outdated after alias delete: {entry}"

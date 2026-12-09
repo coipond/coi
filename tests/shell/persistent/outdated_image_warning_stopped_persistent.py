@@ -23,7 +23,9 @@ from support.helpers import (
 )
 
 
-def test_shell_outdated_image_warning_persistent(coi_binary, cleanup_containers, workspace_dir):
+def test_shell_outdated_image_warning_stopped_persistent(
+    coi_binary, cleanup_containers, workspace_dir
+):
     """
     Flow:
     1. Alias <alias> on the coi-default image; [container] persistent, image = <alias>

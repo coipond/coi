@@ -13,6 +13,7 @@ from pathlib import Path
 
 from support.helpers import (
     calculate_container_name,
+    delete_image_alias,
     rebuildable_image_alias,
     wait_for_incus_status,
     write_workspace_container_config,
@@ -39,12 +40,7 @@ def test_run_persistent_image_alias_deleted_no_warning(
         assert first.returncode == 0, f"first run failed. stderr: {first.stderr}"
         assert wait_for_incus_status(container_name, "STOPPED") == "STOPPED", "container not kept"
 
-        subprocess.run(
-            ["incus", "image", "alias", "delete", alias],
-            check=True,
-            capture_output=True,
-            timeout=30,
-        )
+        delete_image_alias(alias, check=True)
         Path(config_path).unlink()
         write_workspace_container_config(workspace_dir, persistent=True, image="coi-default")
         second = subprocess.run(argv, capture_output=True, text=True, timeout=180)
