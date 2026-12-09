@@ -204,20 +204,18 @@ func TestLaunchTeardown(t *testing.T) {
 	}
 }
 
-// The teardown names the cause: a cancelled ctx is an interrupted launch.
+// The teardown names the cause: a ctx cancelled by the time it runs (a signal
+// arrives after the teardown is registered) is an interrupted launch.
 func TestLaunchTeardown_NamesTheCause(t *testing.T) {
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
 	for _, tc := range []struct {
-		name       string
-		ctx        context.Context
-		persistent bool
-		want       string
+		name                    string
+		interrupted, persistent bool
+		want                    string
 	}{
-		{"failed, removed", context.Background(), false, "Launch failed, removing the container..."},
-		{"interrupted, removed", cancelled, false, "Launch interrupted, removing the container..."},
-		{"failed, kept", context.Background(), true, "Launch failed, stopping the container (kept)..."},
-		{"interrupted, kept", cancelled, true, "Launch interrupted, stopping the container (kept)..."},
+		{"failed, removed", false, false, "Launch failed, removing the container..."},
+		{"interrupted, removed", true, false, "Launch interrupted, removing the container..."},
+		{"failed, kept", false, true, "Launch failed, stopping the container (kept)..."},
+		{"interrupted, kept", true, true, "Launch interrupted, stopping the container (kept)..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -227,9 +225,48 @@ func TestLaunchTeardown_NamesTheCause(t *testing.T) {
 				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(s string) { logs = append(logs, s) }},
 				result: &SetupResult{ContainerName: "lt-3", Manager: container.NewManager("lt-3")},
 			}
-			st.launchTeardown(tc.ctx, true)()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			td := st.launchTeardown(ctx, true)
+			if tc.interrupted {
+				cancel()
+			}
+			td()
 			if !slices.Contains(logs, tc.want) {
 				t.Errorf("logs = %q, want %q", logs, tc.want)
+			}
+		})
+	}
+}
+
+// A container that stops during boot: when the failed launch removes it, the
+// error does not send the user to its start log.
+func TestPhaseWaitReady_StoppedDuringBootHint(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		skipLaunch, persistent bool
+		wantHint               bool
+	}{
+		{"created, removed", false, false, false},
+		{"created persistent, kept", false, true, true},
+		{"reused, kept", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			fakeLimitsIncusCases(t, "sdb-1", "config: {}\ndevices: {}\n", "STOPPED",
+				`  *" exec "*) echo "Error: Instance is not running" >&2; exit 1 ;;
+`)
+			st := &setupState{
+				opts:       SetupOptions{Persistent: tc.persistent, ReadyTimeout: 5, Logger: func(string) {}},
+				result:     &SetupResult{ContainerName: "sdb-1", Manager: container.NewManager("sdb-1")},
+				skipLaunch: tc.skipLaunch,
+			}
+			_, err := st.phaseWaitReady(context.Background())
+			if !errors.Is(err, ErrStoppedDuringBoot) {
+				t.Fatalf("err = %v, want ErrStoppedDuringBoot", err)
+			}
+			if got := strings.Contains(err.Error(), "incus info --show-log"); got != tc.wantHint {
+				t.Errorf("start log hint = %v, want %v: %v", got, tc.wantHint, err)
 			}
 		})
 	}

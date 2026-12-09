@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -73,9 +74,19 @@ func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 		readyTimeout = 30
 	}
 	if err := WaitForReady(ctx, st.result.Manager, readyTimeout, st.opts.Logger); err != nil {
+		var stopped *bootStoppedError
+		if errors.As(err, &stopped) {
+			stopped.removed = st.removesOnFailure()
+		}
 		return nil, AnnotateReadyTimeout(err, st.opts.LimitsConfig)
 	}
 	return nil, nil
+}
+
+// removesOnFailure reports whether a failed setup deletes the container: one
+// this launch created for a session that is not persistent (launchTeardown).
+func (st *setupState) removesOnFailure() bool {
+	return !st.skipLaunch && !st.opts.Persistent
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.

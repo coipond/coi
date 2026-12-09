@@ -390,27 +390,29 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 				return nil, fmt.Errorf("failed to setup session: %w", err)
 			}
 			s.result = result
-
-			if err := a.saveEarlyMetadata(s); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
-			}
-
-			if err := a.registerShellAlias(s.absWorkspace); err != nil {
-				return nil, err
-			}
-
-			teardown := func() {
-				fmt.Fprintf(os.Stderr, "\nCleaning up session...\n")
-				if s.result.TimeoutMonitor != nil {
-					s.result.TimeoutMonitor.Stop()
-				}
-				if err := session.Cleanup(a.shellCleanupOptions(s)); err != nil {
-					fmt.Fprintf(os.Stderr, "Cleanup error: %v\n", err)
-				}
-			}
-			return teardown, nil
+			return a.finishShellSetup(s)
 		},
 	}
+}
+
+// finishShellSetup saves early metadata and registers the alias for the
+// container Setup returned. Its teardown comes back with an alias error too,
+// so the container and its host-side immutable flags are cleaned up.
+func (a *App) finishShellSetup(s *shellState) (session.Teardown, error) {
+	if err := a.saveEarlyMetadata(s); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
+	}
+
+	teardown := func() {
+		fmt.Fprintf(os.Stderr, "\nCleaning up session...\n")
+		if s.result.TimeoutMonitor != nil {
+			s.result.TimeoutMonitor.Stop()
+		}
+		if err := session.Cleanup(a.shellCleanupOptions(s)); err != nil {
+			fmt.Fprintf(os.Stderr, "Cleanup error: %v\n", err)
+		}
+	}
+	return teardown, a.registerShellAlias(s.absWorkspace)
 }
 
 // saveEarlyMetadata saves the session metadata for coi list and --resume once
