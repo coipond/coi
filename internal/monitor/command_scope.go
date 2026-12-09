@@ -347,6 +347,9 @@ func isShellSpace(c byte) bool {
 func splitShellCommands(code string) []string {
 	var cmds []string
 	var heredocs []heredoc // opened on the current line, in order
+	// noArithEnd is set once a search finds no "))": no later "((" has one
+	// either, and searching again for each would make the split quadratic.
+	noArithEnd := false
 	start := 0
 	cut := func(i int) {
 		if c := strings.TrimSpace(code[start:i]); c != "" {
@@ -393,10 +396,12 @@ func splitShellCommands(code string) []string {
 			i = end
 		case '(':
 			cut(i)
-			if strings.HasPrefix(code[i:], "((") {
+			if !noArithEnd && strings.HasPrefix(code[i:], "((") {
 				if j := strings.Index(code[i+2:], "))"); j >= 0 {
 					i += j + 3
 					start = i + 1
+				} else {
+					noArithEnd = true
 				}
 			}
 		case '\n':
