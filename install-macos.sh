@@ -91,10 +91,12 @@ start_sudo_keepalive() {
     local interval="${COI_SUDO_KEEPALIVE_INTERVAL:-60}" parent="$$"
     # Refresh the sudo timestamp until this script ends, so the sudo needed at
     # the end still works after a long VM setup (as Homebrew's installer does).
+    # Off the script's output: its sleep outlives the kill in cleanup, and must not
+    # hold a pipe like `| tee install.log` open after the installer ends.
     (while sleep "$interval"; do
         kill -0 "$parent" 2>/dev/null || exit 0
         sudo -n -v 2>/dev/null || exit 0
-    done) &
+    done) </dev/null >/dev/null 2>&1 &
     SUDO_KEEPALIVE_PID=$!
 }
 

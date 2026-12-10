@@ -719,7 +719,13 @@ func TestInstallMacos_WrapperNeedsSudoForProtectedBinDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(e.binDir, 0o755) })
+	start := time.Now()
 	r := e.install("--yes", "--skip-build")
+	// The sudo keepalive (default 60s interval) must not hold the output open after the installer ends: a pipe
+	// such as `| tee install.log` would wait for it.
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("installer output stayed open %s after a sudo install; the keepalive must not hold it", took.Round(time.Second))
+	}
 	requireOK(t, r)
 	requireContains(t, r.out, "Checking for `sudo` access")
 	sudo := e.read("sudo.log")
