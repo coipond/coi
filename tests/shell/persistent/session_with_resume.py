@@ -145,10 +145,7 @@ def test_persistent_session_with_resume(coi_binary, cleanup_containers, workspac
     output2 = child_output(child2)
 
     # Cleanup: exit and delete container
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child2), "the tool should exit to bash"
 
     child2.send("sudo poweroff")
     time.sleep(0.3)

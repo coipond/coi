@@ -17,6 +17,7 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
@@ -69,10 +70,7 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
         assert responded, "Dummy CLI should respond"
 
     # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Poweroff container
     child.send("sudo poweroff")
@@ -120,10 +118,7 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
     marker_found = "UNIQUE-MARKER-78923" in output
 
     # Cleanup
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child2), "the tool should exit to bash"
 
     child2.send("sudo poweroff")
     time.sleep(0.3)
