@@ -59,7 +59,12 @@ def test_max_duration_idle_wait_ceiling(coi_binary, cleanup_containers, workspac
         assert time.monotonic() - started >= MAX_DURATION + 15, (
             "the ceiling must not stop the session before it is reached"
         )
-        expect_pattern(child, r"max_duration reached: restarting session", timeout=90)
+        # Nothing was sent, so coi starts a new session rather than resuming one.
+        expect_pattern(
+            child,
+            r"max_duration reached: (restarting session|starting a new session)",
+            timeout=90,
+        )
         log = session_log_path(container_name).read_text(errors="replace")
         assert "stopping anyway" in log, f"the supervisor should log the ceiling stop:\n{log}"
     finally:

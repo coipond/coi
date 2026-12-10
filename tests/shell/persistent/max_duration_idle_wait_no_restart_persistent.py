@@ -54,7 +54,7 @@ def test_max_duration_idle_wait_without_restart(coi_binary, cleanup_containers, 
             "the idle session must be stopped"
         )
         assert _wait_for_exit(child, 60), "coi shell must exit once its container stopped"
-        assert "restarting session" not in child_output(child), (
+        assert "max_duration reached:" not in child_output(child), (
             "restart_on_max_duration is off: no restart"
         )
         assert incus_status(container_name) == "STOPPED", "the persistent container must stay"
