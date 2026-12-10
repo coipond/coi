@@ -159,6 +159,27 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	return false, nil
 }
 
+// waitSupervisorExit waits up to timeout for the container's supervisor to
+// release its lock. It reports false when it still holds it.
+func waitSupervisorExit(containerName string, timeout time.Duration) bool {
+	_, lockPath, err := supervisorPaths(containerName)
+	if err != nil {
+		return false
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		held, err := lockSupervisor(lockPath)
+		if err == nil && held != nil {
+			_ = held.Close()
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // supervisorNotice is the line coi shell prints once the session supervisor
 // owns the monitoring and runtime limit. The monitors used to announce
 // themselves on the terminal from inside coi shell; the supervisor writes to

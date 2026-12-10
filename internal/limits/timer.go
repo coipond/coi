@@ -91,6 +91,11 @@ func (tm *TimeoutMonitor) handleTimeout() {
 	}
 	tm.Logger.Printf("[limits] Runtime limit reached (%s), stopping container %s...", tm.MaxDuration, stopType)
 
+	// Recorded before the stop: an attached coi shell reads it as soon as
+	// the stop ends its tmux attach (restart_on_max_duration), while a
+	// graceful stop is still being verified here.
+	tm.recordStopReason()
+
 	mgr := container.NewManager(tm.ContainerName)
 
 	if tm.StopGraceful {
@@ -121,6 +126,7 @@ func (tm *TimeoutMonitor) handleTimeout() {
 		// StopGraceful=false means force stop immediately (force=true)
 		if err := tm.stopContainerQuietly(true); err != nil {
 			tm.Logger.Errorf("[limits] Error force-stopping container: %v", err)
+			tm.clearStopReason()
 			return
 		}
 	}
@@ -129,21 +135,31 @@ func (tm *TimeoutMonitor) handleTimeout() {
 	// not report enforcement that did not happen.
 	if running, rerr := mgr.Running(); rerr == nil && running {
 		tm.Logger.Errorf("[limits] Container still running after stop attempts; runtime limit may not be enforced")
+		tm.clearStopReason()
 		return
 	}
 	tm.fired.Store(true)
 	tm.Logger.Println("[limits] Container stopped due to runtime limit")
-	tm.recordStopReason()
 }
 
 // recordStopReason records max_duration as the stop reason. An ephemeral
-// container is already gone, which is not an error; other failures are
-// only logged.
+// container already gone is not an error; other failures are only logged.
 func (tm *TimeoutMonitor) recordStopReason() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := container.SetStateReason(ctx, tm.ContainerName, container.StateReasonMaxDuration); err != nil && !container.IsNotFoundErr(err) {
 		tm.Logger.Errorf("[limits] Could not record the stop reason: %v", err)
+	}
+}
+
+// clearStopReason removes the max_duration reason from a container the stop
+// did not stop, so nothing reads it as stopped by the limit.
+func (tm *TimeoutMonitor) clearStopReason() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	keys := []string{container.StateReasonConfigKey, container.StateReasonAtConfigKey}
+	if err := container.UnsetStateReasonKeys(ctx, tm.ContainerName, keys); err != nil && !container.IsNotFoundErr(err) {
+		tm.Logger.Errorf("[limits] Could not clear the stop reason: %v", err)
 	}
 }
 

@@ -1090,6 +1090,16 @@ type RuntimeLimits struct {
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
+	// RestartOnMaxDuration: an attached coi shell stopped at max_duration
+	// starts the session again (--resume): a persistent container restarts,
+	// an ephemeral one is replaced. Default false.
+	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
+}
+
+// IsRestartOnMaxDurationEnabled reports whether [limits.runtime]
+// restart_on_max_duration is on. Defaults to false when unset.
+func (r *RuntimeLimits) IsRestartOnMaxDurationEnabled() bool {
+	return r != nil && r.RestartOnMaxDuration != nil && *r.RestartOnMaxDuration
 }
 
 // NFTMonitoringConfig contains nftables-based network monitoring settings

@@ -121,13 +121,39 @@ func TestHandleTimeout_FiresOnlyWhenStopped(t *testing.T) {
 			tm.handleTimeout()
 
 			b, _ := os.ReadFile(logPath)
-			if got := strings.Contains(string(b), "user.coi.state_reason=max_duration"); got != tc.want {
-				t.Errorf("reason recorded = %v, want %v; calls:\n%s", got, tc.want, b)
+			calls := string(b)
+			set := strings.Index(calls, "user.coi.state_reason=max_duration")
+			stop := strings.Index(calls, "stop c1")
+			if set < 0 || stop < 0 || set > stop {
+				t.Errorf("the reason must be recorded before the stop; calls:\n%s", calls)
+			}
+			cleared := strings.Contains(calls, "config unset c1 user.coi.state_reason") &&
+				strings.Contains(calls, "config unset c1 user.coi.state_reason_at")
+			if cleared == tc.want {
+				t.Errorf("reason cleared = %v, want %v; calls:\n%s", cleared, !tc.want, calls)
 			}
 			if tm.Fired() != tc.want {
 				t.Errorf("Fired() = %v, want %v", tm.Fired(), tc.want)
 			}
 		})
+	}
+}
+
+// A force stop that fails leaves the container running: the reason recorded
+// before it is removed again.
+func TestHandleTimeout_FailedForceStopClearsReason(t *testing.T) {
+	logPath := fakeIncusCases(t, "", "", "", `  *"stop "*) echo 'Error: boom' >&2; exit 1 ;;
+`)
+	tm := NewTimeoutMonitor(context.Background(), "c1", time.Hour, true, false, "", logger.NewDiscard())
+
+	tm.handleTimeout()
+
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "config unset c1 user.coi.state_reason") {
+		t.Errorf("reason not cleared after a failed stop; calls:\n%s", b)
+	}
+	if tm.Fired() {
+		t.Error("Fired() = true after a failed stop")
 	}
 }
 

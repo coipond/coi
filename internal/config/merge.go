@@ -132,6 +132,7 @@ func mergeLimits(base *LimitsConfig, other *LimitsConfig) {
 	if other.Runtime.StopGraceful != nil {
 		base.Runtime.StopGraceful = other.Runtime.StopGraceful
 	}
+	mergePtr(&base.Runtime.RestartOnMaxDuration, other.Runtime.RestartOnMaxDuration)
 }
 
 // mergeMonitoring merges monitoring configurations (other takes precedence)

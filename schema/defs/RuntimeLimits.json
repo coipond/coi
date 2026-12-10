@@ -19,6 +19,10 @@
     "stop_graceful": {
       "type": "boolean",
       "description": "Use graceful shutdown instead of force-kill when stopping"
+    },
+    "restart_on_max_duration": {
+      "type": "boolean",
+      "description": "When an attached coi shell is stopped at max_duration, start the session again with its conversation resumed: a persistent container is restarted, an ephemeral one is replaced by a new container. Ending the stop kills every process and connection left in the container. Needs auto_stop. Not applied to coi shell --background or coi run. Default false."
     }
   }
 }

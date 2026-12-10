@@ -1,0 +1,84 @@
+"""
+Test for coi shell - restart_on_max_duration restarts a persistent container.
+
+Tests that:
+1. An attached coi shell stopped at max_duration starts the session again
+2. The same persistent container is started again (same volatile.uuid)
+3. A process left running in the container before the limit is gone
+"""
+
+from pathlib import Path
+
+from support.helpers import (
+    calculate_container_name,
+    child_output,
+    container_config_get,
+    exec_in,
+    expect_pattern,
+    kill_coi_and_stop_container,
+    spawn_coi,
+    wait_for_container_ready,
+    wait_for_incus_status,
+    wait_for_prompt,
+    wait_for_text_on_screen,
+)
+
+LEFTOVER = "sleep 777771"
+
+
+def test_max_duration_restart_persistent(coi_binary, cleanup_containers, workspace_dir):
+    """
+    Flow:
+    1. Start coi shell with a persistent container, max_duration = 60s and
+       restart_on_max_duration = true
+    2. Leave a detached process running in the container
+    3. Wait for the limit to stop the container and coi to restart the session
+    4. Verify the same container runs again, resumed, without the process
+    """
+    (Path(workspace_dir) / ".coi").mkdir(exist_ok=True)
+    (Path(workspace_dir) / ".coi" / "config.toml").write_text(
+        """
+[container]
+persistent = true
+
+[limits.runtime]
+max_duration = "60s"
+restart_on_max_duration = true
+"""
+    )
+    container_name = calculate_container_name(workspace_dir, 1)
+
+    child = spawn_coi(
+        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=240
+    )
+    try:
+        # === Phase 1: first session ===
+        wait_for_container_ready(child, timeout=90)
+        wait_for_prompt(child, timeout=90)
+        uuid_before = container_config_get(container_name, "volatile.uuid")
+        assert uuid_before, f"no volatile.uuid on {container_name}"
+
+        rc, out = exec_in(
+            coi_binary, container_name, f"setsid -f {LEFTOVER} </dev/null >/dev/null 2>&1"
+        )
+        assert rc == 0, f"could not start the leftover process: {out}"
+        rc, out = exec_in(coi_binary, container_name, f"pgrep -f '^{LEFTOVER}$'")
+        assert rc == 0, f"leftover process not running before the limit: {out}"
+
+        # === Phase 2: the limit stops the container, coi restarts it ===
+        expect_pattern(child, r"max_duration reached: restarting session", timeout=150)
+        # Only a resumed launch prints "Resume mode:"; the first run's
+        # "Starting session" can still be on the screen.
+        wait_for_text_on_screen(child, "Resume mode:", timeout=150, include_raw=True)
+        wait_for_prompt(child, timeout=90)
+
+        # === Phase 3: same container, fresh processes ===
+        assert wait_for_incus_status(container_name, "RUNNING", timeout=30) == "RUNNING"
+        assert container_config_get(container_name, "volatile.uuid") == uuid_before, (
+            "a persistent container must be started again, not replaced"
+        )
+        rc, out = exec_in(coi_binary, container_name, f"pgrep -f '^{LEFTOVER}$'")
+        assert rc == 1, f"the process left before the limit survived the restart: {out}"
+        assert "Resuming session:" in child_output(child), "the restart must resume the session"
+    finally:
+        kill_coi_and_stop_container(child, container_name)

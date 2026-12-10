@@ -80,13 +80,23 @@ func init() {
 }
 
 func (a *App) shellCommand(cmd *cobra.Command, args []string) error {
+	s := &shellState{}
+	// A stop ends the attach with an error that depends on the Incus
+	// version, so the restart does not look at err.
+	if err := a.runShellPipeline(cmd, args, s); !s.restartAtMaxDuration {
+		return err
+	}
+	return restartShellSession(s)
+}
+
+// runShellPipeline runs one shell session, teardown included.
+func (a *App) runShellPipeline(cmd *cobra.Command, args []string, s *shellState) error {
 	// Create a context that is cancelled on SIGINT/SIGTERM so session.Setup
 	// can abort container provisioning on Ctrl+C and tear down the container
 	// it started instead of leaving orphaned containers.
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	s := &shellState{}
 	if len(args) > 0 {
 		s.aliasArg = args[0]
 	}
