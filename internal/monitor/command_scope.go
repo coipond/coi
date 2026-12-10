@@ -9,12 +9,12 @@ import (
 // payloads. A deeper command is matched as a whole, so nesting can't hide one.
 const maxShellNesting = 4
 
-// commandScope holds the parts of a lower-cased command line that the
-// reverse-shell patterns are matched in. Arguments of other programs (grep
-// patterns, commit messages, prompts passed to an agent) are left out: they
-// are text, not code the process runs. A command that a shell payload runs is
-// also a process of its own, so a pattern this scope misses in the payload is
-// matched in that child's command line.
+// commandScope holds the parts of a command line, stored lower-cased as
+// newCommandScope describes, that the reverse-shell patterns are matched in.
+// Arguments of other programs (grep patterns, commit messages, prompts passed
+// to an agent) are left out: they are text, not code the process runs. A
+// command that a shell payload runs is also a process of its own, so a pattern
+// this scope misses in the payload is matched in that child's command line.
 type commandScope struct {
 	// heads holds "<program> <first argument>" of each command: the program as
 	// its base name, and also as the kernel process name when that differs.
