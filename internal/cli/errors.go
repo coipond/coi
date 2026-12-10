@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
@@ -50,6 +51,29 @@ func usageArgs(validate cobra.PositionalArgs) cobra.PositionalArgs {
 	}
 }
 
+// unknownSubcommandArgs rejects a positional argument that does not name a
+// subcommand, mirroring cobra's root message (with "Did you mean" suggestions).
+// Cobra's legacyArgs only checks the root, so a parent that only dispatches to
+// subcommands needs this to reject a bad subcommand.
+//
+// It sets SilenceUsage so only the error line prints: cobra dumps the command's
+// usage for any error, and this runs before that check. A flag error fires
+// earlier, in flag parsing, so it still prints usage.
+func unknownSubcommandArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	var suggestions strings.Builder
+	if s := cmd.SuggestionsFor(args[0]); len(s) > 0 {
+		suggestions.WriteString("\n\nDid you mean this?\n")
+		for _, name := range s {
+			fmt.Fprintf(&suggestions, "\t%v\n", name)
+		}
+	}
+	cmd.SilenceUsage = true
+	return fmt.Errorf("unknown command %q for %q%s", args[0], cmd.CommandPath(), suggestions.String())
+}
+
 // ExitCodeFor maps an error to a process exit code. An explicit ExitCodeError
 // wins; otherwise typed/sentinel errors map to their dedicated code; anything
 // else is ExitGeneric.
@@ -69,6 +93,15 @@ func ExitCodeFor(err error) int {
 		return ExitIncusUnavailable
 	case errors.Is(err, container.ErrContainerNotFound):
 		return ExitContainerNotFound
+	}
+	// cobra and pflag report an unknown command or an unknown flag as a plain
+	// formatted error with no typed sentinel to match on, so recognise them by
+	// their message prefix and treat them as usage errors.
+	msg := err.Error()
+	if strings.HasPrefix(msg, `unknown command "`) ||
+		strings.HasPrefix(msg, "unknown flag: ") ||
+		strings.HasPrefix(msg, "unknown shorthand flag: ") {
+		return ExitUsage
 	}
 	return ExitGeneric
 }

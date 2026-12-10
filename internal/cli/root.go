@@ -150,6 +150,16 @@ Examples:
 		// hook.
 		cmd.SilenceUsage = true
 
+		// A parent command that only dispatches to subcommands, run with no
+		// subcommand, just prints help. Skip the config load and the incus-group
+		// re-exec so a broken config or a pending group change cannot hide that
+		// help. Only commands marked by makeDispatchOnlyParent qualify: a parent
+		// that does real work on a bare invocation (e.g. `coi update`, which also
+		// has subcommands) is not marked and runs the full pre-run.
+		if cmd.Annotations[dispatchOnlyAnnotation] == "true" {
+			return nil
+		}
+
 		// Frictionless post-install: if the user was just added to incus-admin
 		// (in /etc/group) but this session hasn't activated it yet, transparently
 		// re-exec via sudo so incus works without a logout/login. No-op unless
@@ -420,6 +430,37 @@ func init() {
 			}
 		}
 	}
+
+	// Make every parent that only dispatches to subcommands reject an unknown
+	// subcommand. Listed explicitly rather than detected by walking: a parent's
+	// subcommands are registered in its own file's init(), which runs after this
+	// one. TestAllDispatchOnlyParentsRejectUnknownSubcommand walks the finished
+	// tree and fails if a dispatch-only parent is added without being listed.
+	for _, g := range []*cobra.Command{
+		containerCmd, fileCmd, hostsCmd, imageCmd, profileCmd, schemaCmd,
+		snapshotCmd, tmuxCmd, toolCmd, validateCmd,
+	} {
+		makeDispatchOnlyParent(g)
+	}
+	if completionCmd, _, err := rootCmd.Find([]string{"completion"}); err == nil {
+		makeDispatchOnlyParent(completionCmd)
+	}
+}
+
+// dispatchOnlyAnnotation marks a parent that only dispatches to subcommands;
+// PersistentPreRunE uses it to skip the config load for a bare invocation.
+const dispatchOnlyAnnotation = "coi/dispatch-only"
+
+// makeDispatchOnlyParent makes a parent that only dispatches to subcommands
+// reject an unknown subcommand as a usage error and skip the config load when
+// run bare.
+func makeDispatchOnlyParent(cmd *cobra.Command) {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[dispatchOnlyAnnotation] = "true"
+	cmd.RunE = func(c *cobra.Command, _ []string) error { return c.Help() }
+	cmd.Args = unknownSubcommandArgs
 }
 
 var versionCmd = &cobra.Command{

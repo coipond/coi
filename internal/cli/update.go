@@ -43,6 +43,7 @@ Examples:
   coi update core      # update binary only
   coi update patterns  # pull latest GTFOBins and Sigma rules
 `,
+	Args: unknownSubcommandArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Propagate --force from parent to the core update.
 		updateForce = updateAllForce

@@ -105,6 +105,9 @@ func executeArgsTo(t *testing.T, out io.Writer, args ...string) error {
 		rootCmd.PersistentFlags().VisitAll(reset)
 		if cmd, _, err := rootCmd.Find(args); err == nil {
 			cmd.Flags().VisitAll(reset)
+			// unknownSubcommandArgs sets SilenceUsage on the command it rejects;
+			// restore the default so a later test on the same command sees usage.
+			cmd.SilenceUsage = false
 		}
 	})
 	rootCmd.SetOut(out)
@@ -268,7 +271,7 @@ func TestExecute_ConfigErrorPrintsNoUsage(t *testing.T) {
 	}{
 		{"config error", []string{"list"}, true, ExitConfig, false},
 		{"unknown profile", []string{"list", "--profile", "nope"}, false, ExitGeneric, false},
-		{"flag error", []string{"list", "--bogus"}, false, ExitGeneric, true},
+		{"flag error", []string{"list", "--bogus"}, false, ExitUsage, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
