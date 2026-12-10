@@ -23,9 +23,11 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
+    wait_for_bash_ready,
     wait_for_container_ready,
     wait_for_prompt,
     wait_for_text_in_monitor,
@@ -78,13 +80,7 @@ def test_persistent_exit_bash_keeps_container_running(
         assert responded, "Dummy CLI should respond"
 
     # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Verify we're in bash
     with with_live_screen(child) as monitor:
@@ -138,8 +134,7 @@ def test_persistent_exit_bash_keeps_container_running(
         timeout=30,
     )
 
-    # Wait a moment for bash prompt
-    time.sleep(3)
+    assert wait_for_bash_ready(child2), "bash should answer after attach"
 
     # Verify we can interact in bash
     with with_live_screen(child2) as monitor:

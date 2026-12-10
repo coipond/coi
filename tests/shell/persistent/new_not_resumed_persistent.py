@@ -21,6 +21,7 @@ from support.helpers import (
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     with_live_screen,
@@ -88,8 +89,8 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
     except Exception:
         child.close(force=True)
 
-    # Give time for cleanup
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # In persistent mode, container is kept - delete it for clean slate
     subprocess.run(
@@ -138,8 +139,8 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
     except Exception:
         child2.close(force=True)
 
-    # Give time for cleanup
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # Force cleanup
     container_name2 = calculate_container_name(workspace_dir, 1)

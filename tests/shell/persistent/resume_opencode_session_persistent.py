@@ -25,10 +25,12 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     wait_for_text_on_screen,
@@ -78,13 +80,7 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
         assert responded, "Dummy CLI should respond"
 
     # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Verify we're in bash
     with with_live_screen(child) as monitor:
@@ -115,8 +111,8 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
     except Exception:
         child.close(force=True)
 
-    # Give time for cleanup
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # Verify session was saved
     assert "Session data saved" in output1 or "Saving session data" in output1, (
@@ -181,8 +177,8 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
     except Exception:
         child2.close(force=True)
 
-    # Give time for cleanup
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # Force delete container
     container_name2 = calculate_container_name(workspace_dir, 1)
