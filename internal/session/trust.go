@@ -587,12 +587,12 @@ type TrustedForwarding struct {
 // GateTrusted is the trust gate of every launch path: it drops the untrusted
 // entries of f (see FilterTrusted), warns about each one through logFn, and
 // records the drops and the settings refused from untrusted config in
-// containerName's policy audit log. attached says the container is reused:
+// containerName's policy audit log. keptMounts says the container is reused:
 // its creation-time mount devices stay attached, so dropped mounts get one
 // recreate warning and are recorded as applied.
-func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals []config.UntrustedRefusal, attached bool, logFn func(string)) TrustedForwarding {
+func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals []config.UntrustedRefusal, keptMounts bool, logFn func(string)) TrustedForwarding {
 	gatedMC, droppedM, gatedSC, droppedS, gatedCC, droppedC, gatedPC, droppedP := FilterTrusted(f.Mounts, f.Sockets, f.Credentials, f.Ports, workspace)
-	if attached && len(droppedM) > 0 {
+	if keptMounts && len(droppedM) > 0 {
 		logFn(fmt.Sprintf(
 			"Warning: %d untrusted mount(s) remain attached from when this container was created; recreate it (coi kill + relaunch) to apply mount-trust changes",
 			len(droppedM),
@@ -623,6 +623,6 @@ func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals 
 			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
 		))
 	}
-	policyaudit.WriteOrWarn(logFn, containerName, append(UntrustedConfigDecisions(refusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, attached)...)...)
+	policyaudit.WriteOrWarn(logFn, containerName, append(UntrustedConfigDecisions(refusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, keptMounts)...)...)
 	return TrustedForwarding{Mounts: gatedMC, Sockets: gatedSC, Credentials: gatedCC, Ports: gatedPC}
 }
