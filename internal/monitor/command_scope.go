@@ -44,8 +44,9 @@ type interpreterOptions struct {
 var interpreters = map[string]interpreterOptions{
 	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
 	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
-	"perl":   {code: "e", value: "I"},
-	"ruby":   {code: "e", value: "ICEr"},
+	// perl -E runs code like -e, with the default feature bundle on.
+	"perl": {code: "eE", value: "I"},
+	"ruby": {code: "e", value: "ICEr"},
 	// php -B, -R and -E run code before, for each and after input lines.
 	"php": {code: "rBRE", value: "cdzfFSt"},
 }
@@ -73,7 +74,8 @@ var commandPrefixWords = map[string]bool{
 
 // newCommandScope builds the scope of a process from its command line and
 // kernel process name. Options are parsed in their original case (python -W
-// takes a value, -w does not); heads and bodies are stored lower-cased.
+// takes a value, -w does not); heads keep the first argument's case, bodies
+// are stored lower-cased.
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
 	s.addCommand(proc.Command, programName(proc.Name), 0)
@@ -130,7 +132,8 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 	prog := programName(w)
 
 	arg1, _, _, _ := nextShellWord(cmd, pos)
-	arg1 = strings.ToLower(arg1)
+	// arg1 keeps its case: for interpreters -E and -e are different options
+	// (ruby -E takes a value, -e runs code).
 	s.heads = append(s.heads, prog+" "+arg1)
 
 	// busybox runs the applet named by argv[0], or by its first argument when
