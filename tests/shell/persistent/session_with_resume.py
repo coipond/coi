@@ -20,6 +20,7 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_and_poweroff,
     exit_tool_to_bash,
     get_container_list,
     send_prompt,
@@ -145,21 +146,7 @@ def test_persistent_session_with_resume(coi_binary, cleanup_containers, workspac
     output2 = child_output(child2)
 
     # Cleanup: exit and delete container
-    assert exit_tool_to_bash(child2), "the tool should exit to bash"
-
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    exit_tool_and_poweroff(child2)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"

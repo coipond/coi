@@ -761,9 +761,7 @@ def wait_for_bash_ready(child, timeout=30):
 def exit_tool_to_bash(child, timeout=30):
     """Send `exit` to the tool, then wait_for_bash_ready. Return whether bash
     answered before the deadline."""
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
+    exit_cli_to_bash(child)
     return wait_for_bash_ready(child, timeout=timeout)
 
 
