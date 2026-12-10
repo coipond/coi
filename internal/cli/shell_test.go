@@ -1,15 +1,20 @@
 package cli
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/session"
+	"github.com/coipond/coi/internal/tool"
 )
 
 func TestResolveDomainsToHostCIDRs_EmptyInput(t *testing.T) {
@@ -198,7 +203,7 @@ func TestBuildTmuxPrepScript_Exec(t *testing.T) {
 	}
 	env := map[string]string{"A": "secret-value"}
 	script := buildTmuxPrepScript("coi-x", nil)
-	input := buildTmuxPrepInput(buildTmuxNewSessionCmd("coi-x", "/w", "claude", env), buildTmuxSetEnvironmentCmds("coi-x", env))
+	input := buildTmuxPrepInput(buildTmuxNewSessionCmd("coi-x", "/w", "claude", env), buildTmuxSetEnvironmentCmds("coi-x", env), "")
 
 	run := func(extra ...string) (string, string, error) {
 		_ = os.Remove(argvLog)
@@ -319,5 +324,110 @@ func TestApplyNetworkIsolation_OpenClearsRuntimeHostPorts(t *testing.T) {
 	}
 	if _, err := os.Stat(record); !os.IsNotExist(err) {
 		t.Errorf("runtime host ports record not removed: %v", err)
+	}
+}
+
+// A new session's attach sources the env file the prep exec wrote, with no
+// env (no env push); without that file it passes the env, which is pushed.
+func TestEnterTmux_AttachUsesPrepEnvFile(t *testing.T) {
+	env := map[string]string{"COI_TEST_SECRET": "v"}
+	for _, tc := range []struct {
+		name, file string
+		wantArgs   bool
+	}{
+		{name: "prep env file", file: "/tmp/tmp.abc", wantArgs: true},
+		{name: "no prep env file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &fakeAttachManager{}
+			result := &session.SetupResult{Manager: mgr, ContainerName: "c1"}
+			l := &tmuxLaunch{session: "coi-c1", workspacePath: "/workspace", env: env, attachEnvFile: tc.file}
+			if err := (&App{}).enterTmux(result, l, false); err != nil {
+				t.Fatalf("enterTmux = %v", err)
+			}
+			if tc.wantArgs {
+				want := append(container.EnvFileArgs(tc.file), "bash", "-c", "tmux attach -t "+container.ShellQuote(session.TmuxSessionTarget("c1")))
+				if !slices.Equal(mgr.argv, want) || mgr.opts.Env != nil || !mgr.opts.Interactive {
+					t.Errorf("attach = %q env %v, want %q and no env", mgr.argv, mgr.opts.Env, want)
+				}
+				return
+			}
+			if mgr.argv != nil || !maps.Equal(mgr.opts.Env, env) {
+				t.Errorf("attach = argv %q env %v, want ExecCommand with env %v", mgr.argv, mgr.opts.Env, env)
+			}
+		})
+	}
+}
+
+// prepareTmux sends the attach env script on the prep exec's stdin only when
+// the session will be attached, and keeps the env file the prep names.
+func TestPrepareTmux_AttachEnvOnPrepStdin(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	for _, attach := range []bool{true, false} {
+		mgr := &fakeDiscoveryManager{out: "[]", prepOut: tmuxPrepAttachEnv + "/tmp/tmp.env\n"}
+		a := &App{cfg: &config.Config{}}
+		result := &session.SetupResult{ContainerName: "coi-test-1", Manager: mgr, ContainerWorkspacePath: "/workspace"}
+		env := map[string]string{"COI_TEST_SECRET": "v1"}
+		uid := 1000
+		l, err := a.prepareTmux(result, env, &uid, "coi-id", false, false, attach, t.TempDir(), "coi-id", tool.NewOpencode())
+		if err != nil {
+			t.Fatalf("attach=%v: prepareTmux() error = %v", attach, err)
+		}
+		if l.attachEnvFile != "/tmp/tmp.env" {
+			t.Errorf("attach=%v: attachEnvFile = %q, want the file the prep named", attach, l.attachEnvFile)
+		}
+		script, err := container.EnvScript(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mgr.execCommands) != 1 || strings.HasSuffix(mgr.execCommands[0], script) != attach {
+			t.Errorf("attach=%v: prep exec = %q, want the attach env script at the end: %v", attach, mgr.execCommands, attach)
+		}
+	}
+}
+
+// runToolPhase in tmux mode: an attached new session gets its env in the
+// prep's file and attaches through it with no env (no push); a --background
+// one sends no attach env, so no env file is kept, and attaches nothing.
+func TestRunToolPhase_TmuxAttachEnvFileOnlyWhenAttached(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	t.Setenv("COI_TEST_SECRET", "s3cret")
+	for _, bg := range []bool{false, true} {
+		prev := background
+		background = bg
+		t.Cleanup(func() { background = prev })
+
+		mgr := &fakeDiscoveryManager{out: "[]", prepOut: tmuxPrepAttachEnv + "/tmp/coi-attach.env\n"}
+		a := &App{cfg: &config.Config{Defaults: config.DefaultsConfig{ForwardEnv: []string{"COI_TEST_SECRET"}}}}
+		s := &shellState{
+			useTmux:      true,
+			sessionID:    "coi-id",
+			sessionsDir:  t.TempDir(),
+			toolInstance: tool.NewOpencode(),
+			result:       &session.SetupResult{ContainerName: "coi-test-1", Manager: mgr, ContainerWorkspacePath: "/workspace", HomeDir: "/home/code"},
+		}
+		captureOutput(t, &os.Stderr, func() {
+			if _, err := a.runToolPhase(s).Run(t.Context()); err != nil {
+				t.Fatalf("background=%v: run-tool: %v", bg, err)
+			}
+		})
+
+		if len(mgr.execCommands) != 1 {
+			t.Fatalf("background=%v: prep execs = %d, want 1", bg, len(mgr.execCommands))
+		}
+		hasAttachEnv := strings.Contains(mgr.execCommands[0], "export COI_TEST_SECRET='s3cret'")
+		if hasAttachEnv == bg {
+			t.Errorf("background=%v: prep stdin has the attach env script = %v, want %v", bg, hasAttachEnv, !bg)
+		}
+		if bg {
+			if mgr.execArgs != nil {
+				t.Errorf("background: attach exec %q, want none", mgr.execArgs)
+			}
+			continue
+		}
+		want := container.EnvFileArgs("/tmp/coi-attach.env")
+		if len(mgr.execArgs) < len(want) || !slices.Equal(mgr.execArgs[:len(want)], want) || mgr.execArgsOpts.Env != nil {
+			t.Errorf("attached: attach = %q env %v, want it through %q with no env", mgr.execArgs, mgr.execArgsOpts.Env, want)
+		}
 	}
 }

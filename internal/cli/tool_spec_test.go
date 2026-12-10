@@ -23,8 +23,7 @@ func TestBuildToolSpecCommand_ClaudeNative(t *testing.T) {
 	if !strings.Contains(joined, "--session-id sid") {
 		t.Errorf("missing --session-id: %q", joined)
 	}
-	// System prompt embedded via --append-system-prompt "$(cat …)".
-	if !strings.Contains(joined, `--append-system-prompt "$(cat /run/s)"`) {
+	if !strings.Contains(joined, "--append-system-prompt-file /run/s") {
 		t.Errorf("missing system prompt: %q", joined)
 	}
 	if argv[len(argv)-1] != "</run/p" {
@@ -246,7 +245,7 @@ func TestEnsureContainerRunsDir_ChownsCreatedDirs(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	logPath := filepath.Join(bin, "chown.log")
-	script := "#!/bin/sh\necho \"$*\" >> " + shellQuote(logPath) + "\n"
+	script := "#!/bin/sh\necho \"$*\" >> " + container.ShellQuote(logPath) + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "chown"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
