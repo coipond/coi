@@ -23,9 +23,9 @@ var reexec = syscall.Exec
 // max_duration stopped its container and [limits.runtime]
 // restart_on_max_duration asks for a new start. The timeout monitor records
 // the reason before it stops the container, so it is set once the attach
-// has ended.
+// has ended. An interrupted session (cancelled ctx) fails the read.
 func stoppedForRestart(ctx context.Context, s *shellState) bool {
-	if background || ctx.Err() != nil || s.result == nil || s.setupOpts.LimitsConfig == nil ||
+	if background || s.result == nil || s.setupOpts.LimitsConfig == nil ||
 		!s.setupOpts.LimitsConfig.Runtime.IsRestartOnMaxDurationEnabled() {
 		return false
 	}
