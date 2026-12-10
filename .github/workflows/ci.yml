@@ -78,11 +78,10 @@ jobs:
           go build -o coi ./cmd/coi
           mkdir -p ~/.coi
           printf '[network]\nmode = "open"\n' > ~/.coi/config.toml
-          # 5 attempts with 15/30/45/60 s backoff, as the integration lanes' own build: 3 was too tight for a blip
-          for attempt in 1 2 3 4 5; do
+          for attempt in 1 2 3; do
             COI_CONFIG=.github/ci-image.toml ./coi build && break
-            [ "$attempt" -eq 5 ] && exit 1
-            sleep $((attempt * 15))
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
           done
           incus image export coi-default /tmp/coi-image
 
