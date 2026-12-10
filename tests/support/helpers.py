@@ -743,13 +743,10 @@ def child_output(child):
     return ""
 
 
-def exit_tool_to_bash(child, timeout=30):
-    """Send `exit` to the tool, then poll until the pane's bash runs a command:
-    the echoed input holds "4100+23", only bash prints 4123 (the dummy echoes
-    input back). Return whether bash answered before the deadline."""
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
+def wait_for_bash_ready(child, timeout=30):
+    """Poll until the pane's bash runs a command: the echoed input holds
+    "4100+23", only bash prints 4123 (the dummy echoes input back). Return
+    whether bash answered before the deadline."""
     deadline = time.monotonic() + timeout
     with with_live_screen(child) as monitor:
         while time.monotonic() < deadline:
@@ -759,6 +756,13 @@ def exit_tool_to_bash(child, timeout=30):
             if wait_for_text_in_monitor(monitor, "4123", timeout=3):
                 return True
     return False
+
+
+def exit_tool_to_bash(child, timeout=30):
+    """Send `exit` to the tool, then wait_for_bash_ready. Return whether bash
+    answered before the deadline."""
+    exit_cli_to_bash(child)
+    return wait_for_bash_ready(child, timeout=timeout)
 
 
 def leave_session(child, command, timeout=60, require_exit=False):

@@ -163,6 +163,10 @@ func (g *GooseTool) StateConfigFileName() string { return mustBundle("goose").St
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 func (g *GooseTool) AlwaysSetupConfig() bool { return mustBundle("goose").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: goose loads global skills from the
+// shared ~/.agents/skills/<name>/SKILL.md.
+func (g *GooseTool) SkillsDir() string { return ".agents/skills" }
+
 // MemoryPaths implements ToolWithMemoryPaths: the memory extension's global
 // memories, loaded into the instructions when a session starts. Sessions
 // live in the host data mounts (DataDirs), outside the container.

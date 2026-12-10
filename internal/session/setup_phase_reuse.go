@@ -126,7 +126,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				// so without sudo its Docker settings are checked here.
 				if st.opts.ContainerName != "" {
 					if err := refuseDockerWithoutSudo(st.result.ContainerName, hardeningPolicyFrom(&st.opts),
-						fmt.Sprintf("unset the listed keys (incus config unset %s <key>) or launch without --container", st.result.ContainerName)); err != nil {
+						stoppedDockerSudoRemedy(st.result.ContainerName)); err != nil {
 						return nil, err
 					}
 					if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
@@ -256,7 +256,12 @@ func (st *setupState) saveStoppedLeftover() error {
 			st.result.ContainerName, err, owner))
 		return nil
 	}
-	if savedAt.Before(created.Truncate(time.Second)) {
+	// A saved_at with no fraction may come from an older coi that wrote whole
+	// seconds, so the save can be up to a second later than it says.
+	if savedAt.Equal(savedAt.Truncate(time.Second)) {
+		created = created.Truncate(time.Second)
+	}
+	if savedAt.Before(created) {
 		st.logLeftover(fmt.Sprintf("Stopped container %s was created after session %s last saved, so no saved session owns it: deleting it unsaved",
 			st.result.ContainerName, owner))
 		return nil
