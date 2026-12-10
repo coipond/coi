@@ -252,8 +252,10 @@ func TestPhaseReconcileExisting_StoppedContainerDockerWithoutSudo(t *testing.T) 
 		result: &SetupResult{Manager: stoppedFake{}, ContainerName: "c1"},
 	}
 	_, err := st.phaseReconcileExisting(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") || !strings.Contains(err.Error(), "incus config unset c1") {
-		t.Errorf("want a refusal naming nesting and the unset, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "security.nesting=true") ||
+		!strings.Contains(err.Error(), "incus config set c1 <key>=false") || !strings.Contains(err.Error(), "Incus profile") ||
+		strings.Contains(err.Error(), "unset") || strings.Contains(err.Error(), "coi container stop") {
+		t.Errorf("want a refusal naming nesting and turning the keys off, got %v", err)
 	}
 }
 

@@ -64,6 +64,6 @@ func warnLimitsDrift(containerName, project string, cfg *config.LimitsConfig, lo
 	}
 	drift := limits.LimitDrift(current, limits.DesiredLimits(LimitsApplyOptions(containerName, project, cfg)))
 	if len(drift) > 0 {
-		logger("Warning: this running container has different resource limits than the current config (" + strings.Join(drift, ", ") + "); restart it (coi shutdown, then relaunch) to apply them")
+		logger("Warning: this running container has different resource limits than the current config (" + strings.Join(drift, ", ") + "); " + restartRemedy(containerName) + " to apply them")
 	}
 }

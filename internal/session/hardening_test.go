@@ -3,7 +3,10 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 // hardeningPolicyFrom passes the raw flags through; the docker-vs-hardening
@@ -59,5 +62,17 @@ func TestCreateAndStartContainer_SettingsAtInit(t *testing.T) {
 		" -c security.guestapi=false\n"
 	if string(b) != want {
 		t.Errorf("calls = %q, want %q", b, want)
+	}
+}
+
+// A running container whose kernel-surface settings differ from the policy
+// gets a restart remedy that keeps it: coi shutdown deletes a persistent one.
+func TestWarnHardeningMismatch_RemedyKeepsContainer(t *testing.T) {
+	fakeLimitsIncus(t, "hm-running", "")
+	var logged []string
+	warnHardeningMismatch("hm-running", container.HardeningPolicy{Docker: true}, func(s string) { logged = append(logged, s) })
+	if len(logged) != 1 || !strings.Contains(logged[0], "stop it (coi container stop hm-running) and launch again to apply them") ||
+		strings.Contains(logged[0], "coi shutdown") {
+		t.Errorf("log = %q, want one warning naming coi container stop", logged)
 	}
 }
