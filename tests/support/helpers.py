@@ -819,8 +819,12 @@ def poweroff_and_wait(child, coi_binary, container_name, timeout=60):
 def kill_coi_and_stop_container(child, container_name, timeout=60):
     """SIGKILL the coi process of child and force-stop its container, so the
     container is left Stopped with its session data unsaved (as after a host
-    reboot or a killed coi). Return whether it reached STOPPED in timeout."""
-    os.kill(child.pid, signal.SIGKILL)
+    reboot or a killed coi). Return whether it reached STOPPED in timeout.
+    A coi that already exited is fine: the container is still stopped."""
+    try:
+        os.kill(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     try:
         child.expect(EOF, timeout=30)
     except TIMEOUT:

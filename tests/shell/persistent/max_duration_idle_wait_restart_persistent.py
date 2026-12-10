@@ -11,18 +11,22 @@ from support.helpers import (
     container_config_get,
     expect_pattern,
     kill_coi_and_stop_container,
+    send_prompt,
     session_log_path,
     spawn_coi,
     type_keys_until,
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_text_in_monitor,
     wait_for_text_on_screen,
+    with_live_screen,
     write_idle_wait_config,
 )
 
 MAX_DURATION = 40
 NOTICE = "max_duration reached - the container stops after"
+MESSAGE = "beforeidle"
 
 
 def _start(coi_binary, workspace_dir):
@@ -37,7 +41,8 @@ def _start(coi_binary, workspace_dir):
 def test_max_duration_waits_for_idle_input(coi_binary, cleanup_containers, workspace_dir):
     """
     Flow:
-    1. max_duration = 40s, stop_idle_wait = 15s, restart on
+    1. max_duration = 40s, stop_idle_wait = 15s, restart on; send a message
+       first, since the tool resumes only a session that holds one
     2. Keep typing until 35 s past the limit: the container keeps running,
        the notice is on screen
     3. Stop typing: within stop_idle_wait (plus slack) coi restarts the
@@ -48,6 +53,11 @@ def test_max_duration_waits_for_idle_input(coi_binary, cleanup_containers, works
     child = _start(coi_binary, workspace_dir)
     try:
         started = time.monotonic()
+        with with_live_screen(child) as monitor:
+            send_prompt(child, MESSAGE)
+            assert wait_for_text_in_monitor(monitor, f"{MESSAGE}-BACK", timeout=30), (
+                "the dummy tool should answer before the limit"
+            )
         uuid_before = container_config_get(container_name, "volatile.uuid")
         type_keys_until(child, container_name, started + MAX_DURATION + 5)
         wait_for_text_on_screen(child, NOTICE, timeout=15, include_raw=True)
@@ -61,7 +71,9 @@ def test_max_duration_waits_for_idle_input(coi_binary, cleanup_containers, works
         waited = time.monotonic() - stopped_typing
         assert waited >= 10, f"stopped {waited:.0f}s after the last key, before stop_idle_wait"
 
-        wait_for_prompt(child, timeout=120)
+        # Only a resumed launch prints "Resume mode:"; the first prompt can still be on screen.
+        wait_for_text_on_screen(child, "Resume mode:", timeout=120, include_raw=True)
+        wait_for_prompt(child, timeout=90)
         assert wait_for_incus_status(container_name, "RUNNING", timeout=30) == "RUNNING"
         assert container_config_get(container_name, "volatile.uuid") == uuid_before, (
             "a persistent container must be started again, not replaced"
