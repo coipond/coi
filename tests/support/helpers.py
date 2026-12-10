@@ -1015,7 +1015,7 @@ def wait_for_text(child, text, timeout=30):
         return True
     except TIMEOUT:
         raise TimeoutError(
-            f"Timeout waiting for text: {text}\nOutput:\n{child.logfile_read.get_output()}"
+            f"Timeout waiting for text: {text}\nOutput:\n{child_output(child)}"
         ) from None
 
 
@@ -1029,7 +1029,7 @@ def expect_pattern(child, pattern, timeout=30):
         return child.match.group(0)
     except TIMEOUT:
         raise TimeoutError(
-            f"Timeout waiting for pattern: {pattern}\nOutput:\n{child.logfile_read.get_output()}"
+            f"Timeout waiting for pattern: {pattern}\nOutput:\n{child_output(child)}"
         ) from None
 
 
