@@ -31,6 +31,7 @@ Examples:
   coi image list --all                     # List all local images
   coi image list --prefix claudeyard-      # List images starting with prefix
   coi image list --format json             # Output as JSON`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: imageListCommand,
 }
 

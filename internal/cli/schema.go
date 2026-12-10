@@ -51,6 +51,7 @@ Examples:
   jsonschema.validate(data, schema)
   print('valid')
   " path/to/config.toml`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		b, err := coischema.GetProfileSchema()
 		if err != nil {

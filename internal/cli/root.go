@@ -420,11 +420,19 @@ func init() {
 			}
 		}
 	}
+	// cobra's help command takes a command path ("coi help container exec"),
+	// so it accepts any number of arguments; set it explicitly so every
+	// runnable command in the tree declares its Args.
+	rootCmd.InitDefaultHelpCmd()
+	if helpCmd, _, err := rootCmd.Find([]string{"help"}); err == nil {
+		helpCmd.Args = cobra.ArbitraryArgs
+	}
 }
 
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version information",
+	Args:  usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		format, _ := cmd.Flags().GetString("format")
 		applyJSONFormatAlias(cmd, &format)
