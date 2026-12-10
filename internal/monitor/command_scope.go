@@ -9,12 +9,12 @@ import (
 // payloads. A deeper command is matched as a whole, so nesting can't hide one.
 const maxShellNesting = 4
 
-// commandScope holds the parts of a lower-cased command line that the
-// reverse-shell patterns are matched in. Arguments of other programs (grep
-// patterns, commit messages, prompts passed to an agent) are left out: they
-// are text, not code the process runs. A command that a shell payload runs is
-// also a process of its own, so a pattern this scope misses in the payload is
-// matched in that child's command line.
+// commandScope holds the parts of a command line, stored lower-cased as
+// newCommandScope describes, that the reverse-shell patterns are matched in.
+// Arguments of other programs (grep patterns, commit messages, prompts passed
+// to an agent) are left out: they are text, not code the process runs. A
+// command that a shell payload runs is also a process of its own, so a pattern
+// this scope misses in the payload is matched in that child's command line.
 type commandScope struct {
 	// heads holds "<program> <first argument>" of each command: the program as
 	// its base name, and also as the kernel process name when that differs.
@@ -57,6 +57,21 @@ func interpreterFor(prog string) (interpreterOptions, bool) {
 	return o, ok
 }
 
+// foldHeadArg lower-cases a head argument for pattern matching. Its first
+// option letter keeps its case when the interpreter takes that option as a
+// value: folding it would read a value option as a code option (ruby -E takes
+// an encoding, -e runs code).
+func foldHeadArg(arg string, o interpreterOptions) string {
+	lowered := strings.ToLower(arg)
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return lowered
+	}
+	if c := arg[1]; c >= 'A' && c <= 'Z' && strings.IndexByte(o.value, c) >= 0 {
+		return "-" + string(c) + lowered[2:]
+	}
+	return lowered
+}
+
 // wholeArgvPrograms run every argument as code or a network address.
 var wholeArgvPrograms = map[string]bool{
 	"socat": true, "powershell": true, "pwsh": true,
@@ -73,7 +88,8 @@ var commandPrefixWords = map[string]bool{
 
 // newCommandScope builds the scope of a process from its command line and
 // kernel process name. Options are parsed in their original case (python -W
-// takes a value, -w does not); heads and bodies are stored lower-cased.
+// takes a value, -w does not); heads and bodies are stored lower-cased,
+// except an interpreter's value-option letters in a head (foldHeadArg).
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
 	s.addCommand(proc.Command, programName(proc.Name), 0)
@@ -128,9 +144,13 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 		break
 	}
 	prog := programName(w)
+	interp, isInterp := interpreterFor(prog)
+	if !isInterp {
+		interp, isInterp = interpreterFor(name)
+	}
 
 	arg1, _, _, _ := nextShellWord(cmd, pos)
-	arg1 = strings.ToLower(arg1)
+	arg1 = foldHeadArg(arg1, interp)
 	s.heads = append(s.heads, prog+" "+arg1)
 
 	// busybox runs the applet named by argv[0], or by its first argument when
@@ -147,10 +167,6 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 		s.heads = append(s.heads, name+" "+arg1)
 	}
 
-	interp, isInterp := interpreterFor(prog)
-	if !isInterp {
-		interp, isInterp = interpreterFor(name)
-	}
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
