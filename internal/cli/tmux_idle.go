@@ -72,7 +72,7 @@ func (w *tmuxIdleWatcher) Notify(ctx context.Context, msg string) {
 	}
 	_, _ = w.exec(fmt.Sprintf(
 		"tmux list-clients -t %s -F '#{client_name}' 2>/dev/null | while read -r c; do tmux display-message -c \"$c\" -d 15000 %s; done",
-		shellQuote(session.TmuxSessionTarget(w.containerName)), shellQuote(msg)), uid)
+		container.ShellQuote(session.TmuxSessionTarget(w.containerName)), container.ShellQuote(msg)), uid)
 }
 
 // tmuxIdleScript prints the container's time and the latest client_activity
@@ -81,7 +81,7 @@ func (w *tmuxIdleWatcher) Notify(ctx context.Context, msg string) {
 func tmuxIdleScript(containerName string) string {
 	return fmt.Sprintf(
 		"printf '%%s ' \"$(date +%%s)\"; tmux list-clients -t %s -F '#{client_activity}' 2>/dev/null | sort -n | tail -n 1",
-		shellQuote(session.TmuxSessionTarget(containerName)))
+		container.ShellQuote(session.TmuxSessionTarget(containerName)))
 }
 
 // parseTmuxIdle reads tmuxIdleScript's output.
