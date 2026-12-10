@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -33,7 +34,7 @@ func TestTmuxPrep_EnvNotInCmdline(t *testing.T) {
 		t.Helper()
 		c := exec.Command("bash", "-c", buildTmuxPrepScript(name, nil))
 		c.Env = tmuxEnv
-		c.Stdin = strings.NewReader(buildTmuxPrepInput(buildTmuxNewSessionCmd(name, dir, cliCmd, env), buildTmuxSetEnvironmentCmds(name, env)))
+		c.Stdin = strings.NewReader(buildTmuxPrepInput(buildTmuxNewSessionCmd(name, dir, cliCmd, env), buildTmuxSetEnvironmentCmds(name, env), ""))
 		out, err := c.CombinedOutput()
 		if err != nil || !strings.Contains(string(out), wantMarker) || strings.Contains(string(out), tmuxPrepEnvFailed) {
 			t.Fatalf("prep: want %s; out=%q err=%v", wantMarker, out, err)
@@ -97,4 +98,78 @@ func TestTmuxPrep_EnvNotInCmdline(t *testing.T) {
 	}
 	checkEnv("later window", waitForEnv(filepath.Join(dir, "window")), env)
 	checkCmdlines("coi-test-secret-first-7f3a", env["COI_TEST_TOKEN"])
+}
+
+// Against a real tmux: the prep script keeps the attach env file only when it
+// creates the session and an attach env was sent; sourcing the file gives the
+// exact values.
+func TestTmuxPrep_AttachEnvFile(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	dir := t.TempDir()
+	tmpDir := t.TempDir()
+	tmuxEnv := append(os.Environ(), "TMUX_TMPDIR="+dir, "TMUX=", "TMPDIR="+tmpDir)
+	t.Cleanup(func() {
+		c := exec.Command("tmux", "kill-server")
+		c.Env = tmuxEnv
+		_ = c.Run()
+	})
+	const secret = "att'ach\n$s3cret"
+	env := map[string]string{"COI_ATTACH_SECRET": secret}
+	attachEnv, err := container.EnvScript(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := session.TmuxSessionName("c1")
+	prep := func(attachEnv string) string {
+		t.Helper()
+		c := exec.Command("bash", "-c", buildTmuxPrepScript(name, nil))
+		c.Env = tmuxEnv
+		c.Stdin = strings.NewReader(buildTmuxPrepInput(buildTmuxNewSessionCmd(name, dir, "sleep 60", env), buildTmuxSetEnvironmentCmds(name, env), attachEnv))
+		out, err := c.CombinedOutput()
+		if err != nil || strings.Contains(string(out), tmuxPrepEnvFailed) {
+			t.Fatalf("prep: out=%q err=%v", out, err)
+		}
+		return string(out)
+	}
+	leftovers := func() []string {
+		names, _ := filepath.Glob(filepath.Join(tmpDir, "*"))
+		return names
+	}
+
+	out := prep(attachEnv)
+	path := tmuxPrepAttachEnvFile(out)
+	if !strings.Contains(out, tmuxPrepCreated) || path == "" {
+		t.Fatalf("new session: want %s and an attach env file; out=%q", tmuxPrepCreated, out)
+	}
+	if got := leftovers(); len(got) != 1 || got[0] != path {
+		t.Errorf("temp files = %q, want only the attach env file %s", got, path)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("attach env file: %v, mode %v; want 0600", err, info)
+	}
+	got, err := exec.Command("sh", "-c", `. "$1" && printf %s "$COI_ATTACH_SECRET"`, "sh", path).Output()
+	if err != nil || string(got) != secret {
+		t.Errorf("sourced COI_ATTACH_SECRET = %q (err %v), want %q", got, err, secret)
+	}
+	_ = os.Remove(path)
+
+	if out := prep(attachEnv); !strings.Contains(out, tmuxPrepExisting) || tmuxPrepAttachEnvFile(out) != "" {
+		t.Errorf("existing session: want %s and no attach env file; out=%q", tmuxPrepExisting, out)
+	}
+	if got := leftovers(); len(got) != 0 {
+		t.Errorf("existing session left temp files %q", got)
+	}
+
+	// A new session nothing attaches to (detached) gets no attach env file.
+	kill := exec.Command("tmux", "kill-server")
+	kill.Env = tmuxEnv
+	_ = kill.Run()
+	if out := prep(""); !strings.Contains(out, tmuxPrepCreated) || tmuxPrepAttachEnvFile(out) != "" {
+		t.Errorf("detached new session: want %s and no attach env file; out=%q", tmuxPrepCreated, out)
+	}
+	if got := leftovers(); len(got) != 0 {
+		t.Errorf("detached new session left temp files %q", got)
+	}
 }

@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 
@@ -472,17 +471,15 @@ func remapContainerUserIfNeeded(mgr container.ContainerManager, wasRestarted boo
 	return nil
 }
 
-// appendEnvArgs appends --env flags for config environment and forward_env
-// to an incus exec args slice.
+// runEnv returns the environment of a coi run exec: config environment and
+// forward_env over the baseline identity.
 // tz is the resolved timezone name (may be empty).
 // socketEnv maps env var names to container-side socket paths for every
 // forwarded socket (SSH_AUTH_SOCK plus any configured [[sockets]] entries).
-func (a *App) appendEnvArgs(incusArgs []string, homeDir, tz string, socketEnv map[string]string) ([]string, error) {
+func (a *App) runEnv(homeDir, tz string, socketEnv map[string]string) (map[string]string, error) {
 	// Assemble the environment in a map so precedence is deterministic: each
-	// source in turn overwrites the previous one (last-wins), and every key is
-	// emitted as a single --env flag below. This mirrors how `coi shell` builds
-	// its env (buildContainerEnv) and, crucially, does NOT depend on how incus
-	// resolves repeated --env flags — no key is ever passed twice.
+	// source in turn overwrites the previous one (last-wins). This mirrors how
+	// `coi shell` builds its env (buildContainerEnv).
 	//
 	// Order = increasing priority:
 	//   1. baseline identity (HOME/USER/LOGNAME)
@@ -517,18 +514,27 @@ func (a *App) appendEnvArgs(incusArgs []string, homeDir, tz string, socketEnv ma
 	if _, err := a.applyConfigEnv(env); err != nil {
 		return nil, err
 	}
+	return env, nil
+}
 
-	// Emit each var once, in a stable (sorted) order for deterministic args.
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
+// runExecArgs returns the incus exec argv that runs command in containerName
+// as uid in cwd with the coi run environment (runEnv). The env is staged in
+// the container first, so no value is on the argv.
+func (a *App) runExecArgs(ctx context.Context, containerName string, uid int, cwd, homeDir, tz string, socketEnv map[string]string, command []string) ([]string, error) {
+	env, err := a.runEnv(homeDir, tz, socketEnv)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		incusArgs = append(incusArgs, "--env", fmt.Sprintf("%s=%s", k, env[k]))
+	envArgs, err := container.StageExecEnv(ctx, containerName, &uid, &uid, env)
+	if err != nil {
+		return nil, err
 	}
-
-	return incusArgs, nil
+	incusArgs := []string{
+		"exec", containerName, "--user", fmt.Sprintf("%d", uid),
+		"--group", fmt.Sprintf("%d", uid), "--cwd", cwd, "--",
+	}
+	incusArgs = append(incusArgs, envArgs...)
+	return append(incusArgs, command...), nil
 }
 
 // filterWritableGitHooks removes .git/hooks from protected paths when writable hooks are enabled.
