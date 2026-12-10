@@ -1,7 +1,9 @@
 package monitor
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +106,127 @@ func TestPruneAuditFile_MissingFileIsNoop(t *testing.T) {
 	removed, err := PruneAuditFile(filepath.Join(t.TempDir(), "gone.jsonl"), 24*time.Hour, auditTestNow, false)
 	if err != nil || removed != 0 {
 		t.Errorf("got (%d, %v), want (0, nil)", removed, err)
+	}
+}
+
+// Entries are appended in time order and the scan stops at the first entry
+// inside the retention: an old entry out of that order, after a fresh one,
+// is kept.
+func TestPruneAuditFile_OldEntryAfterFreshKept(t *testing.T) {
+	old := auditTestNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	content := auditRecord(fresh, "fresh") + auditRecord(old, "out-of-order")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneAuditFile(path, 30*24*time.Hour, auditTestNow, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Errorf("removed %d, want 0", removed)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != content {
+		t.Errorf("file changed:\n%s", data)
+	}
+}
+
+// A prune holds the audit mutex only for the entries appended while its tail
+// was copied, the rename and the reopen: the scan and the tail copy run
+// outside it, so a poll-loop write - and the auto-kill that logs its threat
+// through the same mutex - is never queued behind the whole prune. The test
+// measures how long the mutex stays held during a prune of a large log as a
+// fraction of the prune itself, which is machine-speed independent: a plain
+// write's fsync would otherwise dominate any absolute bound.
+func TestAuditLogPruneDoesNotBlockWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := bufio.NewWriter(f)
+	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
+	pad := strings.Repeat("x", 900)
+	const aged, kept = 150000, 150000 // ~150 MB pruned head + ~150 MB kept tail
+	for i := 0; i < aged; i++ {
+		fmt.Fprintf(w, "{\"timestamp\":\"%s\",\"title\":\"a%d\",\"pad\":\"%s\"}\n", old, i, pad)
+	}
+	for i := 0; i < kept; i++ {
+		fmt.Fprintf(w, "{\"timestamp\":\"%s\",\"title\":\"k%d\",\"pad\":\"%s\"}\n", fresh, i, pad)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	pruneStart := time.Now()
+	pruned := make(chan int, 1)
+	go func() {
+		n, err := a.Prune(30*24*time.Hour, auditTestNow)
+		if err != nil {
+			t.Error(err)
+		}
+		pruned <- n
+	}()
+	time.Sleep(2 * time.Millisecond) // let the prune reach its scan
+	var maxHold time.Duration
+	for i := 0; i < 5; i++ {
+		start := time.Now()
+		a.mu.Lock()
+		if held := time.Since(start); held > maxHold {
+			maxHold = held
+		}
+		a.mu.Unlock()
+		if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: auditTestNow, ContainerName: "c1"}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if n := <-pruned; n != aged {
+		t.Errorf("pruned %d entries, want %d", n, aged)
+	}
+	pruneDur := time.Since(pruneStart)
+	if maxHold > pruneDur/3 {
+		t.Errorf("the audit mutex was held %v out of the %v prune; the scan and the tail copy must run outside it", maxHold, pruneDur)
+	}
+	// The snapshots written during the prune survived the rewrite.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Count(string(data), "\n"), kept+5; got != want {
+		t.Errorf("the file holds %d entries after the prune, want %d", got, want)
+	}
+}
+
+// Threat and policy records carry the timestamp after the 36-byte uuid id;
+// the prefix window must still date them.
+func TestPruneAuditFile_ThreatShapeTimestamp(t *testing.T) {
+	old := auditTestNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	content := `{"id":"11111111-2222-3333-4444-555555555555","timestamp":"` + old +
+		`","level":"critical","category":"network","title":"reverse shell"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneAuditFile(path, 30*24*time.Hour, auditTestNow, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		data, _ := os.ReadFile(path)
+		t.Errorf("removed %d, want 1:\n%s", removed, data)
 	}
 }
 

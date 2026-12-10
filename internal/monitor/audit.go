@@ -2,10 +2,12 @@ package monitor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -92,26 +94,73 @@ func (a *AuditLog) Close() error {
 	return nil
 }
 
-// Prune removes entries older than olderThan from the audit log file (see
-// PruneAuditFile) and reopens it for appending. It is safe against concurrent
-// WriteSnapshot/WriteThreat calls: they hold the same mutex.
+// Prune removes entries older than olderThan from the audit log file and
+// reopens it for appending. The scan and the copy of the kept tail run
+// outside the audit mutex so a poll-loop write is never queued behind them:
+// the mutex is held only for the entries appended during the copy, the
+// rename and the reopen. Safe against concurrent WriteSnapshot/WriteThreat:
+// they hold the same mutex.
 func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) (int, error) {
+	src, err := os.Open(a.path)
+	if err != nil {
+		return 0, fmt.Errorf("open audit log: %w", err)
+	}
+	info, err := src.Stat()
+	if err != nil {
+		src.Close()
+		return 0, fmt.Errorf("stat audit log: %w", err)
+	}
+	cut, count, err := scanAuditPrune(src, now.Add(-olderThan))
+	if err != nil || count == 0 {
+		src.Close()
+		return count, err
+	}
+	eof := info.Size()
+	tmp, err := newAuditPruneTemp(src, a.path, cut, eof)
+	src.Close()
+	if err != nil {
+		return 0, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once the rename succeeded
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
-	removed, err := PruneAuditFile(a.path, olderThan, now, false)
-	if err != nil || removed == 0 {
-		return removed, err
+	// Entries appended while the tail was copied belong after it; writers
+	// are held off from here on, so one read to the current end suffices.
+	appended, err := os.Open(a.path)
+	if err != nil {
+		tmp.Close()
+		return 0, fmt.Errorf("reopen audit log for prune: %w", err)
+	}
+	err = func() error {
+		defer appended.Close()
+		cur, err := appended.Seek(0, io.SeekEnd)
+		if err != nil || cur <= eof {
+			return err
+		}
+		if _, err := appended.Seek(eof, io.SeekStart); err != nil {
+			return err
+		}
+		_, err = io.Copy(tmp, appended)
+		return err
+	}()
+	if err != nil {
+		tmp.Close()
+		return 0, fmt.Errorf("copy entries appended during prune: %w", err)
+	}
+	if err := finishAuditPrune(tmp, tmpName, a.path, info.Mode()); err != nil {
+		return count, err
 	}
 	if err := a.file.Close(); err != nil {
-		return removed, fmt.Errorf("close audit log for prune: %w", err)
+		return count, fmt.Errorf("close audit log for prune: %w", err)
 	}
 	file, err := os.OpenFile(a.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return removed, fmt.Errorf("reopen audit log after prune: %w", err)
+		return count, fmt.Errorf("reopen audit log after prune: %w", err)
 	}
 	a.file = file
-	return removed, nil
+	return count, nil
 }
 
 // StartPruning prunes entries older than retentionDays from log at once and
@@ -147,25 +196,25 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 	}()
 }
 
-// PruneAuditFile removes the entries of the JSONL audit log at path whose
-// "timestamp" is before now minus olderThan, rewriting the file atomically
-// (temp file plus rename). A line without a parseable "timestamp" is kept:
-// pruning never deletes what it cannot date. dryRun counts the entries
-// without touching the file. A missing file is a no-op. It returns the number
-// of entries removed.
+// PruneAuditFile removes the aged head of the JSONL audit log at path:
+// entries whose "timestamp" is before now minus olderThan, rewritten
+// atomically (temp file plus rename). Entries are appended in time order, so
+// the scan stops at the first entry inside the retention; an entry it cannot
+// date stops the scan too - pruning never deletes what it cannot date, and an
+// out-of-order old entry after the first kept one is kept as well. dryRun
+// counts the entries without touching the file. A missing file is a no-op.
+// It returns the number of entries removed.
 //
 // Callers must not prune a file another process is appending to: the rename
 // leaves that process writing to the replaced inode. A daemon prunes its own
 // log through AuditLog.Prune, which reopens the file; coi clean only prunes
 // logs whose container is stopped or gone.
 func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun bool) (int, error) {
-	removed, err := countAuditEntriesOlderThan(path, now.Add(-olderThan))
-	if err != nil || removed == 0 || dryRun {
-		return removed, err
-	}
-
 	src, err := os.Open(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
 		return 0, fmt.Errorf("open audit log: %w", err)
 	}
 	defer src.Close()
@@ -173,100 +222,122 @@ func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun 
 	if err != nil {
 		return 0, fmt.Errorf("stat audit log: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".prune-*")
+	cut, count, err := scanAuditPrune(src, now.Add(-olderThan))
+	if err != nil || count == 0 || dryRun {
+		return count, err
+	}
+	tmp, err := newAuditPruneTemp(src, path, cut, info.Size())
 	if err != nil {
-		return 0, fmt.Errorf("create audit log prune temp: %w", err)
+		return 0, err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once the rename succeeded
-
-	cutoff := now.Add(-olderThan)
-	if err := keepAuditLines(src, tmp, cutoff); err != nil {
-		tmp.Close()
+	if err := finishAuditPrune(tmp, tmpName, path, info.Mode()); err != nil {
 		return 0, err
+	}
+	return count, nil
+}
+
+// scanAuditPrune finds where the kept tail of an audit log starts: it reads
+// from the beginning until the first entry that is not older than cutoff and
+// returns the byte offset of that entry and how many entries precede it.
+// Entries are appended in time order, so everything before the offset is
+// aged and everything from it on is kept; the cost is the pruned bytes, and
+// a log with nothing aged costs one line. It reads with a bufio.Reader, not
+// a Scanner: a monitor snapshot lists every process's command line and can
+// exceed any fixed token limit.
+func scanAuditPrune(r io.Reader, cutoff time.Time) (cut int64, count int, err error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) > 0 {
+			if !auditLineOlderThan(line, cutoff) {
+				return cut, count, nil
+			}
+			cut += int64(len(line))
+			count++
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				return 0, 0, fmt.Errorf("scan audit log: %w", rerr)
+			}
+			return cut, count, nil
+		}
+	}
+}
+
+// newAuditPruneTemp creates the prune temp file beside path, copies the kept
+// tail [cut, eof) into it and syncs it: the expensive part of a prune runs
+// outside the audit mutex, and finishAuditPrune only has to flush the few
+// entries appended since. The caller keeps the handle open to append those.
+func newAuditPruneTemp(src *os.File, path string, cut, eof int64) (*os.File, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".prune-*")
+	if err != nil {
+		return nil, fmt.Errorf("create audit log prune temp: %w", err)
+	}
+	if _, err := src.Seek(cut, io.SeekStart); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("seek audit log: %w", err)
+	}
+	if _, err := io.CopyN(tmp, src, eof-cut); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("copy audit log tail: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return 0, fmt.Errorf("sync audit log prune temp: %w", err)
+		return nil, fmt.Errorf("sync audit log prune temp: %w", err)
 	}
-	if err := tmp.Chmod(info.Mode()); err != nil {
+	return tmp, nil
+}
+
+// finishAuditPrune flushes what newAuditPruneTemp did not hold yet (the
+// entries appended while the tail was copied), gives the temp file the log's
+// mode and renames it over path.
+func finishAuditPrune(tmp *os.File, tmpName, path string, mode fs.FileMode) error {
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return 0, fmt.Errorf("chmod audit log prune temp: %w", err)
+		return fmt.Errorf("sync audit log prune temp: %w", err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return fmt.Errorf("chmod audit log prune temp: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return 0, fmt.Errorf("close audit log prune temp: %w", err)
+		return fmt.Errorf("close audit log prune temp: %w", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		return 0, fmt.Errorf("replace audit log: %w", err)
+		return fmt.Errorf("replace audit log: %w", err)
 	}
-	return removed, nil
+	return nil
 }
 
-// countAuditEntriesOlderThan counts the lines of the audit log at path whose
-// timestamp is before cutoff. A missing file counts as empty.
-func countAuditEntriesOlderThan(path string, cutoff time.Time) (int, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("open audit log: %w", err)
-	}
-	defer f.Close()
+// auditTimestampKey is the JSON key every audit writer emits near the front
+// of a line, and auditTimestampLimit bounds the prefix search for it:
+// monitor.MonitorSnapshot has the field first, and monitor.ThreatEvent and
+// policyaudit.Record after the 36-byte uuid id - always inside the window,
+// so the search can never date a line from a nested field.
+const (
+	auditTimestampKey   = `"timestamp":"`
+	auditTimestampLimit = 64
+)
 
-	removed := 0
-	scanAuditLines(f, func(line []byte) {
-		if auditLineOlderThan(line, cutoff) {
-			removed++
-		}
-	})
-	return removed, nil
-}
-
-// keepAuditLines copies every line of src that is not older than cutoff to
-// dst, preserving the lines verbatim (including a missing final newline).
-func keepAuditLines(src io.Reader, dst io.Writer, cutoff time.Time) error {
-	var writeErr error
-	scanAuditLines(src, func(line []byte) {
-		if writeErr != nil {
-			return
-		}
-		if !auditLineOlderThan(line, cutoff) {
-			if _, err := dst.Write(line); err != nil {
-				writeErr = fmt.Errorf("write audit log prune temp: %w", err)
-			}
-		}
-	})
-	return writeErr
-}
-
-// scanAuditLines calls fn for every line of r, newline included. It reads
-// with a bufio.Reader, not a Scanner: a monitor snapshot lists every
-// process's command line and can exceed any fixed token limit.
-func scanAuditLines(r io.Reader, fn func(line []byte)) {
-	br := bufio.NewReaderSize(r, 64*1024)
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			fn(line)
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// auditLineOlderThan reports whether the JSONL record's "timestamp" is before
-// cutoff. A line that is not a JSON object with a parseable RFC3339
-// "timestamp" is never older than anything: it is kept.
+// auditLineOlderThan reports whether the record's top-level "timestamp" is
+// before cutoff. The value is read from the line's prefix instead of a full
+// json.Unmarshal: a snapshot line is ~9 KB and the prune scan must not pay
+// for parsing the lines it skips. A line without a parseable timestamp is
+// never older than anything: it stops the scan and is kept.
 func auditLineOlderThan(line []byte, cutoff time.Time) bool {
-	var rec struct {
-		Timestamp string `json:"timestamp"`
-	}
-	if err := json.Unmarshal(line, &rec); err != nil || rec.Timestamp == "" {
+	limit := min(len(line), auditTimestampLimit)
+	i := bytes.Index(line[:limit], []byte(auditTimestampKey))
+	if i < 0 {
 		return false
 	}
-	ts, err := time.Parse(time.RFC3339, rec.Timestamp)
+	rest := line[i+len(auditTimestampKey):]
+	j := bytes.IndexByte(rest, '"')
+	if j < 0 {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, string(rest[:j]))
 	if err != nil {
 		return false
 	}
