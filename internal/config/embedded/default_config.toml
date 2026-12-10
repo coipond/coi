@@ -148,6 +148,9 @@ max_duration = ""
 max_processes = 10000
 auto_stop = true
 stop_graceful = true
+# An attached coi shell stopped at max_duration starts again with the
+# session resumed (persistent: same container restarted; ephemeral: new one).
+restart_on_max_duration = false
 
 [monitoring]
 enabled = false
