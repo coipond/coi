@@ -30,22 +30,31 @@ type Daemon struct {
 	running     bool
 }
 
-// StartDaemon starts the nftables network monitor
-func StartDaemon(ctx context.Context, cfg Config) (*Daemon, error) {
-	// Create audit log
+// startAuditLog opens the nft monitor's audit log and bounds it: prune aged
+// entries at start and daily after (same mechanism as the security
+// monitor's). Pruning stops when ctx ends. Separate from StartDaemon so it
+// is testable without nftables.
+func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
 	auditLog, err := monitor.NewAuditLog(cfg.AuditLogPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
+	}
+	auditLog.StartPruning(ctx, cfg.AuditLogRetentionDays, cfg.OnError)
+	return auditLog, nil
+}
+
+// StartDaemon starts the nftables network monitor
+func StartDaemon(ctx context.Context, cfg Config) (*Daemon, error) {
+	// Create audit log
+	auditLog, err := startAuditLog(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	responder := newResponder(cfg, auditLog)
 
 	// Create daemon context
 	daemonCtx, cancel := context.WithCancel(ctx)
-
-	// Bound the audit log: prune aged entries at start and daily after
-	// (same mechanism as the security monitor's).
-	auditLog.StartPruning(daemonCtx, cfg.AuditLogRetentionDays, cfg.OnError)
 
 	daemon := &Daemon{
 		config:      &cfg,

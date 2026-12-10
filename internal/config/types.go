@@ -1156,7 +1156,7 @@ type MonitoringConfig struct {
 	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert
 	ProcessCountThreshold     int                 `toml:"process_count_threshold"`      // Max processes before fork-bomb alert (0 = disabled)
 	ProcessSpawnRateThreshold *int                `toml:"process_spawn_rate_threshold"` // Max processes spawned per poll interval (0 = disabled, nil = inherit default)
-	AuditLogRetentionDays     int                 `toml:"audit_log_retention_days"`     // Days to keep audit log entries; older ones are pruned (default 30)
+	AuditLogRetentionDays     *int                `toml:"audit_log_retention_days"`     // Days to keep audit log entries; older ones are pruned. 0 = keep everything (pruning off); nil = inherit (the shipped default profile sets 30)
 	ForensicsOnKill           *bool               `toml:"forensics_on_kill"`            // Copy the container for forensics before an auto-kill deletes it (opt-in; default: false)
 	ReverseShellOneLiners     *string             `toml:"reverse_shell_one_liners"`     // Severity for interpreter one-liner reverse-shell matches (python -c, perl -e, ...): "critical" (default, auto-kill), "warn" (audit only), or "off" (do not flag). #842
 	RejectedBurstThreshold    int                 `toml:"rejected_burst_threshold"`     // Firewall-rejected attempts are WARNING; to this many distinct destinations within rejected_burst_window_sec, HIGH (default 10)

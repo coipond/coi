@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -152,8 +153,8 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	// Prune aged audit-log entries (same [monitoring] retention the
 	// monitors enforce for live containers).
 	if cleanStoppedStep {
-		retentionDays := a.cfg.Monitoring.AuditLogRetentionDays
-		pruned, err := pruneAuditLogs(retentionDays, containers, cleanDryRun)
+		retentionDays := config.IntVal(a.cfg.Monitoring.AuditLogRetentionDays)
+		pruned, err := pruneAuditLogs(retentionDays, cleanDryRun)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: audit log pruning failed: %v\n", err)
 		} else if pruned > 0 {
@@ -335,12 +336,14 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 }
 
 // pruneAuditLogs prunes entries older than retentionDays from the host-side
-// audit logs (~/.coi/audit/*.jsonl), skipping the logs of containers that are
-// not stopped: their monitor daemon holds the file open and prunes it itself,
-// and pruning a file another process appends to would orphan those writes.
-// retentionDays <= 0 keeps everything. dryRun counts without rewriting.
-// Returns the number of entries pruned.
-func pruneAuditLogs(retentionDays int, containers []ContainerInfo, dryRun bool) (int, error) {
+// audit logs (~/.coi/audit/*.jsonl). A log whose lock is held is skipped: its
+// monitor daemon is appending to it and prunes it itself, and pruning a file
+// another process appends to would orphan those writes. The lock, not the
+// container listing, decides what is live: the listing is scoped to the
+// current [incus] project and prefix, while ~/.coi/audit holds the logs of
+// every project. retentionDays <= 0 keeps everything. dryRun counts without
+// rewriting. Returns the number of entries pruned.
+func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
 	if retentionDays <= 0 {
 		return 0, nil
 	}
@@ -356,12 +359,9 @@ func pruneAuditLogs(retentionDays int, containers []ContainerInfo, dryRun bool) 
 		}
 		return 0, err
 	}
-	live := make(map[string]bool, len(containers))
-	for _, c := range containers {
-		if !container.StatusIsStopped(c.Status) {
-			live[c.Name] = true
-		}
-	}
+	// A process killed mid-prune leaves its temp file; nothing else removes
+	// it (the sweep here also covers logs whose container is long gone).
+	monitor.RemoveStaleAuditPruneTemps(dir)
 	olderThan := time.Duration(retentionDays) * 24 * time.Hour
 	pruned := 0
 	for _, e := range entries {
@@ -369,14 +369,16 @@ func pruneAuditLogs(retentionDays int, containers []ContainerInfo, dryRun bool) 
 		if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
 			continue
 		}
-		// Files are "<container>.jsonl" and the nft monitor's
-		// "<container>-nft.jsonl"; container names end in a slot number, so
-		// stripping the suffix cannot point at a different container.
-		owner := strings.TrimSuffix(strings.TrimSuffix(name, ".jsonl"), "-nft")
-		if live[owner] {
+		path := filepath.Join(dir, name)
+		lock, err := monitor.TryLockAuditLog(path)
+		if err != nil {
+			if !errors.Is(err, monitor.ErrAuditLogBusy) {
+				fmt.Fprintf(os.Stderr, "Warning: failed to lock %s: %v\n", name, err)
+			}
 			continue
 		}
-		n, err := monitor.PruneAuditFile(filepath.Join(dir, name), olderThan, cleanNow(), dryRun)
+		n, err := monitor.PruneAuditFile(path, olderThan, cleanNow(), dryRun)
+		lock.Close()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to prune %s: %v\n", name, err)
 			continue

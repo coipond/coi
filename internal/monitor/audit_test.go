@@ -3,6 +3,7 @@ package monitor
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -321,6 +322,99 @@ func TestAuditLogStartPruning(t *testing.T) {
 			t.Fatal("retention 0 pruned the log")
 		}
 	})
+
+	// The daily pass is what bounds a long-running container's log: entries
+	// that age past the retention while the daemon runs must go even though
+	// the start prune found nothing to do.
+	t.Run("re-prunes entries aged after the start pass", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "c1.jsonl")
+		a, err := NewAuditLog(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		a.StartPruning(t.Context(), 30, nil)
+		time.Sleep(100 * time.Millisecond) // let the start pass run (nothing aged)
+
+		aged := time.Now().Add(-31 * 24 * time.Hour)
+		if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: aged, ContainerName: "c1"}); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			data, _ := os.ReadFile(path)
+			if len(data) == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("the periodic pass did not prune the entry that aged after the start pass")
+	})
+}
+
+func TestAuditLogLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryLockAuditLog(path); !errors.Is(err, ErrAuditLogBusy) {
+		t.Errorf("TryLockAuditLog on a held log: got %v, want ErrAuditLogBusy", err)
+	}
+	// A second daemon must not open the log either: it would write to a file
+	// whose first owner is still appending.
+	origWait := auditLockWait
+	auditLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { auditLockWait = origWait })
+	if _, err := NewAuditLog(path); !errors.Is(err, ErrAuditLogBusy) {
+		t.Errorf("NewAuditLog on a held log: got %v, want ErrAuditLogBusy", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := TryLockAuditLog(path)
+	if err != nil {
+		t.Errorf("TryLockAuditLog after Close: %v", err)
+	} else {
+		lock.Close()
+	}
+}
+
+// A process killed mid-prune leaves its temp file; the next prune sweeps the
+// stale ones and leaves a live prune's young temp alone.
+func TestPruneRemovesStalePruneTemps(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
+	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	if err := os.WriteFile(path, []byte(auditRecord(old, "old")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, ".c1.jsonl.prune-9")
+	young := filepath.Join(dir, ".c2.jsonl.prune-8")
+	for _, p := range []string{stale, young} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	when := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, when, when); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Prune(30*24*time.Hour, auditTestNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("the stale prune temp survived: %v", err)
+	}
+	if _, err := os.Stat(young); err != nil {
+		t.Errorf("a young prune temp was removed: %v", err)
+	}
 }
 
 // A daemon prunes its audit log when it starts, so a persistent container's

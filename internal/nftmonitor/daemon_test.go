@@ -20,6 +20,34 @@ import (
 	"github.com/coipond/coi/internal/monitor"
 )
 
+// The nft monitor bounds its audit log the same way the security monitor
+// does: aged entries go when the daemon's audit log starts, and the daily
+// pass keeps a long-running container's log bounded.
+func TestStartAuditLogPrunesAgedEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := startAuditLog(t.Context(), Config{AuditLogPath: path, AuditLogRetentionDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(path)
+		if len(data) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the nft monitor did not prune the aged audit entry at start")
+}
+
 // TestDaemonErrorsRouteToOnError verifies that daemon errors are routed
 // through the OnError callback rather than printed directly to stdout via
 // fmt.Printf. Direct stdout writes corrupt the TUI.

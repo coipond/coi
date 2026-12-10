@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,6 +154,81 @@ func TestCopyHostAuditLines_FinalLineWithoutNewline(t *testing.T) {
 
 // `coi audit --file <path> --follow` stops on Ctrl+C or SIGTERM: the follow
 // loop returns nil once ctx is done, also while it waits for new data.
+// A prune replaces the log with a rename; a `coi audit --follow` still
+// running must notice and follow the new file, not sit on the replaced inode
+// and go silent.
+func TestHostAuditTail_FollowReopensAfterPrune(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "coi-test.jsonl")
+	if err := os.WriteFile(path, []byte(`{"timestamp":"before","title":"BEFORE"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var out bytes.Buffer
+	w := writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.Write(p)
+	})
+	has := func(s string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(out.String(), s)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- HostAuditTail(ctx, path, true, "", "", w) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !has("BEFORE") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !has("BEFORE") {
+		t.Fatal("the follower never printed the pre-prune record")
+	}
+
+	// The prune's rename: a rewritten file (aged head dropped) moved over the
+	// path, then the daemon appends to it again.
+	tmp := filepath.Join(dir, "pruned.jsonl")
+	if err := os.WriteFile(tmp, []byte(`{"timestamp":"before","title":"BEFORE"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`{"timestamp":"after","title":"AFTER"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	deadline = time.Now().Add(5 * time.Second)
+	for !has("AFTER") && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !has("AFTER") {
+		t.Fatalf("the follower stayed on the replaced inode and missed the post-prune record: %q", out.String())
+	}
+	if strings.Count(out.String(), "BEFORE") != 1 {
+		t.Errorf("the pre-prune record was re-emitted after the reopen: %q", out.String())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("HostAuditTail after cancel: %v", err)
+	}
+}
+
+// writerFunc adapts a function to io.Writer.
+type writerFunc func(p []byte) (int, error)
+
+func (fn writerFunc) Write(p []byte) (int, error) { return fn(p) }
+
 func TestHostAuditTail_FollowStopsOnCancel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "coi-test.jsonl")
 	if err := os.WriteFile(path, []byte(`{"id":"threat-1"}`+"\n"), 0o644); err != nil {

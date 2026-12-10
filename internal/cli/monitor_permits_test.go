@@ -423,12 +423,19 @@ func TestMonitorDaemonConfig_PermitsReady(t *testing.T) {
 }
 
 // The security monitor gets [monitoring] audit_log_retention_days; the
-// shipped default is 30 days.
+// shipped default is 30 days and an explicit 0 turns pruning off.
 func TestMonitorDaemonConfig_AuditLogRetention(t *testing.T) {
-	cfg := &config.Config{Monitoring: config.MonitoringConfig{AuditLogRetentionDays: 7}}
+	seven := 7
+	zero := 0
+	cfg := &config.Config{Monitoring: config.MonitoringConfig{AuditLogRetentionDays: &seven}}
 	got := monitorDaemonConfig(cfg, "c1", "/ws", "/tmp/c1.jsonl", nil, nil, nil, nil)
 	if got.AuditLogRetentionDays != 7 {
 		t.Errorf("AuditLogRetentionDays %d, want 7", got.AuditLogRetentionDays)
+	}
+	cfg = &config.Config{Monitoring: config.MonitoringConfig{AuditLogRetentionDays: &zero}}
+	got = monitorDaemonConfig(cfg, "c1", "/ws", "/tmp/c1.jsonl", nil, nil, nil, nil)
+	if got.AuditLogRetentionDays != 0 {
+		t.Errorf("explicit 0 must reach the daemon as 0 (keep everything), got %d", got.AuditLogRetentionDays)
 	}
 	def := monitorDaemonConfig(config.GetDefaultConfig(), "c1", "/ws", "/tmp/c1.jsonl", nil, nil, nil, nil)
 	if def.AuditLogRetentionDays != 30 {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/monitor"
 )
 
 // cleanListJSON is an `incus list --format=json` fixture; cleanFixedNow is
@@ -493,8 +494,10 @@ func TestProfileInfo_PrintsClean(t *testing.T) {
 }
 
 // coi clean prunes aged audit-log entries of stopped and gone containers and
-// leaves the logs of running and frozen ones alone: their monitor daemon
-// holds the file open and prunes it itself.
+// leaves a log whose lock is held alone: its monitor daemon holds that lock
+// for its whole life and prunes the log itself. The lock, not the container
+// listing, decides what is live - the listing only covers the current
+// project and prefix, while ~/.coi/audit holds every project's logs.
 func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
 	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
 	fakeCleanIncus(t)
@@ -518,6 +521,14 @@ func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(audit, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The live containers' daemons: an open AuditLog holds the lock.
+	for _, name := range []string{"coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+		a, err := monitor.NewAuditLog(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
 	}
 
 	out := captureOutput(t, &os.Stdout, func() {
@@ -548,6 +559,80 @@ func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
 	}
 	if !strings.Contains(out, "Pruned 3 audit log entries older than 30 day(s)") {
 		t.Errorf("output lacks the prune line:\n%s", out)
+	}
+}
+
+// A running container in another Incus project or under another prefix is
+// absent from coi clean's listing; its log must still be left alone, which
+// the lock decides (the listing cannot).
+func TestPruneAuditLogs_LockedLogSkipped(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "other-project-abc-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := monitor.NewAuditLog(path) // stands in for the unlisted daemon
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	n, err := pruneAuditLogs(30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d entries from a locked log, want 0", n)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != content {
+		t.Errorf("the locked log was rewritten:\n%s", data)
+	}
+	// A write the held-open log makes after clean's pass survives: the file
+	// was never replaced under it.
+	if err := a.WriteThreat(monitor.ThreatEvent{Timestamp: cleanFixedNow, Title: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	if !strings.Contains(string(data), "after") {
+		t.Errorf("write to the held-open log did not land:\n%s", data)
+	}
+}
+
+// A process killed mid-prune leaves its temp file; the next coi clean sweeps
+// stale ones (a live prune's temp is far younger than the cutoff).
+func TestPruneAuditLogs_RemovesStalePruneTemps(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(audit, ".coi-gone-1.jsonl.prune-123")
+	fresh := filepath.Join(audit, ".coi-live-1.jsonl.prune-456")
+	for _, p := range []string{stale, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pruneAuditLogs(30, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("the stale prune temp survived: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("a young prune temp was removed: %v", err)
 	}
 }
 
@@ -598,7 +683,7 @@ func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := pruneAuditLogs(0, nil, false)
+	n, err := pruneAuditLogs(0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

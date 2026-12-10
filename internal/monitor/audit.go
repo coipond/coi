@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -19,14 +21,100 @@ import (
 // file. A package var so tests shorten it.
 var auditPruneInterval = 24 * time.Hour
 
-// AuditLog manages persistent logging of monitoring events
-type AuditLog struct {
-	path string
-	file *os.File
-	mu   sync.Mutex
+// auditPruneTempStale is how old a prune temp file must be before a later
+// prune sweeps it. A live prune of even a 30-day log copies for well under a
+// minute; anything older is the corpse of a process that died mid-prune.
+// A package var so tests shorten it.
+var auditPruneTempStale = time.Hour
+
+// auditLockWait bounds how long NewAuditLog waits for an audit log held by
+// another process (a running monitor, or a coi clean pruning the file).
+// auditLockRetry is the pause between attempts. Package vars so tests
+// shorten them.
+var (
+	auditLockWait  = 30 * time.Second
+	auditLockRetry = 100 * time.Millisecond
+)
+
+// ErrAuditLogBusy reports that another process holds an audit log: its
+// monitor daemon is appending to it, or a prune is rewriting it.
+var ErrAuditLogBusy = errors.New("audit log in use by another process")
+
+// auditLockPath is the sidecar lock file guarding path. A daemon holds an
+// advisory flock on it for its whole life: the audit log itself gets replaced
+// by renames during a prune, so the lock must live on a file that never
+// moves. coi clean skips every log whose lock it cannot take, which covers
+// containers its own listing does not see (another Incus project, another
+// prefix).
+func auditLockPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
 }
 
-// NewAuditLog creates a new audit log
+// TryLockAuditLog takes the advisory lock guarding the audit log at path,
+// without waiting. It returns ErrAuditLogBusy (wrapped) if another process
+// holds it. Close the returned file to release the lock.
+func TryLockAuditLog(path string) (*os.File, error) {
+	f, err := os.OpenFile(auditLockPath(path), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open audit log lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%w: %s", ErrAuditLogBusy, path)
+		}
+		return nil, fmt.Errorf("lock audit log: %w", err)
+	}
+	return f, nil
+}
+
+// lockAuditLog waits up to auditLockWait for the log at path to be free.
+func lockAuditLog(path string) (*os.File, error) {
+	deadline := time.Now().Add(auditLockWait)
+	for {
+		f, err := TryLockAuditLog(path)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, ErrAuditLogBusy) || time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(auditLockRetry)
+	}
+}
+
+// RemoveStaleAuditPruneTemps deletes prune temp files (see
+// newAuditPruneTemp) in dir that have not been touched for
+// auditPruneTempStale: a process killed mid-prune leaves one behind, and
+// nothing else ever removes it. It returns how many it removed.
+func RemoveStaleAuditPruneTemps(dir string) int {
+	matches, err := filepath.Glob(filepath.Join(dir, ".*.prune-*"))
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, m := range matches {
+		info, err := os.Stat(m)
+		if err != nil || time.Since(info.ModTime()) < auditPruneTempStale {
+			continue
+		}
+		if os.Remove(m) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// AuditLog manages persistent logging of monitoring events
+type AuditLog struct {
+	path     string
+	file     *os.File
+	lockFile *os.File // flock held for the AuditLog's life; see auditLockPath
+	mu       sync.Mutex
+}
+
+// NewAuditLog creates a new audit log. It waits for the log not to be held
+// by another process (a running monitor or a prune) before opening it.
 func NewAuditLog(path string) (*AuditLog, error) {
 	// Ensure directory exists
 	dir := filepath.Dir(path)
@@ -34,15 +122,22 @@ func NewAuditLog(path string) (*AuditLog, error) {
 		return nil, fmt.Errorf("failed to create audit log directory: %w", err)
 	}
 
+	lockFile, err := lockAuditLog(path)
+	if err != nil {
+		return nil, err
+	}
+
 	// Open log file in append mode
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
+		lockFile.Close()
 		return nil, fmt.Errorf("failed to open audit log: %w", err)
 	}
 
 	return &AuditLog{
-		path: path,
-		file: file,
+		path:     path,
+		file:     file,
+		lockFile: lockFile,
 	}, nil
 }
 
@@ -82,16 +177,21 @@ func (a *AuditLog) WriteThreat(threat ThreatEvent) error {
 	return a.file.Sync()
 }
 
-// Close closes the audit log file
+// Close closes the audit log file and releases its lock
 func (a *AuditLog) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	var err error
 	if a.file != nil {
-		return a.file.Close()
+		err = a.file.Close()
 	}
-
-	return nil
+	if a.lockFile != nil {
+		if lerr := a.lockFile.Close(); err == nil {
+			err = lerr
+		}
+	}
+	return err
 }
 
 // Prune removes entries older than olderThan from the audit log file and
@@ -101,6 +201,7 @@ func (a *AuditLog) Close() error {
 // rename and the reopen. Safe against concurrent WriteSnapshot/WriteThreat:
 // they hold the same mutex.
 func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) (int, error) {
+	RemoveStaleAuditPruneTemps(filepath.Dir(a.path))
 	src, err := os.Open(a.path)
 	if err != nil {
 		return 0, fmt.Errorf("open audit log: %w", err)
@@ -178,6 +279,12 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 		}
 	}
 	go func() {
+		// A teardown that cancels ctx before the first pass must not start a
+		// prune it cannot finish: a killed tail copy leaves a temp file
+		// behind (RemoveStaleAuditPruneTemps is the backstop).
+		if ctx.Err() != nil {
+			return
+		}
 		if _, err := a.Prune(olderThan, time.Now()); err != nil {
 			warn(err)
 		}
@@ -207,9 +314,11 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 //
 // Callers must not prune a file another process is appending to: the rename
 // leaves that process writing to the replaced inode. A daemon prunes its own
-// log through AuditLog.Prune, which reopens the file; coi clean only prunes
-// logs whose container is stopped or gone.
+// log through AuditLog.Prune, which reopens the file; a caller of
+// PruneAuditFile must hold the log's lock (TryLockAuditLog) for the whole
+// prune, which is what tells it the log is not live.
 func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun bool) (int, error) {
+	RemoveStaleAuditPruneTemps(filepath.Dir(path))
 	src, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
