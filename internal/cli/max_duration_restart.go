@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,9 +53,9 @@ func restartShellSession(s *shellState) error {
 
 // restartArgs is argv with --resume=<sessionID> and --slot=<slot> added
 // after the caller's own flags (the last value of a flag wins) and before a
-// "--", which would make them positional.
+// "--", which would make them positional. Earlier --resume= and --slot=
+// entries are dropped, so argv keeps its size over repeated restarts.
 func restartArgs(argv []string, sessionID string, slot int) []string {
-	extra := []string{"--resume=" + sessionID, "--slot=" + strconv.Itoa(slot)}
 	end := len(argv)
 	for i, arg := range argv {
 		if i > 0 && arg == "--" {
@@ -62,8 +63,13 @@ func restartArgs(argv []string, sessionID string, slot int) []string {
 			break
 		}
 	}
-	out := make([]string, 0, len(argv)+len(extra))
-	out = append(out, argv[:end]...)
-	out = append(out, extra...)
+	out := make([]string, 0, len(argv)+2)
+	for i, arg := range argv[:end] {
+		if i > 0 && (strings.HasPrefix(arg, "--resume=") || strings.HasPrefix(arg, "--slot=")) {
+			continue
+		}
+		out = append(out, arg)
+	}
+	out = append(out, "--resume="+sessionID, "--slot="+strconv.Itoa(slot))
 	return append(out, argv[end:]...)
 }

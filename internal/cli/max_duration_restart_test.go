@@ -84,6 +84,16 @@ func TestRestartArgs(t *testing.T) {
 			[]string{"coi", "shell", "--slot", "1", "--profile", "p", "--resume=sess-1", "--slot=3"},
 		},
 		{
+			"replaces an earlier restart's flags",
+			[]string{"coi", "shell", "--resume=old", "--slot=1", "--profile", "p"},
+			[]string{"coi", "shell", "--profile", "p", "--resume=sess-1", "--slot=3"},
+		},
+		{
+			"keeps --resume= after --",
+			[]string{"coi", "shell", "--", "--resume=x"},
+			[]string{"coi", "shell", "--resume=sess-1", "--slot=3", "--", "--resume=x"},
+		},
+		{
 			"before --",
 			[]string{"coi", "shell", "--", "x"},
 			[]string{"coi", "shell", "--resume=sess-1", "--slot=3", "--", "x"},
@@ -94,6 +104,17 @@ func TestRestartArgs(t *testing.T) {
 				t.Errorf("restartArgs = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Repeated restarts re-exec with the previous restart's argv: it must not
+// grow.
+func TestRestartArgs_StableOverRestarts(t *testing.T) {
+	argv := []string{"coi", "shell", "--profile", "p"}
+	once := restartArgs(argv, "sess-1", 3)
+	twice := restartArgs(once, "sess-1", 3)
+	if !reflect.DeepEqual(once, twice) {
+		t.Errorf("second restart argv = %q, want %q", twice, once)
 	}
 }
 
