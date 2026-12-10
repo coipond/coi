@@ -122,6 +122,42 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	}
 }
 
+// On a reused container phaseFilterTrusted warns that dropped mounts stay
+// attached and records them as applied, and the launch gets only the trusted
+// sockets.
+func TestPhaseFilterTrusted_ReusedContainer(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	src := filepath.Join(ws, ".coi", "config.toml")
+	var logged []string
+	st := &setupState{
+		skipLaunch: true,
+		opts: SetupOptions{
+			WorkspacePath: ws,
+			Logger:        func(msg string) { logged = append(logged, msg) },
+			MountConfig:   &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: src}}},
+			Network: NetworkOptions{
+				Sockets: &SocketConfig{Sockets: []SocketEntry{{HostPath: "/run/x.sock", ContainerPath: "/x.sock", Untrusted: true, SourcePath: src}}},
+			},
+		},
+		result: &SetupResult{ContainerName: "coi-test-2"},
+	}
+	if _, err := st.phaseFilterTrusted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRecord(policyRecords(t, home, "coi-test-2"), policyaudit.PointTrustGate, policyaudit.ActionApplied, "/etc -> /mnt/etc") {
+		t.Errorf("kept mount not recorded as applied")
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "remain attached") {
+		t.Errorf("warnings = %q, want the remain-attached warning first", logged)
+	}
+	if st.opts.Network.Sockets == nil || len(st.opts.Network.Sockets.Sockets) != 0 {
+		t.Errorf("sockets = %+v, want the untrusted socket dropped", st.opts.Network.Sockets)
+	}
+}
+
 // A refused protected path comes back as a ProtectWarningsError entry, so the
 // caller can record it.
 func TestSetupSecurityMounts_RefusedPathInProtectWarningsError(t *testing.T) {
