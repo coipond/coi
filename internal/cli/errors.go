@@ -13,11 +13,12 @@ import (
 // CLI map typed errors to a deliberate, documented status instead of collapsing
 // every failure to 1.
 const (
-	ExitGeneric           = 1 // unclassified failure
-	ExitUsage             = 2 // bad flags/arguments/format
-	ExitIncusUnavailable  = 3 // incus not installed or daemon unreachable
-	ExitContainerNotFound = 4 // targeted container does not exist
-	ExitConfig            = 5 // configuration could not be loaded/parsed/validated
+	ExitGeneric           = 1   // unclassified failure
+	ExitUsage             = 2   // bad flags/arguments/format
+	ExitIncusUnavailable  = 3   // incus not installed or daemon unreachable
+	ExitContainerNotFound = 4   // targeted container does not exist
+	ExitConfig            = 5   // configuration could not be loaded/parsed/validated
+	ExitMaxDuration       = 124 // coi run stopped at max_duration, as timeout(1)
 )
 
 // ExitCodeError is returned by commands that need to exit with a specific

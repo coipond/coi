@@ -52,7 +52,8 @@ var containerLaunchCmd = &cobra.Command{
 		policy := app.hardeningPolicy()
 		warnDockerHardeningConflict(app.cfg)
 		mgr := container.NewManager(name)
-		if err := mgr.LaunchWithPolicy(image, ephemeral, pool, policy); err != nil {
+		preStart := func() error { return app.enableNICSecurityBeforeBoot(name) }
+		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
 			return fmt.Errorf("failed to launch container: %v", err)
 		}
 
@@ -95,9 +96,16 @@ var containerStartCmd = &cobra.Command{
 		if app.cfg != nil {
 			disableShift = app.cfg.Incus.DisableShift
 		}
-		session.ResolveStartUIDMapping(name, disableShift, func(msg string) {
+		status, listed, statusErr := container.ListedStatus(name)
+		running := statusErr != nil || listed && container.StatusIsRunning(status)
+		session.ResolveStartUIDMapping(name, running, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
 		})
+
+		stopped := listed && container.StatusIsStopped(status)
+		if err := app.reconcileNICSecurityBeforeStart(name, listed, stopped, statusErr); err != nil {
+			return err
+		}
 
 		// Recover from the #678 idmapped-mount start failure here too, rather
 		// than handing back a raw Incus error the user can't act on (#685). The
@@ -145,7 +153,7 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	}
 	netCfg := a.cfg.Network
 	if m := netCfg.Mode; m != "" && !m.IsOpen() {
-		if err := network.ApplyBootBlockRule(name); err != nil {
+		if err := network.ApplyBootIsolation(name, m); err != nil {
 			return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
 		}
 		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
@@ -166,6 +174,43 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nil
+}
+
+// enableNICSecurityBeforeBoot sets the eth0 anti-spoofing keys on a coi
+// container `coi container launch` created, before its first boot, as `coi
+// shell` does: restricted/allowlist fail closed without them, open mode warns.
+func (a *App) enableNICSecurityBeforeBoot(name string) error {
+	if a.cfg == nil || !isCoiContainerName(name) {
+		return nil
+	}
+	return session.EnableNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+	})
+}
+
+// reconcileNICSecurityBeforeStart sets the eth0 anti-spoofing keys a stopped
+// coi container lacks before `coi container start` boots it in
+// restricted/allowlist mode, and fails closed when they cannot be set. Only a
+// stopped container is changed: setting port_isolation re-plugs a live one's
+// eth0. A listed container in any other state (frozen: Incus turns the start
+// into an unfreeze) is refused when it lacks the keys. listed, stopped and
+// statusErr are the caller's read of the container's state.
+func (a *App) reconcileNICSecurityBeforeStart(name string, listed, stopped bool, statusErr error) error {
+	if a.cfg == nil || !isCoiContainerName(name) || !session.NICSecurityRequired(a.cfg.Network.Mode) {
+		return nil
+	}
+	if statusErr != nil {
+		return statusErr
+	}
+	if !listed {
+		return nil
+	}
+	if !stopped {
+		return session.RefuseMissingNICSecurity(name, a.cfg.Network.Mode, session.ContainerStartNICSecurityRemedy(name))
+	}
+	return session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+	})
 }
 
 // isCoiContainerName reports whether name follows coi's container naming.

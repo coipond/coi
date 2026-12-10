@@ -80,6 +80,9 @@ func CheckSessionsDirectory(cfg *config.Config) HealthCheck {
 		toolName = "claude"
 	}
 	toolInstance, err := tool.Get(toolName)
+	if check, ok := toolDefinitionCheck("sessions_directory", StatusFailed, err); ok {
+		return check
+	}
 	if err != nil {
 		toolInstance = tool.GetDefault()
 	}

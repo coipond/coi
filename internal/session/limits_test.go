@@ -137,6 +137,63 @@ func TestReconcileLimits_RaisedSetsOnlyChangedKeys(t *testing.T) {
 	}
 }
 
+// Every drifted instance key to set goes in one `config set`; removed keys
+// and root disk keys keep their own calls.
+func TestReconcileLimits_DriftedKeysSetInOneCall(t *testing.T) {
+	logPath := fakeLimitsIncus(t, "rl-batch", `config:
+  limits.cpu: "2"
+  limits.cpu.allowance: 50%
+  limits.memory: 2GiB
+devices:
+  root:
+    limits.read: 100MB
+    path: /
+    pool: default
+    type: disk
+`)
+	cfg := &config.LimitsConfig{}
+	cfg.CPU.Count = "4"
+	cfg.Memory.Limit = "4GiB"
+	cfg.Runtime.MaxProcesses = intPtr(500)
+	cfg.Disk.Read = "200MB"
+
+	var logged []string
+	if err := ReconcileLimits("rl-batch", "default", cfg, func(s string) { logged = append(logged, s) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"config set rl-batch limits.cpu=4 limits.memory=4GiB limits.processes=500",
+		"config unset rl-batch limits.cpu.allowance",
+		"config device set rl-batch root limits.read=200MB",
+	}
+	if got := limitWrites(t, logPath); !reflect.DeepEqual(got, want) {
+		t.Errorf("writes = %q, want %q", got, want)
+	}
+	wantLog := "Applied resource limit changes from the current config: limits.cpu, limits.cpu.allowance, limits.memory, limits.processes, root.limits.read"
+	if len(logged) != 1 || logged[0] != wantLog {
+		t.Errorf("log = %q, want %q", logged, wantLog)
+	}
+}
+
+// A failed batched set names every key it held and stops the reconcile.
+func TestReconcileLimits_BatchedSetFailure(t *testing.T) {
+	logPath := fakeLimitsIncusCases(t, "rl-batchfail", "config:\n  limits.processes: \"500\"\ndevices: {}\n", "",
+		`  *"config set "*) exit 1 ;;
+`)
+	cfg := &config.LimitsConfig{}
+	cfg.CPU.Count = "4"
+	cfg.Memory.Limit = "4GiB"
+
+	err := ReconcileLimits("rl-batchfail", "default", cfg, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "failed to reconcile limits.cpu, limits.memory:") {
+		t.Fatalf("err = %v, want a reconcile error naming limits.cpu, limits.memory", err)
+	}
+	want := []string{"config set rl-batchfail limits.cpu=4 limits.memory=4GiB"}
+	if got := limitWrites(t, logPath); !reflect.DeepEqual(got, want) {
+		t.Errorf("writes = %q, want %q", got, want)
+	}
+}
+
 func TestReconcileLimits_DiskLimitAddsInstanceRootDevice(t *testing.T) {
 	logPath := fakeLimitsIncus(t, "rl-disk", "config: {}\ndevices: {}\n")
 	cfg := &config.LimitsConfig{}

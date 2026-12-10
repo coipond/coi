@@ -37,23 +37,10 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 		return nil
 	}
 
-	var allowedCIDRs []string
-	var policy *network.AllowPolicy
-	var resolved map[string][]string
-	if a.cfg.Network.Mode == config.NetworkModeAllowlist {
-		allowedCIDRs, policy, resolved = resolveDomainsToHostCIDRs(a.cfg.Network.AllowedDomains)
-		if len(allowedCIDRs) == 0 {
-			// Both monitors read an empty list as "not allowlist mode" and switch
-			// their allowlist check off. Domains that failed to resolve at start
-			// must not do that: keep the list non-empty with an address no
-			// connection can have.
-			allowedCIDRs = []string{"255.255.255.255/32"}
-		}
-	}
-
+	allowedCIDRs, policy, resolved := monitorAllowlist(a.cfg)
 	nftEnabled := config.BoolVal(a.cfg.Monitoring.NFT.Enabled) && a.cfg.Network.SudoAllowed()
 	permitted, permitsReady, stopPermits := a.startEgressPermits(ctx, containerName)
-	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved)
+	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved, true)
 
 	if err := startMonitoringDaemon(ctx, containerName, workspacePath, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start security monitor: %v\n", err)
@@ -62,7 +49,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	if config.BoolVal(a.cfg.Monitoring.NFT.Enabled) {
 		if !nftEnabled {
 			fmt.Fprintf(os.Stderr, "NFT network monitoring skipped: [network] use_sudo = false\n")
-		} else if err := startNFTMonitoringDaemon(ctx, containerName, a.cfg, allowedCIDRs, permitted, portPermitted, log, nft); err != nil {
+		} else if err := startNFTMonitoringDaemon(ctx, containerName, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, nft); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to start NFT monitoring: %v\n", err)
 		}
 	}
@@ -90,6 +77,49 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 			}()
 		}
 		wg.Wait()
+	}
+}
+
+// monitorAllowlist resolves cfg's allowed_domains for the monitors in
+// allowlist mode: the CIDRs, the compiled policy and the per-name answers
+// (resolveDomainsToHostCIDRs). Outside allowlist mode it returns nils.
+func monitorAllowlist(cfg *config.Config) (allowedCIDRs []string, policy *network.AllowPolicy, resolved map[string][]string) {
+	if cfg.Network.Mode != config.NetworkModeAllowlist {
+		return nil, nil, nil
+	}
+	allowedCIDRs, policy, resolved = resolveDomainsToHostCIDRs(cfg.Network.AllowedDomains)
+	if len(allowedCIDRs) == 0 {
+		// Both monitors read an empty list as "not allowlist mode" and switch
+		// their allowlist check off. Domains that failed to resolve at start
+		// must not do that: keep the list non-empty with an address no
+		// connection can have.
+		allowedCIDRs = []string{"255.255.255.255/32"}
+	}
+	return allowedCIDRs, policy, resolved
+}
+
+// allowlistCIDRsProvider returns the security monitor's live allowlist: in
+// allowlist mode it reads the container's nft allowlist sets on every
+// collection, so the monitor checks against what the firewall enforces even
+// as a rotating frontend's addresses change. A drifted static list would flag
+// permitted traffic and, under auto_pause_on_high, pause the container. nil
+// outside allowlist mode or when getIP finds no IP for the container; a
+// failed read returns nil, and the collector then falls back to its static
+// CIDRs.
+func allowlistCIDRsProvider(cfg *config.Config, containerName string, getIP func(string) (string, error)) func() []string {
+	if cfg.Network.Mode != config.NetworkModeAllowlist {
+		return nil
+	}
+	ip, err := getIP(containerName)
+	if err != nil || ip == "" {
+		return nil
+	}
+	return func() []string {
+		cidrs, err := network.CurrentAllowlistCIDRs(ip)
+		if err != nil {
+			return nil
+		}
+		return cidrs
 	}
 }
 
@@ -130,11 +160,20 @@ func (a *App) newEgressPermits(containerName string, getIP func(string) (string,
 }
 
 // startExplicitPortPermits returns the check both monitors share for "did the
-// user permit this exact host:port?" (network.ExplicitPortPermits), refreshed
-// in the background until the returned stop is called.
-func startExplicitPortPermits(ctx context.Context, containerName string, hosts []config.HostEntry, policy *network.AllowPolicy, resolved map[string][]string) (func(proto, ip string, port int) bool, func()) {
+// user permit this exact host:port?" (network.ExplicitPortPermits). With
+// watch it is refreshed in the background until the returned stop is called;
+// without, it is read once now, for a one-shot collection.
+func startExplicitPortPermits(ctx context.Context, containerName string, hosts []config.HostEntry, policy *network.AllowPolicy, resolved map[string][]string, watch bool) (func(proto, ip string, port int) bool, func()) {
 	permits := network.NewExplicitPortPermits(containerName, hosts, policy, resolved)
+	if !watch {
+		permits.Refresh()
+		return permits.Permits, func() {}
+	}
 	pctx, cancel := context.WithCancel(ctx)
-	permits.Start(pctx, 5*time.Second)
+	permits.Start(pctx, explicitPortPermitsRefresh)
 	return permits.Permits, cancel
 }
+
+// explicitPortPermitsRefresh is how often startExplicitPortPermits re-reads
+// the firewall's name addresses in watch mode. Same-package tests shorten it.
+var explicitPortPermitsRefresh = 5 * time.Second

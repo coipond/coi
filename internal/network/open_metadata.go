@@ -13,7 +13,8 @@ import (
 // does not use SetupForContainer and its Teardown, which cost about 160 ms
 // there: it only installs open mode's rules and removes a stale holder's.
 type OpenMetadataBlock struct {
-	ip string
+	ip   string
+	name string
 }
 
 // ApplyOpenMetadataBlock installs open mode's rules with the metadata reject
@@ -32,7 +33,12 @@ func ApplyOpenMetadataBlock(cfg *config.NetworkConfig, containerName string) (*O
 	if err := applyOpenMetadataRules(ip); err != nil {
 		return nil, metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
 	}
-	return &OpenMetadataBlock{ip: ip}, nil
+	// As in coi shell's open mode, keep the container from routing into a
+	// sibling via the gateway (hairpin.go); a failure only warns.
+	if err := ApplyHairpinBlock(containerName, ip); err != nil {
+		logWarnf("Warning: %v; a route via the gateway can reach sibling containers", err)
+	}
+	return &OpenMetadataBlock{ip: ip, name: containerName}, nil
 }
 
 // applyOpenMetadataRules makes the coi table hold exactly open mode's rules
@@ -117,10 +123,13 @@ func splitChains(listing string) map[string]string {
 	return chains
 }
 
-// Teardown deletes the container's open-mode rules.
+// Teardown deletes the container's open-mode rules and its hairpin chain.
 func (b *OpenMetadataBlock) Teardown(_ context.Context, _ string) error {
 	if b == nil {
 		return nil
+	}
+	if err := RemoveHairpinBlock(b.name); err != nil {
+		logWarnf("Warning: failed to remove the hairpin block for %s: %v", b.name, err)
 	}
 	rules, err := forwardRulesWithComment("coi-" + b.ip)
 	if err != nil {

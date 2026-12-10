@@ -65,6 +65,19 @@ func needsSupervisor(cfg *config.Config, runtime config.RuntimeLimits) bool {
 	return err == nil && d > 0
 }
 
+// readSupervisorState reads the state `coi shell` wrote for a supervisor.
+func readSupervisorState(statePath string) (supervisorState, error) {
+	var state supervisorState
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		return state, fmt.Errorf("read supervisor state: %w", err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, fmt.Errorf("parse supervisor state: %w", err)
+	}
+	return state, nil
+}
+
 // supervisorPaths returns the state and lock file paths for a container.
 func supervisorPaths(containerName string) (statePath, lockPath string, err error) {
 	home, err := os.UserHomeDir()
@@ -192,13 +205,9 @@ func init() {
 // the container stops or is deleted, then stops them (removing their nft
 // rules) and exits.
 func runSupervisor(statePath string) error {
-	data, err := os.ReadFile(statePath)
+	state, err := readSupervisorState(statePath)
 	if err != nil {
-		return fmt.Errorf("read supervisor state: %w", err)
-	}
-	var state supervisorState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("parse supervisor state: %w", err)
+		return err
 	}
 	_, lockPath, err := supervisorPaths(state.ContainerName)
 	if err != nil {

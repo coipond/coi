@@ -94,7 +94,7 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 	var networkManager *network.Manager
 	var networkApplied string
 	if opts.NetworkConfig != nil && opts.NetworkConfig.Mode != "" {
-		if err := refuseMissingNICSecurity(opts.ContainerName, opts.NetworkConfig.Mode,
+		if err := RefuseMissingNICSecurity(opts.ContainerName, opts.NetworkConfig.Mode,
 			configureNICSecurityRemedy(opts.ContainerName)); err != nil {
 			return nil, err
 		}

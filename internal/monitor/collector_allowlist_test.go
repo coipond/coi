@@ -104,8 +104,8 @@ func checkWith(c *Collector, remote, proto string) string {
 	return checkSuspicious(conn, c.networkMode, c.currentAllowedCIDRs(), c.permitted, c.portPermitted, c.gateway)
 }
 
-// A collector told no mode (`coi monitor`) has no gateway or permit check, so
-// it must not flag private addresses.
+// A collector told no mode has no gateway or permit check, so it must not
+// flag private addresses.
 func TestNewCollector_NoPrivateNetworkCheckByDefault(t *testing.T) {
 	c := NewCollector("c", "", "", []string{})
 	for _, remote := range []string{"10.47.0.1:53", "192.168.1.50:5432"} {
@@ -117,7 +117,7 @@ func TestNewCollector_NoPrivateNetworkCheckByDefault(t *testing.T) {
 
 func TestNewDaemonCollector_Wiring(t *testing.T) {
 	ready := make(chan struct{})
-	c := newDaemonCollector(DaemonConfig{
+	c := NewDaemonCollector(DaemonConfig{
 		NetworkMode:               config.NetworkModeRestricted,
 		PermittedDestinationReady: ready,
 		Gateway:                   func() string { return "10.47.0.1" },

@@ -102,7 +102,7 @@ func (p *ExplicitPortPermits) Start(ctx context.Context, interval time.Duration)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			p.refresh()
+			p.Refresh()
 			select {
 			case <-ctx.Done():
 				return
@@ -112,8 +112,8 @@ func (p *ExplicitPortPermits) Start(ctx context.Context, interval time.Duration)
 	}()
 }
 
-// refresh adds the name addresses the firewall installed since the last read.
-func (p *ExplicitPortPermits) refresh() {
+// Refresh adds the name addresses the firewall installed since the last read.
+func (p *ExplicitPortPermits) Refresh() {
 	if domains, err := loadNameAddresses(p.containerName); err == nil {
 		p.addNameAddresses(domains)
 	}

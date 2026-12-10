@@ -10,6 +10,7 @@ could spoof its source IP/MAC to dodge the saddr-keyed nft rules. This asserts
 import subprocess
 
 from support.helpers import (
+    NIC_SECURITY_KEYS,
     calculate_container_name,
     container_device_get,
     write_workspace_container_config,
@@ -33,7 +34,7 @@ def test_run_enables_nic_security(coi_binary, cleanup_containers, workspace_dir)
     assert result.returncode == 0, f"coi run should succeed. stderr: {result.stderr}"
 
     try:
-        for key in ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation"):
+        for key in NIC_SECURITY_KEYS:
             val = container_device_get(container_name, "eth0", key)
             assert val is not None, f"could not read eth0 {key}"
             assert val == "true", f"eth0 {key} should be 'true' after coi run, got '{val}'"
