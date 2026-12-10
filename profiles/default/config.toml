@@ -151,6 +151,11 @@ stop_graceful = true
 # An attached coi shell stopped at max_duration starts again with the
 # session resumed (persistent: same container restarted; ephemeral: new one).
 restart_on_max_duration = false
+# Hold the max_duration stop of a coi shell until its tmux session had no
+# input for this long ("30s"); "0" = stop at once. Never held past
+# stop_idle_max_wait.
+stop_idle_wait = "0"
+stop_idle_max_wait = "15m"
 
 [monitoring]
 enabled = false

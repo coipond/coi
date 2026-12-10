@@ -271,6 +271,11 @@ func runSupervisor(statePath string) error {
 		tm := limits.NewTimeoutMonitor(ctx, state.ContainerName, d,
 			config.BoolVal(state.Runtime.AutoStop), config.BoolVal(state.Runtime.StopGraceful),
 			state.Incus.Project, log)
+		if wait, maxWait, err := state.Runtime.StopIdleWaits(); err != nil {
+			log.Errorf("[supervisor] %v; max_duration stops without waiting for an idle session", err)
+		} else if wait > 0 {
+			tm.SetIdleWait(wait, maxWait, newTmuxIdleWatcher(state.ContainerName))
+		}
 		tm.Start()
 		defer tm.Stop()
 	}

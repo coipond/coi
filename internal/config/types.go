@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"time"
 )
 
 // ValidateNetworkHosts checks that [[network.hosts]] entries are structurally
@@ -1095,6 +1096,35 @@ type RuntimeLimits struct {
 	// max_duration again (--resume): a persistent container restarts, an
 	// ephemeral one is replaced. Default false.
 	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
+	// StopIdleWait delays the max_duration stop of a coi shell session until
+	// its tmux session had no user input for this long ("30s"); "" or "0"
+	// stops at once. StopIdleMaxWait caps the delay ("" = 15m).
+	StopIdleWait    string `toml:"stop_idle_wait"`
+	StopIdleMaxWait string `toml:"stop_idle_max_wait"`
+}
+
+// DefaultStopIdleMaxWait caps the stop_idle_wait delay when
+// stop_idle_max_wait is unset.
+const DefaultStopIdleMaxWait = 15 * time.Minute
+
+// StopIdleWaits parses stop_idle_wait and stop_idle_max_wait. wait is 0 when
+// the stop does not wait for an idle session.
+func (r *RuntimeLimits) StopIdleWaits() (wait, maxWait time.Duration, err error) {
+	if r == nil {
+		return 0, 0, nil
+	}
+	if r.StopIdleWait != "" {
+		if wait, err = time.ParseDuration(r.StopIdleWait); err != nil || wait < 0 {
+			return 0, 0, fmt.Errorf("invalid stop_idle_wait %q (examples: '30s', '2m'; '0' = off)", r.StopIdleWait)
+		}
+	}
+	maxWait = DefaultStopIdleMaxWait
+	if r.StopIdleMaxWait != "" {
+		if maxWait, err = time.ParseDuration(r.StopIdleMaxWait); err != nil || maxWait <= 0 {
+			return 0, 0, fmt.Errorf("invalid stop_idle_max_wait %q (a positive duration, e.g. '15m')", r.StopIdleMaxWait)
+		}
+	}
+	return wait, maxWait, nil
 }
 
 // IsRestartOnMaxDurationEnabled reports whether [limits.runtime]
