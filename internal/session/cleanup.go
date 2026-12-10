@@ -402,7 +402,7 @@ func Cleanup(opts CleanupOptions) error {
 		case !exists:
 			opts.Logger("Container no longer exists - nothing to keep")
 		case running:
-			opts.Logger("Container kept running - use 'coi attach' to reconnect, 'coi shutdown' to stop, or 'coi kill' to force stop")
+			opts.Logger(fmt.Sprintf("Container kept running - use 'coi attach' to reconnect, 'coi container stop %[1]s' to stop, or 'coi container stop --force %[1]s' to force stop", opts.ContainerName))
 		default:
 			opts.Logger("Container kept (stopped) - run 'coi shell' in this workspace to start it again")
 		}

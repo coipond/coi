@@ -37,7 +37,9 @@ def _close(child):
         child.close(force=True)
     except Exception:
         pass
-    time.sleep(2)
+    deadline = time.monotonic() + 30
+    while child.isalive() and time.monotonic() < deadline:
+        time.sleep(0.2)
 
 
 def test_shell_resume_after_removed_protected_path(coi_binary, cleanup_containers, workspace_dir):

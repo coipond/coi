@@ -19,10 +19,12 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     with_live_screen,
@@ -70,13 +72,7 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
         assert responded, "Dummy CLI should respond with echo"
 
     # Exit CLI to get to bash shell
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Verify we're in bash
     with with_live_screen(child) as monitor:
@@ -111,8 +107,8 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
     except Exception:
         child.close(force=True)
 
-    # Give time for cleanup to complete
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # Verify session data was saved
     assert "Saving session data" in output or "Session data saved" in output, (

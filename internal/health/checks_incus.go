@@ -2,6 +2,7 @@ package health
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -248,6 +249,9 @@ func CheckTool(toolName string) HealthCheck {
 	}
 
 	_, err := tool.Get(toolName)
+	if check, ok := toolDefinitionCheck("tool", StatusFailed, err); ok {
+		return check
+	}
 	if err != nil {
 		return HealthCheck{
 			Name:    "tool",
@@ -481,4 +485,15 @@ func CheckSecurityPosture() HealthCheck {
 		Message: "Full isolation — unprivileged containers with seccomp and AppArmor",
 		Details: details,
 	}
+}
+
+// toolDefinitionCheck returns the check named name with status, reporting
+// err, when tool.Get failed on an invalid tool definition; ok is false for
+// any other err, which each check handles itself.
+func toolDefinitionCheck(name string, status CheckStatus, err error) (HealthCheck, bool) {
+	var cfgErr *config.ConfigError
+	if !errors.As(err, &cfgErr) {
+		return HealthCheck{}, false
+	}
+	return HealthCheck{Name: name, Status: status, Message: err.Error()}, true
 }

@@ -119,8 +119,6 @@ def test_custom_mount_persistent(coi_binary, cleanup_containers, workspace_dir, 
     except Exception:
         child.close(force=True)
 
-    time.sleep(3)
-
     # Force delete container
     subprocess.run(
         [coi_binary, "container", "delete", container_name, "--force"],

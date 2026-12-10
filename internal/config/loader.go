@@ -313,8 +313,9 @@ func warnUntrustedDowngrade(src untrustedSource, field string) {
 // ~/SANDBOX_CONTEXT.json — both readable by the in-container agent. Both are
 // therefore honored only from trusted scope (~/.coi/config.toml or $COI_CONFIG).
 // pre_launch is dropped too: commands that run automatically at every session
-// start must not be switched on by a cloned repo. Applied to the top-level
-// project config and to project-scoped profiles alike. nil is a no-op.
+// start must not be switched on by a cloned repo, and so is skills: it copies
+// host folders into the container. Applied to the top-level project config
+// and to project-scoped profiles alike. nil is a no-op.
 func sanitizeUntrustedTool(tc *ToolConfig, src untrustedSource) {
 	if tc == nil {
 		return
@@ -326,6 +327,15 @@ func sanitizeUntrustedTool(tc *ToolConfig, src untrustedSource) {
 	if tc.ContextJSONFile != "" {
 		warnUntrustedDowngrade(src, "tool.context_json_file")
 		tc.ContextJSONFile = ""
+	}
+	if len(tc.Skills) > 0 {
+		src.refuse("tool.skills", "skill folders are read from the host into the container")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring 'tool.skills' in project config %s; skill folders are "+
+				"copied from the host into the container, so they must come from your "+
+				"own config. Move it to ~/.coi/config.toml (or a profile under "+
+				"~/.coi/profiles) or set COI_CONFIG to apply it.\n", src.path)
+		tc.Skills = nil
 	}
 	// pre_launch runs commands automatically at every session start: a cloned
 	// repo must not be able to switch that on.

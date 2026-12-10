@@ -124,6 +124,10 @@ func (p *PiTool) StateConfigFileName() string { return mustBundle("pi").StateFil
 // settings.json exists for sandbox context injection.
 func (p *PiTool) AlwaysSetupConfig() bool { return mustBundle("pi").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: pi loads global skills from
+// ~/.pi/agent/skills/<name>/SKILL.md.
+func (p *PiTool) SkillsDir() string { return ".pi/agent/skills" }
+
 // GetContainerEnv implements ToolWithContainerEnv.
 // Redirects pi's session storage directory to the workspace mount so
 // session data persists across ephemeral container recreations.

@@ -826,6 +826,7 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 					CLIConfigPath: cliConfigPath,
 					LimitsConfig:  &a.cfg.Limits,
 					Persistent:    a.persistent,
+					Skills:        a.cfg.Tool.Skills,
 					Logger:        stderrLogFn,
 					Context: session.ContextOptions{
 						Auto:             a.cfg.Tool.AutoContext,

@@ -391,6 +391,10 @@ func (c *ClaudeTool) MemoryPaths() []string {
 // Claude needs credentials from ~/.claude, so skip setup when host dir is missing.
 func (c *ClaudeTool) AlwaysSetupConfig() bool { return mustBundle("claude").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: Claude Code loads user skills from
+// ~/.claude/skills/<name>/SKILL.md.
+func (c *ClaudeTool) SkillsDir() string { return ".claude/skills" }
+
 // AutoContextFile implements ToolWithAutoContextFile.
 // Claude Code automatically reads ~/.claude/CLAUDE.md as user-level instructions.
 func (c *ClaudeTool) AutoContextFile() string { return mustBundle("claude").AutoContextFile }
@@ -463,11 +467,12 @@ func (c *ClaudeTool) GetContainerEnv(_ string) map[string]string {
 
 // BuildCommandLaunch implements ToolWithPrompt for Claude. It layers the
 // launch dynamics onto the normal command: an optional system prompt via
-// --append-system-prompt "$(cat <file>)", and the initial user prompt on
-// stdin, which Claude Code reads as the prompt when no positional is given
-// and then opens the terminal for the session. A positional starting with "-"
-// is parsed as options, and one argv string is capped at 128 KiB. In print
-// mode piped input follows the prompt (see stdinPrompt).
+// --append-system-prompt-file <file>, and the initial user prompt on stdin,
+// which Claude Code reads as the prompt when no positional is given and then
+// opens the terminal for the session. A positional starting with "-" is
+// parsed as options, and one argv string is capped at 128 KiB, so neither
+// prompt rides in argv. In print mode piped input follows the prompt (see
+// stdinPrompt).
 func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	cmd := c.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 	// Resume-latest with no id: BuildCommand emits bare `claude --resume`, which opens Claude's
@@ -492,7 +497,7 @@ func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 		cmd = append(cmd, "-p")
 	}
 	if spec.SystemPromptFile != "" {
-		cmd = append(cmd, "--append-system-prompt", catSubst(spec.SystemPromptFile))
+		cmd = append(cmd, "--append-system-prompt-file", spec.SystemPromptFile)
 	}
 	if spec.PromptFile != "" && spec.Print {
 		cmd = append(cmd, stdinPrompt(spec.PromptFile))
@@ -600,6 +605,15 @@ type ToolWithMemoryPaths interface {
 	// MemoryPaths returns paths, relative to the config dir, that hold the
 	// tool's memory of earlier sessions.
 	MemoryPaths() []string
+}
+
+// ToolWithSkillsDir is an optional interface for tools that load agent
+// skills (folders holding a SKILL.md) from a directory in the home dir.
+// [tool] skills copies each listed folder there at launch.
+type ToolWithSkillsDir interface {
+	Tool
+	// SkillsDir returns the skills directory, relative to the home dir.
+	SkillsDir() string
 }
 
 // ToolWithSessionExcludes is an optional interface for tools whose config dir

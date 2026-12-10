@@ -1,7 +1,10 @@
 package tool
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"sort"
 	"strings"
 )
@@ -17,13 +20,56 @@ var registry = map[string]func() Tool{
 	"goose":     NewGoose,
 }
 
-// Get returns a tool by name
+// Get returns a tool by name: a built-in, else one declared in
+// ~/.coi/tools/<name>/tool.toml. A built-in name always resolves to the
+// built-in, so a definition cannot replace it. An invalid definition returns
+// a *config.ConfigError.
 func Get(name string) (Tool, error) {
-	factory, ok := registry[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown tool: %s (supported: %s)", name, strings.Join(ListSupported(), ", "))
+	if factory, ok := registry[name]; ok {
+		return factory(), nil
 	}
-	return factory(), nil
+	def, err := loadDeclared(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("unknown tool: %s (supported: %s, or one declared in ~/.coi/tools/<name>/%s)",
+			name, strings.Join(ListSupported(), ", "), DefinitionFileName)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return NewDeclared(def), nil
+}
+
+// IsBuiltin reports whether name is a tool compiled into coi, as opposed to
+// one declared in ~/.coi/tools.
+func IsBuiltin(name string) bool {
+	_, ok := registry[name]
+	return ok
+}
+
+// DeclaredTools returns the valid tools declared in ~/.coi/tools that do not
+// clash with a built-in, sorted by name. Invalid definitions are left out;
+// Get reports their error.
+func DeclaredTools() []Tool {
+	dir, err := toolsDir()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var tools []Tool
+	for _, e := range entries {
+		// No IsDir check: a symlinked tool dir (dotfile managers) reports
+		// false, and loadDeclared follows the link.
+		if IsBuiltin(e.Name()) {
+			continue
+		}
+		if def, err := loadDeclared(e.Name()); err == nil {
+			tools = append(tools, NewDeclared(def))
+		}
+	}
+	return tools
 }
 
 // GetDefault returns the default tool (Claude)
