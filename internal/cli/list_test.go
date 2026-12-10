@@ -253,3 +253,41 @@ func TestListSavedSessions_PrintsSavedAtAtWholeSeconds(t *testing.T) {
 		t.Errorf("SavedAt = %q, want %q", got[0].SavedAt, "2026-03-29T09:00:00+02:00")
 	}
 }
+
+func TestListSavedSessions_JSONShowsProvenance(t *testing.T) {
+	sessionsDir := t.TempDir()
+	p := session.Provenance{CoiVersion: "v0.9.0", Tool: "claude", ImageAlias: "coi-default", ImageFingerprint: "abc123"}
+	writeSessionMetadata(t, sessionsDir, session.SessionMetadata{SessionID: "s1", SavedAt: "2026-03-29T09:00:00Z", Provenance: p})
+	writeSessionMetadata(t, sessionsDir, session.SessionMetadata{SessionID: "s2", SavedAt: "2026-03-29T09:00:00Z"})
+	for _, id := range []string{"s1", "s2"} {
+		if err := os.Mkdir(filepath.Join(sessionsDir, id, ".claude"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessions, err := listSavedSessions(sessionsDir, tool.NewClaude())
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("listSavedSessions() = %v, %v; want two sessions", sessions, err)
+	}
+
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := outputJSON(nil, sessions, nil, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	var got struct {
+		Saved []map[string]any `json:"saved_sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	want := map[string]any{
+		"ID": "s1", "SavedAt": "2026-03-29T09:00:00Z", "Workspace": "",
+		"coi_version": "v0.9.0", "tool": "claude", "image_alias": "coi-default", "image_fingerprint": "abc123",
+	}
+	if len(got.Saved) != 2 || !reflect.DeepEqual(got.Saved[0], want) {
+		t.Errorf("saved_sessions = %s; want s1 as %v", out, want)
+	}
+	if len(got.Saved) == 2 && len(got.Saved[1]) != 3 {
+		t.Errorf("saved_sessions[1] = %v; want no provenance keys", got.Saved[1])
+	}
+}

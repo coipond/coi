@@ -1443,6 +1443,14 @@ func ConfigGet(ctx context.Context, containerName, key string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
+// ConfigGetExpanded is ConfigGet on the expanded config (instance-local keys
+// and its profiles'), answered from the same cache as the expanded config
+// show.
+func ConfigGetExpanded(ctx context.Context, containerName, key string) (string, error) {
+	out, err := IncusOutputContext(ctx, "config", "get", "--expanded", containerName, key)
+	return strings.TrimSpace(out), err
+}
+
 // ConfigGetUncached is ConfigGet that always asks Incus (never the config
 // cache) — for volatile keys that change underneath a running process, e.g.
 // volatile.eth0.host_name, which Incus sets on each start.

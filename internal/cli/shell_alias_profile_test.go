@@ -116,7 +116,7 @@ func TestRegisterShellAlias_ResumedDefaultProfileNotSaved(t *testing.T) {
 	a, cmd, sessionsDir := newResumeTestApp(t, "work")
 	launchAndRegister(t, a, cmd, sessionsDir, ws, "")
 	s := &shellState{sessionID: "sess2", sessionsDir: sessionsDir, absWorkspace: ws, result: &session.SetupResult{ContainerName: "coi-abcd1234-1"}}
-	if err := a.saveEarlyMetadata(s); err != nil {
+	if err := a.saveEarlyMetadata(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
 
