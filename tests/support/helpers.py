@@ -2683,3 +2683,36 @@ NO_SUDO_PROBE_MARKERS = (
     "CRONTAB_DENIED",
     "CRONTAB_LINES=0",
 )
+
+
+def type_keys_until(child, container_name, until, interval=3):
+    """Type a key and erase it every interval seconds until the monotonic time
+    until, asserting the container keeps running meanwhile: user input into
+    the tool's tmux session (for [limits.runtime] stop_idle_wait)."""
+    while time.monotonic() < until:
+        send_keys(child, "x")
+        time.sleep(0.2)
+        send_keys(child, "\x7f")
+        assert incus_status(container_name) == "RUNNING", (
+            "the container was stopped while the user was typing"
+        )
+        time.sleep(interval)
+
+
+def write_idle_wait_config(
+    workspace_dir, max_duration, idle_wait, idle_max_wait="5m", persistent=False, restart=True
+):
+    """Write a workspace .coi/config.toml with a max_duration and the
+    stop_idle_wait settings."""
+    (Path(workspace_dir) / ".coi").mkdir(exist_ok=True)
+    container = "[container]\npersistent = true\n" if persistent else ""
+    (Path(workspace_dir) / ".coi" / "config.toml").write_text(
+        f"""
+{container}
+[limits.runtime]
+max_duration = "{max_duration}"
+restart_on_max_duration = {"true" if restart else "false"}
+stop_idle_wait = "{idle_wait}"
+stop_idle_max_wait = "{idle_max_wait}"
+"""
+    )
