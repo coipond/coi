@@ -12,15 +12,15 @@ Verifies that:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_and_poweroff,
     get_container_list,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     with_live_screen,
@@ -67,29 +67,10 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
         responded = wait_for_text_in_monitor(monitor, "UNIQUE-MARKER-78923-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    exit_tool_and_poweroff(child)
 
-    # Poweroff container
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
-
-    # Give time for cleanup
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # In persistent mode, container is kept - delete it for clean slate
     subprocess.run(
@@ -119,27 +100,10 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
     marker_found = "UNIQUE-MARKER-78923" in output
 
     # Cleanup
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
+    exit_tool_and_poweroff(child2)
 
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
-
-    # Give time for cleanup
-    time.sleep(3)
+    status = wait_for_incus_status(container_name, "STOPPED")
+    assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
 
     # Force cleanup
     container_name2 = calculate_container_name(workspace_dir, 1)
