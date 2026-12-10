@@ -18,6 +18,7 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
@@ -77,13 +78,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         assert responded, "Fake claude on slot 1 should respond"
 
     # Exit CLI to bash to create marker file
-    child1.send("exit")
-    time.sleep(0.3)
-    child1.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child1), "the tool should exit to bash"
 
     # Create a unique marker file in slot 1's home directory
     with with_live_screen(child1) as monitor:
@@ -155,13 +150,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         assert responded, "Fake claude on slot 2 should respond"
 
     # Exit CLI to bash to test isolation
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child2), "the tool should exit to bash"
 
     # === Phase 5: Verify home directory isolation ===
 

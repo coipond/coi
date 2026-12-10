@@ -31,8 +31,10 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     get_container_list,
     spawn_coi,
+    wait_for_bash_ready,
     wait_for_container_ready,
     wait_for_prompt,
     wait_for_text_in_monitor,
@@ -92,10 +94,7 @@ def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
     wait_for_prompt(child, timeout=90)
 
     # Exit the dummy tool (no interaction needed — metadata is already saved)
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Exit bash — coi exits, container stays Running (persistent mode)
     child.send("exit")
@@ -270,7 +269,7 @@ def test_workaround_attach_bash_works_when_container_running(
         timeout=30,
     )
 
-    time.sleep(3)
+    assert wait_for_bash_ready(child2), "bash should answer after attach"
 
     with with_live_screen(child2) as monitor:
         child2.send("echo WORKAROUND_OK_12345")

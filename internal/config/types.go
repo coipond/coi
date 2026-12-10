@@ -692,7 +692,7 @@ type NetworkConfig struct {
 //
 // Ports optionally scopes the firewall reachability of this host to specific
 // TCP/UDP destination ports (e.g. [443]) — the same per-destination cap Phase 3
-// gives allowed_domains, so you can open a single LAN service (redmine:443)
+// gives allowed_domains, so you can open a single LAN service (git:443)
 // without widening the rest of egress. Empty inherits the global allowed_ports
 // (else all ports). Applied in restricted and allowlist mode; ignored in open
 // mode, which blocks nothing. A private host in allowlist mode requires a port
@@ -769,6 +769,7 @@ type ToolConfig struct {
 	ContextJSONFile string           `toml:"context_json_file"` // Path to custom context .json file (supports ~ expansion; overrides the generated JSON; trusted scope only)
 	PreLaunch       []string         `toml:"pre_launch"`        // Shell commands run in the container before the tool starts in coi shell (e.g. "claude update"); trusted scope only
 	Memory          ToolMemory       `toml:"memory"`            // Tool memory in a reused persistent container: "keep" (default) or "fresh"
+	Skills          []string         `toml:"skills"`            // Host skill folders (each holding a SKILL.md; supports ~ expansion) copied into the tool's skills dir at launch; trusted scope only
 	Claude          ClaudeToolConfig `toml:"claude"`            // Claude-specific settings
 	Codex           CodexToolConfig  `toml:"codex"`             // Codex-specific settings
 }
