@@ -828,34 +828,6 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	return nil
 }
 
-// gateRunForwarding drops untrusted, unapproved mounts and sockets from project
-// config (combined trust fingerprint over both) and records each drop, and each
-// setting refused from untrusted config, in the container's audit log. Sockets
-// are re-forwarded on every launch, so the gate always applies to them; a
-// reused persistent container keeps its creation-time mount devices, so for
-// those we only warn that trust changes won't take effect until the container
-// is recreated.
-func (a *App) gateRunForwarding(mc *session.MountConfig, sc *session.SocketConfig, cc *session.CredentialConfig, pc *session.PortConfig, workspace, containerName string, wasRestarted bool) (*session.MountConfig, *session.SocketConfig, *session.CredentialConfig, *session.PortConfig) {
-	keptMC, droppedM, keptSC, droppedS, keptCC, droppedC, keptPC, droppedP := session.FilterTrusted(mc, sc, cc, pc, workspace)
-	if wasRestarted {
-		if len(droppedM) > 0 {
-			fmt.Fprintf(os.Stderr,
-				"Warning: %d untrusted mount(s) remain attached from when this persistent "+
-					"container was created; recreate it (coi kill + relaunch) to apply mount-trust changes.\n",
-				len(droppedM))
-		}
-	} else {
-		warnDroppedMounts(droppedM)
-	}
-	warnDroppedSockets(droppedS)
-	warnDroppedPorts(droppedP)
-	if len(droppedC) > 0 {
-		fmt.Fprintf(os.Stderr, "Warning: %d untrusted credential entr(ies) skipped from an untrusted project config\n", len(droppedC))
-	}
-	policyaudit.WriteOrWarn(stderrLogFn, containerName, append(session.UntrustedConfigDecisions(a.cfg.UntrustedRefusals()), session.TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, wasRestarted)...)...)
-	return keptMC, keptSC, keptCC, keptPC
-}
-
 // applyForwardSockets forwards the host SSH agent (when ssh.forward_agent is
 // true) plus every trust-gated [[sockets]] entry into the container. Returns a
 // map of env var name -> container-side socket path for those that declare one.

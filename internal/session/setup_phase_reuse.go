@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/policyaudit"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -165,43 +164,16 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 // sockets, ad-hoc credential entries, and port publications at the single
 // chokepoint every caller passes through. Runs on reuse paths too.
 func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
-	gatedMC, droppedM, gatedSC, droppedS, gatedCC, droppedC, gatedPC, droppedP := FilterTrusted(st.opts.MountConfig, st.opts.Network.Sockets, st.opts.CredentialConfig, st.opts.Network.Ports, st.opts.WorkspacePath)
-	if st.skipLaunch && len(droppedM) > 0 {
-		st.opts.Logger(fmt.Sprintf(
-			"Warning: %d untrusted mount(s) remain attached from when this container was created; recreate it (coi kill + relaunch) to apply mount-trust changes",
-			len(droppedM),
-		))
-	} else {
-		for _, m := range droppedM {
-			st.opts.Logger(fmt.Sprintf(
-				"Warning: ignoring untrusted mount from %s: %s -> %s (resolves outside the workspace; run 'coi trust' or set %s=1)",
-				m.SourcePath, m.HostPath, m.ContainerPath, TrustEnvVar,
-			))
-		}
-	}
-	for _, s := range droppedS {
-		st.opts.Logger(fmt.Sprintf(
-			"Warning: ignoring untrusted socket from %s: %s -> %s (run 'coi trust' or set %s=1)",
-			s.SourcePath, s.HostPath, s.ContainerPath, TrustEnvVar,
-		))
-	}
-	for _, c := range droppedC {
-		st.opts.Logger(fmt.Sprintf(
-			"Warning: ignoring untrusted credential entry from %s: %s -> %s (run 'coi trust' or set %s=1)",
-			c.SourcePath, c.HostPath, c.ContainerPath, TrustEnvVar,
-		))
-	}
-	for _, p := range droppedP {
-		st.opts.Logger(fmt.Sprintf(
-			"Warning: ignoring untrusted %s from %s (a repo declaring host listeners can squat localhost ports; run 'coi trust' or set %s=1)",
-			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
-		))
-	}
-	policyaudit.WriteOrWarn(st.opts.Logger, st.result.ContainerName, append(UntrustedConfigDecisions(st.opts.UntrustedRefusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, st.skipLaunch)...)...)
-	st.opts.MountConfig = gatedMC
-	st.opts.Network.Sockets = gatedSC
-	st.opts.CredentialConfig = gatedCC
-	st.opts.Network.Ports = gatedPC
+	gated := GateTrusted(TrustedForwarding{
+		Mounts:      st.opts.MountConfig,
+		Sockets:     st.opts.Network.Sockets,
+		Credentials: st.opts.CredentialConfig,
+		Ports:       st.opts.Network.Ports,
+	}, st.opts.WorkspacePath, st.result.ContainerName, st.opts.UntrustedRefusals, st.skipLaunch, st.opts.Logger)
+	st.opts.MountConfig = gated.Mounts
+	st.opts.Network.Sockets = gated.Sockets
+	st.opts.CredentialConfig = gated.Credentials
+	st.opts.Network.Ports = gated.Ports
 
 	// On reuse, [[mounts]] devices persist from creation and are never re-added
 	// (like mount-trust above), so a changed per-mount `shift` would otherwise
