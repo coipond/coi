@@ -17,17 +17,17 @@
     "forward_env": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Host environment variable names to forward into the container"
+      "description": "Host environment variable names to forward into the container. A name must be a shell name (letters, digits and _, not starting with a digit), or commands with it fail."
     },
     "environment": {
       "type": "object",
       "additionalProperties": { "type": "string" },
-      "description": "Environment variables to set inside the container. Empty string value clears an inherited key."
+      "description": "Environment variables to set inside the container. Empty string value clears an inherited key. A name must be a shell name (letters, digits and _, not starting with a digit), or commands with it fail."
     },
     "env_commands": {
       "type": "object",
       "additionalProperties": { "type": "string" },
-      "description": "Map of env var name to a host command run at session start; the command's trimmed stdout is injected as the value. Honored only from trusted-scope config (~/.coi/config.toml / $COI_CONFIG); the minted value is present in the container env for the session."
+      "description": "Map of env var name to a host command run at session start; the command's trimmed stdout is injected as the value. Honored only from trusted-scope config (~/.coi/config.toml / $COI_CONFIG); the minted value is present in the container env for the session. A name must be a shell name (letters, digits and _, not starting with a digit), or commands with it fail."
     },
     "env_command_timeout": {
       "type": "string",
