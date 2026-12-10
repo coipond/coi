@@ -46,6 +46,50 @@ jobs:
       - name: Verify all test paths are assigned to a CI group
         run: python3 scripts/check-ci-coverage.py
 
+  # Builds the Coi image once (skipped when it is already cached) for the jobs that restore it, which wait for it:
+  # on a cold cache each of them would otherwise build the same image. Same key as ci-image-cache.yml's save job.
+  prepare-coi-image:
+    name: Prepare Coi image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go build
+        uses: ./.github/actions/setup-go-build
+
+      - name: Check for an existing cache entry
+        id: cache-coi-image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/coi-image.tar
+          key: ${{ runner.os }}-coi-image-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image.toml') }}
+          lookup-only: true
+
+      - name: Set up Incus
+        if: steps.cache-coi-image.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-incus
+
+      - name: Build and export Coi image
+        if: steps.cache-coi-image.outputs.cache-hit != 'true'
+        run: |
+          go build -o coi ./cmd/coi
+          mkdir -p ~/.coi
+          printf '[network]\nmode = "open"\n' > ~/.coi/config.toml
+          for attempt in 1 2 3; do
+            COI_CONFIG=.github/ci-image.toml ./coi build && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+          incus image export coi-default /tmp/coi-image
+
+      - name: Save Coi image to cache
+        if: steps.cache-coi-image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/coi-image.tar
+          key: ${{ runner.os }}-coi-image-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image.toml') }}
+
   # Go unit tests run in parallel with integration tests (after build passes)
   unit-tests:
     name: Unit Tests
@@ -109,7 +153,7 @@ jobs:
   integration:
     name: Integration Tests (${{ matrix.test_group.name }})
     runs-on: ubuntu-24.04
-    needs: build
+    needs: [build, prepare-coi-image]
     # 90 (not 60): the build-heavy lanes (core-build especially) run ~15 tests
     # that each build a full Coi image. On a cold image cache — which happens
     # whenever internal/image/**, profiles/default/**, or the build script
@@ -482,7 +526,7 @@ jobs:
     name: Lima Smoke (Coi inside a Lima VM, virtiofs)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: build
+    needs: [build, prepare-coi-image]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
