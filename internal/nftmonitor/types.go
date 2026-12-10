@@ -39,9 +39,13 @@ type Config struct {
 	// ExplicitPortPermit, when set, reports whether the user permitted proto
 	// traffic to that exact ip:port ([[network.hosts]] ports, an allowed_domains
 	// :ports entry). Only such a connection skips the suspicious-port check.
-	ExplicitPortPermit     func(proto, ip string, port int) bool
-	GatewayIP              string
-	AuditLogPath           string
+	ExplicitPortPermit func(proto, ip string, port int) bool
+	GatewayIP          string
+	AuditLogPath       string
+	// AuditLogRetentionDays prunes audit entries older than this many days
+	// when the daemon starts and daily after ([monitoring]
+	// audit_log_retention_days); 0 keeps everything.
+	AuditLogRetentionDays  int
 	RateLimitPerSecond     int
 	DNSQueryThreshold      int
 	RejectedBurstThreshold int // distinct rejected destinations that make a HIGH ([monitoring] rejected_burst_threshold; 0 = default)

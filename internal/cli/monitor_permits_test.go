@@ -421,3 +421,17 @@ func TestMonitorDaemonConfig_PermitsReady(t *testing.T) {
 		t.Error("PermittedDestinationReady is not the permits' ready channel")
 	}
 }
+
+// The security monitor gets [monitoring] audit_log_retention_days; the
+// shipped default is 30 days.
+func TestMonitorDaemonConfig_AuditLogRetention(t *testing.T) {
+	cfg := &config.Config{Monitoring: config.MonitoringConfig{AuditLogRetentionDays: 7}}
+	got := monitorDaemonConfig(cfg, "c1", "/ws", "/tmp/c1.jsonl", nil, nil, nil, nil)
+	if got.AuditLogRetentionDays != 7 {
+		t.Errorf("AuditLogRetentionDays %d, want 7", got.AuditLogRetentionDays)
+	}
+	def := monitorDaemonConfig(config.GetDefaultConfig(), "c1", "/ws", "/tmp/c1.jsonl", nil, nil, nil, nil)
+	if def.AuditLogRetentionDays != 30 {
+		t.Errorf("default AuditLogRetentionDays %d, want 30", def.AuditLogRetentionDays)
+	}
+}

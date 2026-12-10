@@ -491,3 +491,122 @@ func TestProfileInfo_PrintsClean(t *testing.T) {
 		t.Errorf("coi profile info lacks [clean]:\n%s", out)
 	}
 }
+
+// coi clean prunes aged audit-log entries of stopped and gone containers and
+// leaves the logs of running and frozen ones alone: their monitor daemon
+// holds the file open and prunes it itself.
+func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := cleanFixedNow.Add(-time.Hour).Format(time.RFC3339)
+	aged := `{"timestamp":"` + old + `","title":"old"}` + "\n" +
+		`{"timestamp":"` + fresh + `","title":"fresh"}` + "\n"
+	files := map[string]string{
+		"coi-old-1.jsonl":     aged, // stopped container
+		"coi-old-1-nft.jsonl": aged, // its nft monitor log
+		"coi-gone-1.jsonl":    aged, // absent from the container list
+		"coi-running-1.jsonl": aged,
+		"coi-frozen-1.jsonl":  aged,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(audit, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, name := range []string{"coi-old-1.jsonl", "coi-old-1-nft.jsonl", "coi-gone-1.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), old) {
+			t.Errorf("%s kept its aged entry:\n%s", name, data)
+		}
+		if !strings.Contains(string(data), "fresh") {
+			t.Errorf("%s lost the recent entry:\n%s", name, data)
+		}
+	}
+	for _, name := range []string{"coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), old) {
+			t.Errorf("%s was pruned; a live container's monitor owns its log:\n%s", name, data)
+		}
+	}
+	if !strings.Contains(out, "Pruned 3 audit log entries older than 30 day(s)") {
+		t.Errorf("output lacks the prune line:\n%s", out)
+	}
+}
+
+// --dry-run counts the prunable audit entries without rewriting the files.
+func TestCleanCommand_PrunesAuditLogsDryRun(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "coi-gone-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content {
+		t.Errorf("--dry-run rewrote the audit log:\n%s", data)
+	}
+	if !strings.Contains(out, "Would prune 1 audit log entries older than 30 day(s)") {
+		t.Errorf("output lacks the dry-run prune line:\n%s", out)
+	}
+}
+
+// Retention 0 (defensive: the shipped default is 30) keeps every entry.
+func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "coi-gone-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(0, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d entries with retention 0, want 0", n)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != content {
+		t.Errorf("retention 0 rewrote the audit log:\n%s", data)
+	}
+}

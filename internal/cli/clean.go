@@ -12,6 +12,7 @@ import (
 	"github.com/coipond/coi/internal/cleanup"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -146,6 +147,23 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 		cleaned += count
+	}
+
+	// Prune aged audit-log entries (same [monitoring] retention the
+	// monitors enforce for live containers).
+	if cleanStoppedStep {
+		retentionDays := a.cfg.Monitoring.AuditLogRetentionDays
+		pruned, err := pruneAuditLogs(retentionDays, containers, cleanDryRun)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: audit log pruning failed: %v\n", err)
+		} else if pruned > 0 {
+			if cleanDryRun {
+				fmt.Printf("Would prune %d audit log entries older than %d day(s)\n", pruned, retentionDays)
+			} else {
+				fmt.Printf("Pruned %d audit log entries older than %d day(s)\n", pruned, retentionDays)
+				cleaned += pruned
+			}
+		}
 	}
 
 	// Clean saved sessions
@@ -314,6 +332,58 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 		names = append(names, c.Name)
 	}
 	return names, kept
+}
+
+// pruneAuditLogs prunes entries older than retentionDays from the host-side
+// audit logs (~/.coi/audit/*.jsonl), skipping the logs of containers that are
+// not stopped: their monitor daemon holds the file open and prunes it itself,
+// and pruning a file another process appends to would orphan those writes.
+// retentionDays <= 0 keeps everything. dryRun counts without rewriting.
+// Returns the number of entries pruned.
+func pruneAuditLogs(retentionDays int, containers []ContainerInfo, dryRun bool) (int, error) {
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, err
+	}
+	dir := filepath.Join(home, ".coi", "audit")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	live := make(map[string]bool, len(containers))
+	for _, c := range containers {
+		if !container.StatusIsStopped(c.Status) {
+			live[c.Name] = true
+		}
+	}
+	olderThan := time.Duration(retentionDays) * 24 * time.Hour
+	pruned := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		// Files are "<container>.jsonl" and the nft monitor's
+		// "<container>-nft.jsonl"; container names end in a slot number, so
+		// stripping the suffix cannot point at a different container.
+		owner := strings.TrimSuffix(strings.TrimSuffix(name, ".jsonl"), "-nft")
+		if live[owner] {
+			continue
+		}
+		n, err := monitor.PruneAuditFile(filepath.Join(dir, name), olderThan, cleanNow(), dryRun)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to prune %s: %v\n", name, err)
+			continue
+		}
+		pruned += n
+	}
+	return pruned, nil
 }
 
 // printKeptPersistent says how many persistent containers (what) coi clean

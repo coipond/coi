@@ -43,6 +43,10 @@ func StartDaemon(ctx context.Context, cfg Config) (*Daemon, error) {
 	// Create daemon context
 	daemonCtx, cancel := context.WithCancel(ctx)
 
+	// Bound the audit log: prune aged entries at start and daily after
+	// (same mechanism as the security monitor's).
+	auditLog.StartPruning(daemonCtx, cfg.AuditLogRetentionDays, cfg.OnError)
+
 	daemon := &Daemon{
 		config:      &cfg,
 		ruleManager: NewRuleManager(&cfg),

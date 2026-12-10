@@ -37,6 +37,10 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	// Create daemon context
 	daemonCtx, cancel := context.WithCancel(ctx)
 
+	// Bound the audit log: prune aged entries at start (a persistent
+	// container's log survives across sessions) and daily after.
+	auditLog.StartPruning(daemonCtx, cfg.AuditLogRetentionDays, cfg.OnError)
+
 	// Create components
 	collector := NewDaemonCollector(cfg)
 	detector := NewDetector(cfg.FileReadThresholdMB, cfg.FileReadRateMBPerSec).
