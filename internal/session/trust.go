@@ -10,6 +10,9 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 // TrustEnvVar is the environment variable that, when set to a truthy value (1/true/yes), bypasses the
@@ -570,4 +573,56 @@ func UntrustedSourcePaths(mc *MountConfig, sc *SocketConfig, cc *CredentialConfi
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TrustedForwarding holds the mounts, forwarded sockets, credential entries
+// and port publications a launch applies, before or after GateTrusted.
+type TrustedForwarding struct {
+	Mounts      *MountConfig
+	Sockets     *SocketConfig
+	Credentials *CredentialConfig
+	Ports       *PortConfig
+}
+
+// GateTrusted is the trust gate of every launch path: it drops the untrusted
+// entries of f (see FilterTrusted), warns about each one through logFn, and
+// records the drops and the settings refused from untrusted config in
+// containerName's policy audit log. attached says the container is reused:
+// its creation-time mount devices stay attached, so dropped mounts get one
+// recreate warning and are recorded as applied.
+func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals []config.UntrustedRefusal, attached bool, logFn func(string)) TrustedForwarding {
+	gatedMC, droppedM, gatedSC, droppedS, gatedCC, droppedC, gatedPC, droppedP := FilterTrusted(f.Mounts, f.Sockets, f.Credentials, f.Ports, workspace)
+	if attached && len(droppedM) > 0 {
+		logFn(fmt.Sprintf(
+			"Warning: %d untrusted mount(s) remain attached from when this container was created; recreate it (coi kill + relaunch) to apply mount-trust changes",
+			len(droppedM),
+		))
+	} else {
+		for _, m := range droppedM {
+			logFn(fmt.Sprintf(
+				"Warning: ignoring untrusted mount from %s: %s -> %s (resolves outside the workspace; run 'coi trust' or set %s=1)",
+				m.SourcePath, m.HostPath, m.ContainerPath, TrustEnvVar,
+			))
+		}
+	}
+	for _, s := range droppedS {
+		logFn(fmt.Sprintf(
+			"Warning: ignoring untrusted socket from %s: %s -> %s (run 'coi trust' or set %s=1)",
+			s.SourcePath, s.HostPath, s.ContainerPath, TrustEnvVar,
+		))
+	}
+	for _, c := range droppedC {
+		logFn(fmt.Sprintf(
+			"Warning: ignoring untrusted credential entry from %s: %s -> %s (run 'coi trust' or set %s=1)",
+			c.SourcePath, c.HostPath, c.ContainerPath, TrustEnvVar,
+		))
+	}
+	for _, p := range droppedP {
+		logFn(fmt.Sprintf(
+			"Warning: ignoring untrusted %s from %s (a repo declaring host listeners can squat localhost ports; run 'coi trust' or set %s=1)",
+			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
+		))
+	}
+	policyaudit.WriteOrWarn(logFn, containerName, append(UntrustedConfigDecisions(refusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, attached)...)...)
+	return TrustedForwarding{Mounts: gatedMC, Sockets: gatedSC, Credentials: gatedCC, Ports: gatedPC}
 }

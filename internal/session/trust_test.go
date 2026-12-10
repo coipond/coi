@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -475,5 +476,51 @@ func TestFilterTrusted_NoEscapingIsNoop(t *testing.T) {
 	if len(dropped) != 0 || len(kept.Mounts) != 2 {
 		t.Fatalf("no escaping untrusted mounts should mean no gating; dropped=%d kept=%d",
 			len(dropped), len(kept.Mounts))
+	}
+}
+
+// GateTrusted keeps trusted entries, drops each untrusted kind with its own
+// warning, and on a reused container warns once that dropped mounts stay
+// attached.
+func TestGateTrusted_WarnsPerDroppedEntry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	src := filepath.Join(ws, ".coi", "config.toml")
+	f := func() TrustedForwarding {
+		return TrustedForwarding{
+			Mounts: &MountConfig{Mounts: []MountEntry{
+				{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: src},
+				{HostPath: "/srv", ContainerPath: "/mnt/srv"},
+			}},
+			Sockets:     &SocketConfig{Sockets: []SocketEntry{{HostPath: "/run/x.sock", ContainerPath: "/x.sock", Untrusted: true, SourcePath: src}}},
+			Credentials: &CredentialConfig{Entries: []CredentialEntry{{HostPath: "/etc/cred", ContainerPath: "/cred", Untrusted: true, SourcePath: src}}},
+			Ports:       &PortConfig{Ports: []PortEntry{{Name: "web", ContainerPort: 80, Untrusted: true, SourcePath: src}}},
+		}
+	}
+	var logged []string
+	logFn := func(msg string) { logged = append(logged, msg) }
+
+	gated := GateTrusted(f(), ws, "coi-gate-1", nil, false, logFn)
+	if len(gated.Mounts.Mounts) != 1 || gated.Mounts.Mounts[0].HostPath != "/srv" {
+		t.Errorf("mounts = %+v, want only the trusted /srv", gated.Mounts.Mounts)
+	}
+	if len(gated.Sockets.Sockets) != 0 || len(gated.Credentials.Entries) != 0 || len(gated.Ports.Ports) != 0 {
+		t.Errorf("untrusted entries kept: %+v", gated)
+	}
+	want := []string{
+		"Warning: ignoring untrusted mount from " + src + ": /etc -> /mnt/etc (resolves outside the workspace; run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted socket from " + src + ": /run/x.sock -> /x.sock (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted credential entry from " + src + ": /etc/cred -> /cred (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted port \"web\" (container:80) from " + src + " (a repo declaring host listeners can squat localhost ports; run 'coi trust' or set COI_TRUST_ALL=1)",
+	}
+	if strings.Join(logged, "\n") != strings.Join(want, "\n") {
+		t.Errorf("warnings:\n%s\nwant:\n%s", strings.Join(logged, "\n"), strings.Join(want, "\n"))
+	}
+
+	logged = nil
+	GateTrusted(f(), ws, "coi-gate-2", nil, true, logFn)
+	if len(logged) == 0 || logged[0] != "Warning: 1 untrusted mount(s) remain attached from when this container was created; recreate it (coi kill + relaunch) to apply mount-trust changes" {
+		t.Errorf("attached: warnings = %q", logged)
 	}
 }

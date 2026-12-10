@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -75,10 +76,11 @@ func TestApplySecurityMounts_RecordsProtectedPaths(t *testing.T) {
 	}
 }
 
-// coi run's trust gate records the settings refused from untrusted config
-// and each dropped resource; a restarted container's kept mounts are
-// recorded as applied.
-func TestGateRunForwarding_RecordsDecisions(t *testing.T) {
+// coi run's launch phase gates untrusted project config through
+// session.GateTrusted: the shell path's warning on stderr, the refused
+// settings and dropped resources in the audit log, and a restarted
+// container's kept mounts recorded as applied.
+func TestLaunchContainerRunPhase_GatesUntrustedConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("COI_CONFIG", "")
@@ -88,33 +90,55 @@ func TestGateRunForwarding_RecordsDecisions(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(src, []byte("[network]\nmode = \"open\"\n"), 0o644); err != nil {
+	toml := "[network]\nmode = \"open\"\n\n[[mounts.default]]\nhost = \"/etc\"\ncontainer = \"/mnt/etc\"\n"
+	if err := os.WriteFile(src, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(ws)
-	cfg, err := config.LoadWithoutProfiles()
-	if err != nil {
-		t.Fatal(err)
+	app := func(persistent bool) *App {
+		cfg, err := config.LoadWithoutProfiles()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Network.Mode = config.NetworkModeOpen
+		cfg.Security.DisableProtection = true
+		cfg.Limits = config.LimitsConfig{}
+		return &App{cfg: cfg, persistent: persistent}
 	}
-	mc := func() *session.MountConfig {
-		return &session.MountConfig{Mounts: []session.MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: src}}}
-	}
-	sc := &session.SocketConfig{Sockets: []session.SocketEntry{{HostPath: "/run/x.sock", ContainerPath: "/x.sock", Untrusted: true, SourcePath: src}}}
-	a := &App{cfg: cfg}
 
-	a.gateRunForwarding(mc(), sc, nil, nil, ws, "c1", false)
-	records := policyRecords(t, home, "c1")
+	fakeIncusCases(t, "run-gate", "", "", "")
+	s := &runState{absWorkspace: ws, containerName: "run-gate", img: "coi-default", slot: 1}
+	stderr := captureOutput(t, &os.Stderr, func() {
+		if _, err := app(false).launchContainerRunPhase(s).Run(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	want := "Warning: ignoring untrusted mount from " + src + ": /etc -> /mnt/etc (resolves outside the workspace; run 'coi trust' or set COI_TRUST_ALL=1)"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	}
+	if s.mountConfig == nil || len(s.mountConfig.Mounts) != 0 {
+		t.Errorf("untrusted mount kept: %+v", s.mountConfig)
+	}
+	records := policyRecords(t, home, "run-gate")
 	if r := findRecord(records, policyaudit.PointUntrustedConfig, policyaudit.ActionRefused, "network.mode=open"); r == nil || r.Evidence.Policy.Source != src {
 		t.Errorf("refused network.mode=open with source %s missing: %+v", src, records)
 	}
-	for _, resource := range []string{"/etc -> /mnt/etc", "/run/x.sock -> /x.sock"} {
-		if findRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, resource) == nil {
-			t.Errorf("no refused record for %s in %+v", resource, records)
-		}
+	if findRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, "/etc -> /mnt/etc") == nil {
+		t.Errorf("no refused record for the mount in %+v", records)
 	}
 
-	a.gateRunForwarding(mc(), nil, nil, nil, ws, "c2", true)
-	if findRecord(policyRecords(t, home, "c2"), policyaudit.PointTrustGate, policyaudit.ActionApplied, "/etc -> /mnt/etc") == nil {
+	fakeStoppedIncus(t, "run-gate-restart", "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n")
+	s = &runState{absWorkspace: ws, containerName: "run-gate-restart", img: "coi-default", slot: 1}
+	stderr = captureOutput(t, &os.Stderr, func() {
+		if _, err := app(true).launchContainerRunPhase(s).Run(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(stderr, "Warning: 1 untrusted mount(s) remain attached from when this container was created") {
+		t.Errorf("restarted container: no remain-attached warning:\n%s", stderr)
+	}
+	if findRecord(policyRecords(t, home, "run-gate-restart"), policyaudit.PointTrustGate, policyaudit.ActionApplied, "/etc -> /mnt/etc") == nil {
 		t.Errorf("restarted container: kept mount not recorded as applied")
 	}
 }
