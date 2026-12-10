@@ -174,6 +174,9 @@ func (c *CodexTool) DiscoverSessionID(stateDir string) string {
 	return newestID
 }
 
+// HasConversation reports whether stateDir holds a codex session to resume.
+func (c *CodexTool) HasConversation(stateDir string) bool { return c.DiscoverSessionID(stateDir) != "" }
+
 // GetSandboxSettings returns no settings for codex. Unlike claude/opencode,
 // codex's config file (~/.codex/config.toml) is TOML while coi's settings
 // injection (mergeJSONSettings) is JSON-only, so coi never rewrites it — the
