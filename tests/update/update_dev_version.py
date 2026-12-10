@@ -51,3 +51,10 @@ def test_update_dev_version_refuses_without_force(coi_binary):
 
     # Should suggest --force
     assert "--force" in output, f"Should suggest --force flag. Got:\n{output}"
+
+    # Bare `coi update` must load the config before the patterns step reads it.
+    # A regression that skips the config load for a parent that has subcommands
+    # makes updatePatternsCommand dereference a nil config and panic here.
+    combined = result.stdout + result.stderr
+    assert "panic" not in combined.lower(), f"coi update panicked (config not loaded):\n{combined}"
+    assert "goroutine" not in combined, f"coi update panicked (config not loaded):\n{combined}"

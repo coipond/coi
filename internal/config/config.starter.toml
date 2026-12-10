@@ -226,6 +226,8 @@
 # auto_stop = true               # stop the container when max_duration is hit
 # stop_graceful = true           # graceful (true) vs force (false) stop
 # restart_on_max_duration = false # attached coi shell stopped at max_duration starts again, resumed
+# stop_idle_wait = "0"           # coi shell: hold the max_duration stop until no input for this long ("30s")
+# stop_idle_max_wait = "15m"     # ...but never longer than this
 
 [monitoring]
 # enabled = false                # background threat monitoring

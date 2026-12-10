@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/tool"
 )
 
 // supervisorExitTimeout bounds the wait for the stopped container's
@@ -38,7 +40,9 @@ func stoppedForRestart(ctx context.Context, s *shellState) bool {
 // session on its slot: the persistent container stopped at max_duration is
 // started again, an ephemeral one (deleted by the cleanup) is replaced. A
 // new process reloads the config and gets a fresh supervisor, so the limit
-// counts from the new start.
+// counts from the new start. A session with nothing to resume (nothing was
+// sent before the limit) starts a new session on the slot instead, since the
+// tool would refuse the resume and leave a bash prompt.
 func restartShellSession(s *shellState) error {
 	if !waitSupervisorExit(s.result.ContainerName, supervisorExitTimeout) {
 		return fmt.Errorf("max_duration restart: the supervisor of %s did not exit; start the session again with: coi shell --resume=%s", s.result.ContainerName, s.sessionID)
@@ -47,8 +51,52 @@ func restartShellSession(s *shellState) error {
 	if err != nil {
 		return fmt.Errorf("max_duration restart: %w", err)
 	}
+	if nothingToResume(s) {
+		fmt.Fprintf(os.Stderr, "\nmax_duration reached: starting a new session (restart_on_max_duration; session %s has no conversation to resume)\n", s.sessionID)
+		return reexec(exe, freshArgs(os.Args, s.slotNum), os.Environ())
+	}
 	fmt.Fprintf(os.Stderr, "\nmax_duration reached: restarting session %s (restart_on_max_duration)\n", s.sessionID)
 	return reexec(exe, restartArgs(os.Args, s.sessionID, s.slotNum), os.Environ())
+}
+
+// nothingToResume reports whether the session's saved data shows it holds no
+// conversation. Only a tool that can tell (tool.ConversationChecker) and a
+// save that exists count: a missing or failed save, or a tool that resumes
+// "the latest" with no ID, keeps the resume, so a conversation is never
+// dropped.
+func nothingToResume(s *shellState) bool {
+	checker, ok := s.toolInstance.(tool.ConversationChecker)
+	if !ok || s.sessionsDir == "" || s.sessionID == "" || s.toolInstance.ConfigDirName() == "" {
+		return false
+	}
+	stateDir := filepath.Join(s.sessionsDir, s.sessionID, s.toolInstance.ConfigDirName())
+	if info, err := os.Stat(stateDir); err != nil || !info.IsDir() {
+		return false
+	}
+	return !checker.HasConversation(stateDir)
+}
+
+// freshArgs is argv with --slot=<slot> added the way restartArgs adds it and
+// every resume flag (--resume, --continue, with or without a value) dropped,
+// so the new process starts a new session on the same slot.
+func freshArgs(argv []string, slot int) []string {
+	end := len(argv)
+	for i, arg := range argv {
+		if i > 0 && arg == "--" {
+			end = i
+			break
+		}
+	}
+	out := make([]string, 0, len(argv)+1)
+	for _, arg := range argv[:end] {
+		if arg == "--resume" || arg == "--continue" || strings.HasPrefix(arg, "--resume=") ||
+			strings.HasPrefix(arg, "--continue=") || strings.HasPrefix(arg, "--slot=") {
+			continue
+		}
+		out = append(out, arg)
+	}
+	out = append(out, "--slot="+strconv.Itoa(slot))
+	return append(out, argv[end:]...)
 }
 
 // restartArgs is argv with --resume=<sessionID> and --slot=<slot> added

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"time"
 )
 
 // ValidateNetworkHosts checks that [[network.hosts]] entries are structurally
@@ -582,7 +583,11 @@ type DefaultsConfig struct {
 	// project config redirecting the no-flag default could downgrade the user's
 	// chosen environment) — stripped from project config at load time. A name
 	// that does not resolve to a known profile is a hard error at startup.
-	Profile     string            `toml:"profile"`
+	Profile string `toml:"profile"`
+	// ForwardEnv, Environment and EnvCommands name container env variables. A
+	// name must be a shell name (letters, digits and _, not starting with a
+	// digit): coi applies the env with a shell script, so commands given an
+	// env with another name fail.
 	ForwardEnv  []string          `toml:"forward_env"`
 	Environment map[string]string `toml:"environment"`
 	// EnvCommands maps env var names to host commands run at session start; the
@@ -708,10 +713,10 @@ type HostEntry struct {
 type ProfileConfig struct {
 	Inherits    string                 `toml:"inherits"` // Parent profile name for inheritance
 	Container   ContainerConfig        `toml:"container"`
-	Context     string                 `toml:"context"` // Path to context .md file (resolved relative to profile dir)
-	Environment map[string]string      `toml:"environment"`
-	EnvCommands map[string]string      `toml:"env_commands"`
-	Prompts     map[string]PromptEntry `toml:"prompts"` // Named prompt registry (#701); file= resolved relative to profile dir
+	Context     string                 `toml:"context"`      // Path to context .md file (resolved relative to profile dir)
+	Environment map[string]string      `toml:"environment"`  // Shell names only, as in [defaults]
+	EnvCommands map[string]string      `toml:"env_commands"` // Shell names only, as in [defaults]
+	Prompts     map[string]PromptEntry `toml:"prompts"`      // Named prompt registry (#701); file= resolved relative to profile dir
 	// EnvCommandTimeout mirrors [defaults] env_command_timeout so the timeout
 	// governing this profile's env_commands can be set per profile (parity fix).
 	// Trusted-scope only, like EnvCommands itself.
@@ -723,8 +728,8 @@ type ProfileConfig struct {
 	Ports             *PortsConfig      `toml:"ports"`
 	Credentials       []CredentialEntry `toml:"credentials"`
 	Network           *NetworkConfig    `toml:"network"`
-	ForwardEnv        []string          `toml:"forward_env"`
-	Source            string            `toml:"-"` // Where this profile was loaded from (not serialized)
+	ForwardEnv        []string          `toml:"forward_env"` // Shell names only, as in [defaults]
+	Source            string            `toml:"-"`           // Where this profile was loaded from (not serialized)
 	// Trusted records whether the profile was loaded from a trusted scan root
 	// (~/.coi or the COI_CONFIG dir), stamped by loadProfileDirectories at
 	// load time — the authoritative signal for post-inheritance trust checks,
@@ -1095,6 +1100,35 @@ type RuntimeLimits struct {
 	// max_duration again (--resume): a persistent container restarts, an
 	// ephemeral one is replaced. Default false.
 	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
+	// StopIdleWait delays the max_duration stop of a coi shell session until
+	// its tmux session had no user input for this long ("30s"); "" or "0"
+	// stops at once. StopIdleMaxWait caps the delay ("" = 15m).
+	StopIdleWait    string `toml:"stop_idle_wait"`
+	StopIdleMaxWait string `toml:"stop_idle_max_wait"`
+}
+
+// DefaultStopIdleMaxWait caps the stop_idle_wait delay when
+// stop_idle_max_wait is unset.
+const DefaultStopIdleMaxWait = 15 * time.Minute
+
+// StopIdleWaits parses stop_idle_wait and stop_idle_max_wait. wait is 0 when
+// the stop does not wait for an idle session.
+func (r *RuntimeLimits) StopIdleWaits() (wait, maxWait time.Duration, err error) {
+	if r == nil {
+		return 0, 0, nil
+	}
+	if r.StopIdleWait != "" {
+		if wait, err = time.ParseDuration(r.StopIdleWait); err != nil || wait < 0 {
+			return 0, 0, fmt.Errorf("invalid stop_idle_wait %q (examples: '30s', '2m'; '0' = off)", r.StopIdleWait)
+		}
+	}
+	maxWait = DefaultStopIdleMaxWait
+	if r.StopIdleMaxWait != "" {
+		if maxWait, err = time.ParseDuration(r.StopIdleMaxWait); err != nil || maxWait <= 0 {
+			return 0, 0, fmt.Errorf("invalid stop_idle_max_wait %q (a positive duration, e.g. '15m')", r.StopIdleMaxWait)
+		}
+	}
+	return wait, maxWait, nil
 }
 
 // IsRestartOnMaxDurationEnabled reports whether [limits.runtime]

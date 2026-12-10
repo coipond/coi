@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
+	"github.com/coipond/coi/internal/tool"
 )
 
 // restartShellState is a shell session on container c whose limits set
@@ -184,5 +186,113 @@ func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
 	err = restartShellSession(restartShellState("c1", nil))
 	if err == nil || !strings.Contains(err.Error(), "coi shell --resume=sess-1") {
 		t.Errorf("err = %v, want the manual resume command", err)
+	}
+}
+
+// savedClaudeState gives s a Claude tool and a sessions directory whose saved
+// state for s holds a transcript with content (no file when content is "").
+func savedClaudeState(t *testing.T, s *shellState, content string) {
+	t.Helper()
+	s.toolInstance = tool.NewClaude()
+	s.sessionsDir = t.TempDir()
+	projects := filepath.Join(s.sessionsDir, s.sessionID, s.toolInstance.ConfigDirName(), "projects", "-workspace")
+	if err := os.MkdirAll(projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if content != "" {
+		if err := os.WriteFile(filepath.Join(projects, "abc.jsonl"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const restartTestMessage = `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+
+func TestNothingToResume(t *testing.T) {
+	t.Run("a saved session with no conversation", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		savedClaudeState(t, s, `{"type":"mode","mode":"normal"}`+"\n")
+		if !nothingToResume(s) {
+			t.Error("nothingToResume = false, want true")
+		}
+	})
+	t.Run("a saved conversation", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		savedClaudeState(t, s, restartTestMessage)
+		if nothingToResume(s) {
+			t.Error("nothingToResume = true for a session with a message")
+		}
+	})
+	t.Run("no saved data (a failed save) keeps the resume", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		s.toolInstance = tool.NewClaude()
+		s.sessionsDir = t.TempDir()
+		if nothingToResume(s) {
+			t.Error("nothingToResume = true without saved data")
+		}
+	})
+	t.Run("a tool that cannot tell keeps the resume", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		s.toolInstance = tool.NewOmp()
+		s.sessionsDir = t.TempDir()
+		if err := os.MkdirAll(filepath.Join(s.sessionsDir, s.sessionID, s.toolInstance.ConfigDirName()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if nothingToResume(s) {
+			t.Error("nothingToResume = true for a tool without ConversationChecker")
+		}
+	})
+	t.Run("no tool", func(t *testing.T) {
+		if nothingToResume(restartShellState("c1", nil)) {
+			t.Error("nothingToResume = true with no tool")
+		}
+	})
+}
+
+func TestFreshArgs(t *testing.T) {
+	argv := []string{"coi", "shell", "--resume=old", "--profile", "p", "--continue", "--slot=2", "--resume", "--", "--resume=x"}
+	want := []string{"coi", "shell", "--profile", "p", "--slot=3", "--", "--resume=x"}
+	if got := freshArgs(argv, 3); !reflect.DeepEqual(got, want) {
+		t.Errorf("freshArgs = %q, want %q", got, want)
+	}
+}
+
+func TestRestartShellSession_StartsFreshWithNothingToResume(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var gotArgv []string
+	old := reexec
+	reexec = func(_ string, argv []string, _ []string) error {
+		gotArgv = argv
+		return errors.New("recorded")
+	}
+	t.Cleanup(func() { reexec = old })
+
+	s := restartShellState("c1", nil)
+	savedClaudeState(t, s, "")
+	if err := restartShellSession(s); err == nil || err.Error() != "recorded" {
+		t.Fatalf("err = %v, want the reexec call", err)
+	}
+	if want := freshArgs(os.Args, 3); !reflect.DeepEqual(gotArgv, want) {
+		t.Errorf("argv = %q, want a fresh start %q", gotArgv, want)
+	}
+}
+
+func TestRestartShellSession_ResumesASavedConversation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var gotArgv []string
+	old := reexec
+	reexec = func(_ string, argv []string, _ []string) error {
+		gotArgv = argv
+		return errors.New("recorded")
+	}
+	t.Cleanup(func() { reexec = old })
+
+	s := restartShellState("c1", nil)
+	savedClaudeState(t, s, restartTestMessage)
+	if err := restartShellSession(s); err == nil || err.Error() != "recorded" {
+		t.Fatalf("err = %v, want the reexec call", err)
+	}
+	if want := restartArgs(os.Args, "sess-1", 3); !reflect.DeepEqual(gotArgv, want) {
+		t.Errorf("argv = %q, want the resume %q", gotArgv, want)
 	}
 }

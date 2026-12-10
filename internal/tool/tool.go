@@ -38,6 +38,15 @@ func mustBundle(name string) credentials.Bundle {
 	return b
 }
 
+// ConversationChecker is a tool that can tell from a saved state directory
+// whether it holds a conversation to resume. A tool without it (one that
+// resumes "the latest" with no ID, such as pi or omp) is always resumed.
+type ConversationChecker interface {
+	// HasConversation reports whether stateDir (the saved config directory)
+	// holds a conversation the tool can resume.
+	HasConversation(stateDir string) bool
+}
+
 // Tool represents an AI coding tool that can be run in Coi containers
 type Tool interface {
 	// Name returns the tool name (e.g., "claude", "aider", "cursor")
@@ -214,6 +223,24 @@ func (c *ClaudeTool) DiscoverSessionID(stateDir string) string {
 		}
 	}
 	return best.id
+}
+
+// HasConversation reports whether stateDir/projects/-workspace holds a
+// transcript with a user or assistant message. One without (a session left
+// before anything was sent) is refused by Claude with "No conversation found".
+func (c *ClaudeTool) HasConversation(stateDir string) bool {
+	projectsDir := filepath.Join(stateDir, "projects", "-workspace")
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jsonl") &&
+			scanClaudeTranscript(filepath.Join(projectsDir, entry.Name())).hasMessages {
+			return true
+		}
+	}
+	return false
 }
 
 // claudeTranscript is what DiscoverSessionID ranks a transcript by.

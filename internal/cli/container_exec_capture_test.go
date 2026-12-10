@@ -138,3 +138,27 @@ func TestContainerExecCaptureRawPrintsStdoutOnly(t *testing.T) {
 		t.Errorf("exec --capture --format raw stdout = %q, want %q", out, "out\n")
 	}
 }
+
+// A bare --env NAME takes coi's own value (skipped when unset); KEY=VALUE
+// sets the value given.
+func TestContainerExecEnvBareNameTakesCoiValue(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	// The fake runs the command on the host: drop coi's own copy first.
+	fakeExecIncus(t, `while [ "$1" != "--" ]; do shift; done; shift; exec env -u COI_TEST_SECRET "$@"`)
+	t.Setenv("COI_TEST_SECRET", "from-coi")
+	t.Setenv("COI_TEST_UNSET", "")
+	os.Unsetenv("COI_TEST_UNSET")
+
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--format", "raw",
+			"--env", "COI_TEST_SECRET", "--env", "COI_TEST_UNSET", "--env", "A=b=c", "--",
+			"sh", "-c", `printf '%s|%s|%s' "$COI_TEST_SECRET" "${COI_TEST_UNSET-unset}" "$A"`)
+	})
+	if err != nil {
+		t.Fatalf("exec --capture: %v", err)
+	}
+	if want := "from-coi|unset|b=c"; out != want {
+		t.Errorf("command env = %q, want %q", out, want)
+	}
+}

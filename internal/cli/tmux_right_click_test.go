@@ -38,7 +38,7 @@ func TestBuildTmuxPrepScript_OptionCmds(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := buildTmuxPrepScript("coi-x", buildTmuxOptionCmds(config.ShellConfig{}))
-	input := buildTmuxPrepInput(buildTmuxNewSessionCmd("coi-x", "/w", "claude", nil), nil)
+	input := buildTmuxPrepInput(buildTmuxNewSessionCmd("coi-x", "/w", "claude", nil), nil, "")
 
 	for _, extra := range [][]string{nil, {"FAKE_EXISTS=1"}, {"FAKE_UNBIND_FAILS=1"}} {
 		_ = os.Remove(log)
