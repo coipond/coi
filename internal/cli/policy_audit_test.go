@@ -90,7 +90,10 @@ func TestLaunchContainerRunPhase_GatesUntrustedConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	toml := "[network]\nmode = \"open\"\n\n[[mounts.default]]\nhost = \"/etc\"\ncontainer = \"/mnt/etc\"\n"
+	toml := "[network]\nmode = \"open\"\n\n[[mounts.default]]\nhost = \"/etc\"\ncontainer = \"/mnt/etc\"\n" +
+		"\n[[sockets]]\nhost = \"/run/x.sock\"\ncontainer = \"/x.sock\"\n" +
+		"\n[[credentials]]\nhost = \"/etc/hostname\"\ncontainer = \"/cred\"\n" +
+		"\n[[ports.map]]\nname = \"web\"\ncontainer = 3000\n"
 	if err := os.WriteFile(src, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -113,12 +116,27 @@ func TestLaunchContainerRunPhase_GatesUntrustedConfig(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	want := "Warning: ignoring untrusted mount from " + src + ": /etc -> /mnt/etc (resolves outside the workspace; run 'coi trust' or set COI_TRUST_ALL=1)"
-	if !strings.Contains(stderr, want) {
-		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	for _, want := range []string{
+		"Warning: ignoring untrusted mount from " + src + ": /etc -> /mnt/etc (resolves outside the workspace; run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted socket from " + src + ": /run/x.sock -> /x.sock (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted credential entry from " + src + ": /etc/hostname -> /cred (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted port \"web\" (container:3000) from " + src + " (a repo declaring host listeners can squat localhost ports; run 'coi trust' or set COI_TRUST_ALL=1)",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
 	}
 	if s.mountConfig == nil || len(s.mountConfig.Mounts) != 0 {
 		t.Errorf("untrusted mount kept: %+v", s.mountConfig)
+	}
+	if s.socketConfig == nil || len(s.socketConfig.Sockets) != 0 {
+		t.Errorf("untrusted socket kept: %+v", s.socketConfig)
+	}
+	if s.credentialConfig == nil || len(s.credentialConfig.Entries) != 0 {
+		t.Errorf("untrusted credential entry kept: %+v", s.credentialConfig)
+	}
+	if s.portConfig == nil || len(s.portConfig.Ports) != 0 {
+		t.Errorf("untrusted port kept: %+v", s.portConfig)
 	}
 	records := policyRecords(t, home, "run-gate")
 	if r := findRecord(records, policyaudit.PointUntrustedConfig, policyaudit.ActionRefused, "network.mode=open"); r == nil || r.Evidence.Policy.Source != src {

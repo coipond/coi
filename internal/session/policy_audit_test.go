@@ -123,8 +123,8 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 }
 
 // On a reused container phaseFilterTrusted warns that dropped mounts stay
-// attached and records them as applied, and the launch gets only the trusted
-// sockets.
+// attached and records them as applied, and the launch gets none of the
+// untrusted mounts, sockets, credential entries or ports.
 func TestPhaseFilterTrusted_ReusedContainer(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -135,11 +135,13 @@ func TestPhaseFilterTrusted_ReusedContainer(t *testing.T) {
 	st := &setupState{
 		skipLaunch: true,
 		opts: SetupOptions{
-			WorkspacePath: ws,
-			Logger:        func(msg string) { logged = append(logged, msg) },
-			MountConfig:   &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: src}}},
+			WorkspacePath:    ws,
+			Logger:           func(msg string) { logged = append(logged, msg) },
+			MountConfig:      &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: src}}},
+			CredentialConfig: &CredentialConfig{Entries: []CredentialEntry{{HostPath: "/etc/cred", ContainerPath: "/cred", Untrusted: true, SourcePath: src}}},
 			Network: NetworkOptions{
 				Sockets: &SocketConfig{Sockets: []SocketEntry{{HostPath: "/run/x.sock", ContainerPath: "/x.sock", Untrusted: true, SourcePath: src}}},
+				Ports:   &PortConfig{Ports: []PortEntry{{Name: "web", ContainerPort: 80, Untrusted: true, SourcePath: src}}},
 			},
 		},
 		result: &SetupResult{ContainerName: "coi-test-2"},
@@ -155,6 +157,15 @@ func TestPhaseFilterTrusted_ReusedContainer(t *testing.T) {
 	}
 	if st.opts.Network.Sockets == nil || len(st.opts.Network.Sockets.Sockets) != 0 {
 		t.Errorf("sockets = %+v, want the untrusted socket dropped", st.opts.Network.Sockets)
+	}
+	if st.opts.MountConfig == nil || len(st.opts.MountConfig.Mounts) != 0 {
+		t.Errorf("mounts = %+v, want the untrusted mount dropped", st.opts.MountConfig)
+	}
+	if st.opts.CredentialConfig == nil || len(st.opts.CredentialConfig.Entries) != 0 {
+		t.Errorf("credentials = %+v, want the untrusted entry dropped", st.opts.CredentialConfig)
+	}
+	if st.opts.Network.Ports == nil || len(st.opts.Network.Ports.Ports) != 0 {
+		t.Errorf("ports = %+v, want the untrusted port dropped", st.opts.Network.Ports)
 	}
 }
 
