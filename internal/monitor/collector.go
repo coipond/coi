@@ -60,22 +60,28 @@ func (c *Collector) SetPermittedDestinationReady(ready <-chan struct{}) {
 	c.permittedReady = ready
 }
 
-// permitsReadyTimeout bounds the first poll's wait for the firewall-permit
-// check, so a hung rule read cannot hold monitoring back. Same-package tests
-// shorten it.
+// permitsReadyTimeout bounds the first wait for the firewall-permit check, so
+// a hung rule read cannot hold monitoring back. Same-package tests shorten it.
 var permitsReadyTimeout = 5 * time.Second
 
 // awaitPermits waits, on the first call only, until the firewall-permit check
-// has read the rules, at most permitsReadyTimeout. Before that read it knows
-// only the configured hosts, so a port the firewall accepts (any gateway port
-// in restricted mode) would be flagged. It returns an error on timeout; the
-// poll then goes on with the configured hosts.
+// has read the rules (AwaitPermitsReady).
 func (c *Collector) awaitPermits(ctx context.Context) error {
 	ready := c.permittedReady
+	c.permittedReady = nil
+	return AwaitPermitsReady(ctx, ready)
+}
+
+// AwaitPermitsReady waits until ready (nil: no wait) is closed or ctx is done,
+// at most permitsReadyTimeout. Before the firewall-permit check has read the
+// rules it knows only the configured hosts, so a destination the firewall
+// accepts (any gateway port in restricted mode, the LAN under
+// allow_local_network_access) would be flagged. It returns an error on
+// timeout; the caller then goes on with the configured hosts.
+func AwaitPermitsReady(ctx context.Context, ready <-chan struct{}) error {
 	if ready == nil {
 		return nil
 	}
-	c.permittedReady = nil
 	timer := time.NewTimer(permitsReadyTimeout)
 	defer timer.Stop()
 	select {

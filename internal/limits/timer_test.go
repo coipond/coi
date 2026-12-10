@@ -106,7 +106,7 @@ func TestTimeoutMonitorCancel(t *testing.T) {
 	}
 }
 
-func TestHandleTimeout_RecordsReasonOnlyWhenStopped(t *testing.T) {
+func TestHandleTimeout_FiresOnlyWhenStopped(t *testing.T) {
 	for _, tc := range []struct {
 		name, statusRow string
 		want            bool
@@ -123,6 +123,9 @@ func TestHandleTimeout_RecordsReasonOnlyWhenStopped(t *testing.T) {
 			b, _ := os.ReadFile(logPath)
 			if got := strings.Contains(string(b), "user.coi.state_reason=max_duration"); got != tc.want {
 				t.Errorf("reason recorded = %v, want %v; calls:\n%s", got, tc.want, b)
+			}
+			if tm.Fired() != tc.want {
+				t.Errorf("Fired() = %v, want %v", tm.Fired(), tc.want)
 			}
 		})
 	}

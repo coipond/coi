@@ -16,14 +16,17 @@ import (
 // PushDirectoryWithOwner pushes localPath to containerPath in a running
 // container, so that containerPath is the pushed directory itself, with every
 // entry owned by uid:gid and keeping its source mode. Entries already at
-// containerPath are replaced or kept as `tar -x` does.
+// containerPath are replaced or kept as `tar -x` does. Each container path in
+// skip at or below containerPath is left out with everything below it, and so
+// is an entry other than a directory on the way to one: `tar -x` cannot
+// replace the directory holding it.
 //
 // It streams a tar built on the host, with the owner set in each header,
 // into `tar -x` run as root in the container. `incus file push -r` cannot do
 // this on every supported client: before 7.0.1 it ignores --uid/--gid and
 // sends the source owner, which a host UID outside the container's ID range
 // cannot be. Only directories, regular files and symlinks are sent.
-func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, gid int) error {
+func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, gid int, skip []string) error {
 	if info, err := os.Stat(localPath); err != nil || !info.IsDir() {
 		return nil // Skip if not a directory (intentional nilerr)
 	}
@@ -31,6 +34,15 @@ func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, g
 		localPath = resolved
 	}
 	dest := path.Clean("/" + containerPath)
+	var leave []string
+	for _, p := range skip {
+		p = path.Clean(p)
+		if p == dest {
+			leave = append(leave, ".")
+		} else if rel, ok := strings.CutPrefix(p, strings.TrimSuffix(dest, "/")+"/"); ok {
+			leave = append(leave, rel)
+		}
+	}
 
 	argv := buildIncusCommand("exec", m.ContainerName, "--", "sh", "-c",
 		`mkdir -p "$1" && exec tar -xpf - --numeric-owner -C "$1"`, "coi-tar-push", dest)
@@ -41,7 +53,7 @@ func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, g
 	cmd.Stdin = pr
 	written := make(chan error, 1)
 	go func() {
-		err := writeOwnedTar(pw, localPath, uid, gid)
+		err := writeOwnedTar(pw, localPath, uid, gid, leave)
 		pw.CloseWithError(err)
 		written <- err
 	}()
@@ -60,8 +72,9 @@ func (m *Manager) PushDirectoryWithOwner(localPath, containerPath string, uid, g
 // writeOwnedTar writes the tree at root to w as a tar archive whose entries
 // are named relative to root ("./" is root itself) and owned by uid:gid,
 // with each entry's permission bits. Entries other than directories,
-// regular files and symlinks are skipped.
-func writeOwnedTar(w io.Writer, root string, uid, gid int) error {
+// regular files and symlinks are skipped, and so are the paths in leave
+// (slash-separated, relative to root) as PushDirectoryWithOwner describes.
+func writeOwnedTar(w io.Writer, root string, uid, gid int, leave []string) error {
 	// Opens and reads links through r, so a swapped path cannot lead out.
 	r, err := os.OpenRoot(root)
 	if err != nil {
@@ -81,6 +94,12 @@ func writeOwnedTar(w io.Writer, root string, uid, gid int) error {
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
+		}
+		if leftOut(filepath.ToSlash(rel), d.IsDir(), leave) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		hdr := &tar.Header{
 			Name:    "./" + filepath.ToSlash(rel),
@@ -132,4 +151,15 @@ func writeOwnedTar(w io.Writer, root string, uid, gid int) error {
 		return err
 	}
 	return bw.Flush()
+}
+
+// leftOut reports whether the entry rel (a directory when isDir) is one of
+// the paths in leave, or is not a directory and lies on the way to one.
+func leftOut(rel string, isDir bool, leave []string) bool {
+	for _, l := range leave {
+		if rel == l || (!isDir && strings.HasPrefix(l, rel+"/")) {
+			return true
+		}
+	}
+	return false
 }

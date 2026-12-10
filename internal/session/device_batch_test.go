@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,5 +248,112 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "cas-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
 		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	}
+}
+
+// On the shell reuse path (persistent or --container) the reconciler wraps
+// the batch: a refused batch leaves no success line, no applied audit record
+// and no immutable flag, and an accepted one reports the paths as protected.
+func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T) {
+	for _, tc := range []struct{ refused, explicit bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		refused := tc.refused
+		t.Run(fmt.Sprintf("refused=%v/explicit=%v", tc.refused, tc.explicit), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			ws := t.TempDir()
+			for _, d := range []string{".husky", ".vscode"} {
+				if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := fmt.Sprintf("rsc-batch-%v-%v", tc.refused, tc.explicit)
+			// With CAP_LINUX_IMMUTABLE an accepted batch sets +i, which would
+			// fail the TempDir cleanup.
+			t.Cleanup(func() { RemoveImmutable(name, func(string) {}) })
+			cases := ""
+			if refused {
+				cases = `  *"query -X PATCH"*'"path":"/workspace/.vscode"'*) echo "Error: refused" >&2; exit 1 ;;
+`
+			}
+			logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n", "", cases)
+			var logs []string
+			opts := &SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+			if tc.explicit {
+				opts.ContainerName = name
+			}
+			opts.Security.ProtectedPaths = []string{".husky", ".vscode"}
+			opts.Security.HostImmutable = true
+			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+
+			err := restartStoppedContainer(result, opts, name)
+			all := strings.Join(logs, "\n")
+			audit, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", name+".jsonl"))
+			if !refused {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(all, "Protected paths (mounted read-only): 2") || !strings.Contains(string(audit), `"applied"`) {
+					t.Errorf("protection not reported; logs:\n%s\naudit:\n%s", all, audit)
+				}
+				// ApplyImmutable logs either outcome; which one depends on
+				// CAP_LINUX_IMMUTABLE.
+				if !strings.Contains(all, "Host-side immutable protection applied: 2") && !strings.Contains(all, "Cannot set immutable attribute") {
+					t.Errorf("ApplyImmutable did not run; logs:\n%s", all)
+				}
+				return
+			}
+			if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), "/workspace/.vscode: ") {
+				t.Fatalf("want ErrProtectFailed naming .vscode, got %v", err)
+			}
+			if strings.Contains(all, "Protected paths (mounted read-only)") || strings.Contains(all, "mmutable") || result.HasImmutableProtection {
+				t.Errorf("protection reported for a refused batch; logs:\n%s", all)
+			}
+			if strings.Contains(string(audit), `"applied"`) {
+				t.Errorf("applied audit record for a refused batch:\n%s", audit)
+			}
+			if b, _ := os.ReadFile(logPath); strings.Contains(string(b), " start ") {
+				t.Errorf("want no start, calls:\n%s", b)
+			}
+		})
+	}
+}
+
+// A stopped restart that drops a security device removes it in the same flush
+// as the PATCH, before it, and reads no devices after it.
+func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	for _, d := range []string{".husky", ".x"} {
+		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := "rsc-dropped"
+	logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n"+
+		"  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n"+
+		"  protect-dropped:\n    path: /workspace/.x\n    readonly: \"true\"\n    source: "+ws+"/.x\n    type: disk\n", "", "")
+	opts := &SetupOptions{ContainerName: name, WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = []string{".husky"}
+	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+
+	if err := restartStoppedContainer(result, opts, name); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	remove := strings.Index(calls, "config device remove "+name+" protect-dropped")
+	patch := strings.Index(calls, "query -X PATCH")
+	if remove < 0 || patch < 0 || remove > patch {
+		t.Errorf("want protect-dropped removed before the PATCH; calls:\n%s", calls)
+	}
+	if n := strings.Count(calls, "config device remove"); n != 1 {
+		t.Errorf("device removals = %d, want 1; calls:\n%s", n, calls)
+	}
+	// Before the PATCH the count depends on the host UID: a raw.idmap write
+	// clears the config cache.
+	if patch >= 0 {
+		if n := strings.Count(calls[patch:], "config show "+name); n != 0 {
+			t.Errorf("config show calls after the PATCH = %d, want 0; calls:\n%s", n, calls)
+		}
 	}
 }

@@ -316,11 +316,29 @@ func guardToolInstalled(toolName, cmd string) string {
 	binary := fields[0]
 	return fmt.Sprintf(
 		"if command -v %[1]s >/dev/null 2>&1; then %[2]s; else echo coi: %[1]s not found in this container. "+
-			"If %[3]s is missing from the image, add it to \\[container.build\\] agents, "+
-			"run coi build --force, then recreate a persistent container. >&2; (exit %[4]d); fi",
-		binary, cmd, toolName, toolMissingExitCode,
+			"%[3]s >&2; (exit %[4]d); fi",
+		binary, cmd, toolInstallHint(toolName), toolMissingExitCode,
 	)
 }
+
+// toolInstallHint is the remedy guardToolInstalled prints. Brackets are
+// escaped: the hint runs through bash, where an unquoted [x] is a glob.
+func toolInstallHint(toolName string) string {
+	if !tool.IsBuiltin(toolName) {
+		return fmt.Sprintf("%s is a declared tool, and coi build does not install it: %s.", toolName, escapedDeclaredToolRemedy)
+	}
+	return fmt.Sprintf("If %s is missing from the image, add it to \\[container.build\\] agents, "+
+		"run coi build --force, then recreate a persistent container.", toolName)
+}
+
+// declaredToolRemedy is how a declared tool gets into the container: coi
+// build installs only built-in tools, so its binary must come from the
+// user's own build or pre-launch steps.
+const declaredToolRemedy = "install its binary with [container.build] script or commands or [tool] pre_launch"
+
+// escapedDeclaredToolRemedy is declaredToolRemedy for toolInstallHint,
+// escaped once rather than on every launch.
+var escapedDeclaredToolRemedy = strings.NewReplacer("[", `\[`, "]", `\]`).Replace(declaredToolRemedy)
 
 // buildContainerEnv constructs the environment variables map and user pointer for container execution.
 // It sets HOME, TERM (sanitized), IS_SANDBOX, merges config environment, resolves forward_env, and
@@ -928,7 +946,7 @@ func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, audit
 }
 
 // startNFTMonitoringDaemon starts the nftables network monitor
-func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *config.Config, allowedCIDRs []string, permitted, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *nftmonitor.NFTMonitorDaemon) error {
+func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *nftmonitor.NFTMonitorDaemon) error {
 	// Route the nft monitor's COI_NFT_DEBUG diagnostics to the session log
 	// instead of the user's attached terminal (issue #372 class).
 	nftmonitor.SetLogger(log)
@@ -959,7 +977,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	auditLogPath := filepath.Join(homeDir, ".coi", "audit", containerName+"-nft.jsonl")
 
 	// Create NFT daemon config
-	nftCfg := nftMonitorConfig(cfg, containerName, containerIP, gatewayIP, auditLogPath, allowedCIDRs, permitted, portPermitted)
+	nftCfg := nftMonitorConfig(cfg, containerName, containerIP, gatewayIP, auditLogPath, allowedCIDRs, permitted, permitsReady, portPermitted)
 	nftCfg.OnThreat = func(threat nftmonitor.ThreatEvent) {
 		log.Printf("[nft] threat detected: %s severity=%s", threat.Title, threat.Level)
 	}
@@ -991,25 +1009,26 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 
 // nftMonitorConfig builds the nft monitor's config from cfg, without its
 // callbacks.
-func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP, auditLogPath string, allowedCIDRs []string, permitted, portPermitted func(proto, ip string, port int) bool) nftmonitor.Config {
+func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) nftmonitor.Config {
 	return nftmonitor.Config{
-		ContainerName:          containerName,
-		ContainerIP:            containerIP,
-		AllowedCIDRs:           allowedCIDRs,
-		NetworkMode:            cfg.Network.Mode,
-		PermittedDestination:   permitted,
-		ExplicitPortPermit:     portPermitted,
-		GatewayIP:              gatewayIP,
-		AuditLogPath:           auditLogPath,
-		RateLimitPerSecond:     cfg.Monitoring.NFT.RateLimitPerSecond,
-		DNSQueryThreshold:      cfg.Monitoring.NFT.DNSQueryThreshold,
-		RejectedBurstThreshold: cfg.Monitoring.RejectedBurstThreshold,
-		RejectedBurstWindowSec: cfg.Monitoring.RejectedBurstWindowSec,
-		LogDNSQueries:          config.BoolVal(cfg.Monitoring.NFT.LogDNSQueries),
-		LimaHost:               cfg.Monitoring.NFT.LimaHost,
-		ForensicsOnKill:        cfg.Monitoring.IsForensicsOnKillEnabled(),
-		AutoPauseOnHigh:        config.BoolVal(cfg.Monitoring.AutoPauseOnHigh),
-		AutoKillOnCritical:     config.BoolVal(cfg.Monitoring.AutoKillOnCritical),
+		ContainerName:             containerName,
+		ContainerIP:               containerIP,
+		AllowedCIDRs:              allowedCIDRs,
+		NetworkMode:               cfg.Network.Mode,
+		PermittedDestination:      permitted,
+		PermittedDestinationReady: permitsReady,
+		ExplicitPortPermit:        portPermitted,
+		GatewayIP:                 gatewayIP,
+		AuditLogPath:              auditLogPath,
+		RateLimitPerSecond:        cfg.Monitoring.NFT.RateLimitPerSecond,
+		DNSQueryThreshold:         cfg.Monitoring.NFT.DNSQueryThreshold,
+		RejectedBurstThreshold:    cfg.Monitoring.RejectedBurstThreshold,
+		RejectedBurstWindowSec:    cfg.Monitoring.RejectedBurstWindowSec,
+		LogDNSQueries:             config.BoolVal(cfg.Monitoring.NFT.LogDNSQueries),
+		LimaHost:                  cfg.Monitoring.NFT.LimaHost,
+		ForensicsOnKill:           cfg.Monitoring.IsForensicsOnKillEnabled(),
+		AutoPauseOnHigh:           config.BoolVal(cfg.Monitoring.AutoPauseOnHigh),
+		AutoKillOnCritical:        config.BoolVal(cfg.Monitoring.AutoKillOnCritical),
 	}
 }
 

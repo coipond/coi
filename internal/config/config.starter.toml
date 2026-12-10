@@ -71,6 +71,10 @@
 # block_metadata_endpoint = false. That opens the whole private LAN on every
 # port (or on allowed_ports), so a LAN entry's ":ports" do not limit it. To
 # reach ONE LAN service, use a [[network.hosts]] entry with ports (below).
+# Other coi containers on the same Incus bridge stay unreachable in every mode,
+# also through a route via the gateway; containers on another Incus bridge are
+# LAN to this setting. To let two coi containers talk, publish a port on the
+# host and add it with `coi hosts add --ports`.
 # Exception: an address of the coi host itself is reachable on the entry's
 # ports only (else allowed_ports; with neither it opens nothing), with or
 # without allow_local_network_access (unless allow_host_access, which opens

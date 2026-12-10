@@ -13,7 +13,7 @@ import (
 
 // 4. Check if the container already exists and decide whether to reuse,
 // restart, or delete-and-recreate it; sets skipLaunch accordingly.
-func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error) {
+func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, error) {
 	exists, err := st.result.Manager.Exists()
 	if err != nil {
 		return nil, fmt.Errorf("failed to check if container exists: %w", err)
@@ -79,7 +79,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				// Also for an explicit --container: the egress rules rely on
 				// the keys, and coi does not change a running container's NIC
 				// (applying port_isolation re-plugs eth0 mid-session).
-				if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+				if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
 					nicSecurityRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
@@ -129,7 +129,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 						fmt.Sprintf("unset the listed keys (incus config unset %s <key>) or launch without --container", st.result.ContainerName)); err != nil {
 						return nil, err
 					}
-					if err := refuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+					if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
 						nicSecurityRemedy(st.result.ContainerName, true)); err != nil {
 						return nil, err
 					}
@@ -137,7 +137,7 @@ func (st *setupState) phaseReconcileExisting(_ context.Context) (Teardown, error
 				if st.opts.ContainerName == "" {
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
 				}
-				teardown := st.launchTeardown(false)
+				teardown := st.launchTeardown(ctx, false)
 				if err := restartStoppedContainer(st.result, &st.opts, st.result.ContainerName); err != nil {
 					return teardown, err
 				}
