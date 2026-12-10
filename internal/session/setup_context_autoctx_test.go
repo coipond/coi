@@ -366,3 +366,27 @@ func TestAutoContextReadCmd_ChownsCreatedDirs(t *testing.T) {
 	}
 	assertChownCalls(t, logPath, filepath.Dir(dest))
 }
+
+// A declared tool without auto_context_file gets the context files but no
+// auto-context write: an empty path would target the home directory itself.
+func TestInjectSandboxContextFiles_DeclaredToolWithoutAutoContextFile(t *testing.T) {
+	mgr := newFakeAutoCtxManager()
+	auto := true
+	result := &SetupResult{Manager: mgr, HomeDir: "/home/code", ContainerWorkspacePath: "/workspace"}
+	opts := SetupOptions{
+		Tool:    tool.NewDeclared(&tool.Definition{Name: "mini", Binary: "mini"}),
+		Context: ContextOptions{Auto: &auto},
+		Logger:  func(string) {},
+	}
+
+	injectSandboxContextFiles(result, opts)
+
+	if _, ok := mgr.files["/home/code/SANDBOX_CONTEXT.md"]; !ok {
+		t.Fatalf("SANDBOX_CONTEXT.md not written; files: %v", mgr.files)
+	}
+	for path := range mgr.files {
+		if path == "/home/code" || path == "/home/code/" {
+			t.Errorf("auto-context written to the home directory %q", path)
+		}
+	}
+}

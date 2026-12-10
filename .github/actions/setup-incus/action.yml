@@ -38,13 +38,11 @@ runs:
           echo "WARNING: Zabbly repo unreachable"
         fi
 
-        # The runner image's packages.microsoft.com source is not needed, and
-        # its outages (403, "no longer signed") fail apt-get update.
-        sudo grep -rlZ packages.microsoft.com /etc/apt/sources.list.d | xargs -0r sudo rm -f || true
-
         # nftables is pre-installed on Ubuntu 24.04 runners; install incus only
         # Install with fallback: try with Zabbly, if it fails remove Zabbly and use Ubuntu native
-        sudo apt-get update
+        # Drops the packages.microsoft.com source, retries, and makes sure the
+        # Ubuntu archive is there (see the script).
+        bash "$GITHUB_WORKSPACE/.github/scripts/apt-update.sh"
         if ! sudo apt-get install -y incus nftables; then
           if [ "$INCUS_CHANNEL" != "stable" ]; then
             echo "ERROR: Incus from the Zabbly $INCUS_CHANNEL channel failed to install"
@@ -52,7 +50,7 @@ runs:
           fi
           echo "WARNING: Install failed, removing Zabbly repo and falling back to Ubuntu native Incus"
           sudo rm -f "$ZABBLY_SOURCES"
-          sudo apt-get update
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-update.sh"
           sudo apt-get install -y incus nftables
         fi
         incus version || incus --version || true

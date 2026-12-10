@@ -18,9 +18,10 @@ import (
 // filesystem. The pull logs each entry as `incus --verbose` does (logrus
 // quoting), then opens the source before it creates the target, as Incus
 // does: a FIFO blocks, a socket fails with an SFTP status, a `*.slow` file
-// grows by a byte every 0.2 s for SLOW_TICKS ticks. Each file reached is
-// appended to PULLED if set. Without RUNNING every exec fails, as on a
-// stopped container. VANISH is removed right after the listing.
+// is truncated, as Incus opens the target with O_TRUNC, then grows by a byte
+// every 0.2 s for SLOW_TICKS ticks. Each file reached is appended to PULLED
+// if set. Without RUNNING every exec fails, as on a stopped container. VANISH
+// is removed right after the listing.
 const fakeFileIncusScript = `
 [ "$1" = --project ] && shift 2
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -38,7 +39,7 @@ pull() {
   [ -n "$PULLED" ] && echo "$1" >> "$PULLED"
   [ -S "$ROOT$1" ] && { echo 'Error: sftp: "no such device or address" (SSH_FX_FAILURE)' >&2; return 1; }
   case "$1" in *.slow)
-    i=0; while [ $i -lt "$SLOW_TICKS" ]; do printf x >> "$2"; sleep 0.2; i=$((i+1)); done; return 0 ;;
+    : > "$2"; i=0; while [ $i -lt "$SLOW_TICKS" ]; do printf x >> "$2"; sleep 0.2; i=$((i+1)); done; return 0 ;;
   esac
   exec 3< "$ROOT$1" || return 1
   cat <&3 > "$2"; rc=$?; exec 3<&-
@@ -497,4 +498,156 @@ func TestPullOnce_ErrorAfterTargetCreatedIsNotASkip(t *testing.T) {
 	if err == nil || errors.As(err, &se) {
 		t.Fatalf("err = %v, want a plain pull error", err)
 	}
+}
+
+// setMaxPullBytes sets maxPullBytes for one test.
+func setMaxPullBytes(t *testing.T, n int64) {
+	t.Helper()
+	orig := maxPullBytes
+	maxPullBytes = n
+	t.Cleanup(func() { maxPullBytes = orig })
+}
+
+// pullBoundedTmp is pullBounded with TMPDIR in a test dir, returned so the
+// test can check what the pull left there.
+func pullBoundedTmp(t *testing.T, stall time.Duration) (dest, tmp string, err error) {
+	t.Helper()
+	tmp = t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	dest, _, _, err = pullBounded(t, stall)
+	return dest, tmp, err
+}
+
+// assertNothingKept fails if dest exists or tmp holds anything.
+func assertNothingKept(t *testing.T, dest, tmp string) {
+	t.Helper()
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Errorf("dest: %v, want it absent", err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("TMPDIR holds %v (%v), want it empty", left, err)
+	}
+}
+
+// Files pulled whole that add up past maxPullBytes fail the pull, and
+// nothing is kept on the host.
+func TestPullDirectoryBounded_ByteCapFails(t *testing.T) {
+	setMaxPullBytes(t, 55) // the config tree holds 56 bytes
+	root, _ := configRoot(t)
+	fakeFileIncus(t, root, true)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 55 bytes") {
+		t.Fatalf("err = %v, want the byte cap error", err)
+	}
+	assertNothingKept(t, dest, tmp)
+}
+
+// A tree of exactly maxPullBytes is pulled.
+func TestPullDirectoryBounded_ByteCapAllowsEqual(t *testing.T) {
+	setMaxPullBytes(t, 56)
+	root, _ := configRoot(t)
+	fakeFileIncus(t, root, true)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRealFiles(t, dest, "history.jsonl", "projects/p/s.jsonl", "clean/c.json", "ide/lock.json")
+}
+
+// A file that grows past maxPullBytes while it is pulled stops the pull long
+// before the total limit, and nothing is kept on the host.
+func TestPullDirectoryBounded_ByteCapStopsGrowingFile(t *testing.T) {
+	setMaxPullBytes(t, 60) // the config tree plus 4 bytes of zz.slow
+	origInterval, origTotal := pullProgressInterval, pullTotalLimit
+	pullProgressInterval, pullTotalLimit = 50*time.Millisecond, 8*time.Second
+	t.Cleanup(func() { pullProgressInterval, pullTotalLimit = origInterval, origTotal })
+	root, src := configRoot(t)
+	writeFiles(t, src, "zz.slow")
+	fakeFileIncus(t, root, false)
+	t.Setenv("SLOW_TICKS", "100000")
+
+	start := time.Now()
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 60 bytes") {
+		t.Fatalf("err = %v, want the byte cap error", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("pull took %s", d)
+	}
+	assertNothingKept(t, dest, tmp)
+}
+
+// Whole files past maxPullBytes stop the pull: the entries after them are
+// never pulled.
+func TestPullDirectoryBounded_ByteCapStopsPull(t *testing.T) {
+	setMaxPullBytes(t, 60) // the config tree (56 bytes) plus z/f000 (6) is over
+	root, src := configRoot(t)
+	for i := range 100 {
+		writeFiles(t, src, fmt.Sprintf("z/f%03d", i))
+	}
+	fakeFileIncus(t, root, true)
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "more than 60 bytes") {
+		t.Fatalf("err = %v, want the byte cap error", err)
+	}
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/z/f099"]; n != 0 {
+		t.Errorf("z/f099 pulled %d times, want the pull stopped before it", n)
+	}
+	assertNothingKept(t, dest, tmp)
+}
+
+// A batch pulled again without a vanished entry counts its files once.
+func TestPullDirectoryBounded_ByteCapCountsRepulledFilesOnce(t *testing.T) {
+	setMaxPullBytes(t, 60) // the config tree, a1 and a2
+	root, src := configRoot(t)
+	mkfifo(t, filepath.Join(src, "fifo"))
+	writeFiles(t, src, "a1", "a2", "gone.tmp")
+	log := fakeFileIncus(t, root, true)
+	t.Setenv("VANISH", "/home/code/.claude/gone.tmp")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRealFiles(t, dest, "a1", "a2", "history.jsonl", "projects/p/s.jsonl", "clean/c.json", "ide/lock.json")
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a1"]; n != 2 {
+		t.Errorf("a1 pulled %d times, want 2 (the batch retried); calls %q", n, calls(t, log))
+	}
+}
+
+// A growing file pulled again after an entry vanished is counted once while
+// it grows.
+func TestPullDirectoryBounded_ByteCapCountsRepulledGrowingFileOnce(t *testing.T) {
+	setMaxPullBytes(t, 6) // a.slow (5 bytes) and b
+	origInterval := pullProgressInterval
+	pullProgressInterval = 50 * time.Millisecond
+	t.Cleanup(func() { pullProgressInterval = origInterval })
+	root := t.TempDir()
+	src := filepath.Join(root, "home", "code", ".claude")
+	writeFiles(t, src, "a.slow", "b", "gone.tmp")
+	mkfifo(t, filepath.Join(src, "fifo"))
+	fakeFileIncus(t, root, true)
+	t.Setenv("VANISH", "/home/code/.claude/gone.tmp")
+	t.Setenv("SLOW_TICKS", "5")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a.slow"]; n != 2 {
+		t.Errorf("a.slow pulled %d times, want 2 (the batch retried)", n)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a.slow")); err != nil || len(b) != 5 {
+		t.Errorf("a.slow: %d bytes, %v; want 5", len(b), err)
+	}
+	assertRealFiles(t, dest, "b")
 }

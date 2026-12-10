@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,22 +63,22 @@ func TestRunSetupPipeline_CancelAfterLastPhaseFailsAndTearsDown(t *testing.T) {
 }
 
 // A terminal Ctrl+C kills the phase's incus child too, so the phase can fail
-// before ctx is cancelled.
+// before ctx is cancelled; the teardown still sees the cancellation.
 func TestRunSetupPipeline_PhaseKilledBeforeCancelTearsDown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var ran []string
+	var cancelled []bool
 	err := runSetupPipeline(ctx, []Phase{
-		recordingPhase("create", &ran, func() error {
+		PhaseFunc{PhaseName: "create", RunFn: func(context.Context) (Teardown, error) {
 			time.AfterFunc(signalGrace/4, cancel)
-			return errors.New("signal: interrupt")
-		}),
+			return func() { cancelled = append(cancelled, ctx.Err() != nil) }, errors.New("signal: interrupt")
+		}},
 	})
 	if err == nil {
 		t.Fatal("expected the phase error")
 	}
-	if want := []string{"create"}; !reflect.DeepEqual(ran, want) {
-		t.Errorf("teardowns ran %v, want %v", ran, want)
+	if want := []bool{true}; !reflect.DeepEqual(cancelled, want) {
+		t.Errorf("teardown runs (ctx cancelled) = %v, want %v", cancelled, want)
 	}
 }
 
@@ -97,17 +99,61 @@ func TestRunSetupPipeline_FailureBeforeTeardownReturnsAtOnce(t *testing.T) {
 	}
 }
 
-func TestRunSetupPipeline_FailureWithoutSignalKeepsContainer(t *testing.T) {
+func TestRunSetupPipeline_FailureWithoutSignalTearsDown(t *testing.T) {
 	var ran []string
 	err := runSetupPipeline(context.Background(), []Phase{
 		recordingPhase("create", &ran, nil),
 		recordingPhase("wait", &ran, func() error { return errors.New("not ready") }),
 	})
-	if err == nil {
-		t.Fatal("expected the phase error")
+	if err == nil || err.Error() != "wait: not ready" {
+		t.Fatalf("err = %v, want the phase error", err)
 	}
-	if len(ran) != 0 {
-		t.Errorf("teardowns ran %v without a signal", ran)
+	if want := []string{"wait", "create"}; !reflect.DeepEqual(ran, want) {
+		t.Errorf("teardowns ran %v, want %v", ran, want)
+	}
+}
+
+// A fresh launch that fails after the host-side immutable flags are set (here
+// the start) clears them and removes the container, with no signal.
+func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeLimitsIncusCases(t, "fsi-1", "config: {}\ndevices: {}\n", "STOPPED",
+		`  *" start "*) echo "Error: start failed" >&2; exit 1 ;;
+`)
+	ws := t.TempDir()
+	t.Cleanup(func() { RemoveImmutable("fsi-1", func(string) {}) })
+	vscode := filepath.Join(ws, ".vscode")
+	if err := os.MkdirAll(vscode, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode"}
+	opts.Security.HostImmutable = true
+	st := &setupState{
+		opts:   opts,
+		image:  "coi-default",
+		result: &SetupResult{ContainerName: "fsi-1", Manager: container.NewManager("fsi-1")},
+	}
+
+	err := runSetupPipeline(context.Background(), []Phase{phase("create-container", st.phaseCreateContainer)})
+	if err == nil || !strings.Contains(err.Error(), "failed to start container") {
+		t.Fatalf("err = %v, want the start error", err)
+	}
+	if got, want := lifecycleCalls(t, logPath), []string{"delete fsi-1 --force"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("incus calls = %q, want %q", got, want)
+	}
+	if !slices.Contains(logs, "Launch failed, removing the container...") {
+		t.Errorf("no failed-launch line; logs:\n%s", strings.Join(logs, "\n"))
+	}
+	if !slices.Contains(logs, "Host-side immutable protection applied: 1") {
+		t.Skip("CAP_LINUX_IMMUTABLE not available: the immutable flags were never set")
+	}
+	if loadImmutableManifest("fsi-1") != nil {
+		t.Error("immutable manifest kept after the failed launch")
+	}
+	if err := os.WriteFile(filepath.Join(vscode, "probe"), []byte("x"), 0o644); err != nil {
+		t.Errorf(".vscode still immutable after the failed launch: %v", err)
 	}
 }
 
@@ -147,12 +193,80 @@ func TestLaunchTeardown(t *testing.T) {
 				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(string) {}},
 				result: &SetupResult{ContainerName: "lt-1", Manager: container.NewManager("lt-1"), NetworkManager: net},
 			}
-			st.launchTeardown(tc.created)()
+			st.launchTeardown(context.Background(), tc.created)()
 			if got := lifecycleCalls(t, logPath); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("incus calls = %q, want %q", got, tc.want)
 			}
 			if got := net.teardownCalls == 1; got != tc.wantNetTeardown {
 				t.Errorf("network teardown calls = %d, want it %v", net.teardownCalls, tc.wantNetTeardown)
+			}
+		})
+	}
+}
+
+// The teardown names the cause: a ctx cancelled by the time it runs (a signal
+// arrives after the teardown is registered) is an interrupted launch.
+func TestLaunchTeardown_NamesTheCause(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		interrupted, persistent bool
+		want                    string
+	}{
+		{"failed, removed", false, false, "Launch failed, removing the container..."},
+		{"interrupted, removed", true, false, "Launch interrupted, removing the container..."},
+		{"failed, kept", false, true, "Launch failed, stopping the container (kept)..."},
+		{"interrupted, kept", true, true, "Launch interrupted, stopping the container (kept)..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			fakeLimitsIncusStatus(t, "lt-3", "config: {}\ndevices: {}\n", "RUNNING")
+			var logs []string
+			st := &setupState{
+				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(s string) { logs = append(logs, s) }},
+				result: &SetupResult{ContainerName: "lt-3", Manager: container.NewManager("lt-3")},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			td := st.launchTeardown(ctx, true)
+			if tc.interrupted {
+				cancel()
+			}
+			td()
+			if !slices.Contains(logs, tc.want) {
+				t.Errorf("logs = %q, want %q", logs, tc.want)
+			}
+		})
+	}
+}
+
+// A container that stops during boot: when the failed launch removes it, the
+// error does not send the user to its start log.
+func TestPhaseWaitReady_StoppedDuringBootHint(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		skipLaunch, persistent bool
+		wantHint               bool
+	}{
+		{"created, removed", false, false, false},
+		{"created persistent, kept", false, true, true},
+		{"reused, kept", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			fakeLimitsIncusCases(t, "sdb-1", "config: {}\ndevices: {}\n", "STOPPED",
+				`  *" exec "*) echo "Error: Instance is not running" >&2; exit 1 ;;
+`)
+			st := &setupState{
+				opts:       SetupOptions{Persistent: tc.persistent, ReadyTimeout: 5, Logger: func(string) {}},
+				result:     &SetupResult{ContainerName: "sdb-1", Manager: container.NewManager("sdb-1")},
+				skipLaunch: tc.skipLaunch,
+			}
+			_, err := st.phaseWaitReady(context.Background())
+			if !errors.Is(err, ErrStoppedDuringBoot) {
+				t.Fatalf("err = %v, want ErrStoppedDuringBoot", err)
+			}
+			if got := strings.Contains(err.Error(), "incus info --show-log"); got != tc.wantHint {
+				t.Errorf("start log hint = %v, want %v: %v", got, tc.wantHint, err)
 			}
 		})
 	}
@@ -197,7 +311,7 @@ func TestLaunchTeardown_RetriesAKilledCall(t *testing.T) {
 				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(string) {}},
 				result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
 			}
-			st.launchTeardown(true)()
+			st.launchTeardown(context.Background(), true)()
 			if got := lifecycleCalls(t, logPath); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("incus calls = %q, want %q", got, tc.want)
 			}

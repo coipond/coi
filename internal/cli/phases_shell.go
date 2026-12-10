@@ -43,6 +43,9 @@ type shellState struct {
 	// After start-monitoring
 	monitorDaemon monitor.MonitorDaemon
 	nftDaemon     nftmonitor.NFTMonitorDaemon
+
+	// After run-tool
+	restartAtMaxDuration bool
 }
 
 // resolveWorkspacePhase resolves the absolute workspace path from --workspace
@@ -320,6 +323,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				StoragePool:           a.cfg.Container.StoragePool,
 				Persistent:            a.persistent,
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
+				Skills:                a.cfg.Tool.Skills,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
@@ -376,14 +380,17 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 	}
 }
 
-// setupContainerPhase calls session.Setup, saves early metadata for coi list,
-// and registers the alias in the global registry. Its teardown calls
-// session.Cleanup so the container and session data are handled correctly on
-// all exit paths.
+// setupContainerPhase checks the alias for a conflict, calls session.Setup,
+// saves early metadata for coi list, and registers the alias in the global
+// registry. Its teardown calls session.Cleanup so the container and session
+// data are handled correctly on all exit paths.
 func (a *App) setupContainerPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "setup-container",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
+			if err := checkShellAlias(a.cfg.Container.Alias, s.absWorkspace); err != nil {
+				return nil, err
+			}
 			fmt.Fprintf(os.Stderr, "Setting up session %s...\n", s.sessionID)
 			result, err := session.Setup(ctx, s.setupOpts)
 			if err != nil {
@@ -391,7 +398,7 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 			}
 			s.result = result
 
-			if err := a.saveEarlyMetadata(s); err != nil {
+			if err := a.saveEarlyMetadata(ctx, s); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
 			}
 
@@ -415,8 +422,9 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 
 // saveEarlyMetadata saves the session metadata for coi list and --resume once
 // the container is set up.
-func (a *App) saveEarlyMetadata(s *shellState) error {
-	return session.SaveMetadataEarly(s.sessionsDir, s.sessionID, s.result.ContainerName, s.absWorkspace, a.persistent, a.profile, a.profileFromDefault)
+func (a *App) saveEarlyMetadata(ctx context.Context, s *shellState) error {
+	provenance := session.ContainerProvenance(ctx, s.result.ContainerName, Version, s.toolInstance)
+	return session.SaveMetadataEarly(s.sessionsDir, s.sessionID, s.result.ContainerName, s.absWorkspace, a.persistent, a.profile, a.profileFromDefault, provenance)
 }
 
 // shellCleanupOptions returns the options for the session's cleanup, which
@@ -599,7 +607,7 @@ func resumePersistenceNotice(persistent, metadataPersistent bool) string {
 func (a *App) runToolPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "run-tool",
-		RunFn: func(_ context.Context) (session.Teardown, error) {
+		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			// Resolve the env once, before the report: env_commands run here, so
 			// the report names what was actually minted, and the tool gets the
 			// same env.
@@ -673,6 +681,7 @@ func (a *App) runToolPhase(s *shellState) session.Phase {
 				fmt.Fprintf(os.Stderr, "\n")
 				runErr = runDirect(s.result, dl)
 			}
+			s.restartAtMaxDuration = stoppedForRestart(ctx, s)
 
 			// Normalise expected exit conditions so the pipeline doesn't log
 			// a spurious error and the teardown (cleanup) still runs.
@@ -704,6 +713,20 @@ func grantsReport(g *session.Grants, asJSON bool) (string, error) {
 		return "", fmt.Errorf("grants report: %w", err)
 	}
 	return string(b) + "\n", nil
+}
+
+// checkShellAlias fails on the conflict registerShellAlias would hit, before
+// Setup creates a container that the conflict would leave behind.
+func checkShellAlias(name, absWorkspace string) error {
+	if name == "" {
+		return nil
+	}
+	if reg, err := alias.Load(); err == nil {
+		if err := reg.CheckWorkspace(name, absWorkspace); err != nil {
+			return fmt.Errorf("alias conflict: %w", err)
+		}
+	}
+	return nil
 }
 
 // registerShellAlias saves the [container] alias, if any, into the alias

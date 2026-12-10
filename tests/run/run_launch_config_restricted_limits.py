@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from support.helpers import (
+    NIC_SECURITY_KEYS,
     calculate_container_name,
     container_config_get,
     container_device_get,
@@ -68,6 +69,5 @@ swap = "false"
     got = {key: container_config_get(container_name, key) for key in want}
     assert got == want, f"instance config differs: {got}"
 
-    nic_keys = ["security.ipv4_filtering", "security.mac_filtering", "security.port_isolation"]
-    nic = {key: container_device_get(container_name, "eth0", key) for key in nic_keys}
-    assert nic == dict.fromkeys(nic_keys, "true"), f"eth0 keys differ: {nic}"
+    nic = {key: container_device_get(container_name, "eth0", key) for key in NIC_SECURITY_KEYS}
+    assert nic == dict.fromkeys(NIC_SECURITY_KEYS, "true"), f"eth0 keys differ: {nic}"

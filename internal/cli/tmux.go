@@ -56,6 +56,7 @@ var tmuxListCmd = &cobra.Command{
 Examples:
   coi tmux list
   coi tmux list --format json`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: tmuxListCommand,
 }
 

@@ -1,8 +1,8 @@
 """
 Integration test: a container on ANOTHER Incus bridge is reached by ordinary
 routing, which is LAN traffic: reachable with allow_local_network_access,
-unreachable without it. The sibling reject only covers the container's own
-bridge.
+unreachable without it. The hairpin chain (meta obrname) only covers the
+container's own bridge.
 """
 
 import pytest

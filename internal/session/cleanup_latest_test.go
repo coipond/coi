@@ -115,10 +115,10 @@ func TestGetLatestSession_NewerSaveInTheSameSecondWins(t *testing.T) {
 		t.Run(older+"_then_"+newer, func(t *testing.T) {
 			dir := t.TempDir()
 			waitForSecondStart(t)
-			if err := SaveMetadataEarly(dir, older, containerName, ws, false, "", false); err != nil {
+			if err := SaveMetadataEarly(dir, older, containerName, ws, false, "", false, Provenance{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := SaveMetadataEarly(dir, newer, containerName, ws, false, "", false); err != nil {
+			if err := SaveMetadataEarly(dir, newer, containerName, ws, false, "", false, Provenance{}); err != nil {
 				t.Fatal(err)
 			}
 

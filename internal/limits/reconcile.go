@@ -68,8 +68,23 @@ func ReconcileResourceLimits(ctx context.Context, opts ApplyOptions) ([]string, 
 	desired := DesiredLimits(opts)
 	drift := LimitDrift(current, desired)
 
-	rootReady := false
+	var pairs, setKeys, rest []string
 	for _, k := range drift {
+		if v := desired[k]; v != "" && !strings.HasPrefix(k, "root.") {
+			pairs = append(pairs, k+"="+v)
+			setKeys = append(setKeys, k)
+		} else {
+			rest = append(rest, k)
+		}
+	}
+	if len(pairs) > 0 {
+		if err := container.ConfigSetPairs(ctx, opts.ContainerName, pairs...); err != nil {
+			return nil, fmt.Errorf("failed to reconcile %s: %w", strings.Join(setKeys, ", "), err)
+		}
+	}
+
+	rootReady := false
+	for _, k := range rest {
 		if err := reconcileKey(ctx, opts.ContainerName, k, desired[k], current, desired, &rootReady); err != nil {
 			return nil, fmt.Errorf("failed to reconcile %s: %w", k, err)
 		}
@@ -77,13 +92,12 @@ func ReconcileResourceLimits(ctx context.Context, opts ApplyOptions) ([]string, 
 	return drift, nil
 }
 
-// reconcileKey sets key to v, or removes it when v is empty. A root disk key
-// first makes the root device settable, once (rootReady).
+// reconcileKey removes an instance key, or sets a root disk key to v (removes
+// it when v is empty). A root disk key first makes the root device settable,
+// once (rootReady). Instance keys to set go in one ConfigSetPairs instead.
 func reconcileKey(ctx context.Context, name, key, v string, current, desired map[string]string, rootReady *bool) error {
 	dk, isRoot := strings.CutPrefix(key, "root.")
 	switch {
-	case !isRoot && v != "":
-		return container.ConfigSet(ctx, name, key, v)
 	case !isRoot:
 		return container.ConfigUnset(ctx, name, key)
 	case v == "":

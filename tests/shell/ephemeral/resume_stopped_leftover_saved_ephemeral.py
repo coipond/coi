@@ -15,18 +15,14 @@ Flow:
   session 3 (--resume): the file must hold NEW
 """
 
-import os
-import signal
-import subprocess
 import time
-
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
     child_output,
     exit_cli_to_bash,
     incus_status,
+    kill_coi_and_stop_container,
     poweroff_and_wait,
     spawn_coi,
     wait_for_container_ready,
@@ -64,15 +60,6 @@ def _start_shell(coi_binary, workspace_dir, env, args):
     return child
 
 
-def _wait_for_status(container_name, status, timeout=60):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if incus_status(container_name) == status:
-            return True
-        time.sleep(1)
-    return False
-
-
 def test_resume_saves_stopped_leftover(coi_binary, cleanup_containers, workspace_dir):
     env = {"COI_USE_DUMMY": "1"}
     container_name = calculate_container_name(workspace_dir, 1)
@@ -93,19 +80,7 @@ def test_resume_saves_stopped_leftover(coi_binary, cleanup_containers, workspace
     assert _run_in_bash(child2, f"echo {NEW} > {SENTINEL_PATH}", "WROTE_NEW_7a"), (
         "writing NEW inside the container should complete"
     )
-    os.kill(child2.pid, signal.SIGKILL)
-    try:
-        child2.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-    child2.close(force=True)
-    subprocess.run(
-        ["incus", "stop", container_name, "--force"],
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert _wait_for_status(container_name, "STOPPED"), (
+    assert kill_coi_and_stop_container(child2, container_name), (
         f"container {container_name} should be left Stopped, got {incus_status(container_name)!r}"
     )
 

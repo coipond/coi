@@ -144,6 +144,12 @@ Examples:
 		return shellCmd.RunE(cmd, args)
 	},
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// Silence usage output for errors from this hook (config load) and
+		// RunE. Setting this here rather than globally means cobra still
+		// prints usage for arg/flag validation errors, which fire before this
+		// hook.
+		cmd.SilenceUsage = true
+
 		// Frictionless post-install: if the user was just added to incus-admin
 		// (in /etc/group) but this session hasn't activated it yet, transparently
 		// re-exec via sudo so incus works without a logout/login. No-op unless
@@ -211,12 +217,6 @@ Examples:
 		// Persistence is config-driven ([container] persistent, settable per
 		// profile) — the former --persistent flag was removed.
 		app.persistent = config.BoolVal(app.cfg.Container.Persistent)
-
-		// Silence usage output for RunE errors. Setting this here (in
-		// PersistentPreRunE) rather than globally means cobra still prints
-		// usage for arg/flag validation errors (which fire before this hook),
-		// but won't dump usage for RunE errors like ExitCodeError.
-		cmd.SilenceUsage = true
 
 		return nil
 	},
@@ -420,11 +420,19 @@ func init() {
 			}
 		}
 	}
+	// cobra's help command takes a command path ("coi help container exec"),
+	// so it accepts any number of arguments; set it explicitly so every
+	// runnable command in the tree declares its Args.
+	rootCmd.InitDefaultHelpCmd()
+	if helpCmd, _, err := rootCmd.Find([]string{"help"}); err == nil {
+		helpCmd.Args = cobra.ArbitraryArgs
+	}
 }
 
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version information",
+	Args:  usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		format, _ := cmd.Flags().GetString("format")
 		applyJSONFormatAlias(cmd, &format)

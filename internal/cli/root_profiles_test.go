@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,6 +84,17 @@ func setupProfilesHome(t *testing.T, profiles map[string]string, userConfig stri
 // executeArgs runs `coi <args>` with output discarded.
 func executeArgs(t *testing.T, args ...string) error {
 	t.Helper()
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	return executeArgsTo(t, devNull, args...)
+}
+
+// executeArgsTo is executeArgs with cobra's output (usage text) sent to out.
+func executeArgsTo(t *testing.T, out io.Writer, args ...string) error {
+	t.Helper()
 	// Execute zeroes app and parses flags into it: reset both for later tests.
 	t.Cleanup(func() {
 		rootCmd.SetArgs(nil)
@@ -94,12 +107,7 @@ func executeArgs(t *testing.T, args ...string) error {
 			cmd.Flags().VisitAll(reset)
 		}
 	})
-	devNull, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer devNull.Close()
-	rootCmd.SetOut(devNull)
+	rootCmd.SetOut(out)
 	defer rootCmd.SetOut(nil)
 	rootCmd.SetArgs(args)
 	return Execute()
@@ -245,6 +253,46 @@ func TestCommandNeedsNoProfile(t *testing.T) {
 		if err != nil || cmd.CommandPath() != path {
 			t.Errorf("noProfileCommands names %q, which is no command", path)
 		}
+	}
+}
+
+// A config load error or an unknown --profile prints only the error, while a
+// flag error still prints usage.
+func TestExecute_ConfigErrorPrintsNoUsage(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		brokenConfig bool
+		wantCode     int
+		wantUsage    bool
+	}{
+		{"config error", []string{"list"}, true, ExitConfig, false},
+		{"unknown profile", []string{"list", "--profile", "nope"}, false, ExitGeneric, false},
+		{"flag error", []string{"list", "--bogus"}, false, ExitGeneric, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupProfilesHome(t, nil, "")
+			if tt.brokenConfig {
+				dir := filepath.Join(os.Getenv("HOME"), ".coi", "config.toml")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			listCmd.SilenceUsage = false
+			t.Cleanup(func() { listCmd.SilenceUsage = false })
+			var out bytes.Buffer
+			err := executeArgsTo(t, &out, tt.args...)
+			if err == nil {
+				t.Fatal("coi list succeeded, want an error")
+			}
+			if got := ExitCodeFor(err); got != tt.wantCode {
+				t.Errorf("exit code = %d (%v), want %d", got, err, tt.wantCode)
+			}
+			if got := strings.Contains(out.String(), "Usage:"); got != tt.wantUsage {
+				t.Errorf("usage printed = %v, want %v; output:\n%s", got, tt.wantUsage, out.String())
+			}
+		})
 	}
 }
 

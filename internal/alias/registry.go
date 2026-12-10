@@ -98,6 +98,14 @@ func (r *Registry) RegisterWorkspace(alias, workspace string) error {
 	return nil
 }
 
+// CheckWorkspace returns the conflict error Register would return for alias
+// and workspace, without registering it.
+func (r *Registry) CheckWorkspace(alias, workspace string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.checkWorkspace(alias, workspace)
+}
+
 // checkWorkspace returns a conflict error if alias is mapped to another
 // workspace. The caller holds r.mu.
 func (r *Registry) checkWorkspace(alias, workspace string) error {

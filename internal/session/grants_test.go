@@ -978,7 +978,7 @@ type restoreFake struct {
 	owners   []string
 }
 
-func (f *restoreFake) PushDirectoryWithOwner(_, dest string, uid, gid int) error {
+func (f *restoreFake) PushDirectoryWithOwner(_, dest string, uid, gid int, _ []string) error {
 	f.owners = append(f.owners, fmt.Sprintf("push %s %d:%d", dest, uid, gid))
 	return nil
 }

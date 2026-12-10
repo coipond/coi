@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -19,12 +20,12 @@ const PersistentConfigKey = "user.coi.persistent"
 
 // 5. Create and configure the container (unless reusing), and set/update
 // alias, workspace and persistence metadata for running-container lookup.
-func (st *setupState) phaseCreateContainer(_ context.Context) (Teardown, error) {
+func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error) {
 	// Always launch as non-ephemeral so we can save session data even if container is stopped
 	// (e.g., via 'sudo shutdown 0' from within). Cleanup will delete unless persistent mode is configured.
 	var teardown Teardown
 	if !st.skipLaunch {
-		teardown = st.launchTeardown(true)
+		teardown = st.launchTeardown(ctx, true)
 		if err := createAndStartContainer(st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
 			return teardown, err
 		}
@@ -73,9 +74,19 @@ func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 		readyTimeout = 30
 	}
 	if err := WaitForReady(ctx, st.result.Manager, readyTimeout, st.opts.Logger); err != nil {
+		var stopped *bootStoppedError
+		if errors.As(err, &stopped) {
+			stopped.removed = st.removesOnFailure()
+		}
 		return nil, AnnotateReadyTimeout(err, st.opts.LimitsConfig)
 	}
 	return nil, nil
+}
+
+// removesOnFailure reports whether a failed setup deletes the container: one
+// this launch created for a session that is not persistent (launchTeardown).
+func (st *setupState) removesOnFailure() bool {
+	return !st.skipLaunch && !st.opts.Persistent
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.

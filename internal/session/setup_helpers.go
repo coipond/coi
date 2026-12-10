@@ -211,7 +211,10 @@ func convertCreationTimeShiftDevices(containerName string, idmapApplied, hadRawI
 // device: `coi container start` runs against an arbitrary container, and — like
 // the reactive fallbackShiftToRawIdmap, which only acts when shift devices
 // exist — it must not mutate a container that has nothing to heal.
-func ResolveStartUIDMapping(containerName string, disableShift bool, logger func(string)) {
+//
+// running is the caller's read of the container's state: true when it is
+// running or the state could not be read.
+func ResolveStartUIDMapping(containerName string, running, disableShift bool, logger func(string)) {
 	if logger == nil {
 		logger = func(string) {}
 	}
@@ -221,7 +224,7 @@ func ResolveStartUIDMapping(containerName string, disableShift bool, logger func
 	//     without a restart, and mutating a live instance only emits misleading
 	//     "unwritable"/"could not convert" warnings. Skip on error too (don't
 	//     act on uncertain state).
-	if running, err := container.ContainerRunning(containerName); err != nil || running {
+	if running {
 		return
 	}
 	sources, hasShiftDevice := container.DiskDeviceSources(containerName)

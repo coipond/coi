@@ -5,7 +5,7 @@
   "properties": {
     "max_duration": {
       "type": "string",
-      "description": "Maximum session duration, e.g. \"2h\", \"30m\", \"1h30m\". Empty means unlimited."
+      "description": "Maximum session duration, e.g. \"2h\", \"30m\", \"1h30m\". Empty means unlimited. A coi run stopped at this limit exits 124."
     },
     "max_processes": {
       "type": "integer",
@@ -19,6 +19,10 @@
     "stop_graceful": {
       "type": "boolean",
       "description": "Use graceful shutdown instead of force-kill when stopping"
+    },
+    "restart_on_max_duration": {
+      "type": "boolean",
+      "description": "When an attached coi shell is stopped at max_duration, start the session again with its conversation resumed: a persistent container is restarted, an ephemeral one is replaced by a new container. The stop ends every process and connection left in the container. Needs auto_stop. Not applied to coi shell --background or coi run. Default false."
     }
   }
 }

@@ -27,6 +27,7 @@ from pathlib import Path
 
 from support.helpers import (
     GIT,
+    assert_read_only_error,
     init_repo_with_submodule,
     make_workspace_writable,
     run_coi_in_workspace,
@@ -120,10 +121,7 @@ def _probe_writes_with_result(coi_binary, workspace_dir, paths, env=None):
 def _assert_read_only(ws, found, rel):
     ok, error = found[rel]
     assert not ok, f"{rel} must be read-only"
-    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
-    assert any(m in error.lower() for m in ("read-only file system", "operation not permitted")), (
-        f"{rel}: expected read-only error, got: {error}"
-    )
+    assert_read_only_error(error, rel)
     assert not (ws / rel / "coi-probe").exists(), f"{rel}: probe written on the host"
 
 

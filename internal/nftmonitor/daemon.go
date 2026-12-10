@@ -139,6 +139,10 @@ func (d *Daemon) start() {
 // processEvents processes network events and detects threats
 func (d *Daemon) processEvents() {
 	debugf("Daemon.processEvents started")
+	// Events logged meanwhile wait in the log reader's channel.
+	if err := monitor.AwaitPermitsReady(d.ctx, d.config.PermittedDestinationReady); err != nil && d.config.OnError != nil {
+		d.config.OnError(err)
+	}
 	for {
 		select {
 		case <-d.ctx.Done():

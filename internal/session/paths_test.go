@@ -24,3 +24,19 @@ func TestGetSessionsDir_OnePerTool(t *testing.T) {
 		}
 	}
 }
+
+// Sessions of a declared tool are found when another tool is configured;
+// an invalid definition is left out.
+func TestAllSessionsDirs_IncludesDeclaredTools(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for name, def := range map[string]string{"aider": `binary = "aider"`, "broken": `binary = "x; id"`} {
+		writeFile(t, filepath.Join(home, ".coi", "tools", name, tool.DefinitionFileName), def)
+	}
+
+	dirs := AllSessionsDirs("/base", tool.NewClaude())
+	if dirs[0] != "/base/sessions-claude" || dirs[len(dirs)-1] != "/base/sessions-aider" ||
+		len(dirs) != len(tool.ListSupported())+1 {
+		t.Errorf("AllSessionsDirs = %v, want sessions-claude first and sessions-aider last, no sessions-broken", dirs)
+	}
+}

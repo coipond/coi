@@ -23,6 +23,7 @@ on:
       - internal/image/build.sh
       - .github/actions/setup-incus/**
       - .github/actions/setup-go-build/**
+      - .github/scripts/apt-update.sh
       - .github/workflows/agent-installers.yml
 
 permissions:

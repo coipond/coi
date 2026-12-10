@@ -108,7 +108,7 @@ func TestSuggestAllowedDomains(t *testing.T) {
 // and learnRuleText is how nft lists it.
 func TestWithLearnCmds(t *testing.T) {
 	const ip = "10.0.0.5"
-	cmds := withLearnCmds(openModeCmds(ip, "", true), ip)
+	cmds := withLearnCmds(openModeCmds(ip, true), ip)
 	var lines []string
 	for _, c := range cmds {
 		lines = append(lines, strings.Join(c, " "))
@@ -121,7 +121,7 @@ func TestWithLearnCmds(t *testing.T) {
 			t.Errorf("command %d = %q, want %q", i, lines[i], w)
 		}
 	}
-	texts := withLearnText(openModeRuleTexts(ip, "", false), ip)
+	texts := withLearnText(openModeRuleTexts(ip, false), ip)
 	want := []string{
 		`ip saddr 10.0.0.5 meta l4proto { tcp, udp } ct state new add @coi_l_10_0_0_5 { ip daddr . meta l4proto . th dport } comment "coi-10.0.0.5"`,
 		`ip saddr 10.0.0.5 accept comment "coi-10.0.0.5"`,
@@ -139,7 +139,7 @@ func TestApplyOpenRules_Learn(t *testing.T) {
 	t.Run("new", func(t *testing.T) {
 		logPath := fakeNftSudo(t, "", "")
 		m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeLearn, BlockMetadataEndpoint: &off}, logger.NewDiscard())
-		if err := m.applyOpenRules(ip, ""); err != nil {
+		if err := m.applyOpenRules(ip); err != nil {
 			t.Fatalf("applyOpenRules: %v", err)
 		}
 		calls := readCalls(t, logPath)
@@ -151,12 +151,12 @@ func TestApplyOpenRules_Learn(t *testing.T) {
 	})
 	t.Run("reused", func(t *testing.T) {
 		var b strings.Builder
-		for i, text := range withLearnText(openModeRuleTexts(ip, "", false), ip) {
+		for i, text := range withLearnText(openModeRuleTexts(ip, false), ip) {
 			fmt.Fprintf(&b, "\t\t%s # handle %d\n", text, 5+i)
 		}
 		logPath := fakeNftSudo(t, "table ip coi {\n\tchain forward { # handle 1\n"+b.String()+"\t}\n}\n", "")
 		m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeLearn, BlockMetadataEndpoint: &off}, logger.NewDiscard())
-		if err := m.applyOpenRules(ip, ""); err != nil {
+		if err := m.applyOpenRules(ip); err != nil {
 			t.Fatalf("applyOpenRules: %v", err)
 		}
 		calls := readCalls(t, logPath)
@@ -167,7 +167,7 @@ func TestApplyOpenRules_Learn(t *testing.T) {
 	t.Run("open mode adds no learn rule", func(t *testing.T) {
 		logPath := fakeNftSudo(t, "", "")
 		m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &off}, logger.NewDiscard())
-		m.applyOpenRules(ip, "")
+		m.applyOpenRules(ip)
 		if calls := readCalls(t, logPath); strings.Contains(calls, "coi_l_") {
 			t.Errorf("open mode must not record, got:\n%s", calls)
 		}

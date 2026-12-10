@@ -17,12 +17,14 @@ import (
 	"github.com/coipond/coi/internal/timing"
 )
 
-// Limits on a streamed directory pull. The stream is container-controlled, so
-// it must not be able to fill the host disk or exhaust inodes.
-const (
-	maxTarPullBytes   int64 = 8 << 30 // 8 GiB of file content
-	maxTarPullEntries       = 500_000
-)
+// maxTarPullEntries caps the entries of a streamed directory pull. The stream
+// is container-controlled, so it must not be able to exhaust host inodes.
+const maxTarPullEntries = 500_000
+
+// maxPullBytes caps the file content of one directory pull (tar stream or
+// bounded file pull). The tree is container-controlled, so it must not be
+// able to fill the host disk.
+var maxPullBytes int64 = 8 << 30 // 8 GiB
 
 // tarPullStallTimeout is how long the tar stream of PullDirectoryTar may
 // deliver no bytes before the pull is stopped.
@@ -211,8 +213,8 @@ func extractTarStrict(r io.Reader, dir, base string) error {
 			}
 		case tar.TypeReg, tar.TypeRegA: //nolint:staticcheck // TypeRegA: old archives
 			total += hdr.Size
-			if hdr.Size < 0 || total > maxTarPullBytes {
-				return fmt.Errorf("%w: more than %d bytes", errTarPullUnsafe, maxTarPullBytes)
+			if hdr.Size < 0 || total > maxPullBytes {
+				return fmt.Errorf("%w: more than %d bytes", errTarPullUnsafe, maxPullBytes)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return err

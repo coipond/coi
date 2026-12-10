@@ -62,7 +62,7 @@ Your agent now runs in an isolated container with your project at `/workspace`, 
 - **Persistent or ephemeral** — keep a box with its installed packages, or discard it on exit; workspace files and session history are always saved, and any session resumes with full history.
 - **Profiles** — reusable named setups (image, tool, limits, network, build scripts, agent instructions) applied with a single flag, with inheritance.
 - **Supply-chain guards** — git hooks and IDE configs mounted read-only, protected paths, and a branch guard that blocks direct commits and pushes to `main`.
-- **Headless and auditable** — run prompts to completion for cron and CI (exit codes propagate), stream a JSONL threat log to your SIEM (with monitoring on), and diagnose the setup with `coi health`.
+- **Headless and auditable** — run prompts to completion for cron and CI (exit codes propagate; 124 when `max_duration` stops the run), stream a JSONL threat log to your SIEM (with monitoring on), and diagnose the setup with `coi health`.
 
 ## Profiles: Your Setups, One Flag
 
@@ -126,7 +126,7 @@ Aider and Cursor are on the way. See the [Supported Tools](https://github.com/co
 
 ```bash
 coi shell                 # interactive AI session (Claude Code by default)
-coi run -- npm test       # run any command in the sandbox (streams output, propagates exit code)
+coi run -- npm test       # run any command in the sandbox (streams output, propagates exit code; 124 at max_duration)
 coi run --prompt-name nightly   # run the agent headlessly from a predefined prompt
 coi top                   # per-container CPU/memory/IO, resolved to workspace + alias
 coi monitor               # real-time security dashboard

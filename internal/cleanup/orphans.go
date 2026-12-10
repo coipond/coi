@@ -21,7 +21,7 @@ import (
 type OrphanedResources struct {
 	Veths               []string // Orphaned veth interfaces (no master bridge)
 	NftRules            []string // Orphaned nft rules (for non-existent container IPs)
-	DropChains          []string // Orphaned netdev coi drop chains (names of containers no longer running)
+	DropChains          []string // Orphaned netdev/bridge coi drop chains (names of containers no longer running)
 	NFTMonitorRules     []string // Orphaned nft monitoring rules (NFT_COI/NFT_DNS/NFT_SUSPICIOUS)
 	IptablesBridgeRules []string // Orphaned iptables coi-bridge-forward rules (no coi containers running)
 }
@@ -103,7 +103,7 @@ func DetectOrphanedNftRules() ([]string, error) {
 }
 
 // DetectOrphanedDropChains finds container names with a drop chain in the
-// netdev coi table whose containers are no longer running (e.g. force-killed
+// netdev or bridge coi table whose containers are no longer running (e.g. force-killed
 // without teardown).
 func DetectOrphanedDropChains() ([]string, error) {
 	names, err := network.ListDropChainContainers()
@@ -129,8 +129,8 @@ func DetectOrphanedDropChains() ([]string, error) {
 	return orphaned, nil
 }
 
-// CleanupOrphanedDropChains removes the IPv6 and boot drop chains of each given
-// container name. Returns the number cleaned.
+// CleanupOrphanedDropChains removes the IPv6, boot, bridge isolation and
+// hairpin drop chains of each given container name. Returns the number cleaned.
 func CleanupOrphanedDropChains(names []string, logger func(string)) (int, error) {
 	if logger == nil {
 		logger = func(msg string) { log.Println(msg) }
@@ -144,6 +144,10 @@ func CleanupOrphanedDropChains(names []string, logger func(string)) (int, error)
 		}
 		if err := network.RemoveBootBlockRule(name); err != nil {
 			logger(fmt.Sprintf("  Warning: Failed to remove boot block for %s: %v", name, err))
+			continue
+		}
+		if err := network.RemoveBridgeChains(name); err != nil {
+			logger(fmt.Sprintf("  Warning: Failed to remove bridge chains for %s: %v", name, err))
 			continue
 		}
 		cleaned++

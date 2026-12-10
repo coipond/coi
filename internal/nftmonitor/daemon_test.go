@@ -10,10 +10,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/monitor"
 )
 
@@ -293,5 +296,120 @@ func TestNewResponderHonorsAutoResponseSettings(t *testing.T) {
 	}
 	if n := bytes.Count(data, []byte(`"action":"alerted"`)); n != 2 {
 		t.Errorf("want both threats logged as alerted, got %d:\n%s", n, data)
+	}
+}
+
+// runDaemonWithPermits runs processEvents for cfg with a responder that only
+// alerts, until the test ends. It returns the event input and the threats
+// alerted.
+func runDaemonWithPermits(t *testing.T, cfg *Config) (chan<- *NetworkEvent, <-chan monitor.ThreatEvent) {
+	t.Helper()
+	auditLog, err := monitor.NewAuditLog(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	threats := make(chan monitor.ThreatEvent, 10)
+	responder := monitor.NewResponder(cfg.ContainerName, false, false, auditLog, func(threat monitor.ThreatEvent) { threats <- threat })
+	events := make(chan *NetworkEvent, 10)
+	ctx, cancel := context.WithCancel(t.Context())
+	daemon := &Daemon{
+		config:    cfg,
+		detector:  NewNetworkDetector(cfg),
+		responder: responder,
+		auditLog:  auditLog,
+		ctx:       ctx,
+		cancel:    cancel,
+		logReader: &LogReader{config: cfg, eventChan: events},
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		daemon.processEvents()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+		auditLog.Close()
+	})
+	return events, threats
+}
+
+// lanSYN is a TCP SYN from container 10.47.0.5 to the LAN host dst, port 3000.
+func lanSYN(dst string) *NetworkEvent {
+	return &NetworkEvent{Timestamp: time.Now(), ContainerIP: "10.47.0.5", SrcIP: "10.47.0.5", DstIP: dst, DstPort: 3000, Protocol: "TCP", Flags: "SYN"}
+}
+
+// nextThreat returns the next threat alerted, failing the test after 10s.
+func nextThreat(t *testing.T, threats <-chan monitor.ThreatEvent) monitor.ThreatEvent {
+	t.Helper()
+	select {
+	case threat := <-threats:
+		return threat
+	case <-time.After(10 * time.Second):
+		t.Fatal("no threat alerted")
+		return monitor.ThreatEvent{}
+	}
+}
+
+// At session start the firewall rules are still being read in the
+// background; until then the permit check knows only [[network.hosts]]. The
+// first event waits for that read, so a LAN host the firewall accepts under
+// allow_local_network_access is not flagged, while one it rejects still is.
+func TestDaemon_FirstEventWaitsForPermits(t *testing.T) {
+	ready := make(chan struct{})
+	var read atomic.Bool
+	cfg := &Config{
+		ContainerName: "c",
+		ContainerIP:   "10.47.0.5",
+		NetworkMode:   config.NetworkModeRestricted,
+		GatewayIP:     "10.47.0.1",
+		PermittedDestination: func(_, ip string, _ int) bool {
+			return read.Load() && ip == "192.168.1.20"
+		},
+		PermittedDestinationReady: ready,
+	}
+	events, threats := runDaemonWithPermits(t, cfg)
+
+	events <- lanSYN("192.168.1.20")
+	events <- lanSYN("192.168.1.30")
+	time.AfterFunc(100*time.Millisecond, func() {
+		read.Store(true)
+		close(ready)
+	})
+
+	threat := nextThreat(t, threats)
+	if !strings.Contains(threat.Description, "192.168.1.30:3000") {
+		t.Fatalf("first threat: got %q, want only the LAN host the firewall rejects", threat.Description)
+	}
+}
+
+// A first rule read that never finishes holds events back at most
+// monitor.AwaitPermitsReady's timeout, reported through OnError; events are
+// then checked against the configured hosts.
+func TestDaemon_PermitsReadyTimeout(t *testing.T) {
+	errs := make(chan error, 1)
+	cfg := &Config{
+		ContainerName:             "c",
+		ContainerIP:               "10.47.0.5",
+		NetworkMode:               config.NetworkModeRestricted,
+		GatewayIP:                 "10.47.0.1",
+		PermittedDestination:      func(string, string, int) bool { return false },
+		PermittedDestinationReady: make(chan struct{}),
+		OnError:                   func(err error) { errs <- err },
+	}
+	events, threats := runDaemonWithPermits(t, cfg)
+
+	events <- lanSYN("192.168.1.20")
+	if threat := nextThreat(t, threats); !strings.Contains(threat.Description, "192.168.1.20:3000") {
+		t.Fatalf("got %q, want the LAN host flagged after the timeout", threat.Description)
+	}
+	select {
+	case err := <-errs:
+		if !strings.Contains(err.Error(), "firewall rules not read after") {
+			t.Errorf("OnError got %v, want the permit timeout", err)
+		}
+	default:
+		t.Error("the permit timeout was not reported through OnError")
 	}
 }

@@ -291,3 +291,25 @@ func TestIsContainerName(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckWorkspace(t *testing.T) {
+	r, err := LoadFrom(tempRegistryPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckWorkspace("proj", "/ws/a"); err != nil {
+		t.Errorf("unregistered alias: %v", err)
+	}
+	if err := r.Register("proj", "/ws/a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckWorkspace("proj", "/ws/a"); err != nil {
+		t.Errorf("same workspace: %v", err)
+	}
+	if err := r.CheckWorkspace("proj", "/ws/b"); err == nil {
+		t.Error("other workspace: want the conflict error")
+	}
+	if got := r.Lookup("proj").Workspace; got != "/ws/a" {
+		t.Errorf("CheckWorkspace changed the entry to %q", got)
+	}
+}

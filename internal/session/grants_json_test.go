@@ -220,7 +220,8 @@ func TestGrantsJSON_EverySection(t *testing.T) {
 		"leftovers_unchecked": true,
 		"agent": {"run_as_root": true, "docker_available": false, "docker_note": "config enables it; restart the container to apply"},
 		"limits": ["cpu 2", "memory 4GiB"],
-		"max_duration": "2h"
+		"max_duration": "2h",
+		"exfiltration_risk": []
 	}`)
 }
 
@@ -246,7 +247,8 @@ func TestGrantsJSON_BareSession(t *testing.T) {
 		"credentials": [],
 		"leftovers_unchecked": false,
 		"agent": {"run_as_root": false, "docker_available": true},
-		"limits": []
+		"limits": [],
+		"exfiltration_risk": []
 	}`)
 }
 

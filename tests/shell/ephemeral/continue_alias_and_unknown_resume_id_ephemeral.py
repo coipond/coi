@@ -11,11 +11,10 @@ Tests that:
 A fake HOME keeps the saved sessions (~/.coi/sessions-claude) to this test.
 """
 
-import json
 import os
 import subprocess
 
-from support.helpers import kill_workspace_containers, workspace_containers
+from support.helpers import kill_workspace_containers, saved_sessions, workspace_containers
 
 BOGUS_ID = "no-such-session-49157"
 
@@ -28,21 +27,6 @@ def _shell(coi_binary, workspace_dir, env, *args):
         timeout=180,
         env=env,
     )
-
-
-def _saved_sessions(sessions_dir, workspace_dir):
-    """IDs of the saved sessions whose metadata names workspace_dir."""
-    ids = []
-    if not sessions_dir.is_dir():
-        return ids
-    for entry in sessions_dir.iterdir():
-        metadata = entry / "metadata.json"
-        if (
-            metadata.is_file()
-            and json.loads(metadata.read_text()).get("workspace") == workspace_dir
-        ):
-            ids.append(entry.name)
-    return ids
 
 
 def test_continue_alias_and_unknown_resume_id(
@@ -70,7 +54,7 @@ def test_continue_alias_and_unknown_resume_id(
     assert result.returncode == 0, f"coi shell --background failed:\n{result.stderr}"
     kill_workspace_containers(coi_binary, workspace_dir, env)
 
-    saved = _saved_sessions(sessions_dir, workspace_dir)
+    saved = list(saved_sessions(sessions_dir, workspace_dir))
     assert len(saved) == 1, f"expected one saved session for the workspace, got: {saved}"
     session_id = saved[0]
 

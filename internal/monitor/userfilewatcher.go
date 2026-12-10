@@ -472,7 +472,7 @@ func parseFidEvents(buf []byte) []fanFidEvent {
 		pos += evLen
 		ev := fanFidEvent{mask: mask, pid: pid}
 		for off := metaLen; off+4 <= len(raw); {
-			infoType := raw[off]
+			infoType := raw[off] //nolint:gosec // G602: the loop runs while off+4 <= len(raw)
 			infoLen := int(binary.NativeEndian.Uint16(raw[off+2:]))
 			if infoLen < 4 || off+infoLen > len(raw) {
 				break
@@ -489,7 +489,7 @@ func parseFidEvents(buf []byte) []fanFidEvent {
 			var fsid [8]byte
 			copy(fsid[:], rec[4:12])
 			htype := int32(binary.NativeEndian.Uint32(rec[16:])) //nolint:gosec // handle_type is an int32
-			key := newFidKey(fsid, htype, rec[20:20+hlen])
+			key := newFidKey(fsid, htype, rec[20:20+hlen])       //nolint:gosec // G602: 20+hlen <= len(rec) checked above
 			switch infoType {
 			case unix.FAN_EVENT_INFO_TYPE_FID:
 				ev.obj = key

@@ -126,8 +126,12 @@ func healPaths(cmd string) []string {
 	}
 }
 
-func (m *memoryManager) PushDirectoryWithOwner(src, dest string, uid, gid int) error {
-	m.pushed = append(m.pushed, fmt.Sprintf("dir %s -> %s %d:%d", filepath.Base(src), dest, uid, gid))
+func (m *memoryManager) PushDirectoryWithOwner(src, dest string, uid, gid int, skip []string) error {
+	pushed := fmt.Sprintf("dir %s -> %s %d:%d", filepath.Base(src), dest, uid, gid)
+	if len(skip) > 0 {
+		pushed += fmt.Sprintf(" skip %q", skip)
+	}
+	m.pushed = append(m.pushed, pushed)
 	m.log = append(m.log, "push "+dest)
 	return nil
 }
@@ -400,8 +404,9 @@ func TestPhaseSetupCLIConfig_FreshClearsOnNewSession(t *testing.T) {
 	}
 }
 
-// A memory path, or a dir below one, that is a mount in the container is left
-// alone; the other memory paths are still restored (#1232).
+// A memory path that is a mount in the container is left alone, and a mount
+// below one is passed on to be left out of its push; the other memory paths
+// are still restored (#1232).
 func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
 	sessions := t.TempDir()
 	saved := filepath.Join(sessions, "s1", ".claude")
@@ -418,7 +423,8 @@ func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
 	if err := restoreToolMemory(m, "s1", "/home/code", sessions, mustTool(t, "claude"), func(string) {}); err != nil {
 		t.Fatalf("restoreToolMemory: %v", err)
 	}
-	if want := []string{"dir -workspace -> /home/code/.claude/projects/-workspace 1000:1000"}; !reflect.DeepEqual(m.pushed, want) {
+	want := []string{`dir projects -> /home/code/.claude/projects 1000:1000 skip ["/home/code/.claude/projects/mounted" "/home/code/.claude/history.jsonl"]`}
+	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
 }

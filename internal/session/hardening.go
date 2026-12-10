@@ -32,7 +32,7 @@ func warnHardeningMismatch(containerName string, p container.HardeningPolicy, lo
 		return // best-effort: a probe failure is not worth a warning of its own
 	}
 	if !container.KernelSurfaceMatches(current, p) {
-		log("Warning: this running container was created with different docker/kernel-hardening settings than the current config; restart it (coi shutdown, then relaunch) to apply them")
+		log("Warning: this running container was created with different docker/kernel-hardening settings than the current config; " + restartRemedy(containerName) + " to apply them")
 		return // after a restart the reconcile runs Verify and surfaces any profile conflict
 	}
 	if err := container.VerifyKernelSurfacePolicy(containerName, p); err != nil {

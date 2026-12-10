@@ -767,7 +767,8 @@ func (st *setupState) liveRestored() []CredentialEntry {
 // grant categories are always listed, with "none" when empty, so an absent
 // grant is stated rather than implied; masks, ports, copied files and limits
 // appear only when set. Environment variables are listed by name, never value.
-// Protected paths are counted, not listed; JSON lists them.
+// Protected paths are counted, not listed; JSON lists them. A Risk row names
+// the exfiltration legs when private data meets public egress.
 func (g *Grants) Render() string {
 	var rows [][2]string
 	add := func(label string, lines ...string) {
@@ -860,6 +861,10 @@ func (g *Grants) Render() string {
 	}
 	if len(limits) > 0 {
 		add("Limits", strings.Join(limits, ", "))
+	}
+
+	if legs := g.exfiltrationRisk(); legs != nil {
+		add("Risk", riskLines(legs)...)
 	}
 
 	width := 0

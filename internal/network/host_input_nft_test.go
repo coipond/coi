@@ -164,7 +164,7 @@ func TestApplyHostFirewall_HostAddress(t *testing.T) {
 	stubHostAddrs(t, "192.168.77.1")
 
 	entry := config.HostEntry{IP: "192.168.77.1", Hostnames: []string{"h"}, Ports: []int{8080}}
-	if err := applyHostFirewall(config.NetworkModeRestricted, false, "10.0.0.2", "", entry, nil); err != nil {
+	if err := applyHostFirewall(config.NetworkModeRestricted, false, "10.0.0.2", entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := "insert rule ip coi input ip saddr 10.0.0.2 ip daddr 192.168.77.1 meta l4proto { tcp, udp } th dport { 8080 } accept"
@@ -174,7 +174,7 @@ func TestApplyHostFirewall_HostAddress(t *testing.T) {
 
 	logPath = fakeNftSudo(t, "", "")
 	entry.Ports = nil
-	if err := applyHostFirewall(config.NetworkModeRestricted, false, "10.0.0.2", "", entry, nil); err != nil {
+	if err := applyHostFirewall(config.NetworkModeRestricted, false, "10.0.0.2", entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	if calls := readCalls(t, logPath); strings.Contains(calls, "coi input") {

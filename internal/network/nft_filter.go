@@ -22,9 +22,6 @@ import (
 type NftManager struct {
 	containerIP string
 	gatewayIP   string
-	// bridge is the bridge eth0 is attached to, for the sibling reject (see
-	// sibling.go); "" adds none.
-	bridge string
 
 	// dynSeen tracks the DNS-learned addresses already installed in the dynamic
 	// address set, and dynSeenTuples the (address . port) elements in the dynamic
@@ -70,10 +67,6 @@ func NewNftManager(containerIP, gatewayIP string) *NftManager {
 		dynSeen:     make(map[string]time.Time),
 	}
 }
-
-// SetBridge names the bridge the container's eth0 is attached to, so the
-// rules start with the sibling reject (see sibling.go).
-func (f *NftManager) SetBridge(bridge string) { f.bridge = bridge }
 
 // ApplyRestricted applies restricted mode rules (block private networks, allow
 // internet).
@@ -128,11 +121,6 @@ func (f *NftManager) applyRestricted(cfg *config.NetworkConfig, prefix [][]strin
 
 // addRestrictedRules emits restricted mode's rules, in order.
 func (f *NftManager) addRestrictedRules(cfg *config.NetworkConfig, dnsServers []string, allowedPorts []int) error {
-	// First, so no accept below (local access, the internet catch-all) lets a
-	// route via the gateway reach a sibling on the bridge.
-	if err := f.addSiblingReject(); err != nil {
-		return err
-	}
 	if f.gatewayIP != "" {
 		if err := f.addRule(f.containerIP, f.gatewayIP+"/32", "accept"); err != nil {
 			return fmt.Errorf("failed to add gateway allow rule: %w", err)
@@ -257,12 +245,6 @@ func (f *NftManager) ApplyAllowlist(cfg *config.NetworkConfig, _ []string) error
 	// would be reachable on port 53 and could hand the container any address it
 	// liked. Traffic to the bridge's own resolver is addressed to the host, so it
 	// never traverses the forward chain at all; only an input rule can stop it.
-	//
-	// The sibling reject goes first of all, ahead of allow_local_network_access's
-	// LAN accept (see sibling.go).
-	if err := f.addSiblingReject(); err != nil {
-		return err
-	}
 	if err := f.blockDNS(); err != nil {
 		return err
 	}
@@ -605,8 +587,11 @@ func ApplyIPv6BlockForContainer(containerName string) error {
 		return fmt.Errorf("nft not installed, IPv6 block skipped")
 	}
 	vethName, err := GetContainerVethName(containerName)
-	if err != nil || vethName == "" {
+	if err != nil {
 		return fmt.Errorf("could not resolve veth for IPv6 block on %s: %w", containerName, err)
+	}
+	if vethName == "" {
+		return fmt.Errorf("could not resolve veth for IPv6 block on %s: no host-side veth", containerName)
 	}
 	if err := installVethIngressChain(ipv6BlockComment(containerName), vethName, ipv6BlockRules); err != nil {
 		return fmt.Errorf("failed to install IPv6 block rule for %s (veth %s): %w", containerName, vethName, err)
@@ -695,13 +680,21 @@ func RemoveIPv6BlockForContainer(containerName string) error {
 }
 
 // ListDropChainContainers returns the container names that own a coi6-<name>
-// or coi-boot-<name> chain in the netdev coi table, or a coi6-<name> rule
+// or coi-boot-<name> chain in the netdev coi table, a coi-iso-<name> chain in
+// the bridge coi table (bridge_isolation.go), or a coi6-<name> rule
 // older coi versions put in the ip6 coi forward chain. Used by orphan
 // detection to find drop chains whose containers are no longer running.
 func ListDropChainContainers() ([]string, error) {
 	var names []string
 	if output, err := runNFTCommand("list", "table", "netdev", "coi"); err == nil {
 		names = parseDropChainContainers(string(output))
+	}
+	if output, err := runNFTCommand("list", "table", "bridge", "coi"); err == nil {
+		for _, n := range parseBridgeIsolationContainers(string(output)) {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
 	}
 	if output, err := runNFTCommand("list", "chain", "ip6", "coi", "forward"); err == nil {
 		for _, n := range parseLegacyIP6RuleContainers(string(output)) {
