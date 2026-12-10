@@ -43,6 +43,9 @@ type shellState struct {
 	// After start-monitoring
 	monitorDaemon monitor.MonitorDaemon
 	nftDaemon     nftmonitor.NFTMonitorDaemon
+
+	// After run-tool
+	restartAtMaxDuration bool
 }
 
 // resolveWorkspacePhase resolves the absolute workspace path from --workspace
@@ -320,6 +323,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				StoragePool:           a.cfg.Container.StoragePool,
 				Persistent:            a.persistent,
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
+				Skills:                a.cfg.Tool.Skills,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
@@ -603,7 +607,7 @@ func resumePersistenceNotice(persistent, metadataPersistent bool) string {
 func (a *App) runToolPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "run-tool",
-		RunFn: func(_ context.Context) (session.Teardown, error) {
+		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			// Resolve the env once, before the report: env_commands run here, so
 			// the report names what was actually minted, and the tool gets the
 			// same env.
@@ -677,6 +681,7 @@ func (a *App) runToolPhase(s *shellState) session.Phase {
 				fmt.Fprintf(os.Stderr, "\n")
 				runErr = runDirect(s.result, dl)
 			}
+			s.restartAtMaxDuration = stoppedForRestart(ctx, s)
 
 			// Normalise expected exit conditions so the pipeline doesn't log
 			// a spurious error and the teardown (cleanup) still runs.

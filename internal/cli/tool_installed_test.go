@@ -194,3 +194,18 @@ func TestGuardToolInstalled_Tmux(t *testing.T) {
 	sh(tmuxSendKeysCmd("c1", guarded))
 	waitForHints(2)
 }
+
+// A declared tool is never in [container.build] agents, so its hint names the
+// steps that can install it instead.
+func TestGuardToolInstalled_MissingDeclaredTool(t *testing.T) {
+	dir := t.TempDir()
+	_, stderr, code := runGuarded(t, dir, guardToolInstalled("aider", "coi-no-such-agent"))
+	if code != 127 {
+		t.Errorf("exit code = %d, want 127", code)
+	}
+	want := "aider is a declared tool, and coi build does not install it: " +
+		"install its binary with [container.build] script or commands or [tool] pre_launch."
+	if !strings.Contains(stderr, want) || strings.Contains(stderr, toolMissingHint) {
+		t.Errorf("stderr = %q, want the declared-tool hint only", stderr)
+	}
+}

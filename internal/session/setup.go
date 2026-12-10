@@ -79,9 +79,10 @@ type SetupOptions struct {
 	WorkspacePath         string
 	SessionName           string // [container] session_name: keys the session identity instead of the workspace path when set
 	Image                 string
-	StoragePool           string // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
-	Persistent            bool   // Keep container between sessions (don't delete on cleanup)
-	FreshToolMemory       bool   // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	StoragePool           string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
+	Persistent            bool     // Keep container between sessions (don't delete on cleanup)
+	FreshToolMemory       bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	Skills                []string // [tool] skills: host skill folders copied into the tool's skills dir
 	ResumeFromID          string
 	Slot                  int
 	MountConfig           *MountConfig              // Multi-mount support
@@ -1007,7 +1008,7 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
 	if opts.Tool != nil && config.BoolVal(opts.Context.Auto) && contextContent != "" {
-		if acf, ok := opts.Tool.(tool.ToolWithAutoContextFile); ok {
+		if acf, ok := opts.Tool.(tool.ToolWithAutoContextFile); ok && acf.AutoContextFile() != "" {
 			if op, err := autoContextFileOp(result.Manager, acf, contextContent, result.HomeDir, opts.Logger); err != nil {
 				opts.Logger(fmt.Sprintf("Warning: Failed to inject auto-context file: %v", err))
 			} else {
@@ -1161,6 +1162,7 @@ func (st *setupState) phases() []Phase {
 		phase("resume-restore", st.phaseResumeRestore),
 		phase("mounts-context-path", st.phaseMountsAndContextPath),
 		phase("setup-cli-config", st.phaseSetupCLIConfig),
+		phase("install-skills", st.phaseInstallSkills),
 		phase("apply-tool-env", st.phaseApplyToolEnv),
 		phase("setup-credentials", st.phaseSetupCredentials),
 		phase("inject-context", st.phaseInjectContext),

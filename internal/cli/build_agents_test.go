@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -107,5 +108,35 @@ func TestCoiImageBuildOptions(t *testing.T) {
 	p.Container.Build.Base = "images:ubuntu/24.04/cloud"
 	if got := coiImageBuildOptions(p, false, "", nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
 		t.Errorf("base override not applied: %q", got)
+	}
+}
+
+// A declared tool cannot be added to [container.build] agents: the warning
+// names the steps that can install it instead.
+func TestPrepareBuildAgents_DeclaredToolWarning(t *testing.T) {
+	writeToolDefinition(t, "aider", `binary = "aider"`)
+	var err error
+	stderr := captureOutput(t, &os.Stderr, func() { err = prepareBuildAgents(nil, "aider") })
+	if err != nil {
+		t.Fatalf("declared tool must warn, not error, got %v", err)
+	}
+	if !strings.Contains(stderr, `"aider" is declared in ~/.coi/tools, and coi build does not install it`) ||
+		!strings.Contains(stderr, "[container.build] script or commands or [tool] pre_launch") ||
+		strings.Contains(stderr, "to [container.build] agents") {
+		t.Errorf("stderr = %q, want the declared-tool warning only", stderr)
+	}
+}
+
+// An unknown name is not called declared: the warning is the unknown tool
+// error.
+func TestPrepareBuildAgents_UnknownToolWarning(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var err error
+	stderr := captureOutput(t, &os.Stderr, func() { err = prepareBuildAgents(nil, "cluade") })
+	if err != nil {
+		t.Fatalf("unknown tool must warn, not error, got %v", err)
+	}
+	if !strings.Contains(stderr, "Warning: [tool] name: unknown tool: cluade") || strings.Contains(stderr, "coi build does not install it") {
+		t.Errorf("stderr = %q, want the unknown tool warning only", stderr)
 	}
 }

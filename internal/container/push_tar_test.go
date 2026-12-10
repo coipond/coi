@@ -58,6 +58,83 @@ func TestPushDirectoryWithOwner_StreamsOwnedTar(t *testing.T) {
 	}
 }
 
+// PushDirectoriesWithOwner streams every root as ONE tar in ONE exec:
+// entries ./<Name>/..., owned by uid:gid, regular files without their write
+// bits, directories keeping their mode; prepare runs in the same exec
+// before the extract. An empty list runs nothing.
+func TestPushDirectoriesWithOwner_StreamsOneOwnedTar(t *testing.T) {
+	stubPushFlags(t, false, false)
+	dir := t.TempDir()
+	saved := filepath.Join(dir, "stdin.tar")
+	log := fakeIncusScript(t, "cat > "+saved)
+	a := filepath.Join(t.TempDir(), "release")
+	if err := os.MkdirAll(filepath.Join(a, "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a, "SKILL.md"), []byte("rel"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a, "sub", "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("SKILL.md", filepath.Join(a, "link")); err != nil {
+		t.Fatal(err)
+	}
+	b := filepath.Join(t.TempDir(), "review")
+	if err := os.MkdirAll(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b, "SKILL.md"), []byte("rev"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := "/home/code/.claude/skills"
+	dirs := []PushedDir{{Local: a, Name: "release"}, {Local: b, Name: "review"}}
+
+	if err := NewManager("c1").PushDirectoriesWithOwner(dirs, base, "rm -rf -- x", 1000, 1000); err != nil {
+		t.Fatalf("PushDirectoriesWithOwner() error = %v", err)
+	}
+	want := "--project " + IncusProject + ` exec c1 -- sh -c rm -rf -- x; exec tar -xpf - --numeric-owner -C "$1" coi-tar-push ` + base
+	if logged := calls(t, log); len(logged) != 1 || logged[0] != want {
+		t.Errorf("incus calls = %q, want [%q]", logged, want)
+	}
+	got := pushedTarEntries(t, saved)
+	wantEntries := map[string]string{
+		"./release/":           fmt.Sprintf("%c 1000:1000 0755 ", tar.TypeDir),
+		"./release/SKILL.md":   fmt.Sprintf("%c 1000:1000 0444 rel", tar.TypeReg),
+		"./release/sub/":       fmt.Sprintf("%c 1000:1000 0750 ", tar.TypeDir),
+		"./release/sub/run.sh": fmt.Sprintf("%c 1000:1000 0555 #!/bin/sh\n", tar.TypeReg),
+		"./release/link":       fmt.Sprintf("%c 1000:1000 0777 SKILL.md", tar.TypeSymlink),
+		"./review/":            fmt.Sprintf("%c 1000:1000 0755 ", tar.TypeDir),
+		"./review/SKILL.md":    fmt.Sprintf("%c 1000:1000 0400 rev", tar.TypeReg),
+	}
+	if fmt.Sprint(got) != fmt.Sprint(wantEntries) {
+		t.Errorf("tar entries = %v, want %v", got, wantEntries)
+	}
+
+	if err := NewManager("c1").PushDirectoriesWithOwner(dirs, base, "", 1000, 1000); err != nil {
+		t.Fatalf("empty prepare: error = %v", err)
+	}
+	want = "--project " + IncusProject + ` exec c1 -- sh -c exec tar -xpf - --numeric-owner -C "$1" coi-tar-push ` + base
+	if logged := calls(t, log); len(logged) != 2 || logged[1] != want {
+		t.Errorf("empty prepare: incus calls = %q, want [%q]", logged, want)
+	}
+
+	if err := NewManager("c1").PushDirectoriesWithOwner(nil, base, "", 1000, 1000); err != nil {
+		t.Fatalf("empty list: error = %v", err)
+	}
+	if logged := calls(t, log); len(logged) != 2 {
+		t.Errorf("empty list: incus calls = %q, want the two earlier pushes", logged)
+	}
+
+	fakeIncusScript(t, "cat >/dev/null; echo 'tar: Cannot open' >&2; exit 2")
+	if err := NewManager("c1").PushDirectoriesWithOwner(dirs, base, "", 0, 0); err == nil || !strings.Contains(err.Error(), "tar: Cannot open") {
+		t.Errorf("failed extract: err = %v, want the tar error", err)
+	}
+}
+
 // pushedTarEntries reads the tar archive at p into a map from entry name to
 // "<type> <uid>:<gid> <mode> <link target><content>".
 func pushedTarEntries(t *testing.T, p string) map[string]string {

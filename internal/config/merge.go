@@ -132,6 +132,7 @@ func mergeLimits(base *LimitsConfig, other *LimitsConfig) {
 	if other.Runtime.StopGraceful != nil {
 		base.Runtime.StopGraceful = other.Runtime.StopGraceful
 	}
+	mergePtr(&base.Runtime.RestartOnMaxDuration, other.Runtime.RestartOnMaxDuration)
 }
 
 // mergeMonitoring merges monitoring configurations (other takes precedence)
@@ -710,6 +711,7 @@ func mergeToolInto(dst *ToolConfig, src *ToolConfig) {
 	mergeScalar(&dst.ContextJSONFile, src.ContextJSONFile)
 	mergeSlice(&dst.PreLaunch, src.PreLaunch)
 	mergeScalar(&dst.Memory, src.Memory)
+	mergeSlice(&dst.Skills, src.Skills)
 	mergeScalar(&dst.Claude.EffortLevel, src.Claude.EffortLevel)
 	mergeScalar(&dst.Claude.Model, src.Claude.Model)
 	mergeScalar(&dst.Codex.Model, src.Codex.Model)

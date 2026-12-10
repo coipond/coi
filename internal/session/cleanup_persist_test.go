@@ -85,3 +85,25 @@ func TestCleanup_RemovesStoppedEphemeralContainer(t *testing.T) {
 		t.Error("saved metadata persistent = true; want false")
 	}
 }
+
+// A persistent container kept running is stopped with coi container stop,
+// not coi shutdown or coi kill: both delete it.
+func TestCleanup_KeptRunningPersistentNamesContainerStop(t *testing.T) {
+	name := "coi-persist-running-1"
+	fakeLimitsIncusCases(t, name, "", "RUNNING", `  *" exec "*) echo `+guestStateNoSystemd+` ;;
+`)
+	var lines []string
+	err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		Persistent:    true,
+		Logger:        func(msg string) { lines = append(lines, msg) },
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	logs := strings.Join(lines, "\n")
+	want := "use 'coi attach' to reconnect, 'coi container stop " + name + "' to stop, or 'coi container stop --force " + name + "' to force stop"
+	if !strings.Contains(logs, want) || strings.Contains(logs, "coi shutdown") || strings.Contains(logs, "coi kill") {
+		t.Errorf("want the kept running message naming coi container stop; log:\n%s", logs)
+	}
+}

@@ -75,6 +75,7 @@ Examples:
   coi clean --all --force      # Clean without confirmation
   coi clean --orphans --dry-run # Show what orphans would be cleaned
 `,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: app.cleanCommand,
 }
 

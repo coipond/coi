@@ -378,6 +378,17 @@ func prepareBuildAgents(agents []string, toolName string) error {
 	if toolName == "" {
 		toolName = "claude"
 	}
+	if !tool.IsBuiltin(toolName) {
+		if _, err := tool.Get(toolName); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: [tool] name: %v\n", err)
+			return nil
+		}
+		fmt.Fprintf(os.Stderr,
+			"Warning: your configured tool %q is declared in ~/.coi/tools, and coi build does not install it; "+
+				"%s, or coi shell/run will fail\n",
+			toolName, declaredToolRemedy)
+		return nil
+	}
 	// An unset selection installs the default agent set, which does not include
 	// opt-in agents like codex (#698) — check the tool against what will
 	// actually be installed so the warning still fires for those.
