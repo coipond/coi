@@ -44,9 +44,8 @@ type interpreterOptions struct {
 var interpreters = map[string]interpreterOptions{
 	"python": {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
 	"pypy":   {code: "c", value: "WX", longValue: []string{"--check-hash-based-pycs"}, stop: "m"},
-	// perl -E runs code like -e, with the default feature bundle on.
-	"perl": {code: "eE", value: "I"},
-	"ruby": {code: "e", value: "ICEr"},
+	"perl":   {code: "e", value: "I"},
+	"ruby":   {code: "e", value: "ICEr"},
 	// php -B, -R and -E run code before, for each and after input lines.
 	"php": {code: "rBRE", value: "cdzfFSt"},
 }
@@ -56,6 +55,21 @@ var interpreters = map[string]interpreterOptions{
 func interpreterFor(prog string) (interpreterOptions, bool) {
 	o, ok := interpreters[strings.TrimRight(prog, "0123456789.")]
 	return o, ok
+}
+
+// foldHeadArg lower-cases a head argument for pattern matching. Its first
+// option letter keeps its case when the interpreter takes that option as a
+// value: folding it would read a value option as a code option (ruby -E takes
+// an encoding, -e runs code).
+func foldHeadArg(arg string, o interpreterOptions) string {
+	lowered := strings.ToLower(arg)
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return lowered
+	}
+	if c := arg[1]; c >= 'A' && c <= 'Z' && strings.IndexByte(o.value, c) >= 0 {
+		return "-" + string(c) + lowered[2:]
+	}
+	return lowered
 }
 
 // wholeArgvPrograms run every argument as code or a network address.
@@ -74,8 +88,8 @@ var commandPrefixWords = map[string]bool{
 
 // newCommandScope builds the scope of a process from its command line and
 // kernel process name. Options are parsed in their original case (python -W
-// takes a value, -w does not); heads keep the first argument's case, bodies
-// are stored lower-cased.
+// takes a value, -w does not); heads and bodies are stored lower-cased,
+// except an interpreter's value-option letters in a head (foldHeadArg).
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
 	s.addCommand(proc.Command, programName(proc.Name), 0)
@@ -130,10 +144,13 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 		break
 	}
 	prog := programName(w)
+	interp, isInterp := interpreterFor(prog)
+	if !isInterp {
+		interp, isInterp = interpreterFor(name)
+	}
 
 	arg1, _, _, _ := nextShellWord(cmd, pos)
-	// arg1 keeps its case: for interpreters -E and -e are different options
-	// (ruby -E takes a value, -e runs code).
+	arg1 = foldHeadArg(arg1, interp)
 	s.heads = append(s.heads, prog+" "+arg1)
 
 	// busybox runs the applet named by argv[0], or by its first argument when
@@ -150,10 +167,6 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 		s.heads = append(s.heads, name+" "+arg1)
 	}
 
-	interp, isInterp := interpreterFor(prog)
-	if !isInterp {
-		interp, isInterp = interpreterFor(name)
-	}
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
