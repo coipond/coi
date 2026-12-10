@@ -49,12 +49,12 @@ owning the terminal, streaming, input, and lifecycle.
 coi builds the command from the profile's tool via the tool.Tool abstraction
 (session id, resume, model, permission), so it is correct for any supported
 tool (claude/codex/…). The prompt (and optional system prompt) are staged into
-the container as files and referenced from the command ("<file" on stdin for
-claude, "$(cat <file>)" otherwise), keeping arbitrary prompt content off the
-command line. Only tool-derived env is emitted: model and effort settings,
-goose's GOOSE_MODE, plus the session-dir redirects to the workspace for pi and
-omp. Secrets and auth stay with the caller, which adds its own --env when it
-execs.
+the container as files and referenced from the command ("<file" on stdin and
+"--append-system-prompt-file <file>" for claude, "$(cat <file>)" otherwise),
+keeping arbitrary prompt content off the command line. Only tool-derived env
+is emitted: model and effort settings, goose's GOOSE_MODE, plus the
+session-dir redirects to the workspace for pi and omp. Secrets and auth stay
+with the caller, which adds its own --env when it execs.
 
 Tools that can't embed the initial prompt in their launch command (e.g.
 opencode, or codex with a prompt of 128 KiB or more) instead get a "prompt"
