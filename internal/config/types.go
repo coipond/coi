@@ -1090,9 +1090,9 @@ type RuntimeLimits struct {
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
-	// RestartOnMaxDuration: an attached coi shell stopped at max_duration
-	// starts the session again (--resume): a persistent container restarts,
-	// an ephemeral one is replaced. Default false.
+	// RestartOnMaxDuration starts an attached coi shell stopped at
+	// max_duration again (--resume): a persistent container restarts, an
+	// ephemeral one is replaced. Default false.
 	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
 }
 

@@ -225,6 +225,7 @@
 # max_processes = 10000          # processes and threads; 0 = unlimited
 # auto_stop = true               # stop the container when max_duration is hit
 # stop_graceful = true           # graceful (true) vs force (false) stop
+# restart_on_max_duration = false # attached coi shell stopped at max_duration starts again, resumed
 
 [monitoring]
 # enabled = false                # background threat monitoring

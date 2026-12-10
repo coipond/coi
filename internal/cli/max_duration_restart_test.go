@@ -13,7 +13,7 @@ import (
 	"github.com/coipond/coi/internal/session"
 )
 
-// restartShellState is a shell session on container c whose limits turn
+// restartShellState is a shell session on container c whose limits set
 // restart_on_max_duration to restart.
 func restartShellState(c string, restart *bool) *shellState {
 	return &shellState{

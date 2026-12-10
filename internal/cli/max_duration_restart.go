@@ -13,8 +13,8 @@ import (
 )
 
 // supervisorExitTimeout bounds the wait for the stopped container's
-// supervisor to exit before a restart; it exits within
-// supervisorPollInterval of the stop.
+// supervisor to exit before a restart; it exits once its stop is checked
+// (5 s after a graceful stop) and it sees the container stopped.
 var supervisorExitTimeout = 30 * time.Second
 
 // reexec replaces this process; a package var so tests can record the call.
