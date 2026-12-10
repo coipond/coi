@@ -47,7 +47,9 @@ jobs:
         run: python3 scripts/check-ci-coverage.py
 
   # Builds the Coi image once (skipped when it is already cached) for the jobs that restore it, which wait for it:
-  # on a cold cache each of them would otherwise build the same image. Same key as ci-image-cache.yml's save job.
+  # on a cold cache each of them would otherwise build the same image. Same steps and key as ci-image-cache.yml's save
+  # job: keep the two in step. Only an optimization: ci-success does not need it, and the lanes still build the image
+  # themselves if it failed.
   prepare-coi-image:
     name: Prepare Coi image
     runs-on: ubuntu-24.04
@@ -76,10 +78,11 @@ jobs:
           go build -o coi ./cmd/coi
           mkdir -p ~/.coi
           printf '[network]\nmode = "open"\n' > ~/.coi/config.toml
-          for attempt in 1 2 3; do
+          # 5 attempts with 15/30/45/60 s backoff, as the integration lanes' own build: 3 was too tight for a blip
+          for attempt in 1 2 3 4 5; do
             COI_CONFIG=.github/ci-image.toml ./coi build && break
-            [ "$attempt" -eq 3 ] && exit 1
-            sleep $((attempt * 30))
+            [ "$attempt" -eq 5 ] && exit 1
+            sleep $((attempt * 15))
           done
           incus image export coi-default /tmp/coi-image
 
@@ -154,6 +157,8 @@ jobs:
     name: Integration Tests (${{ matrix.test_group.name }})
     runs-on: ubuntu-24.04
     needs: [build, prepare-coi-image]
+    # Runs when build passed even if prepare-coi-image failed: then the lane builds the image itself, as before.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     # 90 (not 60): the build-heavy lanes (core-build especially) run ~15 tests
     # that each build a full Coi image. On a cold image cache — which happens
     # whenever internal/image/**, profiles/default/**, or the build script
@@ -527,6 +532,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     needs: [build, prepare-coi-image]
+    # Runs when build passed even if prepare-coi-image failed: it then builds the image in the guest, as before.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
