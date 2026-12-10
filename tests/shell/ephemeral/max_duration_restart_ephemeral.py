@@ -8,6 +8,7 @@ Tests that:
 3. A process left running before the limit is gone
 """
 
+import re
 from pathlib import Path
 
 from support.helpers import (
@@ -17,13 +18,17 @@ from support.helpers import (
     exec_in,
     expect_pattern,
     kill_coi_and_stop_container,
+    send_prompt,
     spawn_coi,
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_text_in_monitor,
     wait_for_text_on_screen,
+    with_live_screen,
 )
 
+MESSAGE = "beforelimit"
 LEFTOVER = "sleep 777772"
 
 
@@ -32,9 +37,10 @@ def test_max_duration_restart_ephemeral(coi_binary, cleanup_containers, workspac
     Flow:
     1. Start coi shell (ephemeral) with max_duration = 60s and
        restart_on_max_duration = true
-    2. Leave a detached process running in the container
+    2. Send a message, leave a detached process running in the container
     3. Wait for the limit to stop the container and coi to restart the session
-    4. Verify a new container runs on the same slot, resumed, without the process
+    4. Verify a new container runs on the same slot, the message is back, the
+       process is gone
     """
     (Path(workspace_dir) / ".coi").mkdir(exist_ok=True)
     (Path(workspace_dir) / ".coi" / "config.toml").write_text(
@@ -53,6 +59,12 @@ restart_on_max_duration = true
         # === Phase 1: first session ===
         wait_for_container_ready(child, timeout=90)
         wait_for_prompt(child, timeout=90)
+        # The tool resumes only a session that holds a message.
+        with with_live_screen(child) as monitor:
+            send_prompt(child, MESSAGE)
+            assert wait_for_text_in_monitor(monitor, f"{MESSAGE}-BACK", timeout=30), (
+                "the dummy tool should answer before the limit"
+            )
         uuid_before = container_config_get(container_name, "volatile.uuid")
         assert uuid_before, f"no volatile.uuid on {container_name}"
 
@@ -68,6 +80,7 @@ restart_on_max_duration = true
         # Only a resumed launch prints "Resume mode:"; the first run's
         # "Starting session" can still be on the screen.
         wait_for_text_on_screen(child, "Resume mode:", timeout=150, include_raw=True)
+        wait_for_text_on_screen(child, "Previous conversation:", timeout=90, include_raw=True)
         wait_for_prompt(child, timeout=90)
 
         # === Phase 3: a new container on the same slot ===
@@ -78,6 +91,10 @@ restart_on_max_duration = true
         )
         rc, out = exec_in(coi_binary, container_name, f"pgrep -f '^{LEFTOVER}$'")
         assert rc == 1, f"the process left before the limit survived the restart: {out}"
-        assert "Resuming session:" in child_output(child), "the restart must resume the session"
+        output = child_output(child)
+        assert "Resuming session:" in output, "the restart must resume the session"
+        assert re.search(rf"Previous conversation:[\s\S]*{MESSAGE}", output), (
+            f"the restarted tool must show the conversation from before the limit:\n{output}"
+        )
     finally:
         kill_coi_and_stop_container(child, container_name)
