@@ -64,8 +64,8 @@ func restartArgs(argv []string, sessionID string, slot int) []string {
 		}
 	}
 	out := make([]string, 0, len(argv)+2)
-	for i, arg := range argv[:end] {
-		if i > 0 && (strings.HasPrefix(arg, "--resume=") || strings.HasPrefix(arg, "--slot=")) {
+	for _, arg := range argv[:end] {
+		if strings.HasPrefix(arg, "--resume=") || strings.HasPrefix(arg, "--slot=") {
 			continue
 		}
 		out = append(out, arg)
