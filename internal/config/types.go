@@ -769,6 +769,7 @@ type ToolConfig struct {
 	ContextJSONFile string           `toml:"context_json_file"` // Path to custom context .json file (supports ~ expansion; overrides the generated JSON; trusted scope only)
 	PreLaunch       []string         `toml:"pre_launch"`        // Shell commands run in the container before the tool starts in coi shell (e.g. "claude update"); trusted scope only
 	Memory          ToolMemory       `toml:"memory"`            // Tool memory in a reused persistent container: "keep" (default) or "fresh"
+	Skills          []string         `toml:"skills"`            // Host skill folders (each holding a SKILL.md; supports ~ expansion) copied into the tool's skills dir at launch; trusted scope only
 	Claude          ClaudeToolConfig `toml:"claude"`            // Claude-specific settings
 	Codex           CodexToolConfig  `toml:"codex"`             // Codex-specific settings
 }

@@ -238,6 +238,10 @@ func (c *CodexTool) MemoryPaths() []string {
 // host dir is missing — auto-context injection runs independently either way.
 func (c *CodexTool) AlwaysSetupConfig() bool { return mustBundle("codex").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: Codex loads user skills from
+// ~/.codex/skills/<name>/SKILL.md.
+func (c *CodexTool) SkillsDir() string { return ".codex/skills" }
+
 // AutoContextFile implements ToolWithAutoContextFile.
 // Codex reads ~/.codex/AGENTS.md as global instructions; coi injects its
 // managed sandbox-context block there (container-side), never into the

@@ -320,6 +320,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				StoragePool:           a.cfg.Container.StoragePool,
 				Persistent:            a.persistent,
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
+				Skills:                a.cfg.Tool.Skills,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
