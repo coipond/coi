@@ -58,7 +58,7 @@ func TestStartDaemonBindsAuditPrunerToDaemonContext(t *testing.T) {
 
 	var mu sync.Mutex
 	var prunerCtx context.Context
-	startPruning = func(a *monitor.AuditLog, ctx context.Context, cfg Config) {
+	startPruning = func(ctx context.Context, a *monitor.AuditLog, cfg Config) {
 		mu.Lock()
 		defer mu.Unlock()
 		prunerCtx = ctx

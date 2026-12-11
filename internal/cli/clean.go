@@ -366,7 +366,6 @@ func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
 	}
 	// A process killed mid-prune leaves its temp file; nothing else removes
 	// it (the sweep here also covers logs whose container is long gone).
-	// --dry-run makes no changes, so the temps stay.
 	if !dryRun {
 		monitor.RemoveStaleAuditPruneTemps(dir)
 	}
@@ -378,15 +377,24 @@ func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		lock, err := monitor.TryLockAuditLog(path)
-		if err != nil {
-			if !errors.Is(err, monitor.ErrAuditLogBusy) {
-				fmt.Fprintf(os.Stderr, "Warning: failed to lock %s: %v\n", name, err)
+		// A log without the lock file is held by nobody (a live monitor
+		// creates it when it opens the log), so a dry run counts it
+		// without locking: taking the lock would create the sidecar.
+		var lock *os.File
+		if _, statErr := os.Stat(monitor.AuditLockPath(path)); !dryRun || statErr == nil {
+			var err error
+			lock, err = monitor.TryLockAuditLog(path)
+			if err != nil {
+				if !errors.Is(err, monitor.ErrAuditLogBusy) {
+					fmt.Fprintf(os.Stderr, "Warning: failed to lock %s: %v\n", name, err)
+				}
+				continue
 			}
-			continue
 		}
 		n, err := monitor.PruneAuditFile(path, olderThan, cleanNow(), dryRun)
-		lock.Close()
+		if lock != nil {
+			lock.Close()
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to prune %s: %v\n", name, err)
 			continue

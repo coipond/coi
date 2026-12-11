@@ -39,7 +39,7 @@ func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
 	}
-	startPruning(auditLog, ctx, cfg)
+	startPruning(ctx, auditLog, cfg)
 	return auditLog, nil
 }
 
@@ -47,7 +47,7 @@ func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
 // can pin that StartDaemon hands the pruner the daemon's context: the pruner
 // must end with the daemon, because a stopped daemon's audit log is closed
 // and its lock released.
-var startPruning = func(a *monitor.AuditLog, ctx context.Context, cfg Config) {
+var startPruning = func(ctx context.Context, a *monitor.AuditLog, cfg Config) {
 	a.StartPruning(ctx, cfg.AuditLogRetentionDays, cfg.OnError)
 }
 

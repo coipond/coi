@@ -660,6 +660,32 @@ func TestPruneAuditLogs_DryRunKeepsStalePruneTemps(t *testing.T) {
 	}
 }
 
+// --dry-run creates nothing: a log nobody holds is counted without its lock
+// sidecar being created.
+func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	path := filepath.Join(audit, "coi-gone-1.jsonl")
+	if err := os.WriteFile(path, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("dry run counted %d entries, want 1", n)
+	}
+	if _, err := os.Stat(monitor.AuditLockPath(path)); err == nil {
+		t.Error("--dry-run created the lock sidecar")
+	}
+}
+
 // --dry-run counts the prunable audit entries without rewriting the files.
 func TestCleanCommand_PrunesAuditLogsDryRun(t *testing.T) {
 	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false

@@ -41,13 +41,13 @@ var auditPruneHook func()
 // monitor daemon is appending to it, or a prune is rewriting it.
 var ErrAuditLogBusy = errors.New("audit log in use by another process")
 
-// auditLockPath is the sidecar lock file guarding path. A daemon holds an
+// AuditLockPath is the sidecar lock file guarding path. A daemon holds an
 // advisory flock on it for its whole life: the audit log itself gets replaced
 // by renames during a prune, so the lock must live on a file that never
 // moves. coi clean skips every log whose lock it cannot take, which covers
 // containers its own listing does not see (another Incus project, another
 // prefix).
-func auditLockPath(path string) string {
+func AuditLockPath(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
 }
 
@@ -55,7 +55,7 @@ func auditLockPath(path string) string {
 // without waiting. It returns ErrAuditLogBusy (wrapped) if another process
 // holds it. Close the returned file to release the lock.
 func TryLockAuditLog(path string) (*os.File, error) {
-	f, err := flock.TryLock(auditLockPath(path))
+	f, err := flock.TryLock(AuditLockPath(path))
 	if err != nil {
 		if errors.Is(err, flock.ErrBusy) {
 			return nil, fmt.Errorf("%w: %s", ErrAuditLogBusy, path)
@@ -108,7 +108,7 @@ func RemoveStaleAuditPruneTemps(dir string) int {
 type AuditLog struct {
 	path     string
 	file     *os.File
-	lockFile *os.File // flock held for the AuditLog's life; see auditLockPath
+	lockFile *os.File // flock held for the AuditLog's life; see AuditLockPath
 	mu       sync.Mutex
 }
 
