@@ -380,6 +380,34 @@ func TestAuditLogLock(t *testing.T) {
 	}
 }
 
+// PruneAuditFile must not sweep the directory itself: coi clean calls it per
+// log, and a per-file sweep makes a clean pass quadratic in the number of
+// logs (measured 13 s for 3000 logs). The sweep belongs to the caller, once
+// per directory.
+func TestPruneAuditFile_DoesNotSweepTemps(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
+	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	if err := os.WriteFile(path, []byte(auditRecord(old, "old")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, ".c2.jsonl.prune-9")
+	when := time.Now().Add(-2 * time.Hour)
+	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stale, when, when); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := PruneAuditFile(path, 30*24*time.Hour, auditTestNow, false); err != nil || n != 1 {
+		t.Fatalf("PruneAuditFile = (%d, %v), want (1, nil)", n, err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Errorf("PruneAuditFile swept another log's temp; sweeping is the caller's job, once per directory: %v", err)
+	}
+}
+
 // A process killed mid-prune leaves its temp file; the next prune sweeps the
 // stale ones and leaves a live prune's young temp alone.
 func TestPruneRemovesStalePruneTemps(t *testing.T) {

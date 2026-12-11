@@ -201,6 +201,9 @@ func (a *AuditLog) Close() error {
 // rename and the reopen. Safe against concurrent WriteSnapshot/WriteThreat:
 // they hold the same mutex.
 func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) (int, error) {
+	// Once per prune (start and daily), not per file: a daemon's sweep is
+	// O(directory) a day, while a sweep inside PruneAuditFile would make
+	// coi clean O(logs) per log.
 	RemoveStaleAuditPruneTemps(filepath.Dir(a.path))
 	src, err := os.Open(a.path)
 	if err != nil {
@@ -317,8 +320,11 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 // log through AuditLog.Prune, which reopens the file; a caller of
 // PruneAuditFile must hold the log's lock (TryLockAuditLog) for the whole
 // prune, which is what tells it the log is not live.
+//
+// Sweeping stale prune temps is the caller's job, once per directory (see
+// RemoveStaleAuditPruneTemps; coi clean sweeps before its loop). Sweeping
+// per file here would make a clean pass quadratic in the number of logs.
 func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun bool) (int, error) {
-	RemoveStaleAuditPruneTemps(filepath.Dir(path))
 	src, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
