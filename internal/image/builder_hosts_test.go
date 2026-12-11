@@ -165,3 +165,29 @@ func TestRetireLaunchAliasMark(t *testing.T) {
 		t.Errorf("a build whose image may carry a block must keep the mark (has=%v err=%v)", has, err)
 	}
 }
+
+// Same invariant on the build side: a failed mark write must fail createImage
+// before `incus publish` runs, never leave an image that exists but is
+// unrecorded.
+func TestCreateImage_MarkFailureStopsPublish(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	logPath := fakeIncus(t, "v1")
+	if err := network.MarkImageWithHosts("myimg"); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(home, ".coi", "network-cache")
+	if err := os.Chmod(cacheDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cacheDir, 0o700) })
+
+	b := NewBuilder(BuildOptions{BaseImage: "myimg", AliasName: "custom", Logger: func(string) {}})
+	if _, err := b.createImage("v1"); err == nil {
+		t.Fatal("a failed mark write must report an error")
+	}
+	calls, _ := os.ReadFile(logPath)
+	if strings.Contains(string(calls), "publish "+BuildContainer) {
+		t.Errorf("a failed mark write must stop the publish, incus calls:\n%s", calls)
+	}
+}
