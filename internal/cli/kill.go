@@ -143,9 +143,13 @@ func killCommand(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
-		if state.Running {
+		// A frozen container is not Running but its processes are only
+		// suspended: the force stop is what ends them.
+		stopFailed := false
+		if state.Running || state.Frozen {
 			if err := mgr.Stop(true); err != nil {
 				fmt.Fprintf(os.Stderr, "  Warning: Failed to stop %s: %v\n", name, err)
+				stopFailed = true
 			}
 		}
 
@@ -155,8 +159,14 @@ func killCommand(cmd *cobra.Command, args []string) error {
 
 		// A delete-protected container is stopped and kept: killing is the
 		// request to end the agent now, and the stop does that; the delete is
-		// what protection refuses. It counts as killed — the kill succeeded.
+		// what protection refuses. It counts as killed — the kill succeeded —
+		// only when the stop actually landed.
 		if container.DeleteProtected(context.Background(), name) {
+			if stopFailed {
+				fmt.Fprintf(os.Stderr, "  Warning: %s is delete-protected and was not stopped: it is still running\n", name)
+				notKilled = append(notKilled, name)
+				continue
+			}
 			killed++
 			fmt.Printf("  stopped, kept (delete-protected)\n")
 			continue

@@ -898,8 +898,8 @@ func listAllContainersWithPool() ([]containerWithPool, error) {
 		if name == "" {
 			continue
 		}
-		config, _ := c["config"].(map[string]interface{})
-		protected, _ := config[container.ProtectionDeleteConfigKey].(string)
+		expanded, _ := c["expanded_config"].(map[string]interface{})
+		protected, _ := expanded[container.ProtectionDeleteConfigKey].(string)
 		result = append(result, containerWithPool{
 			Name:      name,
 			Pool:      extractRootPool(c),

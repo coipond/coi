@@ -93,6 +93,7 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
+		stopFailed := false
 		if state.Running {
 			// First attempt graceful stop
 			fmt.Printf("  Attempting graceful shutdown...\n")
@@ -106,6 +107,7 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 			case err := <-gracefulDone:
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "  Warning: Graceful stop failed: %v\n", err)
+					stopFailed = true
 				} else {
 					fmt.Printf("  Graceful shutdown successful\n")
 				}
@@ -115,6 +117,7 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 					fmt.Printf("  Timeout reached, force-killing...\n")
 					if err := mgr.Stop(true); err != nil {
 						fmt.Fprintf(os.Stderr, "  Warning: Force stop failed: %v\n", err)
+						stopFailed = true
 					}
 				} else {
 					fmt.Printf("  Container stopped during timeout\n")
@@ -122,14 +125,29 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 			}
 			// Kept only when the delete below fails.
 			recordUserStop(cmd.Context(), name, "  ")
+		} else if state.Frozen {
+			// A frozen container is not Running but its processes are only
+			// suspended — a graceful shutdown cannot reach them, so the force
+			// stop is the shutdown.
+			if err := mgr.Stop(true); err != nil {
+				fmt.Fprintf(os.Stderr, "  Warning: Failed to stop %s: %v\n", name, err)
+				stopFailed = true
+			}
+			recordUserStop(cmd.Context(), name, "  ")
 		}
 
 		// Clean up nft rules BEFORE deleting container
 		cleanupContainerFirewall(name, containerIP)
 
 		// A delete-protected container is stopped and kept (see coi kill): the
-		// graceful stop is the shutdown that was asked for; it counts.
+		// graceful stop is the shutdown that was asked for; it counts only
+		// when the stop actually landed.
 		if container.DeleteProtected(context.Background(), name) {
+			if stopFailed {
+				fmt.Fprintf(os.Stderr, "  Warning: %s is delete-protected and was not stopped: it is still running\n", name)
+				notShutdown = append(notShutdown, name)
+				continue
+			}
 			shutdown++
 			fmt.Printf("  stopped, kept (delete-protected)\n")
 			continue

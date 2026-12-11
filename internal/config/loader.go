@@ -669,6 +669,17 @@ func validateDeleteProtection(c *ContainerConfig) error {
 	return nil
 }
 
+// ValidateContainer checks the effective [container] settings of a fully
+// merged config. Load validates each source as it reads them; this catches
+// combinations that only exist after merging — a profile or project overlay
+// adding delete_protection to a base that sets persistent = false. Callers
+// run it wherever a merge finalizes the effective config (ApplyProfile does
+// it internally; the workspace-overlay paths in the CLI call it after
+// re-applying the profile).
+func (c *Config) ValidateContainer() error {
+	return validateDeleteProtection(&c.Container)
+}
+
 // validateToolMemory rejects a [tool] memory value other than "keep" or
 // "fresh" (empty means the default, keep).
 func validateToolMemory(m ToolMemory) error {

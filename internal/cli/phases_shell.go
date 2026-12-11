@@ -123,6 +123,11 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 			// computed a.persistent before they ran, so recompute it here.
 			// Resume metadata (configureSessionPhase) still overrides later.
 			a.persistent = a.cfg.Container.IsPersistentEnabled()
+			// The overlays and the profile re-apply finalized the effective
+			// [container]; validate it as Load does for its own merges.
+			if err := a.cfg.ValidateContainer(); err != nil {
+				return nil, &config.ConfigError{Err: err}
+			}
 
 			s.absWorkspace = absWorkspace
 			return nil, nil

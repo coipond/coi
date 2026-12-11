@@ -631,6 +631,11 @@ func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
 	// The workspace config may set [container] persistent — PersistentPreRunE
 	// computed a.persistent before this overlay ran, so recompute it here.
 	a.persistent = a.cfg.Container.IsPersistentEnabled()
+	// The overlay (and the profile re-apply above) finalized the effective
+	// [container]; validate it as Load does for its own merges.
+	if err := a.cfg.ValidateContainer(); err != nil {
+		return &config.ConfigError{Err: err}
+	}
 	return nil
 }
 

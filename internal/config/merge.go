@@ -376,7 +376,10 @@ func (c *Config) ApplyProfile(name string) error {
 	}
 
 	expandConfigPaths(c)
-	return nil
+	// The merged [container] must satisfy the invariants on its own: a profile
+	// can add delete_protection to a base config that sets persistent = false,
+	// and neither source alone is invalid.
+	return validateDeleteProtection(&c.Container)
 }
 
 // syncToolAPIDomains adds the configured tool's api_domains to allowed_domains
