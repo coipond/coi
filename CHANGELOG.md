@@ -6,6 +6,10 @@
 
 - [Breaking] **`[monitoring] audit_log_retention_days` now prunes the audit log (#1285)** — entries older than N days (default 30) are removed from `~/.coi/audit/*.jsonl` when the container's monitor starts and once a day after that; `coi clean` prunes the logs no live monitor holds (a running container's monitor locks its own log and prunes it itself). `0` keeps every entry (pruning off); unset inherits the default. Before, the key was accepted but ignored and the logs grew forever: a monitored container wrote a snapshot every poll. A record without a parseable `timestamp` is never removed.
 
+### Bug Fixes
+
+- [Bug Fix] **Runtime `coi hosts` entries end with the session** — entries added with `coi hosts add` are now cleared when the container is next started, as documented; previously they stayed in the container's `/etc/hosts` across a stop and start while the firewall reachability they came with was already gone.
+
 ## 0.19.0 (2026-12-10)
 
 ### Features

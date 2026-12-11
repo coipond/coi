@@ -477,6 +477,7 @@ func TestSetupForContainer_OpenMetadataNoNft(t *testing.T) {
 		{"not blocked", &off, "Network mode: open (no restrictions)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			fakeIncus(t) // the user-hosts reconcile execs into the container
 			sl := logger.New("open-log", t.TempDir())
 			m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: tc.block, UseSudo: &off}, sl)
 			err := m.SetupForContainer(t.Context(), "c1")

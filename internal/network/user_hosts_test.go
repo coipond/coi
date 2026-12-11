@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 )
 
 // TestCheckHostPortsEnforceable pins that a per-host ports scope is refused
@@ -199,5 +200,38 @@ func TestMergeHostEntry(t *testing.T) {
 	m2 := mergeHostEntry(base2, config.HostEntry{IP: "1.2.3.4", Hostnames: []string{"api"}})
 	if len(m2) != 2 {
 		t.Errorf("new-IP merge should append, got %+v", m2)
+	}
+}
+
+// Session setup reconciles the user-hosts block with the config even when no
+// [[network.hosts]] entries are configured: the container filesystem outlives
+// a stop/start while the runtime firewall rules and port permits do not, so a
+// `coi hosts add` entry left by an earlier session must be cleared rather than
+// keep a name whose reachability is gone.
+func TestApplyUserHosts_NoConfiguredEntriesClearsBlock(t *testing.T) {
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, logPath)
+	if !strings.Contains(calls, userHostsBeginMarker+"\n"+userHostsEndMarker) {
+		t.Errorf("setup without configured entries must clear the user-hosts block, got:\n%s", calls)
+	}
+}
+
+// The reconcile writes the configured entries into the block.
+func TestApplyUserHosts_WritesConfiguredEntries(t *testing.T) {
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{
+		Mode:  config.NetworkModeOpen,
+		Hosts: []config.HostEntry{{IP: "10.0.0.5", Hostnames: []string{"db.internal"}}},
+	}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, logPath)
+	if !strings.Contains(calls, "10.0.0.5\tdb.internal") {
+		t.Errorf("setup must write the configured entry, got:\n%s", calls)
 	}
 }
