@@ -159,10 +159,12 @@ func checkHostAddressPorts(mode config.NetworkMode, entry config.HostEntry, allo
 // #605) into the container's /etc/hosts and makes each address reachable under the
 // active network mode. Reachability is validated for EVERY entry up front, so a
 // refused entry aborts before any /etc/hosts or firewall change. Works on a
-// running container. An empty slice clears the managed block.
+// running container. An empty slice clears the managed block when a previous
+// session may have left entries in it (see clearRuntimeUserHosts); writing
+// entries marks the block so a later entry-free setup clears it again.
 func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNetworkAccess bool, entries []config.HostEntry, allowedPorts []int) error {
 	if len(entries) == 0 {
-		return WriteUserHosts(containerName, nil)
+		return clearRuntimeUserHosts(containerName)
 	}
 	if mode == "" {
 		mode = config.NetworkModeRestricted // the config default
@@ -193,7 +195,32 @@ func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNet
 	}
 
 	// 3. Write /etc/hosts (all modes).
-	return WriteUserHosts(containerName, entries)
+	if err := WriteUserHosts(containerName, entries); err != nil {
+		return err
+	}
+	// The block now holds exactly these configured entries; the marker tells a
+	// later setup that configures none to clear them, so they do not outlive
+	// the config that wrote them.
+	return defaultCacheManager().MarkHostsDirty(containerName)
+}
+
+// clearRuntimeUserHosts drops runtime user-hosts entries from the container's
+// block when a previous session may have left some. The block lives in the
+// container's filesystem and outlives a stop/start, while the firewall
+// reachability and the runtime port permits an add came with are purged at
+// every setup — so a new session must not inherit names it never authorized.
+// The dirty marker records that a block was written since the last clear, so
+// the common path (no entries configured, none ever added) pays no incus exec.
+func clearRuntimeUserHosts(containerName string) error {
+	cache := defaultCacheManager()
+	dirty, err := cache.HasHostsDirty(containerName)
+	if err != nil || !dirty {
+		return err
+	}
+	if err := WriteUserHosts(containerName, nil); err != nil {
+		return err
+	}
+	return cache.DeleteHostsDirty(containerName)
 }
 
 // ReadUserHosts returns the host entries currently in the container's Coi
@@ -278,6 +305,12 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 		if err := recordRuntimeHostPorts(containerName, entry); err != nil {
 			return err
 		}
+	}
+	// Mark before the write: a block that exists without the marker would
+	// outlive every clear (setups look for the marker), while a marker with no
+	// block only costs one harmless clear.
+	if err := defaultCacheManager().MarkHostsDirty(containerName); err != nil {
+		return err
 	}
 	// Merge into the existing block (union hostnames for a repeated IP).
 	existing, err := ReadUserHosts(containerName)

@@ -203,12 +203,32 @@ func TestMergeHostEntry(t *testing.T) {
 	}
 }
 
-// Session setup reconciles the user-hosts block with the config even when no
-// [[network.hosts]] entries are configured: the container filesystem outlives
-// a stop/start while the runtime firewall rules and port permits do not, so a
-// `coi hosts add` entry left by an earlier session must be cleared rather than
-// keep a name whose reachability is gone.
-func TestApplyUserHosts_NoConfiguredEntriesClearsBlock(t *testing.T) {
+// Session setup reconciles the user-hosts block with the config. With no
+// [[network.hosts]] entries and no dirty marker (no `coi hosts add` or
+// configured write since the last clear) it must not exec into the container:
+// that path runs on every session start.
+func TestApplyUserHosts_NoMarkerNoExec(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readCalls(t, logPath); strings.Contains(calls, "exec") {
+		t.Errorf("setup without entries or marker must not exec, got:\n%s", calls)
+	}
+}
+
+// With the dirty marker set (a runtime `coi hosts add` may have left entries),
+// a setup without configured entries clears the block and consumes the
+// marker: the filesystem outlives a stop/start while the firewall rules and
+// runtime port permits an add came with do not, so a new session must not
+// inherit names it never authorized.
+func TestApplyUserHosts_MarkerClearsBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
+		t.Fatal(err)
+	}
 	logPath := fakeIncus(t)
 	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
 	if err := m.applyUserHosts("c1"); err != nil {
@@ -216,12 +236,17 @@ func TestApplyUserHosts_NoConfiguredEntriesClearsBlock(t *testing.T) {
 	}
 	calls := readCalls(t, logPath)
 	if !strings.Contains(calls, userHostsBeginMarker+"\n"+userHostsEndMarker) {
-		t.Errorf("setup without configured entries must clear the user-hosts block, got:\n%s", calls)
+		t.Errorf("setup with the marker set must clear the user-hosts block, got:\n%s", calls)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
+		t.Errorf("the clear must consume the marker (dirty=%v err=%v)", dirty, err)
 	}
 }
 
-// The reconcile writes the configured entries into the block.
+// Writing the configured entries marks the block, so a later setup that
+// configures none clears them instead of letting them outlive the config.
 func TestApplyUserHosts_WritesConfiguredEntries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	logPath := fakeIncus(t)
 	m := NewManager(&config.NetworkConfig{
 		Mode:  config.NetworkModeOpen,
@@ -233,5 +258,25 @@ func TestApplyUserHosts_WritesConfiguredEntries(t *testing.T) {
 	calls := readCalls(t, logPath)
 	if !strings.Contains(calls, "10.0.0.5\tdb.internal") {
 		t.Errorf("setup must write the configured entry, got:\n%s", calls)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || !dirty {
+		t.Errorf("writing configured entries must mark the block dirty (dirty=%v err=%v)", dirty, err)
+	}
+}
+
+// `coi hosts add` marks the block dirty, which is what makes a later
+// entry-free session setup clear the entry again (its session scope).
+func TestAddUserHost_MarksBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeIncusInstance(t, "c1", "10.0.0.2")
+	prev := SudoEnabled()
+	SetSudoAllowed(false)
+	t.Cleanup(func() { SetSudoAllowed(prev) })
+	entry := config.HostEntry{IP: "8.8.8.8", Hostnames: []string{"dns.test"}}
+	if err := AddUserHost("c1", config.NetworkModeOpen, false, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || !dirty {
+		t.Errorf("`coi hosts add` must mark the block dirty (dirty=%v err=%v)", dirty, err)
 	}
 }

@@ -212,6 +212,48 @@ func (c *CacheManager) DeleteHostPorts(containerName string) error {
 	return nil
 }
 
+// hostsDirtyFile names a container's user-hosts dirty marker: written whenever
+// a non-empty user-hosts block is put into the container (a `coi hosts add`,
+// or a setup that wrote [[network.hosts]] entries), so a later setup with no
+// configured entries knows the block may still hold entries to clear without
+// exec'ing into the container to look for them. ApplyUserHosts consumes the
+// marker together with the clear — ClearRuntimeHostPorts must NOT delete it:
+// it runs before the reconcile, and deleting the marker there would hide the
+// block from the clear.
+func hostsDirtyFile(containerName string) string {
+	return containerName + ".hosts-dirty"
+}
+
+// MarkHostsDirty writes the dirty marker (see hostsDirtyFile).
+func (c *CacheManager) MarkHostsDirty(containerName string) error {
+	return c.writeFile(hostsDirtyFile(containerName), []byte("1\n"))
+}
+
+// HasHostsDirty reports whether the dirty marker exists.
+func (c *CacheManager) HasHostsDirty(containerName string) (bool, error) {
+	if c.dirErr != nil {
+		return false, c.dirErr
+	}
+	if _, err := os.Stat(filepath.Join(c.cacheDir, hostsDirtyFile(containerName))); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to read user-hosts marker: %w", err)
+	}
+	return true, nil
+}
+
+// DeleteHostsDirty removes the dirty marker.
+func (c *CacheManager) DeleteHostsDirty(containerName string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	if err := os.Remove(filepath.Join(c.cacheDir, hostsDirtyFile(containerName))); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to delete user-hosts marker: %w", err)
+	}
+	return nil
+}
+
 // Delete removes the cache file for a container
 func (c *CacheManager) Delete(containerName string) error {
 	if c.dirErr != nil {
