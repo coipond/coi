@@ -247,3 +247,38 @@ func TestResponder_ForensicCopyClearsProtectionKeys(t *testing.T) {
 		}
 	}
 }
+
+// The protection read said protected, yet the delete still landed: the
+// protection was removed mid-race, or the container is Incus-ephemeral and
+// protected with `coi container protect` — Incus deletes an ephemeral
+// container with force on stop, so the delete gets not-found, which is
+// tolerated. Either way the container is gone: exactly one KILLED notice,
+// never the kept notice.
+func TestResponder_ProtectedButDeleteStillSucceedsReportsKilled(t *testing.T) {
+	races := map[string]string{
+		"unprotect-mid-race":    `*"delete --force c1"*) exit 0 ;;`,
+		"ephemeral-auto-delete": `*"delete --force c1"*) echo "Error: Not found: Instance not found" >&2; exit 1 ;;`,
+	}
+	for name, deleteArm := range races {
+		t.Run(name, func(t *testing.T) {
+			logPath := fakePauseIncus(t,
+				persistListing("exit 1"),
+				`*"config get --expanded c1 security.protection.delete"*) echo true ;;`,
+				deleteArm)
+			r := NewResponder("c1", true, true, nil, nil)
+			actions, messages := recordResponses(t, r, logPath)
+
+			handle(t, r, ThreatLevelCritical, "Reverse shell detected")
+
+			if len(*actions) != 1 || (*actions)[0] != "killed" {
+				t.Errorf("actions = %q, want the kill alert", *actions)
+			}
+			if !r.killed {
+				t.Error("killed = false, want the threat marked handled: the container is gone")
+			}
+			if len(*messages) != 1 || !strings.Contains((*messages)[0], "KILLED") {
+				t.Errorf("messages = %q, want exactly one KILLED notice — the delete succeeded, the container is not kept", *messages)
+			}
+		})
+	}
+}
