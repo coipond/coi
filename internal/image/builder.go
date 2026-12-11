@@ -605,8 +605,15 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 		}
 	}
 	if marked {
-		if err := network.MarkImageWithHosts(versionAlias); err != nil {
-			return "", fmt.Errorf("failed to record image state: %w", err)
+		// updateAlias re-points AliasName (the name containers launch from)
+		// at the versioned image, so both aliases need the record.
+		for _, alias := range []string{versionAlias, b.opts.AliasName} {
+			if alias == "" {
+				continue
+			}
+			if err := network.MarkImageWithHosts(alias); err != nil {
+				return "", fmt.Errorf("failed to record image state: %w", err)
+			}
 		}
 	}
 
