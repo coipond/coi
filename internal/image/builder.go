@@ -613,6 +613,21 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 		}
 	}
 	b.imageCarriesHosts = marked
+	// Record BEFORE the image exists: a mark that cannot be written must
+	// stop the build before the publish, not leave an unrecorded image
+	// behind (a stale mark only costs one later clear). updateAlias
+	// re-points AliasName (the name containers launch from) at the
+	// versioned image, so both aliases need the record.
+	if marked {
+		for _, alias := range []string{versionAlias, b.opts.AliasName} {
+			if alias == "" {
+				continue
+			}
+			if err := network.MarkImageWithHosts(alias); err != nil {
+				return "", fmt.Errorf("failed to record image state: %w", err)
+			}
+		}
+	}
 
 	b.opts.Logger("Stopping container for imaging...")
 	if err := b.mgr.Stop(true); err != nil {
@@ -646,23 +661,14 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 		return "", fmt.Errorf("failed to create image: %w", err)
 	}
 
-	// The publish created the versioned alias: record its state now. Marking
-	// the launch alias (which updateAlias re-points at this image) is
-	// conservative and safe to do here; retiring an earlier mark on it waits
-	// until updateAlias has actually succeeded (see Build).
-	if marked {
-		// updateAlias re-points AliasName (the name containers launch from)
-		// at the versioned image, so both aliases need the record.
-		for _, alias := range []string{versionAlias, b.opts.AliasName} {
-			if alias == "" {
-				continue
-			}
-			if err := network.MarkImageWithHosts(alias); err != nil {
-				return "", fmt.Errorf("failed to record image state: %w", err)
-			}
+	// The publish created the versioned alias: retire an earlier mark on it
+	// when the build is clean. Retiring the launch alias's mark waits until
+	// updateAlias has actually succeeded (see Build); until then the alias
+	// still names the previous image, whose mark must survive.
+	if !marked {
+		if err := network.UnmarkImageWithHosts(versionAlias); err != nil {
+			return "", fmt.Errorf("failed to record image state: %w", err)
 		}
-	} else if err := network.UnmarkImageWithHosts(versionAlias); err != nil {
-		return "", fmt.Errorf("failed to record image state: %w", err)
 	}
 
 	// Get fingerprint

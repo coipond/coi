@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
@@ -140,5 +141,34 @@ func TestImagePublishFailureKeepsImageMark(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(cacheDir, "images-with-hosts"))
 	if err != nil || string(data) != "my-img\n" {
 		t.Errorf("a failed publish must leave the alias mark alone, got %q err=%v", data, err)
+	}
+}
+
+// The record must exist before the image does: a failed mark write must stop
+// the publish, never leave an image that exists but is unrecorded (a stale
+// mark only costs one later clear).
+func TestImagePublishMarkFailureStopsPublish(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cacheDir := filepath.Join(home, ".coi", "network-cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-dirty"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := fakeIncusCases(t, "c1", "", "STOPPED",
+		"  *\"publish c1 --alias my-img\"*) echo 'fingerprint: abc123def456' ;;\n")
+	if err := os.Chmod(cacheDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cacheDir, 0o700) })
+
+	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err == nil {
+		t.Fatal("a failed mark write must report an error")
+	}
+	calls, _ := os.ReadFile(logPath)
+	if strings.Contains(string(calls), "publish c1") {
+		t.Errorf("a failed mark write must stop the publish, incus calls:\n%s", calls)
 	}
 }
