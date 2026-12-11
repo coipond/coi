@@ -29,13 +29,17 @@ type Daemon struct {
 // StartDaemon creates and starts a security monitor
 func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	// Create audit log
-	auditLog, err := NewAuditLog(cfg.AuditLogPath)
+	auditLog, err := NewAuditLogContext(ctx, cfg.AuditLogPath, cfg.OnAuditLockWait)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
 	}
 
 	// Create daemon context
 	daemonCtx, cancel := context.WithCancel(ctx)
+
+	// Bound the audit log: prune aged entries at start (a persistent
+	// container's log survives across sessions) and daily after.
+	auditLog.StartPruning(daemonCtx, cfg.AuditLogRetentionDays, cfg.OnError)
 
 	// Create components
 	collector := NewDaemonCollector(cfg)

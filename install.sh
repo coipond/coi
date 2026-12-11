@@ -122,7 +122,7 @@ detect_platform() {
             echo "  Coi requires Linux (Incus is Linux-only)"
             echo "  On macOS: use install-macos.sh, which sets up a Lima VM for you:"
             echo "    curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install-macos.sh | bash"
-            echo "  See: https://github.com/coipond/coi/wiki/macOS-Setup-Guide"
+            echo "  See: https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md"
             exit 1
             ;;
     esac

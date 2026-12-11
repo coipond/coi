@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Breaking
+
+- [Breaking] **`[monitoring] audit_log_retention_days` now prunes the audit log (#1285)** — entries older than N days (default 30) are removed from `~/.coi/audit/*.jsonl` when the container's monitor starts and once a day after that; `coi clean` prunes the logs no live monitor holds (a running container's monitor locks its own log and prunes it itself). `0` keeps every entry (pruning off); unset inherits the default. Before, the key was accepted but ignored and the logs grew forever: a monitored container wrote a snapshot every poll. A record without a parseable `timestamp` is never removed.
+
 ### Features
 
 - [Feature] **`install-macos.sh` installs Coi on a Mac in one command (#1267)** — it installs Lima with Homebrew when missing, creates a Lima VM named `coi` (Ubuntu 24.04, `vz`, a quarter of the Mac's memory, your home folder shared read-write at the same path), runs `install.sh` inside it, builds the image, and installs a `coi` command on the Mac that runs Coi in the VM from the current folder. The `coi` command passes the Mac's environment to Coi in the VM (Lima `--preserve-env`) and refuses folders the VM cannot see. The installer lists the plan and waits for RETURN (`--yes` skips this), shows each step with a spinner and the step's latest output line, and keeps the full output in `~/Library/Logs/coi-install-macos.log`. It does not start with less than 15 GiB free (`COI_SKIP_DISK_CHECK=1` skips that check), and stops any step when the Mac drops below 2 GiB free, before the VM's disk fills up. Every failure says how to go on. `COI_VM_SHARE` shares a narrower folder than your home, `COI_VM_CPUS`, `COI_VM_MEMORY` and `COI_VM_DISK` size the VM, and `COI_VERSION` picks the release. `install-macos.sh status` and `install-macos.sh uninstall` show and remove the setup; running it again updates Coi in the VM. On macOS, `install.sh` now points to it.
