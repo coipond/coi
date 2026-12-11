@@ -124,6 +124,7 @@ func TestGateRunForwarding_RecordsDecisions(t *testing.T) {
 func TestApplyNetworkIsolation_OpenModeRecordsPolicy(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	fakeIncusLog(t) // the user-hosts reconcile clears an unknown-state block
 	cfg := config.GetDefaultConfig()
 	cfg.Network.Mode = config.NetworkModeOpen
 	off := false

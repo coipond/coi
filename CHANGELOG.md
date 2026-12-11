@@ -8,7 +8,7 @@
 
 ### Bug Fixes
 
-- [Bug Fix] **Runtime `coi hosts` entries end with the session** — entries added with `coi hosts add` are now cleared when the container is next started, as documented; previously they stayed in the container's `/etc/hosts` across a stop and start while the firewall reachability they came with was already gone.
+- [Bug Fix] **Runtime `coi hosts` entries end with the session** — entries added with `coi hosts add` now end with the session that added them: session setup reconciles the container's managed `/etc/hosts` block with the configured `[[network.hosts]]` entries, as documented.
 
 ## 0.19.0 (2026-12-10)
 

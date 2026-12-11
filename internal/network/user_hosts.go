@@ -159,9 +159,9 @@ func checkHostAddressPorts(mode config.NetworkMode, entry config.HostEntry, allo
 // #605) into the container's /etc/hosts and makes each address reachable under the
 // active network mode. Reachability is validated for EVERY entry up front, so a
 // refused entry aborts before any /etc/hosts or firewall change. Works on a
-// running container. An empty slice clears the managed block when a previous
-// session may have left entries in it (see clearRuntimeUserHosts); writing
-// entries marks the block so a later entry-free setup clears it again.
+// running container. An empty slice reconciles a leftover managed block (see
+// clearRuntimeUserHosts); writing entries marks the block dirty for a later
+// entry-free setup.
 func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNetworkAccess bool, entries []config.HostEntry, allowedPorts []int) error {
 	if len(entries) == 0 {
 		return clearRuntimeUserHosts(containerName)
@@ -198,29 +198,32 @@ func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNet
 	if err := WriteUserHosts(containerName, entries); err != nil {
 		return err
 	}
-	// The block now holds exactly these configured entries; the marker tells a
-	// later setup that configures none to clear them, so they do not outlive
-	// the config that wrote them.
+	// The block now holds exactly these configured entries; mark it dirty so a
+	// later setup that configures none reconciles them.
 	return defaultCacheManager().MarkHostsDirty(containerName)
 }
 
-// clearRuntimeUserHosts drops runtime user-hosts entries from the container's
-// block when a previous session may have left some. The block lives in the
-// container's filesystem and outlives a stop/start, while the firewall
-// reachability and the runtime port permits an add came with are purged at
-// every setup — so a new session must not inherit names it never authorized.
-// The dirty marker records that a block was written since the last clear, so
-// the common path (no entries configured, none ever added) pays no incus exec.
+// clearRuntimeUserHosts reconciles the managed /etc/hosts block when the
+// config has no entries for it. The state records (see hostsDirtyFile) gate
+// it without an exec: dirty clears and is consumed, clean is a no-op, and a
+// container with neither record — created before the records existed — is
+// cleared once and recorded clean.
 func clearRuntimeUserHosts(containerName string) error {
 	cache := defaultCacheManager()
 	dirty, err := cache.HasHostsDirty(containerName)
-	if err != nil || !dirty {
+	if err != nil {
 		return err
+	}
+	if !dirty {
+		clean, err := cache.HasHostsClean(containerName)
+		if err != nil || clean {
+			return err
+		}
 	}
 	if err := WriteUserHosts(containerName, nil); err != nil {
 		return err
 	}
-	return cache.DeleteHostsDirty(containerName)
+	return cache.MarkHostsClean(containerName)
 }
 
 // ReadUserHosts returns the host entries currently in the container's Coi
@@ -306,9 +309,8 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 			return err
 		}
 	}
-	// Mark before the write: a block that exists without the marker would
-	// outlive every clear (setups look for the marker), while a marker with no
-	// block only costs one harmless clear.
+	// Mark before the write: a non-empty block must never stand recorded
+	// clean; a dirty marker with no block only costs one harmless clear.
 	if err := defaultCacheManager().MarkHostsDirty(containerName); err != nil {
 		return err
 	}
@@ -381,6 +383,15 @@ func RemoveUserHost(containerName string, hostnames []string) ([]config.HostEntr
 	}
 	if err := WriteUserHosts(containerName, kept); err != nil {
 		return nil, err
+	}
+	// Keep the state record (see hostsDirtyFile) true to the block's new shape.
+	cache := defaultCacheManager()
+	if len(kept) == 0 {
+		if err := cache.MarkHostsClean(containerName); err != nil {
+			return kept, err
+		}
+	} else if err := cache.MarkHostsDirty(containerName); err != nil {
+		return kept, err
 	}
 	return kept, nil
 }
