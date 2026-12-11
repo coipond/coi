@@ -25,9 +25,10 @@ const PersistentConfigKey = "user.coi.persistent"
 const DeleteProtectionConfigKey = "user.coi.delete_protection"
 
 // SetDeleteProtection turns delete protection on for a container: Incus' own
-// key plus the coi marker, as one unit. Every path that protects must set
-// both — a half-set pair hides the container from `coi list` and leaves
-// `coi container unprotect` with a key to clear.
+// key plus the coi marker, as one unit. The coi marker alone protects
+// nothing — only the Incus key makes Incus refuse the delete — and leaving
+// it unset would also leave `coi list` and the unprotect command looking at
+// half the state.
 func SetDeleteProtection(ctx context.Context, containerName string) error {
 	if _, err := container.ConfigSetIfChanged(ctx, containerName, container.IncusDeleteProtectionConfigKey, "true"); err != nil {
 		return err
