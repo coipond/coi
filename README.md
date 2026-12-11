@@ -41,7 +41,7 @@ coi shell
 
 Your agent now runs in an isolated container with your project at `/workspace`, correct file ownership (no more `chown`), Docker and `gh` available inside, and every workspace change saved back to the host. It has no access to your host SSH keys, environment variables, or credentials.
 
-> Requires Linux with [Incus](https://linuxcontainers.org/incus/docs/main/installing/). macOS works too, via Colima/Lima; see [macOS Setup](https://github.com/coipond/coi/wiki/macOS-Setup-Guide).
+> Requires Linux with [Incus](https://linuxcontainers.org/incus/docs/main/installing/). macOS works too, via Colima/Lima; see [macOS Setup](https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md).
 
 ## Who Coi Is For
 
@@ -97,7 +97,7 @@ limit = "8GiB"
 mode = "restricted"          # open / restricted / allowlist
 ```
 
-Profiles support inheritance, ship AI-agent context files, and can carry their own build scripts, so "my hardened Python box with these limits and these tools" becomes one word. A built-in `hardened` preset locks a session down for untrusted code. See the [Profiles](https://github.com/coipond/coi/wiki/Profiles) wiki page for the full reference, the `hardened` preset, and the schema. To have your coding agent write a profile for you, give it the [coi-profile skill](skills/coi-profile/SKILL.md): it checks its work against `coi schema profile` and `coi validate profile`.
+Profiles support inheritance, ship AI-agent context files, and can carry their own build scripts, so "my hardened Python box with these limits and these tools" becomes one word. A built-in `hardened` preset locks a session down for untrusted code. See the [Profiles](https://github.com/coipond/coi-wiki/blob/master/Usage/Profiles.md) wiki page for the full reference, the `hardened` preset, and the schema. To have your coding agent write a profile for you, give it the [coi-profile skill](skills/coi-profile/SKILL.md): it checks its work against `coi schema profile` and `coi validate profile`.
 
 ## Supported AI Tools
 
@@ -120,7 +120,7 @@ name = "claude"              # or "codex", "opencode", "opencode2", "pi", "omp",
 permission_mode = "bypass"   # run autonomously ("bypass") or ask first ("interactive")
 ```
 
-Aider and Cursor are on the way. See the [Supported Tools](https://github.com/coipond/coi/wiki/Supported-Tools) wiki page for per-tool auth, and [Container Lifecycle and Sessions](https://github.com/coipond/coi/wiki/Container-Lifecycle-and-Sessions#running-a-different-ai-tool-in-the-same-container-v012) for running two tools in the same persistent container.
+Aider and Cursor are on the way. See the [Supported Tools](https://github.com/coipond/coi-wiki/blob/master/Usage/Supported-Tools.md) wiki page for per-tool auth, and [Container Lifecycle and Sessions](https://github.com/coipond/coi-wiki/blob/master/Usage/Container-Lifecycle-and-Sessions.md#running-a-different-ai-tool-in-the-same-container) for running two tools in the same persistent container.
 
 ## Everyday Commands
 
@@ -137,28 +137,28 @@ coi shutdown / coi kill   # stop or force-kill containers
 coi clean                 # remove stopped containers, not persistent ones (add --orphans for orphaned resources)
 ```
 
-Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
+Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi-wiki/blob/master/Usage/Headless-Orchestration.md).
 
 ## Documentation
 
 The README is the pitch; the wiki is the manual. Everything lives there in full:
 
-- [Configuration](https://github.com/coipond/coi/wiki/Configuration) — the complete config reference, precedence, and per-repo setup
-- [Profiles](https://github.com/coipond/coi/wiki/Profiles) — reusable setups, the `hardened` preset, inheritance, and the JSON schema
-- [Supported Tools](https://github.com/coipond/coi/wiki/Supported-Tools) — per-tool auth and configuration
-- [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration) — `coi run --prompt`, predefined prompts, and cron
-- [Network Isolation](https://github.com/coipond/coi/wiki/Network-Isolation) — restricted, allowlist, and open modes, DNS pinning, egress and per-host port controls
-- [Security Monitoring](https://github.com/coipond/coi/wiki/Security-Monitoring) and [Audit Log](https://github.com/coipond/coi/wiki/Audit-Log) — threat detection, automated response, and the event format
-- [Security Best Practices](https://github.com/coipond/coi/wiki/Security-Best-Practices) — protected paths, the trust model, hardening
-- [Container Lifecycle and Sessions](https://github.com/coipond/coi/wiki/Container-Lifecycle-and-Sessions) — ephemeral vs. persistent, resume, aliases, running multiple tools in one box
-- [Resource and Time Limits](https://github.com/coipond/coi/wiki/Resource-and-Time-Limits), [Snapshot Management](https://github.com/coipond/coi/wiki/Snapshot-Management), [Image Management](https://github.com/coipond/coi/wiki/Image-Management)
-- [File Transfer](https://github.com/coipond/coi/wiki/File-Transfer), [Tmux Automation](https://github.com/coipond/coi/wiki/Tmux-Automation), [Container Operations](https://github.com/coipond/coi/wiki/Container-Operations)
-- [System Health Check](https://github.com/coipond/coi/wiki/System-Health-Check) — `coi health` diagnoses your setup end-to-end
-- [Troubleshooting](https://github.com/coipond/coi/wiki/Troubleshooting), [FAQ](https://github.com/coipond/coi/wiki/FAQ), [Migration Guide](https://github.com/coipond/coi/wiki/Migration-Guide)
+- [Configuration](https://github.com/coipond/coi-wiki/blob/master/Usage/Configuration.md) — the complete config reference, precedence, and per-repo setup
+- [Profiles](https://github.com/coipond/coi-wiki/blob/master/Usage/Profiles.md) — reusable setups, the `hardened` preset, inheritance, and the JSON schema
+- [Supported Tools](https://github.com/coipond/coi-wiki/blob/master/Usage/Supported-Tools.md) — per-tool auth and configuration
+- [Headless Orchestration](https://github.com/coipond/coi-wiki/blob/master/Usage/Headless-Orchestration.md) — `coi run --prompt`, predefined prompts, and cron
+- [Network Isolation](https://github.com/coipond/coi-wiki/blob/master/Security/Network-Isolation.md) — restricted, allowlist, and open modes, DNS pinning, egress and per-host port controls
+- [Security Monitoring](https://github.com/coipond/coi-wiki/blob/master/Security/Security-Monitoring.md) and [Audit Log](https://github.com/coipond/coi-wiki/blob/master/Security/Audit-Log.md) — threat detection, automated response, and the event format
+- [Security Best Practices](https://github.com/coipond/coi-wiki/blob/master/Security/Security-Best-Practices.md) — protected paths, the trust model, hardening
+- [Container Lifecycle and Sessions](https://github.com/coipond/coi-wiki/blob/master/Usage/Container-Lifecycle-and-Sessions.md) — ephemeral vs. persistent, resume, aliases, running multiple tools in one box
+- [Resource and Time Limits](https://github.com/coipond/coi-wiki/blob/master/Usage/Resource-and-Time-Limits.md), [Snapshot Management](https://github.com/coipond/coi-wiki/blob/master/Usage/Snapshot-Management.md), [Image Management](https://github.com/coipond/coi-wiki/blob/master/Usage/Image-Management.md)
+- [File Transfer](https://github.com/coipond/coi-wiki/blob/master/Usage/File-Transfer.md), [Tmux Automation](https://github.com/coipond/coi-wiki/blob/master/Usage/Tmux-Automation.md), [Container Operations](https://github.com/coipond/coi-wiki/blob/master/Usage/Container-Operations.md)
+- [System Health Check](https://github.com/coipond/coi-wiki/blob/master/Maintenance/System-Health-Check.md) — `coi health` diagnoses your setup end-to-end
+- [Troubleshooting](https://github.com/coipond/coi-wiki/blob/master/Help/Troubleshooting.md), [FAQ](https://github.com/coipond/coi-wiki/blob/master/Help/FAQ.md), [Migration Guide](https://github.com/coipond/coi-wiki/blob/master/Maintenance/Migration-Guide.md)
 
 ## Why Incus, Not Docker?
 
-Incus (a modern LXD fork) gives you system containers, which behave like lightweight VMs (a real init system and full OS userspace) while sharing the host kernel, so they start in seconds, instead of Docker's application containers. That means one clean isolation layer running a full OS with native Docker inside, correct file ownership on the host by default, and no Docker Desktop, no vendor lock-in, and no opaque VM nesting. It is Linux-native and fully open source. More in the [FAQ](https://github.com/coipond/coi/wiki/FAQ).
+Incus (a modern LXD fork) gives you system containers, which behave like lightweight VMs (a real init system and full OS userspace) while sharing the host kernel, so they start in seconds, instead of Docker's application containers. That means one clean isolation layer running a full OS with native Docker inside, correct file ownership on the host by default, and no Docker Desktop, no vendor lock-in, and no opaque VM nesting. It is Linux-native and fully open source. More in the [FAQ](https://github.com/coipond/coi-wiki/blob/master/Help/FAQ.md).
 
 ## Coi vs. the Alternatives
 
@@ -176,4 +176,4 @@ Incus (a modern LXD fork) gives you system containers, which behave like lightwe
 
 - Slack: [Join the Coi community](https://slack.karafka.io) to ask questions, report issues, and share feedback
 - GitHub Issues: [Open an issue](https://github.com/coipond/coi/issues) for bugs and feature requests
-- Wiki: [Browse the documentation](https://github.com/coipond/coi/wiki)
+- Wiki: [Browse the documentation](https://github.com/coipond/coi-wiki)
