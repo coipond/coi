@@ -464,3 +464,55 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 		t.Errorf("applied audit record for a refused batch:\n%s", b)
 	}
 }
+
+// The overlay path must honor the delete_protection → persistent implication
+// and refuse the contradictory combination, like Load does for its merges.
+func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
+	write := func(content string) string {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".coi"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".coi", "config.toml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	if err := a.overlayWorkspaceConfig(write("[container]\ndelete_protection = true\n")); err != nil {
+		t.Fatalf("overlay with delete_protection = %v", err)
+	}
+	if !a.persistent {
+		t.Error("delete_protection from the workspace config must imply persistent")
+	}
+
+	a = &App{cfg: config.GetDefaultConfig()}
+	if err := a.overlayWorkspaceConfig(write("[container]\ndelete_protection = true\npersistent = false\n")); err == nil {
+		t.Error("delete_protection with explicit persistent = false must be refused after the overlay")
+	} else if !strings.Contains(err.Error(), "delete_protection needs persistent") {
+		t.Errorf("err = %v, want the delete_protection/persistent refusal", err)
+	}
+
+	a = &App{cfg: config.GetDefaultConfig()}
+	f := false
+	a.cfg.Container.Persistent = &f
+	if err := a.overlayWorkspaceConfig(write("[container]\ndelete_protection = true\n")); err == nil {
+		t.Error("project delete_protection over an explicit persistent = false must be refused")
+	}
+}
+
+// Delete protection outlives config edits — only `coi container unprotect`
+// removes it — so coi run never force-deletes a protected leftover.
+func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
+	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
+  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+`)
+	err := launchOrReuseContainer(container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {
+		t.Fatalf("err = %v, want the delete-protection refusal", err)
+	}
+	if !strings.Contains(err.Error(), "coi container unprotect coi-abc12345-1") {
+		t.Errorf("err = %q, want it to name the override command", err)
+	}
+}

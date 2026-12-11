@@ -178,8 +178,8 @@ func TestResponder_CriticalProtectedDeleteReportsStoppedKept(t *testing.T) {
 	if !r.killed {
 		t.Error("killed = false, want the threat marked handled: the stop landed")
 	}
-	if len(*messages) != 2 || !strings.Contains((*messages)[1], "STOPPED, not deleted because it is delete-protected") {
-		t.Errorf("messages = %q, want the kept notice after the kill notice", *messages)
+	if len(*messages) != 1 || !strings.Contains((*messages)[0], "STOPPED, not deleted because it is delete-protected") {
+		t.Errorf("messages = %q, want only the kept notice — a kept container was never KILLED", *messages)
 	}
 }
 

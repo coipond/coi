@@ -199,7 +199,7 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 // delete-protected one (expanded security.protection.delete).
 const cleanProtectedListJSON = `[` +
 	`{"name":"coi-eph-1","status":"Stopped"},` +
-	`{"name":"coi-prot-1","status":"Stopped","config":{"security.protection.delete":"true","user.coi.persistent":"true"}}` +
+	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true","user.coi.persistent":"true"}}` +
 	`]`
 
 func TestCleanCommand_KeepsProtected(t *testing.T) {
@@ -914,5 +914,40 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 		if gotPruned := string(data) != content; gotPruned != wantPruned {
 			t.Errorf("%s: pruned=%v, want %v", name, gotPruned, wantPruned)
 		}
+	}
+}
+
+// cleanPoolsProtectedIncusCases puts a delete-protected (expanded config)
+// and an ephemeral stopped container in unreferenced pool "old".
+const cleanPoolsProtectedIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[` +
+	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true"},"expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}` +
+	`]' ;;
+`
+
+// --pools must skip a protected container BEFORE the stop: force-stopping it
+// first would leave Incus refusing the delete with the container stopped.
+func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsProtectedIncusCases)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	calls, _ := os.ReadFile(logPath)
+	_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+	if deleted := deletedContainers(poolCalls); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+		t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, poolCalls)
+	}
+	if strings.Contains(poolCalls, "stop coi-prot-1") {
+		t.Errorf("the protected container was stopped in the pools step:\n%s", poolCalls)
+	}
+	if !strings.Contains(out, "Kept 1 delete-protected container(s)") {
+		t.Errorf("output lacks the kept-protected note:\n%s", out)
 	}
 }

@@ -2,9 +2,12 @@ package session
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 func TestContainerInitArgs_RecordsWorkspace(t *testing.T) {
@@ -117,5 +120,26 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 				t.Errorf("unprotect note logged = %v, want %v (log: %v)", note, tc.wantNote, logged)
 			}
 		})
+	}
+}
+
+// Delete protection outlives config edits — only `coi container unprotect`
+// removes it — so a stopped protected container is never deleted as a leftover.
+func TestPhaseReconcileExisting_ProtectedLeftoverRefused(t *testing.T) {
+	name := "dpp-leftover"
+	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", `  *"config get --expanded `+name+` security.protection.delete"*) echo true ;;
+`)
+	st := &setupState{
+		opts:   SetupOptions{Slot: 1, Logger: func(string) {}},
+		result: &SetupResult{ContainerName: name, Manager: container.NewManager(name)},
+	}
+	if _, err := st.phaseReconcileExisting(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "dpp-leftover is delete-protected") ||
+		!strings.Contains(err.Error(), "coi container unprotect dpp-leftover") {
+		t.Fatalf("err = %v, want the delete-protection refusal naming the override", err)
+	}
+	calls, _ := os.ReadFile(logPath)
+	if strings.Contains(string(calls), " delete ") {
+		t.Errorf("the protected leftover was deleted; incus calls:\n%s", calls)
 	}
 }

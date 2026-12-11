@@ -73,3 +73,18 @@ func TestContainerProtect_MissingContainer(t *testing.T) {
 		t.Fatalf("err = %v, want exit code %d", err, ExitContainerNotFound)
 	}
 }
+
+// Protection is meant for persistent containers: protecting one that is not
+// marked persistent deserves a warning, since Incus deletes an ephemeral
+// container on stop regardless of the key.
+func TestContainerProtect_NotesNotPersistent(t *testing.T) {
+	fakeDeleteIncus(t, existsN)
+	errMsg := captureOutput(t, &os.Stderr, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-abc12345-1"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(errMsg, "not marked persistent") || !strings.Contains(errMsg, "coi persist coi-abc12345-1") {
+		t.Errorf("stderr lacks the not-persistent note:\n%s", errMsg)
+	}
+}

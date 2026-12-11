@@ -4,7 +4,7 @@ Test for coi shutdown - stops and keeps a delete-protected container.
 Tests that:
 1. Launch a container and enable delete protection
 2. coi shutdown stops it gracefully and keeps it
-3. Cleanup: unprotect and delete
+3. Cleanup: unprotect, then coi shutdown deletes the kept container
 """
 
 import subprocess
@@ -23,7 +23,7 @@ def test_shutdown_delete_protected(coi_binary, cleanup_containers, workspace_dir
     Flow:
     1. Launch a container and set security.protection.delete
     2. coi shutdown stops it and keeps it (exit 0, kept message)
-    3. unprotect and delete for cleanup
+    3. unprotect, then coi shutdown deletes the stopped container
     """
     container_name = calculate_container_name(workspace_dir, 1)
 
@@ -69,7 +69,7 @@ def test_shutdown_delete_protected(coi_binary, cleanup_containers, workspace_dir
         "The protected container must be stopped, not deleted"
     )
 
-    # === Phase 3: unprotect and delete (cleanup) ===
+    # === Phase 3: unprotect, then coi shutdown deletes the kept container ===
     result = subprocess.run(
         [coi_binary, "container", "unprotect", container_name],
         capture_output=True,
@@ -79,12 +79,14 @@ def test_shutdown_delete_protected(coi_binary, cleanup_containers, workspace_dir
     assert result.returncode == 0, f"unprotect should succeed. stderr: {result.stderr}"
 
     result = subprocess.run(
-        [coi_binary, "container", "delete", container_name],
+        [coi_binary, "shutdown", "--force", container_name],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
-    assert result.returncode == 0, f"delete after unprotect should succeed. stderr: {result.stderr}"
+    assert result.returncode == 0, (
+        f"shutdown after unprotect should succeed. stderr: {result.stderr}"
+    )
     assert wait_for_specific_container_deletion(container_name, timeout=60), (
-        "The container should be gone after unprotect + delete"
+        "The container should be gone after unprotect + shutdown"
     )

@@ -3,7 +3,7 @@ Test for coi clean - keeps a delete-protected stopped container.
 
 Tests that:
 1. Launch a container, enable delete protection and stop it
-2. coi clean --force skips it and prints the kept note
+2. coi clean --force and coi clean --all --force skip it and print the kept note
 3. Cleanup: unprotect and delete
 """
 
@@ -75,6 +75,22 @@ def test_clean_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     )
     assert f"Deleting container {container_name}" not in result.stdout, (
         f"Must not delete the protected container. stdout:\n{result.stdout}"
+    )
+    assert incus_status(container_name) == "STOPPED", "The protected container must still exist"
+
+    # === Phase 2b: --all --force keeps it too: no clean flag overrides
+    # protection, only coi container unprotect does ===
+    result = subprocess.run(
+        [coi_binary, "clean", "--all", "--force"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, (
+        f"coi clean --all --force should succeed. stderr: {result.stderr}"
+    )
+    assert "Kept 1 delete-protected container(s)" in result.stdout, (
+        f"--all must not override protection. stdout:\n{result.stdout}"
     )
     assert incus_status(container_name) == "STOPPED", "The protected container must still exist"
 

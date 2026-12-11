@@ -135,3 +135,44 @@ func TestShutdown_ProtectedStoppedKept(t *testing.T) {
 		t.Errorf("output lacks the kept line:\n%s", out)
 	}
 }
+
+// A frozen container is not Running, but its processes are only suspended:
+// the shutdown must force-stop it (a graceful stop cannot reach them) before
+// reporting it stopped and kept.
+func TestShutdown_FrozenProtectedIsStoppedAndKept(t *testing.T) {
+	logPath := fakeDeleteIncus(t, protectionGet+frozenCSV, "coi-abc12345-1")
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "shutdown", "--force", "coi-abc12345-1"); err != nil {
+			t.Errorf("coi shutdown --force = %v, want nil: stopping a frozen container is the shutdown", err)
+		}
+	})
+	if got := callsMatching(t, logPath, "stop coi-abc12345-1 --force"); len(got) != 1 {
+		t.Errorf("stop calls = %q, want one: a frozen container must be stopped too", got)
+	}
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %q, want none", calls)
+	}
+	if !strings.Contains(out, "stopped, kept (delete-protected)") || !strings.Contains(out, "Shutdown 1 container(s)") {
+		t.Errorf("output lacks the kept line and the count:\n%s", out)
+	}
+}
+
+// "stopped, kept" must only print after a stop that succeeded: a failed stop
+// leaves a running protected container, which is a failed shutdown.
+func TestShutdown_ProtectedStopFailureIsNotShutdown(t *testing.T) {
+	fakeDeleteIncus(t, protectionGet+frozenCSV+`  *"stop coi-abc12345-1 --force"*) exit 1 ;;
+`, "coi-abc12345-1")
+	var err error
+	errMsg := captureOutput(t, &os.Stderr, func() {
+		err = executeWithProfiles(t, nil, noSudoConfig, "shutdown", "--force", "coi-abc12345-1")
+	})
+	if err == nil || ExitCodeFor(err) != ExitGeneric {
+		t.Fatalf("err = %v, want a failure with exit code %d", err, ExitGeneric)
+	}
+	if !strings.Contains(err.Error(), "coi-abc12345-1") {
+		t.Errorf("err = %q, want it to name the container", err)
+	}
+	if !strings.Contains(errMsg, "delete-protected and was not stopped") {
+		t.Errorf("stderr lacks the not-stopped warning:\n%s", errMsg)
+	}
+}

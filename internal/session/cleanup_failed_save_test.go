@@ -98,3 +98,34 @@ func TestCleanup_KeepOnFailedSaveDeletesWithoutSaveError(t *testing.T) {
 		t.Errorf("container was not deleted; incus calls:\n%s\nlogs:\n%s", calls, strings.Join(logs, "\n"))
 	}
 }
+
+// A stopped protected container whose session ends is kept and the refusal
+// names the override — deleting it here would only get Incus' refusal back
+// as a cleanup failure.
+func TestCleanup_ProtectedStoppedKept(t *testing.T) {
+	name := "coi-prot-keep-1"
+	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", `  *"config get --expanded `+name+` security.protection.delete"*) echo true ;;
+`)
+	var logs []string
+	fake := &fakeNetworkManager{}
+	err := Cleanup(CleanupOptions{
+		ContainerName:  name,
+		SessionID:      "s1",
+		Tool:           tool.NewCodex(),
+		NetworkManager: fake,
+		Logger:         func(msg string) { logs = append(logs, msg) },
+	})
+	if err != nil {
+		t.Fatalf("Cleanup returned error: %v", err)
+	}
+	calls, _ := os.ReadFile(logPath)
+	if strings.Contains(string(calls), " delete ") {
+		t.Errorf("the protected container was deleted; incus calls:\n%s", calls)
+	}
+	out := strings.Join(logs, "\n")
+	for _, want := range []string{"delete-protected", "coi container unprotect " + name} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
