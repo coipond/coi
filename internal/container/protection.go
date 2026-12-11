@@ -22,6 +22,16 @@ func DeleteProtected(ctx context.Context, containerName string) bool {
 	return err == nil && v == "true"
 }
 
+// DeleteProtectedLocal is DeleteProtected on the instance-local key only,
+// answered from the config read the launch cache already holds: the reuse
+// reconcile uses it so a launch without delete_protection pays no extra
+// Incus call. A key set only through an Incus profile is invisible here —
+// the delete paths read the expanded config and still guard those.
+func DeleteProtectedLocal(ctx context.Context, containerName string) bool {
+	v, err := ConfigGet(ctx, containerName, ProtectionDeleteConfigKey)
+	return err == nil && v == "true"
+}
+
 // DeleteProtectedRefusal is the one message every coi delete path prints
 // when it refuses to delete a protected container; it names the override
 // command.

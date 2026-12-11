@@ -396,7 +396,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 					if _, err := container.ConfigSetIfChanged(context.Background(), s.containerName, session.DeleteProtectionConfigKey, "true"); err != nil {
 						logFn(fmt.Sprintf("Warning: Failed to set delete protection metadata: %v", err))
 					}
-				} else if container.DeleteProtected(context.Background(), s.containerName) {
+				} else if container.DeleteProtectedLocal(context.Background(), s.containerName) {
 					logFn(fmt.Sprintf("Note: %s is delete-protected; config changes never remove it. To delete it: coi container unprotect %s", s.containerName, s.containerName))
 				}
 				s.containerWorkspace = mgr.GetWorkspacePath()

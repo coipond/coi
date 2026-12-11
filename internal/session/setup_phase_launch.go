@@ -67,7 +67,7 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 			if _, err := container.ConfigSetIfChanged(context.Background(), st.result.ContainerName, DeleteProtectionConfigKey, "true"); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: Failed to set delete protection metadata: %v", err))
 			}
-		} else if container.DeleteProtected(context.Background(), st.result.ContainerName) {
+		} else if container.DeleteProtectedLocal(context.Background(), st.result.ContainerName) {
 			st.opts.Logger(fmt.Sprintf("Note: %s is delete-protected; config changes never remove it. To delete it: coi container unprotect %s", st.result.ContainerName, st.result.ContainerName))
 		}
 		if err := container.ClearStateReason(context.Background(), st.result.ContainerName); err != nil {
