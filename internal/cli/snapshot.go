@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -471,6 +472,12 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 	// Restore snapshot
 	if err := mgr.RestoreSnapshot(snapshotName, snapshotStateful); err != nil {
 		return fmt.Errorf("failed to restore snapshot: %v", err)
+	}
+	// The restored filesystem may carry a managed /etc/hosts block: put the
+	// block back to unknown state so the next setup reconciles it (see
+	// network.ForgetHostsState).
+	if err := network.ForgetHostsState(containerName); err != nil {
+		return fmt.Errorf("failed to reset host-entries state after restore: %v", err)
 	}
 
 	fmt.Fprintf(os.Stderr, "Restored container '%s' from snapshot '%s'\n", containerName, snapshotName)
