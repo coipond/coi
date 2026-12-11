@@ -366,7 +366,10 @@ func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
 	}
 	// A process killed mid-prune leaves its temp file; nothing else removes
 	// it (the sweep here also covers logs whose container is long gone).
-	monitor.RemoveStaleAuditPruneTemps(dir)
+	// --dry-run makes no changes, so the temps stay.
+	if !dryRun {
+		monitor.RemoveStaleAuditPruneTemps(dir)
+	}
 	olderThan := time.Duration(retentionDays) * 24 * time.Hour
 	pruned := 0
 	for _, e := range entries {

@@ -636,6 +636,30 @@ func TestPruneAuditLogs_RemovesStalePruneTemps(t *testing.T) {
 	}
 }
 
+// --dry-run makes no changes: a stale prune temp file stays where it is.
+func TestPruneAuditLogs_DryRunKeepsStalePruneTemps(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(audit, ".coi-gone-1.jsonl.prune-123")
+	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pruneAuditLogs(30, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Errorf("--dry-run deleted a stale prune temp: %v", err)
+	}
+}
+
 // --dry-run counts the prunable audit entries without rewriting the files.
 func TestCleanCommand_PrunesAuditLogsDryRun(t *testing.T) {
 	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
