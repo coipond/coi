@@ -33,7 +33,7 @@ func DeleteProtectedLocal(ctx context.Context, containerName string) bool {
 }
 
 // UnprotectRemedy is the one override command every delete-protection message
-// names, so the remedy cannot drift from what `coi container protect`
+// names, so the remedy cannot drift from what `coi container unprotect`
 // actually provides.
 func UnprotectRemedy(containerName string) string {
 	return fmt.Sprintf("coi container unprotect %s", containerName)
