@@ -56,7 +56,7 @@ func publishCall(t *testing.T, logPath string) string {
 func TestCreateImage_PassesCompression(t *testing.T) {
 	logPath := fakeIncus(t, "v1")
 	b := NewBuilder(BuildOptions{Compression: "none", Description: "test", Logger: func(string) {}})
-	fp, err := b.createImage("v1")
+	fp, _, err := b.createImage("v1")
 	if err != nil {
 		t.Fatalf("createImage: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestCreateImage_PassesCompression(t *testing.T) {
 func TestCreateImage_OmitsCompressionWhenUnset(t *testing.T) {
 	logPath := fakeIncus(t, "v1")
 	b := NewBuilder(BuildOptions{Description: "test", Logger: func(string) {}})
-	if _, err := b.createImage("v1"); err != nil {
+	if _, _, err := b.createImage("v1"); err != nil {
 		t.Fatalf("createImage: %v", err)
 	}
 	if call := publishCall(t, logPath); strings.Contains(call, "--compression") {

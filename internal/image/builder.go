@@ -50,9 +50,6 @@ type Builder struct {
 	opts               BuildOptions
 	mgr                *container.Manager
 	iptablesBridgeName string
-	// imageCarriesHosts records whether the image created by the last
-	// createImage call may carry a managed /etc/hosts block (see createImage).
-	imageCarriesHosts bool
 }
 
 // NewBuilder creates a new Builder instance
@@ -118,7 +115,7 @@ func (b *Builder) Build() *BuildResult {
 	}
 
 	// Create image
-	fingerprint, err := b.createImage(result.VersionAlias)
+	fingerprint, carriesHosts, err := b.createImage(result.VersionAlias)
 	if err != nil {
 		result.Error = err
 		b.cleanup()
@@ -135,8 +132,8 @@ func (b *Builder) Build() *BuildResult {
 		return result
 	}
 
-	if err := b.retireLaunchAliasMark(); err != nil {
-		result.Error = fmt.Errorf("failed to record image state: %w", err)
+	if err := b.deleteLaunchAliasMark(carriesHosts); err != nil {
+		result.Error = fmt.Errorf("failed to record user-hosts state: %w", err)
 		return result
 	}
 
@@ -597,22 +594,23 @@ func (b *Builder) buildCustom() error {
 	return nil
 }
 
-// createImage publishes the container as an image
-func (b *Builder) createImage(versionAlias string) (string, error) {
+// createImage publishes the container as an image. It also reports whether
+// the built image may carry a user-hosts block, so Build can act on it after
+// updateAlias (see deleteLaunchAliasMark).
+func (b *Builder) createImage(versionAlias string) (string, bool, error) {
 	// The built image carries the build container's managed /etc/hosts block
 	// if it has one (a marked base leaves the build container unknown):
 	// record the output alias so containers launched from the built image
 	// are not recorded clean (see network.MarkImageWithHosts).
 	marked, err := network.HasImageWithHosts(b.opts.BaseImage)
 	if err != nil {
-		return "", fmt.Errorf("failed to check base image state: %w", err)
+		return "", false, fmt.Errorf("failed to check base image user-hosts state: %w", err)
 	}
 	if !marked {
 		if marked, err = network.UserHostsMayBePresent(BuildContainer); err != nil {
-			return "", fmt.Errorf("failed to check build container state: %w", err)
+			return "", false, fmt.Errorf("failed to check build container user-hosts state: %w", err)
 		}
 	}
-	b.imageCarriesHosts = marked
 	// Record BEFORE the image exists: a mark that cannot be written must
 	// stop the build before the publish, not leave an unrecorded image
 	// behind (a stale mark only costs one later clear). updateAlias
@@ -624,14 +622,14 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 				continue
 			}
 			if err := network.MarkImageWithHosts(alias); err != nil {
-				return "", fmt.Errorf("failed to record image state: %w", err)
+				return "", false, fmt.Errorf("failed to record user-hosts state: %w", err)
 			}
 		}
 	}
 
 	b.opts.Logger("Stopping container for imaging...")
 	if err := b.mgr.Stop(true); err != nil {
-		return "", fmt.Errorf("failed to stop container: %w", err)
+		return "", false, fmt.Errorf("failed to stop container: %w", err)
 	}
 
 	b.opts.Logger(fmt.Sprintf("Creating image '%s'...", versionAlias))
@@ -658,26 +656,26 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 		if output != "" {
 			b.opts.Logger(fmt.Sprintf("incus publish output: %s", output))
 		}
-		return "", fmt.Errorf("failed to create image: %w", err)
+		return "", false, fmt.Errorf("failed to create image: %w", err)
 	}
 
-	// The publish created the versioned alias: retire an earlier mark on it
-	// when the build is clean. Retiring the launch alias's mark waits until
+	// The publish created the versioned alias: remove an earlier mark on it
+	// when the build is clean. Removing the launch alias's mark waits until
 	// updateAlias has actually succeeded (see Build); until then the alias
 	// still names the previous image, whose mark must survive.
 	if !marked {
-		if err := network.UnmarkImageWithHosts(versionAlias); err != nil {
-			return "", fmt.Errorf("failed to record image state: %w", err)
+		if err := network.DeleteImageWithHosts(versionAlias); err != nil {
+			return "", false, fmt.Errorf("failed to record user-hosts state: %w", err)
 		}
 	}
 
 	// Get fingerprint
 	fingerprint, err := getImageFingerprint(versionAlias)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	return fingerprint, nil
+	return fingerprint, marked, nil
 }
 
 // publishProgressInterval is how often createImage reports a running publish.
@@ -727,16 +725,16 @@ func (b *Builder) cleanup() {
 	}
 }
 
-// retireLaunchAliasMark retires an earlier mark on the launch alias after a
+// deleteLaunchAliasMark removes an earlier mark on the launch alias after a
 // clean build re-pointed it at the new image, so containers launched from the
 // reused alias keep being recorded clean (see createImage). It runs only
 // after updateAlias succeeded: until then the alias still names the previous
 // image, whose mark must survive.
-func (b *Builder) retireLaunchAliasMark() error {
-	if b.imageCarriesHosts {
+func (b *Builder) deleteLaunchAliasMark(carriesHosts bool) error {
+	if carriesHosts {
 		return nil
 	}
-	return network.UnmarkImageWithHosts(b.opts.AliasName)
+	return network.DeleteImageWithHosts(b.opts.AliasName)
 }
 
 // updateAlias updates the main alias to point to the new image

@@ -852,10 +852,13 @@ func launchContainer(imageAlias, containerName, pool string, ephemeral bool, pre
 // OnContainerCreated is the creation hook: when set, it is called once for
 // every newly created container, right after `incus init` succeeds, with the
 // image alias it was created from. The network package registers a hook
-// there to record the fresh container's user-hosts state (that package
-// imports this one, so this one cannot call it directly). Best-effort: a nil
-// or failing hook must not fail a launch; the consumer degrades to one extra
-// reconcile.
+// there to record the fresh container's user-hosts state; that package
+// imports this one, so this one cannot call it directly. A package-level
+// hook (rather than a caller-set field) is what keeps the one registration
+// complete: creation funnels through initAndConfigureContainer from launch
+// paths in several packages, and a field the callers must set would have to
+// be wired at every one of them. Best-effort: a nil or failing hook must not
+// fail a launch; the consumer degrades to one extra reconcile.
 var OnContainerCreated func(containerName, imageAlias string)
 
 // initAndConfigureContainer creates a container, applies the kernel-surface
@@ -879,8 +882,6 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 	if err := IncusExec(args...); err != nil {
 		return err
 	}
-	// The container now exists with a fresh filesystem. Tell the packages that
-	// keep per-container host-side state about creation (see OnContainerCreated).
 	if OnContainerCreated != nil {
 		OnContainerCreated(containerName, imageAlias)
 	}

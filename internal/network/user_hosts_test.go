@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
-	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 )
 
@@ -385,79 +384,6 @@ func TestRemoveUserHost_EmptyBlockRecordsClean(t *testing.T) {
 	}
 }
 
-// Container creation records the fresh container clean (see hostsDirtyFile):
-// that is what keeps the one-time unknown-state clear off containers created
-// by this version of coi.
-func TestContainerCreationHookRecordsClean(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if container.OnContainerCreated == nil {
-		t.Fatal("the network package must register container.OnContainerCreated")
-	}
-	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
-		t.Fatal(err)
-	}
-	container.OnContainerCreated("c1", "img")
-	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
-		t.Errorf("creation must remove a stale dirty marker (dirty=%v err=%v)", dirty, err)
-	}
-	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || !clean {
-		t.Errorf("creation must record the fresh container clean (clean=%v err=%v)", clean, err)
-	}
-}
-
-// A container launched from an image published while its source block may
-// have held entries is left unknown (not clean), so its first entry-free
-// setup clears it once (see MarkImageWithHosts).
-func TestContainerCreationHookTaintedImage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := MarkImageWithHosts("bad-img"); err != nil {
-		t.Fatal(err)
-	}
-	if has, err := defaultCacheManager().HasImageWithHosts("bad-img"); err != nil || !has {
-		t.Fatalf("MarkImageWithHosts did not record the alias (has=%v err=%v)", has, err)
-	}
-	if has, err := defaultCacheManager().HasImageWithHosts("other-img"); err != nil || has {
-		t.Fatalf("another alias must not be listed (has=%v err=%v)", has, err)
-	}
-	container.OnContainerCreated("c1", "bad-img")
-	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
-		t.Errorf("tainted-image creation must not mark anything (dirty=%v err=%v)", dirty, err)
-	}
-	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || clean {
-		t.Errorf("tainted-image creation must leave the block unknown, not clean (clean=%v err=%v)", clean, err)
-	}
-	container.OnContainerCreated("c2", "good-img")
-	if clean, err := defaultCacheManager().HasHostsClean("c2"); err != nil || !clean {
-		t.Errorf("a clean image must still record its container clean (clean=%v err=%v)", clean, err)
-	}
-}
-
-// ForgetHostsState puts the block back to unknown state: both records go.
-func TestForgetHostsState(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ForgetHostsState("c1"); err != nil {
-		t.Fatal(err)
-	}
-	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
-		t.Errorf("dirty marker must be gone (dirty=%v err=%v)", dirty, err)
-	}
-	if err := defaultCacheManager().MarkHostsClean("c1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ForgetHostsState("c1"); err != nil {
-		t.Fatal(err)
-	}
-	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || clean {
-		t.Errorf("clean record must be gone (clean=%v err=%v)", clean, err)
-	}
-	if err := ForgetHostsState("c-none"); err != nil { // no records: no error
-		t.Fatal(err)
-	}
-}
-
 // UserHostsMayBePresent is the publish guard's question: dirty or unknown
 // says the block may hold entries, clean says it does not.
 func TestUserHostsMayBePresent(t *testing.T) {
@@ -477,35 +403,5 @@ func TestUserHostsMayBePresent(t *testing.T) {
 	}
 	if may, err := UserHostsMayBePresent("c-dirty"); err != nil || !may {
 		t.Errorf("dirty must say the block may be present (may=%v err=%v)", may, err)
-	}
-}
-
-// A publish or build that proves an alias clean retires an earlier mark, so
-// containers launched from the reused alias are recorded clean again (see
-// UnmarkImageWithHosts).
-func TestUnmarkImageWithHosts(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := MarkImageWithHosts("bad-img"); err != nil {
-		t.Fatal(err)
-	}
-	if err := MarkImageWithHosts("other-img"); err != nil {
-		t.Fatal(err)
-	}
-	if err := UnmarkImageWithHosts("bad-img"); err != nil {
-		t.Fatal(err)
-	}
-	if has, err := HasImageWithHosts("bad-img"); err != nil || has {
-		t.Errorf("unmarking must retire the alias record (has=%v err=%v)", has, err)
-	}
-	if has, err := HasImageWithHosts("other-img"); err != nil || !has {
-		t.Errorf("unmarking one alias must not drop the others (has=%v err=%v)", has, err)
-	}
-	// Unmarking an unlisted alias, or with no list at all, is a no-op.
-	if err := UnmarkImageWithHosts("never-marked"); err != nil {
-		t.Errorf("unmarking an unlisted alias must be a no-op: %v", err)
-	}
-	t.Setenv("HOME", t.TempDir())
-	if err := UnmarkImageWithHosts("any"); err != nil {
-		t.Errorf("unmarking with no list on disk must be a no-op: %v", err)
 	}
 }

@@ -3,8 +3,6 @@ package network
 import (
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/coipond/coi/internal/config"
@@ -228,22 +226,10 @@ func clearRuntimeUserHosts(containerName string) error {
 	return cache.MarkHostsClean(containerName)
 }
 
-// ForgetHostsState removes the container's user-hosts state records, putting
-// the block back to unknown state (see hostsDirtyFile): the next entry-free
-// setup clears once and re-records. Callers use it when the container's
-// filesystem was replaced from the host side (snapshot restore), so the
-// records cannot be trusted.
-func ForgetHostsState(containerName string) error {
-	cache := defaultCacheManager()
-	if cache.dirErr != nil {
-		return cache.dirErr
-	}
-	for _, f := range []string{hostsDirtyFile(containerName), hostsCleanFile(containerName)} {
-		if err := os.Remove(filepath.Join(cache.cacheDir, f)); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to delete user-hosts state record: %w", err)
-		}
-	}
-	return nil
+// DeleteHostsState removes the container's user-hosts state records (see
+// CacheManager.DeleteHostsState).
+func DeleteHostsState(containerName string) error {
+	return defaultCacheManager().DeleteHostsState(containerName)
 }
 
 // UserHostsMayBePresent reports whether the container's managed /etc/hosts
@@ -275,10 +261,10 @@ func HasImageWithHosts(alias string) (bool, error) {
 	return defaultCacheManager().HasImageWithHosts(alias)
 }
 
-// UnmarkImageWithHosts retires an image's record (see
-// CacheManager.UnmarkImageWithHosts).
-func UnmarkImageWithHosts(alias string) error {
-	return defaultCacheManager().UnmarkImageWithHosts(alias)
+// DeleteImageWithHosts removes an image's record (see
+// CacheManager.DeleteImageWithHosts).
+func DeleteImageWithHosts(alias string) error {
+	return defaultCacheManager().DeleteImageWithHosts(alias)
 }
 
 // ReadUserHosts returns the host entries currently in the container's Coi
@@ -439,7 +425,6 @@ func RemoveUserHost(containerName string, hostnames []string) ([]config.HostEntr
 	if err := WriteUserHosts(containerName, kept); err != nil {
 		return nil, err
 	}
-	// Keep the state record (see hostsDirtyFile) true to the block's new shape.
 	cache := defaultCacheManager()
 	if len(kept) == 0 {
 		if err := cache.MarkHostsClean(containerName); err != nil {

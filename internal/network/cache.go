@@ -234,6 +234,23 @@ func hostsCleanFile(containerName string) string {
 	return containerName + ".hosts-clean"
 }
 
+// DeleteHostsState removes the container's user-hosts state records, putting
+// the block back to unknown state (see hostsDirtyFile): the next entry-free
+// setup clears once and re-records. Callers use it when the container's
+// filesystem was replaced from the host side (snapshot restore), so the
+// records cannot be trusted.
+func (c *CacheManager) DeleteHostsState(containerName string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	for _, f := range []string{hostsDirtyFile(containerName), hostsCleanFile(containerName)} {
+		if err := os.Remove(filepath.Join(c.cacheDir, f)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to delete user-hosts state: %w", err)
+		}
+	}
+	return nil
+}
+
 // MarkHostsDirty records that the block may hold entries (see hostsDirtyFile).
 func (c *CacheManager) MarkHostsDirty(containerName string) error {
 	if c.dirErr != nil {
@@ -271,7 +288,7 @@ func (c *CacheManager) hasStateFile(name string) (bool, error) {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
-		return false, fmt.Errorf("failed to read user-hosts state record: %w", err)
+		return false, fmt.Errorf("failed to read user-hosts state: %w", err)
 	}
 	return true, nil
 }
@@ -296,9 +313,7 @@ func init() {
 // container's user-hosts block may have held entries (see hostsDirtyFile):
 // a container launched from one of those images starts with an unknown block
 // state, so the first entry-free setup clears it once.
-func imagesWithHostsFile() string {
-	return "images-with-hosts"
-}
+const imagesWithHostsFile = "images-with-hosts"
 
 // MarkImageWithHosts records that the image published under alias may carry
 // a user-hosts block (see imagesWithHostsFile).
@@ -311,13 +326,13 @@ func (c *CacheManager) MarkImageWithHosts(alias string) error {
 		return err
 	}
 	var data []byte
-	if b, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile())); err == nil {
+	if b, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile)); err == nil {
 		data = b
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to read image list: %w", err)
 	}
 	data = append(data, alias+"\n"...)
-	return c.writeFile(imagesWithHostsFile(), data)
+	return c.writeFile(imagesWithHostsFile, data)
 }
 
 // HasImageWithHosts reports whether alias is recorded as possibly carrying a
@@ -326,7 +341,7 @@ func (c *CacheManager) HasImageWithHosts(alias string) (bool, error) {
 	if c.dirErr != nil {
 		return false, c.dirErr
 	}
-	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile()))
+	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile))
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -341,14 +356,14 @@ func (c *CacheManager) HasImageWithHosts(alias string) (bool, error) {
 	return false, nil
 }
 
-// UnmarkImageWithHosts removes alias from the list (see MarkImageWithHosts):
-// a publish or build that proves the image clean retires an earlier mark, so
+// DeleteImageWithHosts removes alias from the list (see MarkImageWithHosts):
+// a publish or build that proves the image clean removes an earlier mark, so
 // containers launched from a reused alias keep being recorded clean.
-func (c *CacheManager) UnmarkImageWithHosts(alias string) error {
+func (c *CacheManager) DeleteImageWithHosts(alias string) error {
 	if c.dirErr != nil {
 		return c.dirErr
 	}
-	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile()))
+	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile))
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -370,7 +385,7 @@ func (c *CacheManager) UnmarkImageWithHosts(alias string) error {
 	if !found {
 		return nil
 	}
-	return c.writeFile(imagesWithHostsFile(), out)
+	return c.writeFile(imagesWithHostsFile, out)
 }
 
 // Delete removes the cache file for a container
