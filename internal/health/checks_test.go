@@ -110,6 +110,9 @@ func TestParseStorageValueGiB(t *testing.T) {
 		// KiB values (nearly empty)
 		{"100.00KiB", 100.0 / (1024 * 1024)},
 
+		// PiB values (very large pools)
+		{"1.50PiB", 1.5 * 1024 * 1024},
+
 		// EiB (extreme)
 		{"1.00EiB", 1024 * 1024 * 1024},
 
