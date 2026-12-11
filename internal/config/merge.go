@@ -175,7 +175,7 @@ func mergeMonitoring(base *MonitoringConfig, other *MonitoringConfig) {
 	if other.ProcessSpawnRateThreshold != nil {
 		base.ProcessSpawnRateThreshold = other.ProcessSpawnRateThreshold
 	}
-	if other.AuditLogRetentionDays != 0 {
+	if other.AuditLogRetentionDays != nil {
 		base.AuditLogRetentionDays = other.AuditLogRetentionDays
 	}
 	if other.RejectedBurstThreshold != 0 {

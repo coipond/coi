@@ -944,6 +944,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		// the responder's kill-path cleanup warnings (which are self-describing).
 		log.Errorf("[monitor] error: %v", err)
 	}
+	daemonCfg.OnAuditLockWait = printAuditLockWait
 	daemonCfg.OnAction = func(action, message string) {
 		// Record the security action durably in the session log, and surface
 		// it on the terminal. OnAction fires ONLY on auto-pause/kill — both of
@@ -967,6 +968,13 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	return nil
 }
 
+// printAuditLockWait says a monitor's start is waiting for its audit log's
+// lock. It fires in the start-monitoring phase, before the session attaches,
+// like the "monitoring started" lines, so stderr is safe.
+func printAuditLockWait(path string) {
+	fmt.Fprintf(os.Stderr, "[security] Waiting for audit log %s: another coi process holds it (coi clean pruning it, or another monitor)...\n", path)
+}
+
 // monitorDaemonConfig builds the security monitor's config from cfg, without
 // its callbacks and allowlist provider.
 func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) monitor.DaemonConfig {
@@ -976,6 +984,7 @@ func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, audit
 		CodeUser:                   container.CodeUser,
 		PollInterval:               time.Duration(cfg.Monitoring.PollIntervalSec) * time.Second,
 		AuditLogPath:               auditLogPath,
+		AuditLogRetentionDays:      config.IntVal(cfg.Monitoring.AuditLogRetentionDays),
 		AllowedCIDRs:               allowedCIDRs,
 		NetworkMode:                cfg.Network.Mode,
 		PermittedDestination:       permitted,
@@ -1048,6 +1057,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	nftCfg.OnError = func(err error) {
 		log.Errorf("[nft] error: %v", err)
 	}
+	nftCfg.OnAuditLockWait = printAuditLockWait
 
 	// Start daemon
 	d, err := nftmonitor.StartDaemon(ctx, nftCfg)
@@ -1073,6 +1083,7 @@ func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP,
 		ExplicitPortPermit:        portPermitted,
 		GatewayIP:                 gatewayIP,
 		AuditLogPath:              auditLogPath,
+		AuditLogRetentionDays:     config.IntVal(cfg.Monitoring.AuditLogRetentionDays),
 		RateLimitPerSecond:        cfg.Monitoring.NFT.RateLimitPerSecond,
 		DNSQueryThreshold:         cfg.Monitoring.NFT.DNSQueryThreshold,
 		RejectedBurstThreshold:    cfg.Monitoring.RejectedBurstThreshold,
