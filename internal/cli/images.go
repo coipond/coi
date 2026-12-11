@@ -8,6 +8,7 @@ import (
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/network"
 	"github.com/spf13/cobra"
 )
 
@@ -51,6 +52,19 @@ Examples:
 
 		description, _ := cmd.Flags().GetString("description")
 		compression, _ := cmd.Flags().GetString("compression")
+
+		// The image will carry the container's managed /etc/hosts block if
+		// it has one: record the alias so containers launched from it are
+		// not recorded clean (see network.UserHostsMayBePresent).
+		mayCarry, err := network.UserHostsMayBePresent(containerName)
+		if err != nil {
+			return fmt.Errorf("failed to check container host-entries state: %v", err)
+		}
+		if mayCarry {
+			if err := network.MarkImageWithHosts(aliasName); err != nil {
+				return fmt.Errorf("failed to record image host-entries state: %v", err)
+			}
+		}
 
 		// Publish container
 		fingerprint, err := container.PublishContainer(containerName, aliasName, description, compression)

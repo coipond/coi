@@ -396,11 +396,86 @@ func TestContainerCreationHookRecordsClean(t *testing.T) {
 	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
 		t.Fatal(err)
 	}
-	container.OnContainerCreated("c1")
+	container.OnContainerCreated("c1", "img")
 	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
 		t.Errorf("creation must remove a stale dirty marker (dirty=%v err=%v)", dirty, err)
 	}
 	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || !clean {
 		t.Errorf("creation must record the fresh container clean (clean=%v err=%v)", clean, err)
+	}
+}
+
+// A container launched from an image published while its source block may
+// have held entries is left unknown (not clean), so its first entry-free
+// setup clears it once (see MarkImageWithHosts).
+func TestContainerCreationHookTaintedImage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := MarkImageWithHosts("bad-img"); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := defaultCacheManager().HasImageWithHosts("bad-img"); err != nil || !has {
+		t.Fatalf("MarkImageWithHosts did not record the alias (has=%v err=%v)", has, err)
+	}
+	if has, err := defaultCacheManager().HasImageWithHosts("other-img"); err != nil || has {
+		t.Fatalf("another alias must not be listed (has=%v err=%v)", has, err)
+	}
+	container.OnContainerCreated("c1", "bad-img")
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
+		t.Errorf("tainted-image creation must not mark anything (dirty=%v err=%v)", dirty, err)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || clean {
+		t.Errorf("tainted-image creation must leave the block unknown, not clean (clean=%v err=%v)", clean, err)
+	}
+	container.OnContainerCreated("c2", "good-img")
+	if clean, err := defaultCacheManager().HasHostsClean("c2"); err != nil || !clean {
+		t.Errorf("a clean image must still record its container clean (clean=%v err=%v)", clean, err)
+	}
+}
+
+// ForgetHostsState puts the block back to unknown state: both records go.
+func TestForgetHostsState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetHostsState("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
+		t.Errorf("dirty marker must be gone (dirty=%v err=%v)", dirty, err)
+	}
+	if err := defaultCacheManager().MarkHostsClean("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetHostsState("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || clean {
+		t.Errorf("clean record must be gone (clean=%v err=%v)", clean, err)
+	}
+	if err := ForgetHostsState("c-none"); err != nil { // no records: no error
+		t.Fatal(err)
+	}
+}
+
+// UserHostsMayBePresent is the publish guard's question: dirty or unknown
+// says the block may hold entries, clean says it does not.
+func TestUserHostsMayBePresent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	may, err := UserHostsMayBePresent("c-unknown")
+	if err != nil || !may {
+		t.Errorf("unknown state must say the block may be present (may=%v err=%v)", may, err)
+	}
+	if err := defaultCacheManager().MarkHostsClean("c-clean"); err != nil {
+		t.Fatal(err)
+	}
+	if may, err := UserHostsMayBePresent("c-clean"); err != nil || may {
+		t.Errorf("clean must say the block is absent (may=%v err=%v)", may, err)
+	}
+	if err := defaultCacheManager().MarkHostsDirty("c-dirty"); err != nil {
+		t.Fatal(err)
+	}
+	if may, err := UserHostsMayBePresent("c-dirty"); err != nil || !may {
+		t.Errorf("dirty must say the block may be present (may=%v err=%v)", may, err)
 	}
 }

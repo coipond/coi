@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -278,11 +279,66 @@ func (c *CacheManager) hasStateFile(name string) (bool, error) {
 // init wires the host-side state records into container creation.
 func init() {
 	// A fresh container has no user-hosts block: record it clean so its first
-	// entry-free setup skips the clear (see hostsDirtyFile). Best-effort: a
+	// entry-free setup skips the clear (see hostsDirtyFile). Containers
+	// launched from an image that may carry a block are left unknown, so
+	// their first setup clears once (see MarkImageWithHosts). Best-effort: a
 	// failed write only costs one later clear.
-	container.OnContainerCreated = func(containerName string) {
-		_ = defaultCacheManager().MarkHostsClean(containerName)
+	container.OnContainerCreated = func(containerName, imageAlias string) {
+		cache := defaultCacheManager()
+		if tainted, err := cache.HasImageWithHosts(imageAlias); err == nil && tainted {
+			return
+		}
+		_ = cache.MarkHostsClean(containerName)
 	}
+}
+
+// imagesWithHostsFile lists image aliases published while the source
+// container's user-hosts block may have held entries (see hostsDirtyFile):
+// a container launched from one of those images starts with an unknown block
+// state, so the first entry-free setup clears it once.
+func imagesWithHostsFile() string {
+	return "images-with-hosts"
+}
+
+// MarkImageWithHosts records that the image published under alias may carry
+// a user-hosts block (see imagesWithHostsFile).
+func (c *CacheManager) MarkImageWithHosts(alias string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	has, err := c.HasImageWithHosts(alias)
+	if err != nil || has {
+		return err
+	}
+	var data []byte
+	if b, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile())); err == nil {
+		data = b
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to read image list: %w", err)
+	}
+	data = append(data, alias+"\n"...)
+	return c.writeFile(imagesWithHostsFile(), data)
+}
+
+// HasImageWithHosts reports whether alias is recorded as possibly carrying a
+// user-hosts block (see MarkImageWithHosts).
+func (c *CacheManager) HasImageWithHosts(alias string) (bool, error) {
+	if c.dirErr != nil {
+		return false, c.dirErr
+	}
+	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile()))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read image list: %w", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == alias {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Delete removes the cache file for a container

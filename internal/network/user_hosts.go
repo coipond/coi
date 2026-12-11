@@ -3,6 +3,8 @@ package network
 import (
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/coipond/coi/internal/config"
@@ -224,6 +226,47 @@ func clearRuntimeUserHosts(containerName string) error {
 		return err
 	}
 	return cache.MarkHostsClean(containerName)
+}
+
+// ForgetHostsState removes the container's user-hosts state records, putting
+// the block back to unknown state (see hostsDirtyFile): the next entry-free
+// setup clears once and re-records. Callers use it when the container's
+// filesystem was replaced from the host side (snapshot restore), so the
+// records cannot be trusted.
+func ForgetHostsState(containerName string) error {
+	cache := defaultCacheManager()
+	if cache.dirErr != nil {
+		return cache.dirErr
+	}
+	for _, f := range []string{hostsDirtyFile(containerName), hostsCleanFile(containerName)} {
+		if err := os.Remove(filepath.Join(cache.cacheDir, f)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to delete user-hosts state record: %w", err)
+		}
+	}
+	return nil
+}
+
+// UserHostsMayBePresent reports whether the container's managed /etc/hosts
+// block may hold entries: dirty or unknown says yes, clean says no (see
+// hostsDirtyFile). Conservative: a false positive only costs one later
+// clear.
+func UserHostsMayBePresent(containerName string) (bool, error) {
+	cache := defaultCacheManager()
+	dirty, err := cache.HasHostsDirty(containerName)
+	if err != nil || dirty {
+		return dirty, err
+	}
+	clean, err := cache.HasHostsClean(containerName)
+	if err != nil {
+		return false, err
+	}
+	return !clean, nil
+}
+
+// MarkImageWithHosts records that the image published under alias may carry
+// a user-hosts block (see CacheManager.MarkImageWithHosts).
+func MarkImageWithHosts(alias string) error {
+	return defaultCacheManager().MarkImageWithHosts(alias)
 }
 
 // ReadUserHosts returns the host entries currently in the container's Coi
