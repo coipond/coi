@@ -27,14 +27,14 @@ var auditPruneInterval = 24 * time.Hour
 // A package var so tests shorten it.
 var auditPruneTempStale = time.Hour
 
-// auditLockWait bounds how long NewAuditLog waits for an audit log held by
-// another process (a running monitor, or a coi clean pruning the file).
-// auditLockRetry is the pause between attempts. Package vars so tests
-// shorten them.
-var (
-	auditLockWait  = 30 * time.Second
-	auditLockRetry = 100 * time.Millisecond
-)
+// auditLockRetry is the pause between lock attempts in lockAuditLog. A
+// package var so tests shorten it.
+var auditLockRetry = 100 * time.Millisecond
+
+// auditPruneHook, when set, runs between the prune's tail copy and its copy
+// of the entries appended during that copy. A test seam for racing an
+// unlocked writer (policyaudit.Write) against PruneAuditFile.
+var auditPruneHook func()
 
 // ErrAuditLogBusy reports that another process holds an audit log: its
 // monitor daemon is appending to it, or a prune is rewriting it.
@@ -68,15 +68,17 @@ func TryLockAuditLog(path string) (*os.File, error) {
 	return f, nil
 }
 
-// lockAuditLog waits up to auditLockWait for the log at path to be free.
+// lockAuditLog waits for the log at path to be free. It does not give up:
+// the holders are a running monitor (whose session owns the log) and a
+// prune, which always finishes. A session must never start unmonitored
+// because coi clean happened to be pruning its log.
 func lockAuditLog(path string) (*os.File, error) {
-	deadline := time.Now().Add(auditLockWait)
 	for {
 		f, err := TryLockAuditLog(path)
 		if err == nil {
 			return f, nil
 		}
-		if !errors.Is(err, ErrAuditLogBusy) || time.Now().After(deadline) {
+		if !errors.Is(err, ErrAuditLogBusy) {
 			return nil, err
 		}
 		time.Sleep(auditLockRetry)
@@ -113,7 +115,7 @@ type AuditLog struct {
 	mu       sync.Mutex
 }
 
-// NewAuditLog creates a new audit log. It waits for the log not to be held
+// NewAuditLog creates a new audit log. It waits until the log is not held
 // by another process (a running monitor or a prune) before opening it.
 func NewAuditLog(path string) (*AuditLog, error) {
 	// Ensure directory exists
@@ -347,10 +349,42 @@ func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun 
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once the rename succeeded
+	if auditPruneHook != nil {
+		auditPruneHook()
+	}
+	// Entries appended while the tail was copied belong after it: a
+	// starting session's policyaudit.Write appends to this log without
+	// taking the lock, and the rename must not drop what it wrote
+	// mid-prune (AuditLog.Prune does the same under its mutex).
+	if err := copyAuditAppended(src, tmp, info.Size()); err != nil {
+		tmp.Close()
+		return 0, err
+	}
 	if err := finishAuditPrune(tmp, tmpName, path, info.Mode()); err != nil {
 		return 0, err
 	}
 	return count, nil
+}
+
+// copyAuditAppended copies what src gained beyond eof into tmp (nothing if
+// it did not grow). The window between this and the rename is microseconds;
+// a writer that lands inside it is the same residual race AuditLog.Prune
+// accepts under its mutex.
+func copyAuditAppended(src, tmp *os.File, eof int64) error {
+	cur, err := src.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("size audit log: %w", err)
+	}
+	if cur <= eof {
+		return nil
+	}
+	if _, err := src.Seek(eof, io.SeekStart); err != nil {
+		return fmt.Errorf("seek appended audit entries: %w", err)
+	}
+	if _, err := io.CopyN(tmp, src, cur-eof); err != nil {
+		return fmt.Errorf("copy appended audit entries: %w", err)
+	}
+	return nil
 }
 
 // scanAuditPrune finds where the kept tail of an audit log starts: it reads

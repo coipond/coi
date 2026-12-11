@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -350,6 +351,28 @@ func TestAuditLogStartPruning(t *testing.T) {
 		}
 		t.Fatal("the periodic pass did not prune the entry that aged after the start pass")
 	})
+	// A teardown that cancels before the pruning goroutine runs must not
+	// start a prune it cannot finish (a killed tail copy leaves a temp).
+	t.Run("no prune after the context is cancelled", func(t *testing.T) {
+		path := writeAged(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		a, err := NewAuditLog(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		a.StartPruning(ctx, 30, nil)
+
+		time.Sleep(150 * time.Millisecond) // several auditPruneInterval ticks
+		data, _ := os.ReadFile(path)
+		if len(data) == 0 {
+			t.Fatal("StartPruning pruned although the context was already cancelled")
+		}
+		if temps, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".*.prune-*")); len(temps) != 0 {
+			t.Errorf("the cancelled StartPruning left prune temps: %v", temps)
+		}
+	})
 }
 
 func TestAuditLogLock(t *testing.T) {
@@ -361,14 +384,6 @@ func TestAuditLogLock(t *testing.T) {
 	if _, err := TryLockAuditLog(path); !errors.Is(err, ErrAuditLogBusy) {
 		t.Errorf("TryLockAuditLog on a held log: got %v, want ErrAuditLogBusy", err)
 	}
-	// A second daemon must not open the log either: it would write to a file
-	// whose first owner is still appending.
-	origWait := auditLockWait
-	auditLockWait = 50 * time.Millisecond
-	t.Cleanup(func() { auditLockWait = origWait })
-	if _, err := NewAuditLog(path); !errors.Is(err, ErrAuditLogBusy) {
-		t.Errorf("NewAuditLog on a held log: got %v, want ErrAuditLogBusy", err)
-	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -378,6 +393,97 @@ func TestAuditLogLock(t *testing.T) {
 	} else {
 		lock.Close()
 	}
+}
+
+// NewAuditLog waits out a busy lock and then takes it: the holder is a
+// running monitor or a prune that always finishes, and a session must never
+// start unmonitored because coi clean happened to be pruning its log.
+func TestAuditLogLockWaitsForRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	held, err := TryLockAuditLog(path) // stands in for a prune mid-rewrite
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		held.Close()
+	}()
+	start := time.Now()
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatalf("NewAuditLog: %v", err)
+	}
+	defer a.Close()
+	if waited := time.Since(start); waited < 200*time.Millisecond {
+		t.Errorf("NewAuditLog returned after %v, before the holder released the lock", waited)
+	}
+	if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: auditTestNow, ContainerName: "c1"}); err != nil {
+		t.Errorf("write after the wait: %v", err)
+	}
+}
+
+// A starting session's policyaudit.Write appends to the log without taking
+// the lock; a record that lands while coi clean copies the tail must survive
+// the prune's rename, not be cut off by the size read before the copy.
+func TestPruneAuditFile_CopiesEntriesAppendedDuringPrune(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
+	old := auditTestNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
+	var b strings.Builder
+	for i := 0; i < 500; i++ {
+		b.WriteString(auditRecord(old, fmt.Sprintf("aged%d", i)))
+	}
+	for i := 0; i < 500; i++ {
+		b.WriteString(auditRecord(fresh, fmt.Sprintf("keep%d", i)))
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	auditPruneHook = func() {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer f.Close()
+		if _, err := f.WriteString(auditRecord(fresh, "during")); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { auditPruneHook = nil })
+
+	n, err := PruneAuditFile(path, 30*24*time.Hour, auditTestNow, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 500 {
+		t.Errorf("pruned %d entries, want 500", n)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) != 501 {
+		t.Errorf("the file holds %d entries after the prune, want 501 (500 kept + 1 appended mid-prune)", len(lines))
+	}
+	if !strings.Contains(string(data), `"during"`) {
+		t.Errorf("the record appended during the prune was dropped:\n%s", lastLines(data))
+	}
+	if strings.Contains(string(data), "aged0") {
+		t.Errorf("aged entries survived the prune")
+	}
+}
+
+// lastLines keeps a test failure readable for a large file.
+func lastLines(data []byte) string {
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > 3 {
+		lines = lines[len(lines)-3:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // PruneAuditFile must not sweep the directory itself: coi clean calls it per

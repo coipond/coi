@@ -45,16 +45,19 @@ func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
 
 // StartDaemon starts the nftables network monitor
 func StartDaemon(ctx context.Context, cfg Config) (*Daemon, error) {
+	// Create daemon context first: the audit pruner must stop with the
+	// daemon (Stop, or an error path that closes the log), not with the
+	// caller's parent context.
+	daemonCtx, cancel := context.WithCancel(ctx)
+
 	// Create audit log
-	auditLog, err := startAuditLog(ctx, cfg)
+	auditLog, err := startAuditLog(daemonCtx, cfg)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 
 	responder := newResponder(cfg, auditLog)
-
-	// Create daemon context
-	daemonCtx, cancel := context.WithCancel(ctx)
 
 	daemon := &Daemon{
 		config:      &cfg,
