@@ -50,6 +50,9 @@ type Builder struct {
 	opts               BuildOptions
 	mgr                *container.Manager
 	iptablesBridgeName string
+	// imageCarriesHosts records whether the image created by the last
+	// createImage call may carry a managed /etc/hosts block (see createImage).
+	imageCarriesHosts bool
 }
 
 // NewBuilder creates a new Builder instance
@@ -129,6 +132,11 @@ func (b *Builder) Build() *BuildResult {
 	// Update alias
 	if err := b.updateAlias(result.VersionAlias, b.opts.AliasName); err != nil {
 		result.Error = err
+		return result
+	}
+
+	if err := b.retireLaunchAliasMark(); err != nil {
+		result.Error = fmt.Errorf("failed to record image state: %w", err)
 		return result
 	}
 
@@ -604,18 +612,7 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 			return "", fmt.Errorf("failed to check build container state: %w", err)
 		}
 	}
-	if marked {
-		// updateAlias re-points AliasName (the name containers launch from)
-		// at the versioned image, so both aliases need the record.
-		for _, alias := range []string{versionAlias, b.opts.AliasName} {
-			if alias == "" {
-				continue
-			}
-			if err := network.MarkImageWithHosts(alias); err != nil {
-				return "", fmt.Errorf("failed to record image state: %w", err)
-			}
-		}
-	}
+	b.imageCarriesHosts = marked
 
 	b.opts.Logger("Stopping container for imaging...")
 	if err := b.mgr.Stop(true); err != nil {
@@ -647,6 +644,25 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 			b.opts.Logger(fmt.Sprintf("incus publish output: %s", output))
 		}
 		return "", fmt.Errorf("failed to create image: %w", err)
+	}
+
+	// The publish created the versioned alias: record its state now. Marking
+	// the launch alias (which updateAlias re-points at this image) is
+	// conservative and safe to do here; retiring an earlier mark on it waits
+	// until updateAlias has actually succeeded (see Build).
+	if marked {
+		// updateAlias re-points AliasName (the name containers launch from)
+		// at the versioned image, so both aliases need the record.
+		for _, alias := range []string{versionAlias, b.opts.AliasName} {
+			if alias == "" {
+				continue
+			}
+			if err := network.MarkImageWithHosts(alias); err != nil {
+				return "", fmt.Errorf("failed to record image state: %w", err)
+			}
+		}
+	} else if err := network.UnmarkImageWithHosts(versionAlias); err != nil {
+		return "", fmt.Errorf("failed to record image state: %w", err)
 	}
 
 	// Get fingerprint
@@ -703,6 +719,18 @@ func (b *Builder) cleanup() {
 			b.opts.Logger(fmt.Sprintf("iptables fallback: removed FORWARD ACCEPT rules for bridge %s", b.iptablesBridgeName))
 		}
 	}
+}
+
+// retireLaunchAliasMark retires an earlier mark on the launch alias after a
+// clean build re-pointed it at the new image, so containers launched from the
+// reused alias keep being recorded clean (see createImage). It runs only
+// after updateAlias succeeded: until then the alias still names the previous
+// image, whose mark must survive.
+func (b *Builder) retireLaunchAliasMark() error {
+	if b.imageCarriesHosts {
+		return nil
+	}
+	return network.UnmarkImageWithHosts(b.opts.AliasName)
 }
 
 // updateAlias updates the main alias to point to the new image

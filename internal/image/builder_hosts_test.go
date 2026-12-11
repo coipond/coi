@@ -86,3 +86,82 @@ func TestCreateImage_CleanBuildContainerDoesNotMark(t *testing.T) {
 		t.Errorf("a clean build container must not record the alias (stat err = %v)", err)
 	}
 }
+
+// A clean rebuild of an alias that an earlier publish or build had marked:
+// createImage retires the mark on the versioned alias it just created, but
+// leaves the launch alias's mark in place until updateAlias has re-pointed
+// it (until then the alias still names the previous, possibly tainted image).
+func TestCreateImage_CleanBuildUnmarksVersionedAlias(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeIncus(t, "v1")
+	if err := network.MarkImageWithHosts("v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.MarkImageWithHosts("custom"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".coi", "network-cache", "coi-build.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	b := NewBuilder(BuildOptions{BaseImage: "myimg", AliasName: "custom", Logger: func(string) {}})
+	if _, err := b.createImage("v1"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data)+"\n", "v1\n") {
+		t.Errorf("a clean build must retire the versioned alias's mark, list:\n%s", data)
+	}
+	if !strings.Contains(string(data)+"\n", "custom\n") {
+		t.Errorf("the launch alias's mark must survive until updateAlias succeeds, list:\n%s", data)
+	}
+}
+
+// Once updateAlias has re-pointed the launch alias at the clean built image,
+// its earlier mark is retired: containers launched from the reused alias are
+// recorded clean again instead of paying the clear exec forever. A build
+// whose image may carry a block keeps (and refreshes) the mark. Drives the
+// createImage → retireLaunchAliasMark sequence Build runs after updateAlias.
+func TestRetireLaunchAliasMark(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeIncus(t, "v1")
+	if err := os.MkdirAll(filepath.Join(home, ".coi", "network-cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".coi", "network-cache", "coi-build.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.MarkImageWithHosts("custom"); err != nil {
+		t.Fatal(err)
+	}
+
+	b := NewBuilder(BuildOptions{BaseImage: "myimg", AliasName: "custom", Logger: func(string) {}})
+	if _, err := b.createImage("v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.retireLaunchAliasMark(); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := network.HasImageWithHosts("custom"); err != nil || has {
+		t.Errorf("a clean build must retire the launch alias's mark (has=%v err=%v)", has, err)
+	}
+
+	// A build from a marked base may carry a block: the mark stays.
+	if err := network.MarkImageWithHosts("myimg"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.createImage("v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.retireLaunchAliasMark(); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := network.HasImageWithHosts("custom"); err != nil || !has {
+		t.Errorf("a build whose image may carry a block must keep the mark (has=%v err=%v)", has, err)
+	}
+}
