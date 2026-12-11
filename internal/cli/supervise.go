@@ -15,6 +15,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/monitor"
@@ -96,13 +97,9 @@ func lockSupervisor(lockPath string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := flock.TryLock(lockPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, flock.ErrBusy) {
 			return nil, nil
 		}
 		return nil, err
