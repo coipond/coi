@@ -33,6 +33,22 @@ func initCalls(t *testing.T, logPath string) []string {
 // defaultPolicyInit is the init argv tail of DefaultHardeningPolicy.
 var defaultPolicyInit = " " + strings.Join(InitConfigArgs(DefaultHardeningPolicy()), " ")
 
+// initAndConfigureContainer calls the creation hook once per created
+// container (see OnContainerCreated).
+func TestInitAndConfigureContainer_CreationHook(t *testing.T) {
+	fakeIncusScript(t, "exit 0")
+	var got []string
+	prev := OnContainerCreated
+	OnContainerCreated = func(name string) { got = append(got, name) }
+	t.Cleanup(func() { OnContainerCreated = prev })
+	if err := initAndConfigureContainer("img", "hook-1", "", true, nil, DefaultHardeningPolicy(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "hook-1" {
+		t.Errorf("creation hook calls = %q, want [hook-1]", got)
+	}
+}
+
 func TestInitAndConfigureContainer_SetsManagedAndInitConfig(t *testing.T) {
 	logPath := fakeIncusScript(t, "exit 0")
 
