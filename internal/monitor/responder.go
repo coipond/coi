@@ -312,10 +312,17 @@ func (r *Responder) killContainer(ctx context.Context) error {
 		forensicNote = fmt.Sprintf(" — forensic copy preserved as %q (inspect with `incus file pull`/`incus start`, dispose with `incus delete`)", forensicName)
 	}
 
-	// Report the outcome, not a promise: the KILLED banner goes out only
-	// after the delete succeeded. A delete-protected container is stopped
-	// and kept — a KILLED banner followed by the kept notice would show the
-	// session log two banners for one threat, the first of them false.
+	// Ask protection first: the KILLED notice must go out BEFORE the stop
+	// (the process hosting this daemon — the attached coi shell, or the
+	// supervisor that exits the moment the container reads Stopped — can be
+	// torn down as soon as the stop lands, losing a notice sent after it),
+	// but a delete-protected container is stopped and kept, so it must get
+	// only the kept notice — never a false KILLED banner.
+	protected := container.DeleteProtected(ctx, r.containerName)
+	if r.onAction != nil && !protected {
+		r.onAction("killed", fmt.Sprintf("Container %s KILLED due to critical security threat%s", r.containerName, forensicNote))
+	}
+
 	if err := r.stopAndDelete(ctx, detachStop); err != nil {
 		if errors.Is(err, container.ErrDeleteProtected) {
 			// Stopped but kept: the threat is neutralized, so mark the action
@@ -331,8 +338,12 @@ func (r *Responder) killContainer(ctx context.Context) error {
 		return err
 	}
 
-	if r.onAction != nil {
-		r.onAction("killed", fmt.Sprintf("Container %s KILLED due to critical security threat%s", r.containerName, forensicNote))
+	if protected {
+		// The pre-check said protected but the delete succeeded: protection
+		// was removed mid-race, so report the kill after all.
+		if r.onAction != nil {
+			r.onAction("killed", fmt.Sprintf("Container %s KILLED due to critical security threat%s", r.containerName, forensicNote))
+		}
 	}
 
 	r.mu.Lock()

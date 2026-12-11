@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -29,11 +30,20 @@ func incusCallsMatching(t *testing.T, logPath, sub string) []string {
 }
 
 // recordResponses makes r record each alerted threat's action and each
-// onAction message.
-func recordResponses(r *Responder) (actions, messages *[]string) {
+// onAction message; every notice is also appended to logPath (the fake
+// incus call log) so tests can pin the notice's order against the calls.
+func recordResponses(t *testing.T, r *Responder, logPath string) (actions, messages *[]string) {
+	t.Helper()
 	actions, messages = &[]string{}, &[]string{}
 	r.onThreat = func(th ThreatEvent) { *actions = append(*actions, th.Action) }
-	r.SetOnAction(func(_, msg string) { *messages = append(*messages, msg) })
+	r.SetOnAction(func(_, msg string) {
+		*messages = append(*messages, msg)
+		f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintln(f, "action:notice")
+			f.Close()
+		}
+	})
 	return actions, messages
 }
 
@@ -48,7 +58,7 @@ func handle(t *testing.T, r *Responder, level ThreatLevel, title string) {
 func TestResponder_CriticalPausesPersistentContainer(t *testing.T) {
 	logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,true"))
 	r := NewResponder("c1", false, true, nil, nil)
-	actions, messages := recordResponses(r)
+	actions, messages := recordResponses(t, r, logPath)
 
 	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
 
@@ -73,7 +83,7 @@ func TestResponder_CriticalPausesPersistentContainer(t *testing.T) {
 func TestResponder_CriticalOnFrozenPersistentOnlyLogs(t *testing.T) {
 	logPath := fakePauseIncus(t, persistListing("echo c1,FROZEN,true"))
 	r := NewResponder("c1", true, true, nil, nil)
-	actions, _ := recordResponses(r)
+	actions, _ := recordResponses(t, r, logPath)
 
 	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
 
@@ -93,7 +103,7 @@ func TestResponder_CriticalAfterUnfreezePausesPersistentAgain(t *testing.T) {
 		t.Run(string(first), func(t *testing.T) {
 			logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,true"))
 			r := NewResponder("c1", true, true, nil, nil)
-			actions, _ := recordResponses(r)
+			actions, _ := recordResponses(t, r, logPath)
 
 			handle(t, r, first, "First threat")
 			handle(t, r, ThreatLevelCritical, "Second threat")
@@ -121,7 +131,7 @@ func TestResponder_CriticalKillsNonPersistentContainer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logPath := fakePauseIncus(t, persistListing(tc.listCmd))
 			r := NewResponder("c1", true, true, nil, nil)
-			actions, messages := recordResponses(r)
+			actions, messages := recordResponses(t, r, logPath)
 
 			handle(t, r, ThreatLevelCritical, "Reverse shell detected")
 
@@ -159,13 +169,14 @@ func TestResponder_PersistenceLookupHonorsContext(t *testing.T) {
 }
 
 func TestResponder_CriticalProtectedDeleteReportsStoppedKept(t *testing.T) {
-	// The persistence lookup fails, so the kill path runs; Incus refuses the
-	// delete of the protected container after stopping it.
+	// The persistence lookup fails, so the kill path runs; the protection
+	// read says protected, and Incus refuses the delete after stopping it.
 	logPath := fakePauseIncus(t,
 		persistListing("exit 1"),
+		`*"config get --expanded c1 security.protection.delete"*) echo true ;;`,
 		`*"delete --force c1"*) echo "Error: Failed deleting instance c1 in project \"default\": Instance has delete protection enabled" >&2; exit 1 ;;`)
 	r := NewResponder("c1", true, true, nil, nil)
-	actions, messages := recordResponses(r)
+	actions, messages := recordResponses(t, r, logPath)
 
 	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
 
@@ -180,6 +191,42 @@ func TestResponder_CriticalProtectedDeleteReportsStoppedKept(t *testing.T) {
 	}
 	if len(*messages) != 1 || !strings.Contains((*messages)[0], "STOPPED, not deleted because it is delete-protected") {
 		t.Errorf("messages = %q, want only the kept notice — a kept container was never KILLED", *messages)
+	}
+	// The kept notice lands after the refused delete (it reports its outcome).
+	b, _ := os.ReadFile(logPath)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) == 0 || lines[len(lines)-1] != "action:notice" || !strings.Contains(lines[len(lines)-2], "delete --force c1") {
+		t.Errorf("the kept notice must follow the refused delete:\n%s", b)
+	}
+}
+
+// The KILLED notice must go out BEFORE the delete: the process hosting the
+// monitor (the attached coi shell, or the supervisor that exits as soon as
+// the container reads Stopped) can be torn down the moment the stop lands,
+// and a notice sent after the delete would never reach the session log.
+func TestResponder_KilledNoticeSentBeforeTheDelete(t *testing.T) {
+	logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,false"))
+	r := NewResponder("c1", true, true, nil, nil)
+	_, messages := recordResponses(t, r, logPath)
+
+	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
+
+	if len(*messages) != 1 || !strings.Contains((*messages)[0], "KILLED") {
+		t.Fatalf("messages = %q, want the kill notice", *messages)
+	}
+	b, _ := os.ReadFile(logPath)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	noticeAt, deleteAt := -1, -1
+	for i, l := range lines {
+		if l == "action:notice" {
+			noticeAt = i
+		}
+		if strings.Contains(l, "delete --force c1") && deleteAt == -1 {
+			deleteAt = i
+		}
+	}
+	if noticeAt == -1 || deleteAt == -1 || noticeAt > deleteAt {
+		t.Errorf("the KILLED notice must precede the delete:\n%s", b)
 	}
 }
 

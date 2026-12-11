@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
+	"github.com/spf13/cobra"
 )
 
 // With delete_protection the launch is persistent anyway (the implication),
@@ -49,5 +54,33 @@ func TestPersistentPreRun_DeleteProtectionImpliesPersistent(t *testing.T) {
 	}
 	if !app.persistent {
 		t.Error("delete_protection = true must imply persistent in PersistentPreRunE")
+	}
+}
+
+// The resolve-workspace phase finalizes the effective [container] after the
+// workspace overlay and the profile re-apply; it must refuse the same
+// conflict Load and ApplyProfile refuse.
+func TestResolveWorkspacePhase_DeleteProtectionConflict(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".coi", "config.toml"), []byte("[container]\ndelete_protection = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir()) // CWD differs from the workspace, so the overlay runs
+
+	f := false
+	cfg := config.GetDefaultConfig()
+	cfg.Container.Persistent = &f
+	a := &App{cfg: cfg, workspace: ws}
+	ph, ok := a.resolveWorkspacePhase(&cobra.Command{}, &shellState{}).(session.PhaseFunc)
+	if !ok {
+		t.Fatal("resolveWorkspacePhase did not return a PhaseFunc")
+	}
+	if _, err := ph.RunFn(context.Background()); err == nil || !strings.Contains(err.Error(), "delete_protection needs persistent") {
+		t.Fatalf("err = %v, want the delete_protection/persistent refusal", err)
+	} else if ExitCodeFor(err) != ExitConfig {
+		t.Errorf("exit code = %d, want ExitConfig", ExitCodeFor(err))
 	}
 }

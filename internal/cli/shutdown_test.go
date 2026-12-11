@@ -176,3 +176,23 @@ func TestShutdown_ProtectedStopFailureIsNotShutdown(t *testing.T) {
 		t.Errorf("stderr lacks the not-stopped warning:\n%s", errMsg)
 	}
 }
+
+// The graceful stop failing must also count: a protected container whose
+// graceful stop failed is still running, so it is not "stopped, kept".
+func TestShutdown_ProtectedGracefulStopFailureIsNotShutdown(t *testing.T) {
+	fakeDeleteIncus(t, protectionGet+`  *"stop coi-abc12345-1"*) exit 1 ;;
+`, "coi-abc12345-1")
+	var err error
+	errMsg := captureOutput(t, &os.Stderr, func() {
+		err = executeWithProfiles(t, nil, noSudoConfig, "shutdown", "--force", "coi-abc12345-1")
+	})
+	if err == nil || ExitCodeFor(err) != ExitGeneric {
+		t.Fatalf("err = %v, want a failure with exit code %d", err, ExitGeneric)
+	}
+	if !strings.Contains(err.Error(), "coi-abc12345-1") {
+		t.Errorf("err = %q, want it to name the container", err)
+	}
+	if !strings.Contains(errMsg, "delete-protected and was not stopped") {
+		t.Errorf("stderr lacks the not-stopped warning:\n%s", errMsg)
+	}
+}

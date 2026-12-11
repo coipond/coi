@@ -378,8 +378,12 @@ func (c *Config) ApplyProfile(name string) error {
 	expandConfigPaths(c)
 	// The merged [container] must satisfy the invariants on its own: a profile
 	// can add delete_protection to a base config that sets persistent = false,
-	// and neither source alone is invalid.
-	return validateDeleteProtection(&c.Container)
+	// and neither source alone is invalid. A ConfigError so the CLI exits with
+	// the config code, as every other invalid-config path does.
+	if err := validateDeleteProtection(&c.Container); err != nil {
+		return &ConfigError{Err: err}
+	}
+	return nil
 }
 
 // syncToolAPIDomains adds the configured tool's api_domains to allowed_domains

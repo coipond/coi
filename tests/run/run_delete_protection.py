@@ -7,7 +7,7 @@ one covers the feature itself: a launch configured with
 
 Tests that:
 1. coi run with delete_protection = true sets both keys on the container
-2. The implied persistence keeps the container running after the run
+2. The implied persistence keeps the container (stopped) after the run
 3. Reuse with delete_protection removed notes the override, never clears it
 4. Incus itself refuses `incus delete --force`
 5. coi container unprotect then coi shutdown deletes it
@@ -59,8 +59,11 @@ def test_run_delete_protection(coi_binary, cleanup_containers, workspace_dir):
     assert result.returncode == 0, f"coi run should succeed. stderr: {result.stderr}"
 
     container_name = calculate_container_name(workspace_dir, 1)
-    assert wait_for_incus_status(container_name, "RUNNING", timeout=60) == "RUNNING", (
-        "delete_protection implies persistent: the container must survive the run"
+    # A persistent run stops its container when the command exits
+    # (endRunContainer): protection keeps it from being deleted, so it
+    # survives STOPPED, not running.
+    assert wait_for_incus_status(container_name, "STOPPED", timeout=60) == "STOPPED", (
+        "delete_protection implies persistent: the container must survive the run (stopped)"
     )
     for key in (
         "security.protection.delete",

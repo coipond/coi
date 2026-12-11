@@ -62,37 +62,46 @@ def test_forensic_copy_of_protected_is_prunable(coi_binary, cleanup_containers, 
     assert result.returncode == 0, f"Setting protection should succeed. stderr: {result.stderr}"
 
     # === Phase 2: the monitor's forensic copy clears both keys ===
-    result = subprocess.run(
-        [
-            "incus",
-            "copy",
-            container_name,
-            copy_name,
-            "-c",
-            "security.protection.delete=false",
-            "-c",
-            "user.coi.delete_protection=false",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    assert result.returncode == 0, f"Forensic copy should succeed. stderr: {result.stderr}"
-    assert wait_for_incus_status(copy_name, "STOPPED", timeout=60) == "STOPPED", (
-        "The copy exists (stopped) after the copy"
-    )
+    # The copy name is outside the cleanup fixture's slot names, so the test
+    # removes it itself: a failure below must not leak it into the lane.
+    try:
+        result = subprocess.run(
+            [
+                "incus",
+                "copy",
+                container_name,
+                copy_name,
+                "-c",
+                "security.protection.delete=false",
+                "-c",
+                "user.coi.delete_protection=false",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        assert result.returncode == 0, f"Forensic copy should succeed. stderr: {result.stderr}"
+        assert wait_for_incus_status(copy_name, "STOPPED", timeout=60) == "STOPPED", (
+            "The copy exists (stopped) after the copy"
+        )
 
-    # === Phase 3: the copy is prunable ===
-    result = subprocess.run(
-        ["incus", "delete", "--force", copy_name],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert result.returncode == 0, f"The forensic copy must be deletable. stderr: {result.stderr}"
-    assert wait_for_specific_container_deletion(copy_name, timeout=60), (
-        "The forensic copy should be gone after the prune"
-    )
+        # === Phase 3: the copy is prunable ===
+        result = subprocess.run(
+            ["incus", "delete", "--force", copy_name],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, (
+            f"The forensic copy must be deletable. stderr: {result.stderr}"
+        )
+        assert wait_for_specific_container_deletion(copy_name, timeout=60), (
+            "The forensic copy should be gone after the prune"
+        )
+    finally:
+        # Best-effort: the copy carries no protection, so a plain delete works
+        # whether or not phase 3 ran.
+        subprocess.run(["incus", "delete", "--force", copy_name], capture_output=True, timeout=120)
 
     # === Phase 4: the original is untouched and still protected ===
     assert incus_status(container_name) == "RUNNING", "The original must still be running"
