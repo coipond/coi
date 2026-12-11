@@ -31,19 +31,16 @@ func TestCreateImage_MarksAliasForMarkedBase(t *testing.T) {
 	if _, _, err := b.createImage("custom-20261211-150000"); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
-	if err != nil {
-		t.Fatalf("building from a marked base must record the aliases: %v", err)
-	}
+	cache := network.NewCacheManager(home)
 	for _, want := range []string{"custom-20261211-150000", "custom"} {
-		if !strings.Contains(string(data)+"\n", want+"\n") {
-			t.Errorf("alias %q not recorded, list:\n%s", want, data)
+		if has, err := cache.HasImageWithHosts(want); err != nil || !has {
+			t.Errorf("building from a marked base must record alias %q (has=%v err=%v)", want, has, err)
 		}
 	}
 	// A container launched from the launch alias must not be recorded clean.
 	container.OnContainerCreated("c3", "custom")
-	if _, err := os.Stat(filepath.Join(home, ".coi", "network-cache", "c3.hosts-clean")); !os.IsNotExist(err) {
-		t.Errorf("a container from the launch alias must stay unknown, not recorded clean (stat err = %v)", err)
+	if clean, err := cache.HasHostsClean("c3"); err != nil || clean {
+		t.Errorf("a container from the launch alias must stay unknown, not recorded clean (clean=%v err=%v)", clean, err)
 	}
 }
 
@@ -58,9 +55,8 @@ func TestCreateImage_MarksAliasForUnknownBuildContainer(t *testing.T) {
 	if _, _, err := b.createImage("v1"); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
-	if err != nil || !strings.Contains(string(data)+"\n", "custom\n") {
-		t.Errorf("an unknown-state build container must mark the launch alias, got %q err=%v", data, err)
+	if has, err := network.NewCacheManager(home).HasImageWithHosts("custom"); err != nil || !has {
+		t.Errorf("an unknown-state build container must mark the launch alias (has=%v err=%v)", has, err)
 	}
 }
 
@@ -78,8 +74,8 @@ func TestCreateImage_CleanBuildContainerDoesNotMark(t *testing.T) {
 	if _, _, err := b.createImage("v1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".coi", "network-cache", "images-with-hosts")); !os.IsNotExist(err) {
-		t.Errorf("a clean build container must not record the alias (stat err = %v)", err)
+	if has, err := network.NewCacheManager(home).HasImageWithHosts("v1"); err != nil || has {
+		t.Errorf("a clean build container must not record the alias (has=%v err=%v)", has, err)
 	}
 }
 
@@ -105,15 +101,12 @@ func TestCreateImage_CleanBuildDeletesVersionedAliasMark(t *testing.T) {
 	if _, _, err := b.createImage("v1"); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
-	if err != nil {
-		t.Fatal(err)
+	cache := network.NewCacheManager(home)
+	if has, err := cache.HasImageWithHosts("v1"); err != nil || has {
+		t.Errorf("a clean build must remove the versioned alias's mark (has=%v err=%v)", has, err)
 	}
-	if strings.Contains(string(data)+"\n", "v1\n") {
-		t.Errorf("a clean build must remove the versioned alias's mark, list:\n%s", data)
-	}
-	if !strings.Contains(string(data)+"\n", "custom\n") {
-		t.Errorf("the launch alias's mark must survive until updateAlias succeeds, list:\n%s", data)
+	if has, err := cache.HasImageWithHosts("custom"); err != nil || !has {
+		t.Errorf("the launch alias's mark must survive until updateAlias succeeds (has=%v err=%v)", has, err)
 	}
 }
 

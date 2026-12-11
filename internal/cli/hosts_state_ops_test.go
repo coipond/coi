@@ -33,8 +33,8 @@ func TestSnapshotRestoreDeletesHostsState(t *testing.T) {
 	if err := snapshotRestoreCommand(&cobra.Command{}, []string{"snap1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".coi", "network-cache", "c1.hosts-clean")); !os.IsNotExist(err) {
-		t.Errorf("restore must remove the clean record (the snapshot may carry a block), stat err = %v", err)
+	if clean, err := cache.HasHostsClean("c1"); err != nil || clean {
+		t.Errorf("restore must remove the clean record (the snapshot may carry a block), clean=%v err=%v", clean, err)
 	}
 }
 
@@ -54,9 +54,9 @@ func TestImagePublishMarksImageWithHosts(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
-	if err != nil || string(data) != "my-img\n" {
-		t.Errorf("publishing a container whose block may hold entries must record the alias, got %q err=%v", data, err)
+	has, err := network.NewCacheManager(home).HasImageWithHosts("my-img")
+	if err != nil || !has {
+		t.Errorf("publishing a container whose block may hold entries must record the alias, has=%v err=%v", has, err)
 	}
 }
 
@@ -74,8 +74,8 @@ func TestImagePublishCleanContainerDoesNotMarkImage(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".coi", "network-cache", "images-with-hosts")); !os.IsNotExist(err) {
-		t.Errorf("publishing a clean container must not record the alias (stat err = %v)", err)
+	if has, err := network.NewCacheManager(home).HasImageWithHosts("my-img"); err != nil || has {
+		t.Errorf("publishing a clean container must not record the alias (has=%v err=%v)", has, err)
 	}
 }
 
@@ -100,9 +100,12 @@ func TestImagePublishCleanContainerDeletesAliasMark(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
-	if err != nil || string(data) != "other-img\n" {
-		t.Errorf("publishing a clean container must remove the alias mark, got %q err=%v", data, err)
+	cache := network.NewCacheManager(home)
+	if has, err := cache.HasImageWithHosts("my-img"); err != nil || has {
+		t.Errorf("publishing a clean container must remove the alias mark (has=%v err=%v)", has, err)
+	}
+	if has, err := cache.HasImageWithHosts("other-img"); err != nil || !has {
+		t.Errorf("removing one alias mark must not drop the others (has=%v err=%v)", has, err)
 	}
 }
 
@@ -123,9 +126,8 @@ func TestImagePublishFailureKeepsImageMark(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err == nil {
 		t.Fatal("a failing publish must report an error")
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
-	if err != nil || string(data) != "my-img\n" {
-		t.Errorf("a failed publish must leave the alias mark alone, got %q err=%v", data, err)
+	if has, err := network.NewCacheManager(home).HasImageWithHosts("my-img"); err != nil || !has {
+		t.Errorf("a failed publish must leave the alias mark alone (has=%v err=%v)", has, err)
 	}
 }
 
