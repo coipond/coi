@@ -580,9 +580,9 @@ func (a *App) inheritPersistedContainer(containerName string) {
 
 // resumePersistence decides a resumed session's persistence: an explicitly
 // configured [container] persistent (non-nil pointer — the embedded default
-// leaves it unset) wins so users can convert a session's mode; delete_protection
-// implies persistent when persistent is unset; otherwise the session metadata
-// (how the session was actually created) is inherited.
+// leaves it unset) wins so users can convert a session's mode;
+// delete_protection implies persistent when persistent is unset; otherwise
+// the session metadata (how the session was actually created) is inherited.
 func resumePersistence(cfg config.ContainerConfig, metadataPersistent bool) bool {
 	if cfg.Persistent != nil {
 		return *cfg.Persistent

@@ -52,8 +52,10 @@ func TestPhaseCreateContainer_ReuseSetsWorkspaceKey(t *testing.T) {
 
 func TestContainerInitArgs_DeleteProtection(t *testing.T) {
 	got := containerInitArgs("coi-default", "coi-abc-1", &SetupOptions{Persistent: true, DeleteProtection: true})
-	want := []string{"init", "coi-default", "coi-abc-1", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default",
-		"-c", "user.coi.persistent=true", "-c", "security.protection.delete=true", "-c", "user.coi.delete_protection=true"}
+	want := []string{
+		"init", "coi-default", "coi-abc-1", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default",
+		"-c", "user.coi.persistent=true", "-c", "security.protection.delete=true", "-c", "user.coi.delete_protection=true",
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("init args = %q, want %q", got, want)
 	}

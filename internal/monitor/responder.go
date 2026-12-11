@@ -372,7 +372,7 @@ func (r *Responder) stopAndDelete(callerCtx context.Context, detached bool) erro
 	// A delete refused by delete protection leaves the container stopped and
 	// kept: surface it as its own outcome — the stop neutralized the threat,
 	// so the caller must not report a kill failure (the persistent path of
-	// #57029 normally pauses such containers before this call).
+	// the monitor normally pauses such containers before this call).
 	if _, err := container.IncusOutputContext(ctx, "delete", "--force", r.containerName); err != nil && !container.IsNotFoundErr(err) {
 		if container.IsDeleteProtectedErr(err) {
 			return container.SentinelError(container.ErrDeleteProtected,
