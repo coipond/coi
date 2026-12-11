@@ -129,6 +129,10 @@ jobs:
     environment: deployment
     permissions:
       contents: write
+      # Build provenance attestations: OIDC token for Sigstore signing, and
+      # write access to store the attestations on the repository.
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout code
@@ -166,6 +170,13 @@ jobs:
           sha256sum coi-* > checksums.txt
           cat checksums.txt
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/coi-*
+            release/checksums.txt
+
       - name: Create release notes
         # The heredoc stays quoted ('EOF') so the markdown backticks are never
         # shell-substituted; the version lands via a placeholder + sed from
@@ -184,20 +195,33 @@ jobs:
 
           ### Manual Installation
 
-          Download the appropriate binary for your system:
+          Download the appropriate binary for your system. Every release asset,
+          `checksums.txt` included, has a GitHub build provenance attestation:
+          `gh attestation verify` checks that the file was built by this
+          repository's release workflow, and the install runs only when it
+          passes. It needs the [GitHub CLI](https://cli.github.com/), logged in
+          with `gh auth login`; without it, run the `chmod` and `mv` steps alone.
 
           #### Linux AMD64 (x86_64)
           ```bash
           wget https://github.com/coipond/coi/releases/download/__VERSION__/coi-linux-amd64
-          chmod +x coi-linux-amd64
-          sudo mv coi-linux-amd64 /usr/local/bin/coi
+          gh attestation verify coi-linux-amd64 --repo coipond/coi --signer-workflow coipond/coi/.github/workflows/release.yml \
+            && chmod +x coi-linux-amd64 \
+            && sudo mv coi-linux-amd64 /usr/local/bin/coi
           ```
 
           #### Linux ARM64 (aarch64)
           ```bash
           wget https://github.com/coipond/coi/releases/download/__VERSION__/coi-linux-arm64
-          chmod +x coi-linux-arm64
-          sudo mv coi-linux-arm64 /usr/local/bin/coi
+          gh attestation verify coi-linux-arm64 --repo coipond/coi --signer-workflow coipond/coi/.github/workflows/release.yml \
+            && chmod +x coi-linux-arm64 \
+            && sudo mv coi-linux-arm64 /usr/local/bin/coi
+          ```
+
+          #### Checksums
+          ```bash
+          wget https://github.com/coipond/coi/releases/download/__VERSION__/checksums.txt
+          gh attestation verify checksums.txt --repo coipond/coi --signer-workflow coipond/coi/.github/workflows/release.yml
           ```
 
           ### Verify Installation
