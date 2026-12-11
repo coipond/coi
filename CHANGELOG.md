@@ -9,6 +9,7 @@
 ### Bug Fixes
 
 - [Bug Fix] **Runtime `coi hosts` entries end with the session** — entries added with `coi hosts add` now end with the session that added them: session setup reconciles the container's managed `/etc/hosts` block with the configured `[[network.hosts]]` entries, as documented.
+- [Bug Fix] **The kernel version check reads Debian and Raspberry Pi OS kernels** — a release with a `+` suffix (`6.12.38+deb13-amd64`, `6.12.25+rpt-rpi-v8`) failed to parse, so `coi health` reported "Could not parse kernel version" and the startup check for kernels older than 5.15 was skipped.
 
 ## 0.19.0 (2026-12-10)
 
