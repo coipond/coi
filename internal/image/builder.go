@@ -591,6 +591,25 @@ func (b *Builder) buildCustom() error {
 
 // createImage publishes the container as an image
 func (b *Builder) createImage(versionAlias string) (string, error) {
+	// The built image carries the build container's managed /etc/hosts block
+	// if it has one (a marked base leaves the build container unknown):
+	// record the output alias so containers launched from the built image
+	// are not recorded clean (see network.MarkImageWithHosts).
+	marked, err := network.HasImageWithHosts(b.opts.BaseImage)
+	if err != nil {
+		return "", fmt.Errorf("failed to check base image state: %w", err)
+	}
+	if !marked {
+		if marked, err = network.UserHostsMayBePresent(BuildContainer); err != nil {
+			return "", fmt.Errorf("failed to check build container state: %w", err)
+		}
+	}
+	if marked {
+		if err := network.MarkImageWithHosts(versionAlias); err != nil {
+			return "", fmt.Errorf("failed to record image state: %w", err)
+		}
+	}
+
 	b.opts.Logger("Stopping container for imaging...")
 	if err := b.mgr.Stop(true); err != nil {
 		return "", fmt.Errorf("failed to stop container: %w", err)
@@ -611,7 +630,7 @@ func (b *Builder) createImage(versionAlias string) (string, error) {
 	// Publish container as image. incus publish prints nothing while it packs
 	// and compresses the rootfs, so report that it is still running.
 	var output string
-	err := withProgress(b.opts.Logger, publishProgressInterval, "Still creating image", func() error {
+	err = withProgress(b.opts.Logger, publishProgressInterval, "Still creating image", func() error {
 		var err error
 		output, err = container.IncusOutputWithStderr(args...)
 		return err

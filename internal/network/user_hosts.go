@@ -269,6 +269,12 @@ func MarkImageWithHosts(alias string) error {
 	return defaultCacheManager().MarkImageWithHosts(alias)
 }
 
+// HasImageWithHosts reports whether alias is recorded as possibly carrying a
+// user-hosts block (see CacheManager.MarkImageWithHosts).
+func HasImageWithHosts(alias string) (bool, error) {
+	return defaultCacheManager().HasImageWithHosts(alias)
+}
+
 // ReadUserHosts returns the host entries currently in the container's Coi
 // user-hosts /etc/hosts block (empty if none). Used by `coi hosts list/add/remove`
 // to read-modify-write the block on a running container.
