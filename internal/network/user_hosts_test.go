@@ -479,3 +479,33 @@ func TestUserHostsMayBePresent(t *testing.T) {
 		t.Errorf("dirty must say the block may be present (may=%v err=%v)", may, err)
 	}
 }
+
+// A publish or build that proves an alias clean retires an earlier mark, so
+// containers launched from the reused alias are recorded clean again (see
+// UnmarkImageWithHosts).
+func TestUnmarkImageWithHosts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := MarkImageWithHosts("bad-img"); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkImageWithHosts("other-img"); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnmarkImageWithHosts("bad-img"); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := HasImageWithHosts("bad-img"); err != nil || has {
+		t.Errorf("unmarking must retire the alias record (has=%v err=%v)", has, err)
+	}
+	if has, err := HasImageWithHosts("other-img"); err != nil || !has {
+		t.Errorf("unmarking one alias must not drop the others (has=%v err=%v)", has, err)
+	}
+	// Unmarking an unlisted alias, or with no list at all, is a no-op.
+	if err := UnmarkImageWithHosts("never-marked"); err != nil {
+		t.Errorf("unmarking an unlisted alias must be a no-op: %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	if err := UnmarkImageWithHosts("any"); err != nil {
+		t.Errorf("unmarking with no list on disk must be a no-op: %v", err)
+	}
+}

@@ -87,3 +87,58 @@ func TestImagePublishCleanContainerDoesNotMarkImage(t *testing.T) {
 		t.Errorf("publishing a clean container must not record the alias (stat err = %v)", err)
 	}
 }
+
+// Republishing the same alias from a container recorded clean proves the new
+// image carries no block: the publish must retire an earlier mark on the
+// alias, or every container launched from it pays the clear exec forever.
+func TestImagePublishCleanContainerUnmarksAlias(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cacheDir := filepath.Join(home, ".coi", "network-cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "images-with-hosts"), []byte("my-img\nother-img\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeIncusCases(t, "c1", "", "STOPPED",
+		"  *\"publish c1 --alias my-img\"*) echo 'fingerprint: abc123def456' ;;\n")
+
+	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(cacheDir, "images-with-hosts"))
+	if err != nil || string(data) != "other-img\n" {
+		t.Errorf("publishing a clean container must retire the alias mark, got %q err=%v", data, err)
+	}
+}
+
+// A failed publish leaves the alias pointing at the previous image: the
+// records must stay as they were, marked or not.
+func TestImagePublishFailureKeepsImageMark(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cacheDir := filepath.Join(home, ".coi", "network-cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "images-with-hosts"), []byte("my-img\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeIncusCases(t, "c1", "", "STOPPED",
+		"  *\"publish c1\"*) echo 'boom' >&2; exit 1 ;;\n")
+
+	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err == nil {
+		t.Fatal("a failing publish must report an error")
+	}
+	data, err := os.ReadFile(filepath.Join(cacheDir, "images-with-hosts"))
+	if err != nil || string(data) != "my-img\n" {
+		t.Errorf("a failed publish must leave the alias mark alone, got %q err=%v", data, err)
+	}
+}

@@ -341,6 +341,38 @@ func (c *CacheManager) HasImageWithHosts(alias string) (bool, error) {
 	return false, nil
 }
 
+// UnmarkImageWithHosts removes alias from the list (see MarkImageWithHosts):
+// a publish or build that proves the image clean retires an earlier mark, so
+// containers launched from a reused alias keep being recorded clean.
+func (c *CacheManager) UnmarkImageWithHosts(alias string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile()))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read image list: %w", err)
+	}
+	var out []byte
+	found := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		if line == alias {
+			found = true
+			continue
+		}
+		out = append(out, line+"\n"...)
+	}
+	if !found {
+		return nil
+	}
+	return c.writeFile(imagesWithHostsFile(), out)
+}
+
 // Delete removes the cache file for a container
 func (c *CacheManager) Delete(containerName string) error {
 	if c.dirErr != nil {
