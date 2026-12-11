@@ -494,10 +494,8 @@ func TestProfileInfo_PrintsClean(t *testing.T) {
 }
 
 // coi clean prunes aged audit-log entries of stopped and gone containers and
-// leaves a log whose lock is held alone: its monitor daemon holds that lock
-// for its whole life and prunes the log itself. The lock, not the container
-// listing, decides what is live - the listing only covers the current
-// project and prefix, while ~/.coi/audit holds every project's logs.
+// leaves a live container's log alone: its monitor daemon holds the log's
+// lock for its whole life and prunes the log itself.
 func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
 	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
 	fakeCleanIncus(t)
@@ -524,11 +522,17 @@ func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
 	}
 	// The stopped containers' logs stop aging when their monitors exit;
 	// the live ones age too, so only the lock can save them.
-	for _, name := range []string{"coi-old-1.jsonl", "coi-old-1-nft.jsonl", "coi-gone-1.jsonl", "coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+	for _, name := range []string{"coi-old-1.jsonl", "coi-gone-1.jsonl", "coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
 		when := cleanFixedNow.Add(-time.Hour)
 		if err := os.Chtimes(filepath.Join(audit, name), when, when); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// An nft log is written only on a threat: it counts as quiet after a
+	// week (auditNFTLogFreshWindow), not after an hour.
+	when := cleanFixedNow.Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(audit, "coi-old-1-nft.jsonl"), when, when); err != nil {
+		t.Fatal(err)
 	}
 	// The live containers' daemons: an open AuditLog holds the lock.
 	for _, name := range []string{"coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
@@ -595,7 +599,7 @@ func TestPruneAuditLogs_LockedLogSkipped(t *testing.T) {
 	}
 	defer a.Close()
 
-	n, err := pruneAuditLogs(30, false)
+	n, err := pruneAuditLogs(30, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +641,7 @@ func TestPruneAuditLogs_RemovesStalePruneTemps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := pruneAuditLogs(30, false); err != nil {
+	if _, err := pruneAuditLogs(30, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -664,7 +668,7 @@ func TestPruneAuditLogs_DryRunKeepsStalePruneTemps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := pruneAuditLogs(30, true); err != nil {
+	if _, err := pruneAuditLogs(30, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); err != nil {
@@ -690,7 +694,7 @@ func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := pruneAuditLogs(30, true)
+	n, err := pruneAuditLogs(30, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -727,7 +731,7 @@ func TestPruneAuditLogs_FreshLogSkipped(t *testing.T) {
 	}
 	defer f.Close()
 
-	n, err := pruneAuditLogs(30, false)
+	n, err := pruneAuditLogs(30, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -794,7 +798,7 @@ func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := pruneAuditLogs(0, false)
+	n, err := pruneAuditLogs(0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,5 +808,62 @@ func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if string(data) != content {
 		t.Errorf("retention 0 rewrote the audit log:\n%s", data)
+	}
+}
+
+// A monitor that predates the sidecar lock (coi v0.19.0) takes no lock, so
+// only the listing and the mtime can save its log: a listed live
+// container's log is skipped however quiet, and an unlisted nft log is
+// skipped until it has been quiet for a week, because the nft monitor
+// writes only on a threat.
+func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	mtimes := map[string]time.Duration{
+		"coi-live-1.jsonl":      30 * 24 * time.Hour, // listed running: skipped
+		"coi-live-1-nft.jsonl":  30 * 24 * time.Hour, // listed running: skipped
+		"other-abc-1-nft.jsonl": 2 * 24 * time.Hour,  // unlisted, quiet 2 days: skipped
+		"other-abc-2-nft.jsonl": 8 * 24 * time.Hour,  // unlisted, quiet 8 days: pruned
+		"other-abc-3.jsonl":     time.Hour,           // unlisted security log, quiet 1h: pruned
+	}
+	for name, age := range mtimes {
+		path := filepath.Join(audit, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		when := cleanFixedNow.Add(-age)
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := liveContainerNames([]ContainerInfo{
+		{Name: "coi-live-1", Status: "Running"},
+		{Name: "coi-stopped-1", Status: "Stopped"},
+	})
+
+	n, err := pruneAuditLogs(30, false, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("pruned %d entries, want 2", n)
+	}
+	for name := range mtimes {
+		data, err := os.ReadFile(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPruned := name == "other-abc-2-nft.jsonl" || name == "other-abc-3.jsonl"
+		if gotPruned := string(data) != content; gotPruned != wantPruned {
+			t.Errorf("%s: pruned=%v, want %v", name, gotPruned, wantPruned)
+		}
 	}
 }

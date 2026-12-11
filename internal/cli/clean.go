@@ -34,11 +34,16 @@ var cleanNow = time.Now
 // auditLogFreshWindow is how recently an audit log must have been written
 // for coi clean to treat it as live even when its lock is free: a monitor
 // started before the sidecar lock existed (coi v0.19.0) runs the old code -
-// plain O_APPEND, no lock - until its container stops, and it writes every
-// poll (seconds). A log written inside the window may still gain entries
-// from such a writer, so clean leaves it for a later pass; a stopped
-// container's log stops aging the moment its monitor exits.
+// plain O_APPEND, no lock - until its container stops, and the security
+// monitor writes every poll (seconds). A log written inside the window may
+// still gain entries from such a writer, so clean leaves it for a later
+// pass; a stopped container's log stops aging the moment its monitor exits.
 const auditLogFreshWindow = 10 * time.Minute
+
+// auditNFTLogFreshWindow is auditLogFreshWindow for a "-nft" log: the nft
+// monitor writes only when it sees a threat, so a quiet log says nothing
+// about whether a pre-lock monitor still holds it. A week of silence does.
+const auditNFTLogFreshWindow = 7 * 24 * time.Hour
 
 var cleanCmd = &cobra.Command{
 	Use:   "clean",
@@ -57,7 +62,8 @@ The default step also prunes the monitoring audit logs in
 audit_log_retention_days (default 30 days, 0 keeps everything) are removed
 and temp files left by a killed prune are swept. A log whose monitor daemon
 is still running (its lock is held) is skipped, also for containers outside
-this project. --dry-run only counts what would go.
+this project, and so is the log of any listed container that is not
+stopped. --dry-run only counts what would go.
 
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
@@ -168,7 +174,7 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 
 	if cleanStoppedStep {
 		retentionDays := config.IntVal(a.cfg.Monitoring.AuditLogRetentionDays)
-		pruned, err := pruneAuditLogs(retentionDays, cleanDryRun)
+		pruned, err := pruneAuditLogs(retentionDays, cleanDryRun, liveContainerNames(containers))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: audit log pruning failed: %v\n", err)
 		} else if pruned > 0 {
@@ -349,15 +355,41 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 	return names, kept
 }
 
+// liveContainerNames returns the names of the listed containers that are
+// not stopped (running, frozen, starting): their monitors may hold their
+// audit logs.
+func liveContainerNames(containers []ContainerInfo) map[string]bool {
+	live := make(map[string]bool)
+	for _, c := range containers {
+		if !container.StatusIsStopped(c.Status) {
+			live[c.Name] = true
+		}
+	}
+	return live
+}
+
+// auditLogContainer returns the container whose monitor writes the audit
+// log name: "<container>.jsonl" (security monitor) or
+// "<container>-nft.jsonl" (nft monitor); nft reports the latter.
+func auditLogContainer(name string) (containerName string, nft bool) {
+	base := strings.TrimSuffix(name, ".jsonl")
+	if c, ok := strings.CutSuffix(base, "-nft"); ok {
+		return c, true
+	}
+	return base, false
+}
+
 // pruneAuditLogs prunes entries older than retentionDays from the host-side
 // audit logs (~/.coi/audit/*.jsonl). A log whose lock is held is skipped: its
 // monitor daemon is appending to it and prunes it itself, and pruning a file
-// another process appends to would orphan those writes. The lock, not the
-// container listing, decides what is live: the listing is scoped to the
-// current [incus] project and prefix, while ~/.coi/audit holds the logs of
-// every project. retentionDays <= 0 keeps everything. dryRun counts without
-// rewriting. Returns the number of entries pruned.
-func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
+// another process appends to would orphan those writes. The listing is
+// scoped to the current [incus] project and prefix while ~/.coi/audit holds
+// the logs of every project, so the lock decides for the logs it does not
+// cover; a log of a container in live (see liveContainerNames) is skipped
+// too, which also covers a live monitor that predates the lock.
+// retentionDays <= 0 keeps everything. dryRun counts without rewriting.
+// Returns the number of entries pruned.
+func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, error) {
 	if retentionDays <= 0 {
 		return 0, nil
 	}
@@ -386,10 +418,18 @@ func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
+		containerName, nft := auditLogContainer(name)
+		if live[containerName] {
+			continue
+		}
 		// A live writer that predates the sidecar lock holds the log with
 		// plain O_APPEND and takes nothing: a fresh mtime says it may still
 		// append, so leave the log for a later pass.
-		if info, err := e.Info(); err == nil && cleanNow().Sub(info.ModTime()) < auditLogFreshWindow {
+		fresh := auditLogFreshWindow
+		if nft {
+			fresh = auditNFTLogFreshWindow
+		}
+		if info, err := e.Info(); err == nil && cleanNow().Sub(info.ModTime()) < fresh {
 			continue
 		}
 		// A dry run only counts, so when no sidecar exists it counts
