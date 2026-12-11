@@ -44,10 +44,6 @@ var auditLockNotice = 2 * time.Second
 // start. A package var so tests shorten it.
 var auditLockTimeout = 5 * time.Minute
 
-// auditLockNoticeOut receives lockAuditLog's waiting notice. A package var
-// so tests capture it.
-var auditLockNoticeOut io.Writer = os.Stderr
-
 // errAuditLogClosed reports a Prune on an AuditLog that was closed: its lock
 // is released, so the file may already belong to another process.
 var errAuditLogClosed = errors.New("audit log closed")
@@ -92,11 +88,13 @@ func TryLockAuditLog(path string) (*os.File, error) {
 
 // lockAuditLog waits for the log at path to be free: a session must not
 // start unmonitored because coi clean happened to be pruning its log. After
-// auditLockNotice it prints that it is waiting, and after auditLockTimeout
+// auditLockNotice it calls onWait (if set) once so the caller can say it is
+// waiting - this package never writes to the terminal itself (see
+// internal/sinkguard) - and after auditLockTimeout
 // (or when ctx ends) it gives up with an error, so a lock held by another
 // live monitor for the same container or a stuck process never hangs the
 // session start silently.
-func lockAuditLog(ctx context.Context, path string) (*os.File, error) {
+func lockAuditLog(ctx context.Context, path string, onWait func(path string)) (*os.File, error) {
 	start := time.Now()
 	noticed := false
 	for {
@@ -112,7 +110,9 @@ func lockAuditLog(ctx context.Context, path string) (*os.File, error) {
 			return nil, fmt.Errorf("%w (still held after %s: another monitor for this container, or a stuck coi process)", err, auditLockTimeout)
 		}
 		if !noticed && waited >= auditLockNotice {
-			fmt.Fprintf(auditLockNoticeOut, "[security] Waiting for audit log %s: another coi process holds it (coi clean pruning it, or another monitor)...\n", path)
+			if onWait != nil {
+				onWait(path)
+			}
 			noticed = true
 		}
 		select {
@@ -158,19 +158,20 @@ type AuditLog struct {
 // by another process (a running monitor or a prune) before opening it; see
 // NewAuditLogContext.
 func NewAuditLog(path string) (*AuditLog, error) {
-	return NewAuditLogContext(context.Background(), path)
+	return NewAuditLogContext(context.Background(), path, nil)
 }
 
 // NewAuditLogContext is NewAuditLog with a context that bounds the wait for
-// the log's lock (see lockAuditLog for the other bounds).
-func NewAuditLogContext(ctx context.Context, path string) (*AuditLog, error) {
+// the log's lock, and onWait (may be nil), called once if the wait drags on
+// (see lockAuditLog).
+func NewAuditLogContext(ctx context.Context, path string, onWait func(path string)) (*AuditLog, error) {
 	// Ensure directory exists
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create audit log directory: %w", err)
 	}
 
-	lockFile, err := lockAuditLog(ctx, path)
+	lockFile, err := lockAuditLog(ctx, path, onWait)
 	if err != nil {
 		return nil, err
 	}

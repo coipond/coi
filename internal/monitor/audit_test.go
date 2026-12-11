@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -653,13 +652,13 @@ func TestAuditLogLockWaitIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	var notice bytes.Buffer
-	savedNotice, savedTimeout, savedOut := auditLockNotice, auditLockTimeout, auditLockNoticeOut
-	auditLockNotice, auditLockTimeout, auditLockNoticeOut = 50*time.Millisecond, 400*time.Millisecond, &notice
-	t.Cleanup(func() { auditLockNotice, auditLockTimeout, auditLockNoticeOut = savedNotice, savedTimeout, savedOut })
+	savedNotice, savedTimeout := auditLockNotice, auditLockTimeout
+	auditLockNotice, auditLockTimeout = 50*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() { auditLockNotice, auditLockTimeout = savedNotice, savedTimeout })
 
+	var waits []string
 	start := time.Now()
-	a, err := NewAuditLog(path)
+	a, err := NewAuditLogContext(context.Background(), path, func(p string) { waits = append(waits, p) })
 	if err == nil {
 		a.Close()
 		t.Fatal("NewAuditLog took a lock another process holds")
@@ -670,8 +669,8 @@ func TestAuditLogLockWaitIsBounded(t *testing.T) {
 	if waited := time.Since(start); waited < 400*time.Millisecond || waited > 5*time.Second {
 		t.Errorf("gave up after %v, want about the 400ms timeout", waited)
 	}
-	if !strings.Contains(notice.String(), "Waiting for audit log "+path) {
-		t.Errorf("no waiting notice; got %q", notice.String())
+	if len(waits) != 1 || waits[0] != path {
+		t.Errorf("onWait calls: got %q, want exactly one for %s", waits, path)
 	}
 }
 
@@ -687,7 +686,7 @@ func TestAuditLogLockWaitEndsWithContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	a, err := NewAuditLogContext(ctx, path)
+	a, err := NewAuditLogContext(ctx, path, nil)
 	if err == nil {
 		a.Close()
 		t.Fatal("NewAuditLogContext took a lock another process holds")

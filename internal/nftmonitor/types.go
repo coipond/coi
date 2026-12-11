@@ -45,7 +45,9 @@ type Config struct {
 	// AuditLogRetentionDays prunes audit entries older than this many days
 	// when the daemon starts and daily after ([monitoring]
 	// audit_log_retention_days); 0 keeps everything.
-	AuditLogRetentionDays  int
+	AuditLogRetentionDays int
+	// OnAuditLockWait: see monitor.DaemonConfig.OnAuditLockWait.
+	OnAuditLockWait        func(path string)
 	RateLimitPerSecond     int
 	DNSQueryThreshold      int
 	RejectedBurstThreshold int // distinct rejected destinations that make a HIGH ([monitoring] rejected_burst_threshold; 0 = default)

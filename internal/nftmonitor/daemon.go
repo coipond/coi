@@ -35,7 +35,7 @@ type Daemon struct {
 // monitor's). Pruning stops when ctx ends. Separate from StartDaemon so it
 // is testable without nftables.
 func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
-	auditLog, err := monitor.NewAuditLogContext(ctx, cfg.AuditLogPath)
+	auditLog, err := monitor.NewAuditLogContext(ctx, cfg.AuditLogPath, cfg.OnAuditLockWait)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
 	}

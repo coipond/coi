@@ -944,6 +944,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		// the responder's kill-path cleanup warnings (which are self-describing).
 		log.Errorf("[monitor] error: %v", err)
 	}
+	daemonCfg.OnAuditLockWait = printAuditLockWait
 	daemonCfg.OnAction = func(action, message string) {
 		// Record the security action durably in the session log, and surface
 		// it on the terminal. OnAction fires ONLY on auto-pause/kill — both of
@@ -965,6 +966,13 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	*daemon = d
 	fmt.Fprintf(os.Stderr, "[security] Process/filesystem monitoring started (audit log: %s)\n", auditLogPath)
 	return nil
+}
+
+// printAuditLockWait says a monitor's start is waiting for its audit log's
+// lock. It fires in the start-monitoring phase, before the session attaches,
+// like the "monitoring started" lines, so stderr is safe.
+func printAuditLockWait(path string) {
+	fmt.Fprintf(os.Stderr, "[security] Waiting for audit log %s: another coi process holds it (coi clean pruning it, or another monitor)...\n", path)
 }
 
 // monitorDaemonConfig builds the security monitor's config from cfg, without
@@ -1049,6 +1057,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	nftCfg.OnError = func(err error) {
 		log.Errorf("[nft] error: %v", err)
 	}
+	nftCfg.OnAuditLockWait = printAuditLockWait
 
 	// Start daemon
 	d, err := nftmonitor.StartDaemon(ctx, nftCfg)

@@ -29,7 +29,7 @@ type Daemon struct {
 // StartDaemon creates and starts a security monitor
 func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	// Create audit log
-	auditLog, err := NewAuditLogContext(ctx, cfg.AuditLogPath)
+	auditLog, err := NewAuditLogContext(ctx, cfg.AuditLogPath, cfg.OnAuditLockWait)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
 	}

@@ -242,8 +242,12 @@ type DaemonConfig struct {
 	// when the daemon starts and daily after ([monitoring]
 	// audit_log_retention_days); 0 keeps everything.
 	AuditLogRetentionDays int
-	AllowedCIDRs          []string // CIDR ranges for allowed networks (static snapshot / fallback)
-	AllowedDomains        []string // Domains from network allowlist
+	// OnAuditLockWait, if set, is called once when opening the audit log
+	// has waited a while for its lock (coi clean pruning it, or another
+	// monitor holding it), so the caller can say the start is waiting.
+	OnAuditLockWait func(path string)
+	AllowedCIDRs    []string // CIDR ranges for allowed networks (static snapshot / fallback)
+	AllowedDomains  []string // Domains from network allowlist
 	// NetworkMode is the container's [network] mode. Open mode allows LAN
 	// traffic, so private destinations are not flagged there.
 	NetworkMode config.NetworkMode
