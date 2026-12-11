@@ -225,8 +225,9 @@ Examples:
 		network.SetSudoAllowed(app.cfg.Network.SudoAllowed())
 
 		// Persistence is config-driven ([container] persistent, settable per
-		// profile) — the former --persistent flag was removed.
-		app.persistent = config.BoolVal(app.cfg.Container.Persistent)
+		// profile) — the former --persistent flag was removed. delete_protection
+		// implies persistent when persistent is unset.
+		app.persistent = app.cfg.Container.IsPersistentEnabled()
 
 		return nil
 	},

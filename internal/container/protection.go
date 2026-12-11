@@ -1,0 +1,30 @@
+package container
+
+import (
+	"context"
+	"fmt"
+)
+
+// ProtectionDeleteConfigKey is Incus' own delete-protection key. coi sets it
+// on delete-protected containers so a delete from outside coi (`incus
+// delete`, an orchestrator) is refused by Incus itself. Incus enforces it
+// only at delete time — `incus delete --force` stops the instance before it
+// refuses — so coi pre-checks this key before its own stop-then-delete paths
+// (see DeleteProtected).
+const ProtectionDeleteConfigKey = "security.protection.delete"
+
+// DeleteProtected reports whether the container is protected from deletion,
+// read from the expanded config so a key set through an Incus profile counts
+// too. A failed lookup reports false: Incus still refuses the delete itself,
+// so callers keep their normal path when this cannot answer.
+func DeleteProtected(ctx context.Context, containerName string) bool {
+	v, err := ConfigGetExpanded(ctx, containerName, ProtectionDeleteConfigKey)
+	return err == nil && v == "true"
+}
+
+// DeleteProtectedRefusal is the one message every coi delete path prints
+// when it refuses to delete a protected container; it names the override
+// command.
+func DeleteProtectedRefusal(containerName string) string {
+	return fmt.Sprintf("container %s is delete-protected ([container] delete_protection); not deleted. To delete it: coi container unprotect %s, then run the command again.", containerName, containerName)
+}

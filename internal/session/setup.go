@@ -81,6 +81,7 @@ type SetupOptions struct {
 	Image                 string
 	StoragePool           string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
 	Persistent            bool     // Keep container between sessions (don't delete on cleanup)
+	DeleteProtection      bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
 	FreshToolMemory       bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
 	Skills                []string // [tool] skills: host skill folders copied into the tool's skills dir
 	ResumeFromID          string
@@ -659,6 +660,11 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 	args = append(args, "-c", container.ManagedConfigKey+"=true",
 		"-c", container.ImageAliasConfigKey+"="+image,
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
+	if opts.DeleteProtection {
+		args = append(args,
+			"-c", container.ProtectionDeleteConfigKey+"=true",
+			"-c", DeleteProtectionConfigKey+"=true")
+	}
 	if opts.WorkspacePath != "" {
 		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
 	}

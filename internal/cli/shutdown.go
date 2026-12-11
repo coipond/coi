@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -125,6 +126,14 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 
 		// Clean up nft rules BEFORE deleting container
 		cleanupContainerFirewall(name, containerIP)
+
+		// A delete-protected container is stopped and kept (see coi kill): the
+		// graceful stop is the shutdown that was asked for; it counts.
+		if container.DeleteProtected(context.Background(), name) {
+			shutdown++
+			fmt.Printf("  stopped, kept (delete-protected)\n")
+			continue
+		}
 
 		// Delete container (may already be gone if ephemeral or cleaned by shell process)
 		if err := mgr.Delete(true); err != nil {

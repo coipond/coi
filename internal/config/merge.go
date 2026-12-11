@@ -485,6 +485,7 @@ func mergeContainerInto(dst *ContainerConfig, src *ContainerConfig) {
 	mergeScalar(&dst.SessionName, src.SessionName)
 	mergePtr(&dst.Docker, src.Docker)
 	mergePtr(&dst.KeepOnFailedSave, src.KeepOnFailedSave)
+	mergePtr(&dst.DeleteProtection, src.DeleteProtection)
 	mergeBuildInto(&dst.Build, &src.Build)
 }
 

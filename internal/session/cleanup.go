@@ -425,6 +425,10 @@ func Cleanup(opts CleanupOptions) error {
 					}
 				}
 				opts.Logger(fmt.Sprintf("Container kept (stopped) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", saveErr, opts.SessionID, opts.ContainerName))
+			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
+				// Protected: keep it and name the override — deleting here
+				// would stop the refusal short in Incus and report a failure.
+				opts.Logger(container.DeleteProtectedRefusal(opts.ContainerName))
 			} else {
 				// Container stopped (user ran 'sudo poweroff') - delete it.
 				opts.Logger("Container was stopped, removing...")

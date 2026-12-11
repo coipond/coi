@@ -18,6 +18,12 @@ const WorkspaceConfigKey = "user.coi.workspace"
 // sessions.
 const PersistentConfigKey = "user.coi.persistent"
 
+// DeleteProtectionConfigKey marks a container protected from deletion by
+// coi's [container] delete_protection ("true"), alongside Incus' own
+// security.protection.delete. The coi marker tells protected containers set
+// by coi from ones protected by hand, and `coi list` shows it.
+const DeleteProtectionConfigKey = "user.coi.delete_protection"
+
 // 5. Create and configure the container (unless reusing), and set/update
 // alias, workspace and persistence metadata for running-container lookup.
 func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error) {
@@ -50,6 +56,19 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 	if st.skipLaunch {
 		if _, err := container.ConfigSetIfChanged(context.Background(), st.result.ContainerName, PersistentConfigKey, strconv.FormatBool(st.opts.Persistent)); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to set persistence metadata: %v", err))
+		}
+		// Reconcile only turns protection ON: a config edit back to false must
+		// never silently unprotect an existing container, so the note names the
+		// override command instead of clearing the keys.
+		if st.opts.DeleteProtection {
+			if _, err := container.ConfigSetIfChanged(context.Background(), st.result.ContainerName, container.ProtectionDeleteConfigKey, "true"); err != nil {
+				st.opts.Logger(fmt.Sprintf("Warning: Failed to set delete protection: %v", err))
+			}
+			if _, err := container.ConfigSetIfChanged(context.Background(), st.result.ContainerName, DeleteProtectionConfigKey, "true"); err != nil {
+				st.opts.Logger(fmt.Sprintf("Warning: Failed to set delete protection metadata: %v", err))
+			}
+		} else if container.DeleteProtected(context.Background(), st.result.ContainerName) {
+			st.opts.Logger(fmt.Sprintf("Note: %s is delete-protected; config changes never remove it. To delete it: coi container unprotect %s", st.result.ContainerName, st.result.ContainerName))
 		}
 		if err := container.ClearStateReason(context.Background(), st.result.ContainerName); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to clear the stop reason: %v", err))

@@ -254,18 +254,20 @@ func TestOverlayWorkspaceConfig_BadConfigExitsConfig(t *testing.T) {
 }
 
 func TestResumePersistence(t *testing.T) {
-	tr, fa := true, false
+	tr, fa, dp := true, false, true
 	cases := []struct {
 		name     string
-		cfg      *bool
+		cfg      config.ContainerConfig
 		metadata bool
 		want     bool
 	}{
-		{"unset config inherits metadata true", nil, true, true},
-		{"unset config inherits metadata false", nil, false, false},
-		{"explicit true converts ephemeral session", &tr, false, true},
-		{"explicit false converts persistent session", &fa, true, false},
-		{"explicit matches metadata", &tr, true, true},
+		{"unset config inherits metadata true", config.ContainerConfig{}, true, true},
+		{"unset config inherits metadata false", config.ContainerConfig{}, false, false},
+		{"explicit true converts ephemeral session", config.ContainerConfig{Persistent: &tr}, false, true},
+		{"explicit false converts persistent session", config.ContainerConfig{Persistent: &fa}, true, false},
+		{"explicit matches metadata", config.ContainerConfig{Persistent: &tr}, true, true},
+		{"delete_protection implies persistent over metadata", config.ContainerConfig{DeleteProtection: &dp}, false, true},
+		{"explicit false wins over delete_protection", config.ContainerConfig{Persistent: &fa, DeleteProtection: &dp}, true, false},
 	}
 	for _, c := range cases {
 		if got := resumePersistence(c.cfg, c.metadata); got != c.want {

@@ -290,6 +290,12 @@ var containerDeleteCmd = &cobra.Command{
 
 		mgr := container.NewManager(name)
 
+		// Refuse before touching anything: a protected container is deleted
+		// only after `coi container unprotect`.
+		if container.DeleteProtected(cmd.Context(), name) {
+			return errors.New(container.DeleteProtectedRefusal(name))
+		}
+
 		// Get container IP BEFORE deleting (needed for nft cleanup)
 		_, containerIP, _ := stateAndFirewallIP(mgr)
 
@@ -678,6 +684,8 @@ func init() {
 	containerCmd.AddCommand(containerStartCmd)
 	containerCmd.AddCommand(containerStopCmd)
 	containerCmd.AddCommand(containerDeleteCmd)
+	containerCmd.AddCommand(containerProtectCmd)
+	containerCmd.AddCommand(containerUnprotectCmd)
 	containerCmd.AddCommand(containerExecCmd)
 	containerCmd.AddCommand(containerExistsCmd)
 	containerCmd.AddCommand(containerRunningCmd)

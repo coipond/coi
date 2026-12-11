@@ -273,11 +273,11 @@ func (a *App) cleanRetention(cmd *cobra.Command) config.CleanConfig {
 func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration, limit string) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
 
-	stoppedContainers, keptPersistent := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
+	stoppedContainers, keptPersistent, keptProtected := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
 
 	if len(stoppedContainers) == 0 {
 		switch {
-		case keptPersistent > 0:
+		case keptPersistent > 0 || keptProtected > 0:
 			fmt.Println("  (no stopped containers to delete)")
 		case olderThan > 0:
 			fmt.Printf("  (no stopped containers last used more than %s ago)\n", limit)
@@ -285,6 +285,7 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 			fmt.Println("  (no stopped containers found)")
 		}
 		printKeptPersistent(keptPersistent, "stopped persistent container(s)")
+		printKeptProtected(keptProtected)
 		return 0, false, nil
 	}
 
@@ -297,6 +298,7 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 		}
 	}
 	printKeptPersistent(keptPersistent, "stopped persistent container(s)")
+	printKeptProtected(keptProtected)
 
 	if cleanDryRun {
 		return 0, false, nil
@@ -333,17 +335,23 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 }
 
 // stoppedContainerNames returns the stopped containers whose LastUsed is more
-// than olderThan before now (olderThan 0: every stopped container), and how
-// many of those it left out because persistent marks them and
-// includePersistent is false.
-func stoppedContainerNames(containers []ContainerInfo, persistent map[string]bool, includePersistent bool, olderThan time.Duration, now time.Time) ([]string, int) {
+// than olderThan before now (olderThan 0: every stopped container), how many
+// of those it left out because persistent marks them and includePersistent is
+// false, and how many delete-protected ones it left out (protection is never
+// a flag away — only `coi container unprotect` removes it).
+func stoppedContainerNames(containers []ContainerInfo, persistent map[string]bool, includePersistent bool, olderThan time.Duration, now time.Time) ([]string, int, int) {
 	names := []string{}
 	kept := 0
+	keptProtected := 0
 	for _, c := range containers {
 		if !container.StatusIsStopped(c.Status) {
 			continue
 		}
 		if olderThan > 0 && (c.LastUsed.IsZero() || now.Sub(c.LastUsed) <= olderThan) {
+			continue
+		}
+		if c.Protected {
+			keptProtected++
 			continue
 		}
 		if persistent[c.Name] && !includePersistent {
@@ -352,7 +360,7 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 		}
 		names = append(names, c.Name)
 	}
-	return names, kept
+	return names, kept, keptProtected
 }
 
 // liveContainerNames returns the names of the listed containers that are
@@ -463,6 +471,14 @@ func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, 
 func printKeptPersistent(kept int, what string) {
 	if kept > 0 {
 		fmt.Printf("Kept %d %s; add --include-persistent to delete them.\n", kept, what)
+	}
+}
+
+// printKeptProtected says how many delete-protected containers coi clean kept:
+// no clean flag overrides protection, only `coi container unprotect` does.
+func printKeptProtected(kept int) {
+	if kept > 0 {
+		fmt.Printf("Kept %d delete-protected container(s); to delete them: coi container unprotect <name>, then run coi clean again.\n", kept)
 	}
 }
 
@@ -708,6 +724,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 	var plans []poolPlan
 	kept := 0
+	protected := 0
 
 	for _, p := range pools {
 		// Skip pools the user's loaded config references.
@@ -727,6 +744,10 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 			if !strings.HasPrefix(c.Name, prefix) {
 				continue
 			}
+			if c.Protected {
+				protected++
+				continue
+			}
 			if persistent[c.Name] && !cleanIncludePersistent {
 				kept++
 				continue
@@ -741,12 +762,13 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 
 	if len(plans) == 0 {
-		if kept > 0 {
+		if kept > 0 || protected > 0 {
 			fmt.Println("  (no Coi containers to delete in unreferenced pools)")
 		} else {
 			fmt.Println("  (no unreferenced pools contain Coi containers)")
 		}
 		printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
+		printKeptProtected(protected)
 		return 0, false, nil
 	}
 
@@ -770,6 +792,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 		fmt.Println()
 	}
 	printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
+	printKeptProtected(protected)
 
 	if cleanDryRun {
 		return 0, false, nil
@@ -852,6 +875,9 @@ func incusDefaultPool() string {
 type containerWithPool struct {
 	Name string
 	Pool string
+	// Protected is Incus' expanded security.protection.delete: --pools must
+	// skip these before the stop, not just before the delete.
+	Protected bool
 }
 
 // listAllContainersWithPool lists every container known to Incus along with
@@ -872,9 +898,12 @@ func listAllContainersWithPool() ([]containerWithPool, error) {
 		if name == "" {
 			continue
 		}
+		config, _ := c["config"].(map[string]interface{})
+		protected, _ := config[container.ProtectionDeleteConfigKey].(string)
 		result = append(result, containerWithPool{
-			Name: name,
-			Pool: extractRootPool(c),
+			Name:      name,
+			Pool:      extractRootPool(c),
+			Protected: protected == "true",
 		})
 	}
 	return result, nil

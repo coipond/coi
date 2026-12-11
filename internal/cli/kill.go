@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -151,6 +152,15 @@ func killCommand(cmd *cobra.Command, args []string) error {
 		// Clean up nft rules BEFORE deleting container
 		// This ensures we remove any rules that were created for this container
 		cleanupContainerFirewall(name, containerIP)
+
+		// A delete-protected container is stopped and kept: killing is the
+		// request to end the agent now, and the stop does that; the delete is
+		// what protection refuses. It counts as killed — the kill succeeded.
+		if container.DeleteProtected(context.Background(), name) {
+			killed++
+			fmt.Printf("  stopped, kept (delete-protected)\n")
+			continue
+		}
 
 		// Delete container.
 		//

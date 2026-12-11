@@ -142,7 +142,10 @@ type ContainerInfo struct {
 	Workspace     string
 	Persistent    bool
 	PersistentSet bool
-	Managed       bool
+	// Protected is Incus' expanded security.protection.delete — a container
+	// coi (or a profile) keeps against deletion.
+	Protected bool
+	Managed   bool
 	// Ports are the container's published host ports (its coi-port-* proxy
 	// devices), parsed from the same expanded_devices JSON — no extra Incus
 	// calls. Identity-mapped pool ports render as the bare number ("23410"),
@@ -216,6 +219,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		containerAlias, _ := config["user.coi.alias"].(string) // Alias metadata
 		workspace, _ := config[session.WorkspaceConfigKey].(string)
 		persistentKey, persistentSet := config[session.PersistentConfigKey].(string)
+		deleteProtected, _ := config[container.ProtectionDeleteConfigKey].(string)
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)
@@ -256,6 +260,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			Workspace:     workspace,
 			Persistent:    persistentKey == "true",
 			PersistentSet: persistentSet,
+			Protected:     deleteProtected == "true",
 			Managed:       managed != "",
 			BaseImage:     baseImage,
 			ImageAlias:    imageAlias,
@@ -591,18 +596,19 @@ func outputJSON(containers []ContainerInfo, sessions []SessionInfo,
 	enrichedContainers := make([]map[string]interface{}, 0, len(containers))
 	for _, c := range containers {
 		item := map[string]interface{}{
-			"name":            c.Name,
-			"status":          c.Status,
-			"created_at":      c.CreatedAt,
-			"image":           c.Image,
-			"image_outdated":  c.ImageOutdated,
-			"persistent":      persistent[c.Name],
-			"ipv4":            c.IPv4,
-			"pool":            c.Pool,
-			"alias":           c.Alias,
-			"published_ports": append([]string{}, c.Ports...), // non-nil: stable JSON shape ([] not null)
-			"state_reason":    c.StateReason,
-			"state_reason_at": c.StateReasonAt,
+			"name":             c.Name,
+			"status":           c.Status,
+			"created_at":       c.CreatedAt,
+			"image":            c.Image,
+			"image_outdated":   c.ImageOutdated,
+			"persistent":       persistent[c.Name],
+			"delete_protected": c.Protected,
+			"ipv4":             c.IPv4,
+			"pool":             c.Pool,
+			"alias":            c.Alias,
+			"published_ports":  append([]string{}, c.Ports...), // non-nil: stable JSON shape ([] not null)
+			"state_reason":     c.StateReason,
+			"state_reason_at":  c.StateReasonAt,
 		}
 		if ws, ok := workspaces[c.Name]; ok {
 			item["workspace"] = ws
@@ -659,11 +665,14 @@ func outputText(containers []ContainerInfo, sessions []SessionInfo,
 			if c.Alias != "" {
 				nameDisplay = fmt.Sprintf("%s (%s)", c.Name, c.Alias)
 			}
+			mode := "ephemeral"
 			if persistent[c.Name] {
-				fmt.Printf("  %s (persistent)\n", nameDisplay)
-			} else {
-				fmt.Printf("  %s (ephemeral)\n", nameDisplay)
+				mode = "persistent"
 			}
+			if c.Protected {
+				mode += ", delete-protected"
+			}
+			fmt.Printf("  %s (%s)\n", nameDisplay, mode)
 			fmt.Printf("    Status: %s\n", c.Status)
 			if c.IPv4 != "" {
 				fmt.Printf("    IPv4: %s\n", c.IPv4)
