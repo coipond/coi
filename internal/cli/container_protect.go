@@ -65,18 +65,15 @@ func setDeleteProtection(cmd *cobra.Command, name string, on bool) error {
 		if !session.ContainerMarkedPersistent(name) {
 			fmt.Fprintf(os.Stderr, "Note: %s is not marked persistent; protection is meant for persistent containers (Incus deletes an ephemeral one on stop regardless). Consider 'coi persist %s' first.\n", name, name)
 		}
-		if _, err := container.ConfigSetIfChanged(ctx, name, container.ProtectionDeleteConfigKey, "true"); err != nil {
-			return fmt.Errorf("failed to set %s: %w", container.ProtectionDeleteConfigKey, err)
-		}
-		if _, err := container.ConfigSetIfChanged(ctx, name, session.DeleteProtectionConfigKey, "true"); err != nil {
-			return fmt.Errorf("failed to set %s: %w", session.DeleteProtectionConfigKey, err)
+		if err := session.SetDeleteProtection(ctx, name); err != nil {
+			return fmt.Errorf("failed to set delete protection on %s: %w", name, err)
 		}
 		fmt.Printf("Delete protection enabled on %s: coi kill, shutdown, clean and container delete now keep it\n", name)
 		return nil
 	}
 
-	if err := container.ConfigUnsetIfSet(ctx, name, container.ProtectionDeleteConfigKey); err != nil {
-		return fmt.Errorf("failed to clear %s: %w", container.ProtectionDeleteConfigKey, err)
+	if err := container.ConfigUnsetIfSet(ctx, name, container.IncusDeleteProtectionConfigKey); err != nil {
+		return fmt.Errorf("failed to clear %s: %w", container.IncusDeleteProtectionConfigKey, err)
 	}
 	if err := container.ConfigUnsetIfSet(ctx, name, session.DeleteProtectionConfigKey); err != nil {
 		return fmt.Errorf("failed to clear %s: %w", session.DeleteProtectionConfigKey, err)

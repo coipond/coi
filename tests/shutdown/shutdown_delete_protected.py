@@ -2,7 +2,7 @@
 Test for coi shutdown - stops and keeps a delete-protected container.
 
 Tests that:
-1. Launch a container and enable delete protection
+1. Launch a container and protect it with coi container protect
 2. coi shutdown stops it gracefully and keeps it
 3. Cleanup: unprotect, then coi shutdown deletes the kept container
 """
@@ -21,7 +21,7 @@ def test_shutdown_delete_protected(coi_binary, cleanup_containers, workspace_dir
     Test that coi shutdown stops a delete-protected container and keeps it.
 
     Flow:
-    1. Launch a container and set security.protection.delete
+    1. Launch a container and protect it with coi container protect
     2. coi shutdown stops it and keeps it (exit 0, kept message)
     3. unprotect, then coi shutdown deletes the stopped container
     """
@@ -38,19 +38,12 @@ def test_shutdown_delete_protected(coi_binary, cleanup_containers, workspace_dir
     assert wait_for_incus_status(container_name, "RUNNING", timeout=60) == "RUNNING"
 
     result = subprocess.run(
-        [
-            "incus",
-            "config",
-            "set",
-            container_name,
-            "security.protection.delete=true",
-            "user.coi.delete_protection=true",
-        ],
+        [coi_binary, "container", "protect", container_name],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
-    assert result.returncode == 0, f"Setting protection should succeed. stderr: {result.stderr}"
+    assert result.returncode == 0, f"protect should succeed. stderr: {result.stderr}"
 
     # === Phase 2: shutdown stops and keeps ===
     result = subprocess.run(

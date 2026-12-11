@@ -478,7 +478,7 @@ func printKeptPersistent(kept int, what string) {
 // no clean flag overrides protection, only `coi container unprotect` does.
 func printKeptProtected(kept int) {
 	if kept > 0 {
-		fmt.Printf("Kept %d delete-protected container(s); to delete them: coi container unprotect <name>, then run coi clean again.\n", kept)
+		fmt.Printf("Kept %d delete-protected container(s); to delete them: %s, then run coi clean again.\n", kept, container.UnprotectRemedy("<name>"))
 	}
 }
 
@@ -899,7 +899,7 @@ func listAllContainersWithPool() ([]containerWithPool, error) {
 			continue
 		}
 		expanded, _ := c["expanded_config"].(map[string]interface{})
-		protected, _ := expanded[container.ProtectionDeleteConfigKey].(string)
+		protected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		result = append(result, containerWithPool{
 			Name:      name,
 			Pool:      extractRootPool(c),

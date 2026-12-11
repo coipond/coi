@@ -2,9 +2,10 @@
 Test for coi clean - keeps a delete-protected stopped container.
 
 Tests that:
-1. Launch a container, enable delete protection and stop it
-2. coi clean --force and coi clean --all --force skip it and print the kept note
-3. Cleanup: unprotect and delete
+1. Launch a container, protect it with coi container protect, and stop it
+2. coi clean --force skips it and prints the kept note
+3. coi clean --all --force skips it too: no clean flag overrides protection
+4. Cleanup: unprotect and delete
 """
 
 import subprocess
@@ -22,9 +23,10 @@ def test_clean_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     Test that coi clean skips a delete-protected stopped container.
 
     Flow:
-    1. Launch a container, set security.protection.delete, stop it
+    1. Launch a container, protect it with coi container protect, stop it
     2. coi clean --force keeps it and prints the kept note
-    3. unprotect and delete for cleanup
+    3. coi clean --all --force keeps it too
+    4. unprotect and delete for cleanup
     """
     container_name = calculate_container_name(workspace_dir, 1)
 
@@ -39,19 +41,12 @@ def test_clean_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     assert wait_for_incus_status(container_name, "RUNNING", timeout=60) == "RUNNING"
 
     result = subprocess.run(
-        [
-            "incus",
-            "config",
-            "set",
-            container_name,
-            "security.protection.delete=true",
-            "user.coi.delete_protection=true",
-        ],
+        [coi_binary, "container", "protect", container_name],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
-    assert result.returncode == 0, f"Setting protection should succeed. stderr: {result.stderr}"
+    assert result.returncode == 0, f"protect should succeed. stderr: {result.stderr}"
 
     result = subprocess.run(
         ["incus", "stop", container_name],
@@ -78,7 +73,7 @@ def test_clean_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     )
     assert incus_status(container_name) == "STOPPED", "The protected container must still exist"
 
-    # === Phase 2b: --all --force keeps it too: no clean flag overrides
+    # === Phase 3: --all --force keeps it too: no clean flag overrides
     # protection, only coi container unprotect does ===
     result = subprocess.run(
         [coi_binary, "clean", "--all", "--force"],
@@ -94,7 +89,7 @@ def test_clean_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     )
     assert incus_status(container_name) == "STOPPED", "The protected container must still exist"
 
-    # === Phase 3: unprotect and delete (cleanup) ===
+    # === Phase 4: unprotect and delete (cleanup) ===
     result = subprocess.run(
         [coi_binary, "container", "unprotect", container_name],
         capture_output=True,

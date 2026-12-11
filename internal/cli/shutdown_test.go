@@ -136,9 +136,6 @@ func TestShutdown_ProtectedStoppedKept(t *testing.T) {
 	}
 }
 
-// A frozen container is not Running, but its processes are only suspended:
-// the shutdown must force-stop it (a graceful stop cannot reach them) before
-// reporting it stopped and kept.
 func TestShutdown_FrozenProtectedIsStoppedAndKept(t *testing.T) {
 	logPath := fakeDeleteIncus(t, protectionGet+frozenCSV, "coi-abc12345-1")
 	out := captureOutput(t, &os.Stdout, func() {

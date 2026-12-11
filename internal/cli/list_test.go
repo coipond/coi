@@ -292,9 +292,6 @@ func TestListSavedSessions_JSONShowsProvenance(t *testing.T) {
 	}
 }
 
-// The protection marker is read from the EXPANDED config, so a key set
-// through an Incus profile counts too; instance-local config without the key
-// does not mark a container protected.
 func TestListActiveContainers_ProtectedFromExpandedConfig(t *testing.T) {
 	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '[`+
 		`{"name":"coi-a-1","status":"Running","expanded_config":{"security.protection.delete":"true"}},`+

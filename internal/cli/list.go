@@ -223,7 +223,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		// through an Incus profile counts too; the other keys are coi's own and
 		// always instance-local.
 		expanded, _ := c["expanded_config"].(map[string]interface{})
-		deleteProtected, _ := expanded[container.ProtectionDeleteConfigKey].(string)
+		deleteProtected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)

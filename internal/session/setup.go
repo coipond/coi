@@ -662,7 +662,7 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
 	if opts.DeleteProtection {
 		args = append(args,
-			"-c", container.ProtectionDeleteConfigKey+"=true",
+			"-c", container.IncusDeleteProtectionConfigKey+"=true",
 			"-c", DeleteProtectionConfigKey+"=true")
 	}
 	if opts.WorkspacePath != "" {

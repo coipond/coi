@@ -299,7 +299,7 @@ func (r *Responder) killContainer(ctx context.Context) error {
 		// otherwise carry its keys over (incus copy keeps instance config) and
 		// pruneForensicCopies could never delete the copy.
 		if _, err := container.IncusOutputContext(ctx, "copy", r.containerName, name,
-			"-c", container.ProtectionDeleteConfigKey+"=false",
+			"-c", container.IncusDeleteProtectionConfigKey+"=false",
 			"-c", session.DeleteProtectionConfigKey+"=false"); err != nil {
 			r.reportError(fmt.Errorf("failed to create forensic copy (continuing with kill): %w", err))
 		} else {
@@ -328,7 +328,7 @@ func (r *Responder) killContainer(ctx context.Context) error {
 			// Stopped but kept: the threat is neutralized, so mark the action
 			// done and report the kept container instead of a kill failure.
 			if r.onAction != nil {
-				r.onAction("stopped", fmt.Sprintf("Container %s STOPPED, not deleted because it is delete-protected, due to critical security threat. To delete it: coi container unprotect %s", r.containerName, r.containerName))
+				r.onAction("stopped", fmt.Sprintf("Container %s STOPPED, not deleted because it is delete-protected, due to critical security threat. To delete it: %s", r.containerName, container.UnprotectRemedy(r.containerName)))
 			}
 			r.mu.Lock()
 			r.killed = true

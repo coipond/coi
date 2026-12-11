@@ -99,9 +99,6 @@ func TestCleanup_KeepOnFailedSaveDeletesWithoutSaveError(t *testing.T) {
 	}
 }
 
-// A stopped protected container whose session ends is kept and the refusal
-// names the override — deleting it here would only get Incus' refusal back
-// as a cleanup failure.
 func TestCleanup_ProtectedStoppedKept(t *testing.T) {
 	name := "coi-prot-keep-1"
 	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", `  *"config get --expanded `+name+` security.protection.delete"*) echo true ;;

@@ -86,8 +86,6 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 			want:       nil,
 		},
 		{
-			// Reconcile only turns protection ON: config false never unprotects,
-			// it notes the override instead.
 			name:       "config off keeps protection",
 			container:  "dpp-off",
 			configYAML: "config:\n  user.coi.persistent: \"true\"\n  security.protection.delete: \"true\"\ndevices: {}\n",
@@ -123,8 +121,6 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 	}
 }
 
-// Delete protection outlives config edits — only `coi container unprotect`
-// removes it — so a stopped protected container is never deleted as a leftover.
 func TestPhaseReconcileExisting_ProtectedLeftoverRefused(t *testing.T) {
 	name := "dpp-leftover"
 	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", `  *"config get --expanded `+name+` security.protection.delete"*) echo true ;;

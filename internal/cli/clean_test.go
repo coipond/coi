@@ -929,8 +929,6 @@ const cleanPoolsProtectedIncusCases = `  *"storage list"*) echo '[{"name":"defau
 	`]' ;;
 `
 
-// --pools must skip a protected container BEFORE the stop: force-stopping it
-// first would leave Incus refusing the delete with the container stopped.
 func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
 	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsProtectedIncusCases)
 	setupProfilesHome(t, nil, noSudoConfig)

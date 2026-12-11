@@ -200,10 +200,6 @@ func TestResponder_CriticalProtectedDeleteReportsStoppedKept(t *testing.T) {
 	}
 }
 
-// The KILLED notice must go out BEFORE the delete: the process hosting the
-// monitor (the attached coi shell, or the supervisor that exits as soon as
-// the container reads Stopped) can be torn down the moment the stop lands,
-// and a notice sent after the delete would never reach the session log.
 func TestResponder_KilledNoticeSentBeforeTheDelete(t *testing.T) {
 	logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,false"))
 	r := NewResponder("c1", true, true, nil, nil)

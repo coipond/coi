@@ -502,8 +502,6 @@ func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
 	}
 }
 
-// Delete protection outlives config edits — only `coi container unprotect`
-// removes it — so coi run never force-deletes a protected leftover.
 func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
 	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
   *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;

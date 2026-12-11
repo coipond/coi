@@ -290,8 +290,6 @@ var containerDeleteCmd = &cobra.Command{
 
 		mgr := container.NewManager(name)
 
-		// Refuse before touching anything: a protected container is deleted
-		// only after `coi container unprotect`.
 		if container.DeleteProtected(cmd.Context(), name) {
 			return errors.New(container.DeleteProtectedRefusal(name))
 		}

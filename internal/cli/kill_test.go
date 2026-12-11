@@ -194,8 +194,6 @@ func callsMatching(t *testing.T, logPath, sub string) []string {
 const frozenCSV = `  *"^coi-abc12345-1\$ --format=csv --columns=ns4"*) echo 'coi-abc12345-1,FROZEN,' ;;
 `
 
-// A frozen container is not Running, but its processes are only suspended:
-// the kill must force-stop it before reporting it stopped and kept.
 func TestKill_FrozenProtectedIsStoppedAndKept(t *testing.T) {
 	logPath := fakeDeleteIncus(t, protectionGet+frozenCSV, "coi-abc12345-1")
 	out := captureOutput(t, &os.Stdout, func() {

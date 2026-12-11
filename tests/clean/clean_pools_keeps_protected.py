@@ -1,10 +1,15 @@
 """
-Test that `coi clean --pools --force` skips a delete-protected container.
+Test for coi clean --pools - keeps a delete-protected container.
 
 A RUNNING protected container in an unreferenced pool must be left alone
 entirely: the protection check happens before the stop, so the container is
-neither stopped nor deleted. `clean_pools_removes_unreferenced.py` covers the
+neither stopped nor deleted. clean_pools_removes_unreferenced.py covers the
 unprotected case in the same code path.
+
+Tests that:
+1. A RUNNING container in an unreferenced pool is protected with coi container protect
+2. coi clean --pools --force succeeds and reports the kept container
+3. The container is untouched: still RUNNING, still protected
 """
 
 import os
@@ -13,6 +18,7 @@ import subprocess
 import pytest
 
 from support.helpers import (
+    container_config_get,
     create_storage_pool,
     delete_storage_pool,
     incus_status,
@@ -22,7 +28,14 @@ from support.helpers import (
 
 
 def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
-    """clean --pools --force leaves a protected container in an unreferenced pool running."""
+    """
+    Test that coi clean --pools --force leaves a protected container running.
+
+    Flow:
+    1. Create a temp pool, init and start a container in it, protect it
+    2. coi clean --pools --force from a workspace that references no such pool
+    3. The container is still RUNNING and still delete-protected
+    """
     pool_name = f"coi-test-protectpool-{os.urandom(4).hex()}"
     container_name = "coi-test-protected-container-pp"
 
@@ -33,6 +46,7 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
         pytest.fail(f"Failed to create temp pool {pool_name}: {err}")
 
     try:
+        # === Phase 1: temp pool, running container, protect ===
         result = subprocess.run(
             ["incus", "init", "images:ubuntu/22.04", container_name, "-s", pool_name],
             capture_output=True,
@@ -55,22 +69,14 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
             assert wait_for_incus_status(container_name, "RUNNING", timeout=60) == "RUNNING"
 
             result = subprocess.run(
-                [
-                    "incus",
-                    "config",
-                    "set",
-                    container_name,
-                    "security.protection.delete=true",
-                    "user.coi.delete_protection=true",
-                ],
+                [coi_binary, "container", "protect", container_name],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=60,
             )
-            assert result.returncode == 0, (
-                f"Setting protection should succeed. stderr: {result.stderr}"
-            )
+            assert result.returncode == 0, f"protect should succeed. stderr: {result.stderr}"
 
+            # === Phase 2: clean --pools --force ===
             # The temp pool is referenced by no profile loaded in workspace_dir,
             # so the container is in the clean --pools scope — protection is the
             # only thing that should save it.
@@ -95,32 +101,22 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
                 f"clean should report the kept protected container. stdout: {result.stdout}"
             )
 
+            # === Phase 3: the container is untouched ===
             # The point of the design: the skip happens BEFORE the stop, so the
-            # container is untouched — still running, still protected.
+            # container is still running, still protected.
             assert incus_status(container_name) == "RUNNING", (
                 "A RUNNING protected container must not even be stopped by clean --pools"
             )
-            result = subprocess.run(
-                ["incus", "config", "get", container_name, "security.protection.delete"],
-                capture_output=True,
-                text=True,
-                timeout=30,
+            assert container_config_get(container_name, "security.protection.delete") == "true", (
+                "The container must still be delete-protected"
             )
-            assert result.stdout.strip() == "true", "The container must still be delete-protected"
         finally:
             # Unprotect first: a protected container survives `delete --force`,
             # and the pool cannot be deleted while it still holds one.
             subprocess.run(
-                [
-                    "incus",
-                    "config",
-                    "set",
-                    container_name,
-                    "security.protection.delete=false",
-                    "user.coi.delete_protection=false",
-                ],
+                [coi_binary, "container", "unprotect", container_name],
                 capture_output=True,
-                timeout=30,
+                timeout=60,
             )
             subprocess.run(
                 ["incus", "stop", container_name, "--force"], capture_output=True, timeout=60

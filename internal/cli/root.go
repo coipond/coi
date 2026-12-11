@@ -224,9 +224,6 @@ Examples:
 		// as if passwordless sudo were unavailable when disabled.
 		network.SetSudoAllowed(app.cfg.Network.SudoAllowed())
 
-		// Persistence is config-driven ([container] persistent, settable per
-		// profile) — the former --persistent flag was removed. delete_protection
-		// implies persistent when persistent is unset.
 		app.persistent = app.cfg.Container.IsPersistentEnabled()
 
 		return nil

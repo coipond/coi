@@ -2,7 +2,7 @@
 Test for coi kill - stops and keeps a delete-protected container.
 
 Tests that:
-1. Launch a container and enable delete protection
+1. Launch a container and protect it with coi container protect
 2. coi kill stops it and keeps it, and counts as killed
 3. coi container delete refuses and names the override
 4. coi container unprotect then delete removes it
@@ -23,7 +23,7 @@ def test_kill_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     Test that coi kill stops a delete-protected container and keeps it.
 
     Flow:
-    1. Launch a container and set security.protection.delete
+    1. Launch a container and protect it with coi container protect
     2. coi kill stops it and keeps it (exit 0, kept message)
     3. coi container delete refuses with the override command
     4. coi container unprotect clears the keys and delete removes it
@@ -41,19 +41,12 @@ def test_kill_delete_protected(coi_binary, cleanup_containers, workspace_dir):
     assert wait_for_incus_status(container_name, "RUNNING", timeout=60) == "RUNNING"
 
     result = subprocess.run(
-        [
-            "incus",
-            "config",
-            "set",
-            container_name,
-            "security.protection.delete=true",
-            "user.coi.delete_protection=true",
-        ],
+        [coi_binary, "container", "protect", container_name],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
-    assert result.returncode == 0, f"Setting protection should succeed. stderr: {result.stderr}"
+    assert result.returncode == 0, f"protect should succeed. stderr: {result.stderr}"
 
     # === Phase 2: kill stops and keeps ===
     result = subprocess.run(
