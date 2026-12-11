@@ -61,19 +61,21 @@ func TestContainerInitArgs_DeleteProtection(t *testing.T) {
 
 func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 	for _, tc := range []struct {
-		name, configYAML string
-		protect          bool
-		want             []string
-		wantNote         bool
+		name, container, configYAML string
+		protect                     bool
+		want                        []string
+		wantNote                    bool
 	}{
 		{
 			name:       "protection turned on",
+			container:  "dpp-on",
 			configYAML: "config:\n  user.coi.persistent: \"true\"\ndevices: {}\n",
 			protect:    true,
-			want:       []string{"config set dpp-1 security.protection.delete=true", "config set dpp-1 user.coi.delete_protection=true"},
+			want:       []string{"config set dpp-on security.protection.delete=true", "config set dpp-on user.coi.delete_protection=true"},
 		},
 		{
 			name:       "protection already on",
+			container:  "dpp-current",
 			configYAML: "config:\n  user.coi.persistent: \"true\"\n  security.protection.delete: \"true\"\n  user.coi.delete_protection: \"true\"\ndevices: {}\n",
 			protect:    true,
 			want:       nil,
@@ -82,6 +84,7 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 			// Reconcile only turns protection ON: config false never unprotects,
 			// it notes the override instead.
 			name:       "config off keeps protection",
+			container:  "dpp-off",
 			configYAML: "config:\n  user.coi.persistent: \"true\"\n  security.protection.delete: \"true\"\ndevices: {}\n",
 			protect:    false,
 			want:       nil,
@@ -89,11 +92,11 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logPath := fakeLimitsIncus(t, "dpp-1", tc.configYAML)
+			logPath := fakeLimitsIncus(t, tc.container, tc.configYAML)
 			var logged []string
 			st := &setupState{
 				opts:       SetupOptions{Persistent: true, DeleteProtection: tc.protect, Logger: func(s string) { logged = append(logged, s) }},
-				result:     &SetupResult{ContainerName: "dpp-1"},
+				result:     &SetupResult{ContainerName: tc.container},
 				skipLaunch: true,
 			}
 			if _, err := st.phaseCreateContainer(context.Background()); err != nil {
@@ -104,7 +107,7 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 			}
 			note := false
 			for _, s := range logged {
-				if strings.Contains(s, "coi container unprotect dpp-1") {
+				if strings.Contains(s, "coi container unprotect "+tc.container) {
 					note = true
 				}
 			}

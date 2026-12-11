@@ -215,8 +215,8 @@ func TestCleanCommand_KeepsProtected(t *testing.T) {
 				}
 			})
 			calls, _ := os.ReadFile(logPath)
-			if deleted := deletedContainers(string(calls)); len(deleted) != 0 {
-				t.Errorf("deleted %v, want nothing; calls:\n%s", deleted, calls)
+			if deleted := deletedContainers(string(calls)); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+				t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, calls)
 			}
 			if !strings.Contains(out, "Found 1 stopped container(s):\n  - coi-eph-1\n") {
 				t.Errorf("output lacks the ephemeral container:\n%s", out)

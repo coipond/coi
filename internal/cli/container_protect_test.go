@@ -25,8 +25,13 @@ func TestContainerDelete_ProtectedRefused(t *testing.T) {
 	}
 }
 
+// existsN answers Exists() (`list ^<name>$ --format=csv --columns=n`) for
+// the one container fakeDeleteIncus serves.
+const existsN = `  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
+`
+
 func TestContainerProtect_SetsBothKeys(t *testing.T) {
-	logPath := fakeDeleteIncus(t, "")
+	logPath := fakeDeleteIncus(t, existsN)
 	if err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-abc12345-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +48,7 @@ func TestContainerProtect_SetsBothKeys(t *testing.T) {
 }
 
 func TestContainerUnprotect_ClearsBothKeys(t *testing.T) {
-	logPath := fakeDeleteIncus(t, `  *"config get coi-abc12345-1 security.protection.delete"*) echo true ;;
+	logPath := fakeDeleteIncus(t, existsN+`  *"config get coi-abc12345-1 security.protection.delete"*) echo true ;;
   *"config get coi-abc12345-1 user.coi.delete_protection"*) echo true ;;
 `)
 	if err := executeWithProfiles(t, nil, noSudoConfig, "container", "unprotect", "coi-abc12345-1"); err != nil {
