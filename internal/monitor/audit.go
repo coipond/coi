@@ -12,8 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/coipond/coi/internal/flock"
 )
 
 // auditPruneInterval is how often a running daemon re-prunes its audit log.
@@ -54,13 +55,9 @@ func auditLockPath(path string) string {
 // without waiting. It returns ErrAuditLogBusy (wrapped) if another process
 // holds it. Close the returned file to release the lock.
 func TryLockAuditLog(path string) (*os.File, error) {
-	f, err := os.OpenFile(auditLockPath(path), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := flock.TryLock(auditLockPath(path))
 	if err != nil {
-		return nil, fmt.Errorf("open audit log lock: %w", err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, flock.ErrBusy) {
 			return nil, fmt.Errorf("%w: %s", ErrAuditLogBusy, path)
 		}
 		return nil, fmt.Errorf("lock audit log: %w", err)
@@ -203,9 +200,6 @@ func (a *AuditLog) Close() error {
 // rename and the reopen. Safe against concurrent WriteSnapshot/WriteThreat:
 // they hold the same mutex.
 func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) (int, error) {
-	// Once per prune (start and daily), not per file: a daemon's sweep is
-	// O(directory) a day, while a sweep inside PruneAuditFile would make
-	// coi clean O(logs) per log.
 	RemoveStaleAuditPruneTemps(filepath.Dir(a.path))
 	src, err := os.Open(a.path)
 	if err != nil {

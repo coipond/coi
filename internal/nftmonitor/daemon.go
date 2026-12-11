@@ -39,8 +39,16 @@ func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
 	}
-	auditLog.StartPruning(ctx, cfg.AuditLogRetentionDays, cfg.OnError)
+	startPruning(auditLog, ctx, cfg)
 	return auditLog, nil
+}
+
+// startPruning binds the audit log's pruner to ctx. A package var so a test
+// can pin that StartDaemon hands the pruner the daemon's context: the pruner
+// must end with the daemon, because a stopped daemon's audit log is closed
+// and its lock released.
+var startPruning = func(a *monitor.AuditLog, ctx context.Context, cfg Config) {
+	a.StartPruning(ctx, cfg.AuditLogRetentionDays, cfg.OnError)
 }
 
 // StartDaemon starts the nftables network monitor

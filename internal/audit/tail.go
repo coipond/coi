@@ -53,7 +53,7 @@ func (c *hostAuditCopier) reopenIfRotated() error {
 	}
 	opened, err := c.f.Stat()
 	if err != nil || os.SameFile(opened, info) {
-		return nil // unchanged; keep polling
+		return nil
 	}
 	fresh, err := os.Open(c.path)
 	if err != nil {

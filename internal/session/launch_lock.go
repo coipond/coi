@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/coipond/coi/internal/flock"
 )
 
 // Launch lock.
@@ -58,24 +61,20 @@ func AcquireLaunchLock(ctx context.Context, workspacePath, sessionName string, l
 	// The container prefix is part of the name so test containers
 	// (COI_CONTAINER_PREFIX) never wait on a user's real launches.
 	path := filepath.Join(dir, GetContainerPrefix()+IdentityHash(workspacePath, sessionName)+".lock")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: path built from a hash under ~/.coi/locks
-	if err != nil {
-		return nil, fmt.Errorf("launch lock: %w", err)
-	}
 
 	deadline := time.Now().Add(launchLockTimeout)
 	var interrupted chan os.Signal // set up only once we actually have to wait
+	var f *os.File
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		var err error
+		f, err = flock.TryLock(path)
 		if err == nil {
 			break
 		}
-		if err != syscall.EWOULDBLOCK {
-			_ = f.Close()
+		if !errors.Is(err, flock.ErrBusy) {
 			return nil, fmt.Errorf("launch lock: %w", err)
 		}
 		if time.Now().After(deadline) {
-			_ = f.Close()
 			return nil, fmt.Errorf("timed out after %s waiting for another coi launch of this workspace to start its container (lock %s)", launchLockTimeout, path)
 		}
 		if interrupted == nil {
@@ -91,10 +90,8 @@ func AcquireLaunchLock(ctx context.Context, workspacePath, sessionName string, l
 		}
 		select {
 		case <-ctx.Done():
-			_ = f.Close()
 			return nil, ctx.Err()
 		case <-interrupted:
-			_ = f.Close()
 			return nil, fmt.Errorf("interrupted while waiting for another coi launch of this workspace")
 		case <-time.After(launchLockPoll):
 		}
@@ -103,7 +100,6 @@ func AcquireLaunchLock(ctx context.Context, workspacePath, sessionName string, l
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 			_ = f.Close()
 		})
 	}, nil

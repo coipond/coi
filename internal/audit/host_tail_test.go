@@ -152,8 +152,6 @@ func TestCopyHostAuditLines_FinalLineWithoutNewline(t *testing.T) {
 	}
 }
 
-// `coi audit --file <path> --follow` stops on Ctrl+C or SIGTERM: the follow
-// loop returns nil once ctx is done, also while it waits for new data.
 // A prune replaces the log with a rename; a `coi audit --follow` still
 // running must notice and follow the new file, not sit on the replaced inode
 // and go silent.
@@ -227,8 +225,11 @@ func TestHostAuditTail_FollowReopensAfterPrune(t *testing.T) {
 // writerFunc adapts a function to io.Writer.
 type writerFunc func(p []byte) (int, error)
 
+// Write calls the adapted function.
 func (fn writerFunc) Write(p []byte) (int, error) { return fn(p) }
 
+// `coi audit --file <path> --follow` stops on Ctrl+C or SIGTERM: the follow
+// loop returns nil once ctx is done, also while it waits for new data.
 func TestHostAuditTail_FollowStopsOnCancel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "coi-test.jsonl")
 	if err := os.WriteFile(path, []byte(`{"id":"threat-1"}`+"\n"), 0o644); err != nil {

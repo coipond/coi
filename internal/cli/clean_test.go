@@ -669,7 +669,7 @@ func TestCleanCommand_PrunesAuditLogsDryRun(t *testing.T) {
 	}
 }
 
-// Retention 0 (defensive: the shipped default is 30) keeps every entry.
+// Retention 0 is a user setting that turns pruning off: every entry is kept.
 func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
 	setupProfilesHome(t, nil, noSudoConfig)
 	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")

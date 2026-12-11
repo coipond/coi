@@ -22,6 +22,8 @@ func auditRecord(ts string, title string) string {
 	return string(data) + "\n"
 }
 
+// Pruning removes only entries dated before the retention; undateable lines
+// are kept and the file keeps the audit writer's mode.
 func TestPruneAuditFile(t *testing.T) {
 	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
 	fresh := auditTestNow.Add(-24 * time.Hour).Format(time.RFC3339)
@@ -61,6 +63,7 @@ func TestPruneAuditFile(t *testing.T) {
 	}
 }
 
+// With nothing older than the retention the file is not rewritten at all.
 func TestPruneAuditFile_NothingOldLeavesFileUntouched(t *testing.T) {
 	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
 	path := filepath.Join(t.TempDir(), "c1.jsonl")
@@ -83,6 +86,7 @@ func TestPruneAuditFile_NothingOldLeavesFileUntouched(t *testing.T) {
 	}
 }
 
+// A dry run counts the aged entries without touching the file.
 func TestPruneAuditFile_DryRunCountsWithoutRewriting(t *testing.T) {
 	old := auditTestNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 	path := filepath.Join(t.TempDir(), "c1.jsonl")
@@ -104,6 +108,7 @@ func TestPruneAuditFile_DryRunCountsWithoutRewriting(t *testing.T) {
 	}
 }
 
+// A log that does not exist yet is a no-op, not an error.
 func TestPruneAuditFile_MissingFileIsNoop(t *testing.T) {
 	removed, err := PruneAuditFile(filepath.Join(t.TempDir(), "gone.jsonl"), 24*time.Hour, auditTestNow, false)
 	if err != nil || removed != 0 {
@@ -232,6 +237,8 @@ func TestPruneAuditFile_ThreatShapeTimestamp(t *testing.T) {
 	}
 }
 
+// After a prune the AuditLog writes to the renamed file, not the replaced
+// inode: it reopens its handle.
 func TestAuditLogPruneReopensTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c1.jsonl")
 	a, err := NewAuditLog(path)
@@ -273,6 +280,8 @@ func TestAuditLogPruneReopensTheFile(t *testing.T) {
 	}
 }
 
+// StartPruning prunes once at start and again on every tick, and never after
+// its context is cancelled.
 func TestAuditLogStartPruning(t *testing.T) {
 	orig := auditPruneInterval
 	auditPruneInterval = 20 * time.Millisecond
@@ -351,8 +360,6 @@ func TestAuditLogStartPruning(t *testing.T) {
 		}
 		t.Fatal("the periodic pass did not prune the entry that aged after the start pass")
 	})
-	// A teardown that cancels before the pruning goroutine runs must not
-	// start a prune it cannot finish (a killed tail copy leaves a temp).
 	t.Run("no prune after the context is cancelled", func(t *testing.T) {
 		path := writeAged(t)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -375,6 +382,8 @@ func TestAuditLogStartPruning(t *testing.T) {
 	})
 }
 
+// An open AuditLog holds the sidecar lock: TryLockAuditLog reports it busy,
+// and it is free again after Close.
 func TestAuditLogLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c1.jsonl")
 	a, err := NewAuditLog(path)
@@ -395,9 +404,6 @@ func TestAuditLogLock(t *testing.T) {
 	}
 }
 
-// NewAuditLog waits out a busy lock and then takes it: the holder is a
-// running monitor or a prune that always finishes, and a session must never
-// start unmonitored because coi clean happened to be pruning its log.
 func TestAuditLogLockWaitsForRelease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c1.jsonl")
 	held, err := TryLockAuditLog(path) // stands in for a prune mid-rewrite
@@ -486,10 +492,6 @@ func lastLines(data []byte) string {
 	return strings.Join(lines, "\n")
 }
 
-// PruneAuditFile must not sweep the directory itself: coi clean calls it per
-// log, and a per-file sweep makes a clean pass quadratic in the number of
-// logs (measured 13 s for 3000 logs). The sweep belongs to the caller, once
-// per directory.
 func TestPruneAuditFile_DoesNotSweepTemps(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "c1.jsonl")

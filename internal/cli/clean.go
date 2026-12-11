@@ -43,6 +43,13 @@ Persistent containers are kept (stopped is their normal idle state), also
 by --pools and --all: coi clean prints how many it kept. Add
 --include-persistent to delete them too; the lists mark them "(persistent)".
 
+The default step also prunes the monitoring audit logs in
+~/.coi/audit/*.jsonl: entries older than [monitoring]
+audit_log_retention_days (default 30 days, 0 keeps everything) are removed
+and temp files left by a killed prune are swept. A log whose monitor daemon
+is still running (its lock is held) is skipped, also for containers outside
+this project. --dry-run only counts what would go.
+
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
 containers whose Incus last_used_at is older than that. Incus sets
@@ -150,8 +157,6 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 		cleaned += count
 	}
 
-	// Prune aged audit-log entries (same [monitoring] retention the
-	// monitors enforce for live containers).
 	if cleanStoppedStep {
 		retentionDays := config.IntVal(a.cfg.Monitoring.AuditLogRetentionDays)
 		pruned, err := pruneAuditLogs(retentionDays, cleanDryRun)
