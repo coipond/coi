@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -582,4 +583,119 @@ func TestStartDaemonPrunesAuditLogAtStart(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the daemon did not prune the aged audit entry at start")
+}
+
+// A prune still copying when its daemon stops must not replace the file
+// afterwards: Close released the lock, so the next session's monitor may
+// already own the path and be appending to it.
+func TestAuditLogPruneAfterCloseLeavesFileAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n" +
+		`{"timestamp":"` + fresh + `","title":"fresh"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next *AuditLog
+	auditLogPruneHook = func() {
+		// The daemon stops mid-copy and the next session takes the log.
+		if err := a.Close(); err != nil {
+			t.Error(err)
+		}
+		var err error
+		if next, err = NewAuditLog(path); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { auditLogPruneHook = nil })
+
+	if _, err := a.Prune(30*24*time.Hour, auditTestNow); !errors.Is(err, errAuditLogClosed) {
+		t.Errorf("Prune on a log closed mid-copy: got %v, want errAuditLogClosed", err)
+	}
+	auditLogPruneHook = nil
+	if next == nil {
+		t.Fatal("the next session's NewAuditLog failed")
+	}
+	defer next.Close()
+	if err := next.WriteThreat(ThreatEvent{Timestamp: auditTestNow, Title: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), content) || !strings.Contains(string(data), `"after"`) {
+		t.Errorf("the next session's log was replaced under it:\n%s", data)
+	}
+	if temps, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".*.prune-*")); len(temps) != 0 {
+		t.Errorf("the abandoned prune left temp files: %v", temps)
+	}
+	// Closing again is a no-op, not a double close.
+	if err := a.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+	if _, err := a.Prune(30*24*time.Hour, auditTestNow); !errors.Is(err, errAuditLogClosed) {
+		t.Errorf("Prune after Close: got %v, want errAuditLogClosed", err)
+	}
+}
+
+// A lock that is never released must not hang a session start silently:
+// lockAuditLog says it is waiting, then gives up.
+func TestAuditLogLockWaitIsBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	held, err := TryLockAuditLog(path) // another live monitor for the container
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	var notice bytes.Buffer
+	savedNotice, savedTimeout, savedOut := auditLockNotice, auditLockTimeout, auditLockNoticeOut
+	auditLockNotice, auditLockTimeout, auditLockNoticeOut = 50*time.Millisecond, 400*time.Millisecond, &notice
+	t.Cleanup(func() { auditLockNotice, auditLockTimeout, auditLockNoticeOut = savedNotice, savedTimeout, savedOut })
+
+	start := time.Now()
+	a, err := NewAuditLog(path)
+	if err == nil {
+		a.Close()
+		t.Fatal("NewAuditLog took a lock another process holds")
+	}
+	if !errors.Is(err, ErrAuditLogBusy) {
+		t.Errorf("got %v, want ErrAuditLogBusy", err)
+	}
+	if waited := time.Since(start); waited < 400*time.Millisecond || waited > 5*time.Second {
+		t.Errorf("gave up after %v, want about the 400ms timeout", waited)
+	}
+	if !strings.Contains(notice.String(), "Waiting for audit log "+path) {
+		t.Errorf("no waiting notice; got %q", notice.String())
+	}
+}
+
+// The daemon's context bounds the wait too: a session torn down while its
+// monitor waits for the lock stops waiting.
+func TestAuditLogLockWaitEndsWithContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	held, err := TryLockAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	a, err := NewAuditLogContext(ctx, path)
+	if err == nil {
+		a.Close()
+		t.Fatal("NewAuditLogContext took a lock another process holds")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want context.DeadlineExceeded", err)
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Errorf("kept waiting %v after the context ended", waited)
+	}
 }
