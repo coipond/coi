@@ -121,7 +121,7 @@ detect_platform() {
             echo -e "${RED}✗ Unsupported OS: $os${NC}"
             echo "  Coi requires Linux (Incus is Linux-only)"
             echo "  On macOS: Run inside a Colima or Lima VM"
-            echo "  See: https://github.com/coipond/coi/wiki/macOS-Setup-Guide"
+            echo "  See: https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md"
             exit 1
             ;;
     esac
