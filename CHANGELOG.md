@@ -6,6 +6,10 @@
 
 - [Breaking] **`[monitoring] audit_log_retention_days` now prunes the audit log (#1285)** — entries older than N days (default 30) are removed from `~/.coi/audit/*.jsonl` when the container's monitor starts and once a day after that; `coi clean` prunes the logs no live monitor holds (a running container's monitor locks its own log and prunes it itself). `0` keeps every entry (pruning off); unset inherits the default. Before, the key was accepted but ignored and the logs grew forever: a monitored container wrote a snapshot every poll. A record without a parseable `timestamp` is never removed.
 
+### Bug Fixes
+
+- [Bug Fix] **The kernel version check reads Debian and Raspberry Pi OS kernels** — a release with a `+` suffix (`6.12.38+deb13-amd64`, `6.12.25+rpt-rpi-v8`) failed to parse, so `coi health` reported "Could not parse kernel version" and the startup check for kernels older than 5.15 was skipped.
+
 ## 0.19.0 (2026-12-10)
 
 ### Features
