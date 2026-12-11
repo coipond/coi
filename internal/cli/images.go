@@ -61,11 +61,11 @@ Examples:
 		// the alias clean (see network.UserHostsMayBePresent).
 		mayCarry, err := network.UserHostsMayBePresent(containerName)
 		if err != nil {
-			return fmt.Errorf("failed to check container host-entries state: %v", err)
+			return fmt.Errorf("failed to check container user-hosts state: %v", err)
 		}
 		if mayCarry {
 			if err := network.MarkImageWithHosts(aliasName); err != nil {
-				return fmt.Errorf("failed to record image host-entries state: %v", err)
+				return fmt.Errorf("failed to record user-hosts state: %v", err)
 			}
 		}
 
@@ -76,8 +76,8 @@ Examples:
 		}
 
 		if !mayCarry {
-			if err := network.UnmarkImageWithHosts(aliasName); err != nil {
-				return fmt.Errorf("failed to record image host-entries state: %v", err)
+			if err := network.DeleteImageWithHosts(aliasName); err != nil {
+				return fmt.Errorf("failed to record user-hosts state: %v", err)
 			}
 		}
 

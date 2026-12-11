@@ -2,11 +2,11 @@ package cli
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
 )
 
 // coi run's open-mode short-circuit reconciles the user-hosts block even when
@@ -16,11 +16,7 @@ import (
 func TestApplyNetworkIsolation_OpenModeClearsUserHosts(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-dirty"), []byte("1\n"), 0o600); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsDirty("c1"); err != nil {
 		t.Fatal(err)
 	}
 	logPath := fakeIncusLog(t)
@@ -45,11 +41,7 @@ func TestApplyNetworkIsolation_OpenModeClearsUserHosts(t *testing.T) {
 func TestApplyNetworkIsolation_OpenModeKnownCleanNoExec(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsClean("c1"); err != nil {
 		t.Fatal(err)
 	}
 	logPath := fakeIncusLog(t)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
 	"github.com/spf13/cobra"
 )
 
@@ -14,14 +15,11 @@ import (
 // snapshot's, which may carry a managed /etc/hosts block: the restore must
 // put the block back to unknown state (both records gone) so the next setup
 // reconciles it.
-func TestSnapshotRestoreForgetsHostsState(t *testing.T) {
+func TestSnapshotRestoreDeletesHostsState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+	cache := network.NewCacheManager(home)
+	if err := cache.MarkHostsClean("c1"); err != nil {
 		t.Fatal(err)
 	}
 	fakeIncusCases(t, "c1", "", "STOPPED",
@@ -35,7 +33,7 @@ func TestSnapshotRestoreForgetsHostsState(t *testing.T) {
 	if err := snapshotRestoreCommand(&cobra.Command{}, []string{"snap1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(cacheDir, "c1.hosts-clean")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, ".coi", "network-cache", "c1.hosts-clean")); !os.IsNotExist(err) {
 		t.Errorf("restore must remove the clean record (the snapshot may carry a block), stat err = %v", err)
 	}
 }
@@ -47,11 +45,7 @@ func TestSnapshotRestoreForgetsHostsState(t *testing.T) {
 func TestImagePublishMarksImageWithHosts(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-dirty"), []byte("1\n"), 0o600); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsDirty("c1"); err != nil {
 		t.Fatal(err)
 	}
 	fakeIncusCases(t, "c1", "", "STOPPED",
@@ -60,7 +54,7 @@ func TestImagePublishMarksImageWithHosts(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(cacheDir, "images-with-hosts"))
+	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
 	if err != nil || string(data) != "my-img\n" {
 		t.Errorf("publishing a container whose block may hold entries must record the alias, got %q err=%v", data, err)
 	}
@@ -71,11 +65,7 @@ func TestImagePublishMarksImageWithHosts(t *testing.T) {
 func TestImagePublishCleanContainerDoesNotMarkImage(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsClean("c1"); err != nil {
 		t.Fatal(err)
 	}
 	fakeIncusCases(t, "c1", "", "STOPPED",
@@ -84,25 +74,24 @@ func TestImagePublishCleanContainerDoesNotMarkImage(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(cacheDir, "images-with-hosts")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, ".coi", "network-cache", "images-with-hosts")); !os.IsNotExist(err) {
 		t.Errorf("publishing a clean container must not record the alias (stat err = %v)", err)
 	}
 }
 
 // Republishing the same alias from a container recorded clean proves the new
-// image carries no block: the publish must retire an earlier mark on the
+// image carries no block: the publish must remove an earlier mark on the
 // alias, or every container launched from it pays the clear exec forever.
-func TestImagePublishCleanContainerUnmarksAlias(t *testing.T) {
+func TestImagePublishCleanContainerDeletesAliasMark(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsClean("c1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
+	if err := network.MarkImageWithHosts("my-img"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "images-with-hosts"), []byte("my-img\nother-img\n"), 0o600); err != nil {
+	if err := network.MarkImageWithHosts("other-img"); err != nil {
 		t.Fatal(err)
 	}
 	fakeIncusCases(t, "c1", "", "STOPPED",
@@ -111,9 +100,9 @@ func TestImagePublishCleanContainerUnmarksAlias(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(cacheDir, "images-with-hosts"))
+	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
 	if err != nil || string(data) != "other-img\n" {
-		t.Errorf("publishing a clean container must retire the alias mark, got %q err=%v", data, err)
+		t.Errorf("publishing a clean container must remove the alias mark, got %q err=%v", data, err)
 	}
 }
 
@@ -122,14 +111,10 @@ func TestImagePublishCleanContainerUnmarksAlias(t *testing.T) {
 func TestImagePublishFailureKeepsImageMark(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsClean("c1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-clean"), []byte("1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "images-with-hosts"), []byte("my-img\n"), 0o600); err != nil {
+	if err := network.MarkImageWithHosts("my-img"); err != nil {
 		t.Fatal(err)
 	}
 	fakeIncusCases(t, "c1", "", "STOPPED",
@@ -138,7 +123,7 @@ func TestImagePublishFailureKeepsImageMark(t *testing.T) {
 	if err := imagePublishCmd.RunE(imagePublishCmd, []string{"c1", "my-img"}); err == nil {
 		t.Fatal("a failing publish must report an error")
 	}
-	data, err := os.ReadFile(filepath.Join(cacheDir, "images-with-hosts"))
+	data, err := os.ReadFile(filepath.Join(home, ".coi", "network-cache", "images-with-hosts"))
 	if err != nil || string(data) != "my-img\n" {
 		t.Errorf("a failed publish must leave the alias mark alone, got %q err=%v", data, err)
 	}
@@ -150,15 +135,12 @@ func TestImagePublishFailureKeepsImageMark(t *testing.T) {
 func TestImagePublishMarkFailureStopsPublish(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	cacheDir := filepath.Join(home, ".coi", "network-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "c1.hosts-dirty"), []byte("1\n"), 0o600); err != nil {
+	if err := network.NewCacheManager(home).MarkHostsDirty("c1"); err != nil {
 		t.Fatal(err)
 	}
 	logPath := fakeIncusCases(t, "c1", "", "STOPPED",
 		"  *\"publish c1 --alias my-img\"*) echo 'fingerprint: abc123def456' ;;\n")
+	cacheDir := filepath.Join(home, ".coi", "network-cache")
 	if err := os.Chmod(cacheDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
