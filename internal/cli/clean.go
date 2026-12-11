@@ -31,6 +31,15 @@ var (
 // cleanNow is the clock [clean] stopped_older_than is measured against.
 var cleanNow = time.Now
 
+// auditLogFreshWindow is how recently an audit log must have been written
+// for coi clean to treat it as live even when its lock is free: a monitor
+// started before the sidecar lock existed (coi v0.19.0) runs the old code -
+// plain O_APPEND, no lock - until its container stops, and it writes every
+// poll (seconds). A log written inside the window may still gain entries
+// from such a writer, so clean leaves it for a later pass; a stopped
+// container's log stops aging the moment its monitor exits.
+const auditLogFreshWindow = 10 * time.Minute
+
 var cleanCmd = &cobra.Command{
 	Use:   "clean",
 	Short: "Cleanup containers, sessions, and orphaned resources",
@@ -377,9 +386,14 @@ func pruneAuditLogs(retentionDays int, dryRun bool) (int, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		// A log without the lock file is held by nobody (a live monitor
-		// creates it when it opens the log), so a dry run counts it
-		// without locking: taking the lock would create the sidecar.
+		// A live writer that predates the sidecar lock holds the log with
+		// plain O_APPEND and takes nothing: a fresh mtime says it may still
+		// append, so leave the log for a later pass.
+		if info, err := e.Info(); err == nil && cleanNow().Sub(info.ModTime()) < auditLogFreshWindow {
+			continue
+		}
+		// A dry run only counts, so when no sidecar exists it counts
+		// without locking: taking the lock would create the file.
 		var lock *os.File
 		if _, statErr := os.Stat(monitor.AuditLockPath(path)); !dryRun || statErr == nil {
 			var err error

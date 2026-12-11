@@ -522,6 +522,14 @@ func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The stopped containers' logs stop aging when their monitors exit;
+	// the live ones age too, so only the lock can save them.
+	for _, name := range []string{"coi-old-1.jsonl", "coi-old-1-nft.jsonl", "coi-gone-1.jsonl", "coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+		when := cleanFixedNow.Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(audit, name), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The live containers' daemons: an open AuditLog holds the lock.
 	for _, name := range []string{"coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
 		a, err := monitor.NewAuditLog(filepath.Join(audit, name))
@@ -575,6 +583,10 @@ func TestPruneAuditLogs_LockedLogSkipped(t *testing.T) {
 	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
 	path := filepath.Join(audit, "other-project-abc-1.jsonl")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil { // old enough that only the lock saves it
 		t.Fatal(err)
 	}
 	a, err := monitor.NewAuditLog(path) // stands in for the unlisted daemon
@@ -673,6 +685,10 @@ func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
 
 	n, err := pruneAuditLogs(30, true)
 	if err != nil {
@@ -683,6 +699,47 @@ func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
 	}
 	if _, err := os.Stat(monitor.AuditLockPath(path)); err == nil {
 		t.Error("--dry-run created the lock sidecar")
+	}
+}
+
+// A monitor started before the sidecar lock existed (coi v0.19.0) holds its
+// log with plain O_APPEND and takes no lock: pruning such a log would strand
+// the writer's next entries in the replaced inode. A log written within the
+// fresh window is treated as live.
+func TestPruneAuditLogs_FreshLogSkipped(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	path := filepath.Join(audit, "coi-old-1.jsonl")
+	if err := os.WriteFile(path, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil { // a live writer just touched it
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644) // the v0.19.0 holder
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	n, err := pruneAuditLogs(30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d entries from a log an unlocked writer holds, want 0", n)
+	}
+	if _, err := f.Write([]byte(`{"timestamp":"` + cleanFixedNow.Format(time.RFC3339) + `","title":"kept"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "kept") {
+		t.Errorf("the holder's write did not land in the file at the path:\n%s", data)
 	}
 }
 
@@ -699,6 +756,10 @@ func TestCleanCommand_PrunesAuditLogsDryRun(t *testing.T) {
 	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
 	path := filepath.Join(audit, "coi-gone-1.jsonl")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
 		t.Fatal(err)
 	}
 
