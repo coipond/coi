@@ -1,0 +1,70 @@
+package cli
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+// protectionGet answers the expanded-config read the delete paths use.
+const protectionGet = `  *"config get --expanded coi-abc12345-1 security.protection.delete"*) echo true ;;
+`
+
+func TestContainerDelete_ProtectedRefused(t *testing.T) {
+	logPath := fakeDeleteIncus(t, protectionGet, "coi-abc12345-1")
+	err := executeWithProfiles(t, nil, noSudoConfig, "container", "delete", "coi-abc12345-1")
+	if err == nil || ExitCodeFor(err) != ExitGeneric {
+		t.Fatalf("err = %v, want a failure with exit code %d", err, ExitGeneric)
+	}
+	if !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") ||
+		!strings.Contains(err.Error(), "coi container unprotect coi-abc12345-1") {
+		t.Errorf("err = %q, want the refusal naming the override command", err)
+	}
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %q, want none", calls)
+	}
+}
+
+func TestContainerProtect_SetsBothKeys(t *testing.T) {
+	logPath := fakeDeleteIncus(t, "")
+	if err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-abc12345-1"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	for _, want := range []string{
+		"config set coi-abc12345-1 security.protection.delete=true",
+		"config set coi-abc12345-1 user.coi.delete_protection=true",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+}
+
+func TestContainerUnprotect_ClearsBothKeys(t *testing.T) {
+	logPath := fakeDeleteIncus(t, `  *"config get coi-abc12345-1 security.protection.delete"*) echo true ;;
+  *"config get coi-abc12345-1 user.coi.delete_protection"*) echo true ;;
+`)
+	if err := executeWithProfiles(t, nil, noSudoConfig, "container", "unprotect", "coi-abc12345-1"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	for _, want := range []string{
+		"config unset coi-abc12345-1 security.protection.delete",
+		"config unset coi-abc12345-1 user.coi.delete_protection",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+}
+
+func TestContainerProtect_MissingContainer(t *testing.T) {
+	fakeDeleteIncus(t, "")
+	err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-missing-9")
+	if err == nil || ExitCodeFor(err) != ExitContainerNotFound {
+		t.Fatalf("err = %v, want exit code %d", err, ExitContainerNotFound)
+	}
+}

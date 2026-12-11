@@ -157,3 +157,46 @@ func TestResponder_PersistenceLookupHonorsContext(t *testing.T) {
 		t.Errorf("persistent = %v, frozen = %v; want neither on a failed lookup", persistent, frozen)
 	}
 }
+
+func TestResponder_CriticalProtectedDeleteReportsStoppedKept(t *testing.T) {
+	// The persistence lookup fails, so the kill path runs; Incus refuses the
+	// delete of the protected container after stopping it.
+	logPath := fakePauseIncus(t,
+		persistListing("exit 1"),
+		`*"delete --force c1"*) echo "Error: Failed deleting instance c1 in project \"default\": Instance has delete protection enabled" >&2; exit 1 ;;`)
+	r := NewResponder("c1", true, true, nil, nil)
+	actions, messages := recordResponses(r)
+
+	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
+
+	if got := incusCallsMatching(t, logPath, "delete --force c1"); len(got) != 1 {
+		t.Errorf("delete calls = %q, want one", got)
+	}
+	if len(*actions) != 1 || (*actions)[0] != "killed" {
+		t.Errorf("actions = %q, want the kill alert", *actions)
+	}
+	if !r.killed {
+		t.Error("killed = false, want the threat marked handled: the stop landed")
+	}
+	if len(*messages) != 2 || !strings.Contains((*messages)[1], "STOPPED, not deleted because it is delete-protected") {
+		t.Errorf("messages = %q, want the kept notice after the kill notice", *messages)
+	}
+}
+
+func TestResponder_ForensicCopyClearsProtectionKeys(t *testing.T) {
+	logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,false"))
+	r := NewResponder("c1", true, true, nil, nil)
+	r.SetForensicsOnKill(true)
+
+	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
+
+	got := incusCallsMatching(t, logPath, "copy c1")
+	if len(got) != 1 {
+		t.Fatalf("copy calls = %q, want one", got)
+	}
+	for _, want := range []string{"-c security.protection.delete=false", "-c user.coi.delete_protection=false"} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("copy call %q lacks %q", got[0], want)
+		}
+	}
+}

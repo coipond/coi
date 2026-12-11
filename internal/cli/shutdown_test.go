@@ -119,3 +119,19 @@ func TestShutdown_DuplicateTargetShutDownOnce(t *testing.T) {
 		t.Errorf("delete calls = %q, want one", calls)
 	}
 }
+
+func TestShutdown_ProtectedStoppedKept(t *testing.T) {
+	logPath := fakeDeleteIncus(t, `  *"config get --expanded coi-abc12345-1 security.protection.delete"*) echo true ;;
+`, "coi-abc12345-1")
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "shutdown", "--force", "coi-abc12345-1"); err != nil {
+			t.Errorf("coi shutdown --force = %v, want nil: the stop is the shutdown", err)
+		}
+	})
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %q, want none", calls)
+	}
+	if !strings.Contains(out, "stopped, kept (delete-protected)") {
+		t.Errorf("output lacks the kept line:\n%s", out)
+	}
+}

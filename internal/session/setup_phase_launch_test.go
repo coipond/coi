@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,71 @@ func TestPhaseCreateContainer_ReuseSetsWorkspaceKey(t *testing.T) {
 			}
 			if got := limitWrites(t, logPath); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("writes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestContainerInitArgs_DeleteProtection(t *testing.T) {
+	got := containerInitArgs("coi-default", "coi-abc-1", &SetupOptions{Persistent: true, DeleteProtection: true})
+	want := []string{"init", "coi-default", "coi-abc-1", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default",
+		"-c", "user.coi.persistent=true", "-c", "security.protection.delete=true", "-c", "user.coi.delete_protection=true"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("init args = %q, want %q", got, want)
+	}
+}
+
+func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
+	for _, tc := range []struct {
+		name, configYAML string
+		protect          bool
+		want             []string
+		wantNote         bool
+	}{
+		{
+			name:       "protection turned on",
+			configYAML: "config:\n  user.coi.persistent: \"true\"\ndevices: {}\n",
+			protect:    true,
+			want:       []string{"config set dpp-1 security.protection.delete=true", "config set dpp-1 user.coi.delete_protection=true"},
+		},
+		{
+			name:       "protection already on",
+			configYAML: "config:\n  user.coi.persistent: \"true\"\n  security.protection.delete: \"true\"\n  user.coi.delete_protection: \"true\"\ndevices: {}\n",
+			protect:    true,
+			want:       nil,
+		},
+		{
+			// Reconcile only turns protection ON: config false never unprotects,
+			// it notes the override instead.
+			name:       "config off keeps protection",
+			configYAML: "config:\n  user.coi.persistent: \"true\"\n  security.protection.delete: \"true\"\ndevices: {}\n",
+			protect:    false,
+			want:       nil,
+			wantNote:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := fakeLimitsIncus(t, "dpp-1", tc.configYAML)
+			var logged []string
+			st := &setupState{
+				opts:       SetupOptions{Persistent: true, DeleteProtection: tc.protect, Logger: func(s string) { logged = append(logged, s) }},
+				result:     &SetupResult{ContainerName: "dpp-1"},
+				skipLaunch: true,
+			}
+			if _, err := st.phaseCreateContainer(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := limitWrites(t, logPath); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("writes = %q, want %q", got, tc.want)
+			}
+			note := false
+			for _, s := range logged {
+				if strings.Contains(s, "coi container unprotect dpp-1") {
+					note = true
+				}
+			}
+			if note != tc.wantNote {
+				t.Errorf("unprotect note logged = %v, want %v (log: %v)", note, tc.wantNote, logged)
 			}
 		})
 	}
