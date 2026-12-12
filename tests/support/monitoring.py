@@ -558,8 +558,10 @@ def disk_space_warnings(container_name):
     ]
 
 
-def disk_space_snapshots(container_name):
-    """/tmp usage and collection errors of each monitor snapshot in the audit log."""
+def monitor_snapshots(container_name):
+    """The monitor snapshot records of the container's audit log, in order.
+    A snapshot is a record with a "processes" key; threat events and policy
+    records have none."""
     log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
     if not log_path.exists():
         return []
@@ -569,39 +571,32 @@ def disk_space_snapshots(container_name):
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if "filesystem" not in event:
-            continue
-        fs = event["filesystem"]
-        snapshots.append(
-            {
-                "timestamp": event.get("timestamp"),
-                "tmp_used_percent": fs.get("tmp_used_percent"),
-                "tmp_total_mb": fs.get("tmp_total_mb"),
-                "errors": event.get("errors"),
-            }
-        )
+        if isinstance(event, dict) and "processes" in event:
+            snapshots.append(event)
     return snapshots
+
+
+def disk_space_snapshots(container_name):
+    """/tmp usage and collection errors of each monitor snapshot in the audit log."""
+    return [
+        {
+            "timestamp": s.get("timestamp"),
+            "tmp_used_percent": (s.get("filesystem") or {}).get("tmp_used_percent"),
+            "tmp_total_mb": (s.get("filesystem") or {}).get("tmp_total_mb"),
+            "errors": s.get("errors"),
+        }
+        for s in monitor_snapshots(container_name)
+    ]
 
 
 def network_snapshots(container_name):
     """Remote addresses of each monitor snapshot whose network collection had
     no error, in audit-log order."""
-    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    if not log_path.exists():
-        return []
-    snapshots = []
-    for line in log_path.read_text().splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if "network" not in event or "processes" not in event:
-            continue
-        if any(err.startswith("network:") for err in event.get("errors") or []):
-            continue
-        conns = event["network"].get("connections") or []
-        snapshots.append({c.get("remote_addr") for c in conns})
-    return snapshots
+    return [
+        {c.get("remote_addr") for c in (s.get("network") or {}).get("connections") or []}
+        for s in monitor_snapshots(container_name)
+        if not any(err.startswith("network:") for err in s.get("errors") or [])
+    ]
 
 
 def fill_tmp(container_name, name, size_mb):
