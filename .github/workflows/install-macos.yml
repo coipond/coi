@@ -1,0 +1,232 @@
+name: Install Flow (macOS installer)
+
+# End-to-end test of install-macos.sh, the Mac installer, on Linux CI.
+#
+# install-macos.sh only asks macOS three things (uname -s, sw_vers, sysctl
+# hw.*); tests/installer/macos-shims answers them like a Mac. Everything else
+# is real: Lima boots a real VM (qemu + KVM here, since Apple's vz exists only
+# on macOS: COI_VM_TYPE=qemu), install.sh from this checkout runs inside it,
+# the Mac-side `coi` wrapper is installed, and a container really starts from a
+# project under $HOME, the same way it does on a Mac. Then it re-runs the
+# installer (update in place) and uninstalls.
+#
+# The scenario tests (failures, consent, wrapper rules, terminal output) are Go
+# tests in internal/installer/install_macos_sh_test.go and run in the main CI.
+#
+# GitHub's arm64 macOS runners cannot boot a VM (no nested virtualization), so
+# a real-Mac `vz` boot is only tried on the Intel runner, manually and as an
+# experiment (Lima's own CI boots vz there).
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - install-macos.sh
+      - install.sh
+      - tests/installer/macos-shims/**
+      - .github/workflows/install-macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-lima:
+    name: install-macos.sh end to end (real Lima on Linux, macOS shims)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      COI_VM_TYPE: qemu
+      # virtiofs puts all guest RAM in shared memory on the host: keep host
+      # headroom (see the lima-smoke lane in ci.yml).
+      COI_VM_CPUS: "3"
+      COI_VM_MEMORY: "6"
+      COI_VM_DISK: "30"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Free disk space (the installer wants 15 GiB free for the VM)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Set up Go build (+ QEMU, virtiofsd)
+        uses: ./.github/actions/setup-go-build
+        with:
+          packages: qemu-system-x86 qemu-utils virtiofsd
+
+      - name: Enable KVM (fail fast if unavailable)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle --timeout=15 || true
+          for i in 1 2 3 4 5; do
+            if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then break; fi
+            sleep 2
+          done
+          if [ -e /dev/kvm ] && { [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; }; then
+            sudo chmod 666 /dev/kvm
+          fi
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "FATAL: /dev/kvm not usable"
+            exit 1
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Build Coi from this checkout
+        run: go build -o coi ./cmd/coi && ./coi version
+
+      - name: Install Lima
+        run: |
+          LIMA_VERSION=2.1.4
+          curl -fsSL --retry 3 "https://github.com/lima-vm/lima/releases/download/v${LIMA_VERSION}/lima-${LIMA_VERSION}-Linux-x86_64.tar.gz" -o /tmp/lima.tar.gz
+          echo "78da175634c38beab62a6618d16b9c7aeeabdbb5d99ed5c9a03bac212c786bfa  /tmp/lima.tar.gz" | sha256sum -c
+          sudo tar -C /usr/local -xzf /tmp/lima.tar.gz
+          limactl --version
+
+      - name: Cache Lima guest image downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/lima
+          key: ${{ runner.os }}-lima-install-macos-${{ hashFiles('install-macos.sh') }}
+
+      - name: Restore Coi image from cache (restore-only; core-build owns saves)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/coi-image.tar
+          key: ${{ runner.os }}-coi-image-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image.toml') }}
+
+      - name: Install (install-macos.sh --yes)
+        # The shims go on PATH only in the steps that run the installer, so
+        # nothing else in the job sees a fake uname.
+        # --skip-build: the image comes from the CI cache below (or is built
+        # there); the build step itself is covered by the Go scenario tests.
+        run: |
+          export PATH="$GITHUB_WORKSPACE/tests/installer/macos-shims:$PATH"
+          test "$(uname -s)" = Darwin
+          timeout 2700 ./install-macos.sh --yes --skip-build
+          limactl list
+          # Lima v2 silently falls back to TCG when KVM is unusable; refuse that.
+          if ! pgrep -af qemu-system-x86_64 | grep -Eq 'accel[ =]kvm|-enable-kvm'; then
+            echo "FATAL: QEMU is running WITHOUT KVM acceleration"
+            exit 1
+          fi
+
+      - name: The VM and the wrapper are in place
+        run: |
+          test "$(limactl list --format '{{.Status}}' coi)" = Running
+          grep -q coi-macos-wrapper "$(command -v coi)"
+          limactl shell coi -- id -nG | grep -qw incus-admin
+          PATH="$GITHUB_WORKSPACE/tests/installer/macos-shims:$PATH" ./install-macos.sh status
+
+      - name: Use this checkout's coi in the VM and load the image
+        run: |
+          # The workspace is under $HOME, so the VM sees it at the same path.
+          limactl shell coi -- sudo install -m 0755 "$GITHUB_WORKSPACE/coi" /usr/local/bin/coi
+          limactl shell coi -- sudo setcap cap_linux_immutable=ep /usr/local/bin/coi || true
+          if [ -f /tmp/coi-image.tar ]; then
+            cp /tmp/coi-image.tar "$HOME/coi-image.tar"
+            limactl shell coi -- incus image import "$HOME/coi-image.tar" --alias coi-default
+            rm -f "$HOME/coi-image.tar"
+          else
+            timeout 2400 coi build
+          fi
+
+      - name: Run a container from a project under $HOME, through the wrapper
+        run: |
+          proj="$HOME/mac-e2e/my project"
+          mkdir -p "$proj"
+          cd "$proj"
+          timeout 900 coi run -- bash -c 'echo hello-from-the-vm > /workspace/from-vm.txt'
+          test "$(cat from-vm.txt)" = hello-from-the-vm
+          echo "OK: the container wrote into the project folder on the 'Mac'"
+
+      - name: The wrapper refuses folders the VM cannot see
+        run: |
+          cd /tmp
+          if coi list 2>err.txt; then
+            echo "FATAL: coi ran from /tmp, which the VM does not share"
+            exit 1
+          fi
+          grep "outside your home folder" err.txt
+
+      - name: Re-run, the curl | bash way, updates Coi in the same VM
+        # Piped on stdin like `curl … | bash`, and with the installer given as
+        # a URL: this runs the download-and-run path inside the real VM (the
+        # first install used the checkout's install.sh directly).
+        run: |
+          export PATH="$GITHUB_WORKSPACE/tests/installer/macos-shims:$PATH"
+          COI_INSTALL_URL="file://$GITHUB_WORKSPACE/install.sh" \
+            timeout 1800 bash -s -- --yes --skip-build < install-macos.sh | tee rerun.log
+          grep "The existing Lima VM 'coi' will be reused" rerun.log
+          test "$(limactl list -q | grep -cx coi)" = 1
+
+      - name: Uninstall
+        run: |
+          PATH="$GITHUB_WORKSPACE/tests/installer/macos-shims:$PATH" ./install-macos.sh uninstall --yes
+          if limactl list -q | grep -qx coi; then
+            echo "FATAL: VM still there after uninstall"
+            exit 1
+          fi
+          if [ -e /usr/local/bin/coi ]; then
+            echo "FATAL: wrapper still there after uninstall"
+            exit 1
+          fi
+          test -f "$HOME/mac-e2e/my project/from-vm.txt"
+          echo "OK: VM and wrapper removed, project files kept"
+
+      - name: Diagnostics (on failure)
+        if: failure()
+        run: |
+          set +e
+          df -h; free -m
+          tail -n 150 "$HOME/Library/Logs/coi-install-macos.log"
+          timeout 30 limactl list
+          tail -n 100 "$HOME/.lima/coi/ha.stderr.log" 2>/dev/null
+          tail -n 80 "$HOME"/.lima/coi/serial*.log 2>/dev/null
+
+      - name: Stop the VM
+        if: always()
+        run: timeout 60 limactl stop -f coi 2>/dev/null || true
+
+  macos-intel-vz:
+    # Experimental: a real Mac with a real vz VM. Only GitHub's Intel macOS
+    # runners allow nested virtualization; whether vz boots there reliably is
+    # not established yet, so this is manual and allowed to fail.
+    name: install-macos.sh on a real Mac (Intel, vz, experimental)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    continue-on-error: true
+    timeout-minutes: 90
+    env:
+      COI_VM_CPUS: "3"
+      COI_VM_MEMORY: "8"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install (real Homebrew, real Lima, vz)
+        run: |
+          df -h ~
+          sysctl -n machdep.cpu.features | tr ' ' '\n' | grep -i vmx || echo "no VMX visible"
+          timeout 3600 ./install-macos.sh --yes
+
+      - name: Run a container through the wrapper
+        run: |
+          mkdir -p ~/mac-e2e && cd ~/mac-e2e
+          timeout 900 coi run -- bash -c 'echo hello-from-the-vm > /workspace/from-vm.txt'
+          test "$(cat from-vm.txt)" = hello-from-the-vm
+
+      - name: Uninstall
+        run: |
+          ./install-macos.sh uninstall --yes
+          ! limactl list -q | grep -qx coi
+
+      - name: Diagnostics (on failure)
+        if: failure()
+        run: |
+          tail -n 150 ~/Library/Logs/coi-install-macos.log
+          tail -n 100 ~/.lima/coi/ha.stderr.log 2>/dev/null

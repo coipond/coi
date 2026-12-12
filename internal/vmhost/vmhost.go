@@ -83,3 +83,19 @@ func detect(mounts, user, osRelease string) Kind {
 
 	return KindUnknown
 }
+
+// LimaName names a Lima-like VM host for user-facing messages: "colima" for
+// Colima's VMs (named "colima" or "colima-<profile>"), "lima" otherwise. Only
+// meaningful when Detect() returns KindLimaLike.
+func LimaName() string {
+	hostname, _ := os.Hostname()
+	return limaName(hostname)
+}
+
+// limaName is the pure logic behind LimaName.
+func limaName(hostname string) string {
+	if strings.HasPrefix(strings.ToLower(hostname), "colima") {
+		return "colima"
+	}
+	return "lima"
+}

@@ -120,7 +120,8 @@ detect_platform() {
         *)
             echo -e "${RED}✗ Unsupported OS: $os${NC}"
             echo "  Coi requires Linux (Incus is Linux-only)"
-            echo "  On macOS: Run inside a Colima or Lima VM"
+            echo "  On macOS: use install-macos.sh, which sets up a Lima VM for you:"
+            echo "    curl -fsSL https://raw.githubusercontent.com/${REPO}/master/install-macos.sh | bash"
             echo "  See: https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md"
             exit 1
             ;;
@@ -490,6 +491,32 @@ verify_checksum() {
 }
 
 # Download binary from GitHub releases
+# The URL download_binary fetches the release assets from.
+release_base_url() {
+    if [ "$VERSION" = "latest" ]; then
+        echo "https://github.com/${REPO}/releases/latest/download"
+    else
+        echo "https://github.com/${REPO}/releases/download/${VERSION}"
+    fi
+}
+
+# Whether the release has a binary for this platform. Probes the asset itself
+# on github.com, not the GitHub REST API releases endpoint: it
+# allows 60 unauthenticated requests an hour per IP, and a rate-limited answer
+# read as "no release", so a user behind a shared IP (a CI runner, an office
+# NAT) silently got a build of the default branch, which needs Go.
+release_available() {
+    local url
+    url="$(release_base_url)/coi-${OS}-${ARCH}"
+    if command -v curl &> /dev/null; then
+        curl -fsIL --retry 2 -o /dev/null "$url" 2> /dev/null
+    elif command -v wget &> /dev/null; then
+        wget -q --spider "$url" 2> /dev/null
+    else
+        return 1
+    fi
+}
+
 download_binary() {
     local release_url
     local asset
@@ -502,11 +529,7 @@ download_binary() {
     tmp_dir="$(mktemp -d)"
     trap "rm -rf '$tmp_dir'" EXIT
 
-    if [ "$VERSION" = "latest" ]; then
-        release_url="https://github.com/${REPO}/releases/latest/download"
-    else
-        release_url="https://github.com/${REPO}/releases/download/${VERSION}"
-    fi
+    release_url="$(release_base_url)"
 
     asset="coi-${OS}-${ARCH}"
     binary_path="${tmp_dir}/${BINARY_NAME}"
@@ -815,6 +838,14 @@ is_orbstack() {
 # CAP, not an upfront reservation — it does not consume the space until used,
 # which is why a generous cap (and the floor even on smaller disks) is safe.
 # Falls back to the 50GiB floor whenever the disk size can't be determined.
+# A Lima or Colima VM (macOS): the host's folders are mounted over virtiofs.
+# OrbStack also uses virtiofs but is handled on its own. COI_PROC_MOUNTS is for
+# tests.
+is_lima_vm() {
+    is_orbstack && return 1
+    grep -qs virtiofs "${COI_PROC_MOUNTS:-/proc/mounts}"
+}
+
 pool_size_gib() {
     local target="/var/lib/incus"
     [ -d "$target" ] || target="/"
@@ -846,6 +877,10 @@ setup_fast_storage() {
         echo "  OrbStack guests get their kernel from the host, with no headers or module"
         echo "  tree, so the out-of-tree ZFS module can never be built or loaded."
         echo "  Using btrfs instead, which is built into the OrbStack kernel."
+    elif is_lima_vm; then
+        echo -e "${YELLOW}⚠ Skipping ZFS in a Lima/Colima VM${NC}"
+        echo "  ZFS's cache (ARC) can take up to half of the VM's memory, which a"
+        echo "  small VM needs for the agent. Using btrfs instead, which is in the kernel."
     elif command -v zfs &> /dev/null || [ "$PKG_MANAGER" = "apt" ]; then
         # ZFS is already present, or we can install it cleanly (apt is a plain
         # userspace install). Try it; fall back to btrfs if the pool can't be made.
@@ -1165,8 +1200,8 @@ main() {
     echo "  2. Build from source"
     echo ""
 
-    # Check if releases exist
-    if curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" &> /dev/null; then
+    # Check that the release has a binary for this platform
+    if release_available; then
         prompt_choice "Choose [1/2] (default: 1): " "1"
 
         case $REPLY in
