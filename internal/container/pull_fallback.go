@@ -38,6 +38,13 @@ const treeListTimeout = 30 * time.Second
 // that streams forever); a stall is caught much sooner by the stall timeout.
 var pullTotalLimit = 30 * time.Minute
 
+// pullTotalContext bounds one bounded pull by pullTotalLimit. Tests replace
+// it to expire the limit on a signal from the fake instead of on the wall
+// clock, so CPU load cannot move it.
+var pullTotalContext = func(limit time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), limit)
+}
+
 // pullMaxEntryFailures caps the entries a bounded pull skips because
 // opening them failed (a socket on a stopped container); past it the pull
 // stops and keeps what it pulled.
@@ -87,7 +94,7 @@ func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall ti
 	}
 	defer os.RemoveAll(tempDir)
 
-	ctx, cancel := context.WithTimeout(context.Background(), pullTotalLimit)
+	ctx, cancel := pullTotalContext(pullTotalLimit)
 	defer cancel()
 
 	p := &boundedPull{m: m, base: containerPath, stall: stall, skip: map[string]bool{}}
