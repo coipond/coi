@@ -31,11 +31,12 @@ func TestRunSetupPipeline_CancelRunsTeardownsInOrder(t *testing.T) {
 	defer cancel()
 	var ran []string
 	reached := false
+	res := &SetupResult{}
 	err := runSetupPipeline(ctx, []Phase{
 		recordingPhase("create", &ran, nil),
 		recordingPhase("wait", &ran, func() error { cancel(); return ctx.Err() }),
 		recordingPhase("later", &ran, func() error { reached = true; return nil }),
-	})
+	}, res)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -51,9 +52,10 @@ func TestRunSetupPipeline_CancelAfterLastPhaseFailsAndTearsDown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var ran []string
+	res := &SetupResult{}
 	err := runSetupPipeline(ctx, []Phase{
 		recordingPhase("create", &ran, func() error { cancel(); return nil }),
-	})
+	}, res)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -68,12 +70,13 @@ func TestRunSetupPipeline_PhaseKilledBeforeCancelTearsDown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var cancelled []bool
+	res := &SetupResult{}
 	err := runSetupPipeline(ctx, []Phase{
 		PhaseFunc{PhaseName: "create", RunFn: func(context.Context) (Teardown, error) {
 			time.AfterFunc(signalGrace/4, cancel)
 			return func() { cancelled = append(cancelled, ctx.Err() != nil) }, errors.New("signal: interrupt")
 		}},
-	})
+	}, res)
 	if err == nil {
 		t.Fatal("expected the phase error")
 	}
@@ -86,11 +89,12 @@ func TestRunSetupPipeline_PhaseKilledBeforeCancelTearsDown(t *testing.T) {
 // not wait for a signal.
 func TestRunSetupPipeline_FailureBeforeTeardownReturnsAtOnce(t *testing.T) {
 	start := time.Now()
+	res := &SetupResult{}
 	err := runSetupPipeline(context.Background(), []Phase{
 		PhaseFunc{PhaseName: "resolve-image", RunFn: func(context.Context) (Teardown, error) {
 			return nil, errors.New("image not found")
 		}},
-	})
+	}, res)
 	if err == nil {
 		t.Fatal("expected the phase error")
 	}
@@ -101,15 +105,46 @@ func TestRunSetupPipeline_FailureBeforeTeardownReturnsAtOnce(t *testing.T) {
 
 func TestRunSetupPipeline_FailureWithoutSignalTearsDown(t *testing.T) {
 	var ran []string
+	res := &SetupResult{}
 	err := runSetupPipeline(context.Background(), []Phase{
 		recordingPhase("create", &ran, nil),
 		recordingPhase("wait", &ran, func() error { return errors.New("not ready") }),
-	})
+	}, res)
 	if err == nil || err.Error() != "wait: not ready" {
 		t.Fatalf("err = %v, want the phase error", err)
 	}
 	if want := []string{"wait", "create"}; !reflect.DeepEqual(ran, want) {
 		t.Errorf("teardowns ran %v, want %v", ran, want)
+	}
+	if res.Undo != nil {
+		t.Error("an undo was stored although the teardown already ran")
+	}
+}
+
+// A successful run stores its teardowns on the result as one undo, so a step
+// that fails after Setup can still reverse the container start.
+func TestRunSetupPipeline_SuccessStoresUndo(t *testing.T) {
+	var ran []string
+	res := &SetupResult{}
+	if err := runSetupPipeline(context.Background(), []Phase{
+		recordingPhase("create", &ran, nil),
+		recordingPhase("wait", &ran, nil),
+	}, res); err != nil {
+		t.Fatalf("err = %v, want success", err)
+	}
+	if res.Undo == nil {
+		t.Fatal("no undo stored on the result")
+	}
+	if len(ran) != 0 {
+		t.Fatalf("teardowns ran %v during a successful run", ran)
+	}
+	res.Undo()
+	if want := []string{"wait", "create"}; !reflect.DeepEqual(ran, want) {
+		t.Errorf("teardowns ran %v, want %v", ran, want)
+	}
+	res.Undo()
+	if want := []string{"wait", "create"}; !reflect.DeepEqual(ran, want) {
+		t.Errorf("a second undo ran %v, want no further teardowns", ran)
 	}
 }
 
@@ -136,7 +171,7 @@ func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testi
 		result: &SetupResult{ContainerName: "fsi-1", Manager: container.NewManager("fsi-1")},
 	}
 
-	err := runSetupPipeline(context.Background(), []Phase{phase("create-container", st.phaseCreateContainer)})
+	err := runSetupPipeline(context.Background(), []Phase{phase("create-container", st.phaseCreateContainer)}, st.result)
 	if err == nil || !strings.Contains(err.Error(), "failed to start container") {
 		t.Fatalf("err = %v, want the start error", err)
 	}

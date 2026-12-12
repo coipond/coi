@@ -386,10 +386,14 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 	}
 }
 
+// setupSession is session.Setup; tests replace it.
+var setupSession = session.Setup
+
 // setupContainerPhase checks the alias for a conflict, calls session.Setup,
-// saves early metadata for coi list, and registers the alias in the global
-// registry. Its teardown calls session.Cleanup so the container and session
-// data are handled correctly on all exit paths.
+// registers the alias in the global registry, and saves early metadata for coi
+// list. An alias conflict found after Setup undoes the container start, so the
+// launch does not stay behind. Its teardown calls session.Cleanup so the
+// container and session data are handled correctly on all exit paths.
 func (a *App) setupContainerPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "setup-container",
@@ -398,18 +402,25 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 				return nil, err
 			}
 			fmt.Fprintf(os.Stderr, "Setting up session %s...\n", s.sessionID)
-			result, err := session.Setup(ctx, s.setupOpts)
+			result, err := setupSession(ctx, s.setupOpts)
 			if err != nil {
 				return nil, fmt.Errorf("failed to setup session: %w", err)
 			}
 			s.result = result
 
-			if err := a.saveEarlyMetadata(ctx, s); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
+			// Another launch can register the alias while this one sets up.
+			// Undo the start: a failing phase returns no teardown, so nothing
+			// else would remove the container or its immutable flags.
+			if err := a.registerShellAlias(s.absWorkspace); err != nil {
+				if s.result.Undo != nil {
+					s.result.Undo()
+				}
+				return nil, err
 			}
 
-			if err := a.registerShellAlias(s.absWorkspace); err != nil {
-				return nil, err
+			// After the alias: a launch that fails above leaves no metadata.
+			if err := a.saveEarlyMetadata(ctx, s); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
 			}
 
 			teardown := func() {

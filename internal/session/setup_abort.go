@@ -18,7 +18,9 @@ const signalGrace = 200 * time.Millisecond
 // failed or interrupted launch does not leave the container it started, or
 // the host-side immutable flags it set, behind. When a phase fails after a
 // teardown is registered, it first waits up to signalGrace for a cancellation.
-func runSetupPipeline(ctx context.Context, phases []Phase) error {
+// On success it stores those teardowns on result.Undo, for a caller step that
+// fails after Setup.
+func runSetupPipeline(ctx context.Context, phases []Phase, result *SetupResult) error {
 	pipe := &Pipeline{}
 	err := pipe.Run(ctx, phases...)
 	if err != nil && ctx.Err() == nil && pipe.HasTeardowns() {
@@ -32,8 +34,10 @@ func runSetupPipeline(ctx context.Context, phases []Phase) error {
 	}
 	if err != nil {
 		pipe.Teardown()
+		return err
 	}
-	return err
+	result.Undo = pipe.Teardown
+	return nil
 }
 
 // launchTeardown undoes the container start of a failed or interrupted
