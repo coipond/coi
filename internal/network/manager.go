@@ -284,18 +284,20 @@ func RecordPolicy(warn func(string), containerName string, cfg *config.NetworkCo
 	policyaudit.WriteOrWarn(warn, containerName, policyDecision(cfg, metadataBlocked))
 }
 
-// applyUserHosts writes the configured [[network.hosts]] entries into the
-// container's /etc/hosts and makes them reachable under the active mode. Fatal on
-// failure and run BEFORE the boot block is lifted, so a bad host entry fails the
-// session closed rather than leaving a dead name or half-applied firewall rule.
+// applyUserHosts reconciles the container's user-hosts block with the
+// configured [[network.hosts]] entries: it writes them and makes them
+// reachable under the active mode, or — when none are configured — reconciles
+// a block a previous session may have left (see clearRuntimeUserHosts).
+// Fatal on failure and run BEFORE the boot block is lifted, so a bad host
+// entry fails the session closed rather than leaving a half-applied firewall
+// rule.
 func (m *Manager) applyUserHosts(containerName string) error {
-	if len(m.config.Hosts) == 0 {
-		return nil
-	}
 	if err := ApplyUserHosts(containerName, m.config.Mode, config.BoolVal(m.config.AllowLocalNetworkAccess), m.config.Hosts, m.config.AllowedPorts); err != nil {
 		return fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 	}
-	m.logger.Printf("Applied %d configured host entr(y/ies) to /etc/hosts", len(m.config.Hosts))
+	if len(m.config.Hosts) > 0 {
+		m.logger.Printf("Applied %d configured host entr(y/ies) to /etc/hosts", len(m.config.Hosts))
+	}
 	return nil
 }
 

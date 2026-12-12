@@ -78,6 +78,18 @@ func TestClearRuntimeHostPorts(t *testing.T) {
 	if calls, _ := os.ReadFile(logPath); len(calls) != 0 {
 		t.Errorf("clear called incus:\n%s", calls)
 	}
+	// The user-hosts state records are a separate concern: clearing the ports
+	// record must not put the block back to unknown, or every setup would
+	// cost the container its clean record and re-trigger the clear exec.
+	if err := defaultCacheManager().MarkHostsDirty(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearRuntimeHostPorts(c); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty(c); err != nil || !dirty {
+		t.Errorf("clearing the ports record must leave the hosts state record alone (dirty=%v err=%v)", dirty, err)
+	}
 }
 
 // Session setup drops a record left by an earlier session, also when the

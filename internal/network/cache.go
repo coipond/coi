@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 )
 
 // IPCache stores resolved domain IPs with timestamp
@@ -210,6 +212,180 @@ func (c *CacheManager) DeleteHostPorts(containerName string) error {
 		return fmt.Errorf("failed to delete host ports record: %w", err)
 	}
 	return nil
+}
+
+// A container's user-hosts state is one of three things, recorded in the
+// network cache dir next to the `--ports` record: the managed /etc/hosts
+// block may hold entries (dirty marker), is known empty (clean marker), or
+// is unknown (neither record — a container created before the records
+// existed). The two markers are mutually exclusive; ApplyUserHosts keeps them
+// current (writing entries marks dirty, clearing or emptying the block marks
+// clean) and container creation records clean (see the init below). A setup
+// with no configured entries consults them instead of exec'ing into the
+// container: dirty or unknown clears, clean is a no-op. ClearRuntimeHostPorts
+// must NOT touch these records: it runs at setup start, before the reconcile
+// that reads them.
+func hostsDirtyFile(containerName string) string {
+	return containerName + ".hosts-dirty"
+}
+
+// hostsCleanFile names the clean record (see the state-record note above).
+func hostsCleanFile(containerName string) string {
+	return containerName + ".hosts-clean"
+}
+
+// DeleteHostsState removes the container's user-hosts state records, putting
+// the block back to unknown state (see hostsDirtyFile): the next entry-free
+// setup clears once and re-records. Callers use it when the container's
+// filesystem was replaced from the host side (snapshot restore), so the
+// records cannot be trusted.
+func (c *CacheManager) DeleteHostsState(containerName string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	for _, f := range []string{hostsDirtyFile(containerName), hostsCleanFile(containerName)} {
+		if err := os.Remove(filepath.Join(c.cacheDir, f)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to delete user-hosts state: %w", err)
+		}
+	}
+	return nil
+}
+
+// MarkHostsDirty records that the block may hold entries (see hostsDirtyFile).
+func (c *CacheManager) MarkHostsDirty(containerName string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	_ = os.Remove(filepath.Join(c.cacheDir, hostsCleanFile(containerName)))
+	return c.writeFile(hostsDirtyFile(containerName), []byte("1\n"))
+}
+
+// MarkHostsClean records that the block is empty (see hostsDirtyFile).
+func (c *CacheManager) MarkHostsClean(containerName string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	_ = os.Remove(filepath.Join(c.cacheDir, hostsDirtyFile(containerName)))
+	return c.writeFile(hostsCleanFile(containerName), []byte("1\n"))
+}
+
+// HasHostsDirty reports whether the dirty marker exists.
+func (c *CacheManager) HasHostsDirty(containerName string) (bool, error) {
+	return c.hasStateFile(hostsDirtyFile(containerName))
+}
+
+// HasHostsClean reports whether the clean marker exists.
+func (c *CacheManager) HasHostsClean(containerName string) (bool, error) {
+	return c.hasStateFile(hostsCleanFile(containerName))
+}
+
+// hasStateFile reports whether a user-hosts state record exists.
+func (c *CacheManager) hasStateFile(name string) (bool, error) {
+	if c.dirErr != nil {
+		return false, c.dirErr
+	}
+	if _, err := os.Stat(filepath.Join(c.cacheDir, name)); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to read user-hosts state: %w", err)
+	}
+	return true, nil
+}
+
+// init wires the host-side state records into container creation.
+func init() {
+	// A fresh container has no user-hosts block: record it clean so its first
+	// entry-free setup skips the clear (see hostsDirtyFile). Containers
+	// launched from an image that may carry a block are left unknown, so
+	// their first setup clears once (see MarkImageWithHosts). Best-effort: a
+	// failed write only costs one later clear.
+	container.OnContainerCreated = func(containerName, imageAlias string) {
+		cache := defaultCacheManager()
+		if tainted, err := cache.HasImageWithHosts(imageAlias); err == nil && tainted {
+			return
+		}
+		_ = cache.MarkHostsClean(containerName)
+	}
+}
+
+// imagesWithHostsFile lists image aliases published while the source
+// container's user-hosts block may have held entries (see hostsDirtyFile):
+// a container launched from one of those images starts with an unknown block
+// state, so the first entry-free setup clears it once.
+const imagesWithHostsFile = "images-with-hosts"
+
+// MarkImageWithHosts records that the image published under alias may carry
+// a user-hosts block (see imagesWithHostsFile).
+func (c *CacheManager) MarkImageWithHosts(alias string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	has, err := c.HasImageWithHosts(alias)
+	if err != nil || has {
+		return err
+	}
+	var data []byte
+	if b, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile)); err == nil {
+		data = b
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to read image list: %w", err)
+	}
+	data = append(data, alias+"\n"...)
+	return c.writeFile(imagesWithHostsFile, data)
+}
+
+// HasImageWithHosts reports whether alias is recorded as possibly carrying a
+// user-hosts block (see MarkImageWithHosts).
+func (c *CacheManager) HasImageWithHosts(alias string) (bool, error) {
+	if c.dirErr != nil {
+		return false, c.dirErr
+	}
+	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read image list: %w", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == alias {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// DeleteImageWithHosts removes alias from the list (see MarkImageWithHosts):
+// a publish or build that proves the image clean removes an earlier mark, so
+// containers launched from a reused alias keep being recorded clean.
+func (c *CacheManager) DeleteImageWithHosts(alias string) error {
+	if c.dirErr != nil {
+		return c.dirErr
+	}
+	data, err := os.ReadFile(filepath.Join(c.cacheDir, imagesWithHostsFile))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read image list: %w", err)
+	}
+	var out []byte
+	found := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		if line == alias {
+			found = true
+			continue
+		}
+		out = append(out, line+"\n"...)
+	}
+	if !found {
+		return nil
+	}
+	return c.writeFile(imagesWithHostsFile, out)
 }
 
 // Delete removes the cache file for a container

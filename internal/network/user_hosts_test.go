@@ -3,8 +3,10 @@ package network
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 )
 
 // TestCheckHostPortsEnforceable pins that a per-host ports scope is refused
@@ -199,5 +201,207 @@ func TestMergeHostEntry(t *testing.T) {
 	m2 := mergeHostEntry(base2, config.HostEntry{IP: "1.2.3.4", Hostnames: []string{"api"}})
 	if len(m2) != 2 {
 		t.Errorf("new-IP merge should append, got %+v", m2)
+	}
+}
+
+// Session setup reconciles the user-hosts block with the config. With no
+// [[network.hosts]] entries and the container recorded clean it must not exec
+// into the container: that path runs on every session start.
+func TestApplyUserHosts_KnownCleanNoExec(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := defaultCacheManager().MarkHostsClean("c1"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readCalls(t, logPath); strings.Contains(calls, "exec") {
+		t.Errorf("setup without entries on a known-clean container must not exec, got:\n%s", calls)
+	}
+}
+
+// A container with neither state record has an unknown block (created before
+// the records existed): the first entry-free setup clears it once and records
+// it clean; later entry-free setups do not exec.
+func TestApplyUserHosts_UnknownStateClearsOnce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, logPath)
+	if !strings.Contains(calls, userHostsBeginMarker+"\n"+userHostsEndMarker) {
+		t.Errorf("setup with unknown state must clear the user-hosts block, got:\n%s", calls)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || !clean {
+		t.Errorf("the clear must record the block clean (clean=%v err=%v)", clean, err)
+	}
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if after := readCalls(t, logPath); after != calls {
+		t.Errorf("the second entry-free setup must not exec, got:\n%s", after)
+	}
+}
+
+// With the dirty marker set, a setup without configured entries clears the
+// block, consumes the dirty marker and records the block clean.
+func TestApplyUserHosts_MarkerClearsBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, logPath)
+	if !strings.Contains(calls, userHostsBeginMarker+"\n"+userHostsEndMarker) {
+		t.Errorf("setup with the marker set must clear the user-hosts block, got:\n%s", calls)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
+		t.Errorf("the clear must consume the dirty marker (dirty=%v err=%v)", dirty, err)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || !clean {
+		t.Errorf("the clear must record the block clean (clean=%v err=%v)", clean, err)
+	}
+}
+
+// The clear must also run through the full SetupForContainer path (coi shell,
+// coi container start/launch): setup-start code that consumed the dirty
+// marker before the reconcile would hide the block from the clear, and the
+// direct applyUserHosts tests above cannot see that.
+func TestSetupForContainer_OpenClearsUserHostsBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeForwardHost(t, nftIptables, openFallbackHost)
+	incusLog := containerNetIncus(t, "uh-open-1", "incusbr0")
+	if err := defaultCacheManager().MarkHostsDirty("uh-open-1"); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &off}, logger.NewDiscard())
+	if err := m.SetupForContainer(t.Context(), "uh-open-1"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readCalls(t, incusLog); !strings.Contains(calls, userHostsBeginMarker+"\n"+userHostsEndMarker) {
+		t.Errorf("open-mode setup with the marker set must clear the user-hosts block, got:\n%s", calls)
+	}
+}
+
+// The same through the restricted tail of SetupForContainer.
+func TestSetupForContainer_RestrictedClearsUserHostsBlock(t *testing.T) {
+	if !hostInterfaceExists("lo") {
+		t.Skip("no /sys/class/net/lo")
+	}
+	t.Setenv("HOME", t.TempDir())
+	const c = "coi-uh-restricted-1"
+	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", network: "incusbr0", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete(c) })
+	fakeForwardHost(t, nftIptables, "")
+	incusLog := fakeIncusInstance(t, c, "10.0.0.2")
+	if err := defaultCacheManager().MarkHostsDirty(c); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, logger.NewDiscard())
+	if err := m.SetupForContainer(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readCalls(t, incusLog); !strings.Contains(calls, userHostsBeginMarker+"\n"+userHostsEndMarker) {
+		t.Errorf("restricted setup with the marker set must clear the user-hosts block, got:\n%s", calls)
+	}
+}
+
+// Writing the configured entries marks the block dirty (replacing a clean
+// record), so a later setup that configures none reconciles them.
+func TestApplyUserHosts_WritesConfiguredEntries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := defaultCacheManager().MarkHostsClean("c1"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := fakeIncus(t)
+	m := NewManager(&config.NetworkConfig{
+		Mode:  config.NetworkModeOpen,
+		Hosts: []config.HostEntry{{IP: "10.0.0.5", Hostnames: []string{"db.internal"}}},
+	}, logger.NewDiscard())
+	if err := m.applyUserHosts("c1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, logPath)
+	if !strings.Contains(calls, "10.0.0.5\tdb.internal") {
+		t.Errorf("setup must write the configured entry, got:\n%s", calls)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || !dirty {
+		t.Errorf("writing configured entries must mark the block dirty (dirty=%v err=%v)", dirty, err)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || clean {
+		t.Errorf("marking dirty must remove the clean record (clean=%v err=%v)", clean, err)
+	}
+}
+
+// `coi hosts add` marks the block dirty, which is what makes a later
+// entry-free session setup clear the entry again (its session scope).
+func TestAddUserHost_MarksBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeIncusInstance(t, "c1", "10.0.0.2")
+	if err := defaultCacheManager().MarkHostsClean("c1"); err != nil {
+		t.Fatal(err)
+	}
+	prev := SudoEnabled()
+	SetSudoAllowed(false)
+	t.Cleanup(func() { SetSudoAllowed(prev) })
+	entry := config.HostEntry{IP: "8.8.8.8", Hostnames: []string{"dns.test"}}
+	if err := AddUserHost("c1", config.NetworkModeOpen, false, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || !dirty {
+		t.Errorf("`coi hosts add` must mark the block dirty (dirty=%v err=%v)", dirty, err)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || clean {
+		t.Errorf("marking dirty must remove the clean record (clean=%v err=%v)", clean, err)
+	}
+}
+
+// Removing the last entry records the block clean: the state record must
+// track the block's shape (the fake exec reads an empty block).
+func TestRemoveUserHost_EmptyBlockRecordsClean(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeIncusInstance(t, "c1", "10.0.0.2")
+	if err := defaultCacheManager().MarkHostsDirty("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveUserHost("c1", []string{"gone.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || dirty {
+		t.Errorf("emptying the block must consume the dirty marker (dirty=%v err=%v)", dirty, err)
+	}
+	if clean, err := defaultCacheManager().HasHostsClean("c1"); err != nil || !clean {
+		t.Errorf("emptying the block must record it clean (clean=%v err=%v)", clean, err)
+	}
+}
+
+// UserHostsMayBePresent is the publish guard's question: dirty or unknown
+// says the block may hold entries, clean says it does not.
+func TestUserHostsMayBePresent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	may, err := UserHostsMayBePresent("c-unknown")
+	if err != nil || !may {
+		t.Errorf("unknown state must say the block may be present (may=%v err=%v)", may, err)
+	}
+	if err := defaultCacheManager().MarkHostsClean("c-clean"); err != nil {
+		t.Fatal(err)
+	}
+	if may, err := UserHostsMayBePresent("c-clean"); err != nil || may {
+		t.Errorf("clean must say the block is absent (may=%v err=%v)", may, err)
+	}
+	if err := defaultCacheManager().MarkHostsDirty("c-dirty"); err != nil {
+		t.Fatal(err)
+	}
+	if may, err := UserHostsMayBePresent("c-dirty"); err != nil || !may {
+		t.Errorf("dirty must say the block may be present (may=%v err=%v)", may, err)
 	}
 }

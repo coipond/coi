@@ -899,10 +899,10 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		// entries still apply — resolution only, since nothing is blocked. (The
 		// coi shell path calls SetupForContainer for every mode, so it already
 		// covers open; coi run short-circuits here, so apply them explicitly.)
-		if len(networkConfig.Hosts) > 0 {
-			if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
-				return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
-			}
+		// With no entries configured the call reconciles a block a previous
+		// session may have left.
+		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
+			return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 		}
 		var block *network.OpenMetadataBlock
 		if config.BoolVal(networkConfig.BlockMetadataEndpoint) {
