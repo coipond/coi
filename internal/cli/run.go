@@ -169,7 +169,7 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	if applied, err := a.applyDefaultProfileFallback(cmd); err != nil {
 		return err
 	} else if applied {
-		a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
 	if a.cfg.Limits.Runtime.MaxDuration != "" {
 		if _, err := limits.ParseDuration(a.cfg.Limits.Runtime.MaxDuration); err != nil {
@@ -373,6 +373,9 @@ func launchOrReuseContainer(mgr container.ContainerManager, img, pool, container
 		// checkout's live named session mid-flight.
 		if running, _ := mgr.Running(); running {
 			return fmt.Errorf("container %s is already running — another session may be using it; pick a different --slot or stop it first", containerName)
+		}
+		if container.DeleteProtected(context.Background(), containerName) {
+			return errors.New(container.DeleteProtectedRefusal(containerName))
 		}
 		fmt.Fprintf(os.Stderr, "Removing existing container...\n")
 		if err := mgr.Delete(true); err != nil {
@@ -627,7 +630,12 @@ func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
 	}
 	// The workspace config may set [container] persistent — PersistentPreRunE
 	// computed a.persistent before this overlay ran, so recompute it here.
-	a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+	a.persistent = a.cfg.Container.IsPersistentEnabled()
+	// The overlay (and the profile re-apply above) finalized the effective
+	// [container]; validate it as Load does for its own merges.
+	if err := a.cfg.ValidateContainer(); err != nil {
+		return &config.ConfigError{Err: err}
+	}
 	return nil
 }
 

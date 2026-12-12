@@ -122,7 +122,12 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 			// profile) may set [container] persistent — PersistentPreRunE
 			// computed a.persistent before they ran, so recompute it here.
 			// Resume metadata (configureSessionPhase) still overrides later.
-			a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+			a.persistent = a.cfg.Container.IsPersistentEnabled()
+			// The overlays and the profile re-apply finalized the effective
+			// [container]; validate it as Load does for its own merges.
+			if err := a.cfg.ValidateContainer(); err != nil {
+				return nil, &config.ConfigError{Err: err}
+			}
 
 			s.absWorkspace = absWorkspace
 			return nil, nil
@@ -200,7 +205,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				// --persistent flag removed, config is the only lever;
 				// unconditional metadata would make ephemeral-ness sticky
 				// forever, re-recorded into metadata on every resume).
-				a.persistent = resumePersistence(a.cfg.Container.Persistent, metadata.Persistent)
+				a.persistent = resumePersistence(a.cfg.Container, metadata.Persistent)
 				if notice := resumePersistenceNotice(a.persistent, metadata.Persistent); notice != "" {
 					fmt.Fprintln(os.Stderr, notice)
 				}
@@ -322,6 +327,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				Image:                 img,
 				StoragePool:           a.cfg.Container.StoragePool,
 				Persistent:            a.persistent,
+				DeleteProtection:      a.cfg.Container.IsDeleteProtectionEnabled(),
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
 				Skills:                a.cfg.Tool.Skills,
 				ResumeFromID:          resumeID,
@@ -558,7 +564,7 @@ func (a *App) autoAllocateSlot(workspace, reuseFormat string) (int, error) {
 // [container] persistent in config it prefers a stopped container marked
 // persistent (persisted=true); an explicit value wins, as on resume.
 func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err error) {
-	if a.cfg.Container.Persistent == nil {
+	if a.cfg.Container.Persistent == nil && !a.cfg.Container.IsDeleteProtectionEnabled() {
 		return session.AllocateSlotPreferPersisted(workspace, a.sessionName(), session.MaxSlots)
 	}
 	slot, err = session.AllocateSlot(workspace, a.sessionName(), session.MaxSlots)
@@ -579,11 +585,15 @@ func (a *App) inheritPersistedContainer(containerName string) {
 
 // resumePersistence decides a resumed session's persistence: an explicitly
 // configured [container] persistent (non-nil pointer — the embedded default
-// leaves it unset) wins so users can convert a session's mode; otherwise the
-// session metadata (how the session was actually created) is inherited.
-func resumePersistence(cfgPersistent *bool, metadataPersistent bool) bool {
-	if cfgPersistent != nil {
-		return *cfgPersistent
+// leaves it unset) wins so users can convert a session's mode;
+// delete_protection implies persistent when persistent is unset; otherwise
+// the session metadata (how the session was actually created) is inherited.
+func resumePersistence(cfg config.ContainerConfig, metadataPersistent bool) bool {
+	if cfg.Persistent != nil {
+		return *cfg.Persistent
+	}
+	if cfg.IsDeleteProtectionEnabled() {
+		return true
 	}
 	return metadataPersistent
 }
@@ -819,7 +829,7 @@ func (a *App) resolveResumeAndProfile(cmd *cobra.Command, sessionsDir, absWorksp
 	} else if applied {
 		// The profile may set [container] persistent; on resume the caller's
 		// metadata reconciliation still overrides via resumePersistence.
-		a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
 	return resumeID, metadata, nil
 }

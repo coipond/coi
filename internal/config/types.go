@@ -235,6 +235,32 @@ type ContainerConfig struct {
 	// `coi shell --resume=<session id>` (the id coi prints). Off by default:
 	// kept containers use disk and memory until removed.
 	KeepOnFailedSave *bool `toml:"keep_on_failed_save"`
+
+	// DeleteProtection marks launched containers delete-protected: coi sets
+	// Incus' security.protection.delete and its own user.coi.delete_protection
+	// key, so `coi kill`, `coi shutdown`, `coi clean` and `incus delete` never
+	// delete them without an explicit `coi container unprotect`. Implies
+	// persistent when [container] persistent is unset; an explicit
+	// persistent = false with it is a config error (Incus deletes an ephemeral
+	// container on stop even when protected).
+	DeleteProtection *bool `toml:"delete_protection"`
+}
+
+// IsDeleteProtectionEnabled reports whether launched containers are protected
+// from deletion (default false).
+func (c *ContainerConfig) IsDeleteProtectionEnabled() bool {
+	return c.DeleteProtection != nil && *c.DeleteProtection
+}
+
+// IsPersistentEnabled reports whether launches are persistent: the explicit
+// [container] persistent value, or true when delete_protection is enabled and
+// persistent is unset — a delete-protected container must not be ephemeral,
+// which Incus deletes on stop regardless of protection.
+func (c *ContainerConfig) IsPersistentEnabled() bool {
+	if c.Persistent != nil {
+		return *c.Persistent
+	}
+	return c.IsDeleteProtectionEnabled()
 }
 
 // IsDockerEnabled reports whether Docker/nested-container support should be
@@ -258,6 +284,7 @@ func (c *ContainerConfig) HasContainerConfig() bool {
 		c.SessionName != "" ||
 		c.Docker != nil ||
 		c.KeepOnFailedSave != nil ||
+		c.DeleteProtection != nil ||
 		c.Build.HasBuildConfig()
 }
 
