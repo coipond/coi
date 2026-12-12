@@ -431,3 +431,72 @@ func TestRunToolPhase_TmuxAttachEnvFileOnlyWhenAttached(t *testing.T) {
 		}
 	}
 }
+
+// prepareTmux refuses a container env name a POSIX shell cannot export, for an
+// attached and a --background launch alike, before it runs anything in the
+// container.
+func TestPrepareTmux_RefusesNonShellEnvName(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	pi := tool.NewPi()
+	pi.(tool.ToolWithAutoContextPath).SetAutoContextPath("/home/code/SANDBOX_CONTEXT.md")
+	for _, tc := range []struct {
+		name   string
+		attach bool
+		tool   tool.Tool
+	}{
+		{name: "attach", attach: true, tool: tool.NewOpencode()},
+		{name: "background", tool: tool.NewOpencode()},
+		{name: "background pre-launch tool", tool: pi},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &fakeDiscoveryManager{out: "[]", prepOut: tmuxPrepAttachEnv + "/tmp/tmp.env\n"}
+			a := &App{cfg: &config.Config{}}
+			result := &session.SetupResult{ContainerName: "coi-test-1", Manager: mgr, ContainerWorkspacePath: "/workspace"}
+			uid := 1000
+			_, err := a.prepareTmux(result, map[string]string{"BAD-NAME": "v"}, &uid, "coi-id", false, false, tc.attach, t.TempDir(), "coi-id", tc.tool)
+			if err == nil || !strings.Contains(err.Error(), `invalid environment variable name "BAD-NAME"`) {
+				t.Fatalf("prepareTmux() error = %v, want the invalid env name error", err)
+			}
+			if strings.Contains(err.Error(), "pre-launch command") {
+				t.Errorf("prepareTmux() error = %v, want the plain env name error", err)
+			}
+			if len(mgr.execCommands) != 0 {
+				t.Errorf("prep execs = %q, want none", mgr.execCommands)
+			}
+			if mgr.execArgs != nil {
+				t.Errorf("exec args = %q, want none (no pre-launch or attach exec)", mgr.execArgs)
+			}
+		})
+	}
+}
+
+// runToolPhase in tmux --background mode refuses a non-shell env name from
+// [defaults.environment] the way an attached launch does, and fails the launch
+// with the generic exit code.
+func TestRunToolPhase_BackgroundRefusesNonShellEnvName(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	prev := background
+	background = true
+	t.Cleanup(func() { background = prev })
+
+	mgr := &fakeDiscoveryManager{out: "[]", prepOut: tmuxPrepAttachEnv + "/tmp/coi-attach.env\n"}
+	a := &App{cfg: &config.Config{Defaults: config.DefaultsConfig{Environment: map[string]string{"BAD-NAME": "v"}}}}
+	s := &shellState{
+		useTmux:      true,
+		sessionID:    "coi-id",
+		sessionsDir:  t.TempDir(),
+		toolInstance: tool.NewOpencode(),
+		result:       &session.SetupResult{ContainerName: "coi-test-1", Manager: mgr, ContainerWorkspacePath: "/workspace", HomeDir: "/home/code"},
+	}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.runToolPhase(s).Run(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), `invalid environment variable name "BAD-NAME"`) {
+		t.Fatalf("run-tool error = %v, want the invalid env name error", err)
+	}
+	if code := ExitCodeFor(err); code != 1 {
+		t.Errorf("ExitCodeFor(err) = %d, want 1", code)
+	}
+	if len(mgr.execCommands) != 0 {
+		t.Errorf("prep execs = %q, want none", mgr.execCommands)
+	}
+}
