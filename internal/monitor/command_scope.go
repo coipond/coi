@@ -92,7 +92,7 @@ var commandPrefixWords = map[string]bool{
 // except an interpreter's value-option letters in a head (foldHeadArg).
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
-	s.addCommand(proc.Command, programName(proc.Name), 0)
+	s.addCommand(proc.Command, programName(proc.Name), 0, false)
 	return s
 }
 
@@ -114,8 +114,9 @@ func (s *commandScope) contains(pat string) bool {
 
 // addCommand adds one command: a process's argv joined by spaces, or a simple
 // command from a shell payload. name is the kernel process name, "" inside a
-// payload.
-func (s *commandScope) addCommand(cmd, name string, depth int) {
+// payload. fromCode is true when cmd is a simple command of shell code rather
+// than argv joined by spaces.
+func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	if depth > maxShellNesting {
 		s.bodies = append(s.bodies, strings.ToLower(cmd))
 		return
@@ -157,7 +158,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 	// argv[0] is busybox, in the same process: the kernel name stays busybox,
 	// so the applet's own command line is the one to scope.
 	if prog == "busybox" {
-		s.addCommand(cmd[pos:], "", depth+1)
+		s.addCommand(cmd[pos:], "", depth+1, fromCode)
 		return
 	}
 	if name == "busybox" {
@@ -170,6 +171,11 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
+			// The shell removes a nested shell's -c payload quotes before it
+			// runs it; a payload of shell code carries them, argv has none.
+			if fromCode {
+				payload = joinShellWords(payload)
+			}
 			s.addShellCode(payload, depth+1)
 		}
 	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
@@ -186,7 +192,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int) {
 // addShellCode adds each simple command of a shell payload.
 func (s *commandScope) addShellCode(code string, depth int) {
 	for _, c := range splitShellCommands(code) {
-		s.addCommand(c, "", depth)
+		s.addCommand(c, "", depth, true)
 	}
 }
 
