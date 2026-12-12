@@ -1,4 +1,4 @@
-"""Test for coi shell - a socket in a network namespace no process is in is
+"""Test for coi shell - a socket in a network namespace no thread is in is
 flagged.
 
 Tests that:
@@ -96,7 +96,7 @@ HOST = "203.0.113.9"
 
 def test_setns_socket_netns_connection_flagged(test_workspace, coi_binary):
     with monitored_shell(test_workspace, coi_binary, SLOT, CONFIG) as (container_name, holders):
-        # === Phase 1: hold a socket in a namespace no process is in ===
+        # === Phase 1: hold a socket in a namespace no thread is in ===
         holders.append(hold_script(container_name, HOLD, HOST))
 
         # === Phase 2: the monitor flags it ===

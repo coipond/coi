@@ -395,23 +395,19 @@ func parseNetTableLine(line, protocol string) (Connection, bool) {
 		return Connection{}, false
 	}
 
-	// Parse local address
 	localAddr, err := parseHexAddr(fields[1])
 	if err != nil {
 		return Connection{}, false
 	}
 
-	// Parse remote address
 	remoteAddr, err := parseHexAddr(fields[2])
 	if err != nil {
 		return Connection{}, false
 	}
 
-	// Parse state
 	stateHex := fields[3]
 	state := tcpStateFromHex(stateHex)
 
-	// Parse UID
 	uid, _ := strconv.Atoi(fields[7])
 	inode, _ := strconv.ParseUint(fields[9], 10, 64)
 

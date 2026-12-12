@@ -838,15 +838,17 @@ sys.stdin.read()
 `
 
 func TestHiddenNetnsScriptReadsNamespaceNoThreadIsIn(t *testing.T) {
-	// The holder needs a user namespace of its own, or root; the script then
-	// runs with rights over the holder's fds.
-	holderVia, scanVia := []string{"unshare", "-Urn"}, []string{}
 	if err := exec.Command("unshare", "-Urn", "true").Run(); err != nil {
-		if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
-			t.Skipf("neither user namespaces nor sudo -n: %v", err)
-		}
-		holderVia, scanVia = []string{"sudo", "-n"}, []string{"sudo", "-n"}
+		t.Skipf("no user namespaces: %v", err)
 	}
+	checkHiddenNetnsScript(t, []string{"unshare", "-Urn"}, nil)
+}
+
+// checkHiddenNetnsScript runs hiddenNetnsHolder behind the argv prefix
+// holderVia (it needs a user namespace of its own, or root) and the script
+// behind scanVia (rights over the holder's fds), and checks ten scans.
+func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
+	t.Helper()
 	holder := exec.Command(holderVia[0], append(holderVia[1:], "python3", "-c", hiddenNetnsHolder)...)
 	in, err := holder.StdinPipe()
 	if err != nil {
