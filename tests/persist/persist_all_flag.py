@@ -14,18 +14,16 @@ import subprocess
 import time
 import uuid
 from datetime import datetime
-from pathlib import Path
 
-from support.helpers import calculate_container_name
+from support.helpers import CLAUDE_SESSIONS_DIR, calculate_container_name
 
 
 def create_session_metadata(container_name, workspace_dir, persistent=False):
     """Create a session metadata file for a container."""
-    sessions_dir = Path.home() / ".coi" / "sessions-claude"
-    sessions_dir.mkdir(parents=True, exist_ok=True)
+    CLAUDE_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
     session_id = str(uuid.uuid4())
-    session_dir = sessions_dir / session_id
+    session_dir = CLAUDE_SESSIONS_DIR / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
 
     metadata = {
@@ -107,12 +105,11 @@ def test_persist_all_flag(coi_binary, cleanup_containers, workspace_dir):
 
     # === Phase 3: Verify both metadata files updated ===
 
-    sessions_dir = Path.home() / ".coi" / "sessions-claude"
-    assert sessions_dir.exists(), f"Sessions directory should exist: {sessions_dir}"
+    assert CLAUDE_SESSIONS_DIR.exists(), f"Sessions directory should exist: {CLAUDE_SESSIONS_DIR}"
 
     # Helper to find metadata for a container
     def find_metadata(container_name):
-        for session_dir in sessions_dir.iterdir():
+        for session_dir in CLAUDE_SESSIONS_DIR.iterdir():
             if not session_dir.is_dir():
                 continue
 

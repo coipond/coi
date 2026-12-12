@@ -11,7 +11,8 @@ Tests that:
 import os
 import shutil
 import subprocess
-from pathlib import Path
+
+from support.helpers import CLAUDE_SESSIONS_DIR
 
 
 def test_clean_sessions_dry_run(coi_binary):
@@ -26,7 +27,7 @@ def test_clean_sessions_dry_run(coi_binary):
     5. Cleanup
     """
     session_name = f"coi-test-dryrun-session-{os.urandom(4).hex()}"
-    session_dir = Path.home() / ".coi" / "sessions-claude" / session_name
+    session_dir = CLAUDE_SESSIONS_DIR / session_name
     session_dir.mkdir(parents=True)
     marker = session_dir / "metadata.json"
     marker.write_text("{}\n")
