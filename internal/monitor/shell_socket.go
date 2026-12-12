@@ -19,7 +19,8 @@ import (
 // cgroups of host PIDs); tests point it at a fake tree.
 var procRoot = "/proc"
 
-// fdScanTimeout bounds the incus exec fallback of the socket check: the
+// fdScanTimeout bounds the incus execs that read fds from inside the
+// container (the socket check's fallback, hidden network namespaces): the
 // collector waits for every source, so a hung exec would stall detection.
 var fdScanTimeout = 5 * time.Second
 
