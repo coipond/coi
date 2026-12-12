@@ -281,7 +281,7 @@ func TestListSavedSessions_JSONShowsProvenance(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	want := map[string]any{
-		"ID": "s1", "SavedAt": "2026-03-29T09:00:00Z", "Workspace": "",
+		"id": "s1", "saved_at": "2026-03-29T09:00:00Z", "workspace": "",
 		"coi_version": "v0.9.0", "tool": "claude", "image_alias": "coi-default", "image_fingerprint": "abc123",
 	}
 	if len(got.Saved) != 2 || !reflect.DeepEqual(got.Saved[0], want) {
@@ -289,6 +289,13 @@ func TestListSavedSessions_JSONShowsProvenance(t *testing.T) {
 	}
 	if len(got.Saved) == 2 && len(got.Saved[1]) != 3 {
 		t.Errorf("saved_sessions[1] = %v; want no provenance keys", got.Saved[1])
+	}
+	for i, s := range got.Saved {
+		for _, goKey := range []string{"ID", "SavedAt", "Workspace"} {
+			if _, ok := s[goKey]; ok {
+				t.Errorf("saved_sessions[%d] = %v; has Go key %q, want snake_case only", i, s, goKey)
+			}
+		}
 	}
 }
 

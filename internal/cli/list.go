@@ -189,9 +189,9 @@ func markOutdatedImages(containers []ContainerInfo) {
 
 // SessionInfo holds information about a saved session
 type SessionInfo struct {
-	ID        string
-	SavedAt   string
-	Workspace string
+	ID        string `json:"id"`
+	SavedAt   string `json:"saved_at"`
+	Workspace string `json:"workspace"`
 	session.Provenance
 }
 
