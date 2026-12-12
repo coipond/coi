@@ -440,6 +440,27 @@ func TestLogReaderStart_CountsPacketLoggedByEachRuleOnce(t *testing.T) {
 	}
 }
 
+func TestPacketLogDedupeMalformedLines(t *testing.T) {
+	var d packetLogDedupe
+	const body = ": SRC=10.47.62.50 DST=1.1.1.1"
+	if d.duplicate("NFT_COI[10.47.62.50]" + body) {
+		t.Fatal("the first line of a packet must not be a duplicate")
+	}
+	for _, line := range []string{
+		"kernel: random message",
+		"junk]" + body,
+		"NFT_DNS[10.47.62.50",
+		"NFT_DNS[10.47.62.50]",
+	} {
+		if d.duplicate(line) {
+			t.Errorf("malformed line %q must not count as a duplicate", line)
+		}
+	}
+	if !d.duplicate("NFT_DNS[10.47.62.50]" + body) {
+		t.Error("malformed lines must leave the state alone: same body, unseen prefix is a duplicate")
+	}
+}
+
 func TestLogReaderStart_DNSThresholdCountsPackets(t *testing.T) {
 	cfg := &Config{
 		ContainerIP:       "10.47.62.50",
