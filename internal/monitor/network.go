@@ -166,7 +166,8 @@ func nestedNetnsConnections(initPID int, tids []int) []Connection {
 // socket keeps alive (a process opened the socket, then returned with setns).
 // lsns finds such namespaces and nsenter --net-socket enters one through a
 // socket fd (util-linux 2.40+); with older tools it prints nothing. Without
-// such a namespace it runs only lsns.
+// such a namespace it runs only lsns. Sockets listed in the tables of the
+// script's own namespace are not entered.
 const hiddenNetnsScript = `hidden=
 while read -r ns n; do
 	[ "$n" = 0 ] && hidden="$hidden $ns "
@@ -174,8 +175,10 @@ done <<E
 $(lsns -n -r -t net -o NS,NPROCS 2>/dev/null)
 E
 [ -n "$hidden" ] || exit 0
-for f in /proc/[0-9]*/fd/*; do
-	case $(readlink "$f" 2>/dev/null) in socket:*) ;; *) continue ;; esac
+seen=" $(cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 /proc/net/raw /proc/net/raw6 /proc/net/unix /proc/net/netlink /proc/net/packet 2>/dev/null | tr -s ' \n' '  ') "
+while read -r f l; do
+	i=${l#socket:[}
+	case $seen in *" ${i%]} "*) continue ;; esac
 	p=${f#/proc/}
 	ns=$(nsenter -t "${p%%/*}" -N "${f##*/}" stat -L -c %i /proc/self/ns/net 2>/dev/null) || continue
 	case $hidden in *" $ns "*) ;; *) continue ;; esac
@@ -185,7 +188,9 @@ for f in /proc/[0-9]*/fd/*; do
 		nsenter -t "${p%%/*}" -N "${f##*/}" cat "/proc/self/net/$t" 2>/dev/null
 	done
 	case $hidden in *[0-9]*) ;; *) break ;; esac
-done
+done <<E
+$(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -lname 'socket:*' -printf '%p %l\n' 2>/dev/null)
+E
 exit 0`
 
 // readHiddenNetnsConnections returns the sockets of the network namespaces no

@@ -761,16 +761,28 @@ func TestParseNetTableSections(t *testing.T) {
 	}
 }
 
-// runHiddenNetnsScript runs hiddenNetnsScript with fake lsns and nsenter on
-// PATH. lsns prints lsnsOut; nsenter puts each sock fd in namespace 4026 and
-// prints "<table> <pid> <fd>" for a cat. It returns the output and the nsenter
-// calls.
-func runHiddenNetnsScript(t *testing.T, lsnsOut string) (output string, calls []string) {
+// runHiddenNetnsScript runs hiddenNetnsScript with fake lsns, cat and nsenter
+// on PATH, with a TCP listener open. lsns prints lsnsOut; cat prints what
+// ownTables returns (nil: nothing) as the script's own socket tables; nsenter
+// puts each socket fd in namespace 4026 and prints "<table> <pid> <fd>" for a
+// cat. It returns the output and the nsenter calls.
+func runHiddenNetnsScript(t *testing.T, lsnsOut string, ownTables func() string) (output string, calls []string) {
 	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	seen := ""
+	if ownTables != nil {
+		seen = ownTables()
+	}
+
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "calls")
 	stubs := map[string]string{
 		"lsns": "printf '" + lsnsOut + "'\n",
+		"cat":  "echo '" + seen + "'\n",
 		"nsenter": `echo "$*" >> ` + logPath + `
 pid=$2 fd=$4
 shift 4
@@ -785,11 +797,6 @@ esac
 			t.Fatal(err)
 		}
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
 
 	cmd := exec.Command("sh", "-c", hiddenNetnsScript)
 	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -805,7 +812,7 @@ esac
 }
 
 func TestHiddenNetnsScriptPrintsTablesOfNamespaceWithoutProcess(t *testing.T) {
-	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 0\n`)
+	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 0\n`, nil)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	tables := []string{}
@@ -826,14 +833,14 @@ func TestHiddenNetnsScriptPrintsTablesOfNamespaceWithoutProcess(t *testing.T) {
 }
 
 func TestHiddenNetnsScriptRunsOnlyLsnsWithoutSuchNamespace(t *testing.T) {
-	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 1\n`)
+	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 1\n`, nil)
 	if out != "" || calls != nil {
 		t.Errorf("got output %q and nsenter calls %q, want neither", out, calls)
 	}
 }
 
 func TestHiddenNetnsScriptSkipsSocketsOfOtherNamespaces(t *testing.T) {
-	out, calls := runHiddenNetnsScript(t, `4099 0\n`)
+	out, calls := runHiddenNetnsScript(t, `4099 0\n`, nil)
 	if out != "" || len(calls) == 0 {
 		t.Errorf("got %q after %d nsenter calls, want nothing for a namespace no socket fd is in", out, len(calls))
 	}
@@ -842,4 +849,28 @@ func TestHiddenNetnsScriptSkipsSocketsOfOtherNamespaces(t *testing.T) {
 			t.Errorf("nsenter call %q, want only stat calls", c)
 		}
 	}
+}
+
+func TestHiddenNetnsScriptSkipsSocketsInItsOwnTables(t *testing.T) {
+	allSockets := func() string {
+		links, _ := filepath.Glob("/proc/[0-9]*/fd/*")
+		var inodes []string
+		for _, l := range links {
+			if inode := socketInode(readlinkOrEmpty(l)); inode != 0 {
+				inodes = append(inodes, strconv.FormatUint(inode, 10))
+			}
+		}
+		return "x " + strings.Join(inodes, " ") + " y"
+	}
+
+	out, calls := runHiddenNetnsScript(t, `4026 0\n`, allSockets)
+	if out != "" || calls != nil {
+		t.Errorf("got output %q and nsenter calls %q, want no socket of the own tables entered", out, calls)
+	}
+}
+
+// readlinkOrEmpty returns the target of link, or "".
+func readlinkOrEmpty(link string) string {
+	target, _ := os.Readlink(link)
+	return target
 }
