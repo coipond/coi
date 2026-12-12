@@ -9,6 +9,8 @@ Tests that:
    namespace any more, while the same process holds 2000 unbound sockets on
    lower fds, closes and reopens 50 lower fds in a loop, and has a thread in a
    third network namespace.
+3. Each of the next 10 monitor snapshots after the first flag holds that
+   socket: a scan that misses it on some polls fails.
 
 Flow: the holder opens the fds to churn and the unbound sockets first, saves
 an fd of its own namespace, unshares a new one, opens the socket there,
@@ -18,14 +20,18 @@ socket and another thread churns the low fds. The new namespace gets the
 target address on its loopback device, so the socket connects without a veth;
 connected UDP sends nothing."""
 
+import time
+
 from support.monitoring import (
     get_threat_events,
     hold_script,
     monitored_shell,
+    network_snapshots,
     poll_network_threats,
 )
 
 SLOT = 86
+SNAPSHOTS = 10
 
 CONFIG = """
 [network]
@@ -74,7 +80,7 @@ def third_namespace():
     t = socket(AF_INET, SOCK_DGRAM)
     t.bind(("0.0.0.0", 0))
     ready.set()
-    time.sleep(90)
+    time.sleep(120)
 
 
 def reopen():
@@ -88,7 +94,7 @@ def reopen():
 threading.Thread(target=third_namespace, daemon=True).start()
 ready.wait()
 threading.Thread(target=reopen, daemon=True).start()
-time.sleep(90)
+time.sleep(120)
 """
 
 HOST = "203.0.113.9"
@@ -107,3 +113,17 @@ def test_setns_socket_netns_connection_flagged(test_workspace, coi_binary):
             f"alive must be flagged; threat events: {get_threat_events(container_name)}"
         )
         assert all(t.get("level") == "high" for t in threats), threats
+
+        # === Phase 3: every later snapshot holds the socket ===
+        start = len(network_snapshots(container_name))
+        deadline = time.monotonic() + 40
+        while len(network_snapshots(container_name)) < start + SNAPSHOTS:
+            assert time.monotonic() < deadline, "the monitor stopped writing snapshots"
+            time.sleep(1)
+        later = network_snapshots(container_name)[start : start + SNAPSHOTS]
+        assert holders[0].poll() is None, "the holder must keep its socket open"
+        missed = [i for i, remotes in enumerate(later) if f"{HOST}:1234" not in remotes]
+        assert not missed, (
+            f"snapshots {missed} of {SNAPSHOTS} after the first flag lack the "
+            "hidden socket: the scan misses it on some polls"
+        )

@@ -583,6 +583,27 @@ def disk_space_snapshots(container_name):
     return snapshots
 
 
+def network_snapshots(container_name):
+    """Remote addresses of each monitor snapshot whose network collection had
+    no error, in audit-log order."""
+    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
+    if not log_path.exists():
+        return []
+    snapshots = []
+    for line in log_path.read_text().splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if "network" not in event or "processes" not in event:
+            continue
+        if any(err.startswith("network:") for err in event.get("errors") or []):
+            continue
+        conns = event["network"].get("connections") or []
+        snapshots.append({c.get("remote_addr") for c in conns})
+    return snapshots
+
+
 def fill_tmp(container_name, name, size_mb):
     result = subprocess.run(
         [
