@@ -20,6 +20,7 @@ import pytest
 from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
+    CLAUDE_SESSIONS_DIR,
     calculate_container_name,
     child_output,
     exit_cli_to_bash,
@@ -30,8 +31,6 @@ from support.helpers import (
     wait_for_prompt,
     wait_for_specific_container_deletion,
 )
-
-SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
 
 
 @pytest.mark.parametrize("keep", [False, True], ids=["default", "keep"])
@@ -54,9 +53,9 @@ def test_failed_save_on_poweroff(coi_binary, cleanup_containers, workspace_dir, 
 
         # The session's metadata is saved at start; a file in place of its
         # dir makes the save at cleanup fail.
-        session_id = session_for_container(SESSIONS_DIR, container_name)
+        session_id = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
         assert session_id, f"no saved session metadata names {container_name}"
-        session_dir = SESSIONS_DIR / session_id
+        session_dir = CLAUDE_SESSIONS_DIR / session_id
         moved = session_dir.with_name(session_id + ".moved")
         session_dir.rename(moved)
         session_dir.write_text("")

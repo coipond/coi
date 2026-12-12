@@ -21,11 +21,11 @@ import re
 import shutil
 import subprocess
 import time
-from pathlib import Path
 
 from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
+    CLAUDE_SESSIONS_DIR,
     calculate_container_name,
     child_output,
     exec_in,
@@ -35,8 +35,6 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_prompt,
 )
-
-SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
 
 FILES_SETUP = (
     "mkdir -p ~/.claude/coi-sub && "
@@ -96,10 +94,10 @@ def _save_session(coi_binary, workspace_dir, setup):
             timeout=30,
         )
 
-    session_id = session_for_container(SESSIONS_DIR, container_name)
+    session_id = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
     if session_id is None:
         return output, None, None
-    session_dir = SESSIONS_DIR / session_id
+    session_dir = CLAUDE_SESSIONS_DIR / session_id
     return output, session_dir / ".claude", session_dir
 
 

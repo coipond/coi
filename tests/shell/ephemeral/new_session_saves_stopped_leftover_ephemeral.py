@@ -16,9 +16,8 @@ Flow:
   session 1's saved copy on the host must hold NEW
 """
 
-from pathlib import Path
-
 from support.helpers import (
+    CLAUDE_SESSIONS_DIR,
     calculate_container_name,
     child_output,
     exec_in,
@@ -33,7 +32,6 @@ from support.helpers import (
 
 NEW = "COI_LEFTOVER_NEW_51c7"
 SENTINEL = "coi-leftover-sentinel.txt"
-SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
 
 
 def test_new_session_saves_stopped_leftover(coi_binary, cleanup_containers, workspace_dir):
@@ -44,7 +42,7 @@ def test_new_session_saves_stopped_leftover(coi_binary, cleanup_containers, work
     child = spawn_coi(coi_binary, ["shell"], cwd=workspace_dir, env=env, timeout=120)
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
-    owner = session_for_container(SESSIONS_DIR, container_name)
+    owner = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
     assert owner is not None, f"session 1 should have saved metadata for {container_name}"
     rc, out = exec_in(
         coi_binary,
@@ -56,7 +54,7 @@ def test_new_session_saves_stopped_leftover(coi_binary, cleanup_containers, work
     assert kill_coi_and_stop_container(child, container_name), (
         f"container {container_name} should be left Stopped, got {incus_status(container_name)!r}"
     )
-    saved = SESSIONS_DIR / owner / ".claude" / SENTINEL
+    saved = CLAUDE_SESSIONS_DIR / owner / ".claude" / SENTINEL
     assert not saved.exists(), "session 1 should not have saved NEW before the leftover save"
 
     # === Session 2: a new session on the same slot saves, then deletes, it ===
