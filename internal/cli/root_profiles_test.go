@@ -393,3 +393,16 @@ func TestExecute_NoProfileCommandAppliesRequestedProfile(t *testing.T) {
 		t.Errorf("profile good not applied, project = %q", app.cfg.Incus.Project)
 	}
 }
+
+// The profile-merge conflict must exit with the config code, like every
+// other invalid-config path — not the generic 1.
+func TestProfileDeleteProtectionConflictExitCode(t *testing.T) {
+	profiles := map[string]string{"agent": "[container]\ndelete_protection = true\n"}
+	err := executeWithProfiles(t, profiles, noSudoConfig+"[container]\npersistent = false\n", "--profile", "agent", "list")
+	if ExitCodeFor(err) != ExitConfig {
+		t.Fatalf("err = %v, want exit code %d (ExitConfig), got %d", err, ExitConfig, ExitCodeFor(err))
+	}
+	if !strings.Contains(err.Error(), "delete_protection needs persistent") {
+		t.Errorf("err = %v, want the delete_protection/persistent refusal", err)
+	}
+}
