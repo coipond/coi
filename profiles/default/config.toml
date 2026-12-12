@@ -7,6 +7,10 @@ image = "coi-default"
 # persistent is deliberately UNSET (nil pointer, defaults to false via
 # BoolVal): "not configured" is distinguishable from an explicit choice, so
 # resume can let session metadata win unless the user explicitly set it.
+# delete_protection is deliberately UNSET (default false): when true, launched
+# containers get Incus security.protection.delete and survive coi kill,
+# shutdown, clean and delete until 'coi container unprotect'; it implies
+# persistent when persistent is unset.
 storage_pool = ""
 # session_name is deliberately UNSET: when set (typically in a profile), it
 # keys the session identity — container, slots, ports, saved sessions —

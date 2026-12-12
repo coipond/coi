@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- [Feature] **`[container] delete_protection` keeps persistent containers from deletion (#1294)** — a container launched with it gets Incus' `security.protection.delete` and coi's `user.coi.delete_protection`: `coi kill` and `coi shutdown` stop it and keep it, `coi clean` and `coi clean --pools` skip it, `coi container delete` refuses it, and `incus delete` fails. It implies `persistent` when `persistent` is unset; an explicit `persistent = false` with it is refused. `coi container protect <name>` / `coi container unprotect <name>` set and clear it on an existing container; `coi list` marks protected ones.
+
 ### Breaking
 
 - [Breaking] **`[monitoring] audit_log_retention_days` now prunes the audit log (#1285)** — entries older than N days (default 30) are removed from `~/.coi/audit/*.jsonl` when the container's monitor starts and once a day after that; `coi clean` prunes the logs no live monitor holds (a running container's monitor locks its own log and prunes it itself). `0` keeps every entry (pruning off); unset inherits the default. Before, the key was accepted but ignored and the logs grew forever: a monitored container wrote a snapshot every poll. A record without a parseable `timestamp` is never removed.

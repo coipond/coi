@@ -254,18 +254,20 @@ func TestOverlayWorkspaceConfig_BadConfigExitsConfig(t *testing.T) {
 }
 
 func TestResumePersistence(t *testing.T) {
-	tr, fa := true, false
+	tr, fa, dp := true, false, true
 	cases := []struct {
 		name     string
-		cfg      *bool
+		cfg      config.ContainerConfig
 		metadata bool
 		want     bool
 	}{
-		{"unset config inherits metadata true", nil, true, true},
-		{"unset config inherits metadata false", nil, false, false},
-		{"explicit true converts ephemeral session", &tr, false, true},
-		{"explicit false converts persistent session", &fa, true, false},
-		{"explicit matches metadata", &tr, true, true},
+		{"unset config inherits metadata true", config.ContainerConfig{}, true, true},
+		{"unset config inherits metadata false", config.ContainerConfig{}, false, false},
+		{"explicit true converts ephemeral session", config.ContainerConfig{Persistent: &tr}, false, true},
+		{"explicit false converts persistent session", config.ContainerConfig{Persistent: &fa}, true, false},
+		{"explicit matches metadata", config.ContainerConfig{Persistent: &tr}, true, true},
+		{"delete_protection implies persistent over metadata", config.ContainerConfig{DeleteProtection: &dp}, false, true},
+		{"explicit false wins over delete_protection", config.ContainerConfig{Persistent: &fa, DeleteProtection: &dp}, true, false},
 	}
 	for _, c := range cases {
 		if got := resumePersistence(c.cfg, c.metadata); got != c.want {
@@ -460,5 +462,55 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
 		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	}
+}
+
+// The overlay path must honor the delete_protection → persistent implication
+// and refuse the contradictory combination, like Load does for its merges.
+func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
+	write := func(content string) string {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".coi"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".coi", "config.toml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	if err := a.overlayWorkspaceConfig(write("[container]\ndelete_protection = true\n")); err != nil {
+		t.Fatalf("overlay with delete_protection = %v", err)
+	}
+	if !a.persistent {
+		t.Error("delete_protection from the workspace config must imply persistent")
+	}
+
+	a = &App{cfg: config.GetDefaultConfig()}
+	if err := a.overlayWorkspaceConfig(write("[container]\ndelete_protection = true\npersistent = false\n")); err == nil {
+		t.Error("delete_protection with explicit persistent = false must be refused after the overlay")
+	} else if !strings.Contains(err.Error(), "delete_protection needs persistent") {
+		t.Errorf("err = %v, want the delete_protection/persistent refusal", err)
+	}
+
+	a = &App{cfg: config.GetDefaultConfig()}
+	f := false
+	a.cfg.Container.Persistent = &f
+	if err := a.overlayWorkspaceConfig(write("[container]\ndelete_protection = true\n")); err == nil {
+		t.Error("project delete_protection over an explicit persistent = false must be refused")
+	}
+}
+
+func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
+	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
+  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+`)
+	err := launchOrReuseContainer(container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {
+		t.Fatalf("err = %v, want the delete-protection refusal", err)
+	}
+	if !strings.Contains(err.Error(), "coi container unprotect coi-abc12345-1") {
+		t.Errorf("err = %q, want it to name the override command", err)
 	}
 }

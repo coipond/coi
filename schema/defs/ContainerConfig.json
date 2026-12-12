@@ -51,6 +51,10 @@
     "keep_on_failed_save": {
       "type": "boolean",
       "description": "Keep a stopped non-persistent container when saving its session data fails (e.g. disk full) instead of deleting it, so 'coi shell --resume=<session id>' (the id coi prints) can save it later. Default: false."
+    },
+    "delete_protection": {
+      "type": "boolean",
+      "description": "Protect launched containers from deletion: sets Incus security.protection.delete, so 'coi kill', 'coi shutdown', 'coi clean' and 'incus delete' keep them until 'coi container unprotect'. Implies persistent = true when persistent is unset; explicit persistent = false is refused. Default: false."
     }
   }
 }

@@ -595,6 +595,9 @@ func printProfileContainer(p *config.ProfileConfig) {
 		if p.Container.Persistent != nil {
 			fmt.Printf("persistent = %v\n", *p.Container.Persistent)
 		}
+		if p.Container.DeleteProtection != nil {
+			fmt.Printf("delete_protection = %v\n", *p.Container.DeleteProtection)
+		}
 		if p.Container.ShutdownTimeout != 0 {
 			fmt.Printf("shutdown_timeout = %d\n", p.Container.ShutdownTimeout)
 		}
