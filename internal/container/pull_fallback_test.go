@@ -238,7 +238,9 @@ func TestPullDirectoryBounded_SlowProgressIsNotAStall(t *testing.T) {
 
 // A pull that progresses forever stops at the total limit and keeps what it
 // pulled. The limit expires when the fake reaches the endless file (its PULLED
-// entry), so CPU load cannot move it before the other files are pulled.
+// entry), so CPU load cannot move it before the other files are pulled. The
+// stall timeout stays far above the fake's 0.2 s log gap: only the total
+// limit may fire here.
 func TestPullDirectoryBounded_TotalLimitKeepsPulled(t *testing.T) {
 	root, src := configRoot(t)
 	writeFiles(t, src, "zz.slow")
@@ -268,7 +270,7 @@ func TestPullDirectoryBounded_TotalLimitKeepsPulled(t *testing.T) {
 	pullTotalContext = func(time.Duration) (context.Context, context.CancelFunc) { return ctx, cancel }
 	t.Cleanup(func() { pullTotalContext = orig })
 
-	dest, _, _, err := pullBounded(t, time.Second)
+	dest, _, _, err := pullBounded(t, 20*time.Second)
 	if !errors.Is(err, ErrPullStopped) {
 		t.Fatalf("err = %v, want ErrPullStopped", err)
 	}
