@@ -26,6 +26,7 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -66,7 +67,6 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
 
     # Interact with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "hello from test")
         responded = wait_for_text_in_monitor(monitor, "hello from test-BACK", timeout=30)
         assert responded, "Dummy CLI should respond with echo"
@@ -76,11 +76,9 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
 
     # Verify we're in bash
     with with_live_screen(child) as monitor:
-        time.sleep(1)
         child.send("echo $((12345+54321))")
         time.sleep(0.5)
         child.send("\x0d")
-        time.sleep(2)
         in_bash = wait_for_text_in_monitor(monitor, "66666", timeout=20)
         assert in_bash, "Should be in bash shell after exiting claude"
 
@@ -132,7 +130,7 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
     )
 
     # Verify cleanup
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name)
     containers = get_container_list()
     assert container_name not in containers, (
         f"Container {container_name} should be deleted after cleanup"

@@ -36,6 +36,7 @@ from support.helpers import (
     spawn_coi,
     wait_for_bash_ready,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     with_live_screen,
@@ -113,7 +114,7 @@ def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
     except Exception:
         child.close(force=True)
 
-    time.sleep(2)
+    wait_for_incus_status(calculate_container_name(workspace_dir, 1), "RUNNING")
     return raw_output
 
 
@@ -275,7 +276,6 @@ def test_workaround_attach_bash_works_when_container_running(
         child2.send("echo WORKAROUND_OK_12345")
         time.sleep(0.3)
         child2.send("\x0d")
-        time.sleep(2)
         workaround_works = wait_for_text_in_monitor(monitor, "WORKAROUND_OK_12345", timeout=15)
 
     assert workaround_works, (
