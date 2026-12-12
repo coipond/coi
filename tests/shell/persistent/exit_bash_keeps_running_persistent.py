@@ -112,10 +112,10 @@ def test_persistent_exit_bash_keeps_container_running(
 
     # === Phase 2: Verify container is still running ===
 
-    wait_for_incus_status(container_name, "RUNNING")
-    containers = get_container_list()
-    assert container_name in containers, (
-        f"Container {container_name} should still be running after exit. Output was:\n{output1}"
+    status = wait_for_incus_status(container_name, "RUNNING")
+    assert status == "RUNNING", (
+        f"Container {container_name} should still be running after exit, got {status!r}. "
+        f"Output was:\n{output1}"
     )
 
     # Verify output mentions container kept running

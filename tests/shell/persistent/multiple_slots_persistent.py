@@ -113,10 +113,10 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         child1.close(force=True)
 
     # Verify slot 1 container is still running
-    wait_for_incus_status(container_name_1, "RUNNING")
-    containers = get_container_list()
-    assert container_name_1 in containers, (
-        f"Container {container_name_1} should still be running after detach. Output:\n{output1}"
+    status = wait_for_incus_status(container_name_1, "RUNNING")
+    assert status == "RUNNING", (
+        f"Container {container_name_1} should still be running after detach, got {status!r}. "
+        f"Output:\n{output1}"
     )
 
     # === Phase 3: Start persistent session on slot 2 ===
