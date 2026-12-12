@@ -2258,8 +2258,6 @@ def launch_container(coi_binary, container_name, image="coi-default"):
         timeout=120,
     )
     assert result.returncode == 0, f"Launch should succeed. stderr: {result.stderr}"
-    # Callers exec into the container right after launching; `coi container launch`
-    # returns before the guest has finished booting.
     assert wait_for_container_started(coi_binary, container_name), (
         f"Container {container_name} did not become ready to accept exec"
     )
