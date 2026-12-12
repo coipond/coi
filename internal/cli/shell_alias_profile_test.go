@@ -212,8 +212,8 @@ func TestSetupContainerPhase_AliasConflictCreatesNoContainer(t *testing.T) {
 	}
 }
 
-// An alias another launch registered while this one set up undoes the launch,
-// so the container and its host-side immutable flags do not stay behind.
+// An alias another launch registered while this one set up undoes the launch:
+// the undo runs, no teardown is returned, and no metadata is saved.
 func TestSetupContainerPhase_AliasConflictAfterSetupUndoesLaunch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fakeIncusCases(t, "coi-race-1", "config: {}\ndevices: {}\n", "", "")
@@ -257,7 +257,7 @@ func TestSetupContainerPhase_AliasConflictAfterSetupUndoesLaunch(t *testing.T) {
 	}
 }
 
-// A registered alias keeps the launch: the undo is left for the session's own
+// A registered alias keeps the launch: no undo runs, the phase returns its
 // teardown, and the alias points at this workspace.
 func TestSetupContainerPhase_AliasRegisteredKeepsLaunch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

@@ -135,8 +135,7 @@ type SetupResult struct {
 	// Undo reverses this Setup's container start: it removes a created
 	// container, stops a restarted or persistent one, and clears the
 	// host-side immutable flags. A caller step that fails after Setup
-	// returned runs it so the launch does not stay behind. nil when Setup
-	// failed, because the teardown already ran.
+	// returned runs it so the launch does not stay behind.
 	Undo Teardown
 	// applied is the container's applied config, read at the end of setup
 	// (nil if unreadable); the context files and the grants report use it.
