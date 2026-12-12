@@ -196,13 +196,24 @@ func TestPullDirectoryBounded_CleanTreeIsOnePull(t *testing.T) {
 }
 
 // A stopped container cannot be listed: a FIFO stalls the pull, which is
-// stopped after the stall timeout, names the FIFO, skips it and pulls the
-// rest.
+// stopped, names the FIFO, skips it and pulls the rest. The stall is fired
+// when the pull reaches the FIFO (its last logged source) instead of on a
+// wall-clock timeout: under -race load a normal file's pull can outrun a
+// short timeout and be skipped by mistake.
 func TestPullDirectoryBounded_StoppedSkipsStalledEntry(t *testing.T) {
 	root, src := configRoot(t)
 	mkfifo(t, filepath.Join(src, "projects", "a-fifo"))
 	writeFiles(t, src, "projects/z.json")
 	fakeFileIncus(t, root, false)
+
+	orig := pullStalledFor
+	pullStalledFor = func(lastSource string, _, _ time.Duration) time.Duration {
+		if lastSource == "/home/code/.claude/projects/a-fifo" {
+			return time.Second
+		}
+		return 0
+	}
+	t.Cleanup(func() { pullStalledFor = orig })
 
 	dest, _, warn, err := pullBounded(t, time.Second)
 	if err != nil {
