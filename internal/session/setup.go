@@ -193,8 +193,7 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 
 	st := &setupState{opts: opts, result: &SetupResult{nestedGitScan: startSetupNestedGitScan(opts)}}
 
-	undo, err := runSetupPipeline(ctx, st.phases())
-	if err != nil {
+	if err := runSetupPipeline(ctx, st.phases(), st.result); err != nil {
 		// Pipeline.Run annotates a failing phase's error as "<phase>: %w". Setup's
 		// phases already return user-facing, actionable messages (e.g. "image 'X'
 		// not found - run 'coi build' first"), so strip that one layer of phase
@@ -205,7 +204,6 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 		}
 		return nil, err
 	}
-	st.result.Undo = undo
 
 	st.result.Grants = buildGrants(st)
 	st.opts.Logger("Container setup complete!")

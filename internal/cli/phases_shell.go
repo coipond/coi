@@ -412,9 +412,6 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 			// Undo the start: a failing phase returns no teardown, so nothing
 			// else would remove the container or its immutable flags.
 			if err := a.registerShellAlias(s.absWorkspace); err != nil {
-				if s.result.TimeoutMonitor != nil {
-					s.result.TimeoutMonitor.Stop()
-				}
 				if s.result.Undo != nil {
 					s.result.Undo()
 				}
