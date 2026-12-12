@@ -476,14 +476,12 @@ func TestLogReaderStart_DNSThresholdCountsPackets(t *testing.T) {
 		"NFT_SUSPICIOUS[10.47.62.50]" + body,
 	}
 
-	// One packet counts one query: under the threshold of 1.
 	for _, event := range startedEvents(t, packet...) {
 		if threat := nd.Analyze(event); threat != nil && threat.Title == "High DNS query volume" {
 			t.Fatalf("First packet must not exceed the DNS threshold of 1, got %q", threat.Description)
 		}
 	}
 
-	// The second packet exceeds it, once.
 	alerts := 0
 	for _, event := range startedEvents(t, packet...) {
 		if threat := nd.Analyze(event); threat != nil && threat.Title == "High DNS query volume" {
