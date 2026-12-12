@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -236,19 +237,45 @@ func TestPullDirectoryBounded_SlowProgressIsNotAStall(t *testing.T) {
 }
 
 // A pull that progresses forever stops at the total limit and keeps what it
-// pulled.
+// pulled. The limit expires when the fake reaches the endless file (its PULLED
+// entry), so CPU load cannot move it before the other files are pulled.
 func TestPullDirectoryBounded_TotalLimitKeepsPulled(t *testing.T) {
-	orig := pullTotalLimit
-	pullTotalLimit = 3 * time.Second
-	t.Cleanup(func() { pullTotalLimit = orig })
 	root, src := configRoot(t)
 	writeFiles(t, src, "zz.slow")
 	fakeFileIncus(t, root, false)
 	t.Setenv("SLOW_TICKS", "100000")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	reached := make(chan struct{})
+	go func() {
+		defer cancel()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(pulledLog); err == nil && strings.Contains(string(b), "/home/code/.claude/zz.slow") {
+				close(reached)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	orig := pullTotalContext
+	pullTotalContext = func(time.Duration) (context.Context, context.CancelFunc) { return ctx, cancel }
+	t.Cleanup(func() { pullTotalContext = orig })
 
 	dest, _, _, err := pullBounded(t, time.Second)
 	if !errors.Is(err, ErrPullStopped) {
 		t.Fatalf("err = %v, want ErrPullStopped", err)
+	}
+	select {
+	case <-reached:
+	default:
+		t.Error("the pull stopped before the fake reached zz.slow")
 	}
 	assertRealFiles(t, dest, "history.jsonl", "clean/c.json")
 }
