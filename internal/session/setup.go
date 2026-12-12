@@ -229,18 +229,13 @@ const dockerDaemonJSON = `{
 func ConfigureDockerDaemon(mgr container.ContainerExecution, logFn func(string)) error {
 	cmd := fmt.Sprintf(
 		"mkdir -p /etc/docker && printf '%%s' %s > /etc/docker/daemon.json",
-		shellEscape(dockerDaemonJSON),
+		container.ShellQuote(dockerDaemonJSON),
 	)
 	if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true}); err != nil {
 		return fmt.Errorf("write /etc/docker/daemon.json: %w", err)
 	}
 	logFn("Configured Docker bridge CIDRs (172.30.0.0/24, 172.31.0.0/16)")
 	return nil
-}
-
-// shellEscape single-quotes a string for safe interpolation in a shell command.
-func shellEscape(s string) string {
-	return container.ShellQuote(s)
 }
 
 // ErrNotReady is the sentinel wrapped by WaitForReady's timeout error, so

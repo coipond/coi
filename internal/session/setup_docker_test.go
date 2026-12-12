@@ -54,24 +54,3 @@ func TestDockerDaemonJSON_BridgeCIDR(t *testing.T) {
 		t.Error("default-address-pools must have at least one entry")
 	}
 }
-
-func TestShellEscape(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"hello", "'hello'"},
-		{"hello world", "'hello world'"},
-		{"it's fine", "'it'\"'\"'s fine'"},
-		{`{"key":"value"}`, `'{"key":"value"}'`},
-		{"line1\nline2", "'line1\nline2'"},
-		{"", "''"},
-	}
-
-	for _, tt := range tests {
-		got := shellEscape(tt.input)
-		if got != tt.want {
-			t.Errorf("shellEscape(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}

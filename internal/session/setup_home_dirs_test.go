@@ -18,7 +18,7 @@ func fakeChownOnPath(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	logPath := filepath.Join(bin, "chown.log")
-	script := "#!/bin/sh\necho \"$*\" >> " + shellEscape(logPath) + "\n"
+	script := "#!/bin/sh\necho \"$*\" >> " + container.ShellQuote(logPath) + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "chown"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

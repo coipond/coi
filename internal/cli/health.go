@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/health"
 	"github.com/spf13/cobra"
 )
@@ -341,7 +342,7 @@ func shellQuoteArgs(argv []string) string {
 			quoted[i] = a
 			continue
 		}
-		quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		quoted[i] = container.ShellQuote(a)
 	}
 	return strings.Join(quoted, " ")
 }

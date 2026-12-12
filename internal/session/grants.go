@@ -562,7 +562,7 @@ func recordCopiesOp(copies []copyRecord) (guestOp, bool) {
 	if len(copies) == 0 {
 		return guestOp{}, false
 	}
-	m := shellEscape(copyManifestPath)
+	m := container.ShellQuote(copyManifestPath)
 	var b strings.Builder
 	// Any earlier line for the path goes either way: this launch replaced
 	// that file, so the old hash and host path no longer describe it. A new
@@ -572,9 +572,9 @@ func recordCopiesOp(copies []copyRecord) (guestOp, bool) {
 	fmt.Fprintf(&b, `{ mkdir -p %s && touch %s && rec() { h=; [ -r "$2" ] && h=$(sha256sum < "$2" | cut -c1-64); `+
 		`P="$2" awk -F '\t' 'substr($1, 68) != ENVIRON["P"]' %s > %s.new || return 0; `+
 		`[ -z "$h" ] || printf '%%s %%s %%s\t%%s\n' "$h" "$1" "$2" "$3" >> %s.new; mv -f %s.new %s; }`,
-		shellEscape(filepath.Dir(copyManifestPath)), m, m, m, m, m, m)
+		container.ShellQuote(filepath.Dir(copyManifestPath)), m, m, m, m, m, m)
 	for _, c := range copies {
-		fmt.Fprintf(&b, "; rec %s %s %s", c.kind, shellEscape(c.ContainerPath), shellEscape(c.HostPath))
+		fmt.Fprintf(&b, "; rec %s %s %s", c.kind, container.ShellQuote(c.ContainerPath), container.ShellQuote(c.HostPath))
 	}
 	b.WriteString("; } 2>/dev/null || true")
 	return guestCmd(b.String()), true
@@ -665,9 +665,9 @@ const copyManifestComplete = "#complete"
 // markManifestCompleteOp marks the manifest complete; setup runs it in a
 // container it just created, before recording anything.
 func markManifestCompleteOp() guestOp {
-	m := shellEscape(copyManifestPath)
+	m := container.ShellQuote(copyManifestPath)
 	return guestCmd(fmt.Sprintf(`{ mkdir -p %s && { grep -qx '%s' %s 2>/dev/null || { { echo '%s'; cat %s 2>/dev/null; } > %s.new && mv -f %s.new %s; }; }; } 2>/dev/null || true`,
-		shellEscape(filepath.Dir(copyManifestPath)), copyManifestComplete, m, copyManifestComplete, m, m, m, m))
+		container.ShellQuote(filepath.Dir(copyManifestPath)), copyManifestComplete, m, copyManifestComplete, m, m, m, m))
 }
 
 // leftoverCheckOp scans the copy manifest for files copied by an earlier
@@ -681,11 +681,11 @@ func markManifestCompleteOp() guestOp {
 // can't fail the batch it rides in.
 func leftoverCheckOp(exclude []string, candidates []copyRecord) guestOp {
 	candidates = manifestSafe(candidates)
-	m := shellEscape(copyManifestPath)
+	m := container.ShellQuote(copyManifestPath)
 	var b strings.Builder
 	b.WriteString("X=$(printf '%s\\n'")
 	for _, p := range exclude {
-		b.WriteString(" " + shellEscape(p))
+		b.WriteString(" " + container.ShellQuote(p))
 	}
 	b.WriteString("); R=; has() { printf '%s\\n' \"$2\" | grep -qxF -- \"$1\"; }; ")
 	fmt.Fprintf(&b, `if [ -f %s ]; then while IFS='	' read -r a hp; do case $a in '#'*) continue ;; esac; `+
@@ -698,7 +698,7 @@ func leftoverCheckOp(exclude []string, candidates []copyRecord) guestOp {
 	fmt.Fprintf(&b, `if ! grep -qx '%s' %s 2>/dev/null; then :`, copyManifestComplete, m)
 	for _, c := range candidates {
 		fmt.Fprintf(&b, `; c=%s; has "$c" "$X" || has "$c" "$R" || { [ -e "$c" ] && printf '%s%s\t%%s\t%%s\n' "$c" %s; }`,
-			shellEscape(c.ContainerPath), leftoverUnknownMarker, c.kind, shellEscape(c.HostPath))
+			container.ShellQuote(c.ContainerPath), leftoverUnknownMarker, c.kind, container.ShellQuote(c.HostPath))
 	}
 	b.WriteString("; fi; echo " + leftoverCheckedMarker)
 	return guestCmd(b.String())
