@@ -1519,14 +1519,6 @@ func ConfigSetIfChanged(ctx context.Context, containerName, key, value string) (
 	return true, ConfigSet(ctx, containerName, key, value)
 }
 
-// ConfigUnsetIfSet removes key only when it currently has a value.
-func ConfigUnsetIfSet(ctx context.Context, containerName, key string) error {
-	if cur, err := ConfigGet(ctx, containerName, key); err == nil && cur == "" {
-		return nil
-	}
-	return ConfigUnset(ctx, containerName, key)
-}
-
 // ConfigUnset removes a configuration key from a container.
 func ConfigUnset(ctx context.Context, containerName, key string) error {
 	return IncusExecContext(ctx, "config", "unset", containerName, key)

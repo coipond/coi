@@ -74,13 +74,12 @@ func applyContainerEnvPlan(ctx context.Context, containerName, markerKey, prevMa
 }
 
 // containerEnvUnchanged reports whether the plan is already the container's
-// config, so a reused container that needs nothing costs the cached reads and
-// no write. It follows ConfigSetIfChanged's rule: a value with surrounding
-// whitespace never matches, because Incus trims what it stores.
+// config, so a reused container that needs nothing costs cached reads and no
+// write.
 func containerEnvUnchanged(ctx context.Context, containerName string, set map[string]string, unset []string) bool {
 	for k, v := range set {
 		cur, err := container.ConfigGet(ctx, containerName, k)
-		if err != nil || cur != v || v != strings.TrimSpace(v) {
+		if err != nil || cur != v {
 			return false
 		}
 	}
