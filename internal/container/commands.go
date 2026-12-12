@@ -1547,9 +1547,8 @@ type containerPut struct {
 }
 
 // ConfigUpdate applies the set keys and removes the unset keys in one write.
-// The YAML goes to `incus config edit` on stdin, so a value never reaches the
-// host command line, where another user's `ps` would read it. Reports whether
-// anything was written.
+// The YAML goes to `incus config edit` on stdin, so no value is an argument of
+// the running process. Reports whether anything was written.
 func ConfigUpdate(ctx context.Context, containerName string, set map[string]string, unset []string) (bool, error) {
 	// Uncached: the read is the base of the PUT, so a stale volatile.* here
 	// would write an outdated value back over Incus's current one.
