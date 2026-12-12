@@ -37,25 +37,12 @@ import time
 
 import pytest
 
-from support.helpers import calculate_container_name, container_ipv4
+from support.helpers import calculate_container_name, container_ipv4, sudo_ok
 
 # RFC 5737 TEST-NET-3 — never a real resolved/allowlisted address, so a clean
 # restricted setup never produces a rule referencing it.
 FINGERPRINT = "203.0.113.7"
 NET_APPLIED_MARKER = "Network isolation applied"
-
-
-def nft_available():
-    try:
-        subprocess.run(
-            ["sudo", "-n", "nft", "list", "ruleset"],
-            capture_output=True,
-            timeout=10,
-            check=True,
-        )
-        return True
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
-        return False
 
 
 def chain_text():
@@ -138,7 +125,7 @@ def wait_for_stopped(name, timeout=60):
 
 
 def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, cleanup_containers):
-    if not nft_available():
+    if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
     container_name = calculate_container_name(workspace_dir, 1)

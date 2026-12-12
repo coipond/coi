@@ -20,16 +20,9 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import sudo_ok
+
 SENTINEL = "BRIDGE_FORWARD_OK_5208"
-
-
-def _sudo_ok(*argv):
-    try:
-        return (
-            subprocess.run(["sudo", "-n", *argv], capture_output=True, timeout=10).returncode == 0
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
 
 
 def _iptables_is_nft():
@@ -74,7 +67,7 @@ def test_working_forwarding_with_nft_only_sudo_does_not_warn(
     4. Verify it succeeds, prints no bridge forwarding warning and tried
        iptables only to read the chain (no -C probes, no -I inserts)
     """
-    if not _sudo_ok("iptables", "-S", "FORWARD") or not _sudo_ok("nft", "list", "tables"):
+    if not sudo_ok("iptables", "-S", "FORWARD") or not sudo_ok("nft", "list", "tables"):
         pytest.skip("needs passwordless sudo for iptables and nft")
     if not _iptables_is_nft():
         pytest.skip("iptables is not the nf_tables variant")

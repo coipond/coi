@@ -18,7 +18,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from support.helpers import extract_container_name
+from support.helpers import extract_container_name, sudo_ok
 
 
 def get_container_ip(coi_binary, container_name):
@@ -121,20 +121,6 @@ def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
     return ip, count
 
 
-def nft_available():
-    """Check if nft is available with sudo access."""
-    try:
-        subprocess.run(
-            ["sudo", "-n", "nft", "list", "ruleset"],
-            capture_output=True,
-            timeout=10,
-            check=True,
-        )
-        return True
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
 def test_open_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containers):
     """
     Test Bug #1: Open mode nft rules should be cleaned up.
@@ -149,7 +135,7 @@ def test_open_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containers):
     """
     import pytest
 
-    if not nft_available():
+    if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
     # Write network config to workspace .coi/config.toml
@@ -226,7 +212,7 @@ def test_restricted_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containe
     """
     import pytest
 
-    if not nft_available():
+    if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
     # Write network config to workspace .coi/config.toml
@@ -297,7 +283,7 @@ def test_no_nft_rule_accumulation(coi_binary, workspace_dir, cleanup_containers)
     """
     import pytest
 
-    if not nft_available():
+    if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
     collected_ips = []
@@ -390,7 +376,7 @@ def test_kill_cleans_up_restricted_rules(coi_binary, workspace_dir, cleanup_cont
     """
     import pytest
 
-    if not nft_available():
+    if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
     # Write network config to workspace .coi/config.toml

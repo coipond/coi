@@ -35,6 +35,7 @@ from support.helpers import (
     incus_status,
     netdev_coi,
     start_background_shell,
+    sudo_ok,
 )
 
 
@@ -43,7 +44,7 @@ def _skip_unless_ready():
         return "incus not found"
     if subprocess.run(["which", "nft"], capture_output=True).returncode != 0:
         return "nft not found"
-    if subprocess.run(["sudo", "-n", "nft", "list", "tables"], capture_output=True).returncode != 0:
+    if not sudo_ok("nft", "list", "tables"):
         return "nft sudo not available"
     return None
 

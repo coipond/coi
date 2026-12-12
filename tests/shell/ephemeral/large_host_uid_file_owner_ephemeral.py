@@ -28,6 +28,7 @@ from support.helpers import (
     exec_in,
     read_root_file,
     restore_root_file,
+    sudo_ok,
     sudo_run,
     write_root_file,
 )
@@ -114,7 +115,7 @@ def _assert_code_owned(coi_binary, container_name, paths, context=""):
 
 
 def test_large_host_uid_files_owned_by_code(coi_binary):
-    if sudo_run("true", check=False).returncode != 0:
+    if not sudo_ok("true"):
         pytest.skip("passwordless sudo required to add a user and edit /etc/subuid")
     if shutil.which("systemctl") is None:
         pytest.skip("systemctl required to restart Incus")

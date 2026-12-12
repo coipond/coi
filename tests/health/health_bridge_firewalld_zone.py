@@ -18,18 +18,7 @@ firewalld presence is required.
 import json
 import subprocess
 
-
-def iptables_available():
-    """Check if iptables is available with sudo access."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-S", "FORWARD"],
-            capture_output=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
+from support.helpers import sudo_ok
 
 
 def get_bridge_name():
@@ -110,7 +99,7 @@ def test_health_bridge_forward_rules_ok_when_configured(coi_binary):
     """
     import pytest
 
-    if not iptables_available():
+    if not sudo_ok("iptables", "-S", "FORWARD"):
         pytest.skip("iptables not available")
 
     bridge_name = get_bridge_name()
