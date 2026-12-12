@@ -171,10 +171,11 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
-			// The shell removes a nested shell's -c payload quotes before it
-			// runs it; a payload of shell code carries them, argv has none.
+			// A shell runs only the first word of a nested shell's -c payload
+			// as code, with its quotes removed; the rest are its positional
+			// args. A payload of shell code carries those quotes; argv has none.
 			if fromCode {
-				payload = joinShellWords(payload)
+				payload, _, _, _ = nextShellWord(payload, 0)
 			}
 			s.addShellCode(payload, depth+1)
 		}
