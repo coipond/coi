@@ -219,3 +219,21 @@ func TestApplyToolContainerEnv_StaleKeyUnset(t *testing.T) {
 		t.Errorf("new key missing:\n%s", body)
 	}
 }
+
+// A failed write is one warning naming the phase, not a silent no-op.
+func TestApplyToolContainerEnv_WriteFailureWarns(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	name := "te-write-fail"
+	fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "",
+		`  *"config edit "*`+name+`) exit 1 ;;
+`)
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), name, "/workspace", claude, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "failed to set container env") {
+		t.Errorf("warnings = %v, want one naming the container env phase", warnings)
+	}
+}

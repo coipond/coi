@@ -357,3 +357,36 @@ esac`)
 		t.Errorf("the PUT wrote back a stale config:\n%s", body)
 	}
 }
+
+// A plan that only removes keys still writes once, and the PUT leaves those
+// keys out: the case of a lock turned off or a profile that sets no tool env.
+func TestConfigUpdate_UnsetOnlyRemovesKeys(t *testing.T) {
+	logPath, editPath := fakeConfigShowPut(t, "cu-unset", instanceConfigSample)
+
+	changed, err := ConfigUpdate(context.Background(), "cu-unset", nil,
+		[]string{"environment.STALE_KEY", "limits.memory"})
+	if err != nil || !changed {
+		t.Fatalf("ConfigUpdate() = %v, %v, want true, nil", changed, err)
+	}
+	body, err := os.ReadFile(editPath)
+	if err != nil {
+		t.Fatalf("no config edit was written: %v", err)
+	}
+	for _, gone := range []string{"environment.STALE_KEY", "limits.memory"} {
+		if strings.Contains(string(body), gone) {
+			t.Errorf("%s still in the PUT:\n%s", gone, body)
+		}
+	}
+	if !strings.Contains(string(body), `volatile.idmap.base: "0"`) {
+		t.Errorf("untouched key lost:\n%s", body)
+	}
+	edits := 0
+	for _, c := range incusCalls(t, logPath) {
+		if strings.Contains(c, "config edit") {
+			edits++
+		}
+	}
+	if edits != 1 {
+		t.Errorf("config edit ran %d times, want 1", edits)
+	}
+}
