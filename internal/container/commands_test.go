@@ -233,9 +233,10 @@ esac`)
 	return logPath, editPath
 }
 
-// The values reach Incus on stdin: no logged argv carries one, and the PUT keeps
-// the fields Incus needs back — volatile.idmap.*, devices, profiles, ephemeral,
-// description — while it applies the set keys and drops the unset ones.
+// The values reach Incus on stdin: no logged argv carries one, and the PUT
+// keeps the fields Incus needs back — volatile.idmap.*, devices, profiles,
+// ephemeral, description — while it applies the set keys and drops the unset
+// ones.
 func TestConfigUpdate_ValuesOnStdinNotArgv(t *testing.T) {
 	const secret = "s3cr3t-model-value"
 	logPath, editPath := fakeConfigShowPut(t, "cu-argv", instanceConfigSample)
@@ -319,5 +320,40 @@ esac`)
 				t.Errorf("%s: unexpected write: %q", tc.name, c)
 			}
 		}
+	}
+}
+
+// The read that feeds the PUT must be the container's current config: a cached
+// one would write an outdated volatile.* back over Incus's value.
+func TestConfigUpdate_ReadsFreshNotCached(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	write := func(base string) {
+		if err := os.WriteFile(cfg, []byte("architecture: x86_64\nconfig:\n  volatile.idmap.base: \""+base+
+			"\"\ndevices: {}\nephemeral: false\nprofiles:\n- default\nstateful: false\ndescription: \"\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("0")
+	editPath := filepath.Join(dir, "edit.yaml")
+	fakeIncusScript(t, `case "$*" in
+  *"config show cu-fresh") cat `+cfg+` ;;
+  *"config edit cu-fresh") cat > `+editPath+` ;;
+esac`)
+
+	if _, err := ConfigGet(context.Background(), "cu-fresh", "volatile.idmap.base"); err != nil {
+		t.Fatal(err)
+	}
+	write("1000")
+
+	if _, err := ConfigUpdate(context.Background(), "cu-fresh", map[string]string{"limits.memory": "2GiB"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(editPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `volatile.idmap.base: "1000"`) {
+		t.Errorf("the PUT wrote back a stale config:\n%s", body)
 	}
 }

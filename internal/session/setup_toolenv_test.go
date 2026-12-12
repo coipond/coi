@@ -112,8 +112,8 @@ func TestSplitCSV(t *testing.T) {
 	}
 }
 
-// fakeEnvIncus answers the config reads of one container and records the body of
-// its `config edit`, returning the incus log and the body path.
+// fakeEnvIncus answers the config reads of one container and records the body
+// of its `config edit`, returning the incus log and the body path.
 func fakeEnvIncus(t *testing.T, name, configYAML string) (logPath, editPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -193,9 +193,14 @@ func TestApplyToolContainerEnv_UnchangedWritesNothing(t *testing.T) {
 			t.Errorf("unchanged container wrote (%s):\n%s", verb, logged)
 		}
 	}
+	// The no-change check answers from the reads the marker lookup already made:
+	// without it the write path would read the whole config a second time.
+	if n := strings.Count(logged, "config show "); n != 1 {
+		t.Errorf("config show ran %d times, want 1:\n%s", n, logged)
+	}
 }
 
-// A key the previous profile set but this one no longer wants is dropped from the
+// A key an earlier profile set and this one does not want is dropped from the
 // config by the same write.
 func TestApplyToolContainerEnv_StaleKeyUnset(t *testing.T) {
 	const model = "s3cr3t-model-value"

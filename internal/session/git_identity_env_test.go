@@ -77,7 +77,8 @@ func TestPlanGitIdentityEnv_SkipsUnsafeValue(t *testing.T) {
 }
 
 // The locked identity reaches Incus on stdin only: no incus argv carries the
-// e-mail, and the four GIT_* keys plus the marker are in the one written config.
+// e-mail, and the four GIT_* keys plus the marker are in the config written in
+// one edit.
 func TestApplyGitIdentityContainerEnv_ValuesOffArgv(t *testing.T) {
 	logPath, editPath := fakeEnvIncus(t, "gi-argv", "config:\n  limits.memory: 2GiB\ndevices: {}\n")
 
