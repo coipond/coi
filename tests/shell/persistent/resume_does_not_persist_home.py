@@ -16,13 +16,12 @@ For container state preservation, use coi attach on a kept container.
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     child_output,
     exit_tool_to_bash,
     get_container_list,
+    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -105,19 +104,7 @@ def test_persistent_resume_does_not_persist_home_files(
         assert exists, "File should exist before poweroff"
 
     # Poweroff container
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
@@ -165,19 +152,7 @@ def test_persistent_resume_does_not_persist_home_files(
     output = child_output(child2)
 
     # Cleanup
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    poweroff_session(child2)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"

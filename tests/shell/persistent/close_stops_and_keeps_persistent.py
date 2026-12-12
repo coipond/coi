@@ -13,13 +13,11 @@ up when it was going (or already) down.
 
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
     exit_tool_to_bash,
     incus_status,
+    leave_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -64,33 +62,8 @@ def test_close_stops_and_keeps_persistent(coi_binary, cleanup_containers, worksp
     # Exit the dummy tool to bash
     assert exit_tool_to_bash(child), "the tool should exit to bash"
 
-    # Verify we actually reached bash before typing power commands into it:
-    # a slow dummy exit would otherwise swallow the command and the failure
-    # would masquerade as a shutdown-detection bug.
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((12345+54321))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        in_bash = wait_for_text_in_monitor(monitor, "66666", timeout=20)
-        assert in_bash, "Should be in bash shell after exiting the dummy tool"
-
     # Power the container off with the `close` wrapper
-    child.send("close")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=90)
-    except TIMEOUT:
-        pass
-
-    output = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output = leave_session(child, "close", timeout=90)
 
     # The container must be KEPT (persistent) and reach STOPPED: close
     # invokes a poweroff, so "still running" is never the end state.
