@@ -211,7 +211,7 @@ func TestSetupGitHooks_IdentityLock(t *testing.T) {
 // name containing a quote can't break out of the assignment.
 func TestRenderPostCommitRestampScript_Escaping(t *testing.T) {
 	s := renderPostCommitRestampScript(GitIdentity{Name: "O'Brien", Email: "o@x"})
-	if !strings.Contains(s, `LOCK_NAME='O'"'"'Brien'`) {
+	if !strings.Contains(s, `LOCK_NAME='O'\''Brien'`) {
 		t.Errorf("identity not safely single-quote-escaped:\n%s", s)
 	}
 	if !strings.Contains(s, "LOCK_EMAIL='o@x'") {

@@ -69,9 +69,9 @@ const skillsMountMarker = "coi:skills-mounted"
 // through the mount (#1232). Field 5 of mountinfo is the mount point; the
 // kernel escapes spaces in it, so a prefix match needs no other splitting.
 func skillsMountCheckCmd(base, home string) string {
-	return "awk -v b=" + shellEscape(base) + " -v h=" + shellEscape(home) +
+	return "awk -v b=" + container.ShellQuote(base) + " -v h=" + container.ShellQuote(home) +
 		` '$5 && ($5==b || index($5,b"/")==1 || (index(b,$5"/")==1 && index($5,h"/")==1)) {print $5; exit 1}' ` +
-		shellEscape(mountInfoPath) +
+		container.ShellQuote(mountInfoPath) +
 		" || { echo " + skillsMountMarker + " >&2; exit 1; }"
 }
 
@@ -96,7 +96,7 @@ func installSkills(mgr container.ContainerManager, homeDir string, t tool.Tool, 
 	dests := make([]string, 0, len(plan))
 	for _, p := range plan {
 		dirs = append(dirs, container.PushedDir{Local: p.src, Name: filepath.Base(p.src)})
-		dests = append(dests, shellEscape(p.dest))
+		dests = append(dests, container.ShellQuote(p.dest))
 	}
 	// A failed removal does not stop the script: the push shows whatever
 	// could not be replaced.
