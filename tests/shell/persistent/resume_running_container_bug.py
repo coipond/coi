@@ -29,6 +29,7 @@ from pathlib import Path
 from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
+    CLAUDE_SESSIONS_DIR,
     calculate_container_name,
     child_output,
     exit_tool_to_bash,
@@ -42,16 +43,14 @@ from support.helpers import (
     write_workspace_container_config,
 )
 
-SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
-
 
 def _find_session_for_container(container_name: str) -> str | None:
     """Find the most recently modified session whose metadata matches the given container."""
-    if not SESSIONS_DIR.exists():
+    if not CLAUDE_SESSIONS_DIR.exists():
         return None
 
     candidates = []
-    for session_dir in SESSIONS_DIR.iterdir():
+    for session_dir in CLAUDE_SESSIONS_DIR.iterdir():
         if not session_dir.is_dir():
             continue
         metadata_file = session_dir / "metadata.json"
@@ -154,7 +153,7 @@ def test_resume_running_container_succeeds(coi_binary, cleanup_containers, works
     # right after container setup, before the dummy tool starts).
     session_id = _find_session_for_container(container_name)
     assert session_id is not None, (
-        f"Could not find session metadata for container {container_name} in {SESSIONS_DIR}. "
+        f"Could not find session metadata for container {container_name} in {CLAUDE_SESSIONS_DIR}. "
         f"Output:\n{raw_output}"
     )
 
@@ -164,7 +163,7 @@ def test_resume_running_container_succeeds(coi_binary, cleanup_containers, works
     # container after reboot)                                             #
     # ------------------------------------------------------------------ #
 
-    metadata_path = SESSIONS_DIR / session_id / "metadata.json"
+    metadata_path = CLAUDE_SESSIONS_DIR / session_id / "metadata.json"
     with metadata_path.open() as f:
         metadata = json.load(f)
 

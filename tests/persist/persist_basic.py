@@ -14,18 +14,16 @@ import subprocess
 import time
 import uuid
 from datetime import datetime
-from pathlib import Path
 
-from support.helpers import calculate_container_name
+from support.helpers import CLAUDE_SESSIONS_DIR, calculate_container_name
 
 
 def create_session_metadata(container_name, workspace_dir, persistent=False):
     """Create a session metadata file for a container."""
-    sessions_dir = Path.home() / ".coi" / "sessions-claude"
-    sessions_dir.mkdir(parents=True, exist_ok=True)
+    CLAUDE_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
     session_id = str(uuid.uuid4())
-    session_dir = sessions_dir / session_id
+    session_dir = CLAUDE_SESSIONS_DIR / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
 
     metadata = {

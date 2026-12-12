@@ -18,11 +18,11 @@ both files are back and the mount still holds the host's content, read-only.
 import shutil
 import subprocess
 import time
-from pathlib import Path
 
 from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
+    CLAUDE_SESSIONS_DIR,
     calculate_container_name,
     child_output,
     exec_in,
@@ -35,7 +35,6 @@ from support.helpers import (
 )
 from support.tool_config import assert_read_only
 
-SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
 SKILLS = "/home/code/.claude/skills"
 # "projects" sorts before "skills", "todos" after it.
 BEFORE = "/home/code/.claude/projects/coi-test/before.txt"
@@ -98,7 +97,7 @@ readonly = true
             timeout=30,
         )
 
-    session_id = session_for_container(SESSIONS_DIR, container_name)
+    session_id = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
     assert session_id, f"session 1 should be saved. Output:\n{out1}"
     try:
         # Session 2: resume into a new container.
@@ -123,4 +122,4 @@ readonly = true
             )
         assert "Could not restore session data" not in output, output
     finally:
-        shutil.rmtree(SESSIONS_DIR / session_id, ignore_errors=True)
+        shutil.rmtree(CLAUDE_SESSIONS_DIR / session_id, ignore_errors=True)
