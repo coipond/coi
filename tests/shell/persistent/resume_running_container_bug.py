@@ -33,6 +33,7 @@ from support.helpers import (
     child_output,
     exit_tool_to_bash,
     get_container_list,
+    session_for_container,
     spawn_coi,
     wait_for_bash_ready,
     wait_for_container_ready,
@@ -43,33 +44,6 @@ from support.helpers import (
 )
 
 SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
-
-
-def _find_session_for_container(container_name: str) -> str | None:
-    """Find the most recently modified session whose metadata matches the given container."""
-    if not SESSIONS_DIR.exists():
-        return None
-
-    candidates = []
-    for session_dir in SESSIONS_DIR.iterdir():
-        if not session_dir.is_dir():
-            continue
-        metadata_file = session_dir / "metadata.json"
-        if not metadata_file.exists():
-            continue
-        try:
-            with metadata_file.open() as f:
-                meta = json.load(f)
-            if meta.get("container_name") == container_name:
-                candidates.append((metadata_file.stat().st_mtime, session_dir.name))
-        except (json.JSONDecodeError, OSError):
-            continue
-
-    if not candidates:
-        return None
-
-    candidates.sort(reverse=True)
-    return candidates[0][1]
 
 
 def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
@@ -152,7 +126,7 @@ def test_resume_running_container_succeeds(coi_binary, cleanup_containers, works
 
     # Find session ID from sessions directory (metadata is saved by SaveMetadataEarly
     # right after container setup, before the dummy tool starts).
-    session_id = _find_session_for_container(container_name)
+    session_id = session_for_container(SESSIONS_DIR, container_name)
     assert session_id is not None, (
         f"Could not find session metadata for container {container_name} in {SESSIONS_DIR}. "
         f"Output:\n{raw_output}"
