@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/cleanup"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -29,6 +31,20 @@ var (
 // cleanNow is the clock [clean] stopped_older_than is measured against.
 var cleanNow = time.Now
 
+// auditLogFreshWindow is how recently an audit log must have been written
+// for coi clean to treat it as live even when its lock is free: a monitor
+// started before the sidecar lock existed (coi v0.19.0) runs the old code -
+// plain O_APPEND, no lock - until its container stops, and the security
+// monitor writes every poll (seconds). A log written inside the window may
+// still gain entries from such a writer, so clean leaves it for a later
+// pass; a stopped container's log stops aging the moment its monitor exits.
+const auditLogFreshWindow = 10 * time.Minute
+
+// auditNFTLogFreshWindow is auditLogFreshWindow for a "-nft" log: the nft
+// monitor writes only when it sees a threat, so a quiet log says nothing
+// about whether a pre-lock monitor still holds it. A week of silence does.
+const auditNFTLogFreshWindow = 7 * 24 * time.Hour
+
 var cleanCmd = &cobra.Command{
 	Use:   "clean",
 	Short: "Cleanup containers, sessions, and orphaned resources",
@@ -40,6 +56,14 @@ Running and frozen containers are never deleted.
 Persistent containers are kept (stopped is their normal idle state), also
 by --pools and --all: coi clean prints how many it kept. Add
 --include-persistent to delete them too; the lists mark them "(persistent)".
+
+The default step also prunes the monitoring audit logs in
+~/.coi/audit/*.jsonl: entries older than [monitoring]
+audit_log_retention_days (default 30 days, 0 keeps everything) are removed
+and temp files left by a killed prune are swept. A log whose monitor daemon
+is still running (its lock is held) is skipped, also for containers outside
+this project, and so is the log of any listed container that is not
+stopped. --dry-run only counts what would go.
 
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
@@ -148,6 +172,21 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 		cleaned += count
 	}
 
+	if cleanStoppedStep {
+		retentionDays := config.IntVal(a.cfg.Monitoring.AuditLogRetentionDays)
+		pruned, err := pruneAuditLogs(retentionDays, cleanDryRun, liveContainerNames(containers))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: audit log pruning failed: %v\n", err)
+		} else if pruned > 0 {
+			if cleanDryRun {
+				fmt.Printf("Would prune %d audit log entries older than %d day(s)\n", pruned, retentionDays)
+			} else {
+				fmt.Printf("Pruned %d audit log entries older than %d day(s)\n", pruned, retentionDays)
+				cleaned += pruned
+			}
+		}
+	}
+
 	// Clean saved sessions
 	if cleanSessionsStep {
 		count, cancelled, err := cleanSavedSessions(sessionsDir)
@@ -234,11 +273,11 @@ func (a *App) cleanRetention(cmd *cobra.Command) config.CleanConfig {
 func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration, limit string) (int, bool, error) {
 	fmt.Println("Checking for stopped Coi containers...")
 
-	stoppedContainers, keptPersistent := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
+	stoppedContainers, keptPersistent, keptProtected := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
 
 	if len(stoppedContainers) == 0 {
 		switch {
-		case keptPersistent > 0:
+		case keptPersistent > 0 || keptProtected > 0:
 			fmt.Println("  (no stopped containers to delete)")
 		case olderThan > 0:
 			fmt.Printf("  (no stopped containers last used more than %s ago)\n", limit)
@@ -246,6 +285,7 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 			fmt.Println("  (no stopped containers found)")
 		}
 		printKeptPersistent(keptPersistent, "stopped persistent container(s)")
+		printKeptProtected(keptProtected)
 		return 0, false, nil
 	}
 
@@ -258,6 +298,7 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 		}
 	}
 	printKeptPersistent(keptPersistent, "stopped persistent container(s)")
+	printKeptProtected(keptProtected)
 
 	if cleanDryRun {
 		return 0, false, nil
@@ -294,17 +335,23 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 }
 
 // stoppedContainerNames returns the stopped containers whose LastUsed is more
-// than olderThan before now (olderThan 0: every stopped container), and how
-// many of those it left out because persistent marks them and
-// includePersistent is false.
-func stoppedContainerNames(containers []ContainerInfo, persistent map[string]bool, includePersistent bool, olderThan time.Duration, now time.Time) ([]string, int) {
+// than olderThan before now (olderThan 0: every stopped container), how many
+// of those it left out because persistent marks them and includePersistent is
+// false, and how many delete-protected ones it left out (protection is never
+// a flag away — only `coi container unprotect` removes it).
+func stoppedContainerNames(containers []ContainerInfo, persistent map[string]bool, includePersistent bool, olderThan time.Duration, now time.Time) ([]string, int, int) {
 	names := []string{}
 	kept := 0
+	keptProtected := 0
 	for _, c := range containers {
 		if !container.StatusIsStopped(c.Status) {
 			continue
 		}
 		if olderThan > 0 && (c.LastUsed.IsZero() || now.Sub(c.LastUsed) <= olderThan) {
+			continue
+		}
+		if c.Protected {
+			keptProtected++
 			continue
 		}
 		if persistent[c.Name] && !includePersistent {
@@ -313,7 +360,110 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 		}
 		names = append(names, c.Name)
 	}
-	return names, kept
+	return names, kept, keptProtected
+}
+
+// liveContainerNames returns the names of the listed containers that are
+// not stopped (running, frozen, starting): their monitors may hold their
+// audit logs.
+func liveContainerNames(containers []ContainerInfo) map[string]bool {
+	live := make(map[string]bool)
+	for _, c := range containers {
+		if !container.StatusIsStopped(c.Status) {
+			live[c.Name] = true
+		}
+	}
+	return live
+}
+
+// auditLogContainer returns the container whose monitor writes the audit
+// log name: "<container>.jsonl" (security monitor) or
+// "<container>-nft.jsonl" (nft monitor); nft reports the latter.
+func auditLogContainer(name string) (containerName string, nft bool) {
+	base := strings.TrimSuffix(name, ".jsonl")
+	if c, ok := strings.CutSuffix(base, "-nft"); ok {
+		return c, true
+	}
+	return base, false
+}
+
+// pruneAuditLogs prunes entries older than retentionDays from the host-side
+// audit logs (~/.coi/audit/*.jsonl). A log whose lock is held is skipped: its
+// monitor daemon is appending to it and prunes it itself, and pruning a file
+// another process appends to would orphan those writes. The listing is
+// scoped to the current [incus] project and prefix while ~/.coi/audit holds
+// the logs of every project, so the lock decides for the logs it does not
+// cover; a log of a container in live (see liveContainerNames) is skipped
+// too, which also covers a live monitor that predates the lock.
+// retentionDays <= 0 keeps everything. dryRun counts without rewriting.
+// Returns the number of entries pruned.
+func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, error) {
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, err
+	}
+	dir := filepath.Join(home, ".coi", "audit")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	// A process killed mid-prune leaves its temp file; nothing else removes
+	// it (the sweep here also covers logs whose container is long gone).
+	if !dryRun {
+		monitor.RemoveStaleAuditPruneTemps(dir)
+	}
+	olderThan := time.Duration(retentionDays) * 24 * time.Hour
+	pruned := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		containerName, nft := auditLogContainer(name)
+		if live[containerName] {
+			continue
+		}
+		// A live writer that predates the sidecar lock holds the log with
+		// plain O_APPEND and takes nothing: a fresh mtime says it may still
+		// append, so leave the log for a later pass.
+		fresh := auditLogFreshWindow
+		if nft {
+			fresh = auditNFTLogFreshWindow
+		}
+		if info, err := e.Info(); err == nil && cleanNow().Sub(info.ModTime()) < fresh {
+			continue
+		}
+		// A dry run only counts, so when no sidecar exists it counts
+		// without locking: taking the lock would create the file.
+		var lock *os.File
+		if _, statErr := os.Stat(monitor.AuditLockPath(path)); !dryRun || statErr == nil {
+			var err error
+			lock, err = monitor.TryLockAuditLog(path)
+			if err != nil {
+				if !errors.Is(err, monitor.ErrAuditLogBusy) {
+					fmt.Fprintf(os.Stderr, "Warning: failed to lock %s: %v\n", name, err)
+				}
+				continue
+			}
+		}
+		n, err := monitor.PruneAuditFile(path, olderThan, cleanNow(), dryRun)
+		if lock != nil {
+			lock.Close()
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to prune %s: %v\n", name, err)
+			continue
+		}
+		pruned += n
+	}
+	return pruned, nil
 }
 
 // printKeptPersistent says how many persistent containers (what) coi clean
@@ -321,6 +471,14 @@ func stoppedContainerNames(containers []ContainerInfo, persistent map[string]boo
 func printKeptPersistent(kept int, what string) {
 	if kept > 0 {
 		fmt.Printf("Kept %d %s; add --include-persistent to delete them.\n", kept, what)
+	}
+}
+
+// printKeptProtected says how many delete-protected containers coi clean kept:
+// no clean flag overrides protection, only `coi container unprotect` does.
+func printKeptProtected(kept int) {
+	if kept > 0 {
+		fmt.Printf("Kept %d delete-protected container(s); to delete them: %s, then run coi clean again.\n", kept, container.UnprotectRemedy("<name>"))
 	}
 }
 
@@ -566,6 +724,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 	var plans []poolPlan
 	kept := 0
+	protected := 0
 
 	for _, p := range pools {
 		// Skip pools the user's loaded config references.
@@ -585,6 +744,10 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 			if !strings.HasPrefix(c.Name, prefix) {
 				continue
 			}
+			if c.Protected {
+				protected++
+				continue
+			}
 			if persistent[c.Name] && !cleanIncludePersistent {
 				kept++
 				continue
@@ -599,12 +762,13 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 
 	if len(plans) == 0 {
-		if kept > 0 {
+		if kept > 0 || protected > 0 {
 			fmt.Println("  (no Coi containers to delete in unreferenced pools)")
 		} else {
 			fmt.Println("  (no unreferenced pools contain Coi containers)")
 		}
 		printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
+		printKeptProtected(protected)
 		return 0, false, nil
 	}
 
@@ -628,6 +792,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 		fmt.Println()
 	}
 	printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
+	printKeptProtected(protected)
 
 	if cleanDryRun {
 		return 0, false, nil
@@ -710,6 +875,9 @@ func incusDefaultPool() string {
 type containerWithPool struct {
 	Name string
 	Pool string
+	// Protected is Incus' expanded security.protection.delete: --pools must
+	// skip these before the stop, not just before the delete.
+	Protected bool
 }
 
 // listAllContainersWithPool lists every container known to Incus along with
@@ -730,9 +898,12 @@ func listAllContainersWithPool() ([]containerWithPool, error) {
 		if name == "" {
 			continue
 		}
+		expanded, _ := c["expanded_config"].(map[string]interface{})
+		protected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		result = append(result, containerWithPool{
-			Name: name,
-			Pool: extractRootPool(c),
+			Name:      name,
+			Pool:      extractRootPool(c),
+			Protected: protected == "true",
 		})
 	}
 	return result, nil

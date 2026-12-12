@@ -154,7 +154,7 @@ jobs:
   # Network isolation uses nftables (ip coi forward chain)
   integration:
     name: Integration Tests (${{ matrix.test_group.name }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.test_group.runner || 'ubuntu-24.04' }}
     needs: [build, prepare-coi-image]
     # Runs when build passed even if prepare-coi-image failed: then the lane builds the image itself, as before.
     if: ${{ !cancelled() && needs.build.result == 'success' }}
@@ -197,6 +197,10 @@ jobs:
           - name: core-run
             path: tests/run
             description: "Run command tests"
+          - name: core-run-ubuntu-26.04
+            path: tests/run
+            runner: ubuntu-26.04
+            description: "Run command tests on an Ubuntu 26.04 host (kernel, nftables, AppArmor, Zabbly Incus for resolute)"
           - name: misc-cli
             path: tests/cli
             description: "CLI flag/format/output tests"
@@ -472,7 +476,7 @@ jobs:
           key: ${{ runner.os }}-coi-image-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image.toml') }}
 
       - name: Free disk space for image-intensive tests
-        if: matrix.test_group.name == 'core-build' || matrix.test_group.name == 'core-run'
+        if: matrix.test_group.name == 'core-build' || startsWith(matrix.test_group.name, 'core-run')
         run: |
           # core-build publishes many full images; free up space to avoid "no space left on device"
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/hostedtoolcache/CodeQL

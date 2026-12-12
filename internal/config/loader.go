@@ -151,8 +151,14 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if err := validateSessionName(cfg.Container.SessionName); err != nil {
 		return nil, err
 	}
+	if err := validateDeleteProtection(&cfg.Container); err != nil {
+		return nil, err
+	}
 	for name, p := range cfg.Profiles {
 		if err := validateSessionName(p.Container.SessionName); err != nil {
+			return nil, fmt.Errorf("profile %q: %w", name, err)
+		}
+		if err := validateDeleteProtection(&p.Container); err != nil {
 			return nil, fmt.Errorf("profile %q: %w", name, err)
 		}
 	}
@@ -292,6 +298,13 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	if fileCfg.Container.Persistent != nil && *fileCfg.Container.Persistent {
 		fmt.Fprintf(os.Stderr,
 			"Note: project config %s enables persistent containers — container state is reused across runs\n", src.path)
+	}
+	// Delete protection is a strengthening value: honored from project scope,
+	// but a cloned repo making containers that `coi clean` will not reclaim
+	// deserves a visible note.
+	if fileCfg.Container.DeleteProtection != nil && *fileCfg.Container.DeleteProtection {
+		fmt.Fprintf(os.Stderr,
+			"Note: project config %s enables delete protection — its containers are kept until 'coi container unprotect'\n", src.path)
 	}
 }
 
@@ -643,6 +656,26 @@ func validateSessionName(name string) error {
 		return nil
 	}
 	return fmt.Errorf("invalid [container] session_name %q: must match %s (letters, digits, '.', '_', '-'; start alphanumeric; max 64 chars)", name, sessionNameRe.String())
+}
+
+// validateDeleteProtection rejects [container] delete_protection = true with
+// an explicit persistent = false: Incus deletes an ephemeral container on
+// stop even when protected, so the combination protects nothing. An unset
+// persistent is fine — delete_protection implies it.
+func validateDeleteProtection(c *ContainerConfig) error {
+	if c.DeleteProtection != nil && *c.DeleteProtection && c.Persistent != nil && !*c.Persistent {
+		return fmt.Errorf("[container] delete_protection needs persistent = true: Incus deletes an ephemeral container on stop even when protected")
+	}
+	return nil
+}
+
+// ValidateContainer checks the effective [container] settings of a fully
+// merged config. Load validates each source as it reads them; this catches
+// the invalid combinations that only exist after merging — a profile or
+// project overlay adding delete_protection to a base that sets
+// persistent = false.
+func (c *Config) ValidateContainer() error {
+	return validateDeleteProtection(&c.Container)
 }
 
 // validateToolMemory rejects a [tool] memory value other than "keep" or

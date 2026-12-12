@@ -10,6 +10,7 @@ func TestParseInstanceStateCSV(t *testing.T) {
 	}{
 		{"missing", "", InstanceState{}},
 		{"stopped", "coi-a-1,STOPPED,", InstanceState{Exists: true}},
+		{"frozen", "coi-a-1,FROZEN,", InstanceState{Exists: true, Frozen: true}},
 		{"running without lease", "coi-a-1,RUNNING,", InstanceState{Exists: true, Running: true}},
 		{"running", "coi-a-1,RUNNING,10.47.62.5 (eth0)", InstanceState{Exists: true, Running: true, IPv4: "10.47.62.5"}},
 		{

@@ -175,7 +175,7 @@ func mergeMonitoring(base *MonitoringConfig, other *MonitoringConfig) {
 	if other.ProcessSpawnRateThreshold != nil {
 		base.ProcessSpawnRateThreshold = other.ProcessSpawnRateThreshold
 	}
-	if other.AuditLogRetentionDays != 0 {
+	if other.AuditLogRetentionDays != nil {
 		base.AuditLogRetentionDays = other.AuditLogRetentionDays
 	}
 	if other.RejectedBurstThreshold != 0 {
@@ -376,6 +376,13 @@ func (c *Config) ApplyProfile(name string) error {
 	}
 
 	expandConfigPaths(c)
+	// The merged [container] must satisfy the invariants on its own: a profile
+	// can add delete_protection to a base config that sets persistent = false,
+	// and neither source alone is invalid. A ConfigError so the CLI exits with
+	// the config code, as every other invalid-config path does.
+	if err := validateDeleteProtection(&c.Container); err != nil {
+		return &ConfigError{Err: err}
+	}
 	return nil
 }
 
@@ -485,6 +492,7 @@ func mergeContainerInto(dst *ContainerConfig, src *ContainerConfig) {
 	mergeScalar(&dst.SessionName, src.SessionName)
 	mergePtr(&dst.Docker, src.Docker)
 	mergePtr(&dst.KeepOnFailedSave, src.KeepOnFailedSave)
+	mergePtr(&dst.DeleteProtection, src.DeleteProtection)
 	mergeBuildInto(&dst.Build, &src.Build)
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/coipond/coi/internal/timing"
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 // incusBinary is the incus executable name, resolved from $PATH by exec.Command.
@@ -238,6 +239,12 @@ func IncusOutputContext(ctx context.Context, args ...string) (string, error) {
 		return out, nil
 	}
 	return incusOutputUncached(ctx, args...)
+}
+
+// IncusOutputInputContext is IncusOutputContext with in as the command's stdin
+// and without the config cache.
+func IncusOutputInputContext(ctx context.Context, in io.Reader, args ...string) (string, error) {
+	return incusOutputInput(ctx, in, args...)
 }
 
 // incusOutputUncached is IncusOutputContext without the config cache.
@@ -1518,17 +1525,70 @@ func ConfigSetIfChanged(ctx context.Context, containerName, key, value string) (
 	return true, ConfigSet(ctx, containerName, key, value)
 }
 
-// ConfigUnsetIfSet removes key only when it currently has a value.
-func ConfigUnsetIfSet(ctx context.Context, containerName, key string) error {
-	if cur, err := ConfigGet(ctx, containerName, key); err == nil && cur == "" {
-		return nil
-	}
-	return ConfigUnset(ctx, containerName, key)
-}
-
 // ConfigUnset removes a configuration key from a container.
 func ConfigUnset(ctx context.Context, containerName, key string) error {
 	return IncusExecContext(ctx, "config", "unset", containerName, key)
+}
+
+// containerPut mirrors the writable instance fields `incus config show` prints
+// and `incus config edit` reads back. A PUT replaces the whole config, so every
+// field has to round-trip: without profiles the default profile is detached,
+// and Incus refuses a PUT that drops the volatile.idmap.* keys.
+type containerPut struct {
+	Architecture string                       `yaml:"architecture"`
+	Config       map[string]string            `yaml:"config"`
+	Devices      map[string]map[string]string `yaml:"devices"`
+	Ephemeral    bool                         `yaml:"ephemeral"`
+	Profiles     []string                     `yaml:"profiles"`
+	Stateful     bool                         `yaml:"stateful"`
+	Description  string                       `yaml:"description"`
+}
+
+// ConfigUpdate applies the set keys and removes the unset keys in one write.
+// The YAML goes to `incus config edit` on stdin, so no value is an argument of
+// the running process. Reports whether anything was written.
+func ConfigUpdate(ctx context.Context, containerName string, set map[string]string, unset []string) (bool, error) {
+	// Uncached: the read is the base of the PUT, so a stale volatile.* here
+	// would write an outdated value back over Incus's current one.
+	out, err := incusOutputUncached(ctx, "config", "show", containerName)
+	if err != nil {
+		return false, err
+	}
+	var put containerPut
+	if err := yaml.Unmarshal([]byte(out), &put); err != nil || (put.Config == nil && put.Devices == nil) {
+		return false, fmt.Errorf("cannot update the config of %s: unexpected config show output", containerName)
+	}
+
+	config := put.Config
+	if config == nil {
+		config = map[string]string{}
+	}
+	changed := false
+	for k, v := range set {
+		if config[k] != v {
+			changed = true
+		}
+		config[k] = v
+	}
+	for _, k := range unset {
+		if _, ok := config[k]; ok {
+			changed = true
+			delete(config, k)
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	put.Config = config
+
+	body, err := yaml.Marshal(&put)
+	if err != nil {
+		return false, err
+	}
+	if err := incusExecInput(ctx, bytes.NewReader(body), "config", "edit", containerName); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ConfigShow returns the container's YAML configuration.

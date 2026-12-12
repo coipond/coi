@@ -671,11 +671,12 @@ type tmuxLaunch struct {
 }
 
 // prepareTmux readies the tool's tmux session for background/monitoring
-// support: it runs the pre-launch steps, then reuses the session if it
-// exists, else creates it, which starts the tool. The caller reports the
-// grants next, knowing whether this launch started the tool or reaches one
-// already running; nothing is visible until enterTmux attaches. With attach,
-// a new session's prep also writes the env file for the attach.
+// support: it first refuses a container env name a shell cannot export, then
+// runs the pre-launch steps, then reuses the session if it exists, else
+// creates it, which starts the tool. The caller reports the grants next,
+// knowing whether this launch started the tool or reaches one already running;
+// nothing is visible until enterTmux attaches. With attach, a new session's
+// prep also writes the env file for the attach.
 func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]string, userPtr *int, sessionID string, useResumeFlag, restoreOnly, attach bool, sessionsDir, resumeID string, t tool.Tool) (*tmuxLaunch, error) {
 	l := &tmuxLaunch{
 		session:       session.TmuxSessionName(result.ContainerName),
@@ -685,6 +686,17 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	}
 
 	mergeToolEnv(containerEnv, t, l.workspacePath)
+	// Before the session lookup and the pre-launch execs: that lookup swallows
+	// its error and runPreLaunch wraps one as "pre-launch command ... failed",
+	// so a bad name checked later is hidden or misreported. Only the attach
+	// sources the script: a background session gets its env from tmux.
+	attachEnv, err := container.EnvScript(containerEnv)
+	if err != nil {
+		return nil, err
+	}
+	if !attach {
+		attachEnv = ""
+	}
 	discoverContainerSession(result.Manager, t, useResumeFlag || restoreOnly, l.workspacePath, container.ExecCommandOptions{
 		User: userPtr,
 		Cwd:  l.workspacePath,
@@ -718,13 +730,6 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	// sudo shutdown 0 (stop). trap : INT keeps bash alive on Ctrl+C while
 	// Ctrl+C still works in the tool; exec bash avoids nested shells.
 	createCmd := buildTmuxNewSessionCmd(l.session, l.workspacePath, l.cliCmd, containerEnv)
-	var attachEnv string
-	if attach {
-		var err error
-		if attachEnv, err = container.EnvScript(containerEnv); err != nil {
-			return nil, err
-		}
-	}
 	prepOut, prepErr := result.Manager.ExecCommand(
 		buildTmuxPrepScript(l.session, buildTmuxOptionCmds(a.cfg.Shell)),
 		container.ExecCommandOptions{
@@ -944,6 +949,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		// the responder's kill-path cleanup warnings (which are self-describing).
 		log.Errorf("[monitor] error: %v", err)
 	}
+	daemonCfg.OnAuditLockWait = printAuditLockWait
 	daemonCfg.OnAction = func(action, message string) {
 		// Record the security action durably in the session log, and surface
 		// it on the terminal. OnAction fires ONLY on auto-pause/kill — both of
@@ -967,6 +973,13 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	return nil
 }
 
+// printAuditLockWait says a monitor's start is waiting for its audit log's
+// lock. It fires in the start-monitoring phase, before the session attaches,
+// like the "monitoring started" lines, so stderr is safe.
+func printAuditLockWait(path string) {
+	fmt.Fprintf(os.Stderr, "[security] Waiting for audit log %s: another coi process holds it (coi clean pruning it, or another monitor)...\n", path)
+}
+
 // monitorDaemonConfig builds the security monitor's config from cfg, without
 // its callbacks and allowlist provider.
 func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) monitor.DaemonConfig {
@@ -976,6 +989,7 @@ func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, audit
 		CodeUser:                   container.CodeUser,
 		PollInterval:               time.Duration(cfg.Monitoring.PollIntervalSec) * time.Second,
 		AuditLogPath:               auditLogPath,
+		AuditLogRetentionDays:      config.IntVal(cfg.Monitoring.AuditLogRetentionDays),
 		AllowedCIDRs:               allowedCIDRs,
 		NetworkMode:                cfg.Network.Mode,
 		PermittedDestination:       permitted,
@@ -1048,6 +1062,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	nftCfg.OnError = func(err error) {
 		log.Errorf("[nft] error: %v", err)
 	}
+	nftCfg.OnAuditLockWait = printAuditLockWait
 
 	// Start daemon
 	d, err := nftmonitor.StartDaemon(ctx, nftCfg)
@@ -1073,6 +1088,7 @@ func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP,
 		ExplicitPortPermit:        portPermitted,
 		GatewayIP:                 gatewayIP,
 		AuditLogPath:              auditLogPath,
+		AuditLogRetentionDays:     config.IntVal(cfg.Monitoring.AuditLogRetentionDays),
 		RateLimitPerSecond:        cfg.Monitoring.NFT.RateLimitPerSecond,
 		DNSQueryThreshold:         cfg.Monitoring.NFT.DNSQueryThreshold,
 		RejectedBurstThreshold:    cfg.Monitoring.RejectedBurstThreshold,

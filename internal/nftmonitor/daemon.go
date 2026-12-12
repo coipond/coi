@@ -30,18 +30,42 @@ type Daemon struct {
 	running     bool
 }
 
-// StartDaemon starts the nftables network monitor
-func StartDaemon(ctx context.Context, cfg Config) (*Daemon, error) {
-	// Create audit log
-	auditLog, err := monitor.NewAuditLog(cfg.AuditLogPath)
+// startAuditLog opens the nft monitor's audit log and bounds it: prune aged
+// entries at start and daily after (same mechanism as the security
+// monitor's). Pruning stops when ctx ends. Separate from StartDaemon so it
+// is testable without nftables.
+func startAuditLog(ctx context.Context, cfg Config) (*monitor.AuditLog, error) {
+	auditLog, err := monitor.NewAuditLogContext(ctx, cfg.AuditLogPath, cfg.OnAuditLockWait)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create audit log: %w", err)
 	}
+	startPruning(ctx, auditLog, cfg)
+	return auditLog, nil
+}
+
+// startPruning binds the audit log's pruner to ctx. A package var so a test
+// can pin that StartDaemon hands the pruner the daemon's context: the pruner
+// must end with the daemon, because a stopped daemon's audit log is closed
+// and its lock released.
+var startPruning = func(ctx context.Context, a *monitor.AuditLog, cfg Config) {
+	a.StartPruning(ctx, cfg.AuditLogRetentionDays, cfg.OnError)
+}
+
+// StartDaemon starts the nftables network monitor
+func StartDaemon(ctx context.Context, cfg Config) (*Daemon, error) {
+	// Create daemon context first: the audit pruner must stop with the
+	// daemon (Stop, or an error path that closes the log), not with the
+	// caller's parent context.
+	daemonCtx, cancel := context.WithCancel(ctx)
+
+	// Create audit log
+	auditLog, err := startAuditLog(daemonCtx, cfg)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 
 	responder := newResponder(cfg, auditLog)
-
-	// Create daemon context
-	daemonCtx, cancel := context.WithCancel(ctx)
 
 	daemon := &Daemon{
 		config:      &cfg,
