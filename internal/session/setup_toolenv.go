@@ -26,11 +26,11 @@ const toolEnvMarkerKey = "user.coi.tool_env_keys"
 // gated on fresh creation, this runs for reused/persistent containers too, so a
 // per-workflow model change on a long-lived container actually takes effect. It
 // reconciles stale keys via toolEnvMarkerKey: env a previous profile set but the
-// current one doesn't is unset, so nothing leaks across switches. The whole plan
-// goes to Incus in one write whose values are not on the host command line (see
-// applyContainerEnvPlan). Failures are non-fatal (logged) — a missing env var
-// degrades to the tool's default, which must never block a session from coming
-// up.
+// current one doesn't is unset, so nothing leaks across switches. The whole
+// plan goes to Incus in one write whose values are not on the host command
+// line (see applyContainerEnvPlan). Failures are non-fatal (logged) — a missing
+// env var degrades to the tool's default, which must never block a session from
+// coming up.
 func applyToolContainerEnv(ctx context.Context, containerName, workspacePath string, t tool.Tool, logger func(string)) {
 	twce, ok := t.(tool.ToolWithContainerEnv)
 	if !ok {
@@ -47,10 +47,10 @@ func applyToolContainerEnv(ctx context.Context, containerName, workspacePath str
 	}
 }
 
-// applyContainerEnvPlan writes one reconciled plan to the container config. The
-// keys go through container.ConfigUpdate, which sends them to `incus config edit`
-// on stdin: a per-key `incus config set environment.K=V` would put the value on
-// the host command line for the life of that process.
+// applyContainerEnvPlan writes one reconciled plan to the container config.
+// The keys go through container.ConfigUpdate, which sends them to
+// `incus config edit` on stdin: a per-key `incus config set environment.K=V`
+// would put the value on the host command line for the life of that process.
 func applyContainerEnvPlan(ctx context.Context, containerName, markerKey, prevMarker string, plan toolEnvPlan) error {
 	set := make(map[string]string, len(plan.set)+1)
 	for k, v := range plan.set {
@@ -74,8 +74,8 @@ func applyContainerEnvPlan(ctx context.Context, containerName, markerKey, prevMa
 }
 
 // containerEnvUnchanged reports whether the plan is already the container's
-// config, so a reused container that needs nothing costs the cached reads and no
-// write. It follows ConfigSetIfChanged's rule: a value with surrounding
+// config, so a reused container that needs nothing costs the cached reads and
+// no write. It follows ConfigSetIfChanged's rule: a value with surrounding
 // whitespace never matches, because Incus trims what it stores.
 func containerEnvUnchanged(ctx context.Context, containerName string, set map[string]string, unset []string) bool {
 	for k, v := range set {
