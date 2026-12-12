@@ -27,7 +27,7 @@ func disableSudoCmd() string {
 			`{ [ ! -e %[1]s ] || mv -f %[1]s %[2]s; } && `+
 			`{ ! id -nG %[3]s 2>/dev/null | grep -qw sudo || gpasswd -d %[3]s sudo >/dev/null; } && `+
 			`! runuser -u %[3]s -- sudo -n true >/dev/null 2>&1`,
-		shellEscape(codeSudoersPath()), shellEscape(codeSudoersDisabledPath()), shellEscape(container.CodeUser))
+		container.ShellQuote(codeSudoersPath()), container.ShellQuote(codeSudoersDisabledPath()), container.ShellQuote(container.CodeUser))
 }
 
 // sudoRestoreFailedMarker is what restoreSudoOp prints when it fails.
@@ -39,7 +39,7 @@ const sudoRestoreFailedMarker = "coi:sudo-restore-failed"
 func restoreSudoOp() guestOp {
 	return guestCmd(fmt.Sprintf(
 		`[ ! -e %[1]s ] || { mv -f %[1]s %[2]s && usermod -aG sudo %[3]s; } || echo %[4]s`,
-		shellEscape(codeSudoersDisabledPath()), shellEscape(codeSudoersPath()), shellEscape(container.CodeUser),
+		container.ShellQuote(codeSudoersDisabledPath()), container.ShellQuote(codeSudoersPath()), container.ShellQuote(container.CodeUser),
 		sudoRestoreFailedMarker))
 }
 

@@ -290,9 +290,9 @@ func TestInjectCredentials_StateFileChownFails(t *testing.T) {
 // healFragment is the part of healExistingCmd/healOrWarnCmd(path, "/home/code",
 // mode) that holds no backslash, which the fake incus's call log drops.
 func healFragment(path, mode string) string {
-	f := fmt.Sprintf(`find %s "${__coi_prune[@]}" -exec chown -h %d:%d {} +`, shellEscape(path), container.CodeUID, container.CodeUID)
+	f := fmt.Sprintf(`find %s "${__coi_prune[@]}" -exec chown -h %d:%d {} +`, container.ShellQuote(path), container.CodeUID, container.CodeUID)
 	if mode != "" {
-		f += fmt.Sprintf(" && chmod %s %s", shellEscape(mode), shellEscape(path))
+		f += fmt.Sprintf(" && chmod %s %s", container.ShellQuote(mode), container.ShellQuote(path))
 	}
 	return f
 }

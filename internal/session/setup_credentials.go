@@ -135,21 +135,21 @@ func healCmd(path, homeDir, mode string, warn bool) string {
 	if path == "" {
 		return ""
 	}
-	p := shellEscape(path)
+	p := container.ShellQuote(path)
 	var fix []string
 	if homeDir != "/root" {
 		// chown -h: a symlink in the tree is changed itself, never followed.
 		fix = append(fix, fmt.Sprintf(`find %s "${__coi_prune[@]}" -exec chown -h %d:%d {} +`, p, container.CodeUID, container.CodeUID))
 	}
 	if mode != "" {
-		fix = append(fix, fmt.Sprintf("chmod %s %s", shellEscape(mode), p))
+		fix = append(fix, fmt.Sprintf("chmod %s %s", container.ShellQuote(mode), p))
 	}
 	if len(fix) == 0 {
 		return ""
 	}
 	run := strings.Join(fix, " && ")
 	if warn {
-		run = fmt.Sprintf("{ %s; } 2>/dev/null || echo %s", run, shellEscape(healFailedMarker+path))
+		run = fmt.Sprintf("{ %s; } 2>/dev/null || echo %s", run, container.ShellQuote(healFailedMarker+path))
 	}
 	return fmt.Sprintf("if [ -e %[1]s ]; then export COI_P=%[1]s; %[2]s; if [ $__coi_root = 0 ]; then %[3]s; fi; fi", p, healMountScan, run)
 }

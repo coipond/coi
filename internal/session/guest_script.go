@@ -53,11 +53,11 @@ func renderGuestScript(ops []guestOp) string {
 			continue
 		}
 		w := op.write
-		dst := shellEscape(w.path)
-		tmp := shellEscape(w.path + ".coi-new")
+		dst := container.ShellQuote(w.path)
+		tmp := container.ShellQuote(w.path + ".coi-new")
 		fmt.Fprintf(&b, "{ rm -f %s && printf '%%s' '%s' | base64 -d > %s && chown %d:%d %s && chmod %s %s && mv -f %s %s; } || exit 1\n",
 			tmp, base64.StdEncoding.EncodeToString([]byte(w.content)), tmp,
-			w.uid, w.gid, tmp, shellEscape(w.mode), tmp, tmp, dst)
+			w.uid, w.gid, tmp, container.ShellQuote(w.mode), tmp, tmp, dst)
 	}
 	return b.String()
 }
