@@ -1,8 +1,13 @@
 package session
 
 import (
+	"context"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/tool"
 )
 
 func TestPlanToolContainerEnv_SetsDesired(t *testing.T) {
@@ -103,5 +108,111 @@ func TestSplitCSV(t *testing.T) {
 		if got := splitCSV(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("splitCSV(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+// fakeEnvIncus answers the config reads of one container and records the body
+// of its `config edit`, returning the incus log and the body path.
+func fakeEnvIncus(t *testing.T, name, configYAML string) (logPath, editPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	editPath = filepath.Join(dir, "edit.yaml")
+	logPath = fakeLimitsIncusCases(t, name, configYAML, "",
+		`  *"config edit "*`+name+`) cat > `+editPath+` ;;
+`)
+	return logPath, editPath
+}
+
+// A tool's env value reaches Incus on stdin only: no incus argv carries it, and
+// the write is one `config edit` rather than a `config set` per key.
+func TestApplyToolContainerEnv_ValuesOffArgv(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	logPath, editPath := fakeEnvIncus(t, "te-argv", "config:\n  limits.memory: 2GiB\ndevices: {}\n")
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), "te-argv", "/workspace", claude, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	logged := mustRead(t, logPath)
+	if strings.Contains(logged, model) {
+		t.Errorf("an incus argv carries the value:\n%s", logged)
+	}
+	if strings.Contains(logged, "config set ") || strings.Contains(logged, "config unset ") {
+		t.Errorf("per-key writes still run:\n%s", logged)
+	}
+	body := mustRead(t, editPath)
+	for _, want := range []string{"environment.ANTHROPIC_MODEL: " + model, "user.coi.tool_env_keys: ANTHROPIC_MODEL"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("edit body misses %q:\n%s", want, body)
+		}
+	}
+}
+
+// A reused container whose config already matches costs no write at all.
+func TestApplyToolContainerEnv_UnchangedWritesNothing(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	logPath, _ := fakeEnvIncus(t, "te-same", "config:\n  environment.ANTHROPIC_MODEL: "+model+
+		"\n  user.coi.tool_env_keys: ANTHROPIC_MODEL\ndevices: {}\n")
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), "te-same", "/workspace", claude, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	logged := mustRead(t, logPath)
+	for _, verb := range []string{"config set ", "config unset ", "config edit "} {
+		if strings.Contains(logged, verb) {
+			t.Errorf("unchanged container wrote (%s):\n%s", verb, logged)
+		}
+	}
+	// The no-change check answers from the reads the marker lookup already made:
+	// without it the write path would read the whole config a second time.
+	if n := strings.Count(logged, "config show "); n != 1 {
+		t.Errorf("config show ran %d times, want 1:\n%s", n, logged)
+	}
+}
+
+// A key an earlier profile set and this one does not want is dropped from the
+// config by the same write.
+func TestApplyToolContainerEnv_StaleKeyUnset(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	_, editPath := fakeEnvIncus(t, "te-stale", "config:\n  environment.STALE_KEY: stale-value\n"+
+		"  user.coi.tool_env_keys: ANTHROPIC_MODEL,STALE_KEY\ndevices: {}\n")
+
+	applyToolContainerEnv(context.Background(), "te-stale", "/workspace", claude, func(string) {})
+
+	body := mustRead(t, editPath)
+	if strings.Contains(body, "environment.STALE_KEY") {
+		t.Errorf("stale key kept:\n%s", body)
+	}
+	if !strings.Contains(body, "environment.ANTHROPIC_MODEL: "+model) {
+		t.Errorf("new key missing:\n%s", body)
+	}
+}
+
+// A failed write is one warning naming the phase, not a silent no-op.
+func TestApplyToolContainerEnv_WriteFailureWarns(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	name := "te-write-fail"
+	fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "",
+		`  *"config edit "*`+name+`) exit 1 ;;
+`)
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), name, "/workspace", claude, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "failed to set container env") {
+		t.Errorf("warnings = %v, want one naming the container env phase", warnings)
 	}
 }
