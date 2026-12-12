@@ -10,7 +10,6 @@ Verifies that:
 """
 
 import subprocess
-import time
 
 from support.helpers import (
     calculate_container_name,
@@ -22,6 +21,7 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -62,7 +62,6 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
 
     # Interact with dummy - send a unique marker
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "UNIQUE-MARKER-78923")
         responded = wait_for_text_in_monitor(monitor, "UNIQUE-MARKER-78923-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
@@ -78,7 +77,9 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
         capture_output=True,
         timeout=30,
     )
-    time.sleep(1)
+    assert wait_for_specific_container_deletion(container_name), (
+        f"{container_name} should be deleted"
+    )
 
     # === Phase 2: Start NEW persistent session (no --resume) ===
 
@@ -114,7 +115,7 @@ def test_persistent_new_session_not_resumed(coi_binary, cleanup_containers, work
     )
 
     # Verify container is gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name2)
     containers = get_container_list()
     assert container_name2 not in containers, (
         f"Container {container_name2} should be deleted after cleanup"

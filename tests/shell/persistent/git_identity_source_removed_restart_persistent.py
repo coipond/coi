@@ -11,9 +11,12 @@ it. COI_USE_DUMMY=1 keeps the tool binary out of the picture.
 """
 
 import subprocess
-import time
 
-from support.helpers import calculate_container_name, write_trusted_coi_config
+from support.helpers import (
+    calculate_container_name,
+    wait_for_incus_status,
+    write_trusted_coi_config,
+)
 
 GIT_NAME = "Readonly Ident"
 GIT_EMAIL = "readonly-ident@example.com"
@@ -26,10 +29,6 @@ def _incus_run(*args):
         text=True,
         timeout=60,
     )
-
-
-def _container_exists(name):
-    return _incus_run("info", name).returncode == 0
 
 
 def test_restart_after_git_identity_file_removed(
@@ -60,8 +59,10 @@ def test_restart_after_git_identity_file_removed(
             env=env,
         )
         assert first.returncode == 0, f"session 1 should succeed. stderr: {first.stderr}"
-        time.sleep(2)
-        assert _container_exists(container_name), f"expected {container_name} after session 1"
+        status = wait_for_incus_status(container_name, "RUNNING")
+        assert status == "RUNNING", (
+            f"{container_name} should be RUNNING after session 1, got {status!r}"
+        )
         identity_files = list(identity_dir.glob("*.gitconfig"))
         assert identity_files, f"expected a git-identity file under {identity_dir}"
 
@@ -72,7 +73,8 @@ def test_restart_after_git_identity_file_removed(
             timeout=60,
         )
         assert stop.returncode == 0, f"stop should succeed. stderr: {stop.stderr}"
-        time.sleep(1)
+        status = wait_for_incus_status(container_name, "STOPPED")
+        assert status == "STOPPED", f"{container_name} should be STOPPED after stop, got {status!r}"
 
         for f in identity_files:
             f.unlink()

@@ -14,12 +14,12 @@ binaries out of the picture; setup still runs the tool's auto-context path.
 
 import os
 import subprocess
-import time
 
 import pytest
 
 from support.helpers import (
     calculate_container_name,
+    wait_for_incus_status,
     write_workspace_container_config,
 )
 
@@ -88,8 +88,10 @@ def test_crlf_auto_context_file_keeps_one_block_across_persistent_sessions(
             env=env,
         )
         assert first.returncode == 0, f"session 1 should succeed. stderr: {first.stderr}"
-        time.sleep(2)
-        assert _container_exists(container_name), f"expected {container_name} after session 1"
+        status = wait_for_incus_status(container_name, "RUNNING")
+        assert status == "RUNNING", (
+            f"{container_name} should be RUNNING after session 1, got {status!r}"
+        )
 
         for i in range(2):
             stop = subprocess.run(
@@ -99,7 +101,10 @@ def test_crlf_auto_context_file_keeps_one_block_across_persistent_sessions(
                 timeout=60,
             )
             assert stop.returncode == 0, f"stop before resume {i + 1}: {stop.stderr}"
-            time.sleep(1)
+            status = wait_for_incus_status(container_name, "STOPPED")
+            assert status == "STOPPED", (
+                f"{container_name} should be STOPPED after stop, got {status!r}"
+            )
             resumed = subprocess.run(
                 [coi_binary, "shell", "--container", container_name, "--background"],
                 cwd=workspace_dir,
@@ -109,7 +114,10 @@ def test_crlf_auto_context_file_keeps_one_block_across_persistent_sessions(
                 env=env,
             )
             assert resumed.returncode == 0, f"resume {i + 1}: {resumed.stderr}"
-            time.sleep(2)
+            status = wait_for_incus_status(container_name, "RUNNING")
+            assert status == "RUNNING", (
+                f"{container_name} should be RUNNING after resume {i + 1}, got {status!r}"
+            )
 
         assert not _container_exists(calculate_container_name(workspace_dir, 2)), (
             "sessions forked a new slot instead of reusing the same container"
