@@ -1564,6 +1564,76 @@ func TestInstallSh_InstallSudoersDropin_FindsVisudoOffPath(t *testing.T) {
 	}
 }
 
+// release_available decides between the download and a build from source. It
+// probes the platform's asset on github.com, where download_binary fetches it,
+// and never api.github.com, whose 60-requests-an-hour unauthenticated limit
+// read as "no release" on shared IPs and built the default branch instead.
+func TestInstallSh_ReleaseAvailable_ProbesTheAsset(t *testing.T) {
+	script := installShPath(t)
+	tests := []struct {
+		name, tool, version, assets string
+		wantRC                      string
+		wantURL                     string
+	}{
+		{
+			name: "latest present", tool: "curl", version: "latest", assets: "coi-linux-amd64", wantRC: "0",
+			wantURL: "https://github.com/coipond/coi/releases/latest/download/coi-linux-amd64",
+		},
+		{
+			name: "latest missing", tool: "curl", version: "latest", assets: "coi-linux-arm64", wantRC: "1",
+			wantURL: "https://github.com/coipond/coi/releases/latest/download/coi-linux-amd64",
+		},
+		{
+			name: "pinned version", tool: "curl", version: "v0.19.0", assets: "coi-linux-amd64", wantRC: "0",
+			wantURL: "https://github.com/coipond/coi/releases/download/v0.19.0/coi-linux-amd64",
+		},
+		{
+			name: "wget present", tool: "wget", version: "latest", assets: "coi-linux-amd64", wantRC: "0",
+			wantURL: "https://github.com/coipond/coi/releases/latest/download/coi-linux-amd64",
+		},
+		{name: "no download tool", tool: "", version: "latest", assets: "coi-linux-amd64", wantRC: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			snippet := `
+		fake="` + dir + `/fake"; mkdir -p "$fake"
+		export URL_LOG="` + dir + `/urls" ASSETS="` + tt.assets + `"
+		# curl and wget shims: log the URL, succeed when its basename is a listed asset.
+		cat > "$fake/fetch" <<'STUB'
+#!/bin/bash
+for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
+echo "$url" >> "$URL_LOG"
+for asset in $ASSETS; do [ "${url##*/}" = "$asset" ] && exit 0; done
+exit 22
+STUB
+		chmod +x "$fake/fetch"
+		[ -n "` + tt.tool + `" ] && ln -s "$fake/fetch" "$fake/` + tt.tool + `"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		OS=linux ARCH=amd64 VERSION=` + tt.version + `
+		PATH="$fake"
+		rc=0; release_available || rc=$?   # install.sh runs under set -e
+		echo "===RC=$rc==="
+		[ -f "$URL_LOG" ] && echo "$(< "$URL_LOG")"
+	`
+			out, stderr, _ := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+			gotOK := strings.Contains(out, "===RC=0===")
+			if !strings.Contains(out, "===RC=") || gotOK != (tt.wantRC == "0") {
+				t.Errorf("want rc %s (non-zero: any); out:\n%s\nstderr:\n%s", tt.wantRC, out, stderr)
+			}
+			if tt.wantURL != "" && !strings.Contains(out, tt.wantURL) {
+				t.Errorf("want probe of %s; out:\n%s", tt.wantURL, out)
+			}
+			if strings.Contains(out, "api.github.com") {
+				t.Errorf("probed api.github.com; out:\n%s", out)
+			}
+		})
+	}
+	if b, _ := os.ReadFile(script); strings.Contains(string(b), "api.github.com") {
+		t.Error("install.sh must not depend on the rate-limited api.github.com")
+	}
+}
+
 // download_binary checks the binary against the release checksums.txt and
 // installs it only on a match; a mismatch, a missing checksums.txt, no line for
 // the asset, a failed binary download or no hash tool stops the install with
