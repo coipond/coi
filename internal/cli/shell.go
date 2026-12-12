@@ -671,11 +671,12 @@ type tmuxLaunch struct {
 }
 
 // prepareTmux readies the tool's tmux session for background/monitoring
-// support: it runs the pre-launch steps, then reuses the session if it
-// exists, else creates it, which starts the tool. The caller reports the
-// grants next, knowing whether this launch started the tool or reaches one
-// already running; nothing is visible until enterTmux attaches. With attach,
-// a new session's prep also writes the env file for the attach.
+// support: it first refuses a container env name a shell cannot export, then
+// runs the pre-launch steps, then reuses the session if it exists, else
+// creates it, which starts the tool. The caller reports the grants next,
+// knowing whether this launch started the tool or reaches one already running;
+// nothing is visible until enterTmux attaches. With attach, a new session's
+// prep also writes the env file for the attach.
 func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]string, userPtr *int, sessionID string, useResumeFlag, restoreOnly, attach bool, sessionsDir, resumeID string, t tool.Tool) (*tmuxLaunch, error) {
 	l := &tmuxLaunch{
 		session:       session.TmuxSessionName(result.ContainerName),
@@ -685,6 +686,17 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	}
 
 	mergeToolEnv(containerEnv, t, l.workspacePath)
+	// The env names are checked before anything runs in the container, so a name
+	// a POSIX shell cannot export fails the launch the same way whether or not
+	// this launch attaches. Only the attach sources the script: a background
+	// session gets the env from tmux set-environment.
+	attachEnv, err := container.EnvScript(containerEnv)
+	if err != nil {
+		return nil, err
+	}
+	if !attach {
+		attachEnv = ""
+	}
 	discoverContainerSession(result.Manager, t, useResumeFlag || restoreOnly, l.workspacePath, container.ExecCommandOptions{
 		User: userPtr,
 		Cwd:  l.workspacePath,
@@ -718,13 +730,6 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	// sudo shutdown 0 (stop). trap : INT keeps bash alive on Ctrl+C while
 	// Ctrl+C still works in the tool; exec bash avoids nested shells.
 	createCmd := buildTmuxNewSessionCmd(l.session, l.workspacePath, l.cliCmd, containerEnv)
-	var attachEnv string
-	if attach {
-		var err error
-		if attachEnv, err = container.EnvScript(containerEnv); err != nil {
-			return nil, err
-		}
-	}
 	prepOut, prepErr := result.Manager.ExecCommand(
 		buildTmuxPrepScript(l.session, buildTmuxOptionCmds(a.cfg.Shell)),
 		container.ExecCommandOptions{

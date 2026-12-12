@@ -8,6 +8,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **`coi shell --background` refuses an environment variable name that is not a shell name** — a name like `MY-VAR` in `forward_env`, `[defaults.environment]` or `env_commands` stopped an attached `coi shell` with `invalid environment variable name`, but `--background` started the session and passed the name to tmux.
 - [Bug Fix] **The kernel version check reads Debian and Raspberry Pi OS kernels** — a release with a `+` suffix (`6.12.38+deb13-amd64`, `6.12.25+rpt-rpi-v8`) failed to parse, so `coi health` reported "Could not parse kernel version" and the startup check for kernels older than 5.15 was skipped.
 - [Bug Fix] **The image's Docker socket group follows `CODE_USER` (#1271)** — `build.sh` wrote `"group": "code"` to `/etc/docker/daemon.json` and `SocketGroup=code` to the `docker.socket` drop-in, so a build script that changes `CODE_USER` left the socket owned by a group the user is not in.
 - [Bug Fix] **`coi health` reads storage pool sizes given in PiB** — `incus storage info` prints a pool of 1 PiB or more as e.g. `1.50PiB`, which the check took as 1.5 GiB, so the pool's usage and free space were wrong.
