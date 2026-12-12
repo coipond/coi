@@ -763,10 +763,10 @@ func TestParseNetTableSections(t *testing.T) {
 
 // runHiddenNetnsScript runs hiddenNetnsScript with fake lsns, cat and nsenter
 // on PATH, with a TCP listener open. lsns prints lsnsOut; cat prints what
-// ownTables returns (nil: nothing) as the script's own socket tables; nsenter
-// puts each socket fd in namespace 4026 and prints "<table> <pid> <fd>" for a
-// cat. It returns the output and the nsenter calls.
-func runHiddenNetnsScript(t *testing.T, lsnsOut string, ownTables func() string) (output string, calls []string) {
+// ownTables returns (nil: nothing) as the tables it reads; nsenter puts each
+// socket fd in namespace 4026 and prints "<table> <pid> <fd>" for a cat. It
+// returns the output, the nsenter calls and the arguments of cat.
+func runHiddenNetnsScript(t *testing.T, lsnsOut string, ownTables func() string) (output string, calls []string, catArgs string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -782,7 +782,7 @@ func runHiddenNetnsScript(t *testing.T, lsnsOut string, ownTables func() string)
 	logPath := filepath.Join(dir, "calls")
 	stubs := map[string]string{
 		"lsns": "printf '" + lsnsOut + "'\n",
-		"cat":  "echo '" + seen + "'\n",
+		"cat":  `echo "$*" > ` + filepath.Join(dir, "cat.args") + "\necho '" + seen + "'\n",
 		"nsenter": `echo "$*" >> ` + logPath + `
 pid=$2 fd=$4
 shift 4
@@ -808,11 +808,12 @@ esac
 	if s := strings.TrimSpace(string(b)); s != "" {
 		calls = strings.Split(s, "\n")
 	}
-	return string(out), calls
+	b, _ = os.ReadFile(filepath.Join(dir, "cat.args"))
+	return string(out), calls, strings.TrimSpace(string(b))
 }
 
 func TestHiddenNetnsScriptPrintsTablesOfNamespaceWithoutProcess(t *testing.T) {
-	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 0\n`, nil)
+	out, calls, _ := runHiddenNetnsScript(t, `4025 3 77\n4026 0\n`, nil)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	tables := []string{}
@@ -833,14 +834,14 @@ func TestHiddenNetnsScriptPrintsTablesOfNamespaceWithoutProcess(t *testing.T) {
 }
 
 func TestHiddenNetnsScriptRunsOnlyLsnsWithoutSuchNamespace(t *testing.T) {
-	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 1\n`, nil)
-	if out != "" || calls != nil {
-		t.Errorf("got output %q and nsenter calls %q, want neither", out, calls)
+	out, calls, catArgs := runHiddenNetnsScript(t, `4025 3 77\n4026 1 88\n`, nil)
+	if out != "" || calls != nil || catArgs != "" {
+		t.Errorf("got output %q, nsenter calls %q and cat %q, want none", out, calls, catArgs)
 	}
 }
 
 func TestHiddenNetnsScriptSkipsSocketsOfOtherNamespaces(t *testing.T) {
-	out, calls := runHiddenNetnsScript(t, `4099 0\n`, nil)
+	out, calls, _ := runHiddenNetnsScript(t, `4099 0\n`, nil)
 	if out != "" || len(calls) == 0 {
 		t.Errorf("got %q after %d nsenter calls, want nothing for a namespace no socket fd is in", out, len(calls))
 	}
@@ -851,7 +852,7 @@ func TestHiddenNetnsScriptSkipsSocketsOfOtherNamespaces(t *testing.T) {
 	}
 }
 
-func TestHiddenNetnsScriptSkipsSocketsInItsOwnTables(t *testing.T) {
+func TestHiddenNetnsScriptSkipsSocketsInTablesOfNamespacesWithProcess(t *testing.T) {
 	allSockets := func() string {
 		links, _ := filepath.Glob("/proc/[0-9]*/fd/*")
 		var inodes []string
@@ -863,9 +864,19 @@ func TestHiddenNetnsScriptSkipsSocketsInItsOwnTables(t *testing.T) {
 		return "x " + strings.Join(inodes, " ") + " y"
 	}
 
-	out, calls := runHiddenNetnsScript(t, `4026 0\n`, allSockets)
+	// 4026 has no process and no socket, as one kept by a bind mount.
+	out, calls, catArgs := runHiddenNetnsScript(t, `4025 3 77\n4026 0\n4031 2 88\n`, allSockets)
 	if out != "" || calls != nil {
-		t.Errorf("got output %q and nsenter calls %q, want no socket of the own tables entered", out, calls)
+		t.Errorf("got output %q and nsenter calls %q, want no socket of a table entered", out, calls)
+	}
+	var want []string
+	for _, pid := range []string{"77", "88"} {
+		for _, table := range []string{"tcp", "tcp6", "udp", "udp6", "raw", "raw6", "unix", "netlink", "packet"} {
+			want = append(want, "/proc/"+pid+"/net/"+table)
+		}
+	}
+	if catArgs != strings.Join(want, " ") {
+		t.Errorf("cat %q, want the tables of each namespace with a process: %q", catArgs, want)
 	}
 }
 

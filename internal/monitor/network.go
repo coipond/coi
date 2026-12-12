@@ -166,16 +166,21 @@ func nestedNetnsConnections(initPID int, tids []int) []Connection {
 // socket keeps alive (a process opened the socket, then returned with setns).
 // lsns finds such namespaces and nsenter --net-socket enters one through a
 // socket fd (util-linux 2.40+); with older tools it prints nothing. Without
-// such a namespace it runs only lsns. Sockets listed in the tables of the
-// script's own namespace are not entered.
-const hiddenNetnsScript = `hidden=
-while read -r ns n; do
-	[ "$n" = 0 ] && hidden="$hidden $ns "
+// such a namespace it runs only lsns. A socket listed in the tables of a
+// namespace a process is in is not entered, so only sockets in no table (not
+// bound) or in such a namespace cost an nsenter each.
+const hiddenNetnsScript = `hidden= tables=
+while read -r ns n pid; do
+	if [ "$n" = 0 ]; then
+		hidden="$hidden $ns "
+	else
+		for t in tcp tcp6 udp udp6 raw raw6 unix netlink packet; do tables="$tables /proc/$pid/net/$t"; done
+	fi
 done <<E
-$(lsns -n -r -t net -o NS,NPROCS 2>/dev/null)
+$(lsns -n -r -t net -o NS,NPROCS,PID 2>/dev/null)
 E
 [ -n "$hidden" ] || exit 0
-seen=" $(cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 /proc/net/raw /proc/net/raw6 /proc/net/unix /proc/net/netlink /proc/net/packet 2>/dev/null | tr -s ' \n' '  ') "
+seen=" $(cat $tables 2>/dev/null | tr -s ' \n' '  ') "
 while read -r f l; do
 	i=${l#socket:[}
 	case $seen in *" ${i%]} "*) continue ;; esac
