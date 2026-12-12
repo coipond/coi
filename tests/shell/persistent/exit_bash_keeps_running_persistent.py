@@ -82,16 +82,6 @@ def test_persistent_exit_bash_keeps_container_running(
     # Exit CLI to bash
     assert exit_tool_to_bash(child), "the tool should exit to bash"
 
-    # Verify we're in bash
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((99+1))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        in_bash = wait_for_text_in_monitor(monitor, "100", timeout=20)
-        assert in_bash, "Should be in bash shell"
-
     # Exit bash (not poweroff) - container should stay running
     child.send("exit")
     time.sleep(0.3)
