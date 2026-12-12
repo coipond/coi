@@ -2,12 +2,15 @@ package monitor
 
 import (
 	"context"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
 )
@@ -648,5 +651,195 @@ func TestParseConnectionsReadsNestedNetnsOnIncusFallback(t *testing.T) {
 	}
 	if len(conns) != 1 || conns[0].Inode != 777 {
 		t.Errorf("got %+v, want only the nested connection from the init PID's cgroup", conns)
+	}
+}
+
+// hiddenC2Line is a udp table line for 10.0.0.5:40001 -> 1.2.3.4:1234,
+// inode 888.
+const hiddenC2Line = "   1: 0500000A:9C41 04030201:04D2 01 00000000:00000000 00:00000000 00000000     0        0 888 2 0000000000000000 0\n"
+
+// fakeHiddenNetnsCgroup gives container c1 the single task 40 with empty
+// network tables.
+func fakeHiddenNetnsCgroup(t *testing.T) {
+	t.Helper()
+	procDir := fakeSocketProc(t)
+	cgroupDir := fakeCgroupRoot(t)
+	fakeNetTables(t, procDir, 40)
+	if err := os.MkdirAll(filepath.Join(cgroupDir, "lxc.payload.c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.threads"), []byte("40\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
+
+	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pid != 40 {
+		t.Errorf("got pid %d, want 40", pid)
+	}
+	if len(conns) != 1 || conns[0].Protocol != "udp" || conns[0].RemoteAddr != "1.2.3.4:1234" || conns[0].Inode != 888 {
+		t.Fatalf("got %+v, want the hidden namespace's udp socket", conns)
+	}
+	if reason := checkSuspicious(conns[0], config.NetworkModeOpen, nil, nil, nil, nil); reason == "" {
+		t.Error("hidden C2-port socket not flagged")
+	}
+	calls, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(calls), "exec c1 -- sh -c"); n != 1 {
+		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
+	}
+}
+
+func TestParseConnectionsCountsHiddenNetnsSocketSeenHostSideOnce(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	fakeNetTablesIn(t, procRoot, 40, []string{"udp"}, hiddenC2Line)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
+
+	conns, _, err := parseConnections(t.Context(), "c1", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(conns) != 1 || conns[0].Inode != 888 {
+		t.Errorf("got %+v, want the socket once", conns)
+	}
+}
+
+func TestParseConnectionsKeepsThreadNetnsWhenContainerExecFails(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	fakeNetTables(t, procRoot, 40, nestedC2Line)
+	for name, arm := range map[string]string{
+		"exec error":     `*"exec c1 -- sh -c"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
+		"container gone": `*"exec c1 -- sh -c"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
+		"exec killed":    `*"exec c1 -- sh -c"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakePauseIncus(t, arm)
+			conns, pid, err := parseConnections(t.Context(), "c1", "")
+			if err != nil || pid != 40 {
+				t.Fatalf("got pid %d, err %v, want 40 and no error", pid, err)
+			}
+			if len(conns) != 1 || conns[0].Inode != 777 {
+				t.Errorf("got %+v, want the host-side connection only", conns)
+			}
+		})
+	}
+}
+
+func TestReadHiddenNetnsConnectionsBoundsHungExec(t *testing.T) {
+	old := fdScanTimeout
+	t.Cleanup(func() { fdScanTimeout = old })
+	fdScanTimeout = 200 * time.Millisecond
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+
+	start := time.Now()
+	conns := readHiddenNetnsConnections(t.Context(), "c1")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
+	}
+	if conns != nil {
+		t.Errorf("got %+v, want none from a timed-out exec", conns)
+	}
+}
+
+func TestParseNetTableSections(t *testing.T) {
+	output := hiddenC2Line + // before any section
+		"== tcp\n" + tcpTableHeader + nestedC2Line +
+		"== unix\n" + hiddenC2Line +
+		"== udp\n" + tcpTableHeader + "garbage line\n" + hiddenC2Line
+	conns := parseNetTableSections(output)
+	if len(conns) != 2 {
+		t.Fatalf("got %+v, want the tcp and the udp socket", conns)
+	}
+	if conns[0].Protocol != "tcp" || conns[0].Inode != 777 || conns[1].Protocol != "udp" || conns[1].Inode != 888 {
+		t.Errorf("got %+v, want tcp inode 777 then udp inode 888", conns)
+	}
+}
+
+// runHiddenNetnsScript runs hiddenNetnsScript with fake lsns and nsenter on
+// PATH. lsns prints lsnsOut; nsenter puts each sock fd in namespace 4026 and
+// prints "<table> <pid> <fd>" for a cat. It returns the output and the nsenter
+// calls.
+func runHiddenNetnsScript(t *testing.T, lsnsOut string) (output string, calls []string) {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls")
+	stubs := map[string]string{
+		"lsns": "printf '" + lsnsOut + "'\n",
+		"nsenter": `echo "$*" >> ` + logPath + `
+pid=$2 fd=$4
+shift 4
+case $1 in
+stat) echo 4026 ;;
+cat) echo "${2##*/} $pid $fd" ;;
+esac
+`,
+	}
+	for name, body := range stubs {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	cmd := exec.Command("sh", "-c", hiddenNetnsScript)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("script failed: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if s := strings.TrimSpace(string(b)); s != "" {
+		calls = strings.Split(s, "\n")
+	}
+	return string(out), calls
+}
+
+func TestHiddenNetnsScriptPrintsTablesOfNamespaceWithoutProcess(t *testing.T) {
+	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 0\n`)
+
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	tables := []string{}
+	for _, l := range lines {
+		if table, ok := strings.CutPrefix(l, "== "); ok {
+			tables = append(tables, table)
+		}
+	}
+	if !slices.Equal(tables, []string{"tcp", "tcp6", "udp", "udp6"}) || len(lines) != 8 {
+		t.Fatalf("got %q, want each table of namespace 4026 once", out)
+	}
+	if !strings.HasPrefix(lines[1], "tcp ") || !strings.HasPrefix(lines[7], "udp6 ") {
+		t.Errorf("got %q, want each table read through a socket fd", out)
+	}
+	if len(calls) != 5 {
+		t.Errorf("got %d nsenter calls %q, want one stat, then four cats and stop", len(calls), calls)
+	}
+}
+
+func TestHiddenNetnsScriptRunsOnlyLsnsWithoutSuchNamespace(t *testing.T) {
+	out, calls := runHiddenNetnsScript(t, `4025 3\n4026 1\n`)
+	if out != "" || calls != nil {
+		t.Errorf("got output %q and nsenter calls %q, want neither", out, calls)
+	}
+}
+
+func TestHiddenNetnsScriptSkipsSocketsOfOtherNamespaces(t *testing.T) {
+	out, calls := runHiddenNetnsScript(t, `4099 0\n`)
+	if out != "" || len(calls) == 0 {
+		t.Errorf("got %q after %d nsenter calls, want nothing for a namespace no socket fd is in", out, len(calls))
+	}
+	for _, c := range calls {
+		if !strings.Contains(c, " stat ") {
+			t.Errorf("nsenter call %q, want only stat calls", c)
+		}
 	}
 }

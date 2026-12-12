@@ -6,19 +6,22 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 )
 
 // CollectNetworkStats collects network statistics and flags suspicious
 // connections. It attempts to read /proc/<container-init-pid>/net/tcp[6] from
 // the host so the data is scoped to the container's network namespace, plus
 // the tables of the network namespace of every other thread in the container
-// (nested Docker, unshare -n, setns). If PID resolution or the namespaced
+// (nested Docker, unshare -n, setns) and of each namespace only a socket keeps
+// alive (read from inside the container). If PID resolution or the namespaced
 // reads fail, it falls back to host /proc/net/tcp[6] filtered by containerIP
 // (best-effort; requires a non-empty containerIP to avoid returning all host
 // connections).
@@ -60,7 +63,8 @@ func CollectNetworkStats(ctx context.Context, containerName, containerIP string,
 
 // parseConnections reads the container's /proc/net/tcp[6] via the host-side
 // namespaced path /proc/<container-init-pid>/net/tcp[6], plus the tables of
-// the network namespace of every other thread in the container. Falls back
+// the network namespace of every other thread in the container, and the
+// sockets of namespaces no process is in (hiddenNetnsConnections). Falls back
 // to the host's /proc/net/tcp + containerIP filter when PID resolution fails
 // or when the namespaced paths cannot be read. The returned PID is the one
 // whose namespaced paths were read, or 0 for the host fallback.
@@ -76,8 +80,9 @@ func parseConnections(ctx context.Context, containerName, containerIP string) ([
 			if tids == nil {
 				tids = pidCgroupTaskIDs(pid, cgroupThreads)
 			}
-			nested := nestedNetnsConnections(pid, tids)
-			return append(connections, nested...), pid, nil
+			connections = append(connections, nestedNetnsConnections(pid, tids)...)
+			hidden := readHiddenNetnsConnections(ctx, containerName)
+			return appendNewConnections(connections, hidden), pid, nil
 		}
 		// Namespaced paths unreadable — fall through to host fallback below.
 	}
@@ -152,6 +157,88 @@ func nestedNetnsConnections(initPID int, tids []int) []Connection {
 		seen[key] = true
 		conns, _ := netnsConnections(tid)
 		connections = append(connections, conns...)
+	}
+	return connections
+}
+
+// hiddenNetnsScript prints, after a "== <table>" line each, the tcp, tcp6, udp
+// and udp6 tables of every network namespace that no process is in but a
+// socket keeps alive (a process opened the socket, then returned with setns).
+// lsns finds such namespaces and nsenter --net-socket enters one through a
+// socket fd (util-linux 2.40+); with older tools it prints nothing. Without
+// such a namespace it runs only lsns.
+const hiddenNetnsScript = `hidden=
+while read -r ns n; do
+	[ "$n" = 0 ] && hidden="$hidden $ns "
+done <<E
+$(lsns -n -r -t net -o NS,NPROCS 2>/dev/null)
+E
+[ -n "$hidden" ] || exit 0
+for f in /proc/[0-9]*/fd/*; do
+	case $(readlink "$f" 2>/dev/null) in socket:*) ;; *) continue ;; esac
+	p=${f#/proc/}
+	ns=$(nsenter -t "${p%%/*}" -N "${f##*/}" stat -L -c %i /proc/self/ns/net 2>/dev/null) || continue
+	case $hidden in *" $ns "*) ;; *) continue ;; esac
+	hidden=${hidden%%" $ns "*}${hidden#*" $ns "}
+	for t in tcp tcp6 udp udp6; do
+		echo "== $t"
+		nsenter -t "${p%%/*}" -N "${f##*/}" cat "/proc/self/net/$t" 2>/dev/null
+	done
+	case $hidden in *[0-9]*) ;; *) break ;; esac
+done
+exit 0`
+
+// readHiddenNetnsConnections returns the sockets of the network namespaces no
+// process of the container is in, read with one incus exec: the host may not
+// read the fds of the container's processes (no CAP_SYS_PTRACE over its
+// uids). The container's own tools run it, so root in the container can blind
+// it; an exec error or timeout gives none.
+func readHiddenNetnsConnections(ctx context.Context, containerName string) []Connection {
+	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
+	defer cancel()
+	output, err := container.IncusOutputContext(ctx, "exec", containerName, "--", "sh", "-c", hiddenNetnsScript)
+	if err != nil {
+		return nil
+	}
+	return parseNetTableSections(output)
+}
+
+// parseNetTableSections parses hiddenNetnsScript output: socket lines after a
+// "== <table>" line, for the tcp, tcp6, udp and udp6 tables only.
+func parseNetTableSections(output string) []Connection {
+	var connections []Connection
+	protocol := ""
+	for _, line := range strings.Split(output, "\n") {
+		if table, ok := strings.CutPrefix(line, "== "); ok {
+			protocol = ""
+			if slices.Contains([]string{"tcp", "tcp6", "udp", "udp6"}, table) {
+				protocol = table
+			}
+			continue
+		}
+		if protocol == "" {
+			continue
+		}
+		if conn, ok := parseNetTableLine(line, protocol); ok {
+			connections = append(connections, conn)
+		}
+	}
+	return connections
+}
+
+// appendNewConnections appends to connections each of extra not already in
+// it, so a namespace read both host-side and from inside the container (a
+// thread's namespace) counts once.
+func appendNewConnections(connections, extra []Connection) []Connection {
+	seen := make(map[Connection]bool, len(connections))
+	for _, c := range connections {
+		seen[c] = true
+	}
+	for _, c := range extra {
+		if !seen[c] {
+			seen[c] = true
+			connections = append(connections, c)
+		}
 	}
 	return connections
 }
@@ -238,43 +325,50 @@ func parseProcNetTCP(path, protocol string) ([]Connection, error) {
 	scanner.Scan()
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		fields := strings.Fields(line)
-		if len(fields) < 10 {
-			continue
+		if conn, ok := parseNetTableLine(scanner.Text(), protocol); ok {
+			connections = append(connections, conn)
 		}
-
-		// Parse local address
-		localAddr, err := parseHexAddr(fields[1])
-		if err != nil {
-			continue
-		}
-
-		// Parse remote address
-		remoteAddr, err := parseHexAddr(fields[2])
-		if err != nil {
-			continue
-		}
-
-		// Parse state
-		stateHex := fields[3]
-		state := tcpStateFromHex(stateHex)
-
-		// Parse UID
-		uid, _ := strconv.Atoi(fields[7])
-		inode, _ := strconv.ParseUint(fields[9], 10, 64)
-
-		connections = append(connections, Connection{
-			Protocol:   protocol,
-			LocalAddr:  localAddr,
-			RemoteAddr: remoteAddr,
-			State:      state,
-			UID:        uid,
-			Inode:      inode,
-		})
 	}
 
 	return connections, scanner.Err()
+}
+
+// parseNetTableLine parses one socket line of a /proc/net/{tcp,tcp6,udp,udp6}
+// table. ok is false for a header or malformed line.
+func parseNetTableLine(line, protocol string) (Connection, bool) {
+	fields := strings.Fields(line)
+	if len(fields) < 10 {
+		return Connection{}, false
+	}
+
+	// Parse local address
+	localAddr, err := parseHexAddr(fields[1])
+	if err != nil {
+		return Connection{}, false
+	}
+
+	// Parse remote address
+	remoteAddr, err := parseHexAddr(fields[2])
+	if err != nil {
+		return Connection{}, false
+	}
+
+	// Parse state
+	stateHex := fields[3]
+	state := tcpStateFromHex(stateHex)
+
+	// Parse UID
+	uid, _ := strconv.Atoi(fields[7])
+	inode, _ := strconv.ParseUint(fields[9], 10, 64)
+
+	return Connection{
+		Protocol:   protocol,
+		LocalAddr:  localAddr,
+		RemoteAddr: remoteAddr,
+		State:      state,
+		UID:        uid,
+		Inode:      inode,
+	}, true
 }
 
 // parseHexAddr converts hex address format to IP:port
