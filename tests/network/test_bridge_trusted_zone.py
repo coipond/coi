@@ -19,18 +19,7 @@ so no firewalld setup is required.
 import json
 import subprocess
 
-
-def iptables_available():
-    """Check if iptables is available with sudo access."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-S", "FORWARD"],
-            capture_output=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
+from support.helpers import sudo_ok
 
 
 def get_bridge_name():
@@ -154,7 +143,7 @@ def test_bridge_trusted_zone_detection_matches_reality(coi_binary):
     """
     import pytest
 
-    if not iptables_available():
+    if not sudo_ok("iptables", "-S", "FORWARD"):
         pytest.skip("iptables not available")
 
     bridge_name = get_bridge_name()
@@ -196,7 +185,7 @@ def test_bridge_zone_removal_and_restore_detected(coi_binary):
     """
     import pytest
 
-    if not iptables_available():
+    if not sudo_ok("iptables", "-S", "FORWARD"):
         pytest.skip("iptables not available")
 
     bridge_name = get_bridge_name()
@@ -267,7 +256,7 @@ def test_coi_run_autofixes_missing_bridge_forward_rules(
     """
     import pytest
 
-    if not iptables_available():
+    if not sudo_ok("iptables", "-S", "FORWARD"):
         pytest.skip("iptables not available")
 
     bridge_name = get_bridge_name()
