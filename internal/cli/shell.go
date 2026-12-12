@@ -686,10 +686,10 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	}
 
 	mergeToolEnv(containerEnv, t, l.workspacePath)
-	// The env names are checked before anything runs in the container, so a name
-	// a POSIX shell cannot export fails the launch the same way whether or not
-	// this launch attaches. Only the attach sources the script: a background
-	// session gets the env from tmux set-environment.
+	// Before the session lookup and the pre-launch execs: that lookup swallows
+	// its error and runPreLaunch wraps one as "pre-launch command ... failed",
+	// so a bad name checked later is hidden or misreported. Only the attach
+	// sources the script: a background session gets its env from tmux.
 	attachEnv, err := container.EnvScript(containerEnv)
 	if err != nil {
 		return nil, err
