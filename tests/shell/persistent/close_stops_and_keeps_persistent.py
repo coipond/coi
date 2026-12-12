@@ -56,7 +56,6 @@ def test_close_stops_and_keeps_persistent(coi_binary, cleanup_containers, worksp
     container_name = calculate_container_name(workspace_dir, 1)
 
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "hello from close test")
         responded = wait_for_text_in_monitor(monitor, "hello from close test-BACK", timeout=30)
         assert responded, "Dummy CLI should respond with echo"
@@ -68,7 +67,6 @@ def test_close_stops_and_keeps_persistent(coi_binary, cleanup_containers, worksp
     # a slow dummy exit would otherwise swallow the command and the failure
     # would masquerade as a shutdown-detection bug.
     with with_live_screen(child) as monitor:
-        time.sleep(1)
         child.send("echo $((12345+54321))")
         time.sleep(0.5)
         child.send("\x0d")

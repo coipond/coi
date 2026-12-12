@@ -23,7 +23,9 @@ from support.helpers import (
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -72,7 +74,6 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
 
     # Interact with dummy on slot 1
     with with_live_screen(child1) as monitor:
-        time.sleep(2)
         send_prompt(child1, "slot 1 message")
         responded = wait_for_text_in_monitor(monitor, "slot 1 message-BACK", timeout=30)
         assert responded, "Fake claude on slot 1 should respond"
@@ -85,7 +86,6 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         child1.send("echo 'slot1-secret-data' > ~/slot1_marker.txt")
         time.sleep(0.5)
         child1.send("\x0d")
-        time.sleep(2)
         child1.send("cat ~/slot1_marker.txt")
         time.sleep(0.5)
         child1.send("\x0d")
@@ -113,7 +113,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         child1.close(force=True)
 
     # Verify slot 1 container is still running
-    time.sleep(5)
+    wait_for_incus_status(container_name_1, "RUNNING")
     containers = get_container_list()
     assert container_name_1 in containers, (
         f"Container {container_name_1} should still be running after detach. Output:\n{output1}"
@@ -144,7 +144,6 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
 
     # Interact with dummy on slot 2
     with with_live_screen(child2) as monitor:
-        time.sleep(2)
         send_prompt(child2, "slot 2 message")
         responded = wait_for_text_in_monitor(monitor, "slot 2 message-BACK", timeout=30)
         assert responded, "Fake claude on slot 2 should respond"
@@ -159,7 +158,6 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         child2.send("echo 'slot2-secret-data' > ~/slot2_marker.txt")
         time.sleep(0.5)
         child2.send("\x0d")
-        time.sleep(2)
         child2.send("cat ~/slot2_marker.txt")
         time.sleep(0.5)
         child2.send("\x0d")
@@ -171,7 +169,6 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         child2.send("cat ~/slot1_marker.txt 2>&1 || echo 'FILE_NOT_FOUND'")
         time.sleep(0.5)
         child2.send("\x0d")
-        time.sleep(2)
         # Should NOT find slot1's file - expect "No such file" or our marker
         isolated = wait_for_text_in_monitor(
             monitor, "FILE_NOT_FOUND", timeout=20
@@ -185,7 +182,6 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         child2.send("grep -r 'slot1-secret-data' ~/ 2>/dev/null || echo 'ISOLATION_OK'")
         time.sleep(0.5)
         child2.send("\x0d")
-        time.sleep(2)
         no_leak = wait_for_text_in_monitor(monitor, "ISOLATION_OK", timeout=20)
         assert no_leak, "Slot 1's data should not leak to slot 2's home directory"
 
@@ -219,7 +215,8 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
     )
 
     # Verify both containers are gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name_1)
+    wait_for_specific_container_deletion(container_name_2)
     containers = get_container_list()
     assert container_name_1 not in containers, (
         f"Container {container_name_1} should be deleted after cleanup"

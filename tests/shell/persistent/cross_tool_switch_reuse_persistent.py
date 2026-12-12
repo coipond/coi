@@ -24,14 +24,16 @@ Flow:
 """
 
 import subprocess
-import time
 
 from support.helpers import (
     calculate_container_name,
     container_cat,
     container_path_exists,
+    exit_tool_to_bash,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
+    wait_for_prompt,
     write_trusted_coi_config,
 )
 
@@ -64,10 +66,7 @@ def _env_for(tool_name, fake_home):
 
 def _close(child):
     try:
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(1)
+        exit_tool_to_bash(child)
     except Exception:
         pass
     try:
@@ -96,7 +95,7 @@ def test_switch_tool_on_reused_container(coi_binary, cleanup_containers, workspa
             coi_binary, ["shell"], cwd=workspace_dir, env=_env_for("claude", fake_home), timeout=120
         )
         wait_for_container_ready(child, timeout=60)
-        time.sleep(5)
+        wait_for_prompt(child, timeout=90)
         ok, content = container_cat(coi_binary, container_name, CLAUDE_CRED_PATH)
         claude_seeded = ok and content.strip() == CLAUDE_CRED
         # The base image pre-creates ~/.codex empty, so check the SEEDED marker
@@ -104,23 +103,24 @@ def test_switch_tool_on_reused_container(coi_binary, cleanup_containers, workspa
         codex_absent_phase1 = not container_path_exists(coi_binary, container_name, CODEX_AUTH_PATH)
 
         _close(child)
-        time.sleep(2)
         _incus(f"stop {container_name} --force", timeout=60)
-        time.sleep(2)
+        status = wait_for_incus_status(container_name, "STOPPED")
+        assert status == "STOPPED", (
+            f"{container_name} should be STOPPED after force stop, got {status!r}"
+        )
 
         # === Phase 2: re-enter the SAME box with codex ===
         child2 = spawn_coi(
             coi_binary, ["shell"], cwd=workspace_dir, env=_env_for("codex", fake_home), timeout=120
         )
         wait_for_container_ready(child2, timeout=60)
-        time.sleep(5)
+        wait_for_prompt(child2, timeout=90)
         ok_codex, codex_content = container_cat(coi_binary, container_name, CODEX_AUTH_PATH)
         codex_seeded_on_reuse = ok_codex and codex_content.strip() == CODEX_AUTH
         ok_claude, claude_content = container_cat(coi_binary, container_name, CLAUDE_CRED_PATH)
         claude_still_present = ok_claude and claude_content.strip() == CLAUDE_CRED
         _close(child2)
     finally:
-        time.sleep(2)
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],
             capture_output=True,

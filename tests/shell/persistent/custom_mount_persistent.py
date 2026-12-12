@@ -16,10 +16,12 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -73,34 +75,26 @@ def test_custom_mount_persistent(coi_binary, cleanup_containers, workspace_dir, 
     wait_for_prompt(child, timeout=90)
 
     # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # === Phase 3: Verify mounted file is accessible ===
 
     with with_live_screen(child) as monitor:
-        time.sleep(1)
         child.send("cat /workspace/persistent_mount_test.txt")
         time.sleep(0.3)
         child.send("\x0d")
-        time.sleep(1)
         file_accessible = wait_for_text_in_monitor(monitor, test_content, timeout=10)
 
     # === Phase 4: Create a new file inside container ===
 
     new_file_content = "CREATED_INSIDE_CONTAINER_11111"
     with with_live_screen(child) as monitor:
-        time.sleep(1)
         child.send(f"echo '{new_file_content}' > /workspace/created_inside.txt")
         time.sleep(0.3)
         child.send("\x0d")
-        time.sleep(1)
         child.send("cat /workspace/created_inside.txt")
         time.sleep(0.3)
         child.send("\x0d")
-        time.sleep(1)
         file_created = wait_for_text_in_monitor(monitor, new_file_content, timeout=10)
 
     # === Phase 5: Cleanup ===
@@ -136,7 +130,7 @@ def test_custom_mount_persistent(coi_binary, cleanup_containers, workspace_dir, 
     else:
         content_matches = False
 
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name)
     containers = get_container_list()
     assert container_name not in containers, (
         f"Container {container_name} should be deleted after cleanup"
