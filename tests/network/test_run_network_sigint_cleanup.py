@@ -14,19 +14,7 @@ import signal
 import subprocess
 import time
 
-
-def nft_available():
-    """Check if nft is available with sudo access."""
-    try:
-        subprocess.run(
-            ["sudo", "-n", "nft", "list", "ruleset"],
-            capture_output=True,
-            timeout=10,
-            check=True,
-        )
-        return True
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
-        return False
+from support.helpers import sudo_ok
 
 
 def count_nft_rules_for_ip(ip):
@@ -130,7 +118,7 @@ def test_run_restricted_nft_cleanup_on_sigint(coi_binary, workspace_dir, cleanup
     """
     import pytest
 
-    if not nft_available():
+    if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
     config_dir = pathlib.Path(workspace_dir) / ".coi"

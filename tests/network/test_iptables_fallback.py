@@ -10,18 +10,7 @@ Tests:
 import json
 import subprocess
 
-
-def nft_available():
-    """Check if nft is available with sudo access."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "nft", "list", "tables"],
-            capture_output=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except Exception:
-        return False
+from support.helpers import sudo_ok
 
 
 def docker_running():
@@ -120,7 +109,7 @@ def test_iptables_fallback_during_build(coi_binary):
     """
     import pytest
 
-    if not nft_available():
+    if not sudo_ok("nft", "list", "tables"):
         pytest.skip("nft not available — cannot test fallback")
     if not docker_running():
         pytest.skip("Docker not running — scenario does not apply")

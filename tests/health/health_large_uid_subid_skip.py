@@ -21,15 +21,11 @@ import subprocess
 
 import pytest
 
-from support.helpers import read_root_file, restore_root_file, write_root_file
-
-
-def _sudo_ok():
-    return subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True).returncode == 0
+from support.helpers import read_root_file, restore_root_file, sudo_ok, write_root_file
 
 
 def test_idmap_probes_skip_when_uid_in_subuid_range(coi_binary):
-    if not _sudo_ok():
+    if not sudo_ok("true"):
         pytest.skip("passwordless sudo required to manipulate /etc/subuid")
 
     uid = os.getuid()
@@ -127,7 +123,7 @@ def test_dedicated_line_in_subuid_only_names_missing_subgid(coi_binary):
     """coi's printed fix adds root:<uid>:1 to BOTH /etc/subuid and /etc/subgid.
     With it only in /etc/subuid, the probes keep skipping and say what's missing,
     rather than clearing and failing with a cryptic forkmount error."""
-    if not _sudo_ok():
+    if not sudo_ok("true"):
         pytest.skip("passwordless sudo required to manipulate /etc/subuid and /etc/subgid")
     uid = os.getuid()
     big = f"root:{uid}:2\n".encode()
@@ -148,7 +144,7 @@ def test_dedicated_lines_newer_than_incusd_ask_for_restart(coi_binary):
     lines now (after the running incusd started) must keep the probes skipping
     with a "restart Incus" hint. This exercises locating the real daemon via
     /proc on the host, not a container monitor."""
-    if not _sudo_ok():
+    if not sudo_ok("true"):
         pytest.skip("passwordless sudo required to manipulate /etc/subuid and /etc/subgid")
     if not _incusd_running():
         pytest.skip("no incusd process visible on this host")

@@ -2516,6 +2516,14 @@ def sudo_run(*argv, check=True, input=None, timeout=30):
     return r
 
 
+def sudo_ok(*argv):
+    """True if `sudo -n <argv>` exits 0; False on failure, timeout, or missing sudo."""
+    try:
+        return sudo_run(*argv, check=False, timeout=10).returncode == 0
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False
+
+
 def read_root_file(path):
     """Return the bytes of a root-owned file, or None if it doesn't exist."""
     r = subprocess.run(["sudo", "-n", "cat", path], capture_output=True)
