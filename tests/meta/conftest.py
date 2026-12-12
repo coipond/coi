@@ -8,14 +8,37 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.fixture(scope="session")
-def ci_coverage():
-    """Load scripts/check-ci-coverage.py, whose hyphenated name blocks a plain import."""
-    path = REPO_ROOT / "scripts" / "check-ci-coverage.py"
-    spec = importlib.util.spec_from_file_location("check_ci_coverage", path)
+def load_script(filename, module_name):
+    """Load a script from scripts/, whose hyphenated name blocks a plain import."""
+    path = REPO_ROOT / "scripts" / filename
+    spec = importlib.util.spec_from_file_location(module_name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="session")
+def ci_coverage():
+    """Load scripts/check-ci-coverage.py."""
+    return load_script("check-ci-coverage.py", "check_ci_coverage")
+
+
+@pytest.fixture(scope="session")
+def e2e_argv():
+    """Load scripts/check-e2e-argv.py."""
+    return load_script("check-e2e-argv.py", "check_e2e_argv")
+
+
+@pytest.fixture
+def argv_sandbox(tmp_path, e2e_argv):
+    """Return (env, cwd) for parse runs: failing incus and sudo stubs, empty HOME and cwd."""
+    stubs = tmp_path / "stubs"
+    e2e_argv.write_stubs(stubs)
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "ws"
+    cwd.mkdir()
+    return e2e_argv.stub_env(stubs, home), str(cwd)
 
 
 @pytest.fixture
