@@ -114,7 +114,9 @@ def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
     except Exception:
         child.close(force=True)
 
-    wait_for_incus_status(calculate_container_name(workspace_dir, 1), "RUNNING")
+    container_name = calculate_container_name(workspace_dir, 1)
+    status = wait_for_incus_status(container_name, "RUNNING")
+    assert status == "RUNNING", f"{container_name} should be RUNNING after exit, got {status!r}"
     return raw_output
 
 
