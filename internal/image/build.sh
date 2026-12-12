@@ -1070,31 +1070,31 @@ install_docker() {
     #
     # Why: incus exec may not call initgroups() when --group is specified,
     # so supplementary groups (including 'docker') may not be active in the
-    # session. The user's primary group (code, GID 1000) is always active
+    # session. The user's primary group ($CODE_USER, GID $CODE_UID) is always active
     # regardless of how the session was started.
     #
     # Two layers of config are needed:
     #
-    # 1. daemon.json "group": "code" — Docker daemon chowns the socket to
-    #    root:code on startup (works when Docker creates the socket itself).
+    # 1. daemon.json "group": "$CODE_USER" — Docker daemon chowns the socket to
+    #    root:$CODE_USER on startup (works when Docker creates the socket itself).
     #
-    # 2. docker.socket systemd drop-in SocketGroup=code — Ubuntu's Docker
+    # 2. docker.socket systemd drop-in SocketGroup=$CODE_USER — Ubuntu's Docker
     #    package uses systemd socket activation: systemd creates
     #    /var/run/docker.sock before the daemon starts using the group from
     #    the socket unit (default: docker). The daemon.json setting alone is
     #    not enough when systemd socket activation is in play; this drop-in
-    #    ensures the socket is created with root:code (0660) from the start.
+    #    ensures the socket is created with root:$CODE_USER (0660) from the start.
     mkdir -p /etc/docker
-    cat > /etc/docker/daemon.json << 'EOF'
+    cat > /etc/docker/daemon.json << EOF
 {
-    "group": "code"
+    "group": "$CODE_USER"
 }
 EOF
 
     mkdir -p /etc/systemd/system/docker.socket.d
-    cat > /etc/systemd/system/docker.socket.d/override.conf << 'EOF'
+    cat > /etc/systemd/system/docker.socket.d/override.conf << EOF
 [Socket]
-SocketGroup=code
+SocketGroup=$CODE_USER
 EOF
 
     log "Docker $(docker --version 2>/dev/null || echo 'installed')"

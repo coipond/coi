@@ -183,6 +183,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				session.WorkspaceConfigKey + "=" + s.absWorkspace,
 				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),
 			}
+			if a.cfg.Container.IsDeleteProtectionEnabled() {
+				mgr.InitConfig = append(mgr.InitConfig,
+					container.IncusDeleteProtectionConfigKey+"=true",
+					session.DeleteProtectionConfigKey+"=true")
+			}
 			containerExists, err := mgr.Exists()
 			if err != nil {
 				return nil, fmt.Errorf("failed to check if container exists: %w", err)
@@ -381,6 +386,15 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				if _, err := container.ConfigSetIfChanged(context.Background(), s.containerName, session.PersistentConfigKey, "true"); err != nil {
 					logFn(fmt.Sprintf("Warning: Failed to set persistence metadata: %v", err))
+				}
+				// Reconcile only turns protection ON (see the shell reuse path):
+				// a config edit back to false never silently unprotects.
+				if a.cfg.Container.IsDeleteProtectionEnabled() {
+					if err := session.SetDeleteProtection(context.Background(), s.containerName); err != nil {
+						logFn(fmt.Sprintf("Warning: Failed to set delete protection: %v", err))
+					}
+				} else if container.DeleteProtectedLocal(context.Background(), s.containerName) {
+					logFn("Note: " + session.DeleteProtectionNote(s.containerName))
 				}
 				s.containerWorkspace = mgr.GetWorkspacePath()
 				layout, wtErr := session.ResolveGitWorktree(s.absWorkspace)

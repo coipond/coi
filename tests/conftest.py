@@ -93,6 +93,15 @@ def cleanup_containers(workspace_dir, coi_binary):
         if container in workspace_containers:
             # Delete the container
             # Note: ACLs are already cleaned up by coi shell cleanup when it exits
+            # A delete-protected container survives `container delete --force`,
+            # so unprotect first: a test that failed before its own unprotect
+            # phase must not leak a protected container into the lane.
+            subprocess.run(
+                [coi_binary, "container", "unprotect", container],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
             subprocess.run(
                 [coi_binary, "container", "delete", container, "--force"],
                 capture_output=True,

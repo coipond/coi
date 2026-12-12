@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -145,6 +146,12 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				st.restarted = st.opts.ContainerName == ""
 				return teardown, nil
 			} else {
+				// A protected container is never deleted as a leftover, even
+				// with an explicit persistent = false in config: protection
+				// outlives config edits until `coi container unprotect`.
+				if container.DeleteProtected(context.Background(), st.result.ContainerName) {
+					return nil, errors.New(container.DeleteProtectedRefusal(st.result.ContainerName))
+				}
 				if err := st.saveStoppedLeftover(); err != nil {
 					return nil, err
 				}

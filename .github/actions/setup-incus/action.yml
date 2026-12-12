@@ -38,7 +38,6 @@ runs:
           echo "WARNING: Zabbly repo unreachable"
         fi
 
-        # nftables is pre-installed on Ubuntu 24.04 runners; install incus only
         # Install with fallback: try with Zabbly, if it fails remove Zabbly and use Ubuntu native
         # Drops the packages.microsoft.com source, retries, and makes sure the
         # Ubuntu archive is there (see the script).

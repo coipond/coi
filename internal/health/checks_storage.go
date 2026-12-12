@@ -490,6 +490,8 @@ func parseStorageValueGiB(s string) float64 {
 	switch strings.ToLower(unit) {
 	case "eib":
 		return val * 1024 * 1024 * 1024
+	case "pib":
+		return val * 1024 * 1024
 	case "tib":
 		return val * 1024
 	case "gib", "":

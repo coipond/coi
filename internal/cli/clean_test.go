@@ -69,7 +69,7 @@ func TestStoppedContainerNames(t *testing.T) {
 		{30 * 24 * time.Hour, nil},
 	}
 	for _, tt := range tests {
-		got, _ := stoppedContainerNames(containers, nil, false, tt.olderThan, cleanFixedNow)
+		got, _, _ := stoppedContainerNames(containers, nil, false, tt.olderThan, cleanFixedNow)
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("olderThan %v: got %v, want %v", tt.olderThan, got, tt.want)
 		}
@@ -78,10 +78,10 @@ func TestStoppedContainerNames(t *testing.T) {
 
 func TestStoppedContainerNames_UnknownLastUsedKept(t *testing.T) {
 	containers := []ContainerInfo{{Name: "coi-x-1", Status: "Stopped"}}
-	if got, _ := stoppedContainerNames(containers, nil, false, time.Hour, cleanFixedNow); len(got) != 0 {
+	if got, _, _ := stoppedContainerNames(containers, nil, false, time.Hour, cleanFixedNow); len(got) != 0 {
 		t.Errorf("container without a time: got %v, want it kept", got)
 	}
-	if got, _ := stoppedContainerNames(containers, nil, false, 0, cleanFixedNow); !slices.Equal(got, []string{"coi-x-1"}) {
+	if got, _, _ := stoppedContainerNames(containers, nil, false, 0, cleanFixedNow); !slices.Equal(got, []string{"coi-x-1"}) {
 		t.Errorf("no age limit: got %v, want it listed", got)
 	}
 }
@@ -108,10 +108,26 @@ func TestStoppedContainerNames_Persistent(t *testing.T) {
 		{true, 7 * 24 * time.Hour, []string{"coi-eph-1", "coi-pers-1"}, 0},
 	}
 	for _, tt := range tests {
-		got, kept := stoppedContainerNames(containers, persistent, tt.include, tt.olderThan, cleanFixedNow)
+		got, kept, _ := stoppedContainerNames(containers, persistent, tt.include, tt.olderThan, cleanFixedNow)
 		if !slices.Equal(got, tt.want) || kept != tt.kept {
 			t.Errorf("include %v, olderThan %v: got %v kept %d, want %v kept %d", tt.include, tt.olderThan, got, kept, tt.want, tt.kept)
 		}
+	}
+}
+
+func TestStoppedContainerNames_Protected(t *testing.T) {
+	old := cleanFixedNow.Add(-30 * 24 * time.Hour)
+	containers := []ContainerInfo{
+		{Name: "coi-eph-1", Status: "Stopped", LastUsed: old},
+		{Name: "coi-prot-1", Status: "Stopped", LastUsed: old, Protected: true},
+		{Name: "coi-prot-2", Status: "Stopped", LastUsed: old, Protected: true},
+	}
+	persistent := map[string]bool{"coi-prot-1": true}
+	// Protection is never a flag away: --include-persistent does not override it,
+	// and a protected container counts as protected, not as kept-persistent.
+	got, keptPersistent, keptProtected := stoppedContainerNames(containers, persistent, true, 0, cleanFixedNow)
+	if !slices.Equal(got, []string{"coi-eph-1"}) || keptPersistent != 0 || keptProtected != 2 {
+		t.Errorf("got %v kept %d/%d, want [coi-eph-1] kept 0/2", got, keptPersistent, keptProtected)
 	}
 }
 
@@ -174,6 +190,39 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 				if strings.Contains(out, not) {
 					t.Errorf("output has %q:\n%s", not, out)
 				}
+			}
+		})
+	}
+}
+
+// cleanProtectedListJSON holds a stopped ephemeral container and a stopped
+// delete-protected one (expanded security.protection.delete).
+const cleanProtectedListJSON = `[` +
+	`{"name":"coi-eph-1","status":"Stopped"},` +
+	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true","user.coi.persistent":"true"}}` +
+	`]`
+
+func TestCleanCommand_KeepsProtected(t *testing.T) {
+	// --include-persistent does not override protection: only unprotect does.
+	for _, args := range [][]string{{"--force"}, {"--force", "--include-persistent"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanProtectedListJSON+`' ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			if deleted := deletedContainers(string(calls)); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+				t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, calls)
+			}
+			if !strings.Contains(out, "Found 1 stopped container(s):\n  - coi-eph-1\n") {
+				t.Errorf("output lacks the ephemeral container:\n%s", out)
+			}
+			if !strings.Contains(out, "Kept 1 delete-protected container(s); to delete them: coi container unprotect <name>, then run coi clean again.") {
+				t.Errorf("output lacks the kept-protected note:\n%s", out)
 			}
 		})
 	}
@@ -865,5 +914,38 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 		if gotPruned := string(data) != content; gotPruned != wantPruned {
 			t.Errorf("%s: pruned=%v, want %v", name, gotPruned, wantPruned)
 		}
+	}
+}
+
+// cleanPoolsProtectedIncusCases puts a delete-protected (expanded config)
+// and an ephemeral stopped container in unreferenced pool "old".
+const cleanPoolsProtectedIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[` +
+	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true"},"expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}` +
+	`]' ;;
+`
+
+func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsProtectedIncusCases)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	calls, _ := os.ReadFile(logPath)
+	_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+	if deleted := deletedContainers(poolCalls); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+		t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, poolCalls)
+	}
+	if strings.Contains(poolCalls, "stop coi-prot-1") {
+		t.Errorf("the protected container was stopped in the pools step:\n%s", poolCalls)
+	}
+	if !strings.Contains(out, "Kept 1 delete-protected container(s)") {
+		t.Errorf("output lacks the kept-protected note:\n%s", out)
 	}
 }

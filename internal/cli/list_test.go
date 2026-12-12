@@ -291,3 +291,57 @@ func TestListSavedSessions_JSONShowsProvenance(t *testing.T) {
 		t.Errorf("saved_sessions[1] = %v; want no provenance keys", got.Saved[1])
 	}
 }
+
+func TestListActiveContainers_ProtectedFromExpandedConfig(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '[`+
+		`{"name":"coi-a-1","status":"Running","expanded_config":{"security.protection.delete":"true"}},`+
+		`{"name":"coi-a-2","status":"Running","config":{"security.protection.delete":"true"}}`+
+		`]' ;;
+`)
+	got, err := listActiveContainers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d containers, want 2", len(got))
+	}
+	if !got[0].Protected {
+		t.Error("expanded security.protection.delete must mark the container protected")
+	}
+	if got[1].Protected {
+		t.Error("an instance-local key alone is not the expanded config; want not protected")
+	}
+}
+
+func TestListOutput_DeleteProtected(t *testing.T) {
+	containers := []ContainerInfo{
+		{Name: "coi-a-1", Status: "Running", Protected: true},
+		{Name: "coi-a-2", Status: "Running"},
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := outputJSON(containers, nil, nil, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	var got struct {
+		Active []map[string]any `json:"active_containers"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if len(got.Active) != 2 || got.Active[0]["delete_protected"] != true || got.Active[1]["delete_protected"] != false {
+		t.Errorf("json = %s; want delete_protected true then false", out)
+	}
+
+	text := captureOutput(t, &os.Stdout, func() {
+		if err := outputText(containers, nil, nil, nil, ""); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(text, "coi-a-1 (ephemeral, delete-protected)") {
+		t.Errorf("text lacks the marker:\n%s", text)
+	}
+	if !strings.Contains(text, "coi-a-2 (ephemeral)") {
+		t.Errorf("text marks an unprotected container:\n%s", text)
+	}
+}

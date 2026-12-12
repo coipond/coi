@@ -39,21 +39,8 @@ func ApplyGitIdentityContainerEnv(ctx context.Context, containerName string, id 
 	for _, k := range plan.skipped {
 		logger(fmt.Sprintf("Warning: skipping git identity env %s (unsafe value)", k))
 	}
-	for _, k := range plan.unset {
-		_ = container.ConfigUnsetIfSet(ctx, containerName, "environment."+k)
-	}
-	for _, k := range plan.setKeys {
-		if _, err := container.ConfigSetIfChanged(ctx, containerName, "environment."+k, plan.set[k]); err != nil {
-			logger(fmt.Sprintf("Warning: failed to set git identity env %s: %v", k, err))
-		}
-	}
-	switch {
-	case plan.marker != "":
-		if _, err := container.ConfigSetIfChanged(ctx, containerName, gitIdentityEnvMarkerKey, plan.marker); err != nil {
-			logger(fmt.Sprintf("Warning: failed to record git identity env marker: %v", err))
-		}
-	case prevMarker != "":
-		_ = container.ConfigUnset(ctx, containerName, gitIdentityEnvMarkerKey)
+	if err := applyContainerEnvPlan(ctx, containerName, gitIdentityEnvMarkerKey, prevMarker, plan); err != nil {
+		logger(fmt.Sprintf("Warning: failed to set git identity env: %v", err))
 	}
 }
 
