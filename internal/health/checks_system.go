@@ -40,9 +40,9 @@ func CheckOS() HealthCheck {
 			}
 		}
 
-		// Detect if running in Colima/Lima VM
+		// Detect if running in a Lima or Colima VM
 		if vmhost.Detect() == vmhost.KindLimaLike {
-			environment = "colima"
+			environment = vmhost.LimaName()
 		}
 	} else if osName == "darwin" {
 		// Get macOS version

@@ -41,7 +41,22 @@ coi shell
 
 Your agent now runs in an isolated container with your project at `/workspace`, correct file ownership (no more `chown`), Docker and `gh` available inside, and every workspace change saved back to the host. It has no access to your host SSH keys, environment variables, or credentials.
 
-> Requires Linux with [Incus](https://linuxcontainers.org/incus/docs/main/installing/). macOS works too, via Colima/Lima; see [macOS Setup](https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md).
+> Requires Linux with [Incus](https://linuxcontainers.org/incus/docs/main/installing/). On macOS, see [Install on macOS](#install-on-macos).
+
+### Install on macOS
+
+Coi needs Linux, so on a Mac it runs in a [Lima](https://lima-vm.io) VM. One command sets it up, in about 10 minutes, and installs a `coi` command that runs Coi in the VM, in your current folder:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/coipond/coi/master/install-macos.sh | bash
+```
+
+- **Needs** macOS 13+, [Homebrew](https://brew.sh) and about 15 GB free disk (the install uses about 10 GB).
+- **The VM shares your home folder read-write**, so your projects must be under it. The VM is not an extra security boundary: the container is, as on Linux.
+- **The VM gets a quarter of your Mac's memory** (4 GB on a 16 GB Mac).
+- **To remove everything:** `install-macos.sh uninstall`.
+
+Options, disk and memory use, troubleshooting, and Colima or OrbStack instead: [macOS Setup Guide](https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md).
 
 ## Who Coi Is For
 
@@ -153,6 +168,7 @@ The README is the pitch; the wiki is the manual. Everything lives there in full:
 - [Container Lifecycle and Sessions](https://github.com/coipond/coi-wiki/blob/master/Usage/Container-Lifecycle-and-Sessions.md) — ephemeral vs. persistent, resume, aliases, running multiple tools in one box
 - [Resource and Time Limits](https://github.com/coipond/coi-wiki/blob/master/Usage/Resource-and-Time-Limits.md), [Snapshot Management](https://github.com/coipond/coi-wiki/blob/master/Usage/Snapshot-Management.md), [Image Management](https://github.com/coipond/coi-wiki/blob/master/Usage/Image-Management.md)
 - [File Transfer](https://github.com/coipond/coi-wiki/blob/master/Usage/File-Transfer.md), [Tmux Automation](https://github.com/coipond/coi-wiki/blob/master/Usage/Tmux-Automation.md), [Container Operations](https://github.com/coipond/coi-wiki/blob/master/Usage/Container-Operations.md)
+- [macOS Setup Guide](https://github.com/coipond/coi-wiki/blob/master/Setup/macOS-Setup-Guide.md) — running Coi on a Mac in a Lima VM: options, disk and memory use, troubleshooting
 - [System Health Check](https://github.com/coipond/coi-wiki/blob/master/Maintenance/System-Health-Check.md) — `coi health` diagnoses your setup end-to-end
 - [Troubleshooting](https://github.com/coipond/coi-wiki/blob/master/Help/Troubleshooting.md), [FAQ](https://github.com/coipond/coi-wiki/blob/master/Help/FAQ.md), [Migration Guide](https://github.com/coipond/coi-wiki/blob/master/Maintenance/Migration-Guide.md)
 

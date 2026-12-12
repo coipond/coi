@@ -671,6 +671,11 @@ func TestInstallSh_IsOrbstack_DetectsKernelRelease(t *testing.T) {
 // succeeds; btrfs pool creation always succeeds. `tmpdir` must already be set.
 func storageStubs(zfsCreateExit int) string {
 	return `
+		# A mount table without virtiofs, so is_lima_vm does not see the
+		# machine running the tests (a Lima VM mounts its checkout over
+		# virtiofs). A test that wants a Lima VM sets COI_PROC_MOUNTS first.
+		: > "$tmpdir/no-virtiofs-mounts"
+		export COI_PROC_MOUNTS="${COI_PROC_MOUNTS:-$tmpdir/no-virtiofs-mounts}"
 		cat > "$tmpdir/incus" <<'STUB'
 #!/bin/bash
 if [[ "$*" == *"storage list"* ]]; then
@@ -978,6 +983,9 @@ STUB
 // real /usr/sbin/zfs on the runner is not picked up.
 func zfsAbsentStubs() string {
 	return `
+		# No virtiofs in the mount table: see storageStubs.
+		: > "$tmpdir/no-virtiofs-mounts"
+		export COI_PROC_MOUNTS="${COI_PROC_MOUNTS:-$tmpdir/no-virtiofs-mounts}"
 		cat > "$tmpdir/incus" <<'STUB'
 #!/bin/bash
 if [[ "$*" == *"storage list"* ]]; then echo ""; exit 0; fi
@@ -1564,6 +1572,76 @@ func TestInstallSh_InstallSudoersDropin_FindsVisudoOffPath(t *testing.T) {
 	}
 }
 
+// release_available decides between the download and a build from source. It
+// probes the platform's asset on github.com, where download_binary fetches it,
+// and never api.github.com, whose 60-requests-an-hour unauthenticated limit
+// read as "no release" on shared IPs and built the default branch instead.
+func TestInstallSh_ReleaseAvailable_ProbesTheAsset(t *testing.T) {
+	script := installShPath(t)
+	tests := []struct {
+		name, tool, version, assets string
+		wantRC                      string
+		wantURL                     string
+	}{
+		{
+			name: "latest present", tool: "curl", version: "latest", assets: "coi-linux-amd64", wantRC: "0",
+			wantURL: "https://github.com/coipond/coi/releases/latest/download/coi-linux-amd64",
+		},
+		{
+			name: "latest missing", tool: "curl", version: "latest", assets: "coi-linux-arm64", wantRC: "1",
+			wantURL: "https://github.com/coipond/coi/releases/latest/download/coi-linux-amd64",
+		},
+		{
+			name: "pinned version", tool: "curl", version: "v0.19.0", assets: "coi-linux-amd64", wantRC: "0",
+			wantURL: "https://github.com/coipond/coi/releases/download/v0.19.0/coi-linux-amd64",
+		},
+		{
+			name: "wget present", tool: "wget", version: "latest", assets: "coi-linux-amd64", wantRC: "0",
+			wantURL: "https://github.com/coipond/coi/releases/latest/download/coi-linux-amd64",
+		},
+		{name: "no download tool", tool: "", version: "latest", assets: "coi-linux-amd64", wantRC: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			snippet := `
+		fake="` + dir + `/fake"; mkdir -p "$fake"
+		export URL_LOG="` + dir + `/urls" ASSETS="` + tt.assets + `"
+		# curl and wget shims: log the URL, succeed when its basename is a listed asset.
+		cat > "$fake/fetch" <<'STUB'
+#!/bin/bash
+for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
+echo "$url" >> "$URL_LOG"
+for asset in $ASSETS; do [ "${url##*/}" = "$asset" ] && exit 0; done
+exit 22
+STUB
+		chmod +x "$fake/fetch"
+		[ -n "` + tt.tool + `" ] && ln -s "$fake/fetch" "$fake/` + tt.tool + `"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		OS=linux ARCH=amd64 VERSION=` + tt.version + `
+		PATH="$fake"
+		rc=0; release_available || rc=$?   # install.sh runs under set -e
+		echo "===RC=$rc==="
+		[ -f "$URL_LOG" ] && echo "$(< "$URL_LOG")"
+	`
+			out, stderr, _ := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+			gotOK := strings.Contains(out, "===RC=0===")
+			if !strings.Contains(out, "===RC=") || gotOK != (tt.wantRC == "0") {
+				t.Errorf("want rc %s (non-zero: any); out:\n%s\nstderr:\n%s", tt.wantRC, out, stderr)
+			}
+			if tt.wantURL != "" && !strings.Contains(out, tt.wantURL) {
+				t.Errorf("want probe of %s; out:\n%s", tt.wantURL, out)
+			}
+			if strings.Contains(out, "api.github.com") {
+				t.Errorf("probed api.github.com; out:\n%s", out)
+			}
+		})
+	}
+	if b, _ := os.ReadFile(script); strings.Contains(string(b), "api.github.com") {
+		t.Error("install.sh must not depend on the rate-limited api.github.com")
+	}
+}
+
 // download_binary checks the binary against the release checksums.txt and
 // installs it only on a match; a mismatch, a missing checksums.txt, no line for
 // the asset, a failed binary download or no hash tool stops the install with
@@ -1689,5 +1767,60 @@ STUB
 				}
 			}
 		})
+	}
+}
+
+// In a Lima/Colima VM (virtiofs mounts), ZFS's cache (ARC) would take up to
+// half of the VM's small memory: use btrfs there, like on OrbStack.
+func TestInstallSh_SetupFastStorage_SkipsZfsInLimaVM(t *testing.T) {
+	script := installShPath(t)
+
+	snippet := `
+		tmpdir=$(mktemp -d)
+		trap "rm -rf $tmpdir" EXIT
+		echo "mount0 /Users/you virtiofs rw,relatime 0 0" > "$tmpdir/mounts"
+		export COI_PROC_MOUNTS="$tmpdir/mounts"
+	` + unameStub("6.8.0-147-generic") + storageStubs(0) + `
+		export PATH="$tmpdir:$PATH"
+		export NONINTERACTIVE=1
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		PKG_MANAGER=apt
+		setup_fast_storage
+		echo "COMPLETED"
+	`
+	stdout, _, exitCode := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d; stdout: %s", exitCode, stdout)
+	}
+	if strings.Contains(stdout, "Setting up fast storage (ZFS)") {
+		t.Errorf("ZFS setup should be skipped in a Lima/Colima VM, got: %s", stdout)
+	}
+	if !strings.Contains(stdout, "Skipping ZFS in a Lima/Colima VM") {
+		t.Errorf("expected an explanation of why ZFS was skipped, got: %s", stdout)
+	}
+	if !strings.Contains(stdout, "btrfs storage pool created") {
+		t.Errorf("expected btrfs pool to be created, got: %s", stdout)
+	}
+}
+
+// Outside a VM, an apt host still gets ZFS: the Lima rule keys on virtiofs.
+func TestInstallSh_IsLimaVM_KeysOnVirtiofs(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d)
+		trap "rm -rf $tmpdir" EXIT
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		echo "/dev/sda1 / ext4 rw 0 0" > "$tmpdir/plain"
+		echo "mount0 /Users/you virtiofs rw 0 0" > "$tmpdir/lima"
+		COI_PROC_MOUNTS="$tmpdir/plain" is_lima_vm && echo "plain=yes" || echo "plain=no"
+		COI_PROC_MOUNTS="$tmpdir/lima" is_lima_vm && echo "lima=yes" || echo "lima=no"
+		uname() { [ "$1" = "-r" ] && echo "7.0.11-orbstack-1" || command uname "$@"; }
+		COI_PROC_MOUNTS="$tmpdir/lima" is_lima_vm && echo "orb=yes" || echo "orb=no"
+	`
+	stdout, _, _ := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	for _, want := range []string{"plain=no", "lima=yes", "orb=no"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected %s, got: %s", want, stdout)
+		}
 	}
 }
