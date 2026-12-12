@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -207,6 +209,90 @@ func TestSetupContainerPhase_AliasConflictCreatesNoContainer(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(logPath); len(b) > 0 {
 		t.Errorf("incus ran before the alias check:\n%s", b)
+	}
+}
+
+// An alias another launch registered while this one set up undoes the launch,
+// so the container and its host-side immutable flags do not stay behind.
+func TestSetupContainerPhase_AliasConflictAfterSetupUndoesLaunch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeIncusCases(t, "coi-race-1", "config: {}\ndevices: {}\n", "", "")
+	ws := t.TempDir()
+
+	undoCalls := 0
+	orig := setupSession
+	setupSession = func(context.Context, session.SetupOptions) (*session.SetupResult, error) {
+		reg, err := alias.Load()
+		if err != nil {
+			return nil, err
+		}
+		if err := reg.Register("proj", t.TempDir(), ""); err != nil {
+			return nil, err
+		}
+		if err := reg.Save(); err != nil {
+			return nil, err
+		}
+		return &session.SetupResult{ContainerName: "coi-race-1", Undo: func() { undoCalls++ }}, nil
+	}
+	t.Cleanup(func() { setupSession = orig })
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	a.cfg.Container.Alias = "proj"
+	s := &shellState{sessionID: "sess-r", sessionsDir: t.TempDir(), absWorkspace: ws}
+	s.setupOpts.WorkspacePath = ws
+	var td session.Teardown
+	var err error
+	captureOutput(t, &os.Stderr, func() { td, err = a.setupContainerPhase(s).Run(t.Context()) })
+	if err == nil || !strings.Contains(err.Error(), "alias conflict") {
+		t.Fatalf("err = %v, want the alias conflict", err)
+	}
+	if td != nil {
+		t.Error("a teardown was returned although the launch was undone")
+	}
+	if undoCalls != 1 {
+		t.Errorf("undo ran %d times, want 1", undoCalls)
+	}
+	if m, _ := filepath.Glob(filepath.Join(s.sessionsDir, "*", "metadata.json")); len(m) > 0 {
+		t.Errorf("metadata saved for the undone launch: %v", m)
+	}
+}
+
+// A registered alias keeps the launch: the undo is left for the session's own
+// teardown, and the alias points at this workspace.
+func TestSetupContainerPhase_AliasRegisteredKeepsLaunch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeIncusCases(t, "coi-race-2", "config: {}\ndevices: {}\n", "", "")
+	ws := t.TempDir()
+
+	undoCalls := 0
+	orig := setupSession
+	setupSession = func(context.Context, session.SetupOptions) (*session.SetupResult, error) {
+		return &session.SetupResult{ContainerName: "coi-race-2", Undo: func() { undoCalls++ }}, nil
+	}
+	t.Cleanup(func() { setupSession = orig })
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	a.cfg.Container.Alias = "proj"
+	s := &shellState{sessionID: "sess-k", sessionsDir: t.TempDir(), absWorkspace: ws}
+	s.setupOpts.WorkspacePath = ws
+	var td session.Teardown
+	var err error
+	captureOutput(t, &os.Stderr, func() { td, err = a.setupContainerPhase(s).Run(t.Context()) })
+	if err != nil {
+		t.Fatalf("err = %v, want the launch to stay", err)
+	}
+	if td == nil {
+		t.Error("no teardown returned for a live launch")
+	}
+	if undoCalls != 0 {
+		t.Errorf("undo ran %d times, want 0", undoCalls)
+	}
+	reg, err := alias.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry := reg.Lookup("proj"); entry == nil || entry.Workspace != ws {
+		t.Errorf("alias proj = %+v, want workspace %q", entry, ws)
 	}
 }
 
