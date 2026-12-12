@@ -132,6 +132,11 @@ type SetupResult struct {
 	Timezone               string            // Resolved timezone applied to the container (empty = UTC)
 	HasImmutableProtection bool              // True if host-side immutable attribute was applied to protected paths
 	Grants                 *Grants           // Effective reach of the session, for the startup report
+	// Undo reverses this Setup's container start: it removes a created
+	// container, stops a restarted or persistent one, and clears the
+	// host-side immutable flags. A caller step that fails after Setup
+	// returned runs it so the launch does not stay behind.
+	Undo Teardown
 	// applied is the container's applied config, read at the end of setup
 	// (nil if unreadable); the context files and the grants report use it.
 	applied *container.AppliedState
@@ -188,7 +193,7 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 
 	st := &setupState{opts: opts, result: &SetupResult{nestedGitScan: startSetupNestedGitScan(opts)}}
 
-	if err := runSetupPipeline(ctx, st.phases()); err != nil {
+	if err := runSetupPipeline(ctx, st.phases(), st.result); err != nil {
 		// Pipeline.Run annotates a failing phase's error as "<phase>: %w". Setup's
 		// phases already return user-facing, actionable messages (e.g. "image 'X'
 		// not found - run 'coi build' first"), so strip that one layer of phase
