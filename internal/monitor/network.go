@@ -64,10 +64,10 @@ func CollectNetworkStats(ctx context.Context, containerName, containerIP string,
 // parseConnections reads the container's /proc/net/tcp[6] via the host-side
 // namespaced path /proc/<container-init-pid>/net/tcp[6], plus the tables of
 // the network namespace of every other thread in the container, and the
-// sockets of namespaces no process is in (hiddenNetnsConnections). Falls back
-// to the host's /proc/net/tcp + containerIP filter when PID resolution fails
-// or when the namespaced paths cannot be read. The returned PID is the one
-// whose namespaced paths were read, or 0 for the host fallback.
+// sockets of namespaces no thread is in (readHiddenNetnsConnections). Falls
+// back to the host's /proc/net/tcp + containerIP filter when PID resolution
+// fails or when the namespaced paths cannot be read. The returned PID is the
+// one whose namespaced paths were read, or 0 for the host fallback.
 func parseConnections(ctx context.Context, containerName, containerIP string) ([]Connection, int, error) {
 	pid, tids, pidErr := containerTaskIDs(ctx, containerName, cgroupThreads)
 	if pidErr != nil && ctx.Err() != nil {
@@ -161,52 +161,86 @@ func nestedNetnsConnections(initPID int, tids []int) []Connection {
 	return connections
 }
 
-// hiddenNetnsScript prints, after a "== <table>" line each, the tcp, tcp6, udp
-// and udp6 tables of every network namespace that no process is in but a
-// socket keeps alive (a process opened the socket, then returned with setns).
-// lsns finds such namespaces and nsenter --net-socket enters one through a
-// socket fd (util-linux 2.40+); with older tools it prints nothing. Without
-// such a namespace it runs only lsns. A socket listed in the tables of a
-// namespace a process is in is not entered, so only sockets in no table (not
-// bound) or in such a namespace cost an nsenter each.
-const hiddenNetnsScript = `hidden= tables=
-while read -r ns n pid; do
-	if [ "$n" = 0 ]; then
-		hidden="$hidden $ns "
-	else
-		for t in tcp tcp6 udp udp6 raw raw6 unix netlink packet; do tables="$tables /proc/$pid/net/$t"; done
-	fi
-done <<E
-$(lsns -n -r -t net -o NS,NPROCS,PID 2>/dev/null)
-E
-[ -n "$hidden" ] || exit 0
-seen=" $(cat $tables 2>/dev/null | tr -s ' \n' '  ') "
-while read -r f l; do
-	i=${l#socket:[}
-	case $seen in *" ${i%]} "*) continue ;; esac
-	p=${f#/proc/}
-	ns=$(nsenter -t "${p%%/*}" -N "${f##*/}" stat -L -c %i /proc/self/ns/net 2>/dev/null) || continue
-	case $hidden in *" $ns "*) ;; *) continue ;; esac
-	hidden=${hidden%%" $ns "*}${hidden#*" $ns "}
-	for t in tcp tcp6 udp udp6; do
-		echo "== $t"
-		nsenter -t "${p%%/*}" -N "${f##*/}" cat "/proc/self/net/$t" 2>/dev/null
-	done
-	case $hidden in *[0-9]*) ;; *) break ;; esac
-done <<E
-$(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -lname 'socket:*' -printf '%p %l\n' 2>/dev/null)
-E
-exit 0`
+// hiddenNetnsScript is a python3 script that prints, after a "== <table>" line
+// each, the tcp, tcp6, udp and udp6 tables of every network namespace that no
+// thread is in but a socket keeps alive (a process opened the socket, then
+// returned with setns). It finds the namespace of each socket fd in-process
+// (pidfd_getfd, then the SIOCGSKNS ioctl), so its cost does not grow with a
+// fork per socket.
+const hiddenNetnsScript = `import ctypes
+import fcntl
+import os
+
+SIOCGSKNS = 0x894C
+SYS_PIDFD_GETFD = 438
+libc = ctypes.CDLL(None, use_errno=True)
+
+pids = [p for p in os.listdir("/proc") if p.isdigit()]
+inside = set()
+for pid in pids:
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        continue
+    for tid in tids:
+        try:
+            inside.add(os.stat(f"/proc/{pid}/task/{tid}/ns/net").st_ino)
+        except OSError:
+            pass
+
+read = set(inside)
+for pid in pids:
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        continue
+    pidfd = -1
+    for fd in fds:
+        try:
+            if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:"):
+                continue
+            if pidfd < 0:
+                pidfd = os.pidfd_open(int(pid))
+        except OSError:
+            break
+        local = libc.syscall(SYS_PIDFD_GETFD, pidfd, int(fd), 0)
+        if local < 0:
+            continue
+        try:
+            ns = fcntl.ioctl(local, SIOCGSKNS)
+        except OSError:
+            continue
+        finally:
+            os.close(local)
+        try:
+            ino = os.fstat(ns).st_ino
+            if ino in read:
+                continue
+            read.add(ino)
+            os.setns(ns, os.CLONE_NEWNET)
+            for table in ("tcp", "tcp6", "udp", "udp6"):
+                print("== " + table)
+                try:
+                    with open(f"/proc/thread-self/net/{table}") as f:
+                        print(f.read(), end="")
+                except OSError:
+                    pass
+        finally:
+            os.close(ns)
+    if pidfd >= 0:
+        os.close(pidfd)
+`
 
 // readHiddenNetnsConnections returns the sockets of the network namespaces no
-// process of the container is in, read with one incus exec: the host may not
-// read the fds of the container's processes (no CAP_SYS_PTRACE over its
-// uids). The container's own tools run it, so root in the container can blind
-// it; an exec error or timeout gives none.
+// thread of the container is in, read with one incus exec of the container's
+// python3 (the script goes on stdin): the host may not read the fds of the
+// container's processes (no CAP_SYS_PTRACE over its uids). The container's own
+// python3 runs it, so root in the container can blind it; an exec error or
+// timeout gives none.
 func readHiddenNetnsConnections(ctx context.Context, containerName string) []Connection {
 	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
 	defer cancel()
-	output, err := container.IncusOutputContext(ctx, "exec", containerName, "--", "sh", "-c", hiddenNetnsScript)
+	output, err := container.IncusOutputInputContext(ctx, strings.NewReader(hiddenNetnsScript), "exec", containerName, "--", "python3", "-")
 	if err != nil {
 		return nil
 	}
@@ -236,17 +270,23 @@ func parseNetTableSections(output string) []Connection {
 	return connections
 }
 
-// appendNewConnections appends to connections each of extra not already in
-// it, so a namespace read both host-side and from inside the container (a
-// thread's namespace) counts once.
+// appendNewConnections appends to connections each socket of extra whose
+// inode is not in it yet (inode 0, a socket in TIME_WAIT, is always appended).
+// The other fields can differ for one socket: the uid column is in the reader's
+// user namespace.
 func appendNewConnections(connections, extra []Connection) []Connection {
-	seen := make(map[Connection]bool, len(connections))
+	type key struct {
+		protocol string
+		inode    uint64
+	}
+	seen := make(map[key]bool, len(connections))
 	for _, c := range connections {
-		seen[c] = true
+		seen[key{c.Protocol, c.Inode}] = true
 	}
 	for _, c := range extra {
-		if !seen[c] {
-			seen[c] = true
+		k := key{c.Protocol, c.Inode}
+		if c.Inode == 0 || !seen[k] {
+			seen[k] = true
 			connections = append(connections, c)
 		}
 	}

@@ -2,7 +2,7 @@ package monitor
 
 import (
 	"context"
-	"net"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -675,7 +675,7 @@ func fakeHiddenNetnsCgroup(t *testing.T) {
 
 func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
-	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
+	logPath := fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
 
 	conns, pid, err := parseConnections(t.Context(), "c1", "")
 	if err != nil {
@@ -691,22 +691,25 @@ func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
 		t.Error("hidden C2-port socket not flagged")
 	}
 	calls, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(calls), "exec c1 -- sh -c"); n != 1 {
+	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
 		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
 	}
 }
 
 func TestParseConnectionsCountsHiddenNetnsSocketSeenHostSideOnce(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
-	fakeNetTablesIn(t, procRoot, 40, []string{"udp"}, hiddenC2Line)
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
+	// The host reads the uid in the init user namespace, the container exec
+	// in the container's.
+	hostLine := strings.Replace(hiddenC2Line, "00000000     0        0 888", "00000000 1000000        0 888", 1)
+	fakeNetTablesIn(t, procRoot, 40, []string{"udp"}, hostLine)
+	fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
 
 	conns, _, err := parseConnections(t.Context(), "c1", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(conns) != 1 || conns[0].Inode != 888 {
-		t.Errorf("got %+v, want the socket once", conns)
+	if len(conns) != 1 || conns[0].Inode != 888 || conns[0].UID != 1000000 {
+		t.Errorf("got %+v, want the host-side socket once", conns)
 	}
 }
 
@@ -714,9 +717,9 @@ func TestParseConnectionsKeepsThreadNetnsWhenContainerExecFails(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
 	fakeNetTables(t, procRoot, 40, nestedC2Line)
 	for name, arm := range map[string]string{
-		"exec error":     `*"exec c1 -- sh -c"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
-		"container gone": `*"exec c1 -- sh -c"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
-		"exec killed":    `*"exec c1 -- sh -c"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
+		"exec error":     `*"exec c1 -- python3 -"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
+		"container gone": `*"exec c1 -- python3 -"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
+		"exec killed":    `*"exec c1 -- python3 -"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakePauseIncus(t, arm)
@@ -735,7 +738,7 @@ func TestReadHiddenNetnsConnectionsBoundsHungExec(t *testing.T) {
 	old := fdScanTimeout
 	t.Cleanup(func() { fdScanTimeout = old })
 	fdScanTimeout = 200 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec sleep 30 ;;`)
 
 	start := time.Now()
 	conns := readHiddenNetnsConnections(t.Context(), "c1")
@@ -761,127 +764,108 @@ func TestParseNetTableSections(t *testing.T) {
 	}
 }
 
-// runHiddenNetnsScript runs hiddenNetnsScript with fake lsns, cat and nsenter
-// on PATH, with a TCP listener open. lsns prints lsnsOut; cat prints what
-// ownTables returns (nil: nothing) as the tables it reads; nsenter puts each
-// socket fd in namespace 4026 and prints "<table> <pid> <fd>" for a cat. It
-// returns the output, the nsenter calls and the arguments of cat.
-func runHiddenNetnsScript(t *testing.T, lsnsOut string, ownTables func() string) (output string, calls []string, catArgs string) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func TestReadHiddenNetnsConnectionsSendsScriptOnStdin(t *testing.T) {
+	stdin := filepath.Join(t.TempDir(), "stdin")
+	fakePauseIncus(t, `*"exec c1 -- python3 -") cat > `+stdin+`; printf '== udp\n`+hiddenC2Line+`' ;;`)
+
+	conns := readHiddenNetnsConnections(t.Context(), "c1")
+	if len(conns) != 1 || conns[0].Inode != 888 {
+		t.Errorf("got %+v, want the socket the script printed", conns)
+	}
+	if got, _ := os.ReadFile(stdin); string(got) != hiddenNetnsScript {
+		t.Errorf("python3 got stdin %q, want hiddenNetnsScript", got)
+	}
+}
+
+func TestAppendNewConnectionsKeepsEachTimeWaitSocket(t *testing.T) {
+	timeWait := Connection{Protocol: "tcp", LocalAddr: "10.0.0.5:40000", RemoteAddr: "1.2.3.4:443", State: "TIME_WAIT"}
+	other := timeWait
+	other.LocalAddr = "10.0.0.5:40001"
+	if got := appendNewConnections([]Connection{timeWait}, []Connection{other}); len(got) != 2 {
+		t.Errorf("got %+v, want both inode-0 sockets", got)
+	}
+}
+
+// hiddenNetnsHolder holds, from a new user namespace, a UDP socket in a
+// network namespace no thread is in: it opens unbound sockets first (fds the
+// script must get through), binds the socket in a new namespace and returns
+// with setns. A thread stays in a third namespace with its own socket. It
+// prints the inodes of the hidden and the thread's socket.
+const hiddenNetnsHolder = `
+import os
+import resource
+import sys
+import threading
+import time
+from socket import AF_INET, SOCK_DGRAM, socket
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+slow = [socket(AF_INET, SOCK_DGRAM) for _ in range(min(2000, hard - 64))]
+own = os.open("/proc/self/ns/net", os.O_RDONLY)
+os.unshare(os.CLONE_NEWNET)
+hidden = socket(AF_INET, SOCK_DGRAM)
+hidden.bind(("0.0.0.0", 1234))
+os.setns(own, os.CLONE_NEWNET)
+ready = threading.Event()
+inodes = []
+
+
+def thread():
+    os.unshare(os.CLONE_NEWNET)
+    s = socket(AF_INET, SOCK_DGRAM)
+    s.bind(("0.0.0.0", 4321))
+    inodes.append(os.fstat(s.fileno()).st_ino)
+    ready.set()
+    time.sleep(60)
+
+
+threading.Thread(target=thread, daemon=True).start()
+ready.wait()
+print(os.fstat(hidden.fileno()).st_ino, inodes[0], flush=True)
+sys.stdin.read()
+`
+
+func TestHiddenNetnsScriptReadsNamespaceNoThreadIsIn(t *testing.T) {
+	if err := exec.Command("unshare", "-Urn", "true").Run(); err != nil {
+		t.Skipf("no user namespaces: %v", err)
+	}
+	holder := exec.Command("unshare", "-Urn", "python3", "-c", hiddenNetnsHolder)
+	in, err := holder.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	seen := ""
-	if ownTables != nil {
-		seen = ownTables()
-	}
-
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "calls")
-	stubs := map[string]string{
-		"lsns": "printf '" + lsnsOut + "'\n",
-		"cat":  `echo "$*" > ` + filepath.Join(dir, "cat.args") + "\necho '" + seen + "'\n",
-		"nsenter": `echo "$*" >> ` + logPath + `
-pid=$2 fd=$4
-shift 4
-case $1 in
-stat) echo 4026 ;;
-cat) echo "${2##*/} $pid $fd" ;;
-esac
-`,
-	}
-	for name, body := range stubs {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	cmd := exec.Command("sh", "-c", hiddenNetnsScript)
-	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := cmd.Output()
+	out, err := holder.StdoutPipe()
 	if err != nil {
-		t.Fatalf("script failed: %v", err)
+		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(logPath)
-	if s := strings.TrimSpace(string(b)); s != "" {
-		calls = strings.Split(s, "\n")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
 	}
-	b, _ = os.ReadFile(filepath.Join(dir, "cat.args"))
-	return string(out), calls, strings.TrimSpace(string(b))
-}
-
-func TestHiddenNetnsScriptPrintsTablesOfNamespaceWithoutProcess(t *testing.T) {
-	out, calls, _ := runHiddenNetnsScript(t, `4025 3 77\n4026 0\n`, nil)
-
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	tables := []string{}
-	for _, l := range lines {
-		if table, ok := strings.CutPrefix(l, "== "); ok {
-			tables = append(tables, table)
-		}
-	}
-	if !slices.Equal(tables, []string{"tcp", "tcp6", "udp", "udp6"}) || len(lines) != 8 {
-		t.Fatalf("got %q, want each table of namespace 4026 once", out)
-	}
-	if !strings.HasPrefix(lines[1], "tcp ") || !strings.HasPrefix(lines[7], "udp6 ") {
-		t.Errorf("got %q, want each table read through a socket fd", out)
-	}
-	if len(calls) != 5 {
-		t.Errorf("got %d nsenter calls %q, want one stat, then four cats and stop", len(calls), calls)
-	}
-}
-
-func TestHiddenNetnsScriptRunsOnlyLsnsWithoutSuchNamespace(t *testing.T) {
-	out, calls, catArgs := runHiddenNetnsScript(t, `4025 3 77\n4026 1 88\n`, nil)
-	if out != "" || calls != nil || catArgs != "" {
-		t.Errorf("got output %q, nsenter calls %q and cat %q, want none", out, calls, catArgs)
-	}
-}
-
-func TestHiddenNetnsScriptSkipsSocketsOfOtherNamespaces(t *testing.T) {
-	out, calls, _ := runHiddenNetnsScript(t, `4099 0\n`, nil)
-	if out != "" || len(calls) == 0 {
-		t.Errorf("got %q after %d nsenter calls, want nothing for a namespace no socket fd is in", out, len(calls))
-	}
-	for _, c := range calls {
-		if !strings.Contains(c, " stat ") {
-			t.Errorf("nsenter call %q, want only stat calls", c)
-		}
-	}
-}
-
-func TestHiddenNetnsScriptSkipsSocketsInTablesOfNamespacesWithProcess(t *testing.T) {
-	allSockets := func() string {
-		links, _ := filepath.Glob("/proc/[0-9]*/fd/*")
-		var inodes []string
-		for _, l := range links {
-			if inode := socketInode(readlinkOrEmpty(l)); inode != 0 {
-				inodes = append(inodes, strconv.FormatUint(inode, 10))
-			}
-		}
-		return "x " + strings.Join(inodes, " ") + " y"
+	t.Cleanup(func() { in.Close(); _ = holder.Wait() })
+	var hiddenInode, threadInode uint64
+	if _, err := fmt.Fscan(out, &hiddenInode, &threadInode); err != nil {
+		t.Fatalf("holder: %v", err)
 	}
 
-	// 4026 has no process and no socket, as one kept by a bind mount.
-	out, calls, catArgs := runHiddenNetnsScript(t, `4025 3 77\n4026 0\n4031 2 88\n`, allSockets)
-	if out != "" || calls != nil {
-		t.Errorf("got output %q and nsenter calls %q, want no socket of a table entered", out, calls)
+	scan := exec.Command("python3", "-")
+	scan.Stdin = strings.NewReader(hiddenNetnsScript)
+	start := time.Now()
+	output, err := scan.Output()
+	if err != nil {
+		t.Fatalf("script: %v", err)
 	}
-	var want []string
-	for _, pid := range []string{"77", "88"} {
-		for _, table := range []string{"tcp", "tcp6", "udp", "udp6", "raw", "raw6", "unix", "netlink", "packet"} {
-			want = append(want, "/proc/"+pid+"/net/"+table)
-		}
+	if elapsed := time.Since(start); elapsed > fdScanTimeout/2 {
+		t.Errorf("took %v past the unbound sockets, want well under fdScanTimeout", elapsed)
 	}
-	if catArgs != strings.Join(want, " ") {
-		t.Errorf("cat %q, want the tables of each namespace with a process: %q", catArgs, want)
+	var inodes []uint64
+	for _, c := range parseNetTableSections(string(output)) {
+		inodes = append(inodes, c.Inode)
 	}
-}
-
-// readlinkOrEmpty returns the target of link, or "".
-func readlinkOrEmpty(link string) string {
-	target, _ := os.Readlink(link)
-	return target
+	if !slices.Contains(inodes, hiddenInode) {
+		t.Errorf("got inodes %v, want the hidden socket %d", inodes, hiddenInode)
+	}
+	if slices.Contains(inodes, threadInode) {
+		t.Errorf("got inodes %v, want no socket of the thread's namespace %d", inodes, threadInode)
+	}
 }
