@@ -4,9 +4,11 @@
 package nftmonitor
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseNFTLog(t *testing.T) {
@@ -322,5 +324,152 @@ func TestDroppedEventsReporting(t *testing.T) {
 		if errors[i] != expected {
 			t.Errorf("OnError call %d: expected %q, got %q", i, expected, errors[i])
 		}
+	}
+}
+
+// startedEvents runs Start over the given journal lines and returns the
+// events it sent. The journal is closed, so Start reads only these lines.
+func startedEvents(t *testing.T, lines ...string) []*NetworkEvent {
+	t.Helper()
+
+	lr := &LogReader{
+		config:      &Config{ContainerIP: "10.47.62.50"},
+		journal:     &JournalReader{closed: true},
+		eventChan:   make(chan *NetworkEvent, 10),
+		journalChan: make(chan string, 10),
+	}
+	for _, line := range lines {
+		lr.journalChan <- line
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startDone := make(chan struct{})
+	go func() {
+		defer close(startDone)
+		_ = lr.Start(ctx)
+	}()
+
+	var events []*NetworkEvent
+	deadline := time.NewTimer(500 * time.Millisecond)
+	defer deadline.Stop()
+collect:
+	for {
+		select {
+		case event := <-lr.eventChan:
+			events = append(events, event)
+		case <-deadline.C:
+			break collect
+		}
+	}
+
+	cancel()
+	<-startDone
+	return events
+}
+
+func TestLogReaderStart_CountsPacketLoggedByEachRuleOnce(t *testing.T) {
+	// One packet logged by several rules: the kernel writes one line per
+	// matching rule, identical after the prefix.
+	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
+	const body2 = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53112 DPT=53 ID=1235 LEN=48"
+	const otherContainer = "NFT_COI[10.47.62.99]: IN=incusbr0 OUT=eth0 SRC=10.47.62.99 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
+
+	tests := []struct {
+		name  string
+		lines []string
+		want  int
+	}{
+		{
+			name: "one packet logged by all three rules",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 1,
+		},
+		{
+			name: "two identical packets",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+				"NFT_COI[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 2,
+		},
+		{
+			name: "NFT_COI rate-limited off",
+			lines: []string{
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 2,
+		},
+		{
+			name: "a lone line then a packet logged twice",
+			lines: []string{
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_COI[10.47.62.50]" + body2,
+				"NFT_DNS[10.47.62.50]" + body2,
+			},
+			want: 2,
+		},
+		{
+			name: "another container's line between two lines of one packet",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body,
+				otherContainer,
+				"NFT_DNS[10.47.62.50]" + body,
+			},
+			want: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			events := startedEvents(t, tt.lines...)
+			if len(events) != tt.want {
+				t.Errorf("Expected %d event(s), got %d", tt.want, len(events))
+			}
+		})
+	}
+}
+
+func TestLogReaderStart_DNSThresholdCountsPackets(t *testing.T) {
+	cfg := &Config{
+		ContainerIP:       "10.47.62.50",
+		DNSQueryThreshold: 1,
+		GatewayIP:         "10.128.178.1",
+	}
+	nd := NewNetworkDetector(cfg)
+
+	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
+	packet := []string{
+		"NFT_COI[10.47.62.50]" + body,
+		"NFT_DNS[10.47.62.50]" + body,
+		"NFT_SUSPICIOUS[10.47.62.50]" + body,
+	}
+
+	// One packet counts one query: under the threshold of 1.
+	for _, event := range startedEvents(t, packet...) {
+		if threat := nd.Analyze(event); threat != nil && threat.Title == "High DNS query volume" {
+			t.Fatalf("First packet must not exceed the DNS threshold of 1, got %q", threat.Description)
+		}
+	}
+
+	// The second packet exceeds it, once.
+	alerts := 0
+	for _, event := range startedEvents(t, packet...) {
+		if threat := nd.Analyze(event); threat != nil && threat.Title == "High DNS query volume" {
+			alerts++
+		}
+	}
+	if alerts != 1 {
+		t.Errorf("Expected exactly one 'High DNS query volume' alert for the second packet, got %d", alerts)
 	}
 }
