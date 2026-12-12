@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"testing"
@@ -72,5 +73,38 @@ func TestPlanGitIdentityEnv_SkipsUnsafeValue(t *testing.T) {
 	}
 	if len(plan.skipped) != 2 {
 		t.Errorf("expected 2 skipped keys (both NAME), got %v", plan.skipped)
+	}
+}
+
+// The locked identity reaches Incus on stdin only: no incus argv carries the
+// e-mail, and the four GIT_* keys plus the marker are in the one written config.
+func TestApplyGitIdentityContainerEnv_ValuesOffArgv(t *testing.T) {
+	logPath, editPath := fakeEnvIncus(t, "gi-argv", "config:\n  limits.memory: 2GiB\ndevices: {}\n")
+
+	var warnings []string
+	ApplyGitIdentityContainerEnv(context.Background(), "gi-argv",
+		GitIdentity{Name: testBotName, Email: testBotEmail}, true, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	logged := incusLog(t, logPath)
+	if strings.Contains(logged, testBotEmail) {
+		t.Errorf("an incus argv carries the identity:\n%s", logged)
+	}
+	if strings.Contains(logged, "config set ") || strings.Contains(logged, "config unset ") {
+		t.Errorf("per-key writes still run:\n%s", logged)
+	}
+	body := editBody(t, editPath)
+	for _, want := range []string{
+		"GIT_AUTHOR_NAME: " + testBotName,
+		"GIT_AUTHOR_EMAIL: " + testBotEmail,
+		"GIT_COMMITTER_NAME: " + testBotName,
+		"GIT_COMMITTER_EMAIL: " + testBotEmail,
+		"user.coi.git_env_keys: GIT_AUTHOR_EMAIL,GIT_AUTHOR_NAME,GIT_COMMITTER_EMAIL,GIT_COMMITTER_NAME",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("edit body misses %q:\n%s", want, body)
+		}
 	}
 }

@@ -1,8 +1,14 @@
 package session
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/tool"
 )
 
 func TestPlanToolContainerEnv_SetsDesired(t *testing.T) {
@@ -103,5 +109,108 @@ func TestSplitCSV(t *testing.T) {
 		if got := splitCSV(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("splitCSV(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+// fakeEnvIncus answers the config reads of one container and records the body of
+// its `config edit`, returning the incus log and the body path.
+func fakeEnvIncus(t *testing.T, name, configYAML string) (logPath, editPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	editPath = filepath.Join(dir, "edit.yaml")
+	logPath = fakeLimitsIncusCases(t, name, configYAML, "",
+		`  *"config edit "*`+name+`) cat > `+editPath+` ;;
+`)
+	return logPath, editPath
+}
+
+// incusLog returns everything the fake incus was called with.
+func incusLog(t *testing.T, logPath string) string {
+	t.Helper()
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// editBody returns the YAML a `config edit` received.
+func editBody(t *testing.T, editPath string) string {
+	t.Helper()
+	b, err := os.ReadFile(editPath)
+	if err != nil {
+		t.Fatalf("no config edit ran: %v", err)
+	}
+	return string(b)
+}
+
+// A tool's env value reaches Incus on stdin only: no incus argv carries it, and
+// the write is one `config edit` rather than a `config set` per key.
+func TestApplyToolContainerEnv_ValuesOffArgv(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	logPath, editPath := fakeEnvIncus(t, "te-argv", "config:\n  limits.memory: 2GiB\ndevices: {}\n")
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), "te-argv", "/workspace", claude, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	logged := incusLog(t, logPath)
+	if strings.Contains(logged, model) {
+		t.Errorf("an incus argv carries the value:\n%s", logged)
+	}
+	if strings.Contains(logged, "config set ") || strings.Contains(logged, "config unset ") {
+		t.Errorf("per-key writes still run:\n%s", logged)
+	}
+	body := editBody(t, editPath)
+	for _, want := range []string{"environment.ANTHROPIC_MODEL: " + model, "user.coi.tool_env_keys: ANTHROPIC_MODEL"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("edit body misses %q:\n%s", want, body)
+		}
+	}
+}
+
+// A reused container whose config already matches costs no write at all.
+func TestApplyToolContainerEnv_UnchangedWritesNothing(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	logPath, _ := fakeEnvIncus(t, "te-same", "config:\n  environment.ANTHROPIC_MODEL: "+model+
+		"\n  user.coi.tool_env_keys: ANTHROPIC_MODEL\ndevices: {}\n")
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), "te-same", "/workspace", claude, func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	logged := incusLog(t, logPath)
+	for _, verb := range []string{"config set ", "config unset ", "config edit "} {
+		if strings.Contains(logged, verb) {
+			t.Errorf("unchanged container wrote (%s):\n%s", verb, logged)
+		}
+	}
+}
+
+// A key the previous profile set but this one no longer wants is dropped from the
+// config by the same write.
+func TestApplyToolContainerEnv_StaleKeyUnset(t *testing.T) {
+	const model = "s3cr3t-model-value"
+	claude := tool.NewClaude()
+	claude.(tool.ToolWithModel).SetModel(model)
+	_, editPath := fakeEnvIncus(t, "te-stale", "config:\n  environment.STALE_KEY: stale-value\n"+
+		"  user.coi.tool_env_keys: ANTHROPIC_MODEL,STALE_KEY\ndevices: {}\n")
+
+	applyToolContainerEnv(context.Background(), "te-stale", "/workspace", claude, func(string) {})
+
+	body := editBody(t, editPath)
+	if strings.Contains(body, "environment.STALE_KEY") {
+		t.Errorf("stale key kept:\n%s", body)
+	}
+	if !strings.Contains(body, "environment.ANTHROPIC_MODEL: "+model) {
+		t.Errorf("new key missing:\n%s", body)
 	}
 }
