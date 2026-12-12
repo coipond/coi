@@ -123,7 +123,7 @@ func TestRunSetupPipeline_FailureWithoutSignalTearsDown(t *testing.T) {
 
 // A successful run stores its teardowns on the result as one undo, so a step
 // that fails after Setup can still reverse the container start.
-func TestRunSetupPipeline_SuccessReturnsUndo(t *testing.T) {
+func TestRunSetupPipeline_SuccessStoresUndo(t *testing.T) {
 	var ran []string
 	res := &SetupResult{}
 	if err := runSetupPipeline(context.Background(), []Phase{
