@@ -11,7 +11,7 @@ Tests that:
 
 import pytest
 
-CASES = [
+USAGE_CASES = [
     (["shell", "--nope"], "unknown flag: --nope"),
     (["shell", "--slot", "x"], 'invalid argument "x" for'),
     (["shell", "--slot"], "flag needs an argument"),
@@ -27,7 +27,7 @@ CASES = [
 
 @pytest.mark.parametrize(
     "argv,fragment",
-    CASES,
+    USAGE_CASES,
     ids=[
         "unknown flag",
         "bad flag value",

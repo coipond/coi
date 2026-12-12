@@ -1,6 +1,8 @@
 """Fixtures for tests/meta."""
 
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,31 @@ def argv_sandbox(tmp_path, e2e_argv):
     cwd = tmp_path / "ws"
     cwd.mkdir()
     return e2e_argv.stub_env(stubs, home), str(cwd)
+
+
+@pytest.fixture
+def git_repo(tmp_path):
+    """Return (repo_dir, git) for a temp git repo with hooks and global config off.
+
+    `git(*args)` runs git in the repo with a throwaway identity and raises on
+    failure.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=repo,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    git("init", "-q", "-b", "work")
+    return repo, git
 
 
 @pytest.fixture

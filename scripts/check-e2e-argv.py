@@ -2,24 +2,32 @@
 """
 Check that the coi command lines in changed e2e tests parse as the tests mean.
 
-Collect every coi argv literal from the test files: a list or tuple whose
-first element is `coi_binary` or `self.coi_binary`, and the args literal of a
-`spawn_coi(...)` call. Runtime values (names, calls, f-string fields) become
-the placeholder "1", so `f"--resume={sid}"` checks as `--resume=1`. Run each
-argv against a built coi binary with failing `incus` and `sudo` stubs on PATH
-and an empty HOME and cwd, so only the parse path runs. A usage exit (2), an
-unknown flag or command, a flag value that bound to the wrong slot (a flag
-with a default value, like `--resume`, needs `--flag=value`), or a positional
-that resolved to a workspace alias fails the check. A command that runs past
-parsing (stub failure or hang) parses fine.
+Collect every coi command line from the test files: a list or tuple whose
+first element is `coi_binary` or `self.coi_binary`, and a call whose first
+positional argument is `coi_binary` or `self.coi_binary` - argv then comes
+from a list/tuple argument, an `args=` list starting with a subcommand word,
+or the constant arguments of the shared passthrough helper
+(`run_coi_command(coi_binary, "shell", "--resume", sid)`); other helpers wrap
+argv around their arguments, so their call sites report a skip, as does any
+call whose argv cannot be read. Runtime values (names, calls, f-string fields) become the placeholder
+"1", so `f"--resume={sid}"` checks as `--resume=1`. Run each argv against a
+built coi binary with failing `incus` and `sudo` stubs on PATH and an empty
+HOME and cwd, so only the parse path runs. A usage exit (2), an unknown flag
+or command, a flag value that bound to the wrong slot (a flag with a default
+value, like `--resume`, needs `--flag=value`), or a positional that resolved
+to a workspace alias fails the check. A bare exit 2 with a placeholder in the
+argv is not a mismatch: it is coi rejecting the placeholder value after a
+clean parse, not the argv as written. A command that runs past parsing (stub
+failure or hang) parses fine.
 
 A test that means a usage error, passes a real workspace alias, or points at
 files or config the test only creates at run time opts out with a
 `# argv-check: skip (<reason>)` comment on any line of the argv literal.
 
 Run: python3 scripts/check-e2e-argv.py --coi ./coi [--base REF] [files...]
-Exit 0 = every collected command line parses. Exit 1 = a parse mismatch.
-Without files, the checked tests are the git diff against --base.
+Exit 0 = every collected command line parses. Exit 1 = a parse mismatch or a
+bad argument. Without files, the checked tests are the git diff against
+--base, resolved against the repo root, so the script runs from any cwd.
 """
 
 import argparse
@@ -75,6 +83,7 @@ class CommandLine:
     line: int
     argv: list[str] | None
     skip: str | None
+    placeholder: bool
 
 
 def is_coi_binary_node(node):
@@ -86,43 +95,123 @@ def is_coi_binary_node(node):
     return False
 
 
+def is_command_node(node):
+    """Tell whether a node is a coi command line: a coi_binary-led literal or call."""
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return bool(node.elts) and is_coi_binary_node(node.elts[0])
+    if isinstance(node, ast.Call):
+        return bool(node.args) and is_coi_binary_node(node.args[0])
+    return False
+
+
+def is_str_node(node):
+    """Tell whether an expression is a string literal or f-string."""
+    if isinstance(node, ast.JoinedStr):
+        return True
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
 def element_value(node):
-    """Reduce one argv element to the string the check runs with."""
+    """Return (value, placeholder) for one argv element."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+        return node.value, False
     if isinstance(node, ast.JoinedStr):
         parts = []
+        placeholder = False
         for value in node.values:
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 parts.append(value.value)
             else:
                 parts.append(PLACEHOLDER)
-        return "".join(parts)
-    return PLACEHOLDER
+                placeholder = True
+        return "".join(parts), placeholder
+    return PLACEHOLDER, True
 
 
 def element_values(elts):
-    """Return (argv, skip) for the elements after the binary.
+    """Return (argv, skip, placeholder) for a sequence of argv elements.
 
     A starred element spreads a list the source builds elsewhere, so the whole
     command line is skipped instead of checked with a wrong shape.
     """
     argv = []
+    placeholder = False
     for elt in elts:
         if isinstance(elt, ast.Starred):
-            return None, "starred argument"
-        argv.append(element_value(elt))
-    return argv, None
+            return None, "starred argument", False
+        value, is_placeholder = element_value(elt)
+        argv.append(value)
+        placeholder = placeholder or is_placeholder
+    return argv, None, placeholder
 
 
-def spawn_coi_args(node):
-    """Return the args literal of a spawn_coi(...) call, or None."""
-    if not (isinstance(node.func, ast.Name) and node.func.id == "spawn_coi"):
-        return None
-    args = node.args[1] if len(node.args) >= 2 else None
-    if args is None:
-        args = next((kw.value for kw in node.keywords if kw.arg == "args"), None)
-    return args if isinstance(args, (ast.List, ast.Tuple)) else None
+# Shared helpers whose extra arguments are the argv itself
+# (tests/support/helpers.py). Other helpers wrap argv around their arguments
+# (a `_coi_hosts` call adds the `hosts` subcommand itself), so their argv
+# cannot be read at the call site and is skipped.
+ARGV_HELPERS = ("run_coi_command",)
+
+
+def call_argv(node):
+    """Return (argv, skip, placeholder) for a coi_binary-led call.
+
+    The argv is a list/tuple argument, an `args=` list starting with a
+    subcommand word, or the constant arguments of an ARGV_HELPERS call.
+    Anything else (a helper that builds the argv elsewhere, a non-argv
+    parameter like a workspace dir) reports a skip so the gap shows in the log.
+    """
+    second = node.args[1] if len(node.args) >= 2 else None
+    if isinstance(second, (ast.List, ast.Tuple)):
+        return element_values(second.elts)
+    args_kw = next((kw.value for kw in node.keywords if kw.arg == "args"), None)
+    if isinstance(args_kw, (ast.List, ast.Tuple)) and _starts_command(args_kw.elts):
+        return element_values(args_kw.elts)
+    rest = node.args[1:]
+    if (
+        rest
+        and is_str_node(rest[0])
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ARGV_HELPERS
+    ):
+        return element_values(rest)
+    return None, "argv not literal", False
+
+
+def _starts_command(elts):
+    """Tell whether an args list starts with a subcommand word, not a flag."""
+    return bool(elts) and not element_value(elts[0])[0].startswith("-")
+
+
+def collect_command_lines(path, name=None):
+    """Collect the coi command lines an e2e test file runs, in source order.
+
+    `name` labels the file in the output; it defaults to the path.
+    """
+    source = Path(path).read_text()
+    lines = source.splitlines()
+    tree = ast.parse(source, filename=str(path))
+    nodes = []
+    for node in ast.walk(tree):
+        if is_command_node(node):
+            nodes.append(node)
+    commands = []
+    for node in sorted(nodes, key=lambda n: n.lineno):
+        if isinstance(node, ast.Call):
+            argv, skip, placeholder = call_argv(node)
+        else:
+            # A coi_binary-led literal repeats the binary as its first element.
+            argv, skip, placeholder = element_values(node.elts[1:])
+        skip = skip_reason(lines, node) or skip
+        commands.append(
+            CommandLine(
+                file=str(name if name is not None else path),
+                line=node.lineno,
+                argv=argv,
+                skip=skip,
+                placeholder=placeholder,
+            )
+        )
+    return commands
 
 
 def skip_reason(lines, node):
@@ -134,64 +223,45 @@ def skip_reason(lines, node):
     return None
 
 
-def collect_command_lines(path):
-    """Collect the coi command lines an e2e test file runs, in source order."""
-    source = Path(path).read_text()
-    lines = source.splitlines()
-    tree = ast.parse(source, filename=str(path))
-    nodes = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, (ast.List, ast.Tuple))
-            and node.elts
-            and is_coi_binary_node(node.elts[0])
-        ):
-            nodes.append((node, node))
-        elif isinstance(node, ast.Call):
-            args_node = spawn_coi_args(node)
-            if args_node is not None:
-                nodes.append((node, args_node))
-    commands = []
-    for node, args_node in sorted(nodes, key=lambda pair: pair[0].lineno):
-        # A coi_binary-led literal repeats the binary as its first element; spawn_coi args do not.
-        elts = args_node.elts[1:] if args_node is node else args_node.elts
-        argv, starred = element_values(elts)
-        skip = skip_reason(lines, node) or starred
-        if skip == "starred argument":
-            argv = None
-        commands.append(CommandLine(file=str(path), line=node.lineno, argv=argv, skip=skip))
-    return commands
-
-
-def select_test_files(paths):
-    """Keep the collectable e2e test files among repo-relative paths.
+def select_test_files(paths, root=None):
+    """Keep the collectable e2e test files among paths relative to root (cwd).
 
     Drops non-Python paths, anything outside tests/, the tests/support/
-    helpers, conftest.py, and files missing from the working tree (deleted in
-    the PR).
+    helpers, tests/meta/ (the checker's own meta tests, which hold argv
+    fixtures rather than e2e command lines), conftest.py, and files missing
+    from the working tree (deleted in the PR).
     """
+    root = Path(root) if root is not None else Path.cwd()
     kept = []
     for path in sorted(set(paths)):
         parts = PurePosixPath(path).parts
         if not path.endswith(".py") or not parts or parts[0] != "tests":
             continue
-        if parts[1:2] == ("support",) or parts[-1] == "conftest.py":
+        if parts[1:2] in {("support",), ("meta",)} or parts[-1] == "conftest.py":
             continue
-        if not Path(path).is_file():
+        if not (root / path).is_file():
             continue
         kept.append(path)
     return kept
 
 
-def changed_test_files(base):
-    """Return the e2e test files the branch changes against base."""
+def git_toplevel():
+    """Return the repo root git reports for the current directory, or None."""
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def changed_test_files(base, root):
+    """Return the e2e test files the branch changes against base, or None if git fails."""
     diff = subprocess.run(
         ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}...HEAD", "--", "tests/"],
         capture_output=True,
         text=True,
-        check=True,
+        cwd=root,
     )
-    return select_test_files(diff.stdout.split())
+    if diff.returncode != 0:
+        return None
+    return select_test_files(diff.stdout.split(), root)
 
 
 def write_stubs(directory):
@@ -217,11 +287,13 @@ def stub_env(stubs_dir, home_dir):
     return env
 
 
-def parse_mismatch(coi, argv, env, cwd):
+def parse_mismatch(coi, argv, env, cwd, placeholder=False):
     """Run one coi command line; return a mismatch message, or None if it parses.
 
     A parse error happens before any Incus call, so a stub failure or a run
-    that times out means the parse passed.
+    that times out means the parse passed. A bare exit 2 on an argv holding a
+    placeholder is coi rejecting the placeholder value after a clean parse,
+    not a mismatch of the argv as written.
     """
     proc = subprocess.Popen(
         [coi, *argv],
@@ -244,7 +316,7 @@ def parse_mismatch(coi, argv, env, cwd):
         for pattern in PARSE_ERRORS:
             if pattern.search(line):
                 return f"{line} (exit {proc.returncode})"
-    if proc.returncode == EXIT_USAGE and not (argv and argv[0] == "health"):
+    if proc.returncode == EXIT_USAGE and not placeholder and not (argv and argv[0] == "health"):
         # coi health exits 2 for an unhealthy system (documented in its help),
         # so its status code is not a usage signal. cobra prints usage first
         # and the error last; coi's own validation errors are one bare line.
@@ -267,14 +339,35 @@ def main(argv=None):
     parser.add_argument("files", nargs="*", help="test files to check instead of the changed ones")
     args = parser.parse_args(argv)
 
-    files = select_test_files(args.files) if args.files else changed_test_files(args.base)
+    coi = Path(args.coi)
+    if not coi.is_file() or not os.access(coi, os.X_OK):
+        print(f"error: --coi is not an executable file: {args.coi}")
+        return 1
+    # Popen resolves a relative program against cwd, and each run gets its own
+    # temp cwd - keep the binary path absolute.
+    coi = coi.resolve()
+
+    if args.files:
+        root = Path.cwd()
+        files = select_test_files(args.files)
+    else:
+        toplevel = git_toplevel()
+        if toplevel is None:
+            print("error: not inside a git repository; pass test files or run from a repo")
+            return 1
+        files = changed_test_files(args.base, toplevel)
+        if files is None:
+            print(f"error: git diff against {args.base} failed; fetch the base ref first")
+            return 1
+        root = Path(toplevel)
+
     if not files:
         print("no changed e2e tests")
         return 0
 
     commands = []
     for path in files:
-        commands.extend(collect_command_lines(path))
+        commands.extend(collect_command_lines(root / path, name=path))
 
     failed = 0
     with tempfile.TemporaryDirectory(prefix="check-e2e-argv-") as tmp:
@@ -294,7 +387,7 @@ def main(argv=None):
                 home.mkdir()
                 ws.mkdir()
                 env = stub_env(stubs, home)
-                mismatch = parse_mismatch(args.coi, cmd.argv, env, str(ws))
+                mismatch = parse_mismatch(str(coi), cmd.argv, env, str(ws), cmd.placeholder)
             if mismatch:
                 failed += 1
                 print(f"{label}: FAIL {mismatch}")

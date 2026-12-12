@@ -3,13 +3,14 @@ Test for scripts/check-e2e-argv.py - the paths select_test_files keeps.
 
 Tests that:
 1. select_test_files keeps a test file under tests/ and drops the
-   tests/support/ helpers, conftest.py, non-Python paths, paths outside
-   tests/, and files missing from the working tree
+   tests/support/ helpers, tests/meta/, conftest.py, non-Python paths, paths
+   outside tests/, and files missing from the working tree
 """
 
 PATHS = [
     "tests/x/a.py",
     "tests/support/helpers.py",
+    "tests/meta/x.py",
     "tests/conftest.py",
     "scripts/x.py",
     "tests/x/README.md",
