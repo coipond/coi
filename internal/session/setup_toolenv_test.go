@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -124,26 +123,6 @@ func fakeEnvIncus(t *testing.T, name, configYAML string) (logPath, editPath stri
 	return logPath, editPath
 }
 
-// incusLog returns everything the fake incus was called with.
-func incusLog(t *testing.T, logPath string) string {
-	t.Helper()
-	b, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-// editBody returns the YAML a `config edit` received.
-func editBody(t *testing.T, editPath string) string {
-	t.Helper()
-	b, err := os.ReadFile(editPath)
-	if err != nil {
-		t.Fatalf("no config edit ran: %v", err)
-	}
-	return string(b)
-}
-
 // A tool's env value reaches Incus on stdin only: no incus argv carries it, and
 // the write is one `config edit` rather than a `config set` per key.
 func TestApplyToolContainerEnv_ValuesOffArgv(t *testing.T) {
@@ -158,14 +137,14 @@ func TestApplyToolContainerEnv_ValuesOffArgv(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
-	logged := incusLog(t, logPath)
+	logged := mustRead(t, logPath)
 	if strings.Contains(logged, model) {
 		t.Errorf("an incus argv carries the value:\n%s", logged)
 	}
 	if strings.Contains(logged, "config set ") || strings.Contains(logged, "config unset ") {
 		t.Errorf("per-key writes still run:\n%s", logged)
 	}
-	body := editBody(t, editPath)
+	body := mustRead(t, editPath)
 	for _, want := range []string{"environment.ANTHROPIC_MODEL: " + model, "user.coi.tool_env_keys: ANTHROPIC_MODEL"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("edit body misses %q:\n%s", want, body)
@@ -187,7 +166,7 @@ func TestApplyToolContainerEnv_UnchangedWritesNothing(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
-	logged := incusLog(t, logPath)
+	logged := mustRead(t, logPath)
 	for _, verb := range []string{"config set ", "config unset ", "config edit "} {
 		if strings.Contains(logged, verb) {
 			t.Errorf("unchanged container wrote (%s):\n%s", verb, logged)
@@ -211,7 +190,7 @@ func TestApplyToolContainerEnv_StaleKeyUnset(t *testing.T) {
 
 	applyToolContainerEnv(context.Background(), "te-stale", "/workspace", claude, func(string) {})
 
-	body := editBody(t, editPath)
+	body := mustRead(t, editPath)
 	if strings.Contains(body, "environment.STALE_KEY") {
 		t.Errorf("stale key kept:\n%s", body)
 	}

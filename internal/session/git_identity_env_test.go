@@ -89,14 +89,14 @@ func TestApplyGitIdentityContainerEnv_ValuesOffArgv(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
-	logged := incusLog(t, logPath)
+	logged := mustRead(t, logPath)
 	if strings.Contains(logged, testBotEmail) {
 		t.Errorf("an incus argv carries the identity:\n%s", logged)
 	}
 	if strings.Contains(logged, "config set ") || strings.Contains(logged, "config unset ") {
 		t.Errorf("per-key writes still run:\n%s", logged)
 	}
-	body := editBody(t, editPath)
+	body := mustRead(t, editPath)
 	for _, want := range []string{
 		"GIT_AUTHOR_NAME: " + testBotName,
 		"GIT_AUTHOR_EMAIL: " + testBotEmail,
@@ -125,10 +125,10 @@ func TestApplyGitIdentityContainerEnv_LockOffUnsetsKeys(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Errorf("warnings = %v, want none", warnings)
 	}
-	if !strings.Contains(incusLog(t, logPath), "config edit ") {
-		t.Errorf("no config edit ran:\n%s", incusLog(t, logPath))
+	if !strings.Contains(mustRead(t, logPath), "config edit ") {
+		t.Errorf("no config edit ran:\n%s", mustRead(t, logPath))
 	}
-	body := editBody(t, editPath)
+	body := mustRead(t, editPath)
 	for _, gone := range []string{"GIT_", "git_env_keys"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("%s still in the PUT:\n%s", gone, body)
