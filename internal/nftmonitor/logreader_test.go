@@ -440,6 +440,21 @@ func TestLogReaderStart_CountsPacketLoggedByEachRuleOnce(t *testing.T) {
 	}
 }
 
+func TestLogReaderStart_PacketLoggedTwiceBySamePrefixCountsTwice(t *testing.T) {
+	// Two nft rules share the NFT_SUSPICIOUS prefix (private/metadata
+	// destination, suspicious TCP ports), so one such packet logs that
+	// prefix twice and reads as two packets.
+	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=192.168.1.20 PROTO=TCP SPT=40000 DPT=4444 ID=1234 LEN=40 SYN"
+	events := startedEvents(t,
+		"NFT_COI[10.47.62.50]"+body,
+		"NFT_SUSPICIOUS[10.47.62.50]"+body,
+		"NFT_SUSPICIOUS[10.47.62.50]"+body,
+	)
+	if len(events) != 2 {
+		t.Errorf("Expected 2 events (the second NFT_SUSPICIOUS line reads as a new packet), got %d", len(events))
+	}
+}
+
 func TestPacketLogDedupeMalformedLines(t *testing.T) {
 	var d packetLogDedupe
 	const body = ": SRC=10.47.62.50 DST=1.1.1.1"

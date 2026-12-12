@@ -146,9 +146,10 @@ func nftLogPrefix(line string) string {
 // packetLogDedupe recognizes the log lines one packet produced. Every nft
 // LOG rule a packet matches writes its own line, identical after the prefix,
 // so a line whose body repeats the previous packet's is the same packet
-// logged by another rule. One packet logs each prefix at most once, so a
-// repeated prefix starts a new packet: identical packets from one socket,
-// e.g. with IP ID 0.
+// logged by another rule. A repeated prefix starts a new packet: two rules
+// share the NFT_SUSPICIOUS prefix, so a TCP packet to a private address on
+// a suspicious port logs it twice and counts twice, like an identical
+// packet from one socket (e.g. with IP ID 0).
 type packetLogDedupe struct {
 	body     string
 	prefixes []string
