@@ -372,6 +372,7 @@ func TestLogReaderStart_CountsPacketLoggedByEachRuleOnce(t *testing.T) {
 	// matching rule, identical after the prefix.
 	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
 	const body2 = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53112 DPT=53 ID=1235 LEN=48"
+	const body3 = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=192.168.1.20 PROTO=TCP SPT=40000 DPT=80 ID=1234 LEN=40 SYN"
 	const otherContainer = "NFT_COI[10.47.62.99]: IN=incusbr0 OUT=eth0 SRC=10.47.62.99 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
 
 	tests := []struct {
@@ -385,6 +386,14 @@ func TestLogReaderStart_CountsPacketLoggedByEachRuleOnce(t *testing.T) {
 				"NFT_COI[10.47.62.50]" + body,
 				"NFT_DNS[10.47.62.50]" + body,
 				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 1,
+		},
+		{
+			name: "one non-DNS packet logged by NFT_COI and one NFT_SUSPICIOUS rule",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body3,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body3,
 			},
 			want: 1,
 		},
