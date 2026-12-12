@@ -1848,13 +1848,17 @@ def session_for_container(sessions_dir, container_name):
     return None
 
 
-def saved_sessions(sessions_dir, workspace_dir):
+def saved_sessions(sessions_dir, workspace_dir, match_realpath=False):
     """Map of saved session id to metadata for the sessions in sessions_dir
-    whose metadata names workspace_dir."""
+    whose metadata names workspace_dir. With match_realpath, also match
+    sessions whose metadata names the realpath of workspace_dir."""
+    wanted = {workspace_dir}
+    if match_realpath:
+        wanted.add(os.path.realpath(workspace_dir))
     sessions = {}
     for metadata_path in Path(sessions_dir).glob("*/metadata.json"):
         metadata = json.loads(metadata_path.read_text())
-        if metadata.get("workspace") == workspace_dir:
+        if metadata.get("workspace") in wanted:
             sessions[metadata_path.parent.name] = metadata
     return sessions
 

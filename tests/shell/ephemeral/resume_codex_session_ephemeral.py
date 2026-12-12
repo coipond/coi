@@ -15,7 +15,6 @@ older rollout the newest by mtime in the saved host copy, which is what discover
 reads.
 """
 
-import json
 import os
 import subprocess
 import time
@@ -26,6 +25,7 @@ from support.helpers import (
     child_output,
     make_workspace_writable,
     poweroff_and_wait,
+    saved_sessions,
     spawn_coi,
     wait_for_container_ready,
     write_trusted_coi_config,
@@ -59,25 +59,14 @@ def _container_exec(container_name, command):
     assert result.returncode == 0, f"incus exec {command!r} failed: {result.stderr}"
 
 
-def _saved_session_dirs(workspace_dir):
-    """Return the saved codex session dirs on the host for this workspace."""
-    workspace = os.path.abspath(workspace_dir)
-    dirs = []
-    for metadata in (Path.home() / ".coi" / "sessions-codex").glob("*/metadata.json"):
-        if json.loads(metadata.read_text()).get("workspace") in (
-            workspace,
-            os.path.realpath(workspace),
-        ):
-            dirs.append(metadata.parent)
-    return dirs
-
-
 def _make_old_rollout_newest_by_mtime(workspace_dir):
     """In the saved host copy, give the older rollout path the newer mtime."""
-    session_dirs = _saved_session_dirs(workspace_dir)
-    assert session_dirs, f"no saved codex session for {workspace_dir}"
+    sessions_dir = Path.home() / ".coi" / "sessions-codex"
+    sessions = saved_sessions(sessions_dir, workspace_dir, match_realpath=True)
+    assert sessions, f"no saved codex session for {workspace_dir}"
     now = time.time()
-    for session_dir in session_dirs:
+    for session_id in sessions:
+        session_dir = sessions_dir / session_id
         new_path, old_path = (session_dir / ".codex" / "sessions" / r for r in ROLLOUTS)
         assert new_path.exists() and old_path.exists(), (
             f"the rollout files were not saved to {session_dir}"
