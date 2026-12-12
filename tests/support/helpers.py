@@ -2250,7 +2250,7 @@ def kill_workspace_containers(coi_binary, workspace_dir, env):
 
 
 def launch_container(coi_binary, container_name, image="coi-default"):
-    """`coi container launch <image> <name>`; assert it succeeds."""
+    """`coi container launch <image> <name>`; assert it succeeds and the guest is ready."""
     result = subprocess.run(
         [coi_binary, "container", "launch", image, container_name],
         capture_output=True,
@@ -2258,7 +2258,11 @@ def launch_container(coi_binary, container_name, image="coi-default"):
         timeout=120,
     )
     assert result.returncode == 0, f"Launch should succeed. stderr: {result.stderr}"
-    time.sleep(3)
+    # Callers exec into the container right after launching; `coi container launch`
+    # returns before the guest has finished booting.
+    assert wait_for_container_started(coi_binary, container_name), (
+        f"Container {container_name} did not become ready to accept exec"
+    )
 
 
 def run_audit(coi_binary, *args, cwd=None, timeout=60):
