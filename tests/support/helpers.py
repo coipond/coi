@@ -2151,12 +2151,20 @@ def make_workspace_writable(workspace_dir):
     subprocess.run(["chmod", "-R", "a+rwX", workspace_dir], check=True, capture_output=True)
 
 
+def has_read_only_error(output):
+    """True when output carries the error of a write to a read-only path.
+
+    Whitespace is stripped from the compared text: a monitor display wraps
+    long error lines mid-message and splits these strings.
+    """
+    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
+    flat = "".join(output.lower().split())
+    return any(m in flat for m in ("read-onlyfilesystem", "operationnotpermitted"))
+
+
 def assert_read_only_error(output, what):
     """Assert that output carries the error of a write to a read-only path."""
-    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
-    assert any(m in output.lower() for m in ("read-only file system", "operation not permitted")), (
-        f"{what}: expected read-only error, got: {output}"
-    )
+    assert has_read_only_error(output), f"{what}: expected read-only error, got: {output}"
 
 
 def foreign_container_state(names):
