@@ -491,6 +491,32 @@ verify_checksum() {
 }
 
 # Download binary from GitHub releases
+# The URL download_binary fetches the release assets from.
+release_base_url() {
+    if [ "$VERSION" = "latest" ]; then
+        echo "https://github.com/${REPO}/releases/latest/download"
+    else
+        echo "https://github.com/${REPO}/releases/download/${VERSION}"
+    fi
+}
+
+# Whether the release has a binary for this platform. Probes the asset itself
+# on github.com, not the GitHub REST API releases endpoint: it
+# allows 60 unauthenticated requests an hour per IP, and a rate-limited answer
+# read as "no release", so a user behind a shared IP (a CI runner, an office
+# NAT) silently got a build of the default branch, which needs Go.
+release_available() {
+    local url
+    url="$(release_base_url)/coi-${OS}-${ARCH}"
+    if command -v curl &> /dev/null; then
+        curl -fsIL --retry 2 -o /dev/null "$url" 2> /dev/null
+    elif command -v wget &> /dev/null; then
+        wget -q --spider "$url" 2> /dev/null
+    else
+        return 1
+    fi
+}
+
 download_binary() {
     local release_url
     local asset
@@ -503,11 +529,7 @@ download_binary() {
     tmp_dir="$(mktemp -d)"
     trap "rm -rf '$tmp_dir'" EXIT
 
-    if [ "$VERSION" = "latest" ]; then
-        release_url="https://github.com/${REPO}/releases/latest/download"
-    else
-        release_url="https://github.com/${REPO}/releases/download/${VERSION}"
-    fi
+    release_url="$(release_base_url)"
 
     asset="coi-${OS}-${ARCH}"
     binary_path="${tmp_dir}/${BINARY_NAME}"
@@ -1178,8 +1200,8 @@ main() {
     echo "  2. Build from source"
     echo ""
 
-    # Check if releases exist
-    if curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" &> /dev/null; then
+    # Check that the release has a binary for this platform
+    if release_available; then
         prompt_choice "Choose [1/2] (default: 1): " "1"
 
         case $REPLY in
