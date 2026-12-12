@@ -6,13 +6,17 @@ Tests that:
    network namespace and then returns to the container's namespace with
    setns() keeps the socket.
 2. The monitor flags that socket at HIGH, although no thread is in its
-   namespace any more.
+   namespace any more, while the same process holds 2000 unbound sockets on
+   lower fds, closes and reopens 50 lower fds in a loop, and has a thread in a
+   third network namespace.
 
-Flow: the holder saves an fd of its own namespace, unshares a new one, opens
-the socket there, setns() back and closes the saved fd, so only the socket
-keeps the new namespace alive. The new namespace gets the target address on
-its loopback device, so the socket connects without a veth; connected UDP
-sends nothing."""
+Flow: the holder opens the fds to churn and the unbound sockets first, saves
+an fd of its own namespace, unshares a new one, opens the socket there,
+setns() back and closes the saved fd, so only the socket keeps the new
+namespace alive. Then a thread moves into a third namespace with a bound
+socket and another thread churns the low fds. The new namespace gets the
+target address on its loopback device, so the socket connects without a veth;
+connected UDP sends nothing."""
 
 from support.monitoring import (
     get_threat_events,
@@ -38,12 +42,19 @@ file_read_rate_mb_per_sec = 1000
 
 HOLD = """
 import os
+import resource
 import subprocess
 import sys
+import threading
 import time
 from socket import AF_INET, SOCK_DGRAM, socket
 
 host = sys.argv[1]
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 4096), hard))
+churn = [os.open("/dev/null", os.O_RDONLY) for _ in range(50)]
+unbound = [socket(AF_INET, SOCK_DGRAM) for _ in range(2000)]
 
 own = os.open("/proc/self/ns/net", os.O_RDONLY)
 os.unshare(os.CLONE_NEWNET)
@@ -53,6 +64,30 @@ s = socket(AF_INET, SOCK_DGRAM)
 s.connect((host, 1234))
 os.setns(own, os.CLONE_NEWNET)
 os.close(own)
+
+
+ready = threading.Event()
+
+
+def third_namespace():
+    os.unshare(os.CLONE_NEWNET)
+    t = socket(AF_INET, SOCK_DGRAM)
+    t.bind(("0.0.0.0", 0))
+    ready.set()
+    time.sleep(90)
+
+
+def reopen():
+    while True:
+        for fd in churn:
+            os.close(fd)
+        for fd in churn:
+            os.open("/dev/null", os.O_RDONLY)
+
+
+threading.Thread(target=third_namespace, daemon=True).start()
+ready.wait()
+threading.Thread(target=reopen, daemon=True).start()
 time.sleep(90)
 """
 

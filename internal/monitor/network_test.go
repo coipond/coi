@@ -789,8 +789,9 @@ func TestAppendNewConnectionsKeepsEachTimeWaitSocket(t *testing.T) {
 // hiddenNetnsHolder holds, from a new user namespace, a UDP socket in a
 // network namespace no thread is in: it opens unbound sockets first (fds the
 // script must get through), binds the socket in a new namespace and returns
-// with setns. A thread stays in a third namespace with its own socket. It
-// prints the inodes of the hidden and the thread's socket.
+// with setns. A thread stays in a third namespace with its own socket, and
+// another closes and reopens the lowest fds. It prints the inodes of the
+// hidden and the thread's socket.
 const hiddenNetnsHolder = `
 import os
 import resource
@@ -801,6 +802,7 @@ from socket import AF_INET, SOCK_DGRAM, socket
 
 soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+churn = [os.open("/dev/null", os.O_RDONLY) for _ in range(50)]
 slow = [socket(AF_INET, SOCK_DGRAM) for _ in range(min(2000, hard - 64))]
 own = os.open("/proc/self/ns/net", os.O_RDONLY)
 os.unshare(os.CLONE_NEWNET)
@@ -820,17 +822,32 @@ def thread():
     time.sleep(60)
 
 
+def reopen():
+    while True:
+        for fd in churn:
+            os.close(fd)
+        for fd in churn:
+            os.open("/dev/null", os.O_RDONLY)
+
+
 threading.Thread(target=thread, daemon=True).start()
 ready.wait()
+threading.Thread(target=reopen, daemon=True).start()
 print(os.fstat(hidden.fileno()).st_ino, inodes[0], flush=True)
 sys.stdin.read()
 `
 
 func TestHiddenNetnsScriptReadsNamespaceNoThreadIsIn(t *testing.T) {
+	// The holder needs a user namespace of its own, or root; the script then
+	// runs with rights over the holder's fds.
+	holderVia, scanVia := []string{"unshare", "-Urn"}, []string{}
 	if err := exec.Command("unshare", "-Urn", "true").Run(); err != nil {
-		t.Skipf("no user namespaces: %v", err)
+		if err := exec.Command("sudo", "-n", "true").Run(); err != nil {
+			t.Skipf("neither user namespaces nor sudo -n: %v", err)
+		}
+		holderVia, scanVia = []string{"sudo", "-n"}, []string{"sudo", "-n"}
 	}
-	holder := exec.Command("unshare", "-Urn", "python3", "-c", hiddenNetnsHolder)
+	holder := exec.Command(holderVia[0], append(holderVia[1:], "python3", "-c", hiddenNetnsHolder)...)
 	in, err := holder.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -848,24 +865,27 @@ func TestHiddenNetnsScriptReadsNamespaceNoThreadIsIn(t *testing.T) {
 		t.Fatalf("holder: %v", err)
 	}
 
-	scan := exec.Command("python3", "-")
-	scan.Stdin = strings.NewReader(hiddenNetnsScript)
-	start := time.Now()
-	output, err := scan.Output()
-	if err != nil {
-		t.Fatalf("script: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > fdScanTimeout/2 {
-		t.Errorf("took %v past the unbound sockets, want well under fdScanTimeout", elapsed)
-	}
-	var inodes []uint64
-	for _, c := range parseNetTableSections(string(output)) {
-		inodes = append(inodes, c.Inode)
-	}
-	if !slices.Contains(inodes, hiddenInode) {
-		t.Errorf("got inodes %v, want the hidden socket %d", inodes, hiddenInode)
-	}
-	if slices.Contains(inodes, threadInode) {
-		t.Errorf("got inodes %v, want no socket of the thread's namespace %d", inodes, threadInode)
+	for range 10 {
+		scanArgs := append(slices.Clone(scanVia), "python3", "-")
+		scan := exec.Command(scanArgs[0], scanArgs[1:]...)
+		scan.Stdin = strings.NewReader(hiddenNetnsScript)
+		start := time.Now()
+		output, err := scan.Output()
+		if err != nil {
+			t.Fatalf("script: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > fdScanTimeout/2 {
+			t.Errorf("took %v past the unbound sockets, want well under fdScanTimeout", elapsed)
+		}
+		var inodes []uint64
+		for _, c := range parseNetTableSections(string(output)) {
+			inodes = append(inodes, c.Inode)
+		}
+		if !slices.Contains(inodes, hiddenInode) {
+			t.Fatalf("got inodes %v, want the hidden socket %d on every scan while fds churn", inodes, hiddenInode)
+		}
+		if slices.Contains(inodes, threadInode) {
+			t.Fatalf("got inodes %v, want no socket of the thread's namespace %d", inodes, threadInode)
+		}
 	}
 }

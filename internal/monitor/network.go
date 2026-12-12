@@ -170,6 +170,7 @@ func nestedNetnsConnections(initPID int, tids []int) []Connection {
 const hiddenNetnsScript = `import ctypes
 import fcntl
 import os
+import sys
 
 SIOCGSKNS = 0x894C
 SYS_PIDFD_GETFD = 438
@@ -199,10 +200,13 @@ for pid in pids:
         try:
             if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:"):
                 continue
-            if pidfd < 0:
-                pidfd = os.pidfd_open(int(pid))
         except OSError:
-            break
+            continue
+        if pidfd < 0:
+            try:
+                pidfd = os.pidfd_open(int(pid))
+            except OSError:
+                break
         local = libc.syscall(SYS_PIDFD_GETFD, pidfd, int(fd), 0)
         if local < 0:
             continue
@@ -219,10 +223,10 @@ for pid in pids:
             read.add(ino)
             os.setns(ns, os.CLONE_NEWNET)
             for table in ("tcp", "tcp6", "udp", "udp6"):
-                print("== " + table)
+                sys.stdout.write("== " + table + "\n")
                 try:
                     with open(f"/proc/thread-self/net/{table}") as f:
-                        print(f.read(), end="")
+                        sys.stdout.write(f.read())
                 except OSError:
                     pass
         finally:
