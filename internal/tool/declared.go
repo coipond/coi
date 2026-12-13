@@ -34,6 +34,10 @@ var toolNameSafe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // the tmux wrapper's single quotes, so no whitespace, quotes or $.
 var argSafe = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,{}-]+$`)
 
+// memoryPathSafe is one memory_paths entry: clearToolMemory joins them into
+// an `rm -rf` shell command, so no whitespace, quotes, globs or $.
+var memoryPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
+
 // envNameSafe is an environment variable name.
 var envNameSafe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -154,6 +158,14 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
+	for _, p := range d.MemoryPaths {
+		if !memoryPathSafe.MatchString(p) {
+			return fmt.Errorf("memory_paths value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", p)
+		}
+	}
+	if err := validateWALFiles(d.SQLiteWALFiles, d.ConfigFiles); err != nil {
+		return err
+	}
 	if d.SkillsDir != "" {
 		if err := validateRelPath("skills_dir", d.SkillsDir); err != nil {
 			return err
@@ -190,12 +202,31 @@ func (d *Definition) Validate() error {
 	return nil
 }
 
+// validateWALFiles checks that each sqlite_wal_files DB and its "<db>-wal"
+// are in config_files: on resume coi removes the container's WAL only when
+// it pushes the host's DB, and the DB's committed writes may still be in the
+// host's WAL.
+func validateWALFiles(dbs, configFiles []string) error {
+	listed := make(map[string]bool, len(configFiles))
+	for _, f := range configFiles {
+		listed[filepath.Clean(f)] = true
+	}
+	for _, db := range dbs {
+		if !listed[filepath.Clean(db)] || !listed[filepath.Clean(db)+"-wal"] {
+			return fmt.Errorf("sqlite_wal_files %q must be in config_files together with %q", db, db+"-wal")
+		}
+	}
+	return nil
+}
+
 // validateDataDirs checks the [[data_dirs]] of a declared tool: each name
 // is unique and path-safe (it names the host dir and the Incus device), each
-// path is inside the home directory. from_workspace and from_container move
+// path is inside the home directory and unique (Incus refuses two disk
+// devices on one path). from_workspace and from_container move
 // data that older coi versions left behind, so only built-in tools set them.
 func validateDataDirs(dirs []DataDir) error {
 	seen := make(map[string]bool, len(dirs))
+	seenPath := make(map[string]bool, len(dirs))
 	for _, dd := range dirs {
 		if !toolNameSafe.MatchString(dd.Name) {
 			return fmt.Errorf("data_dirs name %q must be lowercase letters, digits, _ or -", dd.Name)
@@ -207,6 +238,11 @@ func validateDataDirs(dirs []DataDir) error {
 		if err := validateRelPath("data_dirs path", dd.HomeRelPath); err != nil {
 			return err
 		}
+		p := filepath.Clean(dd.HomeRelPath)
+		if seenPath[p] {
+			return fmt.Errorf("data_dirs path %q is used twice", dd.HomeRelPath)
+		}
+		seenPath[p] = true
 		if dd.FromWorkspace || dd.FromContainer {
 			return errors.New("data_dirs from_workspace and from_container are for built-in tools only")
 		}
