@@ -386,6 +386,24 @@ func (c *Config) ApplyProfile(name string) error {
 	return nil
 }
 
+// ResolvedContainer returns the [container] section as ApplyProfile(name)
+// would leave it — the config's container merged with the named profile's —
+// without changing c. It is the read-only resolution `coi build` uses to pick a
+// profile's image, storage pool and [container.build] the same way a launch
+// applies them, so build and launch agree on which [container.build] wins.
+func (c *Config) ResolvedContainer(name string) (ContainerConfig, error) {
+	profile, err := c.LookupProfile(name)
+	if err != nil {
+		return ContainerConfig{}, err
+	}
+	if profile == nil {
+		return ContainerConfig{}, fmt.Errorf("profile '%s' not found", name)
+	}
+	ctr := c.Container
+	mergeContainerInto(&ctr, &profile.Container)
+	return ctr, nil
+}
+
 // syncToolAPIDomains adds the configured tool's api_domains to allowed_domains
 // once a profile asking for them is applied, and drops those it added for a
 // previous tool. It runs after every merge that can change the tool.
