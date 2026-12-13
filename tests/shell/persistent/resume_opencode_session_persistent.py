@@ -18,7 +18,6 @@ Flow:
 """
 
 import subprocess
-import time
 
 from support.helpers import (
     calculate_container_name,
@@ -30,6 +29,7 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     wait_for_text_on_screen,
     with_live_screen,
@@ -72,7 +72,6 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
 
     # Interact with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "remember this message")
         responded = wait_for_text_in_monitor(monitor, "remember this message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
@@ -94,7 +93,9 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
         capture_output=True,
         timeout=30,
     )
-    time.sleep(1)
+    assert wait_for_specific_container_deletion(container_name), (
+        f"{container_name} should be deleted"
+    )
 
     # === Phase 2: Resume persistent session ===
 
@@ -141,7 +142,7 @@ def test_persistent_opencode_session_with_resume(coi_binary, cleanup_containers,
     )
 
     # Verify container is gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name2)
     containers = get_container_list()
     assert container_name2 not in containers, (
         f"Container {container_name2} should be deleted after cleanup"

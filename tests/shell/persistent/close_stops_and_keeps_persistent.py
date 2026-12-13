@@ -54,7 +54,6 @@ def test_close_stops_and_keeps_persistent(coi_binary, cleanup_containers, worksp
     container_name = calculate_container_name(workspace_dir, 1)
 
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "hello from close test")
         responded = wait_for_text_in_monitor(monitor, "hello from close test-BACK", timeout=30)
         assert responded, "Dummy CLI should respond with echo"

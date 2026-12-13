@@ -12,7 +12,6 @@ Tests that in persistent mode:
 """
 
 import subprocess
-import time
 
 from support.helpers import (
     calculate_container_name,
@@ -24,6 +23,7 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -64,7 +64,6 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
 
     # Interact with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "hello from test")
         responded = wait_for_text_in_monitor(monitor, "hello from test-BACK", timeout=30)
         assert responded, "Dummy CLI should respond with echo"
@@ -104,7 +103,7 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
     )
 
     # Verify cleanup
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name)
     containers = get_container_list()
     assert container_name not in containers, (
         f"Container {container_name} should be deleted after cleanup"
