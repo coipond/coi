@@ -515,3 +515,22 @@ func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
 		t.Errorf("err = %q, want it to name the override command", err)
 	}
 }
+
+// The persistent-restart path runs the address retry: with the launch context
+// already cancelled the wait stops there, so the error is the context's and
+// not the raw incus address error.
+func TestLaunchOrReuse_AddressRetryHonorsLaunchCtx(t *testing.T) {
+	logPath := fakeIncusCases(t, "coi-addr1234-1", "config: {}\ndevices: {}\n", "STOPPED",
+		`  *" start coi-addr1234-1"*) echo 'Error: Failed to start device "eth0": No available IP could not be found' >&2; exit 1 ;;
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := launchOrReuseContainer(ctx, container.NewManager("coi-addr1234-1"), "img", "", "coi-addr1234-1", true, true, nil, nil, container.HardeningPolicy{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the address retry must run and honor the launch ctx, got %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start coi-addr1234-1"); n != 1 {
+		t.Errorf("start calls = %d, want 1", n)
+	}
+}
