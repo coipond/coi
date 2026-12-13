@@ -94,6 +94,21 @@ func TestExtractTarStrict_TruncatedStream(t *testing.T) {
 	}
 }
 
+// More than maxPullEntries entries abort the extraction.
+func TestExtractTarStrict_EntryCapFails(t *testing.T) {
+	setMaxPullEntries(t, 3)
+	buf := buildTar(t, []tarEntry{
+		{name: ".claude/a", body: "x", typ: tar.TypeReg},
+		{name: ".claude/b", body: "x", typ: tar.TypeReg},
+		{name: ".claude/c", body: "x", typ: tar.TypeReg},
+		{name: ".claude/d", body: "x", typ: tar.TypeReg},
+	})
+	if err := extractTarStrict(buf, t.TempDir(), ".claude"); !errors.Is(err, errTarPullUnsafe) ||
+		!strings.Contains(err.Error(), "more than 3 entries") {
+		t.Fatalf("err = %v, want the entry cap error", err)
+	}
+}
+
 // End to end with a fake incus that runs the real tar on a host directory:
 // the tree arrives intact, a planted symlink does not, and an existing
 // destination is refused.

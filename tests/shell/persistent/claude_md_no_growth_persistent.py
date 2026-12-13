@@ -26,10 +26,10 @@ dummy tool would never exercise it.
 """
 
 import subprocess
-import time
 
 from support.helpers import (
     calculate_container_name,
+    wait_for_incus_status,
     write_workspace_container_config,
 )
 
@@ -71,9 +71,9 @@ def test_claude_md_does_not_grow_across_persistent_sessions(
             f"session 1 (create): `coi shell --background` should succeed. "
             f"stderr: {first.stderr}\nstdout: {first.stdout}"
         )
-        time.sleep(2)
-        assert _container_exists(container_name), (
-            f"expected persistent container {container_name} to exist after session 1"
+        status = wait_for_incus_status(container_name, "RUNNING")
+        assert status == "RUNNING", (
+            f"{container_name} should be RUNNING after session 1, got {status!r}"
         )
 
         # --- Sessions 2 & 3: stop, then re-enter the SAME container. ---
@@ -90,7 +90,10 @@ def test_claude_md_does_not_grow_across_persistent_sessions(
             assert stop.returncode == 0, (
                 f"stopping before resume {i + 1} should succeed. stderr: {stop.stderr}"
             )
-            time.sleep(1)
+            status = wait_for_incus_status(container_name, "STOPPED")
+            assert status == "STOPPED", (
+                f"{container_name} should be STOPPED after stop, got {status!r}"
+            )
 
             resumed = subprocess.run(
                 [coi_binary, "shell", "--container", container_name, "--background"],
@@ -103,7 +106,10 @@ def test_claude_md_does_not_grow_across_persistent_sessions(
                 f"resume {i + 1}: `coi shell --container --background` should succeed. "
                 f"stderr: {resumed.stderr}\nstdout: {resumed.stdout}"
             )
-            time.sleep(2)
+            status = wait_for_incus_status(container_name, "RUNNING")
+            assert status == "RUNNING", (
+                f"{container_name} should be RUNNING after resume {i + 1}, got {status!r}"
+            )
 
         total_sessions = 1 + extra_sessions
 

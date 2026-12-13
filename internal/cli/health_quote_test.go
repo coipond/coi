@@ -32,4 +32,7 @@ func TestShellQuoteArgs(t *testing.T) {
 	if shellQuoteArgs([]string{"echo", ""}) != "echo ''" {
 		t.Error("an empty argument must be quoted")
 	}
+	if shellQuoteArgs([]string{"echo", "it's"}) != "echo 'it'\\''s'" {
+		t.Error(`an embedded quote must be escaped as '\''`)
+	}
 }

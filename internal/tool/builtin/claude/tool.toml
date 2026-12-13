@@ -1,0 +1,10 @@
+# Claude Code. Launch args, sandbox settings, session discovery, the state
+# file markers, model and effort are code (tool.go).
+binary = "claude"
+bundle = "claude"
+skills_dir = ".claude/skills"
+# Transcripts and auto-memory (projects/), subagent memory, prompt history,
+# todos and tasks, plans, file checkpoints and per-session shell state.
+# Settings, credentials, plugins, skills and the managed CLAUDE.md stay.
+memory_paths = ["projects", "agent-memory", "history.jsonl", "todos", "tasks", "plans",
+                "file-history", "shell-snapshots", "session-env", "paste-cache"]

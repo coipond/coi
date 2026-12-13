@@ -7,8 +7,6 @@ Tests that:
 3. No container is created/left behind
 """
 
-import time
-
 from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
@@ -54,8 +52,6 @@ def test_persistent_resume_without_session(coi_binary, cleanup_containers, works
             child.expect(EOF, timeout=30)
         except TIMEOUT:
             pass
-
-        time.sleep(1)
 
     # Get output for verification
     output = child_output(child)

@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -247,19 +248,47 @@ func TestPullDirectoryBounded_SlowProgressIsNotAStall(t *testing.T) {
 }
 
 // A pull that progresses forever stops at the total limit and keeps what it
-// pulled.
+// pulled. The limit expires when the fake reaches the endless file (its PULLED
+// entry), so CPU load cannot move it before the other files are pulled. The
+// stall timeout stays far above the fake's 0.2 s log gap: only the total
+// limit may fire here.
 func TestPullDirectoryBounded_TotalLimitKeepsPulled(t *testing.T) {
-	orig := pullTotalLimit
-	pullTotalLimit = 3 * time.Second
-	t.Cleanup(func() { pullTotalLimit = orig })
 	root, src := configRoot(t)
 	writeFiles(t, src, "zz.slow")
 	fakeFileIncus(t, root, false)
 	t.Setenv("SLOW_TICKS", "100000")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
 
-	dest, _, _, err := pullBounded(t, time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
+	reached := make(chan struct{})
+	go func() {
+		defer cancel()
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(pulledLog); err == nil && strings.Contains(string(b), "/home/code/.claude/zz.slow") {
+				close(reached)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	orig := pullTotalContext
+	pullTotalContext = func(time.Duration) (context.Context, context.CancelFunc) { return ctx, cancel }
+	t.Cleanup(func() { pullTotalContext = orig })
+
+	dest, _, _, err := pullBounded(t, 20*time.Second)
 	if !errors.Is(err, ErrPullStopped) {
 		t.Fatalf("err = %v, want ErrPullStopped", err)
+	}
+	select {
+	case <-reached:
+	default:
+		t.Error("the pull stopped before the fake reached zz.slow")
 	}
 	assertRealFiles(t, dest, "history.jsonl", "clean/c.json")
 }
@@ -661,4 +690,111 @@ func TestPullDirectoryBounded_ByteCapCountsRepulledGrowingFileOnce(t *testing.T)
 		t.Errorf("a.slow: %d bytes, %v; want 5", len(b), err)
 	}
 	assertRealFiles(t, dest, "b")
+}
+
+// setMaxPullEntries sets maxPullEntries for one test.
+func setMaxPullEntries(t *testing.T, n int) {
+	t.Helper()
+	orig := maxPullEntries
+	maxPullEntries = n
+	t.Cleanup(func() { maxPullEntries = orig })
+}
+
+// Entries the fallback pull creates on the host past maxPullEntries fail the
+// pull, and nothing is kept; a running and a stopped container count the same.
+func TestPullDirectoryBounded_EntryCapFails(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		t.Run(fmt.Sprintf("running=%t", running), func(t *testing.T) {
+			setMaxPullEntries(t, 8) // the config tree creates 9 entries
+			root, _ := configRoot(t)
+			fakeFileIncus(t, root, running)
+
+			dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+			if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 8 entries") {
+				t.Fatalf("err = %v, want the entry cap error", err)
+			}
+			assertNothingKept(t, dest, tmp)
+		})
+	}
+}
+
+// A tree of exactly maxPullEntries entries is pulled.
+func TestPullDirectoryBounded_EntryCapAllowsEqual(t *testing.T) {
+	setMaxPullEntries(t, 9)
+	root, _ := configRoot(t)
+	fakeFileIncus(t, root, true)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRealFiles(t, dest, "history.jsonl", "projects/p/s.jsonl", "clean/c.json", "ide/lock.json")
+}
+
+// Entries past maxPullEntries stop the pull: the entries after the cap are
+// never pulled.
+func TestPullDirectoryBounded_EntryCapStopsPull(t *testing.T) {
+	setMaxPullEntries(t, 10) // the config tree (9) plus z and z/f000 is over
+	root, src := configRoot(t)
+	for i := range 100 {
+		writeFiles(t, src, fmt.Sprintf("z/f%03d", i))
+	}
+	fakeFileIncus(t, root, true)
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "more than 10 entries") {
+		t.Fatalf("err = %v, want the entry cap error", err)
+	}
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/z/f099"]; n != 0 {
+		t.Errorf("z/f099 pulled %d times, want the pull stopped before it", n)
+	}
+	assertNothingKept(t, dest, tmp)
+}
+
+// A batch pulled again without a vanished entry counts its entries once.
+func TestPullDirectoryBounded_EntryCapCountsRepulledEntriesOnce(t *testing.T) {
+	setMaxPullEntries(t, 11) // the pulled dir plus its 10 distinct targets
+	root, src := configRoot(t)
+	mkfifo(t, filepath.Join(src, "fifo"))
+	writeFiles(t, src, "a1", "a2", "gone.tmp")
+	log := fakeFileIncus(t, root, true)
+	t.Setenv("VANISH", "/home/code/.claude/gone.tmp")
+	pulledLog := filepath.Join(t.TempDir(), "pulled")
+	t.Setenv("PULLED", pulledLog)
+
+	dest, _, err := pullBoundedTmp(t, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRealFiles(t, dest, "a1", "a2", "history.jsonl", "projects/p/s.jsonl", "clean/c.json", "ide/lock.json")
+	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a1"]; n != 2 {
+		t.Errorf("a1 pulled %d times, want 2 (the batch retried); calls %q", n, calls(t, log))
+	}
+}
+
+// Directories coi creates itself (above a skipped entry) count toward the cap
+// and stop the pull there: a running container whose directories each hold a
+// special file cannot make the pull create more host entries than
+// maxPullEntries. The tree holds only those directories, so no Incus batch
+// follows them and only the created-directory count can trip the cap.
+func TestPullDirectoryBounded_EntryCapCountsCreatedDirs(t *testing.T) {
+	setMaxPullEntries(t, 8)
+	root := t.TempDir()
+	src := filepath.Join(root, "home", "code", ".claude")
+	for i := range 50 {
+		d := fmt.Sprintf("d%02d", i)
+		if err := os.MkdirAll(filepath.Join(src, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mkfifo(t, filepath.Join(src, d, "fifo"))
+	}
+	fakeFileIncus(t, root, true)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 8 entries") {
+		t.Fatalf("err = %v, want the entry cap error", err)
+	}
+	assertNothingKept(t, dest, tmp)
 }

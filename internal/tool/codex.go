@@ -29,7 +29,7 @@ func (c *CodexTool) Binary() string {
 	if c.binary != "" {
 		return c.binary
 	}
-	return "codex"
+	return mustBuiltin("codex").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -41,7 +41,7 @@ func (c *CodexTool) SetBinary(path string) {
 }
 
 // ConfigDirName returns the config directory for codex (~/.codex, aka CODEX_HOME).
-func (c *CodexTool) ConfigDirName() string { return mustBundle("codex").ConfigDir }
+func (c *CodexTool) ConfigDirName() string { return mustBuiltin("codex").ConfigDir }
 
 // SessionsDirName returns "sessions-codex".
 func (c *CodexTool) SessionsDirName() string { return "sessions-codex" }
@@ -218,35 +218,31 @@ func (c *CodexTool) SetEffortLevel(level string) {
 
 // EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (c *CodexTool) EssentialConfigFiles() []string {
-	return mustBundle("codex").Files
+	return mustBuiltin("codex").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 // Empty: codex has no JSON settings file to inject into (see GetSandboxSettings).
-func (c *CodexTool) SandboxSettingsFileName() string { return mustBundle("codex").SandboxSettingsFile }
+func (c *CodexTool) SandboxSettingsFileName() string { return mustBuiltin("codex").SandboxSettingsFile }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 // Codex has no sibling state file (everything lives inside ~/.codex).
 func (c *CodexTool) StateConfigFileName() string { return mustBundle("codex").StateFile }
 
-// MemoryPaths implements ToolWithMemoryPaths: session rollouts, prompt
-// history and memories (the opt-in memories feature). config.toml, auth.json
-// and AGENTS.md stay.
-func (c *CodexTool) MemoryPaths() []string {
-	return []string{"sessions", "archived_sessions", "history.jsonl", "memories"}
-}
+// MemoryPaths implements ToolWithMemoryPaths.
+func (c *CodexTool) MemoryPaths() []string { return mustBuiltin("codex").MemoryPaths }
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 // Codex needs credentials from ~/.codex (auth.json), so skip setup when the
 // host dir is missing — auto-context injection runs independently either way.
-func (c *CodexTool) AlwaysSetupConfig() bool { return mustBundle("codex").AlwaysSetup }
+func (c *CodexTool) AlwaysSetupConfig() bool { return mustBuiltin("codex").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: Codex loads user skills from
 // ~/.codex/skills/<name>/SKILL.md.
-func (c *CodexTool) SkillsDir() string { return ".codex/skills" }
+func (c *CodexTool) SkillsDir() string { return mustBuiltin("codex").SkillsDir }
 
 // AutoContextFile implements ToolWithAutoContextFile.
 // Codex reads ~/.codex/AGENTS.md as global instructions; coi injects its
 // managed sandbox-context block there (container-side), never into the
 // workspace AGENTS.md, which lives on the host bind-mount.
-func (c *CodexTool) AutoContextFile() string { return mustBundle("codex").AutoContextFile }
+func (c *CodexTool) AutoContextFile() string { return mustBuiltin("codex").autoContextPath() }
