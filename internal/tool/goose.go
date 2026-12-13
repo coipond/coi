@@ -179,4 +179,4 @@ func (g *GooseTool) AutoContextFile() string { return mustBuiltin("goose").autoC
 func (g *GooseTool) DataDirs() []DataDir { return mustBuiltin("goose").DataDirs }
 
 // SessionExcludedFiles implements ToolWithSessionExcludes.
-func (g *GooseTool) SessionExcludedFiles() []string { return mustBuiltin("goose").SessionExcluded }
+func (g *GooseTool) SessionExcludedFiles() []string { return mustBuiltin("goose").SessionExcludedFiles }

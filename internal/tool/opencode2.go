@@ -57,7 +57,7 @@ func insertFlags(cmd []string, at int, flags []string) []string {
 
 // SessionExcludedFiles implements ToolWithSessionExcludes.
 func (c *Opencode2Tool) SessionExcludedFiles() []string {
-	return mustBuiltin("opencode2").SessionExcluded
+	return mustBuiltin("opencode2").SessionExcludedFiles
 }
 
 // SessionDiscoveryCommand returns nil: OpenCode v2 keeps sessions in
