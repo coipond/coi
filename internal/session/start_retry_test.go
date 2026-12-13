@@ -197,6 +197,26 @@ func TestReclaimStaleContainerAddresses(t *testing.T) {
 	}
 }
 
+// The shell reuse path retries a start that fails with the address error.
+func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
+	name := "addr-restart"
+	cases := `  *" start ` + name + `") [ -f $d/started ] || { touch $d/started; echo '` + addressErr + `' >&2; exit 1; } ;;
+`
+	logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "STOPPED", cases)
+	stubSlotInstances(t, nil, nil)
+	stubAddressRetry(t)
+	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+	opts := &SetupOptions{Logger: func(string) {}}
+	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+	if err := restartStoppedContainer(context.Background(), result, opts, name); err != nil {
+		t.Fatalf("the retried start must succeed: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start "+name); n != 2 {
+		t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+	}
+}
+
 // A fresh container whose first start hits the address error is retried and
 // the session comes up.
 func TestCreateAndStartContainer_AddressRetry(t *testing.T) {
