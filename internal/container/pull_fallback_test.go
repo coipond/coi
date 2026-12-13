@@ -745,12 +745,15 @@ func TestPullDirectoryBounded_EntryCapCountsRepulledEntriesOnce(t *testing.T) {
 	}
 }
 
-// Directories coi creates itself (above a skipped entry) count toward the cap:
-// a running container whose directories each hold a special file cannot make
-// the pull create more host entries than maxPullEntries.
+// Directories coi creates itself (above a skipped entry) count toward the cap
+// and stop the pull there: a running container whose directories each hold a
+// special file cannot make the pull create more host entries than
+// maxPullEntries. The tree holds only those directories, so no Incus batch
+// follows them and only the created-directory count can trip the cap.
 func TestPullDirectoryBounded_EntryCapCountsCreatedDirs(t *testing.T) {
 	setMaxPullEntries(t, 8)
-	root, src := configRoot(t)
+	root := t.TempDir()
+	src := filepath.Join(root, "home", "code", ".claude")
 	for i := range 50 {
 		d := fmt.Sprintf("d%02d", i)
 		if err := os.MkdirAll(filepath.Join(src, d), 0o755); err != nil {
