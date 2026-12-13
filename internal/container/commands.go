@@ -488,6 +488,22 @@ func isIdmapMountUnsupported(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "idmapping abilities are required")
 }
 
+// IsAddressAllocationFailure reports whether err is the failure incus raises
+// when the container's network has no free address for it: `Failed to start
+// device "eth0": No available IP could not be found`. incus counts every
+// instance's static DHCP host file, stopped instances included, so the pool
+// only frees up when those containers are deleted — the failure is transient.
+// The text is identical in incus 6.1 through 7.x (dhcpalloc, wrapped by
+// driver_lxc).
+func IsAddressAllocationFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, `failed to start device "eth0"`) ||
+		strings.Contains(lower, "no available ip could not be found")
+}
+
 // shiftEnabledDiskDevices returns the names of the container's disk devices that
 // have shift=true set — the ones that would fail on a host without idmapped-mount
 // support and need converting to a raw.idmap workspace mapping instead.
@@ -623,6 +639,12 @@ func startWithIdmapRecovery(containerName string) error {
 	if firstErr == nil {
 		return nil
 	}
+	if IsAddressAllocationFailure(firstErr) {
+		// A missing address is not a soft forkstart error and no config change
+		// fixes it: the caller's address-retry loop owns the retries, so the
+		// settle poll and the unchanged retry here would only multiply them.
+		return firstErr
+	}
 	// Poll: maybe it came up despite the forkstart error (soft error on some hosts).
 	deadline := time.Now().Add(startSettleTimeout)
 	for time.Now().Before(deadline) {
@@ -694,6 +716,12 @@ func StartWithIsolationFallback(containerName string) error {
 	firstErr := startWithIdmapRecovery(containerName)
 	if firstErr == nil {
 		return nil
+	}
+	if IsAddressAllocationFailure(firstErr) {
+		// Unsetting isolation cannot free an address. Return the raw incus
+		// error before the fallback print so the address-retry caller can
+		// classify it and the container keeps its isolation.
+		return firstErr
 	}
 
 	// Persistent failure — isolation may genuinely be unsupported. Surface the

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +50,7 @@ func TestCreateAndStartContainer_SettingsAtInit(t *testing.T) {
 	result := &SetupResult{ContainerName: "c1"}
 	opts := &SetupOptions{StoragePool: "pool1", Logger: func(string) {}}
 	opts.Security.Docker = true
-	if err := createAndStartContainer(result, opts, "img", "c1"); err == nil {
+	if err := createAndStartContainer(context.Background(), result, opts, "img", "c1"); err == nil {
 		t.Fatal("want the failed init to fail the create")
 	}
 	b, _ := os.ReadFile(logPath)

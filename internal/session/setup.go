@@ -504,7 +504,7 @@ func ResolveCodeUID(mgr container.ContainerExecution, codeUser string) (int, err
 // security-device setup a fresh launch uses (issue #610) and applies the boot
 // network block; it mutates result (workspace path, immutable flag) and
 // opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
-func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerName string) error {
+func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *SetupOptions, containerName string) error {
 	if err := RefuseMovedMountSources(containerName, MountSourcesRemedy(containerName, opts.ContainerName != "")); err != nil {
 		return err
 	}
@@ -630,7 +630,7 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 	// container may carry security.idmap.isolated, and its disk devices
 	// only materialize at start, so an idmap-incompatible mount fails
 	// right here with nothing to catch it (#685).
-	if err := container.StartWithIsolationFallback(result.ContainerName); err != nil {
+	if err := StartWithAddressRetry(ctx, result.ContainerName, container.StartWithIsolationFallback, opts.Logger); err != nil {
 		return fmt.Errorf("failed to start container: %w", err)
 	}
 	// Block network immediately: a previous session's AI agent may have
@@ -683,7 +683,7 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 // workspace + configured/worktree/security devices, applies limits and the
 // pre-boot hardening, starts it, and applies the boot network block. It mutates
 // result and opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
-func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, containerName string) error {
+func createAndStartContainer(ctx context.Context, result *SetupResult, opts *SetupOptions, image, containerName string) error {
 	opts.Logger(fmt.Sprintf("Creating container from %s...", image))
 	// Create container without starting it (init). Honor the configured
 	// storage pool ([container] storage_pool) the same way the run pipeline
@@ -857,14 +857,14 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Now start the container
 	opts.Logger("Starting container...")
 	if idmapIsolated {
-		if err := container.StartWithIsolationFallback(result.ContainerName); err != nil {
+		if err := StartWithAddressRetry(ctx, result.ContainerName, container.StartWithIsolationFallback, opts.Logger); err != nil {
 			return fmt.Errorf("failed to start container: %w", err)
 		}
 	} else {
 		// Isolation was never set, so the isolation fallback has nothing to
 		// unset — but the #678 idmapped-mount failure is orthogonal to it and
 		// hits this branch just the same (#685).
-		if err := container.StartWithIdmapFallback(result.ContainerName); err != nil {
+		if err := StartWithAddressRetry(ctx, result.ContainerName, container.StartWithIdmapFallback, opts.Logger); err != nil {
 			return fmt.Errorf("failed to start container: %w", err)
 		}
 	}

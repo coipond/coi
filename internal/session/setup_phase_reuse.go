@@ -138,7 +138,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
 				}
 				teardown := st.launchTeardown(ctx, false)
-				if err := restartStoppedContainer(st.result, &st.opts, st.result.ContainerName); err != nil {
+				if err := restartStoppedContainer(ctx, st.result, &st.opts, st.result.ContainerName); err != nil {
 					return teardown, err
 				}
 				st.skipLaunch = true
