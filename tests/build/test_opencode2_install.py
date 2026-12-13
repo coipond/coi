@@ -2,7 +2,7 @@
 Tests for the opencode2 (OpenCode v2) install in build.sh.
 
 coi installs OpenCode v2 with mise from its GitHub releases
-(aqua:anomalyco/opencode, #964): install_opencode2 installs the newest 2.x,
+(github:anomalyco/opencode, #964): install_opencode2 installs the newest 2.x,
 falls back to OPENCODE2_FALLBACK_VERSION, and writes /usr/local/bin/opencode2,
 which runs the newest installed 2.x and handles `opencode2 upgrade` itself. These
 tests source the real function from build.sh with su, mise and sleep faked via
@@ -15,7 +15,7 @@ import subprocess
 
 from support.build_sh import BUILD_SH, build_sh_var
 
-TOOL = "aqua:anomalyco/opencode"
+TOOL = "github:anomalyco/opencode"
 
 # Sources the fallback version, log and install_opencode2 from build.sh, and
 # runs the installer with /usr/local/bin moved under $TEST_ROOT.
@@ -125,7 +125,7 @@ def _installed(tmp_path):
 
 def test_opencode2_fallback_version_has_a_release():
     """The fallback is an explicit stable 2.x version with GitHub release
-    assets (2.2.0 on), which mise's aqua backend installs."""
+    assets (2.2.0 on), which mise's github backend installs."""
     fallback = build_sh_var("OPENCODE2_FALLBACK_VERSION")
     assert re.fullmatch(r"2\.\d+\.\d+", fallback)
     assert tuple(int(p) for p in fallback.split(".")) >= (2, 2, 0), fallback
