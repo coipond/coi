@@ -425,6 +425,7 @@ func TestImmutableManifestDir(t *testing.T) {
 		if err := os.Chmod(dir, 0o777); err != nil {
 			t.Fatal(err)
 		}
+		t.Chdir(filepath.Join(dir, "immutable-locks"))
 		if err := saveImmutableManifest(manifest); err == nil || !strings.Contains(err.Error(), "group or world writable") {
 			t.Errorf("save error %v, want the unusable runtime dir", err)
 		}
