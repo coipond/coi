@@ -183,6 +183,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				session.WorkspaceConfigKey + "=" + s.absWorkspace,
 				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),
 			}
+			if a.cfg.Container.IsDeleteProtectionEnabled() {
+				mgr.InitConfig = append(mgr.InitConfig,
+					container.IncusDeleteProtectionConfigKey+"=true",
+					session.DeleteProtectionConfigKey+"=true")
+			}
 			containerExists, err := mgr.Exists()
 			if err != nil {
 				return nil, fmt.Errorf("failed to check if container exists: %w", err)
@@ -383,6 +388,15 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				if _, err := container.ConfigSetIfChanged(context.Background(), s.containerName, session.PersistentConfigKey, "true"); err != nil {
 					logFn(fmt.Sprintf("Warning: Failed to set persistence metadata: %v", err))
+				}
+				// Reconcile only turns protection ON (see the shell reuse path):
+				// a config edit back to false never silently unprotects.
+				if a.cfg.Container.IsDeleteProtectionEnabled() {
+					if err := session.SetDeleteProtection(context.Background(), s.containerName); err != nil {
+						logFn(fmt.Sprintf("Warning: Failed to set delete protection: %v", err))
+					}
+				} else if container.DeleteProtectedLocal(context.Background(), s.containerName) {
+					logFn("Note: " + session.DeleteProtectionNote(s.containerName))
 				}
 				s.containerWorkspace = mgr.GetWorkspacePath()
 				layout, wtErr := session.ResolveGitWorktree(s.absWorkspace)
@@ -702,16 +716,11 @@ func (a *App) runCommandPhase(args []string, s *runState) session.Phase {
 					fmt.Fprintf(os.Stderr, "Executing: %s\n", strings.Join(args, " "))
 				}
 
-				incusArgs := []string{
-					"exec", s.containerName, "--user", fmt.Sprintf("%d", container.CodeUID),
-					"--group", fmt.Sprintf("%d", container.CodeUID), "--cwd", s.containerWorkspace,
-				}
-				incusArgs, err := a.appendEnvArgs(incusArgs, "/home/"+container.CodeUser, s.tz, s.socketEnv)
+				incusArgs, err := a.runExecArgs(ctx, s.containerName, container.CodeUID, s.containerWorkspace,
+					"/home/"+container.CodeUser, s.tz, s.socketEnv, execArgs)
 				if err != nil {
 					return nil, err
 				}
-				incusArgs = append(incusArgs, "--")
-				incusArgs = append(incusArgs, execArgs...)
 
 				// Streamed exec: output appears live (a long build isn't silent
 				// until completion) and stdin is connected for piped input.
@@ -833,6 +842,7 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 					CLIConfigPath: cliConfigPath,
 					LimitsConfig:  &a.cfg.Limits,
 					Persistent:    a.persistent,
+					Skills:        a.cfg.Tool.Skills,
 					Logger:        stderrLogFn,
 					Context: session.ContextOptions{
 						Auto:             a.cfg.Tool.AutoContext,
@@ -880,15 +890,11 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 				// config was seeded (matters for a no-code-user/root image). Model and
 				// effort reach the agent via SeedToolConfigForRun (container-level env
 				// + settings.json), so no per-exec tool env is needed here.
-				incusArgs := []string{
-					"exec", s.containerName, "--user", fmt.Sprintf("%d", uid),
-					"--group", fmt.Sprintf("%d", uid), "--cwd", s.containerWorkspace,
-				}
-				incusArgs, err = a.appendEnvArgs(incusArgs, homeDir, s.tz, s.socketEnv)
+				incusArgs, err := a.runExecArgs(ctx, s.containerName, uid, s.containerWorkspace,
+					homeDir, s.tz, s.socketEnv, []string{"bash", "-c", script})
 				if err != nil {
 					return nil, err
 				}
-				incusArgs = append(incusArgs, "--", "bash", "-c", script)
 
 				// A ToolWithHeadlessPrompt tool (opencode) creates its own session
 				// id, so coi's id would mislead there.

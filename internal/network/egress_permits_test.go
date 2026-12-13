@@ -192,7 +192,7 @@ func TestEgressPermits_LiveRulesAuthoritative(t *testing.T) {
 
 func TestHostEntriesPermit(t *testing.T) {
 	hosts := []config.HostEntry{
-		{IP: "10.50.0.100", Hostnames: []string{"redmine"}, Ports: []int{443}},
+		{IP: "10.50.0.100", Hostnames: []string{"git"}, Ports: []int{443}},
 		{IP: "10.50.0.200", Hostnames: []string{"nas"}},
 	}
 	for _, tc := range []struct {

@@ -174,6 +174,9 @@ func (c *CodexTool) DiscoverSessionID(stateDir string) string {
 	return newestID
 }
 
+// HasConversation reports whether stateDir holds a codex session to resume.
+func (c *CodexTool) HasConversation(stateDir string) bool { return c.DiscoverSessionID(stateDir) != "" }
+
 // GetSandboxSettings returns no settings for codex. Unlike claude/opencode,
 // codex's config file (~/.codex/config.toml) is TOML while coi's settings
 // injection (mergeJSONSettings) is JSON-only, so coi never rewrites it — the
@@ -237,6 +240,10 @@ func (c *CodexTool) MemoryPaths() []string {
 // Codex needs credentials from ~/.codex (auth.json), so skip setup when the
 // host dir is missing — auto-context injection runs independently either way.
 func (c *CodexTool) AlwaysSetupConfig() bool { return mustBundle("codex").AlwaysSetup }
+
+// SkillsDir implements ToolWithSkillsDir: Codex loads user skills from
+// ~/.codex/skills/<name>/SKILL.md.
+func (c *CodexTool) SkillsDir() string { return ".codex/skills" }
 
 // AutoContextFile implements ToolWithAutoContextFile.
 // Codex reads ~/.codex/AGENTS.md as global instructions; coi injects its

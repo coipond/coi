@@ -25,8 +25,19 @@ type fakeDiscoveryManager struct {
 	opts  container.ExecCommandOptions
 
 	// execCommands records ExecCommand calls (the tmux prep script, followed
-	// by its stdin); each one reports a newly created tmux session.
+	// by its stdin); each one reports a newly created tmux session, followed
+	// by prepOut.
 	execCommands []string
+	prepOut      string
+
+	// execArgs records the last ExecArgs call (the tmux attach).
+	execArgs     []string
+	execArgsOpts container.ExecCommandOptions
+}
+
+func (f *fakeDiscoveryManager) ExecArgs(argv []string, opts container.ExecCommandOptions) error {
+	f.execArgs, f.execArgsOpts = argv, opts
+	return nil
 }
 
 func (f *fakeDiscoveryManager) ExecCommand(cmd string, opts container.ExecCommandOptions) (string, error) {
@@ -38,7 +49,7 @@ func (f *fakeDiscoveryManager) ExecCommand(cmd string, opts container.ExecComman
 		cmd += string(in)
 	}
 	f.execCommands = append(f.execCommands, cmd)
-	return tmuxPrepCreated + "\n", nil
+	return tmuxPrepCreated + "\n" + f.prepOut, nil
 }
 
 func (f *fakeDiscoveryManager) ExecArgsCapture(argv []string, opts container.ExecCommandOptions) (string, error) {
@@ -132,7 +143,7 @@ func TestPrepareLaunch_ResumesDiscoveredOpencodeSession(t *testing.T) {
 				}
 				cmd = d.cmd
 			} else {
-				l, err := a.prepareTmux(result, env, &uid, "coi-id", true, false, t.TempDir(), "coi-id", oc)
+				l, err := a.prepareTmux(result, env, &uid, "coi-id", true, false, false, t.TempDir(), "coi-id", oc)
 				if err != nil {
 					t.Fatalf("prepareTmux() error = %v", err)
 				}

@@ -33,7 +33,7 @@
     "audit_log_retention_days": {
       "type": "integer",
       "minimum": 0,
-      "description": "Number of days to retain audit log files"
+      "description": "Number of days to retain audit log entries; entries older than this are pruned when monitoring starts and daily after. 0 keeps everything (pruning off); unset inherits the default (30 in the shipped profile)"
     },
     "process_count_threshold": {
       "type": "integer",

@@ -1,0 +1,8 @@
+#!/bin/sh
+# macOS shim for sw_vers.
+version="${FAKE_MAC_VERSION:-15.5}"
+case "$*" in
+    -productVersion) echo "$version" ;;
+    -productName) echo macOS ;;
+    *) printf 'ProductName:\t\tmacOS\nProductVersion:\t\t%s\n' "$version" ;;
+esac

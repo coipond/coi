@@ -144,7 +144,7 @@ func (a *App) dfCommand(cmd *cobra.Command, args []string) error {
 // olderThan (0: every stopped one); persistent ones are not.
 func dfContainerResources(containers []ContainerInfo, persistent map[string]bool, olderThan time.Duration) []dfResource {
 	reclaimable := map[string]bool{}
-	names, _ := stoppedContainerNames(containers, persistent, false, olderThan, cleanNow())
+	names, _, _ := stoppedContainerNames(containers, persistent, false, olderThan, cleanNow())
 	for _, name := range names {
 		reclaimable[name] = true
 	}

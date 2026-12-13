@@ -317,3 +317,15 @@ func TestDefaultBuildAgents_ExcludesCodex(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexTool_HasConversation(t *testing.T) {
+	c := NewCodex().(ConversationChecker)
+	dir := t.TempDir()
+	if c.HasConversation(dir) {
+		t.Error("HasConversation(empty) = true, want false")
+	}
+	writeRollout(t, dir, "2026/12/10", "rollout-2026-12-10T10-00-00-55555555-5555-4555-8555-555555555555.jsonl", time.Now())
+	if !c.HasConversation(dir) {
+		t.Error("HasConversation() = false with a saved rollout, want true")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"time"
 )
 
 // ValidateNetworkHosts checks that [[network.hosts]] entries are structurally
@@ -234,6 +235,32 @@ type ContainerConfig struct {
 	// `coi shell --resume=<session id>` (the id coi prints). Off by default:
 	// kept containers use disk and memory until removed.
 	KeepOnFailedSave *bool `toml:"keep_on_failed_save"`
+
+	// DeleteProtection marks launched containers delete-protected: coi sets
+	// Incus' security.protection.delete and its own user.coi.delete_protection
+	// key, so `coi kill`, `coi shutdown`, `coi clean` and `incus delete` never
+	// delete them without an explicit `coi container unprotect`. Implies
+	// persistent when [container] persistent is unset; an explicit
+	// persistent = false with it is a config error (Incus deletes an ephemeral
+	// container on stop even when protected).
+	DeleteProtection *bool `toml:"delete_protection"`
+}
+
+// IsDeleteProtectionEnabled reports whether launched containers are protected
+// from deletion (default false).
+func (c *ContainerConfig) IsDeleteProtectionEnabled() bool {
+	return c.DeleteProtection != nil && *c.DeleteProtection
+}
+
+// IsPersistentEnabled reports whether launches are persistent: the explicit
+// [container] persistent value, or true when delete_protection is enabled and
+// persistent is unset — a delete-protected container must not be ephemeral,
+// which Incus deletes on stop regardless of protection.
+func (c *ContainerConfig) IsPersistentEnabled() bool {
+	if c.Persistent != nil {
+		return *c.Persistent
+	}
+	return c.IsDeleteProtectionEnabled()
 }
 
 // IsDockerEnabled reports whether Docker/nested-container support should be
@@ -257,6 +284,7 @@ func (c *ContainerConfig) HasContainerConfig() bool {
 		c.SessionName != "" ||
 		c.Docker != nil ||
 		c.KeepOnFailedSave != nil ||
+		c.DeleteProtection != nil ||
 		c.Build.HasBuildConfig()
 }
 
@@ -582,7 +610,11 @@ type DefaultsConfig struct {
 	// project config redirecting the no-flag default could downgrade the user's
 	// chosen environment) — stripped from project config at load time. A name
 	// that does not resolve to a known profile is a hard error at startup.
-	Profile     string            `toml:"profile"`
+	Profile string `toml:"profile"`
+	// ForwardEnv, Environment and EnvCommands name container env variables. A
+	// name must be a shell name (letters, digits and _, not starting with a
+	// digit): coi applies the env with a shell script, so commands given an
+	// env with another name fail.
 	ForwardEnv  []string          `toml:"forward_env"`
 	Environment map[string]string `toml:"environment"`
 	// EnvCommands maps env var names to host commands run at session start; the
@@ -692,7 +724,7 @@ type NetworkConfig struct {
 //
 // Ports optionally scopes the firewall reachability of this host to specific
 // TCP/UDP destination ports (e.g. [443]) — the same per-destination cap Phase 3
-// gives allowed_domains, so you can open a single LAN service (redmine:443)
+// gives allowed_domains, so you can open a single LAN service (git:443)
 // without widening the rest of egress. Empty inherits the global allowed_ports
 // (else all ports). Applied in restricted and allowlist mode; ignored in open
 // mode, which blocks nothing. A private host in allowlist mode requires a port
@@ -708,10 +740,10 @@ type HostEntry struct {
 type ProfileConfig struct {
 	Inherits    string                 `toml:"inherits"` // Parent profile name for inheritance
 	Container   ContainerConfig        `toml:"container"`
-	Context     string                 `toml:"context"` // Path to context .md file (resolved relative to profile dir)
-	Environment map[string]string      `toml:"environment"`
-	EnvCommands map[string]string      `toml:"env_commands"`
-	Prompts     map[string]PromptEntry `toml:"prompts"` // Named prompt registry (#701); file= resolved relative to profile dir
+	Context     string                 `toml:"context"`      // Path to context .md file (resolved relative to profile dir)
+	Environment map[string]string      `toml:"environment"`  // Shell names only, as in [defaults]
+	EnvCommands map[string]string      `toml:"env_commands"` // Shell names only, as in [defaults]
+	Prompts     map[string]PromptEntry `toml:"prompts"`      // Named prompt registry (#701); file= resolved relative to profile dir
 	// EnvCommandTimeout mirrors [defaults] env_command_timeout so the timeout
 	// governing this profile's env_commands can be set per profile (parity fix).
 	// Trusted-scope only, like EnvCommands itself.
@@ -723,8 +755,8 @@ type ProfileConfig struct {
 	Ports             *PortsConfig      `toml:"ports"`
 	Credentials       []CredentialEntry `toml:"credentials"`
 	Network           *NetworkConfig    `toml:"network"`
-	ForwardEnv        []string          `toml:"forward_env"`
-	Source            string            `toml:"-"` // Where this profile was loaded from (not serialized)
+	ForwardEnv        []string          `toml:"forward_env"` // Shell names only, as in [defaults]
+	Source            string            `toml:"-"`           // Where this profile was loaded from (not serialized)
 	// Trusted records whether the profile was loaded from a trusted scan root
 	// (~/.coi or the COI_CONFIG dir), stamped by loadProfileDirectories at
 	// load time — the authoritative signal for post-inheritance trust checks,
@@ -769,6 +801,7 @@ type ToolConfig struct {
 	ContextJSONFile string           `toml:"context_json_file"` // Path to custom context .json file (supports ~ expansion; overrides the generated JSON; trusted scope only)
 	PreLaunch       []string         `toml:"pre_launch"`        // Shell commands run in the container before the tool starts in coi shell (e.g. "claude update"); trusted scope only
 	Memory          ToolMemory       `toml:"memory"`            // Tool memory in a reused persistent container: "keep" (default) or "fresh"
+	Skills          []string         `toml:"skills"`            // Host skill folders (each holding a SKILL.md; supports ~ expansion) copied into the tool's skills dir at launch; trusted scope only
 	Claude          ClaudeToolConfig `toml:"claude"`            // Claude-specific settings
 	Codex           CodexToolConfig  `toml:"codex"`             // Codex-specific settings
 }
@@ -1090,6 +1123,45 @@ type RuntimeLimits struct {
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
+	// RestartOnMaxDuration starts an attached coi shell stopped at
+	// max_duration again (--resume): a persistent container restarts, an
+	// ephemeral one is replaced. Default false.
+	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
+	// StopIdleWait delays the max_duration stop of a coi shell session until
+	// its tmux session had no user input for this long ("30s"); "" or "0"
+	// stops at once. StopIdleMaxWait caps the delay ("" = 15m).
+	StopIdleWait    string `toml:"stop_idle_wait"`
+	StopIdleMaxWait string `toml:"stop_idle_max_wait"`
+}
+
+// DefaultStopIdleMaxWait caps the stop_idle_wait delay when
+// stop_idle_max_wait is unset.
+const DefaultStopIdleMaxWait = 15 * time.Minute
+
+// StopIdleWaits parses stop_idle_wait and stop_idle_max_wait. wait is 0 when
+// the stop does not wait for an idle session.
+func (r *RuntimeLimits) StopIdleWaits() (wait, maxWait time.Duration, err error) {
+	if r == nil {
+		return 0, 0, nil
+	}
+	if r.StopIdleWait != "" {
+		if wait, err = time.ParseDuration(r.StopIdleWait); err != nil || wait < 0 {
+			return 0, 0, fmt.Errorf("invalid stop_idle_wait %q (examples: '30s', '2m'; '0' = off)", r.StopIdleWait)
+		}
+	}
+	maxWait = DefaultStopIdleMaxWait
+	if r.StopIdleMaxWait != "" {
+		if maxWait, err = time.ParseDuration(r.StopIdleMaxWait); err != nil || maxWait <= 0 {
+			return 0, 0, fmt.Errorf("invalid stop_idle_max_wait %q (a positive duration, e.g. '15m')", r.StopIdleMaxWait)
+		}
+	}
+	return wait, maxWait, nil
+}
+
+// IsRestartOnMaxDurationEnabled reports whether [limits.runtime]
+// restart_on_max_duration is on. Defaults to false when unset.
+func (r *RuntimeLimits) IsRestartOnMaxDurationEnabled() bool {
+	return r != nil && r.RestartOnMaxDuration != nil && *r.RestartOnMaxDuration
 }
 
 // NFTMonitoringConfig contains nftables-based network monitoring settings
@@ -1111,7 +1183,7 @@ type MonitoringConfig struct {
 	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert
 	ProcessCountThreshold     int                 `toml:"process_count_threshold"`      // Max processes before fork-bomb alert (0 = disabled)
 	ProcessSpawnRateThreshold *int                `toml:"process_spawn_rate_threshold"` // Max processes spawned per poll interval (0 = disabled, nil = inherit default)
-	AuditLogRetentionDays     int                 `toml:"audit_log_retention_days"`     // How long to keep audit logs
+	AuditLogRetentionDays     *int                `toml:"audit_log_retention_days"`     // Days to keep audit log entries; older ones are pruned. 0 = keep everything (pruning off); nil = inherit (the shipped default profile sets 30)
 	ForensicsOnKill           *bool               `toml:"forensics_on_kill"`            // Copy the container for forensics before an auto-kill deletes it (opt-in; default: false)
 	ReverseShellOneLiners     *string             `toml:"reverse_shell_one_liners"`     // Severity for interpreter one-liner reverse-shell matches (python -c, perl -e, ...): "critical" (default, auto-kill), "warn" (audit only), or "off" (do not flag). #842
 	RejectedBurstThreshold    int                 `toml:"rejected_burst_threshold"`     // Firewall-rejected attempts are WARNING; to this many distinct destinations within rejected_burst_window_sec, HIGH (default 10)

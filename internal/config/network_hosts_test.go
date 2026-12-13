@@ -9,7 +9,7 @@ func TestValidateNetworkHosts(t *testing.T) {
 	ok := []HostEntry{
 		{IP: "10.0.0.5", Hostnames: []string{"db.internal", "cache.internal"}},
 		{IP: "1.2.3.4", Hostnames: []string{"api.example.com"}},
-		{IP: "192.168.1.50", Hostnames: []string{"redmine.local"}, Ports: []int{443}},
+		{IP: "192.168.1.50", Hostnames: []string{"git.local"}, Ports: []int{443}},
 		{IP: "192.168.1.51", Hostnames: []string{"svc.local"}, Ports: []int{80, 443, 8080}},
 	}
 	if err := ValidateNetworkHosts(ok); err != nil {

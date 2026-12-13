@@ -23,7 +23,7 @@ import time
 
 import pytest
 
-from support.helpers import dummy_netdev_chains, incus_status, netdev_coi
+from support.helpers import dummy_netdev_chains, incus_status, netdev_coi, sudo_ok
 
 
 def _skip_unless_ready():
@@ -31,7 +31,7 @@ def _skip_unless_ready():
         return "incus not found"
     if subprocess.run(["which", "nft"], capture_output=True).returncode != 0:
         return "nft not found"
-    if subprocess.run(["sudo", "-n", "nft", "list", "tables"], capture_output=True).returncode != 0:
+    if not sudo_ok("nft", "list", "tables"):
         return "nft sudo not available"
     return None
 

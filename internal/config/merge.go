@@ -132,6 +132,13 @@ func mergeLimits(base *LimitsConfig, other *LimitsConfig) {
 	if other.Runtime.StopGraceful != nil {
 		base.Runtime.StopGraceful = other.Runtime.StopGraceful
 	}
+	mergePtr(&base.Runtime.RestartOnMaxDuration, other.Runtime.RestartOnMaxDuration)
+	if other.Runtime.StopIdleWait != "" {
+		base.Runtime.StopIdleWait = other.Runtime.StopIdleWait
+	}
+	if other.Runtime.StopIdleMaxWait != "" {
+		base.Runtime.StopIdleMaxWait = other.Runtime.StopIdleMaxWait
+	}
 }
 
 // mergeMonitoring merges monitoring configurations (other takes precedence)
@@ -168,7 +175,7 @@ func mergeMonitoring(base *MonitoringConfig, other *MonitoringConfig) {
 	if other.ProcessSpawnRateThreshold != nil {
 		base.ProcessSpawnRateThreshold = other.ProcessSpawnRateThreshold
 	}
-	if other.AuditLogRetentionDays != 0 {
+	if other.AuditLogRetentionDays != nil {
 		base.AuditLogRetentionDays = other.AuditLogRetentionDays
 	}
 	if other.RejectedBurstThreshold != 0 {
@@ -369,6 +376,13 @@ func (c *Config) ApplyProfile(name string) error {
 	}
 
 	expandConfigPaths(c)
+	// The merged [container] must satisfy the invariants on its own: a profile
+	// can add delete_protection to a base config that sets persistent = false,
+	// and neither source alone is invalid. A ConfigError so the CLI exits with
+	// the config code, as every other invalid-config path does.
+	if err := validateDeleteProtection(&c.Container); err != nil {
+		return &ConfigError{Err: err}
+	}
 	return nil
 }
 
@@ -478,6 +492,7 @@ func mergeContainerInto(dst *ContainerConfig, src *ContainerConfig) {
 	mergeScalar(&dst.SessionName, src.SessionName)
 	mergePtr(&dst.Docker, src.Docker)
 	mergePtr(&dst.KeepOnFailedSave, src.KeepOnFailedSave)
+	mergePtr(&dst.DeleteProtection, src.DeleteProtection)
 	mergeBuildInto(&dst.Build, &src.Build)
 }
 
@@ -710,6 +725,7 @@ func mergeToolInto(dst *ToolConfig, src *ToolConfig) {
 	mergeScalar(&dst.ContextJSONFile, src.ContextJSONFile)
 	mergeSlice(&dst.PreLaunch, src.PreLaunch)
 	mergeScalar(&dst.Memory, src.Memory)
+	mergeSlice(&dst.Skills, src.Skills)
 	mergeScalar(&dst.Claude.EffortLevel, src.Claude.EffortLevel)
 	mergeScalar(&dst.Claude.Model, src.Claude.Model)
 	mergeScalar(&dst.Codex.Model, src.Codex.Model)

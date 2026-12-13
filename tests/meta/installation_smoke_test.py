@@ -227,27 +227,37 @@ def test_full_installation_process(meta_container, coi_binary):
     assert "go version" in result.stdout, "Go installation verification failed"
 
     # Phase 3: Clone repository and build coi
-    # In CI (pull requests), try PR branch first, fall back to default branch
-    # This handles:
-    # - Fork PRs (branch doesn't exist in main repo)
-    # - Deleted branches (branch was deleted after PR merged)
+    # In CI, build the commit under test: GITHUB_SHA (for a pull request the
+    # merge commit, which the base repo serves for fork PRs too). Going by
+    # GITHUB_HEAD_REF alone built the default branch for every fork PR, since
+    # a fork's branch does not exist in the base repo. The branch and then the
+    # default branch remain fallbacks when the commit cannot be fetched.
+    github_sha = os.environ.get("GITHUB_SHA", "")
     github_branch = os.environ.get("GITHUB_HEAD_REF", "")
     github_repo = os.environ.get("GITHUB_REPOSITORY", "coipond/coi")
     github_server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    repo_url = f"{github_server}/{github_repo}.git"
+    repo_url = shlex.quote(f"{github_server}/{github_repo}.git")
 
-    # Build clone command with fallback: try branch first, then default
+    clone_script = f"git clone {repo_url}"
     if github_branch:
+        branch = shlex.quote(github_branch)
         clone_script = f"""
-        if git clone -b {github_branch} {repo_url} 2>/dev/null; then
-            echo "Cloned branch {github_branch}"
+        if git clone -b {branch} {repo_url} 2>/dev/null; then
+            echo "Cloned branch {branch}"
         else
-            echo "Branch {github_branch} not found, cloning default branch"
+            echo "Branch {branch} not found, cloning default branch"
             git clone {repo_url}
         fi
         """
-    else:
-        clone_script = f"git clone {repo_url}"
+    if github_sha:
+        sha = shlex.quote(github_sha)
+        clone_script += f"""
+        if git -C coi fetch -q origin {sha} && git -C coi checkout -q --detach FETCH_HEAD; then
+            echo "Checked out commit under test {sha}"
+        else
+            echo "Commit {sha} not fetchable, building the clone as is"
+        fi
+        """
 
     result = exec_in_container(
         container_name,

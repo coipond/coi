@@ -52,6 +52,7 @@ Examples:
   coi monitor --format json      # JSON output
   coi monitor --json             # JSON output (backward-compatible alias)
   coi monitor --watch 2          # Update every 2 seconds`,
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: app.monitorCommand,
 }
 

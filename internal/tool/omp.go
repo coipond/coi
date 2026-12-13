@@ -109,6 +109,10 @@ func (o *OmpTool) StateConfigFileName() string { return mustBundle("omp").StateF
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 func (o *OmpTool) AlwaysSetupConfig() bool { return mustBundle("omp").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: omp's agents skill provider reads
+// the shared ~/.agents/skills/<name>/SKILL.md.
+func (o *OmpTool) SkillsDir() string { return ".agents/skills" }
+
 // GetContainerEnv implements ToolWithContainerEnv. It points omp's session dir
 // at .omp-sessions under the workspace mount so sessions persist across
 // ephemeral container recreations. omp reads PI_CODING_AGENT_SESSION_DIR;

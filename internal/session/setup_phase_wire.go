@@ -105,6 +105,11 @@ func (st *setupState) phaseStartTimeoutMonitor(ctx context.Context) (Teardown, e
 		if err != nil {
 			return nil, fmt.Errorf("invalid max_duration: %w", err)
 		}
+		// Enforced by the session supervisor; checked here so a typo fails
+		// the start instead of only reaching the supervisor's log.
+		if _, _, err := st.opts.LimitsConfig.Runtime.StopIdleWaits(); err != nil {
+			return nil, err
+		}
 		if duration > 0 {
 			st.result.TimeoutMonitor = limits.NewTimeoutMonitor(
 				ctx,

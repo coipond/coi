@@ -105,6 +105,9 @@ func executeArgsTo(t *testing.T, out io.Writer, args ...string) error {
 		rootCmd.PersistentFlags().VisitAll(reset)
 		if cmd, _, err := rootCmd.Find(args); err == nil {
 			cmd.Flags().VisitAll(reset)
+			// unknownSubcommandArgs sets SilenceUsage on the command it rejects;
+			// restore the default so a later test on the same command sees usage.
+			cmd.SilenceUsage = false
 		}
 	})
 	rootCmd.SetOut(out)
@@ -268,7 +271,7 @@ func TestExecute_ConfigErrorPrintsNoUsage(t *testing.T) {
 	}{
 		{"config error", []string{"list"}, true, ExitConfig, false},
 		{"unknown profile", []string{"list", "--profile", "nope"}, false, ExitGeneric, false},
-		{"flag error", []string{"list", "--bogus"}, false, ExitGeneric, true},
+		{"flag error", []string{"list", "--bogus"}, false, ExitUsage, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -388,5 +391,18 @@ func TestExecute_NoProfileCommandAppliesRequestedProfile(t *testing.T) {
 	}
 	if app.cfg.Incus.Project != "good-project" {
 		t.Errorf("profile good not applied, project = %q", app.cfg.Incus.Project)
+	}
+}
+
+// The profile-merge conflict must exit with the config code, like every
+// other invalid-config path — not the generic 1.
+func TestProfileDeleteProtectionConflictExitCode(t *testing.T) {
+	profiles := map[string]string{"agent": "[container]\ndelete_protection = true\n"}
+	err := executeWithProfiles(t, profiles, noSudoConfig+"[container]\npersistent = false\n", "--profile", "agent", "list")
+	if ExitCodeFor(err) != ExitConfig {
+		t.Fatalf("err = %v, want exit code %d (ExitConfig), got %d", err, ExitConfig, ExitCodeFor(err))
+	}
+	if !strings.Contains(err.Error(), "delete_protection needs persistent") {
+		t.Errorf("err = %v, want the delete_protection/persistent refusal", err)
 	}
 }

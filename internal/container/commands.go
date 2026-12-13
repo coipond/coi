@@ -17,6 +17,7 @@ import (
 
 	"github.com/coipond/coi/internal/timing"
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 // incusBinary is the incus executable name, resolved from $PATH by exec.Command.
@@ -84,23 +85,58 @@ func incusArgv(cmd *exec.Cmd) []string {
 // incusLabel is the timing label for a command built by buildIncusCommand: the
 // argv joined with spaces and the constant "incus --project <project>" prefix
 // stripped, so the report shows "init <image> <name>" rather than the noise.
+// An --env value is replaced with redactedEnvValue: the report goes to stderr
+// and into bug reports.
 func incusLabel(cmd *exec.Cmd) string {
 	if !timing.Enabled() || len(cmd.Args) == 0 {
 		return ""
 	}
+	return incusArgsLabel(cmd.Args)
+}
+
+// incusArgsLabel is incusLabel for the argv args, binary included.
+func incusArgsLabel(args []string) string {
 	// Drop the leading "incus --project <project>" that buildIncusCommand adds;
 	// anything else (a direct exec.Command) keeps its full argv.
-	args := cmd.Args
 	if len(args) >= 3 && args[0] == incusBinary && args[1] == "--project" && args[2] == IncusProject {
 		args = args[3:]
 	}
-	return strings.Join(args, " ")
+	label := make([]string, len(args))
+	for i, a := range args {
+		switch {
+		case i > 0 && args[i-1] == "--env":
+			label[i] = redactEnvValue(a)
+		case strings.HasPrefix(a, "--env="):
+			label[i] = "--env=" + redactEnvValue(strings.TrimPrefix(a, "--env="))
+		default:
+			label[i] = a
+		}
+	}
+	return strings.Join(label, " ")
+}
+
+// redactedEnvValue stands for an env value in a timing label.
+const redactedEnvValue = "<redacted>"
+
+// redactEnvValue returns the KEY=VALUE pair kv with its value redacted.
+func redactEnvValue(kv string) string {
+	k, _, ok := strings.Cut(kv, "=")
+	if !ok {
+		return kv
+	}
+	return k + "=" + redactedEnvValue
 }
 
 // IncusExecContext executes an Incus command with context support
 func IncusExecContext(ctx context.Context, args ...string) error {
+	return incusExecInput(ctx, nil, args...)
+}
+
+// incusExecInput is IncusExecContext with in as the command's stdin.
+func incusExecInput(ctx context.Context, in io.Reader, args ...string) error {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	return runIncus(cmd)
@@ -205,6 +241,12 @@ func IncusOutputContext(ctx context.Context, args ...string) (string, error) {
 	return incusOutputUncached(ctx, args...)
 }
 
+// IncusOutputInputContext is IncusOutputContext with in as the command's stdin
+// and without the config cache.
+func IncusOutputInputContext(ctx context.Context, in io.Reader, args ...string) (string, error) {
+	return incusOutputInput(ctx, in, args...)
+}
+
 // incusOutputUncached is IncusOutputContext without the config cache.
 func incusOutputUncached(ctx context.Context, args ...string) (string, error) {
 	return incusOutputInput(ctx, nil, args...)
@@ -262,8 +304,15 @@ func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) 
 // stderr separately, neither trimmed. On failure the error also carries the
 // trimmed stderr.
 func incusOutputStreams(ctx context.Context, args ...string) (string, string, error) {
+	return incusOutputStreamsInput(ctx, nil, args...)
+}
+
+// incusOutputStreamsInput is incusOutputStreams with in as the command's
+// stdin.
+func incusOutputStreamsInput(ctx context.Context, in io.Reader, args ...string) (string, string, error) {
 	cmdArgs := buildIncusCommand(args...)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -401,10 +450,17 @@ func IncusFilePush(source, destination string) error {
 // 7.0.2) a new file is root-owned with the source mode minus the umask. Pushing with the flags leaves no window or failure path where the
 // file exists with the wrong attributes.
 func IncusFilePushWithOwnerContext(ctx context.Context, source, destination string, uid, gid int, mode string) error {
+	return incusFilePushWithOwnerInput(ctx, nil, source, destination, uid, gid, mode)
+}
+
+// incusFilePushWithOwnerInput is IncusFilePushWithOwnerContext with in as
+// the command's stdin, the content for source "-".
+func incusFilePushWithOwnerInput(ctx context.Context, in io.Reader, source, destination string, uid, gid int, mode string) error {
 	cmdArgs := buildIncusCommand("file", "push",
 		"--uid", fmt.Sprintf("%d", uid), "--gid", fmt.Sprintf("%d", gid), "--mode", mode,
 		source, destination)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
+	cmd.Stdin = in
 	return runIncus(cmd)
 }
 
@@ -1469,7 +1525,8 @@ func ConfigSetIfChanged(ctx context.Context, containerName, key, value string) (
 	return true, ConfigSet(ctx, containerName, key, value)
 }
 
-// ConfigUnsetIfSet removes key only when it currently has a value.
+// ConfigUnsetIfSet removes key only when it currently has a value. Used by
+// `coi container unprotect`, so an unprotected container costs no write.
 func ConfigUnsetIfSet(ctx context.Context, containerName, key string) error {
 	if cur, err := ConfigGet(ctx, containerName, key); err == nil && cur == "" {
 		return nil
@@ -1480,6 +1537,67 @@ func ConfigUnsetIfSet(ctx context.Context, containerName, key string) error {
 // ConfigUnset removes a configuration key from a container.
 func ConfigUnset(ctx context.Context, containerName, key string) error {
 	return IncusExecContext(ctx, "config", "unset", containerName, key)
+}
+
+// containerPut mirrors the writable instance fields `incus config show` prints
+// and `incus config edit` reads back. A PUT replaces the whole config, so every
+// field has to round-trip: without profiles the default profile is detached,
+// and Incus refuses a PUT that drops the volatile.idmap.* keys.
+type containerPut struct {
+	Architecture string                       `yaml:"architecture"`
+	Config       map[string]string            `yaml:"config"`
+	Devices      map[string]map[string]string `yaml:"devices"`
+	Ephemeral    bool                         `yaml:"ephemeral"`
+	Profiles     []string                     `yaml:"profiles"`
+	Stateful     bool                         `yaml:"stateful"`
+	Description  string                       `yaml:"description"`
+}
+
+// ConfigUpdate applies the set keys and removes the unset keys in one write.
+// The YAML goes to `incus config edit` on stdin, so no value is an argument of
+// the running process. Reports whether anything was written.
+func ConfigUpdate(ctx context.Context, containerName string, set map[string]string, unset []string) (bool, error) {
+	// Uncached: the read is the base of the PUT, so a stale volatile.* here
+	// would write an outdated value back over Incus's current one.
+	out, err := incusOutputUncached(ctx, "config", "show", containerName)
+	if err != nil {
+		return false, err
+	}
+	var put containerPut
+	if err := yaml.Unmarshal([]byte(out), &put); err != nil || (put.Config == nil && put.Devices == nil) {
+		return false, fmt.Errorf("cannot update the config of %s: unexpected config show output", containerName)
+	}
+
+	config := put.Config
+	if config == nil {
+		config = map[string]string{}
+	}
+	changed := false
+	for k, v := range set {
+		if config[k] != v {
+			changed = true
+		}
+		config[k] = v
+	}
+	for _, k := range unset {
+		if _, ok := config[k]; ok {
+			changed = true
+			delete(config, k)
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	put.Config = config
+
+	body, err := yaml.Marshal(&put)
+	if err != nil {
+		return false, err
+	}
+	if err := incusExecInput(ctx, bytes.NewReader(body), "config", "edit", containerName); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ConfigShow returns the container's YAML configuration.

@@ -23,3 +23,13 @@ func TestNFTMonitorConfig_PermitsReady(t *testing.T) {
 		t.Error("PermittedDestinationReady is not the permits' ready channel")
 	}
 }
+
+// The nft monitor gets [monitoring] audit_log_retention_days.
+func TestNFTMonitorConfig_AuditLogRetention(t *testing.T) {
+	seven := 7
+	cfg := &config.Config{Monitoring: config.MonitoringConfig{AuditLogRetentionDays: &seven}}
+	got := nftMonitorConfig(cfg, "c1", "10.0.0.2", "10.0.0.1", "/tmp/c1-nft.jsonl", nil, nil, nil, nil)
+	if got.AuditLogRetentionDays != 7 {
+		t.Errorf("AuditLogRetentionDays %d, want 7", got.AuditLogRetentionDays)
+	}
+}

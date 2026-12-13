@@ -1316,3 +1316,39 @@ func TestMemoryPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeHasConversation(t *testing.T) {
+	write := func(t *testing.T, dir, id, content string) {
+		t.Helper()
+		projectsDir := filepath.Join(dir, "projects", "-workspace")
+		if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectsDir, id+".jsonl"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noMessages := `{"type":"mode","mode":"normal"}` + "\n"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+
+	t.Run("a transcript with a message", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "0aaa", noMessages)
+		write(t, dir, "1bbb", message)
+		if !NewClaude().(ConversationChecker).HasConversation(dir) {
+			t.Error("HasConversation() = false, want true")
+		}
+	})
+	t.Run("only transcripts without messages", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "0aaa", noMessages)
+		if NewClaude().(ConversationChecker).HasConversation(dir) {
+			t.Error("HasConversation() = true for a transcript Claude refuses to resume")
+		}
+	})
+	t.Run("no projects directory", func(t *testing.T) {
+		if NewClaude().(ConversationChecker).HasConversation(t.TempDir()) {
+			t.Error("HasConversation() = true with no transcripts")
+		}
+	})
+}

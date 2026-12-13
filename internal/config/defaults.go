@@ -45,6 +45,9 @@ func expandConfigPaths(cfg *Config) {
 	cfg.Paths.LogsDir = ExpandPath(cfg.Paths.LogsDir)
 	cfg.Tool.ContextFile = ExpandPath(cfg.Tool.ContextFile)
 	cfg.Tool.ContextJSONFile = ExpandPath(cfg.Tool.ContextJSONFile)
+	for i, p := range cfg.Tool.Skills {
+		cfg.Tool.Skills[i] = ExpandPath(p)
+	}
 	cfg.Detection.GTFOBinsDir = ExpandPath(cfg.Detection.GTFOBinsDir)
 	cfg.Detection.SigmaDir = ExpandPath(cfg.Detection.SigmaDir)
 }

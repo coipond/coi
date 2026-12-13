@@ -151,8 +151,14 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if err := validateSessionName(cfg.Container.SessionName); err != nil {
 		return nil, err
 	}
+	if err := validateDeleteProtection(&cfg.Container); err != nil {
+		return nil, err
+	}
 	for name, p := range cfg.Profiles {
 		if err := validateSessionName(p.Container.SessionName); err != nil {
+			return nil, fmt.Errorf("profile %q: %w", name, err)
+		}
+		if err := validateDeleteProtection(&p.Container); err != nil {
 			return nil, fmt.Errorf("profile %q: %w", name, err)
 		}
 	}
@@ -293,6 +299,13 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 		fmt.Fprintf(os.Stderr,
 			"Note: project config %s enables persistent containers — container state is reused across runs\n", src.path)
 	}
+	// Delete protection is a strengthening value: honored from project scope,
+	// but a cloned repo making containers that `coi clean` will not reclaim
+	// deserves a visible note.
+	if fileCfg.Container.DeleteProtection != nil && *fileCfg.Container.DeleteProtection {
+		fmt.Fprintf(os.Stderr,
+			"Note: project config %s enables delete protection — its containers are kept until 'coi container unprotect'\n", src.path)
+	}
 }
 
 // warnUntrustedDowngrade reports that a protection-weakening field from an
@@ -313,8 +326,9 @@ func warnUntrustedDowngrade(src untrustedSource, field string) {
 // ~/SANDBOX_CONTEXT.json — both readable by the in-container agent. Both are
 // therefore honored only from trusted scope (~/.coi/config.toml or $COI_CONFIG).
 // pre_launch is dropped too: commands that run automatically at every session
-// start must not be switched on by a cloned repo. Applied to the top-level
-// project config and to project-scoped profiles alike. nil is a no-op.
+// start must not be switched on by a cloned repo, and so is skills: it copies
+// host folders into the container. Applied to the top-level project config
+// and to project-scoped profiles alike. nil is a no-op.
 func sanitizeUntrustedTool(tc *ToolConfig, src untrustedSource) {
 	if tc == nil {
 		return
@@ -326,6 +340,15 @@ func sanitizeUntrustedTool(tc *ToolConfig, src untrustedSource) {
 	if tc.ContextJSONFile != "" {
 		warnUntrustedDowngrade(src, "tool.context_json_file")
 		tc.ContextJSONFile = ""
+	}
+	if len(tc.Skills) > 0 {
+		src.refuse("tool.skills", "skill folders are read from the host into the container")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring 'tool.skills' in project config %s; skill folders are "+
+				"copied from the host into the container, so they must come from your "+
+				"own config. Move it to ~/.coi/config.toml (or a profile under "+
+				"~/.coi/profiles) or set COI_CONFIG to apply it.\n", src.path)
+		tc.Skills = nil
 	}
 	// pre_launch runs commands automatically at every session start: a cloned
 	// repo must not be able to switch that on.
@@ -633,6 +656,26 @@ func validateSessionName(name string) error {
 		return nil
 	}
 	return fmt.Errorf("invalid [container] session_name %q: must match %s (letters, digits, '.', '_', '-'; start alphanumeric; max 64 chars)", name, sessionNameRe.String())
+}
+
+// validateDeleteProtection rejects [container] delete_protection = true with
+// an explicit persistent = false: Incus deletes an ephemeral container on
+// stop even when protected, so the combination protects nothing. An unset
+// persistent is fine — delete_protection implies it.
+func validateDeleteProtection(c *ContainerConfig) error {
+	if c.DeleteProtection != nil && *c.DeleteProtection && c.Persistent != nil && !*c.Persistent {
+		return fmt.Errorf("[container] delete_protection needs persistent = true: Incus deletes an ephemeral container on stop even when protected")
+	}
+	return nil
+}
+
+// ValidateContainer checks the effective [container] settings of a fully
+// merged config. Load validates each source as it reads them; this catches
+// the invalid combinations that only exist after merging — a profile or
+// project overlay adding delete_protection to a base that sets
+// persistent = false.
+func (c *Config) ValidateContainer() error {
+	return validateDeleteProtection(&c.Container)
 }
 
 // validateToolMemory rejects a [tool] memory value other than "keep" or

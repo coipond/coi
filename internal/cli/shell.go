@@ -80,13 +80,23 @@ func init() {
 }
 
 func (a *App) shellCommand(cmd *cobra.Command, args []string) error {
+	s := &shellState{}
+	// A stop ends the attach with an error that depends on the Incus
+	// version, so the restart does not look at err.
+	if err := a.runShellPipeline(cmd, args, s); !s.restartAtMaxDuration {
+		return err
+	}
+	return restartShellSession(s)
+}
+
+// runShellPipeline runs one shell session, teardown included.
+func (a *App) runShellPipeline(cmd *cobra.Command, args []string, s *shellState) error {
 	// Create a context that is cancelled on SIGINT/SIGTERM so session.Setup
 	// can abort container provisioning on Ctrl+C and tear down the container
 	// it started instead of leaving orphaned containers.
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	s := &shellState{}
 	if len(args) > 0 {
 		s.aliasArg = args[0]
 	}
@@ -375,7 +385,7 @@ func (a *App) buildContainerEnv(result *session.SetupResult) (map[string]string,
 	}
 
 	// Apply the config-sourced env layers (defaults.environment -> forward_env ->
-	// env_commands, last-wins), shared with coi run's appendEnvArgs.
+	// env_commands, last-wins), shared with coi run's runEnv.
 	envSources, err := a.applyConfigEnv(containerEnv)
 	if err != nil {
 		return nil, nil, session.EnvGrants{}, err
@@ -502,7 +512,7 @@ coi_pre_launch() {
 }
 `, timeoutSec, killGraceSec)
 	for _, c := range cmds {
-		b.WriteString("coi_pre_launch " + shellQuote(c) + "\n")
+		b.WriteString("coi_pre_launch " + container.ShellQuote(c) + "\n")
 	}
 	return b.String()
 }
@@ -655,14 +665,19 @@ type tmuxLaunch struct {
 	// existing is set when the session was already there, so the tool in it
 	// keeps running with the env it started with.
 	existing bool
+	// attachEnvFile is the container file the prep exec wrote env to for the
+	// attach of a new session ("" if it wrote none).
+	attachEnvFile string
 }
 
 // prepareTmux readies the tool's tmux session for background/monitoring
-// support: it runs the pre-launch steps, then reuses the session if it
-// exists, else creates it, which starts the tool. The caller reports the
-// grants next, knowing whether this launch started the tool or reaches one
-// already running; nothing is visible until enterTmux attaches.
-func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]string, userPtr *int, sessionID string, useResumeFlag, restoreOnly bool, sessionsDir, resumeID string, t tool.Tool) (*tmuxLaunch, error) {
+// support: it first refuses a container env name a shell cannot export, then
+// runs the pre-launch steps, then reuses the session if it exists, else
+// creates it, which starts the tool. The caller reports the grants next,
+// knowing whether this launch started the tool or reaches one already running;
+// nothing is visible until enterTmux attaches. With attach, a new session's
+// prep also writes the env file for the attach.
+func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]string, userPtr *int, sessionID string, useResumeFlag, restoreOnly, attach bool, sessionsDir, resumeID string, t tool.Tool) (*tmuxLaunch, error) {
 	l := &tmuxLaunch{
 		session:       session.TmuxSessionName(result.ContainerName),
 		workspacePath: session.ContainerWorkspace(result),
@@ -671,6 +686,17 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	}
 
 	mergeToolEnv(containerEnv, t, l.workspacePath)
+	// Before the session lookup and the pre-launch execs: that lookup swallows
+	// its error and runPreLaunch wraps one as "pre-launch command ... failed",
+	// so a bad name checked later is hidden or misreported. Only the attach
+	// sources the script: a background session gets its env from tmux.
+	attachEnv, err := container.EnvScript(containerEnv)
+	if err != nil {
+		return nil, err
+	}
+	if !attach {
+		attachEnv = ""
+	}
 	discoverContainerSession(result.Manager, t, useResumeFlag || restoreOnly, l.workspacePath, container.ExecCommandOptions{
 		User: userPtr,
 		Cwd:  l.workspacePath,
@@ -710,10 +736,11 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 			Capture: true,
 			User:    userPtr,
 			Cwd:     l.workspacePath,
-			Stdin:   strings.NewReader(buildTmuxPrepInput(createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv))),
+			Stdin:   strings.NewReader(buildTmuxPrepInput(createCmd, buildTmuxSetEnvironmentCmds(l.session, containerEnv), attachEnv)),
 		},
 	)
 	l.existing = strings.Contains(prepOut, tmuxPrepExisting)
+	l.attachEnvFile = tmuxPrepAttachEnvFile(prepOut)
 	if !l.existing && !strings.Contains(prepOut, tmuxPrepCreated) {
 		return nil, fmt.Errorf("failed to create tmux session: %w", prepErr)
 	}
@@ -726,7 +753,7 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 // enterTmux attaches to the prepared session, or (detached) leaves it running
 // in the background, sending the tool command into it if it already existed.
 func (a *App) enterTmux(result *session.SetupResult, l *tmuxLaunch, detached bool) error {
-	target := shellQuote(session.TmuxSessionTarget(result.ContainerName))
+	target := container.ShellQuote(session.TmuxSessionTarget(result.ContainerName))
 	switch {
 	case l.existing && detached:
 		// Send command to existing session
@@ -752,6 +779,14 @@ func (a *App) enterTmux(result *session.SetupResult, l *tmuxLaunch, detached boo
 		fmt.Fprintf(os.Stderr, "Use 'coi tmux capture %s' to view output\n", result.ContainerName)
 		fmt.Fprintf(os.Stderr, "Use 'coi tmux send %s \"<command>\"' to send commands\n", result.ContainerName)
 		return nil
+	case l.attachEnvFile != "":
+		return result.Manager.ExecArgs(
+			append(container.EnvFileArgs(l.attachEnvFile), "bash", "-c", "tmux attach -t "+target),
+			container.ExecCommandOptions{
+				User:        l.userPtr,
+				Cwd:         l.workspacePath,
+				Interactive: true,
+			})
 	default:
 		_, err := result.Manager.ExecCommand("tmux attach -t "+target, container.ExecCommandOptions{
 			User:        l.userPtr,
@@ -768,7 +803,20 @@ const (
 	tmuxPrepExisting  = "coi:tmux-existing"
 	tmuxPrepCreated   = "coi:tmux-created"
 	tmuxPrepEnvFailed = "coi:tmux-env-failed"
+	// tmuxPrepAttachEnv starts the line that names the attach env file.
+	tmuxPrepAttachEnv = "coi:tmux-attach-env "
 )
+
+// tmuxPrepAttachEnvFile returns the attach env file the prep script named in
+// out, or "".
+func tmuxPrepAttachEnvFile(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(line, tmuxPrepAttachEnv); ok {
+			return strings.TrimSpace(p)
+		}
+	}
+	return ""
+}
 
 // tmuxRightClickMenuKeys are the root-table bindings that open tmux's
 // right-click pane menu: a plain right-click, and Alt+right-click, which
@@ -796,13 +844,17 @@ func buildTmuxOptionCmds(cfg config.ShellConfig) []string {
 }
 
 // buildTmuxPrepInput returns the prep script's stdin: createCmd on the first
-// line, then the env commands.
-func buildTmuxPrepInput(createCmd string, envCmds []string) string {
+// line, the number of env commands, the env commands (one line each:
+// tmuxQuote escapes newlines), then attachEnv, the env script for the
+// attach (EnvScript; "" when nothing attaches).
+func buildTmuxPrepInput(createCmd string, envCmds []string, attachEnv string) string {
 	var b strings.Builder
-	for _, c := range append([]string{createCmd}, envCmds...) {
+	fmt.Fprintf(&b, "%s\n%d\n", createCmd, len(envCmds))
+	for _, c := range envCmds {
 		b.WriteString(c)
 		b.WriteByte('\n')
 	}
+	b.WriteString(attachEnv)
 	return b.String()
 }
 
@@ -812,16 +864,22 @@ func buildTmuxPrepInput(createCmd string, envCmds []string) string {
 // 0600 files with source-file: they carry the env values, which must not
 // appear in any process's command line. It prints tmuxPrepExisting or
 // tmuxPrepCreated (nothing if the create failed) and tmuxPrepEnvFailed if the
-// env commands failed. A failed option command does not fail the launch.
+// env commands failed. When it creates the session and stdin ends with an
+// attach env script, it keeps that in a 0600 file and names it after
+// tmuxPrepAttachEnv; otherwise it deletes the file. A failed option command
+// does not fail the launch.
 func buildTmuxPrepScript(sessionName string, optionCmds []string) string {
 	var b strings.Builder
-	b.WriteString("c=$(mktemp) && e=$(mktemp) || exit 1\n")
-	b.WriteString("trap 'rm -f \"$c\" \"$e\"' EXIT\n")
-	b.WriteString("{ IFS= read -r l && printf '%s\\n' \"$l\" >\"$c\" && cat >\"$e\"; } || exit 1\n")
+	b.WriteString("c=$(mktemp) && e=$(mktemp) && a=$(mktemp) || exit 1\n")
+	b.WriteString("trap 'rm -f \"$c\" \"$e\" ${a:+\"$a\"}' EXIT\n")
+	b.WriteString("{ IFS= read -r l && printf '%s\\n' \"$l\" >\"$c\" && IFS= read -r k && i=0 && " +
+		"while [ \"$i\" -lt \"$k\" ]; do IFS= read -r l && printf '%s\\n' \"$l\" && i=$((i+1)) || exit 1; done >\"$e\" && " +
+		"cat >\"$a\"; } || exit 1\n")
 	// "=" makes the target an exact name: a bare name also matches any
 	// session it prefixes (e.g. a user's "coi-<container>-dev").
-	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else tmux start-server \\; source-file \"$c\" || exit 1; echo %s; fi\n",
-		shellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated)
+	fmt.Fprintf(&b, "if tmux has-session -t %s 2>/dev/null; then echo %s; else tmux start-server \\; source-file \"$c\" || exit 1; echo %s; "+
+		"if [ -s \"$a\" ]; then echo \"%s$a\"; a=; fi; fi\n",
+		container.ShellQuote("="+sessionName), tmuxPrepExisting, tmuxPrepCreated, tmuxPrepAttachEnv)
 	fmt.Fprintf(&b, "tmux source-file \"$e\" || echo %s\n", tmuxPrepEnvFailed)
 	for _, c := range optionCmds {
 		fmt.Fprintf(&b, "%s || true\n", c)
@@ -891,6 +949,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 		// the responder's kill-path cleanup warnings (which are self-describing).
 		log.Errorf("[monitor] error: %v", err)
 	}
+	daemonCfg.OnAuditLockWait = printAuditLockWait
 	daemonCfg.OnAction = func(action, message string) {
 		// Record the security action durably in the session log, and surface
 		// it on the terminal. OnAction fires ONLY on auto-pause/kill — both of
@@ -914,6 +973,13 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	return nil
 }
 
+// printAuditLockWait says a monitor's start is waiting for its audit log's
+// lock. It fires in the start-monitoring phase, before the session attaches,
+// like the "monitoring started" lines, so stderr is safe.
+func printAuditLockWait(path string) {
+	fmt.Fprintf(os.Stderr, "[security] Waiting for audit log %s: another coi process holds it (coi clean pruning it, or another monitor)...\n", path)
+}
+
 // monitorDaemonConfig builds the security monitor's config from cfg, without
 // its callbacks and allowlist provider.
 func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, auditLogPath string, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool) monitor.DaemonConfig {
@@ -923,6 +989,7 @@ func monitorDaemonConfig(cfg *config.Config, containerName, workspacePath, audit
 		CodeUser:                   container.CodeUser,
 		PollInterval:               time.Duration(cfg.Monitoring.PollIntervalSec) * time.Second,
 		AuditLogPath:               auditLogPath,
+		AuditLogRetentionDays:      config.IntVal(cfg.Monitoring.AuditLogRetentionDays),
 		AllowedCIDRs:               allowedCIDRs,
 		NetworkMode:                cfg.Network.Mode,
 		PermittedDestination:       permitted,
@@ -995,6 +1062,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	nftCfg.OnError = func(err error) {
 		log.Errorf("[nft] error: %v", err)
 	}
+	nftCfg.OnAuditLockWait = printAuditLockWait
 
 	// Start daemon
 	d, err := nftmonitor.StartDaemon(ctx, nftCfg)
@@ -1020,6 +1088,7 @@ func nftMonitorConfig(cfg *config.Config, containerName, containerIP, gatewayIP,
 		ExplicitPortPermit:        portPermitted,
 		GatewayIP:                 gatewayIP,
 		AuditLogPath:              auditLogPath,
+		AuditLogRetentionDays:     config.IntVal(cfg.Monitoring.AuditLogRetentionDays),
 		RateLimitPerSecond:        cfg.Monitoring.NFT.RateLimitPerSecond,
 		DNSQueryThreshold:         cfg.Monitoring.NFT.DNSQueryThreshold,
 		RejectedBurstThreshold:    cfg.Monitoring.RejectedBurstThreshold,

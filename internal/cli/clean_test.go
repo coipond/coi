@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/monitor"
 )
 
 // cleanListJSON is an `incus list --format=json` fixture; cleanFixedNow is
@@ -68,7 +69,7 @@ func TestStoppedContainerNames(t *testing.T) {
 		{30 * 24 * time.Hour, nil},
 	}
 	for _, tt := range tests {
-		got, _ := stoppedContainerNames(containers, nil, false, tt.olderThan, cleanFixedNow)
+		got, _, _ := stoppedContainerNames(containers, nil, false, tt.olderThan, cleanFixedNow)
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("olderThan %v: got %v, want %v", tt.olderThan, got, tt.want)
 		}
@@ -77,10 +78,10 @@ func TestStoppedContainerNames(t *testing.T) {
 
 func TestStoppedContainerNames_UnknownLastUsedKept(t *testing.T) {
 	containers := []ContainerInfo{{Name: "coi-x-1", Status: "Stopped"}}
-	if got, _ := stoppedContainerNames(containers, nil, false, time.Hour, cleanFixedNow); len(got) != 0 {
+	if got, _, _ := stoppedContainerNames(containers, nil, false, time.Hour, cleanFixedNow); len(got) != 0 {
 		t.Errorf("container without a time: got %v, want it kept", got)
 	}
-	if got, _ := stoppedContainerNames(containers, nil, false, 0, cleanFixedNow); !slices.Equal(got, []string{"coi-x-1"}) {
+	if got, _, _ := stoppedContainerNames(containers, nil, false, 0, cleanFixedNow); !slices.Equal(got, []string{"coi-x-1"}) {
 		t.Errorf("no age limit: got %v, want it listed", got)
 	}
 }
@@ -107,10 +108,26 @@ func TestStoppedContainerNames_Persistent(t *testing.T) {
 		{true, 7 * 24 * time.Hour, []string{"coi-eph-1", "coi-pers-1"}, 0},
 	}
 	for _, tt := range tests {
-		got, kept := stoppedContainerNames(containers, persistent, tt.include, tt.olderThan, cleanFixedNow)
+		got, kept, _ := stoppedContainerNames(containers, persistent, tt.include, tt.olderThan, cleanFixedNow)
 		if !slices.Equal(got, tt.want) || kept != tt.kept {
 			t.Errorf("include %v, olderThan %v: got %v kept %d, want %v kept %d", tt.include, tt.olderThan, got, kept, tt.want, tt.kept)
 		}
+	}
+}
+
+func TestStoppedContainerNames_Protected(t *testing.T) {
+	old := cleanFixedNow.Add(-30 * 24 * time.Hour)
+	containers := []ContainerInfo{
+		{Name: "coi-eph-1", Status: "Stopped", LastUsed: old},
+		{Name: "coi-prot-1", Status: "Stopped", LastUsed: old, Protected: true},
+		{Name: "coi-prot-2", Status: "Stopped", LastUsed: old, Protected: true},
+	}
+	persistent := map[string]bool{"coi-prot-1": true}
+	// Protection is never a flag away: --include-persistent does not override it,
+	// and a protected container counts as protected, not as kept-persistent.
+	got, keptPersistent, keptProtected := stoppedContainerNames(containers, persistent, true, 0, cleanFixedNow)
+	if !slices.Equal(got, []string{"coi-eph-1"}) || keptPersistent != 0 || keptProtected != 2 {
+		t.Errorf("got %v kept %d/%d, want [coi-eph-1] kept 0/2", got, keptPersistent, keptProtected)
 	}
 }
 
@@ -173,6 +190,39 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 				if strings.Contains(out, not) {
 					t.Errorf("output has %q:\n%s", not, out)
 				}
+			}
+		})
+	}
+}
+
+// cleanProtectedListJSON holds a stopped ephemeral container and a stopped
+// delete-protected one (expanded security.protection.delete).
+const cleanProtectedListJSON = `[` +
+	`{"name":"coi-eph-1","status":"Stopped"},` +
+	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true","user.coi.persistent":"true"}}` +
+	`]`
+
+func TestCleanCommand_KeepsProtected(t *testing.T) {
+	// --include-persistent does not override protection: only unprotect does.
+	for _, args := range [][]string{{"--force"}, {"--force", "--include-persistent"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanProtectedListJSON+`' ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			if deleted := deletedContainers(string(calls)); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+				t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, calls)
+			}
+			if !strings.Contains(out, "Found 1 stopped container(s):\n  - coi-eph-1\n") {
+				t.Errorf("output lacks the ephemeral container:\n%s", out)
+			}
+			if !strings.Contains(out, "Kept 1 delete-protected container(s); to delete them: coi container unprotect <name>, then run coi clean again.") {
+				t.Errorf("output lacks the kept-protected note:\n%s", out)
 			}
 		})
 	}
@@ -489,5 +539,413 @@ func TestProfileInfo_PrintsClean(t *testing.T) {
 	})
 	if !strings.Contains(out, "[clean]\nstopped_older_than = \"7d\"\n") {
 		t.Errorf("coi profile info lacks [clean]:\n%s", out)
+	}
+}
+
+// coi clean prunes aged audit-log entries of stopped and gone containers and
+// leaves a live container's log alone: its monitor daemon holds the log's
+// lock for its whole life and prunes the log itself.
+func TestCleanCommand_PrunesAuditLogs(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := cleanFixedNow.Add(-time.Hour).Format(time.RFC3339)
+	aged := `{"timestamp":"` + old + `","title":"old"}` + "\n" +
+		`{"timestamp":"` + fresh + `","title":"fresh"}` + "\n"
+	files := map[string]string{
+		"coi-old-1.jsonl":     aged, // stopped container
+		"coi-old-1-nft.jsonl": aged, // its nft monitor log
+		"coi-gone-1.jsonl":    aged, // absent from the container list
+		"coi-running-1.jsonl": aged,
+		"coi-frozen-1.jsonl":  aged,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(audit, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The stopped containers' logs stop aging when their monitors exit;
+	// the live ones age too, so only the lock can save them.
+	for _, name := range []string{"coi-old-1.jsonl", "coi-gone-1.jsonl", "coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+		when := cleanFixedNow.Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(audit, name), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An nft log is written only on a threat: it counts as quiet after a
+	// week (auditNFTLogFreshWindow), not after an hour.
+	when := cleanFixedNow.Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(audit, "coi-old-1-nft.jsonl"), when, when); err != nil {
+		t.Fatal(err)
+	}
+	// The live containers' daemons: an open AuditLog holds the lock.
+	for _, name := range []string{"coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+		a, err := monitor.NewAuditLog(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+	}
+
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, name := range []string{"coi-old-1.jsonl", "coi-old-1-nft.jsonl", "coi-gone-1.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), old) {
+			t.Errorf("%s kept its aged entry:\n%s", name, data)
+		}
+		if !strings.Contains(string(data), "fresh") {
+			t.Errorf("%s lost the recent entry:\n%s", name, data)
+		}
+	}
+	for _, name := range []string{"coi-running-1.jsonl", "coi-frozen-1.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), old) {
+			t.Errorf("%s was pruned; a live container's monitor owns its log:\n%s", name, data)
+		}
+	}
+	if !strings.Contains(out, "Pruned 3 audit log entries older than 30 day(s)") {
+		t.Errorf("output lacks the prune line:\n%s", out)
+	}
+}
+
+// A running container in another Incus project or under another prefix is
+// absent from coi clean's listing; its log must still be left alone, which
+// the lock decides (the listing cannot).
+func TestPruneAuditLogs_LockedLogSkipped(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "other-project-abc-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil { // old enough that only the lock saves it
+		t.Fatal(err)
+	}
+	a, err := monitor.NewAuditLog(path) // stands in for the unlisted daemon
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d entries from a locked log, want 0", n)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != content {
+		t.Errorf("the locked log was rewritten:\n%s", data)
+	}
+	// A write the held-open log makes after clean's pass survives: the file
+	// was never replaced under it.
+	if err := a.WriteThreat(monitor.ThreatEvent{Timestamp: cleanFixedNow, Title: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	if !strings.Contains(string(data), "after") {
+		t.Errorf("write to the held-open log did not land:\n%s", data)
+	}
+}
+
+// A process killed mid-prune leaves its temp file; the next coi clean sweeps
+// stale ones (a live prune's temp is far younger than the cutoff).
+func TestPruneAuditLogs_RemovesStalePruneTemps(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(audit, ".coi-gone-1.jsonl.prune-123")
+	fresh := filepath.Join(audit, ".coi-live-1.jsonl.prune-456")
+	for _, p := range []string{stale, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pruneAuditLogs(30, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("the stale prune temp survived: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("a young prune temp was removed: %v", err)
+	}
+}
+
+// --dry-run makes no changes: a stale prune temp file stays where it is.
+func TestPruneAuditLogs_DryRunKeepsStalePruneTemps(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(audit, ".coi-gone-1.jsonl.prune-123")
+	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pruneAuditLogs(30, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Errorf("--dry-run deleted a stale prune temp: %v", err)
+	}
+}
+
+// --dry-run creates nothing: a log nobody holds is counted without its lock
+// sidecar being created.
+func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	path := filepath.Join(audit, "coi-gone-1.jsonl")
+	if err := os.WriteFile(path, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("dry run counted %d entries, want 1", n)
+	}
+	if _, err := os.Stat(monitor.AuditLockPath(path)); err == nil {
+		t.Error("--dry-run created the lock sidecar")
+	}
+}
+
+// A monitor started before the sidecar lock existed (coi v0.19.0) holds its
+// log with plain O_APPEND and takes no lock: pruning such a log would strand
+// the writer's next entries in the replaced inode. A log written within the
+// fresh window is treated as live.
+func TestPruneAuditLogs_FreshLogSkipped(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	path := filepath.Join(audit, "coi-old-1.jsonl")
+	if err := os.WriteFile(path, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil { // a live writer just touched it
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644) // the v0.19.0 holder
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d entries from a log an unlocked writer holds, want 0", n)
+	}
+	if _, err := f.Write([]byte(`{"timestamp":"` + cleanFixedNow.Format(time.RFC3339) + `","title":"kept"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "kept") {
+		t.Errorf("the holder's write did not land in the file at the path:\n%s", data)
+	}
+}
+
+// --dry-run counts the prunable audit entries without rewriting the files.
+func TestCleanCommand_PrunesAuditLogsDryRun(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "coi-gone-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content {
+		t.Errorf("--dry-run rewrote the audit log:\n%s", data)
+	}
+	if !strings.Contains(out, "Would prune 1 audit log entries older than 30 day(s)") {
+		t.Errorf("output lacks the dry-run prune line:\n%s", out)
+	}
+}
+
+// Retention 0 is a user setting that turns pruning off: every entry is kept.
+func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "coi-gone-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d entries with retention 0, want 0", n)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != content {
+		t.Errorf("retention 0 rewrote the audit log:\n%s", data)
+	}
+}
+
+// A monitor that predates the sidecar lock (coi v0.19.0) takes no lock, so
+// only the listing and the mtime can save its log: a listed live
+// container's log is skipped however quiet, and an unlisted nft log is
+// skipped until it has been quiet for a week, because the nft monitor
+// writes only on a threat.
+func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	mtimes := map[string]time.Duration{
+		"coi-live-1.jsonl":      30 * 24 * time.Hour, // listed running: skipped
+		"coi-live-1-nft.jsonl":  30 * 24 * time.Hour, // listed running: skipped
+		"other-abc-1-nft.jsonl": 2 * 24 * time.Hour,  // unlisted, quiet 2 days: skipped
+		"other-abc-2-nft.jsonl": 8 * 24 * time.Hour,  // unlisted, quiet 8 days: pruned
+		"other-abc-3.jsonl":     time.Hour,           // unlisted security log, quiet 1h: pruned
+	}
+	for name, age := range mtimes {
+		path := filepath.Join(audit, name)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		when := cleanFixedNow.Add(-age)
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := liveContainerNames([]ContainerInfo{
+		{Name: "coi-live-1", Status: "Running"},
+		{Name: "coi-stopped-1", Status: "Stopped"},
+	})
+
+	n, err := pruneAuditLogs(30, false, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("pruned %d entries, want 2", n)
+	}
+	for name := range mtimes {
+		data, err := os.ReadFile(filepath.Join(audit, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPruned := name == "other-abc-2-nft.jsonl" || name == "other-abc-3.jsonl"
+		if gotPruned := string(data) != content; gotPruned != wantPruned {
+			t.Errorf("%s: pruned=%v, want %v", name, gotPruned, wantPruned)
+		}
+	}
+}
+
+// cleanPoolsProtectedIncusCases puts a delete-protected (expanded config)
+// and an ephemeral stopped container in unreferenced pool "old".
+const cleanPoolsProtectedIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[` +
+	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true"},"expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}` +
+	`]' ;;
+`
+
+func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsProtectedIncusCases)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	calls, _ := os.ReadFile(logPath)
+	_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+	if deleted := deletedContainers(poolCalls); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+		t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, poolCalls)
+	}
+	if strings.Contains(poolCalls, "stop coi-prot-1") {
+		t.Errorf("the protected container was stopped in the pools step:\n%s", poolCalls)
+	}
+	if !strings.Contains(out, "Kept 1 delete-protected container(s)") {
+		t.Errorf("output lacks the kept-protected note:\n%s", out)
 	}
 }

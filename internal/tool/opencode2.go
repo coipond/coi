@@ -98,3 +98,7 @@ func (c *Opencode2Tool) StateConfigFileName() string { return mustBundle("openco
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 func (c *Opencode2Tool) AlwaysSetupConfig() bool { return mustBundle("opencode2").AlwaysSetup }
+
+// SkillsDir implements ToolWithSkillsDir: OpenCode v2 keeps v1's global
+// skills dir, ~/.config/opencode/skills/<name>/SKILL.md.
+func (c *Opencode2Tool) SkillsDir() string { return ".config/opencode/skills" }

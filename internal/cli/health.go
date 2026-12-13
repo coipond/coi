@@ -37,6 +37,7 @@ Exit codes:
   1 = degraded (warnings but functional)
   2 = unhealthy (critical failures)
 `,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: healthCommand,
 }
 

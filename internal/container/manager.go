@@ -757,16 +757,11 @@ func (m *Manager) Exec(args ...string) error {
 	return IncusExec(cmdArgs...)
 }
 
-// appendExecOpts appends the env, working-directory, and user/group flags shared
-// by the exec builders, in that order. It deliberately does NOT add
-// --force-interactive (caller-specific, must precede these) or the trailing
-// "--"/command, so callers keep control of those.
+// appendExecOpts appends the working-directory and user/group flags shared by
+// the exec builders, in that order. It deliberately does NOT add
+// --force-interactive (caller-specific, must precede these), the env
+// (execEnv) or the trailing "--"/command, so callers keep control of those.
 func appendExecOpts(args []string, opts ExecCommandOptions) []string {
-	// Add environment variables
-	for k, v := range opts.Env {
-		args = append(args, "--env", fmt.Sprintf("%s=%s", k, v))
-	}
-
 	// Add working directory
 	if opts.Cwd != "" {
 		args = append(args, "--cwd", opts.Cwd)
@@ -796,8 +791,12 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 
 	args = appendExecOpts(args, opts)
 
-	// Add command arguments
+	envArgs, envIn, err := m.execEnv(opts, !opts.Interactive)
+	if err != nil {
+		return err
+	}
 	args = append(args, "--")
+	args = append(args, envArgs...)
 	args = append(args, commandArgs...)
 
 	// Support interactive mode
@@ -805,7 +804,7 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 		return IncusExecInteractive(args...)
 	}
 
-	return IncusExec(args...)
+	return incusExecInput(context.Background(), envIn, args...)
 }
 
 // ExecArgsCapture executes a command with raw arguments and captures output (no bash -c wrapping, preserves whitespace)
@@ -817,10 +816,15 @@ func (m *Manager) ExecArgsCapture(commandArgs []string, opts ExecCommandOptions)
 // ExecArgsCaptureStreams is ExecArgsCapture that also returns the command's
 // stderr, not trimmed, on success and on failure.
 func (m *Manager) ExecArgsCaptureStreams(commandArgs []string, opts ExecCommandOptions) (string, string, error) {
+	envArgs, envIn, err := envFromStdin(opts.Env)
+	if err != nil {
+		return "", "", err
+	}
 	args := appendExecOpts([]string{"exec", m.ContainerName}, opts)
 	args = append(args, "--")
+	args = append(args, envArgs...)
 	args = append(args, commandArgs...)
-	return incusOutputStreams(context.Background(), args...)
+	return incusOutputStreamsInput(context.Background(), envIn, args...)
 }
 
 // ExecCommandOptions holds options for executing commands
@@ -835,6 +839,17 @@ type ExecCommandOptions struct {
 	Stdin io.Reader
 }
 
+// execEnv returns the argv words that set opts.Env for the command, and the
+// exec's stdin when it carries the env. stdinFree says the command reads no
+// stdin, so the env goes on stdin; otherwise it is staged in a file first.
+func (m *Manager) execEnv(opts ExecCommandOptions, stdinFree bool) ([]string, io.Reader, error) {
+	if stdinFree {
+		return envFromStdin(opts.Env)
+	}
+	envArgs, err := StageExecEnv(context.Background(), m.ContainerName, opts.User, opts.Group, opts.Env)
+	return envArgs, nil, err
+}
+
 // ExecCommand executes a bash command in the container with user context
 func (m *Manager) ExecCommand(command string, opts ExecCommandOptions) (string, error) {
 	args := []string{"exec", m.ContainerName}
@@ -846,12 +861,23 @@ func (m *Manager) ExecCommand(command string, opts ExecCommandOptions) (string, 
 
 	args = appendExecOpts(args, opts)
 
+	stdinFree := !opts.Interactive && (!opts.Capture || opts.Stdin == nil)
+	envArgs, envIn, err := m.execEnv(opts, stdinFree)
+	if err != nil {
+		return "", err
+	}
+
 	// Add command
-	args = append(args, "--", "bash", "-c", command)
+	args = append(args, "--")
+	args = append(args, envArgs...)
+	args = append(args, "bash", "-c", command)
 
 	if opts.Capture {
 		if opts.Stdin != nil {
-			return incusOutputInput(context.Background(), opts.Stdin, args...)
+			envIn = opts.Stdin
+		}
+		if envIn != nil {
+			return incusOutputInput(context.Background(), envIn, args...)
 		}
 		return IncusOutput(args...)
 	}
@@ -860,7 +886,7 @@ func (m *Manager) ExecCommand(command string, opts ExecCommandOptions) (string, 
 		return "", IncusExecInteractive(args...)
 	}
 
-	return "", IncusExec(args...)
+	return "", incusExecInput(context.Background(), envIn, args...)
 }
 
 // PushFile pushes a file into the container. The pushed file keeps the

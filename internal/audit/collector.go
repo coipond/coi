@@ -87,6 +87,7 @@ func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, con
 	defer f.Close()
 
 	c := newHostAuditCopier(f, sessionID, container, out)
+	c.path, c.f = path, f
 	if err := c.drain(); err != nil {
 		return err
 	}
@@ -123,7 +124,11 @@ func copyHostAuditLines(r io.Reader, sessionID, container string, out io.Writer)
 // into two invalid halves and dropped.
 type hostAuditCopier struct {
 	br        *bufio.Reader
+	f         *os.File // set on the follow path; tailFollow reopens it on rotation
+	path      string   // f's path, for the rotation check
 	pending   []byte
+	last      []byte // last complete line emitted; the resume point after a rotation
+	skipUntil []byte // set on reopen: drop lines until this one passes
 	enc       *json.Encoder
 	out       io.Writer
 	sessionID string
@@ -138,7 +143,12 @@ func newHostAuditCopier(r io.Reader, sessionID, container string, out io.Writer)
 
 // drain emits every complete (newline-terminated) line available now. A
 // trailing partial line is kept in pending for the next drain or flush.
+// Right after a rotation it first drops the reopened file's lines up to and
+// including the last one emitted from the old file (skipResumed).
 func (c *hostAuditCopier) drain() error {
+	if err := c.skipResumed(); err != nil {
+		return err
+	}
 	for {
 		chunk, err := c.br.ReadBytes('\n')
 		c.pending = append(c.pending, chunk...)
@@ -156,6 +166,28 @@ func (c *hostAuditCopier) drain() error {
 	}
 }
 
+// skipResumed consumes (without emitting) the reopened file's lines until the
+// last line emitted before the rotation. A prune's rewrite keeps that line
+// and everything after it, so what follows the match is exactly what was
+// missed. If the line is gone too (the follower lagged and the prune dropped
+// it), the pass ends at EOF and everything written from now on is emitted.
+func (c *hostAuditCopier) skipResumed() error {
+	for c.skipUntil != nil {
+		line, err := c.br.ReadBytes('\n')
+		if len(line) > 0 && strings.TrimRight(string(line), "\n") == string(c.skipUntil) {
+			c.skipUntil = nil
+		}
+		if err != nil {
+			if err == io.EOF {
+				c.skipUntil = nil
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 // flush emits a pending final line that has no trailing newline.
 func (c *hostAuditCopier) flush() error {
 	line := c.pending
@@ -165,6 +197,9 @@ func (c *hostAuditCopier) flush() error {
 
 func (c *hostAuditCopier) emit(raw []byte) error {
 	line := strings.TrimSpace(string(raw))
+	if line != "" {
+		c.last = []byte(line)
+	}
 	// ParseLine turns non-JSON lines into agent.stderr audit events, as the
 	// dump did before monitor records were passed through.
 	if ev, err := ParseLine(line); err == nil && ev != nil {

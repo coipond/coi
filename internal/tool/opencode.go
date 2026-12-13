@@ -186,6 +186,10 @@ func (c *OpencodeTool) StateConfigFileName() string { return mustBundle("opencod
 // Opencode needs sandbox permission bypass even without host config dir.
 func (c *OpencodeTool) AlwaysSetupConfig() bool { return mustBundle("opencode").AlwaysSetup }
 
+// SkillsDir implements ToolWithSkillsDir: OpenCode loads global skills from
+// ~/.config/opencode/skills/<name>/SKILL.md.
+func (c *OpencodeTool) SkillsDir() string { return ".config/opencode/skills" }
+
 // GetContainerEnv implements ToolWithContainerEnv. Opencode needs no extra env:
 // its data lives at the XDG defaults, which DataDirs backs with host mounts.
 // It still returns an (empty) map so the container-env reconcile unsets the

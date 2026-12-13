@@ -21,6 +21,8 @@ func TestParseKernelVersion(t *testing.T) {
 		{"old kernel", "4.15.0-213-generic", 4, 15, 0, false},
 		{"with whitespace", "  6.5.0  ", 6, 5, 0, false},
 		{"high patch", "5.15.131", 5, 15, 131, false},
+		{"debian plus suffix", "6.12.38+deb13-amd64", 6, 12, 38, false},
+		{"raspberry pi plus suffix", "6.12.25+rpt-rpi-v8", 6, 12, 25, false},
 		{"empty string", "", 0, 0, 0, true},
 		{"no minor", "6", 0, 0, 0, true},
 		{"invalid major", "abc.1.0", 0, 0, 0, true},

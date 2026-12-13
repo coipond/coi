@@ -402,7 +402,7 @@ func Cleanup(opts CleanupOptions) error {
 		case !exists:
 			opts.Logger("Container no longer exists - nothing to keep")
 		case running:
-			opts.Logger("Container kept running - use 'coi attach' to reconnect, 'coi shutdown' to stop, or 'coi kill' to force stop")
+			opts.Logger(fmt.Sprintf("Container kept running - use 'coi attach' to reconnect, 'coi container stop %[1]s' to stop, or 'coi container stop --force %[1]s' to force stop", opts.ContainerName))
 		default:
 			opts.Logger("Container kept (stopped) - run 'coi shell' in this workspace to start it again")
 		}
@@ -425,6 +425,11 @@ func Cleanup(opts CleanupOptions) error {
 					}
 				}
 				opts.Logger(fmt.Sprintf("Container kept (stopped) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", saveErr, opts.SessionID, opts.ContainerName))
+			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
+				// Protected: keep it and name the override — without the
+				// pre-check the delete below would stop the container, get
+				// Incus' refusal back, and report the cleanup as a failure.
+				opts.Logger(container.DeleteProtectedRefusal(opts.ContainerName))
 			} else {
 				// Container stopped (user ran 'sudo poweroff') - delete it.
 				opts.Logger("Container was stopped, removing...")

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import calculate_container_name, exec_in
+from support.helpers import calculate_container_name, exec_in, sudo_ok
 
 HOST_HOSTS = "127.0.0.1\tlocalhost\n"
 
@@ -53,7 +53,7 @@ def test_hosts_written_when_container_root_cannot(coi_binary, cleanup_containers
     """`coi hosts add/remove` work on a container whose /etc/hosts is owned by
     unmapped host root, entries survive a restart, and the host file is not
     changed."""
-    if _sudo("true").returncode != 0:
+    if not sudo_ok("true"):
         pytest.skip("needs passwordless sudo to create a root-owned file")
 
     container_name = calculate_container_name(workspace_dir, 1)

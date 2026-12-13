@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from support.helpers import calculate_container_name, netdev_coi
+from support.helpers import calculate_container_name, netdev_coi, sudo_ok
 
 
 def _skip_unless_ready():
@@ -29,7 +29,7 @@ def _skip_unless_ready():
         return "incus not found"
     if subprocess.run(["which", "nft"], capture_output=True).returncode != 0:
         return "nft not found"
-    if subprocess.run(["sudo", "-n", "nft", "list", "tables"], capture_output=True).returncode != 0:
+    if not sudo_ok("nft", "list", "tables"):
         return "nft sudo not available"
     return None
 
@@ -165,10 +165,7 @@ def test_container_delete_removes_all_firewall_artifacts(
 def _monitoring_available():
     """nft monitoring needs nft-with-sudo AND journal access (the daemon reads
     the kernel log). Mirrors tests/integration/test_nft_monitoring.py's gate."""
-    if (
-        subprocess.run(["sudo", "-n", "nft", "list", "ruleset"], capture_output=True).returncode
-        != 0
-    ):
+    if not sudo_ok("nft", "list", "ruleset"):
         return "nft sudo not available"
     if subprocess.run(["journalctl", "-n", "1", "-k"], capture_output=True).returncode != 0:
         return "journal access not available"

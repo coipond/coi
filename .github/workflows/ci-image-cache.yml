@@ -33,6 +33,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # Before the lookup: it stages files into internal/image/embedded, which the key hashes, so a lookup before it
+      # computes a key this job never saves and the lanes never restore.
+      - name: Set up Go build
+        uses: ./.github/actions/setup-go-build
+
       - name: Check for an existing cache entry
         id: cache-coi-image
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -40,10 +45,6 @@ jobs:
           path: /tmp/coi-image.tar
           key: ${{ runner.os }}-coi-image-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image.toml') }}
           lookup-only: true
-
-      - name: Set up Go build
-        if: steps.cache-coi-image.outputs.cache-hit != 'true'
-        uses: ./.github/actions/setup-go-build
 
       - name: Set up Incus
         if: steps.cache-coi-image.outputs.cache-hit != 'true'

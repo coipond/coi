@@ -235,11 +235,19 @@ type DaemonConfig struct {
 	// CodeUser is the in-container user whose persistence and credential
 	// files are watched, with root's credential files. Empty: none of them
 	// are watched.
-	CodeUser       string
-	PollInterval   time.Duration
-	AuditLogPath   string
-	AllowedCIDRs   []string // CIDR ranges for allowed networks (static snapshot / fallback)
-	AllowedDomains []string // Domains from network allowlist
+	CodeUser     string
+	PollInterval time.Duration
+	AuditLogPath string
+	// AuditLogRetentionDays prunes audit entries older than this many days
+	// when the daemon starts and daily after ([monitoring]
+	// audit_log_retention_days); 0 keeps everything.
+	AuditLogRetentionDays int
+	// OnAuditLockWait, if set, is called once when opening the audit log
+	// has waited a while for its lock (coi clean pruning it, or another
+	// monitor holding it), so the caller can say the start is waiting.
+	OnAuditLockWait func(path string)
+	AllowedCIDRs    []string // CIDR ranges for allowed networks (static snapshot / fallback)
+	AllowedDomains  []string // Domains from network allowlist
 	// NetworkMode is the container's [network] mode. Open mode allows LAN
 	// traffic, so private destinations are not flagged there.
 	NetworkMode config.NetworkMode

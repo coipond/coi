@@ -18,6 +18,7 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     incus_status,
     send_prompt,
     spawn_coi,
@@ -61,10 +62,7 @@ def test_close_stops_and_keeps_persistent(coi_binary, cleanup_containers, worksp
         assert responded, "Dummy CLI should respond with echo"
 
     # Exit the dummy tool to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Verify we actually reached bash before typing power commands into it:
     # a slow dummy exit would otherwise swallow the command and the failure

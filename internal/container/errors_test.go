@@ -115,3 +115,23 @@ func TestIncusNotAvailableError_NotInstalled(t *testing.T) {
 		t.Error("IncusNotAvailableError must match ErrIncusUnavailable")
 	}
 }
+
+func TestIsDeleteProtectedErr(t *testing.T) {
+	// The CLI wraps the API refusal: "Failed deleting instance <n> in project
+	// "<p>": Instance has delete protection enabled".
+	incusErr := errors.New(`Failed deleting instance c1 in project "default": Instance has delete protection enabled`)
+	if !IsDeleteProtectedErr(incusErr) {
+		t.Error("the Incus delete-protection refusal must classify as ErrDeleteProtected")
+	}
+	// Incus 6.1 through 7.0.1 use the shorter wording for the same refusal.
+	oldIncus := errors.New(`Failed deleting instance c1 in project "default": Instance is protected`)
+	if !IsDeleteProtectedErr(oldIncus) {
+		t.Error("the pre-7.0.2 delete-protection refusal must classify as ErrDeleteProtected")
+	}
+	if IsDeleteProtectedErr(errors.New("Error: Instance not found")) {
+		t.Error("a not-found error is not a protection refusal")
+	}
+	if IsDeleteProtectedErr(nil) {
+		t.Error("nil is not a protection refusal")
+	}
+}

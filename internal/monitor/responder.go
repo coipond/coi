@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -294,7 +295,12 @@ func (r *Responder) killContainer(ctx context.Context) error {
 	if r.forensicsOnKill {
 		r.pruneForensicCopies(ctx)
 		name := forensicCopyName(r.containerName, time.Now())
-		if _, err := container.IncusOutputContext(ctx, "copy", r.containerName, name); err != nil {
+		// Clear both protection keys on the copy: a protected original would
+		// otherwise carry its keys over (incus copy keeps instance config) and
+		// pruneForensicCopies could never delete the copy.
+		if _, err := container.IncusOutputContext(ctx, "copy", r.containerName, name,
+			"-c", container.IncusDeleteProtectionConfigKey+"=false",
+			"-c", session.DeleteProtectionConfigKey+"=false"); err != nil {
 			r.reportError(fmt.Errorf("failed to create forensic copy (continuing with kill): %w", err))
 		} else {
 			forensicName = name
@@ -306,13 +312,38 @@ func (r *Responder) killContainer(ctx context.Context) error {
 		forensicNote = fmt.Sprintf(" — forensic copy preserved as %q (inspect with `incus file pull`/`incus start`, dispose with `incus delete`)", forensicName)
 	}
 
-	// Notify about the kill action BEFORE killing
-	if r.onAction != nil {
+	// Ask protection first: the KILLED notice must go out BEFORE the stop
+	// (the process hosting this daemon — the attached coi shell, or the
+	// supervisor that exits the moment the container reads Stopped — can be
+	// torn down as soon as the stop lands, losing a notice sent after it),
+	// but a delete-protected container is stopped and kept, so it must get
+	// only the kept notice — never a false KILLED banner.
+	protected := container.DeleteProtected(ctx, r.containerName)
+	if r.onAction != nil && !protected {
 		r.onAction("killed", fmt.Sprintf("Container %s KILLED due to critical security threat%s", r.containerName, forensicNote))
 	}
 
 	if err := r.stopAndDelete(ctx, detachStop); err != nil {
+		if errors.Is(err, container.ErrDeleteProtected) {
+			// Stopped but kept: the threat is neutralized, so mark the action
+			// done and report the kept container instead of a kill failure.
+			if r.onAction != nil {
+				r.onAction("stopped", fmt.Sprintf("Container %s STOPPED, not deleted because it is delete-protected, due to critical security threat. To delete it: %s", r.containerName, container.UnprotectRemedy(r.containerName)))
+			}
+			r.mu.Lock()
+			r.killed = true
+			r.mu.Unlock()
+			return nil
+		}
 		return err
+	}
+
+	if protected {
+		// The pre-check said protected but the delete succeeded: protection
+		// was removed mid-race, so report the kill after all.
+		if r.onAction != nil {
+			r.onAction("killed", fmt.Sprintf("Container %s KILLED due to critical security threat%s", r.containerName, forensicNote))
+		}
 	}
 
 	r.mu.Lock()
@@ -352,7 +383,15 @@ func (r *Responder) stopAndDelete(callerCtx context.Context, detached bool) erro
 	r.cleanupContainerRules(containerIP)
 
 	// Tolerate not-found: a race (or the ephemeral auto-delete) already removed it.
+	// A delete refused by delete protection leaves the container stopped and
+	// kept: surface it as its own outcome — the stop neutralized the threat,
+	// so the caller must not report a kill failure (the persistent path of
+	// the monitor normally pauses such containers before this call).
 	if _, err := container.IncusOutputContext(ctx, "delete", "--force", r.containerName); err != nil && !container.IsNotFoundErr(err) {
+		if container.IsDeleteProtectedErr(err) {
+			return container.SentinelError(container.ErrDeleteProtected,
+				fmt.Sprintf("container %s was stopped but kept (delete-protected)", r.containerName))
+		}
 		return fmt.Errorf("failed to delete container: %w", err)
 	}
 	return nil

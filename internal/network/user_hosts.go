@@ -388,7 +388,7 @@ func mergeHostEntry(entries []config.HostEntry, add config.HostEntry) []config.H
 // checkHostReachable and checkHostPortsEnforceable).
 func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, containerIP string, entry config.HostEntry, allowedPorts []int) error {
 	class := classifyHostIP(entry.IP)
-	// This entry's own ports scope its reachability (e.g. redmine on 443 only);
+	// This entry's own ports scope its reachability (e.g. git on 443 only);
 	// with none configured it inherits the global allowed_ports (else all ports).
 	// This is what lets restricted mode open one LAN service on one port while the
 	// rest of egress stays wide open — allowed_ports alone can't, since it is global.

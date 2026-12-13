@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 
@@ -170,7 +169,7 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	if applied, err := a.applyDefaultProfileFallback(cmd); err != nil {
 		return err
 	} else if applied {
-		a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
 	if a.cfg.Limits.Runtime.MaxDuration != "" {
 		if _, err := limits.ParseDuration(a.cfg.Limits.Runtime.MaxDuration); err != nil {
@@ -375,6 +374,9 @@ func launchOrReuseContainer(mgr container.ContainerManager, img, pool, container
 		if running, _ := mgr.Running(); running {
 			return fmt.Errorf("container %s is already running — another session may be using it; pick a different --slot or stop it first", containerName)
 		}
+		if container.DeleteProtected(context.Background(), containerName) {
+			return errors.New(container.DeleteProtectedRefusal(containerName))
+		}
 		fmt.Fprintf(os.Stderr, "Removing existing container...\n")
 		if err := mgr.Delete(true); err != nil {
 			return fmt.Errorf("failed to delete existing container: %w", err)
@@ -472,17 +474,15 @@ func remapContainerUserIfNeeded(mgr container.ContainerManager, wasRestarted boo
 	return nil
 }
 
-// appendEnvArgs appends --env flags for config environment and forward_env
-// to an incus exec args slice.
+// runEnv returns the environment of a coi run exec: config environment and
+// forward_env over the baseline identity.
 // tz is the resolved timezone name (may be empty).
 // socketEnv maps env var names to container-side socket paths for every
 // forwarded socket (SSH_AUTH_SOCK plus any configured [[sockets]] entries).
-func (a *App) appendEnvArgs(incusArgs []string, homeDir, tz string, socketEnv map[string]string) ([]string, error) {
+func (a *App) runEnv(homeDir, tz string, socketEnv map[string]string) (map[string]string, error) {
 	// Assemble the environment in a map so precedence is deterministic: each
-	// source in turn overwrites the previous one (last-wins), and every key is
-	// emitted as a single --env flag below. This mirrors how `coi shell` builds
-	// its env (buildContainerEnv) and, crucially, does NOT depend on how incus
-	// resolves repeated --env flags — no key is ever passed twice.
+	// source in turn overwrites the previous one (last-wins). This mirrors how
+	// `coi shell` builds its env (buildContainerEnv).
 	//
 	// Order = increasing priority:
 	//   1. baseline identity (HOME/USER/LOGNAME)
@@ -517,18 +517,27 @@ func (a *App) appendEnvArgs(incusArgs []string, homeDir, tz string, socketEnv ma
 	if _, err := a.applyConfigEnv(env); err != nil {
 		return nil, err
 	}
+	return env, nil
+}
 
-	// Emit each var once, in a stable (sorted) order for deterministic args.
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
+// runExecArgs returns the incus exec argv that runs command in containerName
+// as uid in cwd with the coi run environment (runEnv). The env is staged in
+// the container first, so no value is on the argv.
+func (a *App) runExecArgs(ctx context.Context, containerName string, uid int, cwd, homeDir, tz string, socketEnv map[string]string, command []string) ([]string, error) {
+	env, err := a.runEnv(homeDir, tz, socketEnv)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		incusArgs = append(incusArgs, "--env", fmt.Sprintf("%s=%s", k, env[k]))
+	envArgs, err := container.StageExecEnv(ctx, containerName, &uid, &uid, env)
+	if err != nil {
+		return nil, err
 	}
-
-	return incusArgs, nil
+	incusArgs := []string{
+		"exec", containerName, "--user", fmt.Sprintf("%d", uid),
+		"--group", fmt.Sprintf("%d", uid), "--cwd", cwd, "--",
+	}
+	incusArgs = append(incusArgs, envArgs...)
+	return append(incusArgs, command...), nil
 }
 
 // filterWritableGitHooks removes .git/hooks from protected paths when writable hooks are enabled.
@@ -621,7 +630,12 @@ func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
 	}
 	// The workspace config may set [container] persistent — PersistentPreRunE
 	// computed a.persistent before this overlay ran, so recompute it here.
-	a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+	a.persistent = a.cfg.Container.IsPersistentEnabled()
+	// The overlay (and the profile re-apply above) finalized the effective
+	// [container]; validate it as Load does for its own merges.
+	if err := a.cfg.ValidateContainer(); err != nil {
+		return &config.ConfigError{Err: err}
+	}
 	return nil
 }
 

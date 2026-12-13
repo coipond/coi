@@ -40,22 +40,53 @@ func applyToolContainerEnv(ctx context.Context, containerName, workspacePath str
 	for _, k := range plan.skipped {
 		logger(fmt.Sprintf("Warning: skipping tool env %s (unsafe value)", k))
 	}
+	if err := applyContainerEnvPlan(ctx, containerName, toolEnvMarkerKey, prevMarker, plan); err != nil {
+		logger(fmt.Sprintf("Warning: failed to set container env: %v", err))
+	}
+}
+
+// applyContainerEnvPlan writes one reconciled plan to the container config in
+// a single Incus write: a per-key `incus config set environment.K=V` would put
+// every value on the host command line for the life of that process.
+func applyContainerEnvPlan(ctx context.Context, containerName, markerKey, prevMarker string, plan toolEnvPlan) error {
+	set := make(map[string]string, len(plan.set)+1)
+	for k, v := range plan.set {
+		set["environment."+k] = v
+	}
+	if plan.marker != "" {
+		set[markerKey] = plan.marker
+	}
+	var unset []string
 	for _, k := range plan.unset {
-		_ = container.ConfigUnsetIfSet(ctx, containerName, "environment."+k)
+		unset = append(unset, "environment."+k)
 	}
-	for _, k := range plan.setKeys {
-		if _, err := container.ConfigSetIfChanged(ctx, containerName, "environment."+k, plan.set[k]); err != nil {
-			logger(fmt.Sprintf("Warning: failed to set container env %s: %v", k, err))
+	if plan.marker == "" && prevMarker != "" {
+		unset = append(unset, markerKey)
+	}
+	if containerEnvUnchanged(ctx, containerName, set, unset) {
+		return nil
+	}
+	_, err := container.ConfigUpdate(ctx, containerName, set, unset)
+	return err
+}
+
+// containerEnvUnchanged reports whether the plan is already the container's
+// config, so a reused container that needs nothing costs cached reads and no
+// write.
+func containerEnvUnchanged(ctx context.Context, containerName string, set map[string]string, unset []string) bool {
+	for k, v := range set {
+		cur, err := container.ConfigGet(ctx, containerName, k)
+		if err != nil || cur != v {
+			return false
 		}
 	}
-	switch {
-	case plan.marker != "":
-		if _, err := container.ConfigSetIfChanged(ctx, containerName, toolEnvMarkerKey, plan.marker); err != nil {
-			logger(fmt.Sprintf("Warning: failed to record tool env marker: %v", err))
+	for _, k := range unset {
+		cur, err := container.ConfigGet(ctx, containerName, k)
+		if err != nil || cur != "" {
+			return false
 		}
-	case prevMarker != "":
-		_ = container.ConfigUnset(ctx, containerName, toolEnvMarkerKey)
 	}
+	return true
 }
 
 // toolEnvPlan is the reconciled set of container-env changes for one setup.

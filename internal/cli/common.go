@@ -64,7 +64,7 @@ func stderrLogFn(msg string) {
 // in increasing-priority (last-wins) order: [defaults].environment, then
 // forward_env (host values, warning on an unset var), then env_commands
 // (freshly minted per session, fatal on error). Shared by coi shell
-// (buildContainerEnv) and coi run (appendEnvArgs) so the precedence and the
+// (buildContainerEnv) and coi run (runEnv) so the precedence and the
 // unset-var warning can't drift between the two launch paths.
 //
 // It returns which layer each variable it set came from (the layer that won),

@@ -157,3 +157,77 @@ func TestKill_DuplicateTargetKilledOnce(t *testing.T) {
 		t.Errorf("delete calls = %q, want one", calls)
 	}
 }
+
+func TestKill_ProtectedStoppedKept(t *testing.T) {
+	logPath := fakeDeleteIncus(t, `  *"config get --expanded coi-abc12345-1 security.protection.delete"*) echo true ;;
+`, "coi-abc12345-1")
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "kill", "--force", "coi-abc12345-1"); err != nil {
+			t.Errorf("coi kill --force = %v, want nil: the stop is the kill", err)
+		}
+	})
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %q, want none", calls)
+	}
+	if !strings.Contains(out, "stopped, kept (delete-protected)") {
+		t.Errorf("output lacks the kept line:\n%s", out)
+	}
+	if !strings.Contains(out, "Killed 1 container(s)") {
+		t.Errorf("the kept container must count as killed:\n%s", out)
+	}
+}
+
+// callsMatching returns the logged incus calls containing sub.
+func callsMatching(t *testing.T, logPath, sub string) []string {
+	t.Helper()
+	b, _ := os.ReadFile(logPath)
+	var got []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, sub) {
+			got = append(got, line)
+		}
+	}
+	return got
+}
+
+// frozen answers the state listing with FROZEN instead of the harness default.
+const frozenCSV = `  *"^coi-abc12345-1\$ --format=csv --columns=ns4"*) echo 'coi-abc12345-1,FROZEN,' ;;
+`
+
+func TestKill_FrozenProtectedIsStoppedAndKept(t *testing.T) {
+	logPath := fakeDeleteIncus(t, protectionGet+frozenCSV, "coi-abc12345-1")
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "kill", "--force", "coi-abc12345-1"); err != nil {
+			t.Errorf("coi kill --force = %v, want nil: stopping a frozen container is the kill", err)
+		}
+	})
+	if got := callsMatching(t, logPath, "stop coi-abc12345-1 --force"); len(got) != 1 {
+		t.Errorf("stop calls = %q, want one: a frozen container must be stopped too", got)
+	}
+	if calls := deleteCalls(t, logPath); len(calls) != 0 {
+		t.Errorf("delete calls = %q, want none", calls)
+	}
+	if !strings.Contains(out, "stopped, kept (delete-protected)") || !strings.Contains(out, "Killed 1 container(s)") {
+		t.Errorf("output lacks the kept line and the count:\n%s", out)
+	}
+}
+
+// "stopped, kept" must only print after a stop that succeeded: a failed stop
+// leaves a running protected container, which is a failed kill.
+func TestKill_ProtectedStopFailureIsNotKilled(t *testing.T) {
+	fakeDeleteIncus(t, protectionGet+`  *"stop coi-abc12345-1 --force"*) exit 1 ;;
+`, "coi-abc12345-1")
+	var err error
+	errMsg := captureOutput(t, &os.Stderr, func() {
+		err = executeWithProfiles(t, nil, noSudoConfig, "kill", "--force", "coi-abc12345-1")
+	})
+	if err == nil || ExitCodeFor(err) != ExitGeneric {
+		t.Fatalf("err = %v, want a failure with exit code %d", err, ExitGeneric)
+	}
+	if !strings.Contains(err.Error(), "coi-abc12345-1") {
+		t.Errorf("err = %q, want it to name the container", err)
+	}
+	if !strings.Contains(errMsg, "delete-protected and was not stopped") {
+		t.Errorf("stderr lacks the not-stopped warning:\n%s", errMsg)
+	}
+}

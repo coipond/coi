@@ -1,11 +1,16 @@
 package container
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Under `go test` stdin is not a terminal (pipe or /dev/null), so the
@@ -190,5 +195,185 @@ func TestConfigureNetworkdIPv4Only_RootOwned(t *testing.T) {
 	if len(logged) != 1 || !strings.HasPrefix(logged[0], prefix) ||
 		!strings.HasSuffix(logged[0], " c1/etc/systemd/network/"+networkdConfigFilename) {
 		t.Errorf("incus calls = %q, want %q<tmp> c1/etc/systemd/network/%s", logged, prefix, networkdConfigFilename)
+	}
+}
+
+// instanceConfigSample is what `incus config show` prints for a container coi
+// set up: config and devices a PUT has to send back unchanged.
+const instanceConfigSample = `architecture: x86_64
+config:
+  environment.STALE_KEY: stale-value
+  limits.memory: 2GiB
+  volatile.idmap.base: "0"
+devices:
+  root:
+    path: /
+    type: disk
+ephemeral: true
+profiles:
+- default
+stateful: false
+description: coi
+`
+
+// fakeConfigShowPut answers `config show name` from a sample file and records
+// the body of `config edit name`, returning the incus log and the two paths.
+func fakeConfigShowPut(t *testing.T, name, sample string) (logPath, cfgPath, editPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	cfgPath = filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(sample), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editPath = filepath.Join(dir, "edit.yaml")
+	logPath = fakeIncusScript(t, `case "$*" in
+  *"config show `+name+`") cat `+cfgPath+` ;;
+  *"config edit `+name+`") cat > `+editPath+` ;;
+esac`)
+	return logPath, cfgPath, editPath
+}
+
+// The values reach Incus on stdin: no logged argv carries one, and the PUT
+// keeps the fields Incus needs back — volatile.idmap.*, devices, profiles,
+// ephemeral, description — while it applies the set keys and drops the unset
+// ones.
+func TestConfigUpdate_ValuesOnStdinNotArgv(t *testing.T) {
+	const secret = "s3cr3t-model-value"
+	logPath, _, editPath := fakeConfigShowPut(t, "cu-argv", instanceConfigSample)
+
+	changed, err := ConfigUpdate(context.Background(), "cu-argv",
+		map[string]string{"environment.SECRET_MODEL": secret, "user.coi.tool_env_keys": "SECRET_MODEL"},
+		[]string{"environment.STALE_KEY"})
+	if err != nil || !changed {
+		t.Fatalf("ConfigUpdate() = %v, %v, want true, nil", changed, err)
+	}
+
+	assertNoSecretOnArgv(t, logPath, secret)
+	assertNoSecretOnArgv(t, logPath, "stale-value")
+	body, err := os.ReadFile(editPath)
+	if err != nil {
+		t.Fatalf("no config edit was written: %v", err)
+	}
+	var put containerPut
+	if err := yaml.Unmarshal(body, &put); err != nil {
+		t.Fatalf("edit body is not a container config: %v\n%s", err, body)
+	}
+	if put.Config["environment.SECRET_MODEL"] != secret || put.Config["user.coi.tool_env_keys"] != "SECRET_MODEL" {
+		t.Errorf("set keys missing from the PUT: %v", put.Config)
+	}
+	if _, ok := put.Config["environment.STALE_KEY"]; ok {
+		t.Errorf("unset key still in the PUT: %v", put.Config)
+	}
+	if put.Config["limits.memory"] != "2GiB" || put.Config["volatile.idmap.base"] != "0" {
+		t.Errorf("existing config lost: %v", put.Config)
+	}
+	if put.Devices["root"]["type"] != "disk" || !put.Ephemeral || put.Description != "coi" ||
+		!reflect.DeepEqual(put.Profiles, []string{"default"}) {
+		t.Errorf("PUT dropped instance fields: %+v", put)
+	}
+}
+
+// A container whose config already matches costs no write.
+func TestConfigUpdate_NoChangeSkipsEdit(t *testing.T) {
+	logPath, _, editPath := fakeConfigShowPut(t, "cu-same", instanceConfigSample)
+
+	changed, err := ConfigUpdate(context.Background(), "cu-same",
+		map[string]string{"limits.memory": "2GiB"}, []string{"environment.absent"})
+	if err != nil || changed {
+		t.Fatalf("ConfigUpdate() = %v, %v, want false, nil", changed, err)
+	}
+	if _, err := os.Stat(editPath); !os.IsNotExist(err) {
+		t.Errorf("config edit ran for an unchanged config: %v", err)
+	}
+	for _, c := range incusCalls(t, logPath) {
+		if strings.Contains(c, "config edit") {
+			t.Errorf("unexpected write: %q", c)
+		}
+	}
+}
+
+// A `config show` that is not an instance config must not be PUT back: that
+// would write an empty config and drop the container's keys.
+func TestConfigUpdate_UnparseableConfigWritesNothing(t *testing.T) {
+	for _, tc := range []struct{ name, show string }{
+		{"empty", ""},
+		{"foreign", "not-a-container-config\n"},
+	} {
+		logPath, _, editPath := fakeConfigShowPut(t, "cu-"+tc.name, tc.show)
+
+		if _, err := ConfigUpdate(context.Background(), "cu-"+tc.name, map[string]string{"environment.K": "v"}, nil); err == nil {
+			t.Errorf("%s: ConfigUpdate() on an unparseable config = nil, want error", tc.name)
+		}
+		if _, err := os.Stat(editPath); !os.IsNotExist(err) {
+			t.Errorf("%s: config edit ran on an unparseable config: %v", tc.name, err)
+		}
+		for _, c := range incusCalls(t, logPath) {
+			if strings.Contains(c, "config edit") {
+				t.Errorf("%s: unexpected write: %q", tc.name, c)
+			}
+		}
+	}
+}
+
+// freshConfigYAML is a one-key instance config whose volatile.idmap.base is
+// base.
+func freshConfigYAML(base string) string {
+	return "architecture: x86_64\nconfig:\n  volatile.idmap.base: \"" + base +
+		"\"\ndevices: {}\nephemeral: false\nprofiles:\n- default\nstateful: false\ndescription: \"\"\n"
+}
+
+// The read that feeds the PUT must be the container's current config: a cached
+// one would write an outdated volatile.* back over Incus's value.
+func TestConfigUpdate_ReadsFreshNotCached(t *testing.T) {
+	_, cfgPath, editPath := fakeConfigShowPut(t, "cu-fresh", freshConfigYAML("0"))
+	if _, err := ConfigGet(context.Background(), "cu-fresh", "volatile.idmap.base"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(freshConfigYAML("1000")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ConfigUpdate(context.Background(), "cu-fresh", map[string]string{"limits.memory": "2GiB"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(editPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `volatile.idmap.base: "1000"`) {
+		t.Errorf("the PUT wrote back a stale config:\n%s", body)
+	}
+}
+
+// A plan that only removes keys still writes once, and the PUT leaves those
+// keys out: the case of a lock turned off or a profile that sets no tool env.
+func TestConfigUpdate_UnsetOnlyRemovesKeys(t *testing.T) {
+	logPath, _, editPath := fakeConfigShowPut(t, "cu-unset", instanceConfigSample)
+
+	changed, err := ConfigUpdate(context.Background(), "cu-unset", nil,
+		[]string{"environment.STALE_KEY", "limits.memory"})
+	if err != nil || !changed {
+		t.Fatalf("ConfigUpdate() = %v, %v, want true, nil", changed, err)
+	}
+	body, err := os.ReadFile(editPath)
+	if err != nil {
+		t.Fatalf("no config edit was written: %v", err)
+	}
+	for _, gone := range []string{"environment.STALE_KEY", "limits.memory"} {
+		if strings.Contains(string(body), gone) {
+			t.Errorf("%s still in the PUT:\n%s", gone, body)
+		}
+	}
+	if !strings.Contains(string(body), `volatile.idmap.base: "0"`) {
+		t.Errorf("untouched key lost:\n%s", body)
+	}
+	edits := 0
+	for _, c := range incusCalls(t, logPath) {
+		if strings.Contains(c, "config edit") {
+			edits++
+		}
+	}
+	if edits != 1 {
+		t.Errorf("config edit ran %d times, want 1", edits)
 	}
 }

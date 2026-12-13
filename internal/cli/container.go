@@ -290,6 +290,10 @@ var containerDeleteCmd = &cobra.Command{
 
 		mgr := container.NewManager(name)
 
+		if container.DeleteProtected(cmd.Context(), name) {
+			return errors.New(container.DeleteProtectedRefusal(name))
+		}
+
 		// Get container IP BEFORE deleting (needed for nft cleanup)
 		_, containerIP, _ := stateAndFirewallIP(mgr)
 
@@ -321,6 +325,10 @@ Examples:
 
   # Run as specific user with env vars
   coi container exec my-container --user 1000 --env FOO=bar --cwd /workspace -- npm test
+
+  # Pass API_TOKEN from coi's own environment (the value stays off every
+  # command line)
+  coi container exec my-container --env API_TOKEN -- ./deploy.sh
 
   # Allocate a PTY for interactive sessions (required for tmux, shells, etc.)
   coi container exec my-container -t -- bash
@@ -370,14 +378,7 @@ Examples:
 				cwd = mgr.GetWorkspacePath()
 			}
 
-			// Parse env vars
-			env := make(map[string]string)
-			for _, e := range envVars {
-				parts := strings.SplitN(e, "=", 2)
-				if len(parts) == 2 {
-					env[parts[0]] = parts[1]
-				}
-			}
+			env := parseExecEnv(envVars)
 
 			opts := container.ExecCommandOptions{
 				Cwd: cwd,
@@ -425,14 +426,7 @@ Examples:
 			cwd = mgr.GetWorkspacePath()
 		}
 
-		// Parse env vars
-		env := make(map[string]string)
-		for _, e := range envVars {
-			parts := strings.SplitN(e, "=", 2)
-			if len(parts) == 2 {
-				env[parts[0]] = parts[1]
-			}
-		}
+		env := parseExecEnv(envVars)
 
 		opts := container.ExecCommandOptions{
 			Cwd:         cwd,
@@ -454,6 +448,21 @@ Examples:
 
 		return nil
 	},
+}
+
+// parseExecEnv parses coi container exec's --env entries: KEY=VALUE, or a
+// bare KEY, which takes the value from coi's own environment (skipped when
+// unset), so a caller can keep the value off every command line.
+func parseExecEnv(entries []string) map[string]string {
+	env := make(map[string]string)
+	for _, e := range entries {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			env[k] = v
+		} else if v, ok := os.LookupEnv(e); ok {
+			env[e] = v
+		}
+	}
+	return env
 }
 
 // containerExistsCmd checks if a container exists
@@ -544,6 +553,7 @@ Examples:
 
   # List containers in JSON format
   coi container list --format=json`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		format, _ := cmd.Flags().GetString("format")
 		applyJSONFormatAlias(cmd, &format)
@@ -649,7 +659,7 @@ func init() {
 	// Add flags to exec command
 	containerExecCmd.Flags().Int("user", 0, "User ID to run as")
 	containerExecCmd.Flags().Int("group", 0, "Group ID to run as")
-	containerExecCmd.Flags().StringArray("env", []string{}, "Environment variable (KEY=VALUE)")
+	containerExecCmd.Flags().StringArray("env", []string{}, "Environment variable (KEY=VALUE, or KEY to pass coi's own value)")
 	containerExecCmd.Flags().String("cwd", "", "Working directory (auto-detects from container if not set)")
 	containerExecCmd.Flags().Bool("capture", false, "Capture output as JSON")
 	containerExecCmd.Flags().String("format", "json", "Output format when using --capture: json or raw")
@@ -672,6 +682,8 @@ func init() {
 	containerCmd.AddCommand(containerStartCmd)
 	containerCmd.AddCommand(containerStopCmd)
 	containerCmd.AddCommand(containerDeleteCmd)
+	containerCmd.AddCommand(containerProtectCmd)
+	containerCmd.AddCommand(containerUnprotectCmd)
 	containerCmd.AddCommand(containerExecCmd)
 	containerCmd.AddCommand(containerExistsCmd)
 	containerCmd.AddCommand(containerRunningCmd)

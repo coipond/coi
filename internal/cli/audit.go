@@ -52,6 +52,7 @@ Examples:
   coi audit coi-abc-1                 # Specific container, dump host-side log
   coi audit coi-abc-1 --follow        # Live in-container collector, JSONL on stdout
   coi audit --file ./session.jsonl    # Read from an arbitrary JSONL file`,
+	Args: usageArgs(cobra.MaximumNArgs(1)),
 	RunE: runAudit,
 }
 

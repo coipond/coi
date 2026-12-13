@@ -166,7 +166,7 @@ def test_tool_spec_command_and_prompt_staging(coi_binary, workspace_dir, cleanup
 
 def test_tool_spec_system_prompt_staging(coi_binary, workspace_dir, cleanup_containers):
     """--system-prompt-file stages a .sys file and Claude references it via
-    --append-system-prompt "$(cat …)" in the printed command."""
+    --append-system-prompt-file in the printed command."""
     _write_config(workspace_dir)
     prompt_file = os.path.join(workspace_dir, "p.txt")
     with open(prompt_file, "w") as f:
@@ -182,8 +182,8 @@ def test_tool_spec_system_prompt_staging(coi_binary, workspace_dir, cleanup_cont
             coi_binary, container, workspace_dir, sid, prompt_file, system_prompt_file=sys_file
         )
         joined = " ".join(spec["command"])
-        assert "--append-system-prompt" in joined, spec["command"]
-        assert f'"$(cat /home/code/.coi/runs/{sid}.sys)"' in joined, spec["command"]
+        sys_flag = f"--append-system-prompt-file /home/code/.coi/runs/{sid}.sys"
+        assert sys_flag in joined, spec["command"]
         assert "terse assistant" in _cat_in_container(container, f"/home/code/.coi/runs/{sid}.sys")
     finally:
         _teardown(coi_binary, child, container)

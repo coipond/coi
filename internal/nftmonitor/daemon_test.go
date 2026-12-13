@@ -20,6 +20,77 @@ import (
 	"github.com/coipond/coi/internal/monitor"
 )
 
+// The nft monitor bounds its audit log the same way the security monitor
+// does: aged entries go when the daemon's audit log starts, and the daily
+// pass keeps a long-running container's log bounded.
+func TestStartAuditLogPrunesAgedEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := startAuditLog(t.Context(), Config{AuditLogPath: path, AuditLogRetentionDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(path)
+		if len(data) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the nft monitor did not prune the aged audit entry at start")
+}
+
+// The audit pruner must stop with the daemon: StartDaemon binds it to the
+// daemon's context, so Stop, or a start that fails after the log opened,
+// ends it. A pruner bound to the caller's context would outlive the daemon
+// and keep pruning a closed log whose lock is released.
+func TestStartDaemonBindsAuditPrunerToDaemonContext(t *testing.T) {
+	orig := startPruning
+	defer func() { startPruning = orig }()
+
+	var mu sync.Mutex
+	var prunerCtx context.Context
+	startPruning = func(ctx context.Context, a *monitor.AuditLog, cfg Config) {
+		mu.Lock()
+		defer mu.Unlock()
+		prunerCtx = ctx
+	}
+
+	cfg := Config{
+		ContainerName:         "coi-test-1",
+		AuditLogPath:          filepath.Join(t.TempDir(), "c1-nft.jsonl"),
+		AuditLogRetentionDays: 30,
+	}
+	// Without nftables or the journal StartDaemon fails after the audit log
+	// opened; on a full host it succeeds and Stop ends the daemon. Either
+	// way the daemon's context must be over when StartDaemon returns.
+	if d, err := StartDaemon(context.Background(), cfg); err == nil {
+		if err := d.Stop(); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	}
+
+	mu.Lock()
+	got := prunerCtx
+	mu.Unlock()
+	if got == nil {
+		t.Fatal("StartDaemon never started the audit pruner")
+	}
+	select {
+	case <-got.Done():
+	default:
+		t.Fatal("the audit pruner's context outlived the daemon: StartDaemon must bind it to the daemon's context")
+	}
+}
+
 // TestDaemonErrorsRouteToOnError verifies that daemon errors are routed
 // through the OnError callback rather than printed directly to stdout via
 // fmt.Printf. Direct stdout writes corrupt the TUI.

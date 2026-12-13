@@ -15,6 +15,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/monitor"
@@ -96,13 +97,9 @@ func lockSupervisor(lockPath string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := flock.TryLock(lockPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, flock.ErrBusy) {
 			return nil, nil
 		}
 		return nil, err
@@ -157,6 +154,27 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	_ = cmd.Process.Release()
 	log.Printf("[supervisor] started for %s", state.ContainerName)
 	return false, nil
+}
+
+// waitSupervisorExit waits up to timeout for the container's supervisor to
+// release its lock. It reports false when it still holds it.
+func waitSupervisorExit(containerName string, timeout time.Duration) bool {
+	_, lockPath, err := supervisorPaths(containerName)
+	if err != nil {
+		return false
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		held, err := lockSupervisor(lockPath)
+		if err == nil && held != nil {
+			_ = held.Close()
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // supervisorNotice is the line coi shell prints once the session supervisor
@@ -250,6 +268,11 @@ func runSupervisor(statePath string) error {
 		tm := limits.NewTimeoutMonitor(ctx, state.ContainerName, d,
 			config.BoolVal(state.Runtime.AutoStop), config.BoolVal(state.Runtime.StopGraceful),
 			state.Incus.Project, log)
+		if wait, maxWait, err := state.Runtime.StopIdleWaits(); err != nil {
+			log.Errorf("[supervisor] %v; max_duration stops without waiting for an idle session", err)
+		} else if wait > 0 {
+			tm.SetIdleWait(wait, maxWait, newTmuxIdleWatcher(state.ContainerName))
+		}
 		tm.Start()
 		defer tm.Stop()
 	}

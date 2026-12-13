@@ -43,6 +43,9 @@ type shellState struct {
 	// After start-monitoring
 	monitorDaemon monitor.MonitorDaemon
 	nftDaemon     nftmonitor.NFTMonitorDaemon
+
+	// After run-tool
+	restartAtMaxDuration bool
 }
 
 // resolveWorkspacePhase resolves the absolute workspace path from --workspace
@@ -119,7 +122,12 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 			// profile) may set [container] persistent — PersistentPreRunE
 			// computed a.persistent before they ran, so recompute it here.
 			// Resume metadata (configureSessionPhase) still overrides later.
-			a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+			a.persistent = a.cfg.Container.IsPersistentEnabled()
+			// The overlays and the profile re-apply finalized the effective
+			// [container]; validate it as Load does for its own merges.
+			if err := a.cfg.ValidateContainer(); err != nil {
+				return nil, &config.ConfigError{Err: err}
+			}
 
 			s.absWorkspace = absWorkspace
 			return nil, nil
@@ -197,7 +205,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				// --persistent flag removed, config is the only lever;
 				// unconditional metadata would make ephemeral-ness sticky
 				// forever, re-recorded into metadata on every resume).
-				a.persistent = resumePersistence(a.cfg.Container.Persistent, metadata.Persistent)
+				a.persistent = resumePersistence(a.cfg.Container, metadata.Persistent)
 				if notice := resumePersistenceNotice(a.persistent, metadata.Persistent); notice != "" {
 					fmt.Fprintln(os.Stderr, notice)
 				}
@@ -319,7 +327,9 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				Image:                 img,
 				StoragePool:           a.cfg.Container.StoragePool,
 				Persistent:            a.persistent,
+				DeleteProtection:      a.cfg.Container.IsDeleteProtectionEnabled(),
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
+				Skills:                a.cfg.Tool.Skills,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
@@ -376,10 +386,14 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 	}
 }
 
+// setupSession is session.Setup; tests replace it.
+var setupSession = session.Setup
+
 // setupContainerPhase checks the alias for a conflict, calls session.Setup,
-// saves early metadata for coi list, and registers the alias in the global
-// registry. Its teardown calls session.Cleanup so the container and session
-// data are handled correctly on all exit paths.
+// registers the alias in the global registry, and saves early metadata for coi
+// list. An alias conflict found after Setup undoes the container start, so the
+// launch does not stay behind. Its teardown calls session.Cleanup so the
+// container and session data are handled correctly on all exit paths.
 func (a *App) setupContainerPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "setup-container",
@@ -388,18 +402,25 @@ func (a *App) setupContainerPhase(s *shellState) session.Phase {
 				return nil, err
 			}
 			fmt.Fprintf(os.Stderr, "Setting up session %s...\n", s.sessionID)
-			result, err := session.Setup(ctx, s.setupOpts)
+			result, err := setupSession(ctx, s.setupOpts)
 			if err != nil {
 				return nil, fmt.Errorf("failed to setup session: %w", err)
 			}
 			s.result = result
 
-			if err := a.saveEarlyMetadata(ctx, s); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
+			// Another launch can register the alias while this one sets up.
+			// Undo the start: a failing phase returns no teardown, so nothing
+			// else would remove the container or its immutable flags.
+			if err := a.registerShellAlias(s.absWorkspace); err != nil {
+				if s.result.Undo != nil {
+					s.result.Undo()
+				}
+				return nil, err
 			}
 
-			if err := a.registerShellAlias(s.absWorkspace); err != nil {
-				return nil, err
+			// After the alias: a launch that fails above leaves no metadata.
+			if err := a.saveEarlyMetadata(ctx, s); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: Failed to save early metadata: %v\n", err)
 			}
 
 			teardown := func() {
@@ -554,7 +575,7 @@ func (a *App) autoAllocateSlot(workspace, reuseFormat string) (int, error) {
 // [container] persistent in config it prefers a stopped container marked
 // persistent (persisted=true); an explicit value wins, as on resume.
 func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err error) {
-	if a.cfg.Container.Persistent == nil {
+	if a.cfg.Container.Persistent == nil && !a.cfg.Container.IsDeleteProtectionEnabled() {
 		return session.AllocateSlotPreferPersisted(workspace, a.sessionName(), session.MaxSlots)
 	}
 	slot, err = session.AllocateSlot(workspace, a.sessionName(), session.MaxSlots)
@@ -575,11 +596,15 @@ func (a *App) inheritPersistedContainer(containerName string) {
 
 // resumePersistence decides a resumed session's persistence: an explicitly
 // configured [container] persistent (non-nil pointer — the embedded default
-// leaves it unset) wins so users can convert a session's mode; otherwise the
-// session metadata (how the session was actually created) is inherited.
-func resumePersistence(cfgPersistent *bool, metadataPersistent bool) bool {
-	if cfgPersistent != nil {
-		return *cfgPersistent
+// leaves it unset) wins so users can convert a session's mode;
+// delete_protection implies persistent when persistent is unset; otherwise
+// the session metadata (how the session was actually created) is inherited.
+func resumePersistence(cfg config.ContainerConfig, metadataPersistent bool) bool {
+	if cfg.Persistent != nil {
+		return *cfg.Persistent
+	}
+	if cfg.IsDeleteProtectionEnabled() {
+		return true
 	}
 	return metadataPersistent
 }
@@ -603,7 +628,7 @@ func resumePersistenceNotice(persistent, metadataPersistent bool) string {
 func (a *App) runToolPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "run-tool",
-		RunFn: func(_ context.Context) (session.Teardown, error) {
+		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			// Resolve the env once, before the report: env_commands run here, so
 			// the report names what was actually minted, and the tool gets the
 			// same env.
@@ -631,7 +656,7 @@ func (a *App) runToolPhase(s *shellState) session.Phase {
 					return nil, err
 				}
 			} else {
-				if tl, err = a.prepareTmux(s.result, containerEnv, userPtr, s.sessionID, useResumeFlag, restoreOnly, s.sessionsDir, s.resumeID, s.toolInstance); err != nil {
+				if tl, err = a.prepareTmux(s.result, containerEnv, userPtr, s.sessionID, useResumeFlag, restoreOnly, !background, s.sessionsDir, s.resumeID, s.toolInstance); err != nil {
 					return nil, err
 				}
 				if tl.existing {
@@ -677,6 +702,7 @@ func (a *App) runToolPhase(s *shellState) session.Phase {
 				fmt.Fprintf(os.Stderr, "\n")
 				runErr = runDirect(s.result, dl)
 			}
+			s.restartAtMaxDuration = stoppedForRestart(ctx, s)
 
 			// Normalise expected exit conditions so the pipeline doesn't log
 			// a spurious error and the teardown (cleanup) still runs.
@@ -814,7 +840,7 @@ func (a *App) resolveResumeAndProfile(cmd *cobra.Command, sessionsDir, absWorksp
 	} else if applied {
 		// The profile may set [container] persistent; on resume the caller's
 		// metadata reconciliation still overrides via resumePersistence.
-		a.persistent = config.BoolVal(a.cfg.Container.Persistent)
+		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
 	return resumeID, metadata, nil
 }

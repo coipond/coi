@@ -134,3 +134,65 @@ func TestRunPromptPhase_MaxDurationBeforeAgentExitCode(t *testing.T) {
 		})
 	}
 }
+
+// coi run's env (baseline, forward_env, env_commands) reaches the command but
+// no value is on any incus argv, and the staged env file is gone afterwards.
+func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
+	const fwdSecret, minted = "fwd-s3cret value", "minted-t0ken"
+	t.Setenv("COI_TEST_FWD", fwdSecret)
+	out := filepath.Join(t.TempDir(), "out")
+	// The fake runs the command on the host: drop coi's own copy first.
+	logPath := fakeIncusCases(t, "c1", "", "", `  *"file push "*) for a; do :; done; cat > "/${a#*/}" ;;
+  *" exec "*) while [ "$1" != "--" ]; do shift; done; shift; exec env -u COI_TEST_FWD "$@" ;;
+`)
+	cfg := config.GetDefaultConfig()
+	cfg.Defaults.ForwardEnv = []string{"COI_TEST_FWD"}
+	cfg.Defaults.EnvCommands = map[string]string{"COI_TEST_TOKEN": "printf " + minted}
+	a := &App{cfg: cfg}
+	s := &runState{containerName: "c1", containerWorkspace: "/workspace", tz: "Europe/Warsaw"}
+
+	var err error
+	captureOutput(t, &os.Stderr, func() {
+		_, err = a.runCommandPhase([]string{"sh", "-c", `printf '%s|%s|%s|%s' "$COI_TEST_FWD" "$COI_TEST_TOKEN" "$TZ" "$USER" > ` + container.ShellQuote(out)}, s).Run(t.Context())
+	})
+	if err != nil {
+		t.Fatalf("run-command: %v", err)
+	}
+	readFile := func(p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got, want := readFile(out), fwdSecret+"|"+minted+"|Europe/Warsaw|"+container.CodeUser; got != want {
+		t.Errorf("command env = %q, want %q", got, want)
+	}
+	log := readFile(logPath)
+	for _, v := range []string{fwdSecret, minted, "--env"} {
+		if strings.Contains(log, v) {
+			t.Errorf("%q on the incus argv:\n%s", v, log)
+		}
+	}
+	execs, pushes := 0, 0
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, " file push --uid 1000 --gid 1000 --mode 0600 - c1/tmp/coi-env-") {
+			pushes++
+		}
+		if strings.Contains(line, " exec c1 ") {
+			execs++
+			if !strings.Contains(line, " --user ") {
+				t.Errorf("exec not run as the code user: %s", line)
+			}
+		}
+		if i := strings.LastIndex(line, " sh /"); i >= 0 && strings.Contains(line, `rm -f -- "$1"`) {
+			staged := strings.Fields(line[i+4:])[0]
+			if _, err := os.Stat(staged); !os.IsNotExist(err) {
+				t.Errorf("staged env file %s left behind (err %v)", staged, err)
+			}
+		}
+	}
+	if execs != 1 || pushes != 1 {
+		t.Errorf("incus execs = %d, env pushes as the code user = %d, want 1 each:\n%s", execs, pushes, log)
+	}
+}

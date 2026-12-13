@@ -743,13 +743,10 @@ def child_output(child):
     return ""
 
 
-def exit_tool_to_bash(child, timeout=30):
-    """Send `exit` to the tool, then poll until the pane's bash runs a command:
-    the echoed input holds "4100+23", only bash prints 4123 (the dummy echoes
-    input back). Return whether bash answered before the deadline."""
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
+def wait_for_bash_ready(child, timeout=30):
+    """Poll until the pane's bash runs a command: the echoed input holds
+    "4100+23", only bash prints 4123 (the dummy echoes input back). Return
+    whether bash answered before the deadline."""
     deadline = time.monotonic() + timeout
     with with_live_screen(child) as monitor:
         while time.monotonic() < deadline:
@@ -759,6 +756,13 @@ def exit_tool_to_bash(child, timeout=30):
             if wait_for_text_in_monitor(monitor, "4123", timeout=3):
                 return True
     return False
+
+
+def exit_tool_to_bash(child, timeout=30):
+    """Send `exit` to the tool, then wait_for_bash_ready. Return whether bash
+    answered before the deadline."""
+    exit_cli_to_bash(child)
+    return wait_for_bash_ready(child, timeout=timeout)
 
 
 def leave_session(child, command, timeout=60, require_exit=False):
@@ -815,8 +819,12 @@ def poweroff_and_wait(child, coi_binary, container_name, timeout=60):
 def kill_coi_and_stop_container(child, container_name, timeout=60):
     """SIGKILL the coi process of child and force-stop its container, so the
     container is left Stopped with its session data unsaved (as after a host
-    reboot or a killed coi). Return whether it reached STOPPED in timeout."""
-    os.kill(child.pid, signal.SIGKILL)
+    reboot or a killed coi). Return whether it reached STOPPED in timeout.
+    A coi that already exited is fine: the container is still stopped."""
+    try:
+        os.kill(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     try:
         child.expect(EOF, timeout=30)
     except TIMEOUT:
@@ -1007,7 +1015,7 @@ def wait_for_text(child, text, timeout=30):
         return True
     except TIMEOUT:
         raise TimeoutError(
-            f"Timeout waiting for text: {text}\nOutput:\n{child.logfile_read.get_output()}"
+            f"Timeout waiting for text: {text}\nOutput:\n{child_output(child)}"
         ) from None
 
 
@@ -1021,7 +1029,7 @@ def expect_pattern(child, pattern, timeout=30):
         return child.match.group(0)
     except TIMEOUT:
         raise TimeoutError(
-            f"Timeout waiting for pattern: {pattern}\nOutput:\n{child.logfile_read.get_output()}"
+            f"Timeout waiting for pattern: {pattern}\nOutput:\n{child_output(child)}"
         ) from None
 
 
@@ -1840,13 +1848,17 @@ def session_for_container(sessions_dir, container_name):
     return None
 
 
-def saved_sessions(sessions_dir, workspace_dir):
+def saved_sessions(sessions_dir, workspace_dir, match_realpath=False):
     """Map of saved session id to metadata for the sessions in sessions_dir
-    whose metadata names workspace_dir."""
+    whose metadata names workspace_dir. With match_realpath, also match
+    sessions whose metadata names the realpath of workspace_dir."""
+    wanted = {workspace_dir}
+    if match_realpath:
+        wanted.add(os.path.realpath(workspace_dir))
     sessions = {}
     for metadata_path in Path(sessions_dir).glob("*/metadata.json"):
         metadata = json.loads(metadata_path.read_text())
-        if metadata.get("workspace") == workspace_dir:
+        if metadata.get("workspace") in wanted:
             sessions[metadata_path.parent.name] = metadata
     return sessions
 
@@ -2143,12 +2155,20 @@ def make_workspace_writable(workspace_dir):
     subprocess.run(["chmod", "-R", "a+rwX", workspace_dir], check=True, capture_output=True)
 
 
+def has_read_only_error(output):
+    """True when output carries the error of a write to a read-only path.
+
+    Whitespace is stripped from the compared text: a monitor display wraps
+    long error lines mid-message and splits these strings.
+    """
+    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
+    flat = "".join(output.lower().split())
+    return any(m in flat for m in ("read-onlyfilesystem", "operationnotpermitted"))
+
+
 def assert_read_only_error(output, what):
     """Assert that output carries the error of a write to a read-only path."""
-    # EPERM: coi also sets the host immutable bit where allowed (CI), checked first
-    assert any(m in output.lower() for m in ("read-only file system", "operation not permitted")), (
-        f"{what}: expected read-only error, got: {output}"
-    )
+    assert has_read_only_error(output), f"{what}: expected read-only error, got: {output}"
 
 
 def foreign_container_state(names):
@@ -2242,7 +2262,7 @@ def kill_workspace_containers(coi_binary, workspace_dir, env):
 
 
 def launch_container(coi_binary, container_name, image="coi-default"):
-    """`coi container launch <image> <name>`; assert it succeeds."""
+    """`coi container launch <image> <name>`; assert it succeeds and the guest is ready."""
     result = subprocess.run(
         [coi_binary, "container", "launch", image, container_name],
         capture_output=True,
@@ -2250,7 +2270,9 @@ def launch_container(coi_binary, container_name, image="coi-default"):
         timeout=120,
     )
     assert result.returncode == 0, f"Launch should succeed. stderr: {result.stderr}"
-    time.sleep(3)
+    assert wait_for_container_started(coi_binary, container_name), (
+        f"Container {container_name} did not become ready to accept exec"
+    )
 
 
 def run_audit(coi_binary, *args, cwd=None, timeout=60):
@@ -2506,6 +2528,14 @@ def sudo_run(*argv, check=True, input=None, timeout=30):
     return r
 
 
+def sudo_ok(*argv):
+    """True if `sudo -n <argv>` exits 0; False on failure, timeout, or missing sudo."""
+    try:
+        return sudo_run(*argv, check=False, timeout=10).returncode == 0
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False
+
+
 def read_root_file(path):
     """Return the bytes of a root-owned file, or None if it doesn't exist."""
     r = subprocess.run(["sudo", "-n", "cat", path], capture_output=True)
@@ -2679,3 +2709,36 @@ NO_SUDO_PROBE_MARKERS = (
     "CRONTAB_DENIED",
     "CRONTAB_LINES=0",
 )
+
+
+def type_keys_until(child, container_name, until, interval=3):
+    """Type a key and erase it every interval seconds until the monotonic time
+    until, asserting the container keeps running meanwhile: user input into
+    the tool's tmux session (for [limits.runtime] stop_idle_wait)."""
+    while time.monotonic() < until:
+        send_keys(child, "x")
+        time.sleep(0.2)
+        send_keys(child, "\x7f")
+        assert incus_status(container_name) == "RUNNING", (
+            "the container was stopped while the user was typing"
+        )
+        time.sleep(interval)
+
+
+def write_idle_wait_config(
+    workspace_dir, max_duration, idle_wait, idle_max_wait="5m", persistent=False, restart=True
+):
+    """Write a workspace .coi/config.toml with a max_duration and the
+    stop_idle_wait settings."""
+    (Path(workspace_dir) / ".coi").mkdir(exist_ok=True)
+    container = "[container]\npersistent = true\n" if persistent else ""
+    (Path(workspace_dir) / ".coi" / "config.toml").write_text(
+        f"""
+{container}
+[limits.runtime]
+max_duration = "{max_duration}"
+restart_on_max_duration = {"true" if restart else "false"}
+stop_idle_wait = "{idle_wait}"
+stop_idle_max_wait = "{idle_max_wait}"
+"""
+    )

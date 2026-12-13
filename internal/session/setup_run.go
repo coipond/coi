@@ -68,6 +68,8 @@ func SeedToolConfigForRun(ctx context.Context, result *SetupResult, opts SetupOp
 		opts.Logger(fmt.Sprintf("Tool %s uses ENV-based auth, skipping config setup", opts.Tool.Name()))
 	}
 
+	installSkills(result.Manager, result.HomeDir, opts.Tool, opts.Skills, opts.Logger)
+
 	// 11.1 Persist the tool's resolved model/effort as container-level env so the
 	// launch exec inherits it.
 	applyToolContainerEnv(ctx, result.ContainerName, result.ContainerWorkspacePath, opts.Tool, opts.Logger)

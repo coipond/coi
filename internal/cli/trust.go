@@ -32,12 +32,14 @@ again. Changing unrelated settings (base image, network mode, ...) does not.
 For CI/automation, set ` + session.TrustEnvVar + `=1 to bypass the gate. A config
 referenced via $COI_CONFIG is trusted, so don't point $COI_CONFIG at an
 untrusted repo's own .coi/config.toml.`,
+	Args: usageArgs(cobra.NoArgs),
 	RunE: app.runTrust,
 }
 
 var untrustCmd = &cobra.Command{
 	Use:   "untrust",
 	Short: "Revoke a trust approval previously granted with 'coi trust'",
+	Args:  usageArgs(cobra.NoArgs),
 	RunE:  app.runUntrust,
 }
 

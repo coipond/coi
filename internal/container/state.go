@@ -12,6 +12,10 @@ import (
 type InstanceState struct {
 	Exists  bool
 	Running bool
+	// Frozen is the paused state (coi freeze / the monitor's persistent-path
+	// pause): not Running, but its processes are only suspended, so a stop is
+	// still needed to end them.
+	Frozen bool
 	// IPv4 is eth0's address; empty when the container is stopped or has no
 	// DHCP lease yet.
 	IPv4 string
@@ -41,7 +45,7 @@ func parseInstanceStateCSV(output, containerName string) (InstanceState, error) 
 		if len(rec) < 2 || rec[0] != containerName {
 			continue
 		}
-		state := InstanceState{Exists: true, Running: StatusIsRunning(rec[1])}
+		state := InstanceState{Exists: true, Running: StatusIsRunning(rec[1]), Frozen: StatusIsFrozen(rec[1])}
 		if len(rec) > 2 {
 			state.IPv4 = eth0Address(rec[2])
 		}

@@ -8,10 +8,11 @@ import subprocess
 from pathlib import Path
 
 from support.helpers import (
-    make_workspace_writable as _make_workspace_writable,
+    assert_read_only_error,
+    write_trusted_coi_config,
 )
 from support.helpers import (
-    write_trusted_coi_config,
+    make_workspace_writable as _make_workspace_writable,
 )
 
 
@@ -562,12 +563,7 @@ def test_git_hooks_chmod_fails(coi_binary, workspace_dir, cleanup_containers):
     # Should fail (can't change permissions on read-only mount)
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert (
-        "read-only" in combined.lower()
-        or "read only" in combined.lower()
-        or "operation not permitted" in combined.lower()
-        or "permission denied" in combined.lower()
-    ), f"Expected permission error, got: {combined}"
+    assert_read_only_error(combined, "chmod /workspace/.git/hooks")
 
 
 def test_git_hooks_symlink_attack_fails(coi_binary, workspace_dir, cleanup_containers):

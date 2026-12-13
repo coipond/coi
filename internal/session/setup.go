@@ -79,9 +79,11 @@ type SetupOptions struct {
 	WorkspacePath         string
 	SessionName           string // [container] session_name: keys the session identity instead of the workspace path when set
 	Image                 string
-	StoragePool           string // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
-	Persistent            bool   // Keep container between sessions (don't delete on cleanup)
-	FreshToolMemory       bool   // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	StoragePool           string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
+	Persistent            bool     // Keep container between sessions (don't delete on cleanup)
+	DeleteProtection      bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
+	FreshToolMemory       bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	Skills                []string // [tool] skills: host skill folders copied into the tool's skills dir
 	ResumeFromID          string
 	Slot                  int
 	MountConfig           *MountConfig              // Multi-mount support
@@ -130,6 +132,11 @@ type SetupResult struct {
 	Timezone               string            // Resolved timezone applied to the container (empty = UTC)
 	HasImmutableProtection bool              // True if host-side immutable attribute was applied to protected paths
 	Grants                 *Grants           // Effective reach of the session, for the startup report
+	// Undo reverses this Setup's container start: it removes a created
+	// container, stops a restarted or persistent one, and clears the
+	// host-side immutable flags. A caller step that fails after Setup
+	// returned runs it so the launch does not stay behind.
+	Undo Teardown
 	// applied is the container's applied config, read at the end of setup
 	// (nil if unreadable); the context files and the grants report use it.
 	applied *container.AppliedState
@@ -186,7 +193,7 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 
 	st := &setupState{opts: opts, result: &SetupResult{nestedGitScan: startSetupNestedGitScan(opts)}}
 
-	if err := runSetupPipeline(ctx, st.phases()); err != nil {
+	if err := runSetupPipeline(ctx, st.phases(), st.result); err != nil {
 		// Pipeline.Run annotates a failing phase's error as "<phase>: %w". Setup's
 		// phases already return user-facing, actionable messages (e.g. "image 'X'
 		// not found - run 'coi build' first"), so strip that one layer of phase
@@ -238,8 +245,7 @@ func ConfigureDockerDaemon(mgr container.ContainerExecution, logFn func(string))
 
 // shellEscape single-quotes a string for safe interpolation in a shell command.
 func shellEscape(s string) string {
-	escaped := strings.ReplaceAll(s, "'", "'\"'\"'")
-	return "'" + escaped + "'"
+	return container.ShellQuote(s)
 }
 
 // ErrNotReady is the sentinel wrapped by WaitForReady's timeout error, so
@@ -659,6 +665,11 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 	args = append(args, "-c", container.ManagedConfigKey+"=true",
 		"-c", container.ImageAliasConfigKey+"="+image,
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
+	if opts.DeleteProtection {
+		args = append(args,
+			"-c", container.IncusDeleteProtectionConfigKey+"=true",
+			"-c", DeleteProtectionConfigKey+"=true")
+	}
 	if opts.WorkspacePath != "" {
 		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
 	}
@@ -1161,6 +1172,7 @@ func (st *setupState) phases() []Phase {
 		phase("resume-restore", st.phaseResumeRestore),
 		phase("mounts-context-path", st.phaseMountsAndContextPath),
 		phase("setup-cli-config", st.phaseSetupCLIConfig),
+		phase("install-skills", st.phaseInstallSkills),
 		phase("apply-tool-env", st.phaseApplyToolEnv),
 		phase("setup-credentials", st.phaseSetupCredentials),
 		phase("inject-context", st.phaseInjectContext),

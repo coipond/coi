@@ -30,8 +30,12 @@ func ParseKernelVersion(str string) (*KernelVersion, error) {
 		return nil, fmt.Errorf("empty kernel version string")
 	}
 
-	// Split on "-" first to get the numeric part, then split on "."
-	numericPart := strings.SplitN(str, "-", 2)[0]
+	// Cut the release suffix ("-19-generic", or "+deb13-amd64" on Debian and
+	// "+rpt-rpi-v8" on Raspberry Pi OS) to get the numeric part, then split on "."
+	numericPart := str
+	if i := strings.IndexAny(str, "-+"); i >= 0 {
+		numericPart = str[:i]
+	}
 	parts := strings.SplitN(numericPart, ".", 4)
 	if len(parts) < 2 {
 		return nil, fmt.Errorf("invalid kernel version format: %q (expected major.minor)", str)
