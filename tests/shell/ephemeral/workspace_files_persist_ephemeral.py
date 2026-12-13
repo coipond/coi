@@ -175,17 +175,6 @@ def test_workspace_files_persist_ephemeral(coi_binary, cleanup_containers, works
             print(f"  Error listing: {e}")
         print(f"Current user: uid={os.getuid()}, gid={os.getgid()}")
 
-        # Check if incus device was actually added
-        print("\nChecking container device mounts:")
-        result = subprocess.run(
-            [coi_binary, "container", "show", container_name],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0:
-            print(f"Container config:\n{result.stdout}")
-        print("===")
-
     assert os.path.exists(file_path), (
         f"File {test_filename} should persist on host after ephemeral container deletion"
     )
