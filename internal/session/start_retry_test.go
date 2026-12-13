@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -218,22 +219,29 @@ func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
 }
 
 // A fresh container whose first start hits the address error is retried and
-// the session comes up.
+// the session comes up — on the isolated branch and on the branch where
+// isolation was never set.
 func TestCreateAndStartContainer_AddressRetry(t *testing.T) {
-	name := "addr-create"
-	cases := `  *" start ` + name + `") [ -f $d/started ] || { touch $d/started; echo '` + addressErr + `' >&2; exit 1; } ;;
+	for _, isolateFails := range []bool{false, true} {
+		name := fmt.Sprintf("addr-create-%v", isolateFails)
+		cases := `  *" start ` + name + `") [ -f $d/started ] || { touch $d/started; echo '` + addressErr + `' >&2; exit 1; } ;;
 `
-	logPath := fakeLimitsIncusCases(t, name, "", "", cases)
-	stubSlotInstances(t, nil, nil)
-	stubAddressRetry(t)
-	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
-	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
-	if err := createAndStartContainer(context.Background(), result, opts, "img", name); err != nil {
-		t.Fatalf("the retried start must succeed: %v", err)
-	}
-	b, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(b), "start "+name); n != 2 {
-		t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+		if isolateFails {
+			cases = `  *"config set "*` + name + `" security.idmap.isolated"*) exit 1 ;;
+` + cases
+		}
+		logPath := fakeLimitsIncusCases(t, name, "", "", cases)
+		stubSlotInstances(t, nil, nil)
+		stubAddressRetry(t)
+		result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+		opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+		opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+		if err := createAndStartContainer(context.Background(), result, opts, "img", name); err != nil {
+			t.Fatalf("isolateFails=%v: the retried start must succeed: %v", isolateFails, err)
+		}
+		b, _ := os.ReadFile(logPath)
+		if n := strings.Count(string(b), "start "+name); n != 2 {
+			t.Errorf("isolateFails=%v: start calls = %d, want 2 (failed start + retry)", isolateFails, n)
+		}
 	}
 }
