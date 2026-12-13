@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 // The pre-commit guard must: check HEAD's branch, reject each protected branch
@@ -86,8 +88,8 @@ func TestRenderBranchGuardScript_PrePush(t *testing.T) {
 	}
 }
 
-// Branch names are single-quoted (shellEscape), so a name carrying shell/glob
-// metacharacters can neither be mis-matched nor injected.
+// Branch names are single-quoted (container.ShellQuote), so a name carrying
+// shell/glob metacharacters can neither be mis-matched nor injected.
 func TestRenderBranchGuardScript_Injection(t *testing.T) {
 	evil := "main'; rm -rf / #"
 	s := renderBranchGuardScript("pre-commit", []string{evil})
@@ -95,8 +97,8 @@ func TestRenderBranchGuardScript_Injection(t *testing.T) {
 		t.Errorf("branch name not shell-escaped, injection possible:\n%s", s)
 	}
 	// The escaped form must appear as a quoted literal in the comparison.
-	if !strings.Contains(s, shellEscape(evil)) {
-		t.Errorf("expected shell-escaped literal %q in script:\n%s", shellEscape(evil), s)
+	if !strings.Contains(s, container.ShellQuote(evil)) {
+		t.Errorf("expected shell-escaped literal %q in script:\n%s", container.ShellQuote(evil), s)
 	}
 }
 

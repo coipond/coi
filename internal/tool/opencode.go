@@ -3,7 +3,6 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -34,7 +33,7 @@ func (c *OpencodeTool) Binary() string {
 	if c.binary != "" {
 		return c.binary
 	}
-	return "opencode"
+	return mustBuiltin("opencode").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -46,7 +45,7 @@ func (c *OpencodeTool) SetBinary(path string) {
 }
 
 // ConfigDirName returns the XDG-standard config directory for opencode.
-func (c *OpencodeTool) ConfigDirName() string { return mustBundle("opencode").ConfigDir }
+func (c *OpencodeTool) ConfigDirName() string { return mustBuiltin("opencode").ConfigDir }
 
 // SessionsDirName returns "sessions-opencode".
 func (c *OpencodeTool) SessionsDirName() string { return "sessions-opencode" }
@@ -170,12 +169,12 @@ func (c *OpencodeTool) SetAutoContextPath(path string) {
 
 // EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (c *OpencodeTool) EssentialConfigFiles() []string {
-	return mustBundle("opencode").Files
+	return mustBuiltin("opencode").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 func (c *OpencodeTool) SandboxSettingsFileName() string {
-	return mustBundle("opencode").SandboxSettingsFile
+	return mustBuiltin("opencode").SandboxSettingsFile
 }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
@@ -184,11 +183,11 @@ func (c *OpencodeTool) StateConfigFileName() string { return mustBundle("opencod
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 // Opencode needs sandbox permission bypass even without host config dir.
-func (c *OpencodeTool) AlwaysSetupConfig() bool { return mustBundle("opencode").AlwaysSetup }
+func (c *OpencodeTool) AlwaysSetupConfig() bool { return mustBuiltin("opencode").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: OpenCode loads global skills from
 // ~/.config/opencode/skills/<name>/SKILL.md.
-func (c *OpencodeTool) SkillsDir() string { return ".config/opencode/skills" }
+func (c *OpencodeTool) SkillsDir() string { return mustBuiltin("opencode").SkillsDir }
 
 // GetContainerEnv implements ToolWithContainerEnv. Opencode needs no extra env:
 // its data lives at the XDG defaults, which DataDirs backs with host mounts.
@@ -199,14 +198,5 @@ func (c *OpencodeTool) GetContainerEnv(_ string) map[string]string {
 	return map[string]string{}
 }
 
-// DataDirs implements ToolWithDataDirs. Opencode keeps its SQLite session
-// database and its snapshot git repo in the XDG data dir, and prompt history
-// and model picks in the XDG state dir. The snapshot repo tracks the whole
-// workspace, so these must stay out of it: under /workspace each snapshot
-// re-added the snapshot repo itself, growing it without bound (#929).
-func (c *OpencodeTool) DataDirs() []DataDir {
-	return []DataDir{
-		{Name: "share", HomeRelPath: filepath.Join(".local", "share", "opencode"), FromWorkspace: true},
-		{Name: "state", HomeRelPath: filepath.Join(".local", "state", "opencode"), FromWorkspace: true},
-	}
-}
+// DataDirs implements ToolWithDataDirs.
+func (c *OpencodeTool) DataDirs() []DataDir { return mustBuiltin("opencode").DataDirs }

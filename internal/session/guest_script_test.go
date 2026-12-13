@@ -36,10 +36,10 @@ func TestRenderGuestScript_RunsInBash(t *testing.T) {
 
 	tricky := "a'b\"c $(touch " + filepath.Join(dir, "pwned") + ") `x`\n\\n end\n"
 	script := renderGuestScript([]guestOp{
-		guestCmd("mkdir -p " + shellEscape(filepath.Join(dir, "new"))),
+		guestCmd("mkdir -p " + container.ShellQuote(filepath.Join(dir, "new"))),
 		guestFile(filepath.Join(dir, "new", "f"), tricky, uid, gid, "0751"),
 		guestFile(link, "replaced", uid, gid, "0644"),
-		guestCmd("ln -sf f " + shellEscape(filepath.Join(dir, "new", "g"))),
+		guestCmd("ln -sf f " + container.ShellQuote(filepath.Join(dir, "new", "g"))),
 	})
 	if out, err := exec.Command("bash", "-c", script).CombinedOutput(); err != nil {
 		t.Fatalf("script failed: %v\n%s\n--- script ---\n%s", err, out, script)
@@ -82,7 +82,7 @@ func TestRenderGuestScript_StopsOnError(t *testing.T) {
 			continue // root can chown to 0
 		}
 		_ = os.Remove(marker)
-		script := renderGuestScript([]guestOp{failing, guestCmd("touch " + shellEscape(marker))})
+		script := renderGuestScript([]guestOp{failing, guestCmd("touch " + container.ShellQuote(marker))})
 		if err := exec.Command("bash", "-c", script).Run(); err == nil {
 			t.Errorf("%s: script should fail", name)
 		}

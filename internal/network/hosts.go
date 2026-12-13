@@ -158,9 +158,9 @@ func replaceManagedHostsBlock(containerName, beginMarker, endMarker, block strin
 // copy in place. Only the first write swaps the file under a process that
 // holds it open; glibc opens it on each lookup, and systemd-resolved notices
 // the change. After a restart Incus mounts its own file again: the script (and
-// readHostsScript) first puts the copy back over it, so entries written before
-// (`coi hosts add`) survive the restart, as they do on other images. When that
-// mount fails, the copy is still the base of the rewrite.
+// readHostsScript) first puts the copy back over it, so the copy stays the
+// file the container reads and writes. When that mount fails, the copy is
+// still the base of the rewrite.
 func hostsRewriteScript(path, copyPath, beginMarker, endMarker, block string) string {
 	// Strip the previous Coi-managed block, then append a fresh one. awk is used
 	// deliberately instead of a sed '/BEGIN/,/END/d' range: a sed range deletes

@@ -252,11 +252,11 @@ func homeMkdirCmd(dir, homeDir string) string {
 // error. A dir outside homeDir gets mkdir -p.
 func HomeMkdirCmd(dir, homeDir string, owner int) string {
 	if !strings.HasPrefix(dir, homeDir+"/") {
-		return "mkdir -p " + shellEscape(dir)
+		return "mkdir -p " + container.ShellQuote(dir)
 	}
 	var dirs []string
 	for ; dir != homeDir && strings.HasPrefix(dir, homeDir+"/"); dir = filepath.Dir(dir) {
-		dirs = append([]string{shellEscape(dir)}, dirs...)
+		dirs = append([]string{container.ShellQuote(dir)}, dirs...)
 	}
 	return fmt.Sprintf(`for d in %s; do if mkdir "$d" 2>/dev/null; then chown %d:%d "$d" || exit 1; elif [ ! -d "$d" ]; then echo "cannot create $d" >&2; exit 1; fi; done`,
 		strings.Join(dirs, " "), owner, owner)
@@ -271,8 +271,8 @@ func autoContextReadCmd(destPath, homeDir string) string {
 		mkdirs = homeMkdirCmd(dir, homeDir) + " && "
 	}
 	return fmt.Sprintf("%sif [ -f %s ]; then echo %s; cat %s; else echo %s; fi",
-		mkdirs, shellEscape(destPath), autoContextExistsMarker,
-		shellEscape(destPath), autoContextMissingMarker)
+		mkdirs, container.ShellQuote(destPath), autoContextExistsMarker,
+		container.ShellQuote(destPath), autoContextMissingMarker)
 }
 
 // autoContextFileOp reads the tool's auto-load file (one exec) and returns the

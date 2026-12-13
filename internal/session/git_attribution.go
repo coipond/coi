@@ -159,12 +159,12 @@ delegate "$@"
 `
 
 // renderPostCommitRestampScript bakes the resolved identity into the re-stamp
-// hook (single source of truth — no hardcoded copy). shellEscape single-quotes
-// the values, so the assignments are injection-safe.
+// hook (single source of truth — no hardcoded copy). container.ShellQuote
+// single-quotes the values, so the assignments are injection-safe.
 func renderPostCommitRestampScript(id GitIdentity) string {
 	return gitPostCommitRestampHead +
-		"LOCK_NAME=" + shellEscape(strings.TrimSpace(id.Name)) + "\n" +
-		"LOCK_EMAIL=" + shellEscape(strings.TrimSpace(id.Email)) + "\n" +
+		"LOCK_NAME=" + container.ShellQuote(strings.TrimSpace(id.Name)) + "\n" +
+		"LOCK_EMAIL=" + container.ShellQuote(strings.TrimSpace(id.Email)) + "\n" +
 		gitPostCommitRestampBody
 }
 
@@ -327,21 +327,22 @@ const refTxHook = "reference-transaction"
 // renderBranchGuardScript bakes the protected-branch checks into a guard hook.
 // Each branch becomes its own string-equality `if` (NOT a `case` glob or a
 // shared list) so a name containing a shell/glob metacharacter can neither be
-// mis-matched nor injected — shellEscape single-quotes every value. kind is one
-// of branchGuardHooks; every kind delegates to the repo's own hook of that name.
+// mis-matched nor injected — container.ShellQuote single-quotes every
+// value. kind is one of branchGuardHooks; every kind delegates to the repo's
+// own hook of that name.
 func renderBranchGuardScript(kind string, branches []string) string {
 	var b strings.Builder
 	switch kind {
 	case refTxHook:
 		b.WriteString(gitRefTxGuardHead)
 		for _, br := range branches {
-			b.WriteString("\tif [ \"$b\" = " + shellEscape(br) + " ]; then protected=1; fi\n")
+			b.WriteString("\tif [ \"$b\" = " + container.ShellQuote(br) + " ]; then protected=1; fi\n")
 		}
 		b.WriteString(gitRefTxGuardTail)
 	case "pre-push":
 		b.WriteString(gitPrePushGuardHead)
 		for _, br := range branches {
-			b.WriteString("\tif [ \"$rb\" = " + shellEscape(br) + " ]; then\n")
+			b.WriteString("\tif [ \"$rb\" = " + container.ShellQuote(br) + " ]; then\n")
 			b.WriteString("\t\techo \"coi: refusing to push to protected branch '$rb' (git.protected_branches).\" >&2\n")
 			b.WriteString("\t\texit 1\n\tfi\n")
 		}
@@ -349,7 +350,7 @@ func renderBranchGuardScript(kind string, branches []string) string {
 	default: // pre-commit / pre-merge-commit (both guard on HEAD's branch)
 		b.WriteString(gitPreCommitGuardHead)
 		for _, br := range branches {
-			b.WriteString("if [ \"$branch\" = " + shellEscape(br) + " ]; then\n")
+			b.WriteString("if [ \"$branch\" = " + container.ShellQuote(br) + " ]; then\n")
 			b.WriteString("\techo \"coi: refusing to commit on protected branch '$branch' (git.protected_branches).\" >&2\n")
 			b.WriteString("\techo \"     Work on a feature branch first: git switch -c <name>\" >&2\n")
 			b.WriteString("\texit 1\nfi\n")
@@ -470,14 +471,14 @@ func gitHooksOps(homeDir string, id GitIdentity, stripAttribution bool, patterns
 	}
 	if setHooksPath {
 		ops = append(ops, guestCmd(fmt.Sprintf(`HOME=%s git config --global core.hooksPath %s`,
-			shellEscape(homeDir), shellEscape(GitHooksDir))))
+			container.ShellQuote(homeDir), container.ShellQuote(GitHooksDir))))
 	}
 	return ops
 }
 
 // removeHooksPathCmd is RemoveGitAttributionHookConfig's (never-failing) command.
 func removeHooksPathCmd(homeDir string) string {
-	return fmt.Sprintf(`HOME=%s git config --global --unset core.hooksPath 2>/dev/null || true`, shellEscape(homeDir))
+	return fmt.Sprintf(`HOME=%s git config --global --unset core.hooksPath 2>/dev/null || true`, container.ShellQuote(homeDir))
 }
 
 // RemoveGitAttributionHookConfig best-effort unsets core.hooksPath so a
