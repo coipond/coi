@@ -766,9 +766,12 @@ install_opencode2() {
     log "Installing opencode2..."
 
     local tool="github:anomalyco/opencode" version attempt installed=""
+    # --raw: without a TTY, mise's progress display shows a step only when a
+    # sample falls in it, so the build log can miss the checksum and
+    # attestation lines.
     for version in 2 "$OPENCODE2_FALLBACK_VERSION"; do
         for attempt in 1 2 3; do
-            if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --yes $tool@$version"; then
+            if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --raw --yes $tool@$version"; then
                 installed=1
                 break 2
             fi
@@ -798,6 +801,10 @@ if [ "${1:-}" = upgrade ]; then
     target=${2:-2}
     target=${target#v}
     case "$target" in
+        2.0 | 2.0.* | 2.1 | 2.1.*)
+            echo "opencode2 upgrade: versions before 2.2.0 have no GitHub release" >&2
+            exit 2
+            ;;
         2 | 2.*) ;;
         *)
             echo "usage: opencode2 upgrade [2.x version]" >&2
