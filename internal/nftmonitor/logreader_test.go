@@ -4,9 +4,11 @@
 package nftmonitor
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseNFTLog(t *testing.T) {
@@ -322,5 +324,195 @@ func TestDroppedEventsReporting(t *testing.T) {
 		if errors[i] != expected {
 			t.Errorf("OnError call %d: expected %q, got %q", i, expected, errors[i])
 		}
+	}
+}
+
+// startedEvents runs Start over the given journal lines and returns the
+// events it sent. The journal is closed, so Start reads only these lines.
+func startedEvents(t *testing.T, lines ...string) []*NetworkEvent {
+	t.Helper()
+
+	lr := &LogReader{
+		config:      &Config{ContainerIP: "10.47.62.50"},
+		journal:     &JournalReader{closed: true},
+		eventChan:   make(chan *NetworkEvent, 10),
+		journalChan: make(chan string, 10),
+	}
+	for _, line := range lines {
+		lr.journalChan <- line
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startDone := make(chan struct{})
+	go func() {
+		defer close(startDone)
+		_ = lr.Start(ctx)
+	}()
+
+	var events []*NetworkEvent
+	deadline := time.NewTimer(500 * time.Millisecond)
+	defer deadline.Stop()
+collect:
+	for {
+		select {
+		case event := <-lr.eventChan:
+			events = append(events, event)
+		case <-deadline.C:
+			break collect
+		}
+	}
+
+	cancel()
+	<-startDone
+	return events
+}
+
+func TestLogReaderStart_CountsPacketLoggedByEachRuleOnce(t *testing.T) {
+	// One packet logged by several rules: the kernel writes one line per
+	// matching rule, identical after the prefix.
+	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
+	const body2 = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53112 DPT=53 ID=1235 LEN=48"
+	const body3 = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=192.168.1.20 PROTO=TCP SPT=40000 DPT=80 ID=1234 LEN=40 SYN"
+	const otherContainer = "NFT_COI[10.47.62.99]: IN=incusbr0 OUT=eth0 SRC=10.47.62.99 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
+
+	tests := []struct {
+		name  string
+		lines []string
+		want  int
+	}{
+		{
+			name: "one packet logged by all three rules",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 1,
+		},
+		{
+			name: "one non-DNS packet logged by NFT_COI and one NFT_SUSPICIOUS rule",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body3,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body3,
+			},
+			want: 1,
+		},
+		{
+			name: "two identical packets",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+				"NFT_COI[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 2,
+		},
+		{
+			name: "NFT_COI rate-limited off",
+			lines: []string{
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_SUSPICIOUS[10.47.62.50]" + body,
+			},
+			want: 2,
+		},
+		{
+			name: "a lone line then a packet logged twice",
+			lines: []string{
+				"NFT_DNS[10.47.62.50]" + body,
+				"NFT_COI[10.47.62.50]" + body2,
+				"NFT_DNS[10.47.62.50]" + body2,
+			},
+			want: 2,
+		},
+		{
+			name: "another container's line between two lines of one packet",
+			lines: []string{
+				"NFT_COI[10.47.62.50]" + body,
+				otherContainer,
+				"NFT_DNS[10.47.62.50]" + body,
+			},
+			want: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			events := startedEvents(t, tt.lines...)
+			if len(events) != tt.want {
+				t.Errorf("Expected %d event(s), got %d", tt.want, len(events))
+			}
+		})
+	}
+}
+
+func TestLogReaderStart_PacketLoggedTwiceBySamePrefixCountsTwice(t *testing.T) {
+	// Two nft rules share the NFT_SUSPICIOUS prefix (private/metadata
+	// destination, suspicious TCP ports), so one such packet logs that
+	// prefix twice and reads as two packets.
+	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=192.168.1.20 PROTO=TCP SPT=40000 DPT=4444 ID=1234 LEN=40 SYN"
+	events := startedEvents(t,
+		"NFT_COI[10.47.62.50]"+body,
+		"NFT_SUSPICIOUS[10.47.62.50]"+body,
+		"NFT_SUSPICIOUS[10.47.62.50]"+body,
+	)
+	if len(events) != 2 {
+		t.Errorf("Expected 2 events (the second NFT_SUSPICIOUS line reads as a new packet), got %d", len(events))
+	}
+}
+
+func TestPacketLogDedupeMalformedLines(t *testing.T) {
+	var d packetLogDedupe
+	const body = ": SRC=10.47.62.50 DST=1.1.1.1"
+	if d.duplicate("NFT_COI[10.47.62.50]" + body) {
+		t.Fatal("the first line of a packet must not be a duplicate")
+	}
+	for _, line := range []string{
+		"kernel: random message",
+		"junk]" + body,
+		"NFT_DNS[10.47.62.50",
+		"NFT_DNS[10.47.62.50]",
+	} {
+		if d.duplicate(line) {
+			t.Errorf("malformed line %q must not count as a duplicate", line)
+		}
+	}
+	if !d.duplicate("NFT_DNS[10.47.62.50]" + body) {
+		t.Error("malformed lines must leave the state alone: same body, unseen prefix is a duplicate")
+	}
+}
+
+func TestLogReaderStart_DNSThresholdCountsPackets(t *testing.T) {
+	cfg := &Config{
+		ContainerIP:       "10.47.62.50",
+		DNSQueryThreshold: 1,
+		GatewayIP:         "10.128.178.1",
+	}
+	nd := NewNetworkDetector(cfg)
+
+	const body = ": IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=10.128.178.1 PROTO=UDP SPT=53111 DPT=53 ID=1234 LEN=48"
+	packet := []string{
+		"NFT_COI[10.47.62.50]" + body,
+		"NFT_DNS[10.47.62.50]" + body,
+		"NFT_SUSPICIOUS[10.47.62.50]" + body,
+	}
+
+	for _, event := range startedEvents(t, packet...) {
+		if threat := nd.Analyze(event); threat != nil && threat.Title == "High DNS query volume" {
+			t.Fatalf("First packet must not exceed the DNS threshold of 1, got %q", threat.Description)
+		}
+	}
+
+	alerts := 0
+	for _, event := range startedEvents(t, packet...) {
+		if threat := nd.Analyze(event); threat != nil && threat.Title == "High DNS query volume" {
+			alerts++
+		}
+	}
+	if alerts != 1 {
+		t.Errorf("Expected exactly one 'High DNS query volume' alert for the second packet, got %d", alerts)
 	}
 }
