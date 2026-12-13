@@ -251,6 +251,9 @@ func (p *boundedPull) pullDirtyDir(ctx context.Context, dirty map[string]bool, d
 	if err := os.Mkdir(local, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	if p.noteEntry(local) {
+		return fmt.Errorf("pull of %s: more than %d entries", p.base, maxPullEntries)
+	}
 	entries, err := p.children(dir)
 	if err != nil {
 		return err

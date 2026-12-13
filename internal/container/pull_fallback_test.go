@@ -705,7 +705,7 @@ func TestPullDirectoryBounded_EntryCapAllowsEqual(t *testing.T) {
 // Entries past maxPullEntries stop the pull: the entries after the cap are
 // never pulled.
 func TestPullDirectoryBounded_EntryCapStopsPull(t *testing.T) {
-	setMaxPullEntries(t, 10) // the config tree (9) plus z/f000 is over
+	setMaxPullEntries(t, 10) // the config tree (9) plus z and z/f000 is over
 	root, src := configRoot(t)
 	for i := range 100 {
 		writeFiles(t, src, fmt.Sprintf("z/f%03d", i))
@@ -726,7 +726,7 @@ func TestPullDirectoryBounded_EntryCapStopsPull(t *testing.T) {
 
 // A batch pulled again without a vanished entry counts its entries once.
 func TestPullDirectoryBounded_EntryCapCountsRepulledEntriesOnce(t *testing.T) {
-	setMaxPullEntries(t, 10) // the distinct entries the pull creates
+	setMaxPullEntries(t, 11) // the pulled dir plus its 10 distinct targets
 	root, src := configRoot(t)
 	mkfifo(t, filepath.Join(src, "fifo"))
 	writeFiles(t, src, "a1", "a2", "gone.tmp")
@@ -743,4 +743,26 @@ func TestPullDirectoryBounded_EntryCapCountsRepulledEntriesOnce(t *testing.T) {
 	if n := pulledCounts(t, pulledLog)["/home/code/.claude/a1"]; n != 2 {
 		t.Errorf("a1 pulled %d times, want 2 (the batch retried); calls %q", n, calls(t, log))
 	}
+}
+
+// Directories coi creates itself (above a skipped entry) count toward the cap:
+// a running container whose directories each hold a special file cannot make
+// the pull create more host entries than maxPullEntries.
+func TestPullDirectoryBounded_EntryCapCountsCreatedDirs(t *testing.T) {
+	setMaxPullEntries(t, 8)
+	root, src := configRoot(t)
+	for i := range 50 {
+		d := fmt.Sprintf("d%02d", i)
+		if err := os.MkdirAll(filepath.Join(src, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mkfifo(t, filepath.Join(src, d, "fifo"))
+	}
+	fakeFileIncus(t, root, true)
+
+	dest, tmp, err := pullBoundedTmp(t, 20*time.Second)
+	if err == nil || errors.Is(err, ErrPullStopped) || !strings.Contains(err.Error(), "more than 8 entries") {
+		t.Fatalf("err = %v, want the entry cap error", err)
+	}
+	assertNothingKept(t, dest, tmp)
 }
