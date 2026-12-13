@@ -74,7 +74,8 @@ var pullStalledFor = func(lastSource string, sinceLastProgress, stall time.Durat
 // pullStallBudget of stall waits, pullMaxEntryFailures such entries or
 // pullTotalLimit, the pull is stopped, what was pulled is kept at localPath
 // and the error wraps ErrPullStopped. Past maxPullBytes of file content
-// written on the host, the pull fails and nothing is kept.
+// written on the host, or maxPullEntries entries created on it, the pull
+// fails and nothing is kept.
 func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, debug, warn func(string)) error {
 	if !strings.HasPrefix(containerPath, "/") {
 		containerPath = "/" + containerPath
@@ -180,7 +181,9 @@ func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall ti
 
 // boundedPull is one PullDirectoryBounded: the container directory, the
 // in-container listing (nil on a stopped container), the skipped paths, and
-// the host size of each file pulled whole so far with their sum.
+// every host target the pull created. sizes maps each target to its host size
+// (a file pulled whole) or 0 (a directory, a symlink, a file not yet whole);
+// its length is the entry count and pulled their sum.
 type boundedPull struct {
 	m      *Manager
 	base   string
@@ -200,6 +203,19 @@ func (p *boundedPull) setPulled(target string, size int64) {
 	}
 	p.pulled += size - p.sizes[target]
 	p.sizes[target] = size
+}
+
+// noteEntry records target as an entry the pull created on the host, keeping
+// any size already recorded for it; a target pulled again is not counted
+// twice. It reports whether the pull has passed maxPullEntries.
+func (p *boundedPull) noteEntry(target string) bool {
+	if p.sizes == nil {
+		p.sizes = map[string]int64{}
+	}
+	if _, ok := p.sizes[target]; !ok {
+		p.sizes[target] = 0
+	}
+	return len(p.sizes) > maxPullEntries
 }
 
 // skipEntryError names an entry the pull skips: the container path it
@@ -382,6 +398,7 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 	var lastSource, lastTarget, lastType string
 	var errLines []string
 	var tooLarge bool
+	var tooMany bool
 	// The pull reaches entries one at a time, so the previous file is whole
 	// when the next entry is logged.
 	finishFile := func() {
@@ -406,6 +423,10 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 				finishFile()
 				lastTarget, lastSource, lastType = target, source, typ
 				lastProgress = time.Now()
+				if p.noteEntry(target) && !tooMany {
+					tooMany = true
+					cancel()
+				}
 			} else {
 				errLines = append(errLines, line)
 			}
@@ -433,6 +454,9 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 			}
 			if tooLarge {
 				return fmt.Errorf("pull of %s: more than %d bytes", p.base, maxPullBytes)
+			}
+			if tooMany {
+				return fmt.Errorf("pull of %s: more than %d entries", p.base, maxPullEntries)
 			}
 			if stalled != "" {
 				return &skipEntryError{
