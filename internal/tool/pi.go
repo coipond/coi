@@ -23,7 +23,7 @@ func (p *PiTool) Binary() string {
 	if p.binary != "" {
 		return p.binary
 	}
-	return "pi"
+	return mustBuiltin("pi").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -36,25 +36,14 @@ func (p *PiTool) SetBinary(path string) {
 
 // ConfigDirName returns the config directory for pi.
 // Pi stores config in ~/.pi/agent/ (controlled by PI_CODING_AGENT_DIR).
-func (p *PiTool) ConfigDirName() string { return mustBundle("pi").ConfigDir }
+func (p *PiTool) ConfigDirName() string { return mustBuiltin("pi").ConfigDir }
 
 // SessionsDirName returns "sessions-pi".
 func (p *PiTool) SessionsDirName() string { return "sessions-pi" }
 
-// BuildCommand builds the pi launch command.
-// When resume is true, passes --continue to auto-resume the last session,
-// or --session <id> if a specific session ID is provided.
-// Filesystem setup (symlink creation) is handled by PreLaunch(), keeping
-// BuildCommand free of shell metacharacters.
+// BuildCommand builds the pi launch command from its definition.
 func (p *PiTool) BuildCommand(sessionID string, resume bool, resumeSessionID string) []string {
-	cmd := []string{p.Binary()}
-	if resume {
-		// Always use --continue; pi manages its own session discovery
-		// in .pi-sessions/ (redirected via PI_CODING_AGENT_SESSION_DIR).
-		// Coi session UUIDs are only used for metadata (slot/profile/persistent).
-		cmd = append(cmd, "--continue")
-	}
-	return cmd
+	return mustBuiltin("pi").command(p.Binary(), sessionID, resume, resumeSessionID)
 }
 
 // PreLaunch implements ToolWithPreLaunch.
@@ -109,11 +98,11 @@ func (p *PiTool) SetAutoContextPath(path string) {
 
 // EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (p *PiTool) EssentialConfigFiles() []string {
-	return mustBundle("pi").Files
+	return mustBuiltin("pi").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
-func (p *PiTool) SandboxSettingsFileName() string { return mustBundle("pi").SandboxSettingsFile }
+func (p *PiTool) SandboxSettingsFileName() string { return mustBuiltin("pi").SandboxSettingsFile }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 // Pi has no sibling state file.
@@ -122,19 +111,13 @@ func (p *PiTool) StateConfigFileName() string { return mustBundle("pi").StateFil
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 // Pi needs config dir setup even without host config dir so that
 // settings.json exists for sandbox context injection.
-func (p *PiTool) AlwaysSetupConfig() bool { return mustBundle("pi").AlwaysSetup }
+func (p *PiTool) AlwaysSetupConfig() bool { return mustBuiltin("pi").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: pi loads global skills from
 // ~/.pi/agent/skills/<name>/SKILL.md.
-func (p *PiTool) SkillsDir() string { return ".pi/agent/skills" }
+func (p *PiTool) SkillsDir() string { return mustBuiltin("pi").SkillsDir }
 
-// GetContainerEnv implements ToolWithContainerEnv.
-// Redirects pi's session storage directory to the workspace mount so
-// session data persists across ephemeral container recreations.
-// Without this, sessions live in ~/.pi/agent/sessions/ (inside the container)
-// and are destroyed when the ephemeral container is deleted.
+// GetContainerEnv implements ToolWithContainerEnv: the definition's [env].
 func (p *PiTool) GetContainerEnv(workspacePath string) map[string]string {
-	return map[string]string{
-		"PI_CODING_AGENT_SESSION_DIR": filepath.Join(workspacePath, ".pi-sessions"),
-	}
+	return mustBuiltin("pi").containerEnv(workspacePath)
 }

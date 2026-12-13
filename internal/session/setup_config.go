@@ -299,7 +299,7 @@ func toolSessionLive(mgr containerCommandRunner, containerName, homeDir string, 
 // other file there as it is.
 func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessionsDir string, t tool.Tool, logger func(string)) error {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
-	if !ok || t.ConfigDirName() == "" {
+	if !ok || t.ConfigDirName() == "" || len(tmp.MemoryPaths()) == 0 {
 		return nil
 	}
 	saved := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())

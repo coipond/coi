@@ -23,7 +23,7 @@ func (o *OmpTool) Binary() string {
 	if o.binary != "" {
 		return o.binary
 	}
-	return "omp"
+	return mustBuiltin("omp").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -35,18 +35,14 @@ func (o *OmpTool) SetBinary(path string) {
 }
 
 // ConfigDirName returns the config directory for omp (~/.omp).
-func (o *OmpTool) ConfigDirName() string { return mustBundle("omp").ConfigDir }
+func (o *OmpTool) ConfigDirName() string { return mustBuiltin("omp").ConfigDir }
 
 // SessionsDirName returns "sessions-omp".
 func (o *OmpTool) SessionsDirName() string { return "sessions-omp" }
 
-// BuildCommand builds the omp launch command.
+// BuildCommand builds the omp launch command from its definition.
 func (o *OmpTool) BuildCommand(sessionID string, resume bool, resumeSessionID string) []string {
-	cmd := []string{o.Binary()}
-	if resume {
-		cmd = append(cmd, "--continue")
-	}
-	return cmd
+	return mustBuiltin("omp").command(o.Binary(), sessionID, resume, resumeSessionID)
 }
 
 // PreLaunch implements ToolWithPreLaunch. It links the sandbox context file to
@@ -91,36 +87,28 @@ func (o *OmpTool) SetAutoContextPath(path string) {
 	o.contextFilePath = path
 }
 
-// EssentialConfigFiles implements ToolWithConfigDirFiles, returning the files
-// listed in omp's credential bundle.
+// EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (o *OmpTool) EssentialConfigFiles() []string {
-	return mustBundle("omp").Files
+	return mustBuiltin("omp").ConfigFiles
 }
 
 // SQLiteWALFiles implements ToolWithSQLiteWALFiles.
-func (o *OmpTool) SQLiteWALFiles() []string { return mustBundle("omp").SQLiteWALFiles }
+func (o *OmpTool) SQLiteWALFiles() []string { return mustBuiltin("omp").SQLiteWALFiles }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
-func (o *OmpTool) SandboxSettingsFileName() string { return mustBundle("omp").SandboxSettingsFile }
+func (o *OmpTool) SandboxSettingsFileName() string { return mustBuiltin("omp").SandboxSettingsFile }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 func (o *OmpTool) StateConfigFileName() string { return mustBundle("omp").StateFile }
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
-func (o *OmpTool) AlwaysSetupConfig() bool { return mustBundle("omp").AlwaysSetup }
+func (o *OmpTool) AlwaysSetupConfig() bool { return mustBuiltin("omp").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: omp's agents skill provider reads
 // the shared ~/.agents/skills/<name>/SKILL.md.
-func (o *OmpTool) SkillsDir() string { return ".agents/skills" }
+func (o *OmpTool) SkillsDir() string { return mustBuiltin("omp").SkillsDir }
 
-// GetContainerEnv implements ToolWithContainerEnv. It points omp's session dir
-// at .omp-sessions under the workspace mount so sessions persist across
-// ephemeral container recreations. omp reads PI_CODING_AGENT_SESSION_DIR;
-// OMP_SESSION_DIR is kept for scripts that read it.
+// GetContainerEnv implements ToolWithContainerEnv: the definition's [env].
 func (o *OmpTool) GetContainerEnv(workspacePath string) map[string]string {
-	sessionDir := filepath.Join(workspacePath, ".omp-sessions")
-	return map[string]string{
-		"PI_CODING_AGENT_SESSION_DIR": sessionDir,
-		"OMP_SESSION_DIR":             sessionDir,
-	}
+	return mustBuiltin("omp").containerEnv(workspacePath)
 }

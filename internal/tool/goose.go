@@ -33,7 +33,7 @@ func (g *GooseTool) Binary() string {
 	if g.binary != "" {
 		return g.binary
 	}
-	return "goose"
+	return mustBuiltin("goose").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -45,7 +45,7 @@ func (g *GooseTool) SetBinary(path string) {
 }
 
 // ConfigDirName returns the config directory for goose (~/.config/goose).
-func (g *GooseTool) ConfigDirName() string { return mustBundle("goose").ConfigDir }
+func (g *GooseTool) ConfigDirName() string { return mustBuiltin("goose").ConfigDir }
 
 // SessionsDirName returns "sessions-goose".
 func (g *GooseTool) SessionsDirName() string { return "sessions-goose" }
@@ -146,50 +146,37 @@ func (g *GooseTool) GetContainerEnv(_ string) map[string]string {
 	return map[string]string{"GOOSE_MODE": mode}
 }
 
-// EssentialConfigFiles implements ToolWithConfigDirFiles, returning the files
-// listed in goose's credential bundle.
+// EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (g *GooseTool) EssentialConfigFiles() []string {
-	return mustBundle("goose").Files
+	return mustBuiltin("goose").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 func (g *GooseTool) SandboxSettingsFileName() string {
-	return mustBundle("goose").SandboxSettingsFile
+	return mustBuiltin("goose").SandboxSettingsFile
 }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 func (g *GooseTool) StateConfigFileName() string { return mustBundle("goose").StateFile }
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
-func (g *GooseTool) AlwaysSetupConfig() bool { return mustBundle("goose").AlwaysSetup }
+func (g *GooseTool) AlwaysSetupConfig() bool { return mustBuiltin("goose").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: goose loads global skills from the
 // shared ~/.agents/skills/<name>/SKILL.md.
-func (g *GooseTool) SkillsDir() string { return ".agents/skills" }
+func (g *GooseTool) SkillsDir() string { return mustBuiltin("goose").SkillsDir }
 
-// MemoryPaths implements ToolWithMemoryPaths: the memory extension's global
-// memories, loaded into the instructions when a session starts. Sessions
-// live in the host data mounts (DataDirs), outside the container.
-func (g *GooseTool) MemoryPaths() []string { return []string{"memory"} }
+// MemoryPaths implements ToolWithMemoryPaths.
+func (g *GooseTool) MemoryPaths() []string { return mustBuiltin("goose").MemoryPaths }
 
 // AutoContextFile implements ToolWithAutoContextFile. goose loads
 // ~/.config/goose/.goosehints as global hints; a symlink out of
 // ~/.config/goose is skipped, so coi writes the managed block into the file.
-func (g *GooseTool) AutoContextFile() string { return mustBundle("goose").AutoContextFile }
+func (g *GooseTool) AutoContextFile() string { return mustBuiltin("goose").autoContextPath() }
 
-// DataDirs implements ToolWithDataDirs. goose keeps its SQLite session
-// database (with its WAL files) in the XDG data dir and its logs in the XDG
-// state dir; host mounts keep the database consistent when an ephemeral
-// container goes away.
-func (g *GooseTool) DataDirs() []DataDir {
-	return []DataDir{
-		{Name: "share", HomeRelPath: filepath.Join(".local", "share", "goose")},
-		{Name: "state", HomeRelPath: filepath.Join(".local", "state", "goose")},
-	}
-}
+// DataDirs implements ToolWithDataDirs: host mounts keep goose's SQLite
+// session database consistent when an ephemeral container goes away.
+func (g *GooseTool) DataDirs() []DataDir { return mustBuiltin("goose").DataDirs }
 
-// SessionExcludedFiles implements ToolWithSessionExcludes: the TLS and
-// roaming private keys of `goose serve`, which coi does not run.
-func (g *GooseTool) SessionExcludedFiles() []string {
-	return []string{"tls", "roaming_node_key"}
-}
+// SessionExcludedFiles implements ToolWithSessionExcludes.
+func (g *GooseTool) SessionExcludedFiles() []string { return mustBuiltin("goose").SessionExcluded }

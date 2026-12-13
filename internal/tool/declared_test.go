@@ -103,6 +103,43 @@ func TestGet_DeclaredTool(t *testing.T) {
 	}
 }
 
+// The keys for skills, memory, data dirs, session excludes and SQLite WAL
+// files reach the interfaces setup uses.
+func TestGet_DeclaredToolDataKeys(t *testing.T) {
+	writeDefinition(t, "aider", `
+binary = "aider"
+config_dir = ".aider"
+skills_dir = ".aider/skills"
+memory_paths = ["history", "memory.md"]
+session_excluded_files = ["token.lock"]
+sqlite_wal_files = ["cache.db"]
+
+[[data_dirs]]
+name = "share"
+path = ".local/share/aider"
+`)
+	got, err := Get("aider")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if sd, ok := got.(ToolWithSkillsDir); !ok || sd.SkillsDir() != ".aider/skills" {
+		t.Errorf("SkillsDir = %v %v", ok, sd)
+	}
+	if mp, ok := got.(ToolWithMemoryPaths); !ok || !reflect.DeepEqual(mp.MemoryPaths(), []string{"history", "memory.md"}) {
+		t.Errorf("MemoryPaths = %v %v", ok, mp)
+	}
+	if se, ok := got.(ToolWithSessionExcludes); !ok || !reflect.DeepEqual(se.SessionExcludedFiles(), []string{"token.lock"}) {
+		t.Errorf("SessionExcludedFiles = %v %v", ok, se)
+	}
+	if sw, ok := got.(ToolWithSQLiteWALFiles); !ok || !reflect.DeepEqual(sw.SQLiteWALFiles(), []string{"cache.db"}) {
+		t.Errorf("SQLiteWALFiles = %v %v", ok, sw)
+	}
+	want := []DataDir{{Name: "share", HomeRelPath: ".local/share/aider"}}
+	if dd, ok := got.(ToolWithDataDirs); !ok || !reflect.DeepEqual(dd.DataDirs(), want) {
+		t.Errorf("DataDirs = %v %v, want %v", ok, dd, want)
+	}
+}
+
 // Launch, resume with an ID and resume without one pick their args.
 func TestDeclaredTool_BuildCommand(t *testing.T) {
 	writeDefinition(t, "aider", aiderDefinition)
@@ -254,6 +291,19 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"escaping context file", "binary = \"x\"\nconfig_dir = \".x\"\nauto_context_file = \"../c.md\"", "auto_context_file"},
 		{"bad session glob", "binary = \"x\"\nconfig_dir = \".x\"\n[session]\nfiles = \"[\"", "[session] files"},
 		{"bad env name", "binary = \"x\"\n[env]\n\"A-B\" = \"1\"", "env name"},
+		{"escaping skills dir", "binary = \"x\"\nskills_dir = \"../s\"", "skills_dir"},
+		{"memory without config dir", "binary = \"x\"\nmemory_paths = [\"m\"]", "need config_dir"},
+		{"excludes without config dir", "binary = \"x\"\nsession_excluded_files = [\"e\"]", "need config_dir"},
+		{"wal without config dir", "binary = \"x\"\nsqlite_wal_files = [\"a.db\"]", "need config_dir"},
+		{"escaping memory path", "binary = \"x\"\nconfig_dir = \".x\"\nmemory_paths = [\"../m\"]", "memory_paths"},
+		{"escaping excluded file", "binary = \"x\"\nconfig_dir = \".x\"\nsession_excluded_files = [\"/e\"]", "session_excluded_files"},
+		{"escaping wal file", "binary = \"x\"\nconfig_dir = \".x\"\nsqlite_wal_files = [\"..\"]", "sqlite_wal_files"},
+		{"bad data dir name", "binary = \"x\"\n[[data_dirs]]\nname = \"A/b\"\npath = \"d\"", "data_dirs name"},
+		{"duplicate data dir", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\n[[data_dirs]]\nname = \"d\"\npath = \"e\"", "used twice"},
+		{"escaping data dir", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"../d\"", "data_dirs path"},
+		{"data dir from workspace", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\nfrom_workspace = true", "built-in tools only"},
+		{"data dir from container", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\nfrom_container = true", "built-in tools only"},
+		{"bundle", "binary = \"x\"\nbundle = \"claude\"", `unknown key "bundle"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

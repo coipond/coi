@@ -1,8 +1,8 @@
 // Package credentials holds the embedded catalog of named credential
 // bundles: which host config directory and files to copy into a container
-// for a given tool or third-party provider. Builtin AI tools (claude,
-// opencode, pi) source their ToolWithConfigDirFiles metadata from here;
-// profile [[credentials]] entries can reference any bundle by name.
+// for a given tool or third-party provider. The built-in AI tools' embedded
+// definitions (internal/tool/builtin) name their bundle here; profile
+// [[credentials]] entries can reference any bundle by name.
 package credentials
 
 import (
