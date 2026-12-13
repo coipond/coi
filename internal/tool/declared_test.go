@@ -112,7 +112,7 @@ config_dir = ".aider"
 skills_dir = ".aider/skills"
 memory_paths = ["history", "memory.md"]
 session_excluded_files = ["token.lock"]
-config_files = ["cache.db", "cache.db-wal"]
+config_files = ["./cache.db", "cache.db-wal"]
 sqlite_wal_files = ["cache.db"]
 
 [[data_dirs]]
@@ -310,6 +310,7 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"memory path with subst", "binary = \"x\"\nconfig_dir = \".x\"\nmemory_paths = [\"$(id)\"]", "memory_paths value"},
 		{"memory path with glob", "binary = \"x\"\nconfig_dir = \".x\"\nmemory_paths = [\"h*\"]", "memory_paths value"},
 		{"wal db not in files", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"c.yml\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
+		{"wal db missing, wal listed", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a.db-wal\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
 		{"wal file not in files", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a.db\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
 		{"duplicate data dir path", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\n[[data_dirs]]\nname = \"e\"\npath = \"./d\"", "path \"./d\" is used twice"},
 	}
