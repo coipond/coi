@@ -432,6 +432,10 @@ func TestImmutableManifestDir(t *testing.T) {
 		if loadImmutableManifest("dir-test") != nil {
 			t.Error("manifest loaded from an unusable runtime dir")
 		}
+		removeImmutableManifest("dir-test")
+		if _, err := os.Stat("dir-test.json"); err != nil {
+			t.Errorf("manifest removed through an unusable runtime dir: %v", err)
+		}
 	})
 }
 
