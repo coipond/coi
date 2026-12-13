@@ -3,6 +3,7 @@ package alias
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -312,4 +313,44 @@ func TestCheckWorkspace(t *testing.T) {
 	if got := r.Lookup("proj").Workspace; got != "/ws/a" {
 		t.Errorf("CheckWorkspace changed the entry to %q", got)
 	}
+}
+
+// The registry is in coi's per-user directory: ~/.coi, or without $HOME the
+// per-user runtime directory; an unusable one fails Load.
+func TestRegistryPath(t *testing.T) {
+	t.Run("home", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		got, err := RegistryPath()
+		if want := filepath.Join(home, ".coi", "aliases.json"); err != nil || got != want {
+			t.Errorf("RegistryPath() = %q, %v, want %q", got, err, want)
+		}
+	})
+	t.Run("runtime dir without home", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		got, err := RegistryPath()
+		if want := filepath.Join(xdg, "coi", "aliases.json"); err != nil || got != want {
+			t.Errorf("RegistryPath() = %q, %v, want %q", got, err, want)
+		}
+	})
+	t.Run("unusable runtime dir", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		dir := filepath.Join(xdg, "coi")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "aliases.json"), []byte(`{"a":{"workspace":"/w"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := Load(); err == nil || !strings.Contains(err.Error(), "group or world writable") {
+			t.Errorf("Load() = %v, %v, want the unusable runtime dir error", r, err)
+		}
+	})
 }

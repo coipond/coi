@@ -236,22 +236,21 @@ func ToolAPIDomains(toolName string) []string {
 //  1. ~/.coi/config.toml        (user, co-located with sessions/storage/logs)
 //  2. ./.coi/config.toml        (current project)
 //
+// Without $HOME the user config is config.toml in the per-user runtime
+// directory (UserDir); it is left out when that directory is unusable.
 // If COI_CONFIG environment variable is set, it is added as highest priority.
 // A file named twice is listed once, at its highest-priority position.
 func GetConfigPaths() []string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		homeDir = "/tmp"
-	}
 	workDir, err := os.Getwd()
 	if err != nil {
 		workDir = "."
 	}
 
-	paths := []string{
-		filepath.Join(homeDir, ".coi", "config.toml"), // User config
-		filepath.Join(workDir, ".coi", "config.toml"), // Project config
+	var paths []string
+	if userDir, err := UserDir(); err == nil {
+		paths = append(paths, filepath.Join(userDir, "config.toml")) // User config
 	}
+	paths = append(paths, filepath.Join(workDir, ".coi", "config.toml")) // Project config
 
 	// COI_CONFIG environment variable has highest priority
 	if envConfig := envConfigPath(); envConfig != "" {
@@ -271,21 +270,20 @@ func GetConfigPaths() []string {
 //  2. ./.coi                    (current project)
 //  3. dirname($COI_CONFIG)      (if COI_CONFIG is set)
 //
+// Without $HOME the first is the per-user runtime directory (UserDir); it is
+// left out when that directory is unusable.
 // A directory named twice is listed once, at its last position.
 func GetProfileParentDirs() []string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		homeDir = "/tmp"
-	}
 	workDir, err := os.Getwd()
 	if err != nil {
 		workDir = "."
 	}
 
-	dirs := []string{
-		filepath.Join(homeDir, ".coi"), // 1. User home
-		filepath.Join(workDir, ".coi"), // 2. Project
+	var dirs []string
+	if userDir, err := UserDir(); err == nil {
+		dirs = append(dirs, userDir) // 1. User home
 	}
+	dirs = append(dirs, filepath.Join(workDir, ".coi")) // 2. Project
 
 	// COI_CONFIG environment variable: scan its parent dir for profiles too
 	if envConfig := envConfigPath(); envConfig != "" {
