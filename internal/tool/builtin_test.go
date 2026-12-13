@@ -155,8 +155,8 @@ func TestBuiltinDefinitions_MatchGoValues(t *testing.T) {
 // Every registered built-in has an embedded definition and every embedded
 // definition is a registered built-in.
 func TestBuiltinDefinitions_MatchRegistry(t *testing.T) {
-	names := make([]string, 0, len(builtins))
-	for n := range builtins {
+	names := make([]string, 0, len(builtins()))
+	for n := range builtins() {
 		names = append(names, n)
 	}
 	sort.Strings(names)

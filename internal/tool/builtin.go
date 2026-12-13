@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"sync"
 
 	"github.com/coipond/coi/internal/tool/credentials"
 )
@@ -23,8 +24,10 @@ type builtinDefinition struct {
 	Bundle string `toml:"bundle"` // credentials catalog entry for the config files
 }
 
-// builtins maps each built-in tool name to its decoded definition.
-var builtins = loadBuiltins()
+// builtins returns each built-in tool name mapped to its decoded definition.
+// It decodes on first use, not at process start: most coi commands never
+// look at a tool.
+var builtins = sync.OnceValue(loadBuiltins)
 
 // loadBuiltins decodes every embedded built-in definition. It panics on an
 // invalid file or an unknown bundle: a broken embedded file is a programming
@@ -87,7 +90,7 @@ func decodeBuiltin(name, p string, data []byte) (*Definition, error) {
 // when there is none: a built-in asking for a missing definition is a typo
 // in this package.
 func mustBuiltin(name string) *Definition {
-	d, ok := builtins[name]
+	d, ok := builtins()[name]
 	if !ok {
 		panic(fmt.Sprintf("tool: no embedded definition for built-in %q", name))
 	}
