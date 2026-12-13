@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,8 +134,8 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 // runtime directory, and setup does not fail.
 func TestRuntimeHostPorts_HomeUnset(t *testing.T) {
 	t.Setenv("HOME", "")
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	tmp := setTmpBaseDir(t)
+	xdg := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
 	fakeIncus(t)
 	c := "coi-rhp-nohome"
 
@@ -145,7 +144,7 @@ func TestRuntimeHostPorts_HomeUnset(t *testing.T) {
 	if err := m.SetupForContainer(context.Background(), c); err != nil {
 		t.Fatalf("setup without $HOME: %v", err)
 	}
-	if want := filepath.Join(tmp, "coi-"+strconv.Itoa(os.Getuid()), "network-cache"); m.cacheManager.cacheDir != want {
+	if want := filepath.Join(xdg, "coi", "network-cache"); m.cacheManager.cacheDir != want {
 		t.Errorf("IP cache dir %q, want %q", m.cacheManager.cacheDir, want)
 	}
 

@@ -218,7 +218,7 @@ func TestApplyAndRemoveImmutableRoundTrip(t *testing.T) {
 	origDir := immutableManifestDir
 	t.Cleanup(func() { immutableManifestDir = origDir })
 	manifestTmp := t.TempDir()
-	immutableManifestDir = func() string { return manifestTmp }
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
 
 	// Create workspace with multiple protected paths
 	workspace := t.TempDir()
@@ -287,7 +287,7 @@ func TestManifestSaveLoad(t *testing.T) {
 	t.Cleanup(func() { immutableManifestDir = origDir })
 
 	tmp := t.TempDir()
-	immutableManifestDir = func() string { return tmp }
+	immutableManifestDir = func() (string, error) { return tmp, nil }
 
 	manifest := &ImmutableManifest{
 		ContainerName: "test-container-123",
@@ -343,7 +343,7 @@ func TestRemoveImmutableWithMissingPaths(t *testing.T) {
 	t.Cleanup(func() { immutableManifestDir = origDir })
 
 	tmp := t.TempDir()
-	immutableManifestDir = func() string { return tmp }
+	immutableManifestDir = func() (string, error) { return tmp, nil }
 
 	// Create a manifest for a "container" whose workspace is empty/gone
 	manifest := &ImmutableManifest{
@@ -380,6 +380,58 @@ func TestRemoveImmutableWithMissingPaths(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Error("manifest should be removed after RemoveImmutable with empty workspace")
 	}
+}
+
+// The manifests live in coi's per-user directory: ~/.coi, or without $HOME the
+// per-user runtime directory; an unusable one stores and reads no manifest.
+func TestImmutableManifestDir(t *testing.T) {
+	manifest := &ImmutableManifest{ContainerName: "dir-test", Workspace: "/w", Paths: []string{".git/hooks"}}
+
+	t.Run("home", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		if err := saveImmutableManifest(manifest); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".coi", "immutable-locks", "dir-test.json")); err != nil {
+			t.Errorf("manifest not under ~/.coi: %v", err)
+		}
+	})
+	t.Run("runtime dir without home", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		if err := saveImmutableManifest(manifest); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(xdg, "coi", "immutable-locks", "dir-test.json")); err != nil {
+			t.Errorf("manifest not under $XDG_RUNTIME_DIR/coi: %v", err)
+		}
+		if loadImmutableManifest("dir-test") == nil {
+			t.Error("manifest not loaded from the runtime dir")
+		}
+	})
+	t.Run("unusable runtime dir", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		dir := filepath.Join(xdg, "coi")
+		if err := os.MkdirAll(filepath.Join(dir, "immutable-locks"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "immutable-locks", "dir-test.json"), []byte(`{"container_name":"dir-test"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveImmutableManifest(manifest); err == nil || !strings.Contains(err.Error(), "group or world writable") {
+			t.Errorf("save error %v, want the unusable runtime dir", err)
+		}
+		if loadImmutableManifest("dir-test") != nil {
+			t.Error("manifest loaded from an unusable runtime dir")
+		}
+	})
 }
 
 // TestIsImmutableUnsupported tests the error classification functions.
