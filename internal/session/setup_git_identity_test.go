@@ -62,7 +62,7 @@ func TestSetupGitIdentityConfiguresCompleteIdentity(t *testing.T) {
 	}
 	got := rec.commands[0]
 	for _, want := range []string{
-		"HOME='/home/code' git config --global user.name 'O'\"'\"'Connor'",
+		"HOME='/home/code' git config --global user.name 'O'\\''Connor'",
 		"HOME='/home/code' git config --global user.email 'dev@example.com'",
 	} {
 		if !strings.Contains(got, want) {
