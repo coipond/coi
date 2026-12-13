@@ -2,58 +2,11 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
 )
-
-// warnDroppedMounts prints a per-mount warning for untrusted, unapproved mounts.
-// Untrusted project config (a cloned repo's `.coi/config.toml`) can declare
-// mounts that bind-mount host paths (host RCE / exfiltration) or sockets that
-// forward host capabilities; both are gated behind `coi trust` and warned about
-// here when dropped.
-func warnDroppedMounts(dropped []session.MountEntry) {
-	for _, m := range dropped {
-		access := "writable"
-		if m.Readonly {
-			access = "read-only"
-		}
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring untrusted mount from project config %s:\n"+
-				"         host %q -> %q (%s) resolves outside the workspace.\n"+
-				"         Run 'coi trust' to approve it (re-approval is required if the\n"+
-				"         config later changes), or set %s=1 for CI/automation.\n",
-			m.SourcePath, m.HostPath, m.ContainerPath, access, session.TrustEnvVar)
-	}
-}
-
-// warnDroppedSockets prints a per-socket warning for untrusted, unapproved sockets.
-func warnDroppedSockets(dropped []session.SocketEntry) {
-	for _, s := range dropped {
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring untrusted socket from project config %s:\n"+
-				"         host %q -> %q forwards a host socket into the container.\n"+
-				"         Run 'coi trust' to approve it (re-approval is required if the\n"+
-				"         config later changes), or set %s=1 for CI/automation.\n",
-			s.SourcePath, s.HostPath, s.ContainerPath, session.TrustEnvVar)
-	}
-}
-
-// warnDroppedPorts prints a per-port warning for untrusted, unapproved
-// published-port entries (a repo declaring host listeners can squat
-// well-known localhost ports).
-func warnDroppedPorts(dropped []session.PortEntry) {
-	for _, p := range dropped {
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring untrusted %s from project config %s:\n"+
-				"         a repo declaring host listeners can squat well-known localhost ports.\n"+
-				"         Run 'coi trust' to approve it (re-approval is required if the\n"+
-				"         config later changes), or set %s=1 for CI/automation.\n",
-			session.DescribeDroppedPort(p), p.SourcePath, session.TrustEnvVar)
-	}
-}
 
 // ParsePortConfig creates a PortConfig from the config [ports] section
 // (pool + [[ports.map]] entries). Values were already validated at config
