@@ -83,6 +83,9 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if err := checkDeprecatedConfig(); err != nil {
 		return nil, err
 	}
+	if _, err := UserDir(); err != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
+	}
 
 	// Start with defaults
 	cfg := GetDefaultConfig()

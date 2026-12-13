@@ -16,6 +16,7 @@ import time
 from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
+    has_read_only_error,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -25,20 +26,10 @@ from support.helpers import (
 
 
 def _wait_for_write_error(monitor, timeout=15):
-    """Wait for any write-denied error in the monitor display.
-
-    With host-side immutable protection, the error may be "Permission denied"
-    (EACCES from immutable flag) instead of "Read-only file system" (EROFS
-    from read-only bind mount).
-    """
+    """Wait for a read-only write error in the monitor display."""
     start = time.time()
     while time.time() - start < timeout:
-        display = monitor.last_display.lower()
-        if (
-            "read-only" in display
-            or "permission denied" in display
-            or "operation not permitted" in display
-        ):
+        if has_read_only_error(monitor.last_display):
             return True
         time.sleep(0.5)
     return False
@@ -122,14 +113,12 @@ preserve_workspace_path = true
         found = wait_for_text_in_monitor(monitor, "Original hook", timeout=10)
         assert found, "Hook file should exist and be readable at preserved path"
 
-        # Try to modify the hook - should fail with read-only or permission error
-        # (immutable attribute returns "Permission denied" before mount returns
-        # "Read-only file system")
+        # Try to modify the hook - must fail with a read-only error
         child.send(f"echo 'Modified' >> {workspace_dir}/.git/hooks/pre-commit 2>&1")
         time.sleep(0.3)
         child.send("\x0d")
         assert _wait_for_write_error(monitor), (
-            "Writing to .git/hooks should fail with Read-only or Permission denied error"
+            "Writing to .git/hooks should fail with a read-only error"
         )
 
     # Verify the hook was NOT modified on host
@@ -207,14 +196,12 @@ def test_protected_paths_default_workspace(coi_binary, cleanup_containers, works
         found = wait_for_text_in_monitor(monitor, "Original hook", timeout=10)
         assert found, "Hook file should exist and be readable"
 
-        # Try to modify the hook - should fail with read-only or permission error
-        # (immutable attribute returns "Permission denied" before mount returns
-        # "Read-only file system")
+        # Try to modify the hook - must fail with a read-only error
         child.send("echo 'Modified' >> /workspace/.git/hooks/pre-commit 2>&1")
         time.sleep(0.3)
         child.send("\x0d")
         assert _wait_for_write_error(monitor), (
-            "Writing to .git/hooks should fail with Read-only or Permission denied error"
+            "Writing to .git/hooks should fail with a read-only error"
         )
 
     # Cleanup

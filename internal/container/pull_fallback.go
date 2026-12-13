@@ -50,6 +50,17 @@ var pullStallBudget = 2 * time.Minute
 // pullProgressInterval is how often a running pull is checked for progress.
 var pullProgressInterval = time.Second
 
+// pullStalledFor reports how long the entry at lastSource has made no
+// progress, or 0 when it has not stalled. Tests replace it to stall on the
+// entry the fake reaches instead of on the wall clock, so CPU load cannot
+// move the timeout.
+var pullStalledFor = func(lastSource string, sinceLastProgress, stall time.Duration) time.Duration {
+	if sinceLastProgress > stall {
+		return sinceLastProgress
+	}
+	return 0
+}
+
 // PullDirectoryBounded is PullDirectory for a container-controlled tree that
 // may hold special files. `incus file pull -r` opens every entry that is not a
 // directory or symlink, so a FIFO blocks it forever and a socket fails it.
@@ -459,13 +470,15 @@ func (p *boundedPull) pullOnce(ctx context.Context, sources []string, localDir s
 					cancel()
 				}
 			}
-			if stalled == "" && time.Since(lastProgress) > p.stall {
-				stalled, stalledTarget = lastSource, lastTarget
-				stalledWait = time.Since(lastProgress)
-				if stalled == "" {
-					stalled = sources[0]
+			if stalled == "" {
+				if w := pullStalledFor(lastSource, time.Since(lastProgress), p.stall); w > 0 {
+					stalled, stalledTarget = lastSource, lastTarget
+					stalledWait = w
+					if stalled == "" {
+						stalled = sources[0]
+					}
+					cancel()
 				}
-				cancel()
 			}
 			mu.Unlock()
 		}

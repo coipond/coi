@@ -1,9 +1,12 @@
 package config
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -163,5 +166,118 @@ func TestGetProfileParentDirsCOIConfigAbsoluteAndUnique(t *testing.T) {
 				t.Errorf("GetProfileParentDirs() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// Without $HOME the user config is in the per-user runtime directory, never in
+// the shared /tmp/.coi, and is left out when that directory is unusable.
+func TestGetConfigPathsWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	projectConfig := filepath.Join(ws, ".coi", "config.toml")
+
+	t.Run("private runtime dir", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		want := []string{filepath.Join(xdg, "coi", "config.toml"), projectConfig}
+		if got := GetConfigPaths(); !slices.Equal(got, want) {
+			t.Errorf("GetConfigPaths() = %v, want %v", got, want)
+		}
+	})
+	t.Run("unusable runtime dir", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		mkdirMode(t, filepath.Join(xdg, "coi"), 0o777)
+		want := []string{projectConfig}
+		if got := GetConfigPaths(); !slices.Equal(got, want) {
+			t.Errorf("GetConfigPaths() = %v, want %v", got, want)
+		}
+	})
+}
+
+// Without $HOME the user profiles are in the per-user runtime directory, and
+// are left out when that directory is unusable.
+func TestGetProfileParentDirsWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	projectDir := filepath.Join(ws, ".coi")
+
+	t.Run("private runtime dir", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		want := []string{filepath.Join(xdg, "coi"), projectDir}
+		if got := GetProfileParentDirs(); !slices.Equal(got, want) {
+			t.Errorf("GetProfileParentDirs() = %v, want %v", got, want)
+		}
+	})
+	t.Run("unusable runtime dir", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		mkdirMode(t, filepath.Join(xdg, "coi"), 0o777)
+		want := []string{projectDir}
+		if got := GetProfileParentDirs(); !slices.Equal(got, want) {
+			t.Errorf("GetProfileParentDirs() = %v, want %v", got, want)
+		}
+	})
+}
+
+// Without $HOME, Load reads the user config from the user's own runtime
+// directory and never one in a /tmp/coi-<uid> another user created; it says
+// why on stderr.
+func TestLoadUserConfigWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("COI_CONFIG", "")
+	t.Chdir(t.TempDir())
+	tmp := setTmpBaseDir(t)
+	runtimeDir := filepath.Join(tmp, "coi-"+strconv.Itoa(os.Getuid()))
+	mkdirMode(t, runtimeDir, 0o700)
+	if err := os.WriteFile(filepath.Join(runtimeDir, "config.toml"), []byte(trustTestMountConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	load := func() (*Config, string) {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stderr := os.Stderr
+		os.Stderr = w
+		cfg, loadErr := Load()
+		os.Stderr = stderr
+		_ = w.Close()
+		out, _ := io.ReadAll(r)
+		if loadErr != nil {
+			t.Fatalf("Load() failed: %v", loadErr)
+		}
+		return cfg, string(out)
+	}
+
+	cfg, out := load()
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of the user config", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+
+	uid := os.Getuid()
+	old := currentUID
+	currentUID = func() int { return uid + 1 }
+	t.Cleanup(func() { currentUID = old })
+	if err := os.Rename(runtimeDir, filepath.Join(tmp, "coi-"+strconv.Itoa(uid+1))); err != nil {
+		t.Fatal(err)
+	}
+	cfg, out = load()
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's directory", cfg.Mounts.Default)
+	}
+	if want := "WARNING: user config and profiles not loaded: runtime directory "; !strings.Contains(out, want) ||
+		!strings.Contains(out, "not to the current user") || strings.Count(out, want) != 1 {
+		t.Errorf("stderr = %q, want one %q line with the reason", out, want)
 	}
 }
