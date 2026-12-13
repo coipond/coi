@@ -57,8 +57,10 @@ func TestBuiltinDefinitions_MatchGoValues(t *testing.T) {
 		"claude": {
 			binary: "claude", configDir: ".claude", sandboxFile: "settings.json", contextFile: ".claude/CLAUDE.md",
 			skillsDir: ".claude/skills", files: []string{".credentials.json", "config.yml", "settings.json", "CLAUDE.md"},
-			memory: []string{"projects", "agent-memory", "history.jsonl", "todos", "tasks", "plans", "file-history",
-				"shell-snapshots", "session-env", "paste-cache"},
+			memory: []string{
+				"projects", "agent-memory", "history.jsonl", "todos", "tasks", "plans", "file-history",
+				"shell-snapshots", "session-env", "paste-cache",
+			},
 			launch: []string{"claude", "--verbose", "--permission-mode", "bypassPermissions", "--session-id", "coi-id"},
 			resume: []string{"claude", "--verbose", "--permission-mode", "bypassPermissions", "--resume", "tool-id"},
 			cont:   []string{"claude", "--verbose", "--permission-mode", "bypassPermissions", "--resume"},
@@ -120,9 +122,11 @@ func TestBuiltinDefinitions_MatchGoValues(t *testing.T) {
 		},
 		"goose": {
 			binary: "goose", configDir: ".config/goose", contextFile: ".config/goose/.goosehints", skillsDir: ".agents/skills",
-			files: []string{"config.yaml", "secrets.yaml", ".goosehints", "AGENTS.md",
+			files: []string{
+				"config.yaml", "secrets.yaml", ".goosehints", "AGENTS.md",
 				"chatgpt_codex/tokens.json", "githubcopilot/info.json",
-				"gemini_oauth/tokens.json", "xai_oauth/tokens.json", "kimicode/token.json"},
+				"gemini_oauth/tokens.json", "xai_oauth/tokens.json", "kimicode/token.json",
+			},
 			memory:   []string{"memory"},
 			excluded: []string{"tls", "roaming_node_key"},
 			dataDirs: []DataDir{
