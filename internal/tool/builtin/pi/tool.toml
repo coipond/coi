@@ -1,0 +1,10 @@
+# pi. The sandbox context link is code (pi.go).
+binary = "pi"
+bundle = "pi"
+skills_dir = ".pi/agent/skills"
+# pi finds its own last session; coi session IDs are metadata only.
+continue_args = ["--continue"]
+
+# Sessions go to the workspace mount, so they outlive an ephemeral container.
+[env]
+PI_CODING_AGENT_SESSION_DIR = "{workspace}/.pi-sessions"

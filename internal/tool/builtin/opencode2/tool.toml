@@ -1,0 +1,24 @@
+# OpenCode v2, installed next to v1. It launches like opencode (opencode2.go).
+binary = "opencode2"
+bundle = "opencode2"
+skills_dir = ".config/opencode/skills"
+# The v2 background service's URL, PID and password: a saved session must
+# not keep it, even if opencode2 was started by hand without --standalone.
+session_excluded_files = ["service.json"]
+
+# opencode's container paths, backed by opencode2's own host dirs, so
+# OpenCode v1 never opens a v2 DB. Data older coi kept in the workspace is
+# v1's, so it is not taken from there.
+[[data_dirs]]
+name = "share"
+path = ".local/share/opencode"
+
+[[data_dirs]]
+name = "state"
+path = ".local/state/opencode"
+
+# Where v2's Plan agent writes its plan files; coi 0.16 left it unmounted.
+[[data_dirs]]
+name = "plan"
+path = ".opencode/plan"
+from_container = true
