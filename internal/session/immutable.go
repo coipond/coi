@@ -11,6 +11,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"golang.org/x/sys/unix"
 )
@@ -180,7 +181,10 @@ func RemoveImmutable(containerName string, logger func(string)) {
 // whose container no longer exists and clears their immutable bits.
 // Returns the number of successfully cleaned locks.
 func CleanStaleImmutableLocks(logger func(string)) int {
-	dir := immutableManifestDir()
+	dir, err := immutableManifestDir()
+	if err != nil {
+		return 0
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
@@ -394,17 +398,22 @@ func isImmutableFSUnsupported(err error) bool {
 // It is a variable so tests can override it.
 var immutableManifestDir = defaultImmutableManifestDir
 
-func defaultImmutableManifestDir() string {
-	homeDir, err := os.UserHomeDir()
+// defaultImmutableManifestDir returns immutable-locks in coi's per-user
+// directory (config.UserDir).
+func defaultImmutableManifestDir() (string, error) {
+	dir, err := config.UserDir()
 	if err != nil {
-		homeDir = "/tmp"
+		return "", err
 	}
-	return filepath.Join(homeDir, ".coi", "immutable-locks")
+	return filepath.Join(dir, "immutable-locks"), nil
 }
 
 // saveImmutableManifest writes the manifest to disk with user-only permissions.
 func saveImmutableManifest(manifest *ImmutableManifest) error {
-	dir := immutableManifestDir()
+	dir, err := immutableManifestDir()
+	if err != nil {
+		return fmt.Errorf("locate manifest dir: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create manifest dir: %w", err)
 	}
@@ -420,8 +429,11 @@ func saveImmutableManifest(manifest *ImmutableManifest) error {
 
 // loadImmutableManifest reads the manifest for a container.
 func loadImmutableManifest(containerName string) *ImmutableManifest {
-	path := filepath.Join(immutableManifestDir(), containerName+".json")
-	data, err := os.ReadFile(path)
+	dir, err := immutableManifestDir()
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, containerName+".json"))
 	if err != nil {
 		return nil
 	}
@@ -435,6 +447,9 @@ func loadImmutableManifest(containerName string) *ImmutableManifest {
 
 // removeImmutableManifest deletes the manifest file for a container.
 func removeImmutableManifest(containerName string) {
-	path := filepath.Join(immutableManifestDir(), containerName+".json")
-	os.Remove(path) //nolint:errcheck // best-effort cleanup
+	dir, err := immutableManifestDir()
+	if err != nil {
+		return
+	}
+	os.Remove(filepath.Join(dir, containerName+".json")) //nolint:errcheck // best-effort cleanup
 }

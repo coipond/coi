@@ -1471,7 +1471,7 @@ func TestApplySessionSecurity_LogsImmutablePathCount(t *testing.T) {
 	origDir := immutableManifestDir
 	t.Cleanup(func() { immutableManifestDir = origDir })
 	manifestTmp := t.TempDir()
-	immutableManifestDir = func() string { return manifestTmp }
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
 	ws := t.TempDir()
 	for _, d := range []string{".vscode", ".husky"} {
 		if err := os.Mkdir(filepath.Join(ws, d), 0o755); err != nil {

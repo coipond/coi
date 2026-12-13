@@ -2,7 +2,7 @@
 Tests for the opencode2 (OpenCode v2) install in build.sh.
 
 coi installs OpenCode v2 with mise from its GitHub releases
-(aqua:anomalyco/opencode, #964): install_opencode2 installs the newest 2.x,
+(github:anomalyco/opencode, #964): install_opencode2 installs the newest 2.x,
 falls back to OPENCODE2_FALLBACK_VERSION, and writes /usr/local/bin/opencode2,
 which runs the newest installed 2.x and handles `opencode2 upgrade` itself. These
 tests source the real function from build.sh with su, mise and sleep faked via
@@ -15,7 +15,7 @@ import subprocess
 
 from support.build_sh import BUILD_SH, build_sh_var
 
-TOOL = "aqua:anomalyco/opencode"
+TOOL = "github:anomalyco/opencode"
 
 # Sources the fallback version, log and install_opencode2 from build.sh, and
 # runs the installer with /usr/local/bin moved under $TEST_ROOT.
@@ -41,7 +41,8 @@ mkdir -p "$installs"
 resolve() { [ "$1" = 2 ] && echo 2.9.0 || echo "$1"; }
 case "$1" in
     install)
-        v=${3#*@}
+        v=${*: -1}
+        v=${v#*@}
         case " $MISE_OK " in *" $v "*) ;; *) exit 1 ;; esac
         v=$(resolve "$v")
         mkdir -p "$installs/$v"
@@ -101,8 +102,12 @@ def _run_install(tmp_path, installable):
         ["bash", "-c", _RUN_INSTALL], capture_output=True, text=True, env=env, timeout=60
     )
     log = tmp_path / "mise.log"
+    # Only `--raw` installs count: it keeps mise's checksum and attestation
+    # lines in the build log.
     requested = (
-        re.findall(rf"^install --yes {TOOL}@(\S+)$", log.read_text(), re.M) if log.exists() else []
+        re.findall(rf"^install --raw --yes {TOOL}@(\S+)$", log.read_text(), re.M)
+        if log.exists()
+        else []
     )
     return result, requested
 
@@ -125,7 +130,7 @@ def _installed(tmp_path):
 
 def test_opencode2_fallback_version_has_a_release():
     """The fallback is an explicit stable 2.x version with GitHub release
-    assets (2.2.0 on), which mise's aqua backend installs."""
+    assets (2.2.0 on), which mise's github backend installs."""
     fallback = build_sh_var("OPENCODE2_FALLBACK_VERSION")
     assert re.fullmatch(r"2\.\d+\.\d+", fallback)
     assert tuple(int(p) for p in fallback.split(".")) >= (2, 2, 0), fallback
@@ -220,6 +225,23 @@ def test_opencode2_upgrade_refuses_other_majors(tmp_path):
     assert result.returncode == 2
     assert "usage: opencode2 upgrade" in result.stderr
     assert "@3.0.0" not in (tmp_path / "mise.log").read_text()
+
+
+def test_opencode2_upgrade_refuses_versions_before_2_2_0(tmp_path):
+    """OpenCode's GitHub releases start at 2.2.0: an upgrade to an older 2.x
+    is refused before mise installs anything; 2.10.0 is not older."""
+    assert _run_install(tmp_path, ["2"])[0].returncode == 0
+    for target in ["2.1.4", "v2.0.0", "2.1", "2.0"]:
+        result = _opencode2(tmp_path, "upgrade", target)
+        assert result.returncode == 2, (target, result.stdout, result.stderr)
+        assert (
+            result.stderr.strip()
+            == "opencode2 upgrade: versions before 2.2.0 have no GitHub release"
+        ), target
+    assert "install --yes" not in (tmp_path / "mise.log").read_text()
+    result = _opencode2(tmp_path, "upgrade", "2.10.0")
+    assert "before 2.2.0" not in result.stderr
+    assert f"install --yes {TOOL}@2.10.0" in (tmp_path / "mise.log").read_text()
 
 
 def test_opencode2_installs_v2_when_none_is_installed(tmp_path):

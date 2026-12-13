@@ -465,6 +465,15 @@ func parseExecEnv(entries []string) map[string]string {
 	return env
 }
 
+// containerCheckError reports a failed Incus existence or state check. The
+// check's own error is not always classified by ClassifyIncusErr (a refused
+// query, a bad project), and exit 1 means "no", so an Incus failure must carry
+// ErrIncusUnavailable itself or it would read as a negative answer.
+func containerCheckError(err error) error {
+	return fmt.Errorf("failed to check container: %w",
+		container.SentinelError(container.ErrIncusUnavailable, err.Error()))
+}
+
 // containerExistsCmd checks if a container exists
 var containerExistsCmd = &cobra.Command{
 	Use:   "exists <name>",
@@ -476,7 +485,7 @@ var containerExistsCmd = &cobra.Command{
 		mgr := container.NewManager(name)
 		exists, err := mgr.Exists()
 		if err != nil {
-			return fmt.Errorf("failed to check container: %v", err)
+			return containerCheckError(err)
 		}
 
 		if !exists {
@@ -498,7 +507,7 @@ var containerRunningCmd = &cobra.Command{
 		mgr := container.NewManager(name)
 		running, err := mgr.Running()
 		if err != nil {
-			return fmt.Errorf("failed to check container: %v", err)
+			return containerCheckError(err)
 		}
 
 		if !running {
