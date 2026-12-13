@@ -20,6 +20,7 @@ name: Install Flow (macOS installer)
 on:
   workflow_dispatch: {}
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - install-macos.sh
       - install.sh
@@ -35,6 +36,7 @@ concurrency:
 
 jobs:
   linux-lima:
+    if: github.event.pull_request.draft != true
     name: install-macos.sh end to end (real Lima on Linux, macOS shims)
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -198,7 +200,7 @@ jobs:
     # runners allow nested virtualization; whether vz boots there reliably is
     # not established yet, so this is manual and allowed to fail.
     name: install-macos.sh on a real Mac (Intel, vz, experimental)
-    if: github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'workflow_dispatch') && github.event.pull_request.draft != true
     runs-on: macos-15-intel
     continue-on-error: true
     timeout-minutes: 90
