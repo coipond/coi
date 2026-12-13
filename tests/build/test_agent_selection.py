@@ -312,7 +312,7 @@ def test_default_build_installs_opencode2_not_v1(coi_binary, workspace_dir):
         assert re.search(r"^V2:opencode v2\.\d+\.\d+$", out, re.MULTILINE), (
             f"opencode2 must be OpenCode v2:\n{out}"
         )
-        assert re.search(r"^aqua:anomalyco/opencode\s+2\.\d+\.\d+$", out, re.MULTILINE), (
+        assert re.search(r"^github:anomalyco/opencode\s+2\.\d+\.\d+$", out, re.MULTILINE), (
             f"opencode2 must be installed with mise:\n{out}"
         )
         assert "MISS:opencode" in out.splitlines(), (
