@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -11,13 +10,6 @@ import (
 	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/network"
 )
-
-// StartWithAddressRetry wraps a container start with retries for the failure
-// incus raises when the network has no free address (`Failed to start device
-// "eth0": No available IP could not be found`). The pool is usually full only
-// briefly — stopped containers hold their address until deleted and stale
-// leases expire — so the retry waits with a backoff and deletes provably
-// orphaned containers between attempts to free addresses sooner.
 
 // addressRetryDelays are the waits before start attempts 2..5. The total wait
 // is 100 s, about two minutes including the starts themselves.
@@ -70,13 +62,6 @@ func StartWithAddressRetry(ctx context.Context, containerName string, start func
 	return fmt.Errorf("%w after %d start attempts: %w", container.ErrAddressPoolExhausted, attempts, lastErr)
 }
 
-// coiSlotNameFormat matches a coi session container name —
-// <prefix><8 hex identity>-<slot> — and nothing else: a "-backup" copy or a
-// hand-named container is never swept.
-func coiSlotNameFormat() *regexp.Regexp {
-	return regexp.MustCompile(`^` + regexp.QuoteMeta(GetContainerPrefix()) + `[0-9a-f]{8}-[0-9]+$`)
-}
-
 // reclaimStaleContainerAddresses deletes stopped coi session containers that
 // provably hold no live session, so the addresses they hold go free. A row
 // must be stopped, explicitly non-persistent (user.coi.persistent = "false";
@@ -94,14 +79,15 @@ func reclaimStaleContainerAddresses(self string, logger func(string)) {
 		}
 		return
 	}
-	slotRe := coiSlotNameFormat()
 	for _, c := range rows {
-		if c.Name == self || !container.StatusIsStopped(c.Status) || c.KeyValue != "false" || !slotRe.MatchString(c.Name) {
+		if c.Name == self || !container.StatusIsStopped(c.Status) || c.KeyValue != "false" {
 			continue
 		}
-		// The identity is the name without its "-<slot>" suffix.
-		key := c.Name[:strings.LastIndex(c.Name, "-")]
-		lockPath, err := launchLockFile(key)
+		hash, _, err := ParseContainerName(c.Name)
+		if err != nil {
+			continue
+		}
+		lockPath, err := launchLockFile(GetContainerPrefix() + hash)
 		if err != nil {
 			continue
 		}

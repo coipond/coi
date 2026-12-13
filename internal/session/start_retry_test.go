@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,29 +28,6 @@ func stubAddressRetry(t *testing.T) *[]time.Duration {
 		return ctx.Err()
 	}
 	return waits
-}
-
-// fakeLeasesIncus puts an `incus` on PATH that answers the lookups
-// logAddressLeases makes: the instance query reports no NIC (so the default
-// profile's bridge is used) and the lease list has one row.
-func fakeLeasesIncus(t *testing.T) (logPath string) {
-	t.Helper()
-	dir := t.TempDir()
-	logPath = filepath.Join(dir, "calls")
-	script := `#!/bin/sh
-echo "$*" >> ` + logPath + `
-case "$*" in
-  *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
-  *"profile device show default"*) printf 'eth0:\n  name: eth0\n  network: incusbr0\n  type: nic\n' ;;
-  *"network list-leases "*) echo "incusbr0,static,10.0.0.9,00:16:3e:74:ba:07,c1" ;;
-esac
-exit 0
-`
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return logPath
 }
 
 func TestStartWithAddressRetry_SucceedsAfterRetry(t *testing.T) {
@@ -78,7 +54,13 @@ func TestStartWithAddressRetry_SucceedsAfterRetry(t *testing.T) {
 
 func TestStartWithAddressRetry_ExhaustsPool(t *testing.T) {
 	stubSlotInstances(t, nil, nil)
-	fakeLeasesIncus(t)
+	// The fake answers the lookups logAddressLeases makes: the instance
+	// query reports no NIC (so the default profile's bridge is used) and
+	// the lease list has one row.
+	cases := `  *"profile device show default"*) printf 'eth0:\n  name: eth0\n  network: incusbr0\n  type: nic\n' ;;
+  *"network list-leases "*) echo "incusbr0,static,10.0.0.9,00:16:3e:74:ba:07,c1" ;;
+`
+	fakeLimitsIncusCases(t, "c1", "", "", cases)
 	waits := stubAddressRetry(t)
 	var logs []string
 	starts := 0
