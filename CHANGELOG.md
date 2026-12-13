@@ -9,6 +9,7 @@
 
 ### Breaking
 
+- [Breaking] **The `coi shell` grants report counts forwarded sockets as private data (#1319)** — a forwarded SSH agent or `[[sockets]]` entry (e.g. the Docker socket) alone gave no `Risk` row; with public egress (`restricted`, `open`, `learn`) they now give a `Risk` row `sockets (<container paths>)` and an `exfiltration_risk` item `{"kind": "sockets"}` with the container paths. `[defaults] environment` and container `environment.*` still do not count.
 - [Breaking] **`coi shell --background` refuses an environment variable name that is not a shell name** — a name like `MY-VAR` in `forward_env`, `[defaults.environment]` or `env_commands` started the session and passed the name to tmux; the launch now fails with `invalid environment variable name` before the tool or its tmux session starts, the way an attached `coi shell` already did. Rename the variable to letters, digits and `_`, not starting with a digit.
 - [Breaking] **`[monitoring] audit_log_retention_days` now prunes the audit log (#1285)** — entries older than N days (default 30) are removed from `~/.coi/audit/*.jsonl` when the container's monitor starts and once a day after that; `coi clean` prunes the logs no live monitor holds (a running container's monitor locks its own log and prunes it itself). `0` keeps every entry (pruning off); unset inherits the default. Before, the key was accepted but ignored and the logs grew forever: a monitored container wrote a snapshot every poll. A record without a parseable `timestamp` is never removed.
 
