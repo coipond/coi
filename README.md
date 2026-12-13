@@ -192,4 +192,5 @@ Incus (a modern LXD fork) gives you system containers, which behave like lightwe
 
 - Slack: [Join the Coi community](https://slack.karafka.io) to ask questions, report issues, and share feedback
 - GitHub Issues: [Open an issue](https://github.com/coipond/coi/issues) for bugs and feature requests
-- Wiki: [Browse the documentation](https://github.com/coipond/coi-wiki)
+- Wiki: [Browse the documentation](https://github.com/coipond/coi/wiki)
+- Docs source: [coipond/coi-wiki](https://github.com/coipond/coi-wiki) — edit the docs by pull request
