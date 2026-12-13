@@ -17,9 +17,10 @@ import (
 	"github.com/coipond/coi/internal/timing"
 )
 
-// maxTarPullEntries caps the entries of a streamed directory pull. The stream
-// is container-controlled, so it must not be able to exhaust host inodes.
-const maxTarPullEntries = 500_000
+// maxPullEntries caps the entries of one directory pull (tar stream or
+// bounded file pull). The tree is container-controlled, so it must not be
+// able to exhaust host inodes.
+var maxPullEntries = 500_000
 
 // maxPullBytes caps the file content of one directory pull (tar stream or
 // bounded file pull). The tree is container-controlled, so it must not be
@@ -190,8 +191,8 @@ func extractTarStrict(r io.Reader, dir, base string) error {
 			return err
 		}
 		entries++
-		if entries > maxTarPullEntries {
-			return fmt.Errorf("%w: more than %d entries", errTarPullUnsafe, maxTarPullEntries)
+		if entries > maxPullEntries {
+			return fmt.Errorf("%w: more than %d entries", errTarPullUnsafe, maxPullEntries)
 		}
 
 		rel, ok := safeTarName(hdr.Name, base)
