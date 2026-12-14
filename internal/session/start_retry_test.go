@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -130,10 +131,100 @@ func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
 	}
 }
 
+// stubPrefixInstancesCounted stubs the sweep's listing and counts how often
+// it runs, returning no rows.
+func stubPrefixInstancesCounted(t *testing.T, calls *int) {
+	t.Helper()
+	orig := listPrefixInstances
+	t.Cleanup(func() { listPrefixInstances = orig })
+	listPrefixInstances = func() ([]container.ContainerStatus, error) {
+		*calls++
+		return nil, nil
+	}
+}
+
+// A network-device failure that is not the address pool (a missing bridge) is
+// retried but never sweeps and never claims pool exhaustion.
+func TestStartWithAddressRetry_OtherDeviceErrorRetriesWithoutSweep(t *testing.T) {
+	lists := 0
+	stubPrefixInstancesCounted(t, &lists)
+	waits := stubAddressRetry(t)
+	want := errors.New(`Error: Failed to start device "eth0": Parent device "incusbr0" doesn't exist`)
+	starts := 0
+	var logs []string
+	err := StartWithAddressRetry(context.Background(), "c1", func(string) error {
+		starts++
+		return want
+	}, func(m string) { logs = append(logs, m) })
+	if err != want {
+		t.Errorf("error = %v, want it unchanged", err)
+	}
+	if errors.Is(err, container.ErrAddressPoolExhausted) {
+		t.Error("a non-address eth0 failure must not carry the exhausted sentinel")
+	}
+	if starts != 5 {
+		t.Errorf("start calls = %d, want 5", starts)
+	}
+	if len(*waits) != 4 {
+		t.Errorf("waits = %d, want 4", len(*waits))
+	}
+	if lists != 0 {
+		t.Errorf("the sweep ran %d listings, want 0", lists)
+	}
+	if joined := strings.Join(logs, "\n"); strings.Contains(joined, "address") {
+		t.Errorf("a non-address failure must not claim an address problem:\n%s", joined)
+	}
+}
+
+// The address-pool failure sweeps before every wait, not only before the
+// first: five attempts mean four sweeps.
+func TestStartWithAddressRetry_SweepsBeforeEveryWait(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	t.Setenv("HOME", t.TempDir())
+	fake := &stoppedLeftoverFake{}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+	lists := 0
+	orig := listPrefixInstances
+	t.Cleanup(func() { listPrefixInstances = orig })
+	listPrefixInstances = func() ([]container.ContainerStatus, error) {
+		lists++
+		return []container.ContainerStatus{{Name: "coi-bbbbbbbb-2", Status: "STOPPED", KeyValue: "false"}}, nil
+	}
+	stubAddressRetry(t)
+	starts := 0
+	_ = StartWithAddressRetry(context.Background(), "coi-aaaaaaaa-1", func(string) error {
+		starts++
+		return errors.New(addressErr)
+	}, nil)
+	if starts != 5 {
+		t.Errorf("start calls = %d, want 5", starts)
+	}
+	if lists != 4 {
+		t.Errorf("sweep listings = %d, want 4 (one before each wait)", lists)
+	}
+	if len(fake.calls) == 0 || fake.calls[0] != "delete" {
+		t.Errorf("the orphan seen by the first listing was not deleted: %q", fake.calls)
+	}
+}
+
+// stubSweptManagers makes the sweep use a fake manager per container name.
+func stubSweptManagers(t *testing.T, managers map[string]*stoppedLeftoverFake) {
+	t.Helper()
+	prev := sweptContainerManager
+	t.Cleanup(func() { sweptContainerManager = prev })
+	sweptContainerManager = func(name string) container.ContainerManager {
+		if m, ok := managers[name]; ok {
+			return m
+		}
+		return &stoppedLeftoverFake{}
+	}
+}
+
 func TestReclaimStaleContainerAddresses(t *testing.T) {
 	useTempLaunchLocks(t)
 	t.Setenv("COI_CONTAINER_PREFIX", "")
-	logPath := fakeListIncus(t, "")
+	t.Setenv("HOME", t.TempDir())
 
 	// A launch in progress for this identity: the sweep must skip its slots.
 	lockPath, err := launchLockFile("coi-11111111")
@@ -146,6 +237,12 @@ func TestReclaimStaleContainerAddresses(t *testing.T) {
 	}
 	defer f.Close()
 
+	fakes := map[string]*stoppedLeftoverFake{
+		"coi-aaaaaaaa-1": {}, "coi-bbbbbbbb-2": {}, "coi-cccccccc-1": {},
+		"coi-dddddddd-1": {}, "coi-eeeeeeee-1": {}, "coi-ffffffff-1-backup": {},
+		"coi-11111111-3": {},
+	}
+	stubSweptManagers(t, fakes)
 	stubPrefixInstances(t, []container.ContainerStatus{
 		{Name: "coi-aaaaaaaa-1", Status: "STOPPED", KeyValue: "false"},        // this launch's own container
 		{Name: "coi-bbbbbbbb-2", Status: "STOPPED", KeyValue: "false"},        // the only orphan
@@ -159,24 +256,155 @@ func TestReclaimStaleContainerAddresses(t *testing.T) {
 	var logs []string
 	reclaimStaleContainerAddresses("coi-aaaaaaaa-1", func(m string) { logs = append(logs, m) })
 
-	b, _ := os.ReadFile(logPath)
-	var deletes []string
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		if strings.Contains(line, " delete ") {
-			deletes = append(deletes, line)
-		}
+	if got := strings.Join(fakes["coi-bbbbbbbb-2"].calls, ","); got != "delete" {
+		t.Errorf("orphan calls = %q, want delete", got)
 	}
-	if want := []string{"--project default delete coi-bbbbbbbb-2 --force"}; len(deletes) != 1 || deletes[0] != want[0] {
-		t.Errorf("deletes = %q, want exactly %q", deletes, want)
+	for _, kept := range []string{"coi-aaaaaaaa-1", "coi-cccccccc-1", "coi-dddddddd-1", "coi-eeeeeeee-1", "coi-ffffffff-1-backup", "coi-11111111-3"} {
+		if n := len(fakes[kept].calls); n != 0 {
+			t.Errorf("%s calls = %q, want none", kept, fakes[kept].calls)
+		}
 	}
 	joined := strings.Join(logs, "\n")
 	if !strings.Contains(joined, "Deleted stopped container coi-bbbbbbbb-2 (no live session) to free its network address") {
 		t.Errorf("the delete must be logged:\n%s", joined)
 	}
-	for _, kept := range []string{"coi-aaaaaaaa-1", "coi-cccccccc-1", "coi-dddddddd-1", "coi-eeeeeeee-1", "coi-ffffffff-1-backup", "coi-11111111-3"} {
-		if strings.Contains(joined, kept) {
-			t.Errorf("%s must be kept, logs:\n%s", kept, joined)
-		}
+}
+
+// A stopped leftover whose session was saved before the container was created
+// is saved into that session before it is deleted.
+func TestReclaimStoppedContainer_SavesBeforeDelete(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessions := filepath.Join(home, ".coi", "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-bbbbbbbb-2", "2026-11-22T10:00:00Z", "old")
+	fake := &stoppedLeftoverFake{
+		files:   map[string]string{"history.jsonl": "latest"},
+		created: time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC),
+	}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+
+	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+
+	if got := strings.Join(fake.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %q, want pull,delete", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "latest")
+}
+
+// A save that fails keeps the container: it holds the only copy.
+func TestReclaimStoppedContainer_KeepsWhenSaveFails(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessions := filepath.Join(home, ".coi", "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-bbbbbbbb-2", "2026-11-22T10:00:00Z", "old")
+	fake := &stoppedLeftoverFake{
+		pullErr: errors.New("pull failed"),
+		created: time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC),
+	}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+
+	var logs []string
+	reclaimStoppedContainer("coi-bbbbbbbb-2", func(m string) { logs = append(logs, m) })
+
+	if got := strings.Join(fake.calls, ","); got != "pull" {
+		t.Errorf("calls = %q, want pull and no delete", got)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "keeping it") {
+		t.Errorf("a failed save must log keeping the container:\n%s", strings.Join(logs, "\n"))
+	}
+}
+
+// An unreadable creation time keeps the container: ownership cannot be proven.
+func TestReclaimStoppedContainer_KeepsWhenCreationUnknown(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessions := filepath.Join(home, ".coi", "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-bbbbbbbb-2", "2026-11-22T10:00:00Z", "old")
+	fake := &stoppedLeftoverFake{createdErr: errors.New("no creation time")}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+
+	var logs []string
+	reclaimStoppedContainer("coi-bbbbbbbb-2", func(m string) { logs = append(logs, m) })
+
+	if n := len(fake.calls); n != 0 {
+		t.Errorf("calls = %q, want none", fake.calls)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "could not read when stopped container") {
+		t.Errorf("an unreadable creation time must warn:\n%s", strings.Join(logs, "\n"))
+	}
+}
+
+// A container created after its session's newest save holds no saved copy: it
+// is deleted unsaved.
+func TestReclaimStoppedContainer_DeletesUnsavedWhenCreatedAfterNewestSave(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessions := filepath.Join(home, ".coi", "sessions-claude")
+	writeLeftoverSession(t, sessions, "abc", "coi-bbbbbbbb-2", "2026-11-22T10:00:00Z", "old")
+	fake := &stoppedLeftoverFake{
+		files:   map[string]string{"history.jsonl": "latest"},
+		created: time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC),
+	}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+
+	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+
+	if got := strings.Join(fake.calls, ","); got != "delete" {
+		t.Errorf("calls = %q, want delete (unsaved)", got)
+	}
+}
+
+// A container whose Cleanup is saving it (cleanup lock held) is skipped.
+func TestReclaimStoppedContainer_SkipsWhileCleanupLockHeld(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	t.Setenv("HOME", t.TempDir())
+	fake := &stoppedLeftoverFake{}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+	cl, err := tryCleanupLock("coi-bbbbbbbb-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+
+	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+
+	if n := len(fake.calls); n != 0 {
+		t.Errorf("calls = %q, want none while the cleanup lock is held", fake.calls)
+	}
+}
+
+// The sweep releases both locks it took, so a later launch is not blocked.
+func TestReclaimStoppedContainer_ReleasesLocks(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	t.Setenv("HOME", t.TempDir())
+	fake := &stoppedLeftoverFake{}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+
+	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+
+	lp, err := launchLockFile("coi-bbbbbbbb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lf, err := flock.TryLock(lp); err != nil {
+		t.Errorf("launch lock still held after the sweep: %v", err)
+	} else {
+		lf.Close()
+	}
+	if cf, err := tryCleanupLock("coi-bbbbbbbb-2"); err != nil {
+		t.Errorf("cleanup lock still held after the sweep: %v", err)
+	} else {
+		cf.Close()
 	}
 }
 

@@ -3,6 +3,8 @@ package session
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/tool"
 )
 
 // addressRetryDelays are the waits before start attempts 2..5. The total wait
@@ -32,35 +35,53 @@ var addressRetryWait = func(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// StartWithAddressRetry runs start(containerName) and, while it fails with
-// the "no free address" error, retries up to len(addressRetryDelays)+1
-// times, logging every attempt. Before each wait it deletes provably
-// orphaned stopped coi containers so their addresses go free. A lasting
-// failure ends with container.ErrAddressPoolExhausted wrapping the last
-// start error, after logging the network's DHCP leases. Success and any
-// other error are returned unchanged, after the first attempt at most.
+// sweptContainerManager hands the sweep the manager it saves and deletes a
+// container through. A seam so tests fake the save and delete without incus.
+var sweptContainerManager = func(name string) container.ContainerManager {
+	return container.NewManager(name)
+}
+
+// StartWithAddressRetry runs start(containerName) and, while it fails with a
+// network-device error, retries up to len(addressRetryDelays)+1 times,
+// logging every attempt. Only the "no free address" cause is transient: for
+// it, before each wait the sweep saves and deletes provably stale stopped
+// coi containers so their addresses go free. A lasting "no free address"
+// failure ends with container.ErrAddressPoolExhausted wrapping the last start
+// error, after logging the network's DHCP leases; any other network-device
+// failure ends with the last start error unchanged. Success and any other
+// error are returned unchanged, after the first attempt at most.
 func StartWithAddressRetry(ctx context.Context, containerName string, start func(string) error, logger func(string)) error {
 	attempts := len(addressRetryDelays) + 1
 	var lastErr error
 	for attempt := 1; ; attempt++ {
 		lastErr = start(containerName)
-		if lastErr == nil || !container.IsAddressAllocationFailure(lastErr) {
+		if lastErr == nil || !container.IsNetworkDeviceStartFailure(lastErr) {
 			return lastErr
 		}
+		exhausted := container.IsAddressPoolExhausted(lastErr)
 		if logger != nil {
-			logger(fmt.Sprintf("Warning: container %s could not get a network address (attempt %d/%d): %v",
-				containerName, attempt, attempts, lastErr))
+			reason := "failed to start on its network device"
+			if exhausted {
+				reason = "could not get a network address"
+			}
+			logger(fmt.Sprintf("Warning: container %s %s (attempt %d/%d): %v",
+				containerName, reason, attempt, attempts, lastErr))
 		}
 		if attempt == attempts {
 			break
 		}
-		reclaimStaleContainerAddresses(containerName, logger)
+		if exhausted {
+			reclaimStaleContainerAddresses(containerName, logger)
+		}
 		if err := addressRetryWait(ctx, addressRetryDelays[attempt-1]); err != nil {
 			return err
 		}
 	}
-	logAddressLeases(containerName, logger)
-	return fmt.Errorf("%w after %d start attempts: %w", container.ErrAddressPoolExhausted, attempts, lastErr)
+	if container.IsAddressPoolExhausted(lastErr) {
+		logAddressLeases(containerName, logger)
+		return fmt.Errorf("%w after %d start attempts: %w", container.ErrAddressPoolExhausted, attempts, lastErr)
+	}
+	return lastErr
 }
 
 // listPrefixInstances lists the names, statuses and PersistentConfigKey of
@@ -72,15 +93,14 @@ var listPrefixInstances = func() ([]container.ContainerStatus, error) {
 	return container.ListContainerStatusesKey("^"+regexp.QuoteMeta(GetContainerPrefix()), PersistentConfigKey)
 }
 
-// reclaimStaleContainerAddresses deletes stopped coi session containers that
-// provably hold no live session, so the addresses they hold go free. A row
-// must be stopped, explicitly non-persistent (user.coi.persistent = "false";
-// unset or true is kept), named like a session slot, and its identity launch
-// lock must be free — a launch in progress is exactly what a burst of starts
-// looks like, and a container being created now must not be deleted. The
-// lock is held across the delete and released after. Every skip is silent;
-// a failed delete only warns. The listing is project-scoped, so containers
-// of other incus projects are never seen.
+// reclaimStaleContainerAddresses frees the network addresses of stopped coi
+// session containers, so a start that found no free address can succeed. A
+// row is a candidate only when it is stopped, explicitly non-persistent
+// (user.coi.persistent = "false"; unset or true is kept), named like a
+// session slot, and not the container being started. Each candidate is then
+// saved and deleted by reclaimStoppedContainer only if it is provably safe to
+// delete. The listing is project-scoped, so containers of other incus
+// projects are never seen.
 func reclaimStaleContainerAddresses(self string, logger func(string)) {
 	rows, err := listPrefixInstances()
 	if err != nil {
@@ -93,30 +113,81 @@ func reclaimStaleContainerAddresses(self string, logger func(string)) {
 		if c.Name == self || !container.StatusIsStopped(c.Status) || c.KeyValue != "false" {
 			continue
 		}
-		hash, _, err := ParseContainerName(c.Name)
-		if err != nil {
-			continue
-		}
-		lockPath, err := launchLockFile(GetContainerPrefix() + hash)
-		if err != nil {
-			continue
-		}
-		f, err := flock.TryLock(lockPath)
-		if err != nil {
-			continue
-		}
-		err = container.DeleteContainer(c.Name)
-		_ = f.Close()
-		if err != nil {
-			if logger != nil {
-				logger(fmt.Sprintf("Warning: could not delete stopped container %s to free its network address: %v", c.Name, err))
-			}
-			continue
-		}
+		reclaimStoppedContainer(c.Name, logger)
+	}
+}
+
+// reclaimStoppedContainer frees one stopped slot container's address, saving
+// its session data first when a saved session owns it. It takes the identity
+// launch lock and the container's cleanup lock — both held across the save and
+// delete and released on every path — and skips the container when either is
+// busy: a launch or a cleanup in progress means it is not a leftover, and a
+// launch is exactly what a burst of starts looks like. It deletes only when no
+// saved session names the container, when the container was created after the
+// newest save, or when the save succeeds; a failed save or an unreadable
+// creation time keeps it, so the address stays taken rather than losing a
+// conversation. Every skip is silent; a failed delete only warns.
+func reclaimStoppedContainer(name string, logger func(string)) {
+	hash, _, err := ParseContainerName(name)
+	if err != nil {
+		return
+	}
+	lockPath, err := launchLockFile(GetContainerPrefix() + hash)
+	if err != nil {
+		return
+	}
+	launch, err := flock.TryLock(lockPath)
+	if err != nil {
+		return
+	}
+	defer launch.Close()
+	cleanup, err := tryCleanupLock(name)
+	if err != nil {
+		return
+	}
+	defer cleanup.Close()
+
+	logf := func(msg string) {
 		if logger != nil {
-			logger(fmt.Sprintf("Deleted stopped container %s (no live session) to free its network address", c.Name))
+			logger(msg)
 		}
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	baseDir := filepath.Join(home, ".coi")
+	ownerTool, owner, md, savedAt := newestSessionForContainer(baseDir, allSessionsTools(tool.GetDefault()), name)
+	mgr := sweptContainerManager(name)
+	if owner == "" || ownerTool.ConfigDirName() == "" {
+		deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Deleted stopped container %s (no live session) to free its network address", name))
+		return
+	}
+	created, err := leftoverCreatedAt(mgr)
+	if err != nil {
+		logf(fmt.Sprintf("Warning: could not read when stopped container %s was created, so its session may not be safe to delete: keeping it", name))
+		return
+	}
+	if !savedAfterCreation(savedAt, created) {
+		deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Deleted stopped container %s (created after its session last saved) to free its network address", name))
+		return
+	}
+	sessionsDir := GetSessionsDir(baseDir, ownerTool)
+	if err := saveSessionData(mgr, name, owner, md.Persistent, md.ProfileName, md.ProfileFromDefault, md.Workspace, sessionsDir, ownerTool, logf, func(string) {}); err != nil {
+		logf(fmt.Sprintf("Warning: could not save session %s from stopped container %s before deleting it (%v): keeping it so its conversation is not lost", owner, name, err))
+		return
+	}
+	deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Saved session %s and deleted stopped container %s to free its network address", owner, name))
+}
+
+// deleteSweptContainer deletes a swept container and logs okMsg on success or
+// a warning on failure.
+func deleteSweptContainer(mgr container.ContainerManager, name string, logf func(string), okMsg string) {
+	if err := mgr.Delete(true); err != nil {
+		logf(fmt.Sprintf("Warning: could not delete stopped container %s to free its network address: %v", name, err))
+		return
+	}
+	logf(okMsg)
 }
 
 // logAddressLeases logs the DHCP leases of the network the container's eth0

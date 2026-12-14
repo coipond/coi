@@ -86,7 +86,7 @@ func TestStartWithIdmapRecovery_SoftForkstartErrorIsRunning(t *testing.T) {
 	}
 }
 
-func TestIsAddressAllocationFailure(t *testing.T) {
+func TestIsNetworkDeviceStartFailure(t *testing.T) {
 	tests := []struct {
 		name string
 		err  error
@@ -94,13 +94,33 @@ func TestIsAddressAllocationFailure(t *testing.T) {
 	}{
 		{"nil", nil, false},
 		{"device wrapper", errors.New(`Failed to start device "eth0": whatever`), true},
+		{"parent device missing", errors.New(`Failed to start device "eth0": Parent device "incusbr0" doesn't exist`), true},
 		{"dhcpalloc text", errors.New("Error: No available IP could not be found"), true},
 		{"idmap text", errors.New(`Failed to setup device mount "workspace": idmapping abilities are required but aren't supported on system`), false},
 		{"unrelated", errors.New("Failed to run: forklxc: exit status 1"), false},
 	}
 	for _, tt := range tests {
-		if got := IsAddressAllocationFailure(tt.err); got != tt.want {
-			t.Errorf("%s: IsAddressAllocationFailure = %v, want %v", tt.name, got, tt.want)
+		if got := IsNetworkDeviceStartFailure(tt.err); got != tt.want {
+			t.Errorf("%s: IsNetworkDeviceStartFailure = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestIsAddressPoolExhausted(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"dhcpalloc text", errors.New(`Failed to start device "eth0": No available IP could not be found`), true},
+		{"parent device missing", errors.New(`Failed to start device "eth0": Parent device "incusbr0" doesn't exist`), false},
+		{"device wrapper", errors.New(`Failed to start device "eth0": whatever`), false},
+		{"unrelated", errors.New("Failed to run: forklxc: exit status 1"), false},
+	}
+	for _, tt := range tests {
+		if got := IsAddressPoolExhausted(tt.err); got != tt.want {
+			t.Errorf("%s: IsAddressPoolExhausted = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

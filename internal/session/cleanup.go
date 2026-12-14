@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
@@ -309,6 +310,24 @@ func Cleanup(opts CleanupOptions) error {
 	if opts.ContainerName == "" {
 		opts.Logger("No container to clean up")
 		return nil
+	}
+
+	// The address-retry sweep saves and deletes a stopped container to free
+	// its network address; that is the same work this Cleanup does. Take the
+	// container's cleanup lock so the two never run at once. If the sweep
+	// holds it, this Cleanup yields: the sweep's save is the session's copy.
+	// Cleanup never waits on a lock, so it cannot deadlock against the sweep,
+	// which takes the launch lock before the cleanup lock.
+	lock, err := tryCleanupLock(opts.ContainerName)
+	switch {
+	case err == nil:
+		defer lock.Close()
+	case errors.Is(err, flock.ErrBusy):
+		opts.Logger(fmt.Sprintf("Another coi launch is saving and removing stopped container %s to free its network address; run 'coi shell --resume=%s' if it is kept", opts.ContainerName, opts.SessionID))
+		closeSessionLogger(opts)
+		return nil
+	default:
+		opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
 	}
 
 	mgr := container.NewManager(opts.ContainerName)

@@ -237,10 +237,7 @@ func (st *setupState) saveStoppedLeftover() error {
 	}
 	// A saved_at with no fraction may come from an older coi that wrote whole
 	// seconds, so the save can be up to a second later than it says.
-	if savedAt.Equal(savedAt.Truncate(time.Second)) {
-		created = created.Truncate(time.Second)
-	}
-	if savedAt.Before(created) {
+	if !savedAfterCreation(savedAt, created) {
 		st.logLeftover(fmt.Sprintf("Stopped container %s was created after session %s last saved, so no saved session owns it: deleting it unsaved",
 			st.result.ContainerName, owner))
 		return nil
@@ -282,6 +279,18 @@ func leftoverCreatedAt(mgr container.ContainerManager) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("creation time not available")
 	}
 	return c.CreatedAt()
+}
+
+// savedAfterCreation reports whether a session's saved_at is at or after the
+// container's creation time, so that session's saved copy is the newest the
+// container holds. A saved_at with no fraction may come from an older coi
+// that wrote whole seconds, so the save can be up to a second later than it
+// says: truncate the creation time to the second in that case.
+func savedAfterCreation(savedAt, created time.Time) bool {
+	if savedAt.Equal(savedAt.Truncate(time.Second)) {
+		created = created.Truncate(time.Second)
+	}
+	return !savedAt.Before(created)
 }
 
 // logLeftover writes msg to the output and to the session log.
