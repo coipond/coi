@@ -109,9 +109,44 @@ func TestResolvePromptMode_UnsupportedToolRejected(t *testing.T) {
 	if code := exitCode(t, err); code != 2 {
 		t.Errorf("a tool without headless support should exit 2, got %d", code)
 	}
-	want := `coi run headless prompt mode supports only the claude, goose, opencode and opencode2 tools (configured: "codex")`
+	want := `coi run headless prompt mode supports only the claude, goose, opencode and opencode2 tools, or a tool declared in ~/.coi/tools whose tool.toml [prompt] sets headless_args (configured: "codex")`
 	if err.Error() != want {
 		t.Errorf("error = %q, want %q", err.Error(), want)
+	}
+}
+
+// A declared tool runs a headless prompt only when its [prompt] sets
+// headless_args.
+func TestResolvePromptMode_DeclaredTool(t *testing.T) {
+	tests := []struct {
+		name     string
+		def      string
+		wantCode int
+	}{
+		{"headless args", "binary = \"ag\"\n[prompt]\nstdin = true\nheadless_args = [\"run\"]\n", 0},
+		{"no headless args", "binary = \"ag\"\n[prompt]\nstdin = true\n", 2},
+		{"no [prompt]", "binary = \"ag\"\n", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeToolDefinition(t, "ag", tt.def)
+			a := &App{cfg: &config.Config{Tool: config.ToolConfig{Name: "ag"}}}
+			cmd := newRunPromptCmd(t, []string{"--prompt", "do the thing"})
+			s := &runState{}
+			err := a.resolvePromptMode(cmd, s, nil)
+			if tt.wantCode != 0 {
+				if code := exitCode(t, err); code != tt.wantCode {
+					t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolvePromptMode: %v", err)
+			}
+			if s.promptTool == nil || s.promptTool.Name() != "ag" {
+				t.Errorf("resolved tool should be ag, got %v", s.promptTool)
+			}
+		})
 	}
 }
 

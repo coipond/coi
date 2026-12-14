@@ -63,9 +63,10 @@ type ToolWithHeadlessPrompt interface {
 const maxArgLen = 131071
 
 // ErrPromptOutOfBand is returned by BuildCommandLaunch when the prompt can't
-// ride in the command (too large for one argument). The caller builds the
-// launch without it and delivers the staged prompt file out-of-band.
-var ErrPromptOutOfBand = errors.New("prompt too large for the launch command; deliver it out-of-band")
+// ride in the command (too large for one argument, or a declared tool without
+// [prompt]). The caller builds the launch without it and delivers the staged
+// prompt file out-of-band.
+var ErrPromptOutOfBand = errors.New("prompt cannot ride in the launch command; deliver it out-of-band")
 
 // catSubst returns a `"$(cat <path>)"` token whose value the container shell
 // expands to the file's contents at launch. path is a coi-controlled file
