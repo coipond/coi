@@ -13,15 +13,13 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "goose release pinned in build.sh",
+      "description": "mise and agent versions pinned in build.sh",
       "managerFilePatterns": [
         "/^internal/image/build\\.sh$/"
       ],
       "matchStrings": [
-        "GOOSE_VERSION=\"(?<currentValue>v[^\"]+)\""
-      ],
-      "depNameTemplate": "aaif-goose/goose",
-      "datasourceTemplate": "github-releases"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: packageName=(?<packageName>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?\\n[A-Z0-9_]+_VERSION=\"(?<currentValue>[^\"]+)\""
+      ]
     }
   ],
   "packageRules": [
@@ -39,13 +37,28 @@
       "commitMessageTopic": "test dependencies"
     },
     {
-      "description": "goose PRs need both sha256 values in build.sh updated by hand",
-      "matchDepNames": [
-        "aaif-goose/goose"
+      "description": "mise and agent pins in build.sh are bumped a day after release",
+      "matchManagers": [
+        "custom.regex"
       ],
-      "prBodyNotes": [
-        "Update `GOOSE_SHA256_X86_64` and `GOOSE_SHA256_AARCH64` in `internal/image/build.sh` to the release assets' sha256 digests, and the goose version and hashes in `internal/image/build_sh_goose_test.go`, before merging."
-      ]
+      "matchFileNames": [
+        "internal/image/build.sh"
+      ],
+      "minimumReleaseAge": "24 hours"
+    },
+    {
+      "description": "OpenCode v1 stays on 1.x (opencode2 is v2)",
+      "matchDepNames": [
+        "opencode"
+      ],
+      "allowedVersions": "<2"
+    },
+    {
+      "description": "opencode2 stays on 2.x",
+      "matchDepNames": [
+        "opencode2"
+      ],
+      "allowedVersions": "<3"
     }
   ],
   "minimumReleaseAge": "7 days",

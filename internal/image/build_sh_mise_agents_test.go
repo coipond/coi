@@ -1,0 +1,204 @@
+package image
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// miseAgentsRun is one run of the REAL install_selected_agents with the mise
+// agent installers from build.sh.
+type miseAgentsRun struct {
+	root    string // holds usr/local/bin and etc/goose
+	miseLog []string
+	out     string
+	err     error
+}
+
+// runMiseAgents runs install_selected_agents from build.sh for agents, with
+// /usr/local/bin and /etc/goose moved into a temp root, su running the command
+// as is, and a fake mise on PATH. The fake fails `mise install` while
+// $FAIL_INSTALL is set, and answers `mise exec <spec> -- which <cmd>` with a
+// fake agent that prints a [PROMPT] positional for `resume --help` unless
+// $NO_PROMPT is set. opencode2 and pi are stubbed out.
+func runMiseAgents(t *testing.T, agents string, env ...string) miseAgentsRun {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	res := miseAgentsRun{root: t.TempDir()}
+	fakeBin := t.TempDir()
+	miseLog := filepath.Join(fakeBin, "mise.log")
+	fakes := map[string]string{
+		"mise": `#!/bin/bash
+echo "$*" >> "$MISE_LOG"
+case "$1" in
+    install) [ -z "$FAIL_INSTALL" ] ;;
+    exec)
+        cmd="${*: -1}"
+        mkdir -p "$ROOT/installs"
+        printf '#!/bin/sh\n[ "$1" = resume ] && [ -z "$NO_PROMPT" ] && echo "Usage: x resume [PROMPT]"\necho "%s 9.9.9"\n' "$cmd" > "$ROOT/installs/$cmd"
+        chmod +x "$ROOT/installs/$cmd"
+        echo "$ROOT/installs/$cmd"
+        ;;
+esac
+`,
+		"sleep": "#!/bin/sh\n",
+	}
+	for name, body := range fakes {
+		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(res.root, "usr", "local", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	driver := `set -euo pipefail
+CODE_USER=code
+log() { echo "LOG: $*"; }
+su() { bash -c "${@: -1}"; }
+install_opencode2() { :; }
+install_pi() { :; }
+eval "$(grep -E '^[A-Z0-9_]+_VERSION=' "$1")"
+for fn in install_selected_agents install_claude_cli install_opencode install_codex \
+    install_omp install_goose install_mise_agents check_codex_resume_grammar configure_goose; do
+    source <(sed -n "/^$fn()/,/^}/p" "$1" | sed "s#/usr/local/bin#$ROOT/usr/local/bin#g; s#/etc/goose#$ROOT/etc/goose#g")
+done
+install_selected_agents
+`
+	cmd := exec.Command("bash", "-c", driver, "bash", writeBuildScript(t))
+	cmd.Env = append(os.Environ(),
+		"PATH="+fakeBin+":"+filepath.Join(res.root, "usr", "local", "bin")+":"+os.Getenv("PATH"),
+		"ROOT="+res.root, "MISE_LOG="+miseLog, "COI_AGENTS="+agents)
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	res.out, res.err = string(out), err
+	if b, err := os.ReadFile(miseLog); err == nil {
+		res.miseLog = strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	return res
+}
+
+// installs returns the logged `mise install` calls.
+func (r miseAgentsRun) installs() []string {
+	var calls []string
+	for _, l := range r.miseLog {
+		if strings.HasPrefix(l, "install ") {
+			calls = append(calls, l)
+		}
+	}
+	return calls
+}
+
+// buildShVersion returns the value of NAME_VERSION="..." in build.sh.
+func buildShVersion(t *testing.T, name string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^` + name + `="([^"]*)"$`).FindStringSubmatch(string(embeddedCoiBuildScript))
+	if m == nil {
+		t.Fatalf("build.sh has no %s", name)
+	}
+	return m[1]
+}
+
+// All selected mise agents go through one `mise install --raw` call at their
+// pinned versions; --raw keeps the checksum lines in a non-TTY build log.
+// Each command is linked into /usr/local/bin.
+func TestInstallMiseAgents_OneInstallCallWithPins(t *testing.T) {
+	res := runMiseAgents(t, "claude,opencode2,pi,opencode,codex,omp,goose")
+	if res.err != nil {
+		t.Fatalf("install_selected_agents failed: %v\n%s", res.err, res.out)
+	}
+	want := "install --raw --yes" +
+		" claude@" + buildShVersion(t, "CLAUDE_VERSION") +
+		" aqua:anomalyco/opencode@" + buildShVersion(t, "OPENCODE_VERSION") +
+		" codex@" + buildShVersion(t, "CODEX_VERSION") +
+		" oh-my-pi@" + buildShVersion(t, "OMP_VERSION") +
+		" goose-agent@" + buildShVersion(t, "GOOSE_VERSION")
+	if got := res.installs(); len(got) != 1 || got[0] != want {
+		t.Errorf("mise install calls = %q, want [%q]", got, want)
+	}
+	for _, name := range []string{"claude", "opencode", "codex", "omp", "goose"} {
+		link := filepath.Join(res.root, "usr", "local", "bin", name)
+		target, err := os.Readlink(link)
+		if err != nil {
+			t.Errorf("/usr/local/bin/%s not linked: %v\n%s", name, err, res.out)
+			continue
+		}
+		if target != filepath.Join(res.root, "installs", name) {
+			t.Errorf("/usr/local/bin/%s -> %s, want its mise install", name, target)
+		}
+	}
+	cfg, err := os.ReadFile(filepath.Join(res.root, "etc", "goose", "config.yaml"))
+	if err != nil {
+		t.Fatalf("/etc/goose/config.yaml not written: %v", err)
+	}
+	if string(cfg) != "GOOSE_TELEMETRY_ENABLED: false\nGOOSE_DISABLE_KEYRING: true\n" {
+		t.Errorf("/etc/goose/config.yaml = %q", cfg)
+	}
+}
+
+// Agents not installed with mise run no mise command at all.
+func TestInstallMiseAgents_NoMiseAgentsNoInstall(t *testing.T) {
+	res := runMiseAgents(t, "opencode2,pi")
+	if res.err != nil {
+		t.Fatalf("install_selected_agents failed: %v\n%s", res.err, res.out)
+	}
+	if len(res.miseLog) != 0 {
+		t.Errorf("mise calls = %q, want none", res.miseLog)
+	}
+}
+
+// A mise install that keeps failing fails the build after 3 attempts and
+// links nothing.
+func TestInstallMiseAgents_FailsAfterThreeAttempts(t *testing.T) {
+	res := runMiseAgents(t, "claude,goose", "FAIL_INSTALL=1")
+	if res.err == nil {
+		t.Fatalf("install_selected_agents succeeded with a failing mise install:\n%s", res.out)
+	}
+	if got := len(res.installs()); got != 3 {
+		t.Errorf("mise install calls = %d, want 3", got)
+	}
+	if !strings.Contains(res.out, "ERROR: mise agent installation failed after 3 attempts.") {
+		t.Errorf("missing the failure message:\n%s", res.out)
+	}
+	if _, err := os.Lstat(filepath.Join(res.root, "usr", "local", "bin", "claude")); err == nil {
+		t.Error("claude was linked despite the failed install")
+	}
+	if _, err := os.Stat(filepath.Join(res.root, "etc", "goose")); err == nil {
+		t.Error("/etc/goose was written despite the failed install")
+	}
+}
+
+// A codex whose `resume --help` lacks the [PROMPT] positional fails the build.
+func TestInstallMiseAgents_CodexWithoutResumePromptFails(t *testing.T) {
+	res := runMiseAgents(t, "codex", "NO_PROMPT=1")
+	if res.err == nil {
+		t.Fatalf("install_selected_agents succeeded with a codex lacking [PROMPT]:\n%s", res.out)
+	}
+	if !strings.Contains(res.out, "ERROR: 'codex resume' no longer advertises a [PROMPT] positional.") {
+		t.Errorf("missing the codex grammar error:\n%s", res.out)
+	}
+}
+
+// mise and every agent are pinned to an exact version: nothing installs the
+// latest release at build time, and Renovate bumps each pin.
+func TestBuildScriptPinsMiseAndAgents(t *testing.T) {
+	exact := regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
+	for _, name := range []string{"MISE_VERSION", "CLAUDE_VERSION", "OPENCODE_VERSION",
+		"OPENCODE2_VERSION", "CODEX_VERSION", "OMP_VERSION", "GOOSE_VERSION"} {
+		if v := buildShVersion(t, name); !exact.MatchString(v) {
+			t.Errorf("%s = %q, want an exact version", name, v)
+		}
+		if !strings.Contains(string(embeddedCoiBuildScript), "\n"+name+"=") ||
+			!regexp.MustCompile(`# renovate: datasource=\S+ depName=\S+.*\n`+name+`=`).Match(embeddedCoiBuildScript) {
+			t.Errorf("%s has no `# renovate:` line above it", name)
+		}
+	}
+	install := extractShellFunc(t, string(embeddedCoiBuildScript), "install_mise")
+	if !strings.Contains(install, `MISE_VERSION="$MISE_VERSION"`) {
+		t.Error("install_mise does not pass MISE_VERSION to mise's installer")
+	}
+}
