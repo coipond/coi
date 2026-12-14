@@ -1724,8 +1724,10 @@ def container_forward_rules(container_ip):
 
 def forward_accept_rules(container_ip, dest_ip):
     """Return the ip coi forward-rule texts of container_ip that accept traffic
-    to dest_ip: the per-host accepts of [[network.hosts]] and `coi hosts add`.
-    The destination is matched as a whole address, so 10.0.0.5 does not match a
+    to dest_ip: the targeted forward accept of a private (LAN) host entry
+    ([[network.hosts]] or `coi hosts add`). Allowlist set elements and the
+    host-address input accept are not forward rules and do not match. The
+    destination is matched as a whole address, so 10.0.0.5 does not match a
     rule for 10.0.0.50 or for a wider prefix."""
     dst_re = re.compile(r"ip daddr " + re.escape(dest_ip) + r"(?![\d./])")
     return [

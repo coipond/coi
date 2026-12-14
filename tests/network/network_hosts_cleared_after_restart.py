@@ -128,10 +128,11 @@ def test_network_hosts_cleared_after_restart(
     while True:
         rc, out = exec_in(coi_binary, name, f"getent hosts {HOST}")
         accepts = forward_accept_rules(ip, LAN_IP) + forward_accept_rules(new_ip, LAN_IP)
-        if (rc != 0 and not accepts) or time.monotonic() > deadline:
+        if (rc == 2 and not accepts) or time.monotonic() > deadline:
             break
         time.sleep(1)
-    assert rc != 0, f"{HOST} must not resolve after the restart. Got:\n{out}"
+    # getent exits 2 on no match; a failed coi container exec exits 1, 3 or 4.
+    assert rc == 2, f"{HOST} must not resolve after the restart. Got:\n{out}"
     assert not accepts, (
         f"no accept to {LAN_IP} may return after the restart "
         f"(old {ip}, new {new_ip}):\n" + "\n".join(accepts)
