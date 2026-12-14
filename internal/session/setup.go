@@ -211,8 +211,9 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 	return st.result, nil
 }
 
-// dockerDaemonJSON is the daemon.json written to new containers.
-// It merges two concerns:
+// dockerDaemonJSON is the daemon.json written to containers whose image does
+// not ship it (images built before build.sh wrote the same file). It merges
+// two concerns:
 //   - "group": "code" — preserves the base-image setting that gives the
 //     non-root `code` user access to /var/run/docker.sock (also enforced
 //     via a systemd socket drop-in written in build.sh). Omitting this
@@ -231,10 +232,12 @@ const dockerDaemonJSON = `{
 }`
 
 // ConfigureDockerDaemon writes /etc/docker/daemon.json inside the container
-// to configure bridge CIDRs that don't overlap with the host network.
+// to configure bridge CIDRs that don't overlap with the host network. A
+// daemon.json that already sets "bip" is kept: the image ships it, and dockerd,
+// started on demand, reads it from the start.
 func ConfigureDockerDaemon(mgr container.ContainerExecution, logFn func(string)) error {
 	cmd := fmt.Sprintf(
-		"mkdir -p /etc/docker && printf '%%s' %s > /etc/docker/daemon.json",
+		"grep -qs '\"bip\"' /etc/docker/daemon.json || { mkdir -p /etc/docker && printf '%%s' %s > /etc/docker/daemon.json; }",
 		container.ShellQuote(dockerDaemonJSON),
 	)
 	if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true}); err != nil {
