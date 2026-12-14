@@ -235,8 +235,6 @@ func (st *setupState) saveStoppedLeftover() error {
 			st.result.ContainerName, err, owner))
 		return nil
 	}
-	// A saved_at with no fraction may come from an older coi that wrote whole
-	// seconds, so the save can be up to a second later than it says.
 	if !savedAfterCreation(savedAt, created) {
 		st.logLeftover(fmt.Sprintf("Stopped container %s was created after session %s last saved, so no saved session owns it: deleting it unsaved",
 			st.result.ContainerName, owner))

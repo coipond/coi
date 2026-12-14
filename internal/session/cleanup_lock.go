@@ -39,6 +39,9 @@ func tryCleanupLock(containerName string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, containerName+".cleanup.lock")
+	path, err := cleanupLockFile(containerName)
+	if err != nil {
+		return nil, err
+	}
 	return flock.TryLock(path)
 }
