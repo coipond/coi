@@ -16,13 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import calculate_container_name, exec_in, sudo_ok
+from support.helpers import calculate_container_name, exec_in, sudo_ok, sudo_run
 
 HOST_HOSTS = "127.0.0.1\tlocalhost\n"
-
-
-def _sudo(*args):
-    return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=30)
 
 
 def _resolves(coi_binary, container_name, name, ip):
@@ -60,7 +56,7 @@ def test_hosts_written_when_container_root_cannot(coi_binary, cleanup_containers
     host_dir = Path(tempfile.mkdtemp(prefix="coi-hosts-977-"))
     host_file = host_dir / "hosts"
     host_file.write_text(HOST_HOSTS)
-    assert _sudo("chown", "root:root", str(host_file)).returncode == 0
+    assert sudo_run("chown", "root:root", str(host_file), check=False).returncode == 0
 
     launch = subprocess.run(
         [coi_binary, "container", "launch", "coi-default", container_name],
@@ -118,7 +114,7 @@ def test_hosts_written_when_container_root_cannot(coi_binary, cleanup_containers
             "an entry added before the restart should be kept"
         )
 
-        assert _sudo("cat", str(host_file)).stdout == HOST_HOSTS, (
+        assert sudo_run("cat", str(host_file), check=False).stdout == HOST_HOSTS, (
             "the host file must not be changed"
         )
     finally:
@@ -127,4 +123,4 @@ def test_hosts_written_when_container_root_cannot(coi_binary, cleanup_containers
             capture_output=True,
             timeout=60,
         )
-        _sudo("rm", "-rf", str(host_dir))
+        sudo_run("rm", "-rf", str(host_dir), check=False)
