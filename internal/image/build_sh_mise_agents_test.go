@@ -1,10 +1,12 @@
 package image
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,10 +22,14 @@ type miseAgentsRun struct {
 
 // runMiseAgents runs install_selected_agents from build.sh for agents, with
 // /usr/local/bin and /etc/goose moved into a temp root, su running the command
-// as is, and a fake mise on PATH. The fake fails `mise install` while
-// $FAIL_INSTALL is set, and answers `mise exec <spec> -- which <cmd>` with a
-// fake agent that prints a [PROMPT] positional for `resume --help` unless
-// $NO_PROMPT is set. opencode2 and pi are stubbed out.
+// with $ROOT/shims ahead of PATH (the image's `mise activate` puts the default
+// data dir's shims ahead of /usr/local/bin), and a fake mise on PATH. The fake
+// fails `mise install` while $FAIL_INSTALL is set; an install into the default
+// data dir (no MISE_DATA_DIR) leaves a shim per agent that refuses to run, as
+// mise does for a tool in no config. `mise exec <spec> -- which <cmd>` answers
+// with a fake agent that prints a [PROMPT] positional for `resume --help`
+// unless $NO_PROMPT is set, and fails `--version` while $FAIL_VERSION is set.
+// opencode2 and pi are stubbed out.
 func runMiseAgents(t *testing.T, agents string, env ...string) miseAgentsRun {
 	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
@@ -36,11 +42,20 @@ func runMiseAgents(t *testing.T, agents string, env ...string) miseAgentsRun {
 		"mise": `#!/bin/bash
 echo "$*" >> "$MISE_LOG"
 case "$1" in
-    install) [ -z "$FAIL_INSTALL" ] ;;
+    install)
+        [ -z "$FAIL_INSTALL" ] || exit 1
+        if [ -z "$MISE_DATA_DIR" ]; then
+            mkdir -p "$ROOT/shims"
+            for c in claude opencode codex omp goose; do
+                printf '#!/bin/sh\necho "mise ERROR No version is set for shim: %s" >&2\nexit 1\n' "$c" > "$ROOT/shims/$c"
+                chmod +x "$ROOT/shims/$c"
+            done
+        fi
+        ;;
     exec)
         cmd="${*: -1}"
         mkdir -p "$ROOT/installs"
-        printf '#!/bin/sh\n[ "$1" = resume ] && [ -z "$NO_PROMPT" ] && echo "Usage: x resume [PROMPT]"\necho "%s 9.9.9"\n' "$cmd" > "$ROOT/installs/$cmd"
+        printf '#!/bin/sh\n[ "$1" = --version ] && [ -n "$FAIL_VERSION" ] && exit 1\n[ "$1" = resume ] && [ -z "$NO_PROMPT" ] && echo "Usage: x resume [PROMPT]"\necho "%s 9.9.9"\n' "$cmd" > "$ROOT/installs/$cmd"
         chmod +x "$ROOT/installs/$cmd"
         echo "$ROOT/installs/$cmd"
         ;;
@@ -59,7 +74,7 @@ esac
 	driver := `set -euo pipefail
 CODE_USER=code
 log() { echo "LOG: $*"; }
-su() { bash -c "${@: -1}"; }
+su() { PATH="$ROOT/shims:$PATH" bash -c "${@: -1}"; }
 install_opencode2() { :; }
 install_pi() { :; }
 eval "$(grep -E '^[A-Z0-9_]+_VERSION=' "$1")"
@@ -176,6 +191,18 @@ func TestInstallMiseAgents_FailsAfterThreeAttempts(t *testing.T) {
 	}
 }
 
+// An agent whose --version fails in the code user's login shell fails the
+// build.
+func TestInstallMiseAgents_FailingVersionFails(t *testing.T) {
+	res := runMiseAgents(t, "claude", "FAIL_VERSION=1")
+	if res.err == nil {
+		t.Fatalf("install_selected_agents succeeded with a failing claude --version:\n%s", res.out)
+	}
+	if !strings.Contains(res.out, "ERROR: claude --version fails in the code user's login shell.") {
+		t.Errorf("missing the --version error:\n%s", res.out)
+	}
+}
+
 // A codex whose `resume --help` lacks the [PROMPT] positional fails the build.
 func TestInstallMiseAgents_CodexWithoutResumePromptFails(t *testing.T) {
 	res := runMiseAgents(t, "codex", "NO_PROMPT=1")
@@ -188,7 +215,7 @@ func TestInstallMiseAgents_CodexWithoutResumePromptFails(t *testing.T) {
 }
 
 // mise and every agent are pinned to an exact version: nothing installs the
-// latest release at build time, and Renovate bumps each pin.
+// latest release at build time.
 func TestBuildScriptPinsMiseAndAgents(t *testing.T) {
 	exact := regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
 	names := []string{
@@ -199,13 +226,70 @@ func TestBuildScriptPinsMiseAndAgents(t *testing.T) {
 		if v := buildShVersion(t, name); !exact.MatchString(v) {
 			t.Errorf("%s = %q, want an exact version", name, v)
 		}
-		renovate := regexp.MustCompile(`# renovate: datasource=\S+ depName=\S+.*\n` + name + `=`)
-		if !renovate.Match(embeddedCoiBuildScript) {
-			t.Errorf("%s has no `# renovate:` line above it", name)
-		}
 	}
 	install := extractShellFunc(t, string(embeddedCoiBuildScript), "install_mise")
 	if !strings.Contains(install, `MISE_VERSION="$MISE_VERSION"`) {
 		t.Error("install_mise does not pass MISE_VERSION to mise's installer")
+	}
+}
+
+// renovate.json's regex manager reads every pin in build.sh, with the
+// dependency it names, and bumps them a day after a release.
+func TestRenovateBumpsEveryBuildShPin(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "renovate.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		CustomManagers []struct {
+			ManagerFilePatterns []string `json:"managerFilePatterns"`
+			MatchStrings        []string `json:"matchStrings"`
+		} `json:"customManagers"`
+		PackageRules []struct {
+			MatchFileNames    []string `json:"matchFileNames"`
+			MinimumReleaseAge string   `json:"minimumReleaseAge"`
+		} `json:"packageRules"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var re *regexp.Regexp
+	for _, m := range cfg.CustomManagers {
+		if slices.Contains(m.ManagerFilePatterns, `/^internal/image/build\.sh$/`) && len(m.MatchStrings) == 1 {
+			re = regexp.MustCompile(m.MatchStrings[0])
+		}
+	}
+	if re == nil {
+		t.Fatal("renovate.json has no regex manager with one matchString for internal/image/build.sh")
+	}
+	got := map[string]string{}
+	for _, m := range re.FindAllSubmatch(embeddedCoiBuildScript, -1) {
+		got[string(m[re.SubexpIndex("depName")])] = string(m[re.SubexpIndex("currentValue")])
+	}
+	want := map[string]string{
+		"jdx/mise":               "MISE_VERSION",
+		"anthropics/claude-code": "CLAUDE_VERSION",
+		"opencode":               "OPENCODE_VERSION",
+		"opencode2":              "OPENCODE2_VERSION",
+		"openai/codex":           "CODEX_VERSION",
+		"can1357/oh-my-pi":       "OMP_VERSION",
+		"aaif-goose/goose":       "GOOSE_VERSION",
+	}
+	if len(got) != len(want) {
+		t.Errorf("renovate.json matches %d pins in build.sh (%v), want %d", len(got), got, len(want))
+	}
+	for dep, name := range want {
+		if v := buildShVersion(t, name); got[dep] != v {
+			t.Errorf("renovate.json reads %s as %q, want %s=%q", dep, got[dep], name, v)
+		}
+	}
+	day := false
+	for _, r := range cfg.PackageRules {
+		if slices.Contains(r.MatchFileNames, "internal/image/build.sh") && r.MinimumReleaseAge == "24 hours" {
+			day = true
+		}
+	}
+	if !day {
+		t.Error("renovate.json has no 24 hours minimumReleaseAge rule for internal/image/build.sh")
 	}
 }

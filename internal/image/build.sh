@@ -828,10 +828,15 @@ EOF
 #######################################
 # Install the agents queued in MISE_AGENTS (<command>=<mise spec>) with one
 # mise install call, link each command into /usr/local/bin, and run its
-# post-install step.
+# post-install step. They get their own mise data dir
+# (~/.local/share/coi/agents-mise), as opencode2 does: they are not in any
+# mise config, and `mise activate` puts the default data dir's shims ahead of
+# /usr/local/bin, where a shim for a tool with no configured version refuses
+# to run.
 #######################################
 install_mise_agents() {
-    local specs=() entry name bin attempt
+    local mise="MISE_DATA_DIR=\$HOME/.local/share/coi/agents-mise mise"
+    local specs=() entry name bin version attempt
     for entry in "${MISE_AGENTS[@]}"; do
         specs+=("${entry#*=}")
     done
@@ -840,7 +845,7 @@ install_mise_agents() {
     # --raw: without a TTY, mise's progress display shows a step only when a
     # sample falls in it, so the build log can miss the checksum lines.
     for attempt in 1 2 3; do
-        if su - "$CODE_USER" -c "mise install --raw --yes ${specs[*]}"; then
+        if su - "$CODE_USER" -c "$mise install --raw --yes ${specs[*]}"; then
             break
         fi
         if [ "$attempt" -eq 3 ]; then
@@ -853,12 +858,16 @@ install_mise_agents() {
 
     for entry in "${MISE_AGENTS[@]}"; do
         name="${entry%%=*}"
-        if ! bin="$(su - "$CODE_USER" -c "mise exec ${entry#*=} -- which $name")"; then
+        if ! bin="$(su - "$CODE_USER" -c "$mise exec ${entry#*=} -- which $name")"; then
             log "ERROR: $name not found in its mise install (${entry#*=})."
             exit 1
         fi
         ln -sf "$bin" "/usr/local/bin/$name"
-        log "$name $(su - "$CODE_USER" -c "$name --version" 2>/dev/null || echo 'installed')"
+        if ! version="$(su - "$CODE_USER" -c "$name --version")"; then
+            log "ERROR: $name --version fails in the code user's login shell."
+            exit 1
+        fi
+        log "$name $version"
         case "$name" in
             codex) check_codex_resume_grammar ;;
             goose) configure_goose ;;
@@ -866,7 +875,7 @@ install_mise_agents() {
     done
 
     # mise keeps each download in its cache; the image does not need them.
-    su - "$CODE_USER" -c 'mise cache clear'
+    su - "$CODE_USER" -c "$mise cache clear"
 }
 
 #######################################
