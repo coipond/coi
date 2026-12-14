@@ -400,16 +400,32 @@ func TestDeclaredTool_BuildCommandLaunch(t *testing.T) {
 		want    []string
 		wantErr error
 	}{
-		{"file arg", fileArgs, LaunchSpec{SessionID: "s", PromptFile: "/p"},
-			[]string{"ag", "--id=s", "--message-file", "/p"}, nil},
-		{"file arg print", fileArgs, LaunchSpec{SessionID: "s", PromptFile: "/p", Print: true},
-			[]string{"ag", "--id=s", "--exit", "--message-file", "/p"}, nil},
-		{"file arg resume", fileArgs, LaunchSpec{SessionID: "s", Resume: true, ResumeSessionID: "c1", PromptFile: "/p"},
-			[]string{"ag", "--chat=c1", "--message-file", "/p"}, nil},
+		{
+			"file arg", fileArgs,
+			LaunchSpec{SessionID: "s", PromptFile: "/p"},
+			[]string{"ag", "--id=s", "--message-file", "/p"},
+			nil,
+		},
+		{
+			"file arg print", fileArgs,
+			LaunchSpec{SessionID: "s", PromptFile: "/p", Print: true},
+			[]string{"ag", "--id=s", "--exit", "--message-file", "/p"},
+			nil,
+		},
+		{
+			"file arg resume", fileArgs,
+			LaunchSpec{SessionID: "s", Resume: true, ResumeSessionID: "c1", PromptFile: "/p"},
+			[]string{"ag", "--chat=c1", "--message-file", "/p"},
+			nil,
+		},
 		{"no prompt", fileArgs, LaunchSpec{SessionID: "s"}, []string{"ag", "--id=s"}, nil},
 		{"stdin", stdinArgs, LaunchSpec{SessionID: "s", PromptFile: "/p"}, []string{"ag", "</p"}, nil},
-		{"stdin print", stdinArgs, LaunchSpec{SessionID: "s", PromptFile: "/p", Print: true},
-			[]string{"ag", "run", "</p"}, nil},
+		{
+			"stdin print", stdinArgs,
+			LaunchSpec{SessionID: "s", PromptFile: "/p", Print: true},
+			[]string{"ag", "run", "</p"},
+			nil,
+		},
 		{"no [prompt]", "binary = \"ag\"", LaunchSpec{SessionID: "s", PromptFile: "/p"}, nil, ErrPromptOutOfBand},
 		{"no [prompt], no prompt", "binary = \"ag\"", LaunchSpec{SessionID: "s"}, []string{"ag"}, nil},
 	}
