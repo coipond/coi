@@ -1,34 +1,9 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 )
-
-// loadWithUserConfig writes ~/.coi/config.toml plus the given profiles and
-// returns the loaded config.
-func loadWithUserConfig(t testing.TB, userConfig string, profiles map[string]string) *Config {
-	t.Helper()
-	coiDir := onDemandHome(t)
-	if err := os.MkdirAll(coiDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if userConfig != "" {
-		if err := os.WriteFile(filepath.Join(coiDir, "config.toml"), []byte(userConfig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for name, content := range profiles {
-		writeTestProfile(t, coiDir, name, content)
-	}
-	cfg, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
-}
 
 // A top-level [container] with a full [container.build] to inherit from.
 const resolvedTopLevelConfig = `
@@ -45,7 +20,7 @@ cloud_init = true
 // A profile without its own [container.build] inherits the top-level agents,
 // base, compression and cloud_init — the [container.build] a launch applies.
 func TestResolvedContainer_ProfileWithoutBuildInheritsTopLevel(t *testing.T) {
-	cfg := loadWithUserConfig(t, resolvedTopLevelConfig, map[string]string{
+	cfg := loadWithConfigs(t, resolvedTopLevelConfig, "", map[string]string{
 		"rust": "[network]\nmode = \"restricted\"\n",
 	})
 	ctr, err := cfg.ResolvedContainer("rust")
@@ -71,7 +46,7 @@ func TestResolvedContainer_ProfileWithoutBuildInheritsTopLevel(t *testing.T) {
 
 // A profile's own [container.build] agents win; fields it leaves unset inherit.
 func TestResolvedContainer_ProfileBuildOverrides(t *testing.T) {
-	cfg := loadWithUserConfig(t, resolvedTopLevelConfig, map[string]string{
+	cfg := loadWithConfigs(t, resolvedTopLevelConfig, "", map[string]string{
 		"rust": "[container.build]\nagents = [\"opencode\"]\n",
 	})
 	ctr, err := cfg.ResolvedContainer("rust")
@@ -88,7 +63,7 @@ func TestResolvedContainer_ProfileBuildOverrides(t *testing.T) {
 
 // ResolvedContainer returns exactly the [container] ApplyProfile would leave.
 func TestResolvedContainer_MatchesApplyProfile(t *testing.T) {
-	cfg := loadWithUserConfig(t, resolvedTopLevelConfig, map[string]string{
+	cfg := loadWithConfigs(t, resolvedTopLevelConfig, "", map[string]string{
 		"rust": "[container]\nstorage_pool = \"rustpool\"\n[container.build]\nagents = [\"opencode\"]\n",
 	})
 	resolved, err := cfg.ResolvedContainer("rust")
@@ -105,7 +80,7 @@ func TestResolvedContainer_MatchesApplyProfile(t *testing.T) {
 
 // ResolvedContainer does not mutate the config it resolves against.
 func TestResolvedContainer_LeavesConfigUnchanged(t *testing.T) {
-	cfg := loadWithUserConfig(t, resolvedTopLevelConfig, map[string]string{
+	cfg := loadWithConfigs(t, resolvedTopLevelConfig, "", map[string]string{
 		"rust": "[container]\nstorage_pool = \"rustpool\"\n[container.build]\nagents = [\"opencode\"]\n",
 	})
 	if _, err := cfg.ResolvedContainer("rust"); err != nil {
@@ -120,7 +95,7 @@ func TestResolvedContainer_LeavesConfigUnchanged(t *testing.T) {
 }
 
 func TestResolvedContainer_UnknownProfile(t *testing.T) {
-	cfg := loadWithUserConfig(t, resolvedTopLevelConfig, nil)
+	cfg := loadWithConfigs(t, resolvedTopLevelConfig, "", nil)
 	if _, err := cfg.ResolvedContainer("nope"); err == nil {
 		t.Fatal("unknown profile must error")
 	}
