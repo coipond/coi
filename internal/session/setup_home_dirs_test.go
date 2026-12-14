@@ -57,7 +57,7 @@ type fakeShellManager struct {
 	container.ContainerManager
 }
 
-func (fakeShellManager) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+func (f fakeShellManager) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
 	out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
 	return string(out), err
 }
@@ -175,4 +175,10 @@ func TestHomeMkdirCmd_ConcurrentCreate(t *testing.T) {
 			t.Fatalf("round %d: HomeMkdirCmd: %v", round, err)
 		}
 	}
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f fakeShellManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
 }
