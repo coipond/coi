@@ -50,9 +50,10 @@ coi builds the command from the profile's tool via the tool.Tool abstraction
 (session id, resume, model, permission), so it is correct for any supported
 tool (claude/codex/…). The prompt (and optional system prompt) are staged into
 the container as files and referenced from the command ("<file" on stdin and
-"--append-system-prompt-file <file>" for claude, "$(cat <file>)" otherwise,
-as its tool.toml [prompt] declares for a tool in ~/.coi/tools), keeping
-arbitrary prompt content off the command line. Only tool-derived env
+"--append-system-prompt-file <file>" for claude; "<file" or the file's path
+in args, as its tool.toml [prompt] declares, for a tool in ~/.coi/tools;
+"$(cat <file>)" otherwise), keeping arbitrary prompt content off the command
+line. Only tool-derived env
 is emitted: model and effort settings, goose's GOOSE_MODE, plus the
 session-dir redirects to the workspace for pi and omp. Secrets and auth stay
 with the caller, which adds its own --env when it execs.

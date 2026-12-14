@@ -101,6 +101,24 @@ func (p DefinitionPrompt) declared() bool {
 	return false
 }
 
+// validatePlaceholders refuses a placeholder that [prompt] does not expand:
+// {session_id} anywhere in it, {prompt_file} in headless_args.
+func (p DefinitionPrompt) validatePlaceholders() error {
+	for key, args := range map[string][]string{"[prompt] args": p.Args, "[prompt] headless_args": p.HeadlessArgs} {
+		for _, arg := range args {
+			if strings.Contains(arg, SessionIDPlaceholder) {
+				return fmt.Errorf("%s value %q: %s expands only in launch_args and resume_args", key, arg, SessionIDPlaceholder)
+			}
+		}
+	}
+	for _, arg := range p.HeadlessArgs {
+		if strings.Contains(arg, PromptFilePlaceholder) {
+			return fmt.Errorf("[prompt] headless_args value %q: put %s in [prompt] args, which follow headless_args", arg, PromptFilePlaceholder)
+		}
+	}
+	return nil
+}
+
 // toolsDir returns ~/.coi/tools, where declared tools live.
 func toolsDir() (string, error) {
 	home, err := os.UserHomeDir()
@@ -167,6 +185,9 @@ func (d *Definition) Validate() error {
 				return fmt.Errorf("%s value %q must be letters, digits or ._:/@+=,{}- (no whitespace, quotes or $)", key, arg)
 			}
 		}
+	}
+	if err := d.Prompt.validatePlaceholders(); err != nil {
+		return err
 	}
 	if (len(d.Prompt.Args) > 0 || len(d.Prompt.HeadlessArgs) > 0) && !d.Prompt.declared() {
 		return fmt.Errorf("[prompt] needs stdin = true or %s in args", PromptFilePlaceholder)

@@ -54,8 +54,9 @@ ruby, python, ...).
 Headless prompt mode (--prompt / --prompt-file / --prompt-name) runs the
 configured AI agent to completion with a predefined prompt and exits with its
 status code — "fire and forget" for cron automation. The prompt is staged into
-the container as a file and fed to the agent on stdin (never on the command
-line), the agent's auth and context are seeded exactly as in an interactive
+the container as a file and fed to the agent on stdin, or by the file's path
+for a declared tool whose tool.toml [prompt] says so (never as command-line
+text), the agent's auth and context are seeded exactly as in an interactive
 session, and each fire is a fresh ephemeral session by default. --prompt-name
 looks the prompt up in the [prompts] config table (inline text or
 { file = "..." }, profile-inheritable).
