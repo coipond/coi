@@ -100,6 +100,7 @@ type SetupOptions struct {
 	Timezone              string                    // Resolved IANA timezone name (e.g., "America/New_York"), empty for UTC
 	Alias                 string                    // Human-friendly alias for this container (set user.coi.alias)
 	ReadyTimeout          int                       // Seconds to wait for the container to become ready (<=0 = default 30)
+	DebugShell            bool                      // `coi shell --debug`: skip the tool's settings, CLI config, credentials and context files
 	ContainerName         string                    // Use existing container (for testing) - skips container creation
 	Logger                func(string)
 	// OnContainerUp, when set, is called once the session's container exists
@@ -1009,7 +1010,10 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 // combined output is returned so their callers can report what happened,
 // along with the context facts the files were written from.
 func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ...guestOp) (string, tool.ContextInfo) {
-	contextContent, contextOps, ctxInfo := sandboxContextOps(result, opts)
+	contextContent, contextOps, ctxInfo := "", []guestOp(nil), contextInfoFor(result, opts)
+	if !opts.DebugShell {
+		contextContent, contextOps, ctxInfo = sandboxContextOps(result, opts)
+	}
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
 	if opts.Tool != nil && config.BoolVal(opts.Context.Auto) && contextContent != "" {

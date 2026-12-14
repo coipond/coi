@@ -11,6 +11,7 @@
 
 ### Breaking
 
+- [Breaking] **`coi shell --debug` skips the tool's setup** — the bash shell no longer gets the tool's managed settings, CLI config, configured credentials or the sandbox context files, and its exit saves no tool session data. Run `coi shell` without `--debug` for a session with them.
 - [Breaking] **`coi run` warns about untrusted project config with `coi shell`'s one-line warnings** — a mount, socket, `[[credentials]]` entry or `[ports]` entry that `coi trust` has not approved is still dropped, but the warning is now `Warning: ignoring untrusted mount from <config>: <host> -> <container> (resolves outside the workspace; run 'coi trust' or set COI_TRUST_ALL=1)` (and the same form for sockets, credential entries and ports) instead of a four-line `WARNING: ignoring untrusted ... from project config ...` block. Dropped credential entries get one line each instead of a count (`N untrusted credential entr(ies) skipped`), and a restarted persistent container says `remain attached from when this container was created` instead of `... this persistent container was created`. Scripts that match the old texts must match the new ones.
 - [Breaking] **The network monitor checks a logged packet once, not once per log line** — before, each nftables log line counted: one forwarded DNS query counted 2 or 3 times toward `[monitoring] dns_query_threshold` (once for the `NFT_COI` line, once for `NFT_DNS`, once for `NFT_SUSPICIOUS` with a private resolver), and a packet logged by several rules was checked once per line, writing an extra threat and audit record for the same packet. Now such a packet is checked once. Exception: a TCP packet to a private or metadata address on a suspicious port logs `NFT_SUSPICIOUS` twice and still counts twice. A threshold raised to allow for the multiple counting can be lowered.
 - [Breaking] **Without `$HOME`, the user config, profiles, alias registry and immutable-lock manifests are in the per-user directory** — coi used `/tmp/.coi` for them, a directory any user on the host can create, so a `/tmp/.coi/config.toml` written by another user was loaded as yours. They now live where the network cache does: `$XDG_RUNTIME_DIR/coi`, else `/tmp/coi-<uid>` (mode `0700`). When that directory cannot be created, is not a directory, belongs to another user or is group or world writable, coi warns on stderr and reads no user config or profiles from it, and loading the alias registry or saving a lock manifest fails. coi no longer uses `/tmp/.coi` as your user directory: move your config, profiles and `aliases.json`; a path locked under a manifest in `/tmp/.coi/immutable-locks` stays immutable until you run `sudo chattr -R -i` on it.
@@ -22,6 +23,7 @@
 
 ### Changed
 
+- [Change] **Faster `coi run` start** — the Incus availability and version checks run side by side.
 - [Change] **In a Lima or Colima VM, `install.sh` makes a btrfs storage pool instead of ZFS (#1267)** — ZFS's cache (ARC) can take up to half of the VM's memory, which a small VM needs for the agent. The VM is recognised by its virtiofs mounts. OrbStack already used btrfs.
 
 ### Bug Fixes

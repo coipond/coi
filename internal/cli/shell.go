@@ -73,7 +73,7 @@ Examples:
 }
 
 func init() {
-	shellCmd.Flags().BoolVar(&debugShell, "debug", false, "Launch interactive bash instead of AI tool (for debugging)")
+	shellCmd.Flags().BoolVar(&debugShell, "debug", false, "Launch interactive bash instead of AI tool, without its settings, credentials or context files (for debugging)")
 	shellCmd.Flags().BoolVar(&background, "background", false, "Run AI tool in background tmux session (detached)")
 	shellCmd.Flags().StringVar(&containerName, "container", "", "Use existing container (for testing)")
 	shellCmd.Flags().BoolVar(&grantsJSON, "json", false, "Print the effective grants report as one JSON line on stderr instead of text (names only, never values)")

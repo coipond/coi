@@ -36,7 +36,7 @@ func (st *setupState) phaseConfigureGit(ctx context.Context) (Teardown, error) {
 // 6.6.2 Claude managed settings: auto-mode prompt suppression and
 // commit/PR attribution handling. No-op for other tools.
 func (st *setupState) phaseClaudeSettings(_ context.Context) (Teardown, error) {
-	if st.opts.Tool != nil && st.opts.Tool.Name() == "claude" {
+	if !st.opts.DebugShell && st.opts.Tool != nil && st.opts.Tool.Name() == "claude" {
 		SetupClaudeManagedSettings(st.result.Manager,
 			shouldSuppressClaudeAutoMode(st.opts.Tool.Name(), st.opts.PermissionMode),
 			st.opts.Git.StripAttribution, st.opts.Logger)

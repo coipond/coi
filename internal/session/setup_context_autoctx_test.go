@@ -390,3 +390,29 @@ func TestInjectSandboxContextFiles_DeclaredToolWithoutAutoContextFile(t *testing
 		}
 	}
 }
+
+// `coi shell --debug` writes no context files; the ops riding along with
+// them (timezone, leftover check) still run.
+func TestInjectSandboxContextFiles_DebugShellWritesNoContextFiles(t *testing.T) {
+	for _, debug := range []bool{false, true} {
+		mgr := newFakeAutoCtxManager()
+		auto := true
+		result := &SetupResult{Manager: mgr, HomeDir: "/home/code", ContainerWorkspacePath: "/workspace"}
+		opts := SetupOptions{
+			Tool:       mustTool(t, "claude"),
+			Context:    ContextOptions{Auto: &auto},
+			DebugShell: debug,
+			Logger:     func(string) {},
+		}
+		ride := guestFile("/home/code/ride", "x", 0, 0, "0644")
+
+		injectSandboxContextFiles(result, opts, ride)
+
+		if _, ok := mgr.files["/home/code/ride"]; !ok {
+			t.Errorf("debug=%v: the riding op did not run; files: %v", debug, mgr.files)
+		}
+		if _, ok := mgr.files["/home/code/SANDBOX_CONTEXT.md"]; ok == debug {
+			t.Errorf("debug=%v: SANDBOX_CONTEXT.md written = %v; files: %v", debug, ok, mgr.files)
+		}
+	}
+}
