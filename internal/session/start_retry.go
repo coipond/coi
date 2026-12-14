@@ -43,14 +43,22 @@ var sweptContainerManager = func(name string) container.ContainerManager {
 
 // StartWithAddressRetry runs start(containerName) and, while it fails with a
 // network-device error, retries up to len(addressRetryDelays)+1 times,
-// logging every attempt. Only the "no free address" cause is transient: for
-// it, before each wait the sweep saves and deletes provably stale stopped
-// coi containers so their addresses go free. A lasting "no free address"
-// failure ends with container.ErrAddressPoolExhausted wrapping the last start
-// error, after logging the network's DHCP leases; any other network-device
-// failure ends with the last start error unchanged. Success and any other
-// error are returned unchanged, after the first attempt at most.
+// logging every attempt. It holds the target's cleanup lock across the
+// attempts and waits, so a sweep from another start — which skips containers
+// whose cleanup lock is held — never saves and deletes this container between
+// attempts; if the lock is already held, its holder is deciding the
+// container's fate and the attempts' own errors speak for the rest. Only the
+// "no free address" cause is transient: for it, before each wait the sweep
+// saves and deletes provably stale stopped coi containers so their addresses
+// go free. A lasting "no free address" failure ends with
+// container.ErrAddressPoolExhausted wrapping the last start error, after
+// logging the network's DHCP leases; any other network-device failure ends
+// with the last start error unchanged. Success and any other error are
+// returned unchanged, after the first attempt at most.
 func StartWithAddressRetry(ctx context.Context, containerName string, start func(string) error, logger func(string)) error {
+	if lock, err := tryCleanupLock(containerName); err == nil {
+		defer lock.Close()
+	}
 	attempts := len(addressRetryDelays) + 1
 	var lastErr error
 	for attempt := 1; ; attempt++ {
@@ -135,13 +143,13 @@ func reclaimStaleContainerAddresses(self string, logger func(string)) {
 // as found by the sweep's single scan, the zero value when no saved session
 // names the container. It takes the identity launch lock and the container's
 // cleanup lock — both held across the save and delete and released on every
-// path — and skips the container when either is busy: a launch or a cleanup in
-// progress means it is not a leftover, and a launch is exactly what a burst of
-// starts looks like. It deletes only when no saved session names the
-// container, when the container was created after the nominating save, or
-// when the save succeeds; a failed save or an unreadable creation time keeps
-// it, so the address stays taken rather than losing a conversation. Every
-// skip is silent; a failed delete only warns.
+// path — and skips the container when either is busy: a launch, a cleanup or
+// another start's retry in progress means it is not a leftover, and a launch
+// is exactly what a burst of starts looks like. It deletes only when no
+// saved session names the container, when the container was created after
+// the nominating save, or when the save succeeds; a failed save or an
+// unreadable creation time keeps it, so the address stays taken rather than
+// losing a conversation. Every skip is silent; a failed delete only warns.
 func reclaimStoppedContainer(name string, owner containerOwner, logger func(string)) {
 	hash, _, err := ParseContainerName(name)
 	if err != nil {

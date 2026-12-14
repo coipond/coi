@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/tool"
 )
@@ -20,11 +22,16 @@ func writeCodexHome(t *testing.T, dir string) {
 	}
 }
 
-// While the sweep holds a container's cleanup lock, Cleanup yields: it neither
-// saves nor deletes, leaving the sweep's save as the session's copy.
-func TestCleanup_YieldsWhileCleanupLockHeld(t *testing.T) {
+// While another holder has the container's cleanup lock, Cleanup waits for
+// it; when the holder does not finish within cleanupLockTimeout, Cleanup logs
+// that and runs its path without the lock — the holder may be another
+// Cleanup, and yielding would silently lose this session.
+func TestCleanup_WaitsThenProceedsWithoutLock(t *testing.T) {
 	useTempLaunchLocks(t)
-	name := "coi-yield-1"
+	prev := cleanupLockTimeout
+	t.Cleanup(func() { cleanupLockTimeout = prev })
+	cleanupLockTimeout = 300 * time.Millisecond
+	name := "coi-wait-1"
 	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
 	writeCodexHome(t, filepath.Dir(logPath))
 	cl, err := tryCleanupLock(name)
@@ -44,12 +51,98 @@ func TestCleanup_YieldsWhileCleanupLockHeld(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
-	b, _ := os.ReadFile(logPath)
-	if strings.Contains(string(b), "delete ") || strings.Contains(string(b), "coi-tar-pull") {
-		t.Errorf("a held cleanup lock must stop Cleanup from saving or deleting; calls:\n%s", b)
+	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "continuing without the lock") {
+		t.Errorf("an expired wait must be logged:\n%s", joined)
 	}
-	if !strings.Contains(strings.Join(lines, "\n"), "saving and removing stopped container "+name) {
-		t.Errorf("Cleanup must log that it yields to the sweep:\n%s", strings.Join(lines, "\n"))
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "delete ") {
+		t.Errorf("Cleanup must run its path after the wait; calls:\n%s", b)
+	}
+}
+
+// When the holder releases within cleanupLockTimeout, Cleanup takes the lock
+// and runs its path holding it.
+func TestCleanup_WaitsForHolderToRelease(t *testing.T) {
+	useTempLaunchLocks(t)
+	prev := cleanupLockTimeout
+	t.Cleanup(func() { cleanupLockTimeout = prev })
+	cleanupLockTimeout = 10 * time.Second
+	name := "coi-wait2-1"
+	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	writeCodexHome(t, filepath.Dir(logPath))
+	cl, err := tryCleanupLock(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		cl.Close()
+	}()
+
+	var lines []string
+	if err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		SessionID:     "s1",
+		SaveSession:   true,
+		SessionsDir:   t.TempDir(),
+		Tool:          tool.NewCodex(),
+		Logger:        func(m string) { lines = append(lines, m) },
+	}); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if joined := strings.Join(lines, "\n"); strings.Contains(joined, "without the lock") {
+		t.Errorf("Cleanup must take the lock once the holder releases:\n%s", joined)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "delete ") {
+		t.Errorf("Cleanup must run its path after taking the lock; calls:\n%s", b)
+	}
+}
+
+// Two coi processes attached to one container end together, so both run
+// Cleanup. The first blocks in its delete while the second runs, holding
+// the cleanup lock: the second waits, times out, and saves its own session
+// — the base behaviour that yielding to "the sweep" broke.
+func TestCleanup_TwoCleanupsBothSave(t *testing.T) {
+	useTempLaunchLocks(t)
+	prev := cleanupLockTimeout
+	t.Cleanup(func() { cleanupLockTimeout = prev })
+	cleanupLockTimeout = 500 * time.Millisecond
+	name := "coi-twocl-1"
+	cases := `  *" delete "*) if mkdir $d/first 2>/dev/null; then while [ ! -f $d/bdone ]; do sleep 0.05; done; fi ;;
+`
+	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", cases)
+	d := filepath.Dir(logPath)
+	writeCodexHome(t, d)
+	dirA, dirB := t.TempDir(), t.TempDir()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = Cleanup(CleanupOptions{
+			ContainerName: name, SessionID: "sA", SaveSession: true, SessionsDir: dirA,
+			Tool: tool.NewCodex(), Logger: func(string) {},
+		})
+	}()
+	// Wait until A reached its delete, so it holds the lock while B runs.
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		b, _ := os.ReadFile(logPath)
+		if strings.Contains(string(b), "delete ") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := Cleanup(CleanupOptions{
+		ContainerName: name, SessionID: "sB", SaveSession: true, SessionsDir: dirB,
+		Tool: tool.NewCodex(), Logger: func(string) {},
+	}); err != nil {
+		t.Fatalf("Cleanup B: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(d, "bdone"), nil, 0o644)
+	wg.Wait()
+	if _, err := os.Stat(filepath.Join(dirB, "sB", ".codex")); err != nil {
+		t.Errorf("the second Cleanup must save its own session: %v", err)
 	}
 }
 

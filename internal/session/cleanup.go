@@ -313,19 +313,20 @@ func Cleanup(opts CleanupOptions) error {
 	}
 
 	// The address-retry sweep saves and deletes a stopped container to free
-	// its network address; that is the same work this Cleanup does. Take the
-	// container's cleanup lock so the two never run at once. If the sweep
-	// holds it, this Cleanup yields: the sweep's save is the session's copy.
-	// Cleanup never waits on a lock, so it cannot deadlock against the sweep,
-	// which takes the launch lock before the cleanup lock.
-	lock, err := tryCleanupLock(opts.ContainerName)
+	// its network address; that is the same work this Cleanup does, and so is
+	// another Cleanup of the same container (two shells attached to one
+	// container end together on one poweroff). Take the container's cleanup
+	// lock so these never run at once. Do not guess who holds it: wait a
+	// bound for the holder, then run the normal path anyway. After a sweep
+	// the container is gone and the "already removed" branch below handles
+	// it; after another Cleanup this one saves its own session. The sweep
+	// only ever TryLocks, so this wait cannot deadlock against it.
+	lock, err := waitCleanupLock(opts.ContainerName)
 	switch {
 	case err == nil:
 		defer lock.Close()
 	case errors.Is(err, flock.ErrBusy):
-		opts.Logger(fmt.Sprintf("Another coi launch is saving and removing stopped container %s to free its network address; run 'coi shell --resume=%s' if it is kept", opts.ContainerName, opts.SessionID))
-		closeSessionLogger(opts)
-		return nil
+		opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
 	default:
 		opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
 	}

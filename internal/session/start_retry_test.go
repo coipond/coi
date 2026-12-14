@@ -39,6 +39,7 @@ func stubAddressRetry(t *testing.T) *[]time.Duration {
 }
 
 func TestStartWithAddressRetry_SucceedsAfterRetry(t *testing.T) {
+	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
 	waits := stubAddressRetry(t)
 	starts := 0
@@ -61,6 +62,7 @@ func TestStartWithAddressRetry_SucceedsAfterRetry(t *testing.T) {
 }
 
 func TestStartWithAddressRetry_ExhaustsPool(t *testing.T) {
+	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
 	// The fake answers the lookups logAddressLeases makes: the instance
 	// query reports no NIC (so the default profile's bridge is used) and
@@ -101,6 +103,7 @@ func TestStartWithAddressRetry_ExhaustsPool(t *testing.T) {
 }
 
 func TestStartWithAddressRetry_OtherErrorUnchanged(t *testing.T) {
+	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
 	waits := stubAddressRetry(t)
 	want := errors.New("forklxc: exit status 1")
@@ -121,6 +124,7 @@ func TestStartWithAddressRetry_OtherErrorUnchanged(t *testing.T) {
 }
 
 func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
+	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -153,6 +157,7 @@ func stubPrefixInstancesCounted(t *testing.T, calls *int) {
 // A network-device failure that is not the address pool (a missing bridge) is
 // retried but never sweeps and never claims pool exhaustion.
 func TestStartWithAddressRetry_OtherDeviceErrorRetriesWithoutSweep(t *testing.T) {
+	useTempLaunchLocks(t)
 	lists := 0
 	stubPrefixInstancesCounted(t, &lists)
 	waits := stubAddressRetry(t)
@@ -225,6 +230,38 @@ func stubSweptManagers(t *testing.T, managers map[string]*stoppedLeftoverFake) {
 			return m
 		}
 		return &stoppedLeftoverFake{}
+	}
+}
+
+// A sweep from another start that runs during this start's wait must not
+// delete the container being retried: the retry holds that container's
+// cleanup lock across the attempts and waits, and the sweep skips held locks.
+func TestStartWithAddressRetry_SweepDuringWaitLeavesTarget(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	t.Setenv("HOME", t.TempDir())
+	x := &stoppedLeftoverFake{}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-cccccccc-1": x})
+	stubPrefixInstances(t, []container.ContainerStatus{{Name: "coi-cccccccc-1", Status: "STOPPED", KeyValue: "false"}}, nil)
+	prevWait, prevDelays := addressRetryWait, addressRetryDelays
+	t.Cleanup(func() { addressRetryWait, addressRetryDelays = prevWait, prevDelays })
+	addressRetryDelays = []time.Duration{time.Millisecond}
+	swept := false
+	addressRetryWait = func(ctx context.Context, d time.Duration) error {
+		if !swept {
+			swept = true
+			// Another coi process whose own start hit the same full pool.
+			reclaimStaleContainerAddresses("coi-pppppppp-1", func(string) {})
+		}
+		return ctx.Err()
+	}
+	err := StartWithAddressRetry(context.Background(), "coi-cccccccc-1",
+		func(string) error { return errors.New(addressErr) }, nil)
+	if n := len(x.calls); n != 0 {
+		t.Errorf("the sweep must leave the retried container alone, calls = %q", x.calls)
+	}
+	if !errors.Is(err, container.ErrAddressPoolExhausted) {
+		t.Errorf("final error = %v, want ErrAddressPoolExhausted", err)
 	}
 }
 
@@ -441,6 +478,7 @@ func TestReclaimStoppedContainer_ReleasesLocks(t *testing.T) {
 
 // The shell reuse path retries a start that fails with the address error.
 func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
+	useTempLaunchLocks(t)
 	name := "addr-restart"
 	cases := `  *" start ` + name + `") [ -f $d/started ] || { touch $d/started; echo '` + addressErr + `' >&2; exit 1; } ;;
 `
@@ -463,6 +501,7 @@ func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
 // the session comes up — on the isolated branch and on the branch where
 // isolation was never set.
 func TestCreateAndStartContainer_AddressRetry(t *testing.T) {
+	useTempLaunchLocks(t)
 	for _, isolateFails := range []bool{false, true} {
 		name := fmt.Sprintf("addr-create-%v", isolateFails)
 		cases := `  *" start ` + name + `") [ -f $d/started ] || { touch $d/started; echo '` + addressErr + `' >&2; exit 1; } ;;
