@@ -114,6 +114,25 @@ def append_sudoers_line(container_name):
     )
 
 
+def _read_audit_records(log_paths):
+    """Every JSON-object record of the audit logs at log_paths, in file order.
+    A missing log yields nothing; blank lines, lines that are not JSON and JSON
+    that is not an object are skipped."""
+    records = []
+    for log_path in log_paths:
+        if not log_path.exists():
+            continue
+        with open(log_path) as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(record, dict):
+                    records.append(record)
+    return records
+
+
 def get_threat_events(container_name, nft=False):
     """Get threat events from audit log. With nft, also from the nft monitor's
     log (<container>-nft.jsonl), which sees a packet the firewall rejects."""
@@ -132,17 +151,7 @@ def get_nft_threat_events(container_name):
 def get_policy_records(container_name):
     """Get coi's policy decision records (category "policy") from the audit log."""
     log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    if not log_path.exists():
-        return []
-    records = []
-    for line in log_path.read_text().splitlines():
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict) and record.get("category") == "policy":
-            records.append(record)
-    return records
+    return [r for r in _read_audit_records([log_path]) if r.get("category") == "policy"]
 
 
 def find_policy_record(records, point, action, resource=None):
@@ -160,22 +169,13 @@ def find_policy_record(records, point, action, resource=None):
 
 
 def _read_threat_events(log_paths):
-    events = []
-    for log_path in log_paths:
-        if not log_path.exists():
-            continue
-        with open(log_path) as f:
-            for line in f:
-                if line.strip():
-                    try:
-                        event = json.loads(line)
-                        # ThreatEvent; policy records share its shape but are
-                        # decisions, not threats.
-                        if "level" in event and event.get("category") != "policy":
-                            events.append(event)
-                    except json.JSONDecodeError:
-                        pass
-    return events
+    """Threat events of the audit logs at log_paths, in file order. Policy records
+    share a threat event's shape but are decisions, not threats."""
+    return [
+        event
+        for event in _read_audit_records(log_paths)
+        if "level" in event and event.get("category") != "policy"
+    ]
 
 
 def poll_network_threats(container_name, max_wait=45, match=None):
@@ -563,17 +563,7 @@ def monitor_snapshots(container_name):
     A snapshot is a record with a "processes" key; threat events and policy
     records have none."""
     log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    if not log_path.exists():
-        return []
-    snapshots = []
-    for line in log_path.read_text().splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict) and "processes" in event:
-            snapshots.append(event)
-    return snapshots
+    return [s for s in _read_audit_records([log_path]) if "processes" in s]
 
 
 def disk_space_snapshots(container_name):

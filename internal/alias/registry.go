@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+
+	"github.com/coipond/coi/internal/config"
 )
 
 // AliasEntry maps an alias to a workspace and optional profile.
@@ -24,18 +26,23 @@ type Registry struct {
 	entries map[string]AliasEntry
 }
 
-// RegistryPath returns the default path to the alias registry file.
-func RegistryPath() string {
-	homeDir, err := os.UserHomeDir()
+// RegistryPath returns the default path to the alias registry file, in coi's
+// per-user directory (config.UserDir).
+func RegistryPath() (string, error) {
+	dir, err := config.UserDir()
 	if err != nil {
-		homeDir = "/tmp"
+		return "", fmt.Errorf("failed to locate alias registry: %w", err)
 	}
-	return filepath.Join(homeDir, ".coi", "aliases.json")
+	return filepath.Join(dir, "aliases.json"), nil
 }
 
 // Load reads the registry from disk, creating an empty one if the file does not exist.
 func Load() (*Registry, error) {
-	return LoadFrom(RegistryPath())
+	path, err := RegistryPath()
+	if err != nil {
+		return nil, err
+	}
+	return LoadFrom(path)
 }
 
 // LoadFrom reads the registry from a specific path.

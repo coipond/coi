@@ -148,7 +148,7 @@ func (c *ClaudeTool) Binary() string {
 	if c.binary != "" {
 		return c.binary
 	}
-	return "claude"
+	return mustBuiltin("claude").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -159,10 +159,9 @@ func (c *ClaudeTool) SetBinary(path string) {
 	}
 }
 
-// ConfigDirName returns the Claude config directory (~/.claude) from the
-// credential bundle catalog.
+// ConfigDirName returns the Claude config directory (~/.claude).
 func (c *ClaudeTool) ConfigDirName() string {
-	return mustBundle("claude").ConfigDir
+	return mustBuiltin("claude").ConfigDir
 }
 
 // SessionsDirName returns "sessions-claude".
@@ -394,37 +393,32 @@ func (c *ClaudeTool) StateSettings(stateContent []byte) map[string]interface{} {
 
 // EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (c *ClaudeTool) EssentialConfigFiles() []string {
-	return mustBundle("claude").Files
+	return mustBuiltin("claude").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 func (c *ClaudeTool) SandboxSettingsFileName() string {
-	return mustBundle("claude").SandboxSettingsFile
+	return mustBuiltin("claude").SandboxSettingsFile
 }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 // Claude uses ~/.claude.json as a sibling state file next to ~/.claude/.
 func (c *ClaudeTool) StateConfigFileName() string { return mustBundle("claude").StateFile }
 
-// MemoryPaths implements ToolWithMemoryPaths: transcripts and auto-memory
-// (projects/), subagent memory, prompt history, todos and tasks, plans, file
-// checkpoints and per-session shell state. Settings, credentials, plugins,
-// skills and the managed CLAUDE.md stay.
-func (c *ClaudeTool) MemoryPaths() []string {
-	return []string{"projects", "agent-memory", "history.jsonl", "todos", "tasks", "plans", "file-history", "shell-snapshots", "session-env", "paste-cache"}
-}
+// MemoryPaths implements ToolWithMemoryPaths.
+func (c *ClaudeTool) MemoryPaths() []string { return mustBuiltin("claude").MemoryPaths }
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 // Claude needs credentials from ~/.claude, so skip setup when host dir is missing.
-func (c *ClaudeTool) AlwaysSetupConfig() bool { return mustBundle("claude").AlwaysSetup }
+func (c *ClaudeTool) AlwaysSetupConfig() bool { return mustBuiltin("claude").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: Claude Code loads user skills from
 // ~/.claude/skills/<name>/SKILL.md.
-func (c *ClaudeTool) SkillsDir() string { return ".claude/skills" }
+func (c *ClaudeTool) SkillsDir() string { return mustBuiltin("claude").SkillsDir }
 
 // AutoContextFile implements ToolWithAutoContextFile.
 // Claude Code automatically reads ~/.claude/CLAUDE.md as user-level instructions.
-func (c *ClaudeTool) AutoContextFile() string { return mustBundle("claude").AutoContextFile }
+func (c *ClaudeTool) AutoContextFile() string { return mustBuiltin("claude").autoContextPath() }
 
 // KeychainCredential implements ToolWithKeychainCredential. On macOS Claude Code
 // stores its OAuth token in the login Keychain, not in ~/.claude/.credentials.json.
@@ -595,20 +589,20 @@ type ToolWithContainerSessionDiscovery interface {
 type DataDir struct {
 	// Name is a short, stable, path-safe label ("share", "state") naming the
 	// per-workspace host directory that backs this dir.
-	Name string
+	Name string `toml:"name"`
 	// HomeRelPath is the container path relative to the container user's home
 	// (e.g. ".local/share/opencode").
-	HomeRelPath string
+	HomeRelPath string `toml:"path"`
 	// FromWorkspace marks a dir that coi versions before #929 kept in the
 	// workspace at <workspace>/<HomeRelPath>; that data is moved to the host
 	// dir the first time the mount is added. Leave it false for any other dir,
 	// or a project's own files at that path would be moved out of it.
-	FromWorkspace bool
+	FromWorkspace bool `toml:"from_workspace"`
 	// FromContainer marks a dir that older coi left unmounted in the container
 	// (opencode2's plan dir in coi 0.16); a reused container's copy is moved
 	// to the host dir before the mount hides it. Leave it false for a dir
 	// another tool may own at that path, or its data would be taken over.
-	FromContainer bool
+	FromContainer bool `toml:"from_container"`
 }
 
 // ToolWithDataDirs is an optional interface for tools whose runtime data (a

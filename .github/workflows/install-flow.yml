@@ -20,6 +20,7 @@ name: Install Flow (clean Ubuntu)
 on:
   workflow_dispatch: {}
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - install.sh
       - internal/installer/**
@@ -35,6 +36,7 @@ concurrency:
 
 jobs:
   clean-ubuntu:
+    if: github.event.pull_request.draft != true
     name: install.sh end-to-end on clean Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 45

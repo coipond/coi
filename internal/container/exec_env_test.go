@@ -56,6 +56,35 @@ func stagedEnvFiles(t *testing.T, logPath string) []string {
 	return paths
 }
 
+func TestShellQuote(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"hello", "'hello'"},
+		{"hello world", "'hello world'"},
+		{"it's fine", `'it'\''s fine'`},
+		{`{"key":"value"}`, `'{"key":"value"}'`},
+		{"line1\nline2", "'line1\nline2'"},
+		{"", "''"},
+	}
+
+	for _, tt := range tests {
+		got := ShellQuote(tt.input)
+		if got != tt.want {
+			t.Errorf("ShellQuote(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+
+	// A POSIX shell must parse every quoted word back into exactly the input.
+	for _, in := range append([]string{"it's fine", "line1\nline2", ""}, execEnvSecret) {
+		out, err := exec.Command("sh", "-c", "printf %s "+ShellQuote(in)).Output()
+		if err != nil || string(out) != in {
+			t.Errorf("shell round-trip of %q gave %q (%v)", in, out, err)
+		}
+	}
+}
+
 func TestExecCommand_EnvReachesCommandOffArgv(t *testing.T) {
 	env := map[string]string{"SECRET": execEnvSecret, "OTHER": "o"}
 	for _, tc := range []struct {

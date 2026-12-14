@@ -15,11 +15,13 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -62,7 +64,6 @@ def test_list_persistent(coi_binary, cleanup_containers, workspace_dir):
 
     # Interact briefly with dummy to ensure session is established
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "test message")
         responded = wait_for_text_in_monitor(monitor, "test message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
@@ -107,10 +108,7 @@ def test_list_persistent(coi_binary, cleanup_containers, workspace_dir):
     # === Phase 3: Cleanup ===
 
     # Exit CLI
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Exit bash
     child.send("exit")
@@ -135,7 +133,7 @@ def test_list_persistent(coi_binary, cleanup_containers, workspace_dir):
     )
 
     # Verify container is gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name)
     containers = get_container_list()
     assert container_name not in containers, (
         f"Container {container_name} should be deleted after cleanup"

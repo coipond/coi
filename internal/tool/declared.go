@@ -34,26 +34,36 @@ var toolNameSafe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // the tmux wrapper's single quotes, so no whitespace, quotes or $.
 var argSafe = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,{}-]+$`)
 
+// memoryPathSafe is one memory_paths entry: clearToolMemory joins them into
+// an `rm -rf` shell command, so no whitespace, quotes, globs or $.
+var memoryPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
+
 // envNameSafe is an environment variable name.
 var envNameSafe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Definition is a tool declared in ~/.coi/tools/<name>/tool.toml instead of
-// Go code. Paths are relative: config_dir to the home directory, the other
-// files to config_dir.
+// Definition is a tool's tool.toml: one declared in
+// ~/.coi/tools/<name>/ instead of Go code, or a built-in's embedded
+// builtin/<name>/. Paths are relative: config_dir, skills_dir and the
+// [[data_dirs]] paths to the home directory, the other files to config_dir.
 type Definition struct {
-	Name                string                 `toml:"-"`                     // the directory name
-	Binary              string                 `toml:"binary"`                // executable to launch (required)
-	LaunchArgs          []string               `toml:"launch_args"`           // arguments for a new session
-	ResumeArgs          []string               `toml:"resume_args"`           // arguments to resume a known session ID
-	ContinueArgs        []string               `toml:"continue_args"`         // arguments to resume without a session ID
-	ConfigDir           string                 `toml:"config_dir"`            // config directory copied from the host
-	ConfigFiles         []string               `toml:"config_files"`          // files in config_dir copied from the host
-	AlwaysSetupConfig   bool                   `toml:"always_setup_config"`   // set up config_dir without a host copy
-	SandboxSettingsFile string                 `toml:"sandbox_settings_file"` // JSON file sandbox_settings merge into
-	SandboxSettings     map[string]interface{} `toml:"sandbox_settings"`      // settings that bypass the tool's prompts
-	AutoContextFile     string                 `toml:"auto_context_file"`     // file the sandbox context is written to
-	Env                 map[string]string      `toml:"env"`                   // container environment for the tool
-	Session             DefinitionSession      `toml:"session"`               // how to find the tool's session ID
+	Name                 string                 `toml:"-"`                      // the directory name
+	Binary               string                 `toml:"binary"`                 // executable to launch (required)
+	LaunchArgs           []string               `toml:"launch_args"`            // arguments for a new session
+	ResumeArgs           []string               `toml:"resume_args"`            // arguments to resume a known session ID
+	ContinueArgs         []string               `toml:"continue_args"`          // arguments to resume without a session ID
+	ConfigDir            string                 `toml:"config_dir"`             // config directory copied from the host
+	ConfigFiles          []string               `toml:"config_files"`           // files in config_dir copied from the host
+	AlwaysSetupConfig    bool                   `toml:"always_setup_config"`    // set up config_dir without a host copy
+	SandboxSettingsFile  string                 `toml:"sandbox_settings_file"`  // JSON file sandbox_settings merge into
+	SandboxSettings      map[string]interface{} `toml:"sandbox_settings"`       // settings that bypass the tool's prompts
+	AutoContextFile      string                 `toml:"auto_context_file"`      // file the sandbox context is written to
+	Env                  map[string]string      `toml:"env"`                    // container environment for the tool
+	Session              DefinitionSession      `toml:"session"`                // how to find the tool's session ID
+	SkillsDir            string                 `toml:"skills_dir"`             // skills directory, relative to the home directory
+	MemoryPaths          []string               `toml:"memory_paths"`           // memory of earlier sessions in config_dir
+	DataDirs             []DataDir              `toml:"data_dirs"`              // data dirs backed by per-workspace host dirs
+	SessionExcludedFiles []string               `toml:"session_excluded_files"` // files in config_dir left out of a saved session
+	SQLiteWALFiles       []string               `toml:"sqlite_wal_files"`       // SQLite DBs in WAL mode in config_dir
 }
 
 // DefinitionSession tells coi how to find the tool's own session ID in a
@@ -90,17 +100,27 @@ func loadDeclared(name string) (*Definition, error) {
 		return nil, err
 	}
 	def := &Definition{Name: name}
-	md, err := toml.Decode(string(data), def)
-	if err != nil {
-		return nil, &config.ConfigError{Path: path, Err: err}
-	}
-	if undecoded := md.Undecoded(); len(undecoded) > 0 {
-		return nil, &config.ConfigError{Path: path, Err: fmt.Errorf("unknown key %q", undecoded[0].String())}
+	if err := decodeDefinition(path, data, def); err != nil {
+		return nil, err
 	}
 	if err := def.Validate(); err != nil {
 		return nil, &config.ConfigError{Path: path, Err: err}
 	}
 	return def, nil
+}
+
+// decodeDefinition decodes the tool.toml data read from path into v, a
+// *Definition or a struct embedding one. An unknown key is an error, so a
+// typo never passes silently.
+func decodeDefinition(path string, data []byte, v interface{}) error {
+	md, err := toml.Decode(string(data), v)
+	if err != nil {
+		return &config.ConfigError{Path: path, Err: err}
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		return &config.ConfigError{Path: path, Err: fmt.Errorf("unknown key %q", undecoded[0].String())}
+	}
+	return nil
 }
 
 // Validate checks that the definition can be launched safely.
@@ -121,16 +141,38 @@ func (d *Definition) Validate() error {
 		}
 	}
 	if d.ConfigDir == "" {
-		if len(d.ConfigFiles) > 0 || d.SandboxSettingsFile != "" || d.AutoContextFile != "" || d.Session.Files != "" {
-			return errors.New("config_files, sandbox_settings_file, auto_context_file and [session] files need config_dir")
+		if len(d.ConfigFiles) > 0 || d.SandboxSettingsFile != "" || d.AutoContextFile != "" || d.Session.Files != "" ||
+			len(d.MemoryPaths) > 0 || len(d.SessionExcludedFiles) > 0 || len(d.SQLiteWALFiles) > 0 {
+			return errors.New("config_files, sandbox_settings_file, auto_context_file, memory_paths, session_excluded_files, sqlite_wal_files and [session] files need config_dir")
 		}
 	} else if err := validateRelPath("config_dir", d.ConfigDir); err != nil {
 		return err
 	}
-	for _, f := range d.ConfigFiles {
-		if err := validateRelPath("config_files", f); err != nil {
+	for key, paths := range map[string][]string{
+		"config_files": d.ConfigFiles, "memory_paths": d.MemoryPaths,
+		"session_excluded_files": d.SessionExcludedFiles, "sqlite_wal_files": d.SQLiteWALFiles,
+	} {
+		for _, f := range paths {
+			if err := validateRelPath(key, f); err != nil {
+				return err
+			}
+		}
+	}
+	for _, p := range d.MemoryPaths {
+		if !memoryPathSafe.MatchString(p) {
+			return fmt.Errorf("memory_paths value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", p)
+		}
+	}
+	if err := validateWALFiles(d.SQLiteWALFiles, d.ConfigFiles); err != nil {
+		return err
+	}
+	if d.SkillsDir != "" {
+		if err := validateRelPath("skills_dir", d.SkillsDir); err != nil {
 			return err
 		}
+	}
+	if err := validateDataDirs(d.DataDirs); err != nil {
+		return err
 	}
 	if d.SandboxSettingsFile != "" {
 		if err := validateRelPath("sandbox_settings_file", d.SandboxSettingsFile); err != nil {
@@ -160,6 +202,54 @@ func (d *Definition) Validate() error {
 	return nil
 }
 
+// validateWALFiles checks that each sqlite_wal_files DB and its "<db>-wal"
+// are in config_files: on resume coi removes the container's WAL only when
+// it pushes the host's DB, and the DB's committed writes may still be in the
+// host's WAL.
+func validateWALFiles(dbs, configFiles []string) error {
+	listed := make(map[string]bool, len(configFiles))
+	for _, f := range configFiles {
+		listed[filepath.Clean(f)] = true
+	}
+	for _, db := range dbs {
+		if !listed[filepath.Clean(db)] || !listed[filepath.Clean(db)+"-wal"] {
+			return fmt.Errorf("sqlite_wal_files %q must be in config_files together with %q", db, db+"-wal")
+		}
+	}
+	return nil
+}
+
+// validateDataDirs checks the [[data_dirs]] of a declared tool: each name
+// is unique and path-safe (it names the host dir and the Incus device), each
+// path is inside the home directory and unique (Incus refuses two disk
+// devices on one path). from_workspace and from_container move
+// data that older coi versions left behind, so only built-in tools set them.
+func validateDataDirs(dirs []DataDir) error {
+	seen := make(map[string]bool, len(dirs))
+	seenPath := make(map[string]bool, len(dirs))
+	for _, dd := range dirs {
+		if !toolNameSafe.MatchString(dd.Name) {
+			return fmt.Errorf("data_dirs name %q must be lowercase letters, digits, _ or -", dd.Name)
+		}
+		if seen[dd.Name] {
+			return fmt.Errorf("data_dirs name %q is used twice", dd.Name)
+		}
+		seen[dd.Name] = true
+		if err := validateRelPath("data_dirs path", dd.HomeRelPath); err != nil {
+			return err
+		}
+		p := filepath.Clean(dd.HomeRelPath)
+		if seenPath[p] {
+			return fmt.Errorf("data_dirs path %q is used twice", dd.HomeRelPath)
+		}
+		seenPath[p] = true
+		if dd.FromWorkspace || dd.FromContainer {
+			return errors.New("data_dirs from_workspace and from_container are for built-in tools only")
+		}
+	}
+	return nil
+}
+
 // validateRelPath rejects a path that is empty, absolute, the base directory
 // itself or outside it. A config_dir of "." would make session save pull and
 // restore the whole home directory.
@@ -172,8 +262,10 @@ func validateRelPath(key, p string) error {
 }
 
 // DeclaredTool implements Tool for a Definition. It also implements
-// ToolWithConfigDirFiles, ToolWithContainerEnv, ToolWithAutoContextFile and
-// ToolWithBinary, so setup treats it like a built-in.
+// ToolWithConfigDirFiles, ToolWithContainerEnv, ToolWithAutoContextFile,
+// ToolWithBinary, ToolWithSkillsDir, ToolWithMemoryPaths, ToolWithDataDirs,
+// ToolWithSessionExcludes and ToolWithSQLiteWALFiles, so setup treats it like
+// a built-in.
 type DeclaredTool struct {
 	def    *Definition
 	binary string // [tool] binary override; empty means def.Binary
@@ -212,14 +304,20 @@ func (d *DeclaredTool) SessionsDirName() string { return "sessions-" + d.def.Nam
 // BuildCommand returns the binary with launch_args, or on resume with
 // resume_args when resumeSessionID is known and continue_args otherwise.
 func (d *DeclaredTool) BuildCommand(sessionID string, resume bool, resumeSessionID string) []string {
-	args, id := d.def.LaunchArgs, sessionID
+	return d.def.command(d.Binary(), sessionID, resume, resumeSessionID)
+}
+
+// command returns binary with launch_args, or on resume with resume_args
+// when resumeSessionID is known and continue_args otherwise.
+func (d *Definition) command(binary, sessionID string, resume bool, resumeSessionID string) []string {
+	args, id := d.LaunchArgs, sessionID
 	if resume {
-		args, id = d.def.ContinueArgs, ""
-		if resumeSessionID != "" && len(d.def.ResumeArgs) > 0 {
-			args, id = d.def.ResumeArgs, resumeSessionID
+		args, id = d.ContinueArgs, ""
+		if resumeSessionID != "" && len(d.ResumeArgs) > 0 {
+			args, id = d.ResumeArgs, resumeSessionID
 		}
 	}
-	cmd := []string{d.Binary()}
+	cmd := []string{binary}
 	for _, arg := range args {
 		cmd = append(cmd, strings.ReplaceAll(arg, SessionIDPlaceholder, id))
 	}
@@ -278,22 +376,46 @@ func (d *DeclaredTool) AlwaysSetupConfig() bool { return d.def.AlwaysSetupConfig
 
 // AutoContextFile implements ToolWithAutoContextFile: the sandbox context is
 // written to config_dir/auto_context_file, or nowhere when unset.
-func (d *DeclaredTool) AutoContextFile() string {
-	if d.def.AutoContextFile == "" {
+func (d *DeclaredTool) AutoContextFile() string { return d.def.autoContextPath() }
+
+// autoContextPath returns config_dir/auto_context_file, relative to the home
+// directory, or "" when auto_context_file is unset.
+func (d *Definition) autoContextPath() string {
+	if d.AutoContextFile == "" {
 		return ""
 	}
-	return filepath.Join(d.def.ConfigDir, d.def.AutoContextFile)
+	return filepath.Join(d.ConfigDir, d.AutoContextFile)
 }
 
 // GetContainerEnv implements ToolWithContainerEnv: the definition's [env],
 // with {workspace} expanded.
 func (d *DeclaredTool) GetContainerEnv(workspacePath string) map[string]string {
-	if len(d.def.Env) == 0 {
+	return d.def.containerEnv(workspacePath)
+}
+
+// containerEnv returns [env] with {workspace} expanded, or nil when empty.
+func (d *Definition) containerEnv(workspacePath string) map[string]string {
+	if len(d.Env) == 0 {
 		return nil
 	}
-	env := make(map[string]string, len(d.def.Env))
-	for k, v := range d.def.Env {
+	env := make(map[string]string, len(d.Env))
+	for k, v := range d.Env {
 		env[k] = strings.ReplaceAll(v, WorkspacePlaceholder, workspacePath)
 	}
 	return env
 }
+
+// SkillsDir implements ToolWithSkillsDir: skills_dir, or "" for none.
+func (d *DeclaredTool) SkillsDir() string { return d.def.SkillsDir }
+
+// MemoryPaths implements ToolWithMemoryPaths.
+func (d *DeclaredTool) MemoryPaths() []string { return d.def.MemoryPaths }
+
+// DataDirs implements ToolWithDataDirs.
+func (d *DeclaredTool) DataDirs() []DataDir { return d.def.DataDirs }
+
+// SessionExcludedFiles implements ToolWithSessionExcludes.
+func (d *DeclaredTool) SessionExcludedFiles() []string { return d.def.SessionExcludedFiles }
+
+// SQLiteWALFiles implements ToolWithSQLiteWALFiles.
+func (d *DeclaredTool) SQLiteWALFiles() []string { return d.def.SQLiteWALFiles }

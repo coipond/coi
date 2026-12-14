@@ -6,6 +6,7 @@ concurrency:
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [master, main]
   workflow_dispatch:
 
@@ -25,6 +26,7 @@ env:
 jobs:
   # Build job gates all tests - nothing runs if build fails
   build:
+    if: github.event.pull_request.draft != true
     name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -51,6 +53,7 @@ jobs:
   # job: keep the two in step. Only an optimization: ci-success does not need it, and the lanes still build the image
   # themselves if it failed.
   prepare-coi-image:
+    if: github.event.pull_request.draft != true
     name: Prepare Coi image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -94,6 +97,7 @@ jobs:
 
   # Go unit tests run in parallel with integration tests (after build passes)
   unit-tests:
+    if: github.event.pull_request.draft != true
     name: Unit Tests
     runs-on: ubuntu-24.04
     needs: build
@@ -132,6 +136,7 @@ jobs:
   # and its logic is exactly what only a real Mac exercises, so run its unit tests
   # natively to catch darwin-specific regressions (e.g. path/mount handling).
   macos-unit-tests:
+    if: github.event.pull_request.draft != true
     name: macOS Unit Tests (vmhost, install-macos)
     runs-on: macos-latest
     needs: build
@@ -162,7 +167,7 @@ jobs:
     runs-on: ${{ matrix.test_group.runner || 'ubuntu-24.04' }}
     needs: [build, prepare-coi-image]
     # Runs when build passed even if prepare-coi-image failed: then the lane builds the image itself, as before.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: (!cancelled() && needs.build.result == 'success') && github.event.pull_request.draft != true
     # 90 (not 60): the build-heavy lanes (core-build especially) run ~15 tests
     # that each build a full Coi image. On a cold image cache — which happens
     # whenever internal/image/**, profiles/default/**, or the build script
@@ -541,7 +546,7 @@ jobs:
     timeout-minutes: 60
     needs: [build, prepare-coi-image]
     # Runs when build passed even if prepare-coi-image failed: it then builds the image in the guest, as before.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: (!cancelled() && needs.build.result == 'success') && github.event.pull_request.draft != true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -720,6 +725,7 @@ jobs:
   # selects btrfs instead. incus/sudo are intercepted by a recording shim — we
   # must never actually run `pacman -S zfs*`, and there is no incus daemon here.
   installer-storage-arch:
+    if: github.event.pull_request.draft != true
     # Quoted because the unquoted ' #666)' would be parsed as a YAML comment,
     # truncating the job name to 'Installer Storage E2E (Arch,'.
     name: "Installer Storage E2E (Arch, #666)"
@@ -749,7 +755,7 @@ jobs:
     name: CI Success
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always()
+    if: (always()) && github.event.pull_request.draft != true
     needs:
       - build
       - unit-tests
