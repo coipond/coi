@@ -17,6 +17,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 from pexpect import EOF, TIMEOUT, spawn
@@ -1837,6 +1839,29 @@ def tmux_pane_in_mode(coi_binary, container_name, target):
 
 # Where coi saves claude sessions (the dummy tool runs as claude).
 CLAUDE_SESSIONS_DIR = Path.home() / ".coi" / "sessions-claude"
+
+
+def create_session_metadata(container_name, workspace_dir, persistent=False):
+    """Create a session metadata file for a container."""
+    CLAUDE_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+
+    session_id = str(uuid.uuid4())
+    session_dir = CLAUDE_SESSIONS_DIR / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    metadata = {
+        "session_id": session_id,
+        "container_name": container_name,
+        "persistent": persistent,
+        "workspace": str(workspace_dir),
+        "saved_at": datetime.now().isoformat() + "Z",
+    }
+
+    metadata_path = session_dir / "metadata.json"
+    with open(metadata_path, "w") as f:
+        json.dump(metadata, f, indent=2)
+
+    return metadata_path
 
 
 def session_for_container(sessions_dir, container_name):

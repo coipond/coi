@@ -8,9 +8,8 @@ back to the DEFAULT agent set when COI_AGENTS is unset (claude/opencode2/pi —
 opt-in agents like codex (#698) and OpenCode v1 (opencode) are excluded and must
 be requested explicitly).
 
-These tests source the REAL install_selected_agents from build.sh (like
-test_opencode_arch_selection.py sources opencode_asset_arch), stub the per-agent
-install functions as markers, and assert the dispatch. Hermetic: no network, no Incus.
+These tests source the REAL install_selected_agents from build.sh, stub the
+per-agent install functions as markers, and assert the dispatch. Hermetic: no network, no Incus.
 """
 
 import os

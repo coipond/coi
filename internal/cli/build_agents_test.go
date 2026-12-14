@@ -91,22 +91,22 @@ func TestPrepareBuildAgents(t *testing.T) {
 	}
 }
 
-// coiImageBuildOptions carries the profile's [container.build] settings —
-// compression, base, agents — into the coi default image build, for both
-// `coi build` and `coi build --all`.
+// coiImageBuildOptions carries a resolved [container.build] — compression,
+// base, agents — into the coi default image build, for both `coi build` and
+// `coi build --all`.
 func TestCoiImageBuildOptions(t *testing.T) {
-	p := &config.ProfileConfig{}
-	p.Container.Build.Compression = "none"
-	p.Container.Build.Agents = []string{"claude"}
-	opts := coiImageBuildOptions(p, true, "fast", nil)
+	b := &config.BuildConfig{}
+	b.Compression = "none"
+	b.Agents = []string{"claude"}
+	opts := coiImageBuildOptions(b, true, "fast", nil)
 	if opts.Compression != "none" || opts.StoragePool != "fast" || !opts.Force ||
 		opts.ImageType != "coi" || opts.AliasName != image.CoiAlias || opts.BaseImage != image.BaseImage ||
 		len(opts.Agents) != 1 {
 		t.Errorf("unexpected options: %+v", opts)
 	}
 
-	p.Container.Build.Base = "images:ubuntu/24.04/cloud"
-	if got := coiImageBuildOptions(p, false, "", nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
+	b.Base = "images:ubuntu/24.04/cloud"
+	if got := coiImageBuildOptions(b, false, "", nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
 		t.Errorf("base override not applied: %q", got)
 	}
 }
