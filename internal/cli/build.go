@@ -17,6 +17,12 @@ var buildForce bool
 
 var buildAll bool
 
+// buildImage builds an image from opts. Tests replace it to capture the
+// options and skip the real Incus build.
+var buildImage = func(opts image.BuildOptions) *image.BuildResult {
+	return image.NewBuilder(opts).Build()
+}
+
 var buildCmd = &cobra.Command{
 	Use:   "build",
 	Short: "Build Incus image for AI coding sessions",
@@ -72,11 +78,24 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		return a.buildAllProfiles(cmd)
 	}
 
-	// Match `coi shell`/`coi run`: apply [defaults] profile when the user
-	// selected no profile, so a bare `coi build` builds the image they would
-	// launch. A --profile is already applied to a.cfg by the root hook.
-	if _, err := a.applyDefaultProfileFallback(cmd); err != nil {
-		return err
+	// A bare `coi build` builds coi-default. Apply the [defaults] profile only
+	// when it maps to coi-default (the same rule --all uses): a [defaults]
+	// profile with its own image must not change what a bare build produces,
+	// because coi health and install.sh tell the user to run `coi build` to get
+	// coi-default. An explicit --profile is already applied by the root hook.
+	if a.profile == "" && !cmd.Flags().Changed("profile") {
+		name, err := buildDefaultSource(a.cfg)
+		if err != nil {
+			return err
+		}
+		if name != "" {
+			if err := a.cfg.ApplyProfile(name); err != nil {
+				return err
+			}
+			a.profile = name
+			a.profileFromDefault = true
+			container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
+		}
 	}
 
 	profileName := a.profile // from --profile or the [defaults] fallback
@@ -116,8 +135,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		coiBaseImage := opts.BaseImage
 
 		fmt.Fprintf(os.Stderr, "Building image '%s' from profile '%s'...\n", imageName, profileName)
-		builder := image.NewBuilder(opts)
-		result := builder.Build()
+		result := buildImage(opts)
 
 		if result.Error != nil {
 			return fmt.Errorf("build failed: %w", result.Error)
@@ -170,8 +188,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "Building image '%s' from profile '%s' (base: %s)...\n", imageName, profileName, baseImage)
-	builder := image.NewBuilder(opts)
-	result := builder.Build()
+	result := buildImage(opts)
 
 	if result.Error != nil {
 		return fmt.Errorf("build failed: %w", result.Error)
@@ -201,12 +218,12 @@ type buildTarget struct {
 }
 
 // planBuildAll decides which images `coi build --all` builds and with which
-// options, without touching Incus. coi-default is built once, from
-// sourceProfile; every other profile whose image resolves to coi-default is
-// skipped — they share the one alias. A profile with its own image and
-// [container.build] becomes a custom target, built from the profile's own build
-// config. warnings name a skipped profile whose own [container.build] disagrees
-// with the coi-default build, since one alias cannot hold both.
+// options, without touching Incus. Each image alias is built once, from the
+// first profile in order that maps to it: coi-default from sourceProfile, and
+// every custom image from the first profile that resolves to it. A later
+// profile that maps to an already-planned alias is skipped; if it authored its
+// own [container.build] and that build differs, warnings name it, since one
+// alias cannot hold both.
 func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarget, warnings []string) {
 	// Order: the source profile first (so coi-default is built from it), then
 	// "default", then the rest alphabetically.
@@ -220,9 +237,11 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 		}
 	}
 
-	coiDefaultPlanned := false
-	var coiDefaultBuild config.BuildConfig
-	var coiDefaultSource string
+	type plannedAlias struct {
+		build  config.BuildConfig
+		source string
+	}
+	planned := map[string]plannedAlias{}
 
 	for _, name := range order {
 		p := cfg.GetProfile(name)
@@ -237,54 +256,56 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 		if img == "" {
 			img = image.CoiAlias
 		}
+		isDefault := img == image.CoiAlias
 
-		if img == image.CoiAlias {
-			if !coiDefaultPlanned {
-				targets = append(targets, buildTarget{
-					profile: name,
-					image:   image.CoiAlias,
-					build:   ctr.Build,
-					pool:    ctr.StoragePool,
-				})
-				coiDefaultPlanned = true
-				coiDefaultBuild = ctr.Build
-				coiDefaultSource = name
-				continue
-			}
-			// Shares the coi-default alias, already built from the source. A
-			// profile that authored its own [container.build] and disagrees with
-			// the source cannot fit the one alias: name it. Built-in profiles
-			// mirror the top-level config rather than author a build, so they
-			// never count as a conflict.
-			if p.Source != "(built-in)" && buildHasSettings(p.Container.Build) && buildConfigDiffers(ctr.Build, coiDefaultBuild) {
+		// coi-default is built from the resolved build (top-level inherited);
+		// a custom image from the profile's own [container.build], which it
+		// must have to author that image.
+		build := p.Container.Build
+		if isDefault {
+			build = ctr.Build
+		} else if !p.Container.Build.HasBuildConfig() {
+			continue
+		}
+
+		if prev, ok := planned[img]; ok {
+			// img is already built from an earlier profile. A profile that
+			// authored its own [container.build] and disagrees cannot fit the
+			// one alias: name it. Built-in profiles mirror the top-level config
+			// rather than author a build, so they never count as a conflict.
+			if p.Source != "(built-in)" && buildHasSettings(p.Container.Build) && buildConfigDiffers(build, prev.build, !isDefault) {
 				warnings = append(warnings, fmt.Sprintf(
-					"profile '%s' sets [container.build] for coi-default, but coi-default is built once, from profile '%s'; set [container] image in '%s' to build it separately",
-					name, coiDefaultSource, name))
+					"profile '%s' sets [container.build] for image '%s', but '%s' is built once, from profile '%s'; set [container] image in '%s' to build it separately",
+					name, img, img, prev.source, name))
 			}
 			continue
 		}
 
-		// Custom image: needs its own [container.build].
-		if !p.Container.Build.HasBuildConfig() {
-			continue
-		}
 		targets = append(targets, buildTarget{
 			profile: name,
 			image:   img,
-			build:   p.Container.Build,
+			build:   build,
 			pool:    ctr.StoragePool,
-			custom:  true,
+			custom:  !isDefault,
 		})
+		planned[img] = plannedAlias{build: build, source: name}
 	}
 	return targets, warnings
 }
 
-// buildConfigDiffers reports whether two resolved [container.build] sections
-// would build a different coi-default image.
-func buildConfigDiffers(a, b config.BuildConfig) bool {
-	return a.Base != b.Base ||
-		a.Compression != b.Compression ||
-		!slices.Equal(a.Agents, b.Agents) ||
+// buildConfigDiffers reports whether two [container.build] sections would build
+// a different image. For coi-default the build is the embedded script, so only
+// base, compression, agents and cloud-init change the result; for a custom image
+// the build is the profile's own script/commands, so those (plus base and
+// compression) decide.
+func buildConfigDiffers(a, b config.BuildConfig, custom bool) bool {
+	if a.Base != b.Base || a.Compression != b.Compression {
+		return true
+	}
+	if custom {
+		return a.Script != b.Script || !slices.Equal(a.Commands, b.Commands)
+	}
+	return !slices.Equal(a.Agents, b.Agents) ||
 		a.IsCloudInitEnabled() != b.IsCloudInitEnabled()
 }
 
@@ -295,6 +316,28 @@ func buildConfigDiffers(a, b config.BuildConfig) bool {
 func buildHasSettings(b config.BuildConfig) bool {
 	return b.Base != "" || b.Script != "" || len(b.Commands) > 0 ||
 		b.Compression != "" || len(b.Agents) > 0 || b.CloudInit != nil
+}
+
+// buildDefaultSource returns the profile a bare `coi build`, or the
+// coi-default build of `coi build --all`, uses when the user selected none: the
+// [defaults] profile, but only when it maps to the coi-default image. A
+// [defaults] profile with its own image must not change what these build —
+// coi health and install.sh tell the user to run `coi build` to get
+// coi-default. It returns "" when no [defaults] profile is set or it maps to a
+// custom image. An unknown [defaults] profile is an error.
+func buildDefaultSource(cfg *config.Config) (string, error) {
+	name, err := defaultsProfileName(cfg)
+	if err != nil || name == "" {
+		return "", err
+	}
+	ctr, err := cfg.ResolvedContainer(name)
+	if err != nil {
+		return "", nil
+	}
+	if ctr.Image == "" || ctr.Image == image.CoiAlias {
+		return name, nil
+	}
+	return "", nil
 }
 
 // buildAllProfiles builds images for every profile that has a build
@@ -316,12 +359,10 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 	}
 
 	source := "default"
-	if name, err := a.defaultProfileFallbackName(cmd); err != nil {
+	if name, err := buildDefaultSource(cfg); err != nil {
 		return err
 	} else if name != "" {
-		if ctr, err := cfg.ResolvedContainer(name); err == nil && (ctr.Image == "" || ctr.Image == image.CoiAlias) {
-			source = name
-		}
+		source = name
 	}
 
 	targets, warnings := planBuildAll(cfg, source)
@@ -351,7 +392,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 			}
 			opts := coiImageBuildOptions(&t.build, buildForce, t.pool, stderrLogFn)
 			coiBaseImage := opts.BaseImage
-			result := image.NewBuilder(opts).Build()
+			result := buildImage(opts)
 			if result.Error != nil {
 				buildErrors = append(buildErrors, fmt.Sprintf("  profile '%s': %v", t.profile, result.Error))
 				errored++
@@ -392,7 +433,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 			StoragePool: t.pool,
 			Logger:      stderrLogFn,
 		}
-		result := image.NewBuilder(opts).Build()
+		result := buildImage(opts)
 		cleanup()
 
 		if result.Error != nil {

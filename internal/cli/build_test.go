@@ -128,3 +128,174 @@ func TestPlanBuildAll_SameBuildNoWarning(t *testing.T) {
 		t.Errorf("warnings = %v, want none (identical build)", warnings)
 	}
 }
+
+// --all builds a shared custom alias once, from the first profile that maps to
+// it, and warns about each later profile whose own build differs.
+func TestPlanBuildAll_SharedCustomAliasOnce(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nimage = \"team-img\"\n[container.build]\ncommands = [\"echo base\"]\n",
+		map[string]string{
+			"a": "[container.build]\ncommands = [\"echo a\"]\n",
+			"b": "[container.build]\ncommands = [\"echo b\"]\n",
+		})
+	targets, warnings := planBuildAll(cfg, "default")
+
+	var teamImg []buildTarget
+	for _, tgt := range targets {
+		if tgt.image == "team-img" {
+			teamImg = append(teamImg, tgt)
+		}
+	}
+	if len(teamImg) != 1 {
+		t.Fatalf("team-img targets = %d, want 1 (%+v)", len(teamImg), targets)
+	}
+	if teamImg[0].profile != "default" {
+		t.Errorf("team-img built from %q, want default (first in order)", teamImg[0].profile)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("warnings = %v, want one each for a and b", warnings)
+	}
+}
+
+// captureBuildOptions drives a `coi build` command with a fake incus and a stub
+// buildImage, returning the image.BuildOptions of every build it would run. The
+// stub reports each build skipped, so nothing is recorded.
+func captureBuildOptions(t *testing.T, profiles map[string]string, userConfig string, args ...string) []image.BuildOptions {
+	t.Helper()
+	fakeIncusLog(t)
+	var opts []image.BuildOptions
+	orig := buildImage
+	buildImage = func(o image.BuildOptions) *image.BuildResult {
+		opts = append(opts, o)
+		return &image.BuildResult{Skipped: true}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	if err := executeWithProfiles(t, profiles, userConfig, args...); err != nil {
+		t.Fatalf("coi %v: %v", args, err)
+	}
+	return opts
+}
+
+// coiDefaultOptions returns the coi-default builds among opts.
+func coiDefaultOptions(opts []image.BuildOptions) []image.BuildOptions {
+	var out []image.BuildOptions
+	for _, o := range opts {
+		if o.AliasName == image.CoiAlias {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// `coi build --all --profile X` still builds coi-default from the [defaults]
+// profile: --all ignores --profile.
+func TestBuildAllUsesDefaultsProfileDespiteProfileFlag(t *testing.T) {
+	opts := captureBuildOptions(t,
+		map[string]string{
+			"codexdev": "[container.build]\nagents = [\"claude\", \"codex\"]\n",
+			"rust":     "[network]\nmode = \"restricted\"\n",
+		},
+		"[defaults]\nprofile = \"codexdev\"\n[container.build]\nagents = [\"claude\"]\n",
+		"build", "--all", "--profile", "rust")
+	coi := coiDefaultOptions(opts)
+	if len(coi) != 1 {
+		t.Fatalf("coi-default builds = %d, want 1 (%+v)", len(coi), opts)
+	}
+	if !reflect.DeepEqual(coi[0].Agents, []string{"claude", "codex"}) {
+		t.Errorf("coi-default agents = %v, want codexdev's [claude codex]", coi[0].Agents)
+	}
+}
+
+// A bare `coi build` builds coi-default even when [defaults] profile has its own
+// image: the remedy coi health and install.sh give ("run coi build") builds
+// coi-default.
+func TestBuildDefaultsProfileCustomImageStillBuildsCoiDefault(t *testing.T) {
+	opts := captureBuildOptions(t,
+		map[string]string{
+			"rustimg": "[container]\nimage = \"coi-rust\"\n[container.build]\ncommands = [\"echo hi\"]\n",
+		},
+		"[defaults]\nprofile = \"rustimg\"\n",
+		"build")
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if opts[0].AliasName != image.CoiAlias {
+		t.Errorf("bare build built %q, want coi-default", opts[0].AliasName)
+	}
+}
+
+// A bare `coi build` applies the [defaults] profile when it maps to coi-default,
+// so coi-default is built from that profile's resolved build.
+func TestBuildDefaultsProfileCoiDefaultAppliesProfile(t *testing.T) {
+	opts := captureBuildOptions(t,
+		map[string]string{
+			"codexdev": "[container.build]\nagents = [\"claude\", \"codex\"]\n",
+		},
+		"[defaults]\nprofile = \"codexdev\"\n[container.build]\nagents = [\"claude\"]\n",
+		"build")
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if opts[0].AliasName != image.CoiAlias {
+		t.Fatalf("built %q, want coi-default", opts[0].AliasName)
+	}
+	if !reflect.DeepEqual(opts[0].Agents, []string{"claude", "codex"}) {
+		t.Errorf("coi-default agents = %v, want codexdev's [claude codex]", opts[0].Agents)
+	}
+}
+
+// `coi build --profile X` where X has no [container.build] builds coi-default
+// from the resolved build (top-level agents inherited), not the raw profile.
+func TestBuildProfileInheritsTopLevelBuild(t *testing.T) {
+	opts := captureBuildOptions(t,
+		map[string]string{
+			"rust": "[network]\nmode = \"restricted\"\n",
+		},
+		"[container.build]\nagents = [\"claude\", \"codex\"]\n",
+		"build", "--profile", "rust")
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if !reflect.DeepEqual(opts[0].Agents, []string{"claude", "codex"}) {
+		t.Errorf("coi-default agents = %v, want inherited [claude codex]", opts[0].Agents)
+	}
+}
+
+// `coi build --all --profile X` must not let X's [container] leak into the
+// coi-default build: --all plans against a config without X applied. The source
+// is a [defaults] profile (plain) that maps to coi-default without its own
+// agents, so it inherits the top-level agents — the leak would replace them.
+func TestBuildAllIgnoresProfileLeak(t *testing.T) {
+	opts := captureBuildOptions(t,
+		map[string]string{
+			"leaky": "[container.build]\nagents = [\"opencode\"]\n",
+			"plain": "[network]\nmode = \"restricted\"\n",
+		},
+		"[defaults]\nprofile = \"plain\"\n[container.build]\nagents = [\"claude\"]\n",
+		"build", "--all", "--profile", "leaky")
+	coi := coiDefaultOptions(opts)
+	if len(coi) != 1 {
+		t.Fatalf("coi-default builds = %d, want 1 (%+v)", len(coi), opts)
+	}
+	if !reflect.DeepEqual(coi[0].Agents, []string{"claude"}) {
+		t.Errorf("coi-default agents = %v, want top-level [claude], not leaky's [opencode]", coi[0].Agents)
+	}
+}
+
+// `coi build --all` builds coi-default from the resolved build: the [defaults]
+// source profile without its own [container.build] inherits the top-level agents.
+func TestBuildAllCoiDefaultUsesResolvedBuild(t *testing.T) {
+	opts := captureBuildOptions(t,
+		map[string]string{
+			"rust": "[network]\nmode = \"restricted\"\n",
+		},
+		"[defaults]\nprofile = \"rust\"\n[container.build]\nagents = [\"claude\", \"codex\"]\n",
+		"build", "--all")
+	coi := coiDefaultOptions(opts)
+	if len(coi) != 1 {
+		t.Fatalf("coi-default builds = %d, want 1 (%+v)", len(coi), opts)
+	}
+	if !reflect.DeepEqual(coi[0].Agents, []string{"claude", "codex"}) {
+		t.Errorf("coi-default agents = %v, want inherited [claude codex]", coi[0].Agents)
+	}
+}
