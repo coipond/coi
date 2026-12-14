@@ -24,7 +24,7 @@
 
 ### Changed
 
-- [Change] **Faster `coi run` start** — the Incus availability and version checks run side by side.
+- [Change] **Faster container start** — `coi run` checks Incus availability and version side by side, and in restricted and allowlist network modes `coi shell` creates a new container with its eth0 anti-spoofing keys and IPv6 settings in the same Incus call.
 - [Change] **In a Lima or Colima VM, `install.sh` makes a btrfs storage pool instead of ZFS (#1267)** — ZFS's cache (ARC) can take up to half of the VM's memory, which a small VM needs for the agent. The VM is recognised by its virtiofs mounts. OrbStack already used btrfs.
 
 ### Bug Fixes

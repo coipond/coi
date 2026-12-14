@@ -978,9 +978,9 @@ func EnableNICSecurity(containerName string) error {
 	for i, k := range nicSecurityKeys {
 		keys[i] = k + "=true"
 	}
-	// Not an `incus init -d eth0,...` override: a key Incus rejects (e.g. on a
-	// macvlan NIC) would abort the creation, but this hardening is non-fatal.
-	// Materialize the profile NIC at the instance level with the keys set, in
+	// A separate call, not an `incus init -d eth0,...` override
+	// (PreBootInitArgs): a key Incus rejects (e.g. on a macvlan NIC) aborts
+	// the creation, but in open mode this hardening is non-fatal. Materialize the profile NIC at the instance level with the keys set, in
 	// one call. On failure (e.g. a persistent container that was already
 	// overridden reports "already exists"), fall back to a plain override,
 	// ignored on failure, and set the keys on the instance device: that
@@ -1062,13 +1062,32 @@ func MissingNICSecurityKeys(containerName string) ([]string, error) {
 //
 // It is defence-in-depth only: in-container root can re-enable IPv6 at runtime,
 // which is why the host-side ip6 drop (network.ApplyIPv6BlockForContainer) is the
-// actual enforced boundary. Must be set before first boot. It stays apart from
-// `incus init` because it is non-fatal: a rejected key must not abort the
-// creation.
+// actual enforced boundary. Must be set before first boot. Non-fatal: a
+// rejected key must not abort the creation, so a creation that PreBootInitArgs
+// fails falls back to this call.
 func DisableIPv6AtBoot(containerName string) error {
-	return IncusExec("config", "set", containerName,
-		"linux.sysctl.net.ipv6.conf.all.disable_ipv6=1",
-		"linux.sysctl.net.ipv6.conf.default.disable_ipv6=1")
+	return IncusExec(append([]string{"config", "set", containerName}, ipv6DisableKeys...)...)
+}
+
+// ipv6DisableKeys are the sysctls DisableIPv6AtBoot sets.
+var ipv6DisableKeys = []string{
+	"linux.sysctl.net.ipv6.conf.all.disable_ipv6=1",
+	"linux.sysctl.net.ipv6.conf.default.disable_ipv6=1",
+}
+
+// PreBootInitArgs returns the `incus init` flags that set, at creation, what
+// EnableNICSecurity and DisableIPv6AtBoot set before the first boot: the eth0
+// anti-spoofing keys (as an override of the profile's eth0) and the IPv6
+// sysctls. Incus refuses the whole creation when it refuses one of them.
+func PreBootInitArgs() []string {
+	var args []string
+	for _, k := range nicSecurityKeys {
+		args = append(args, "-d", nicSecurityDevice+","+k+"=true")
+	}
+	for _, kv := range ipv6DisableKeys {
+		args = append(args, "-c", kv)
+	}
+	return args
 }
 
 // networkdConfigFilename is the on-disk name of the coi networkd config. The

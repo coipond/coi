@@ -710,8 +710,16 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 			initArgs = append(initArgs, "-c", kv)
 		}
 	}
-	if err := container.IncusExec(initArgs...); err != nil {
-		return fmt.Errorf("failed to create container: %w", err)
+	// Restricted/allowlist: the eth0 anti-spoofing keys and the IPv6 sysctls
+	// ride on init. A refused key fails the whole init, so then create the
+	// container without them and set them one by one below, which reports the
+	// failure as it does for a container created without them.
+	preBootAtInit := NICSecurityRequired(networkMode(opts.Network.Config)) &&
+		container.IncusExecQuiet(append(initArgs, container.PreBootInitArgs()...)...) == nil
+	if !preBootAtInit {
+		if err := container.IncusExec(initArgs...); err != nil {
+			return fmt.Errorf("failed to create container: %w", err)
+		}
 	}
 
 	// Detect a git worktree checkout (.git is a file whose real git internals
@@ -831,16 +839,20 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// bridge port (so the container can't reach sibling containers at L2).
 	// Fail closed in restricted/allowlist mode: without it a second source IP
 	// bypasses every egress rule. Open mode degrades to a warning.
-	if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
-		return err
+	if !preBootAtInit {
+		if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
+			return err
+		}
 	}
 
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first
 	// instant so there is no IPv6 egress window before the host-side ip6 drop
 	// is installed. Open mode opts into unrestricted egress, so skip it.
 	if opts.Network.Config != nil && !opts.Network.Config.Mode.IsOpen() {
-		if err := container.DisableIPv6AtBoot(result.ContainerName); err != nil {
-			opts.Logger(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
+		if !preBootAtInit {
+			if err := container.DisableIPv6AtBoot(result.ContainerName); err != nil {
+				opts.Logger(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
+			}
 		}
 		// With IPv6 disabled, keep systemd-networkd from wedging on it (#548).
 		if err := container.ConfigureNetworkdIPv4Only(result.ContainerName); err != nil {
