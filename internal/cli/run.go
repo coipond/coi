@@ -309,8 +309,8 @@ func supportsHeadlessPrompt(t tool.Tool) bool {
 	if t.Name() == "claude" {
 		return true
 	}
-	if d, ok := t.(*tool.DeclaredTool); ok {
-		return d.HasHeadlessPrompt()
+	if o, ok := t.(tool.ToolWithOptionalHeadlessPrompt); ok {
+		return o.HasHeadlessPrompt()
 	}
 	_, ok := t.(tool.ToolWithHeadlessPrompt)
 	return ok

@@ -293,10 +293,11 @@ func validateRelPath(key, p string) error {
 }
 
 // DeclaredTool implements Tool for a Definition. It also implements
-// ToolWithPrompt, ToolWithConfigDirFiles, ToolWithContainerEnv,
-// ToolWithAutoContextFile, ToolWithBinary, ToolWithSkillsDir,
-// ToolWithMemoryPaths, ToolWithDataDirs, ToolWithSessionExcludes and
-// ToolWithSQLiteWALFiles, so setup treats it like a built-in.
+// ToolWithPrompt, ToolWithOptionalHeadlessPrompt, ToolWithConfigDirFiles,
+// ToolWithContainerEnv, ToolWithAutoContextFile, ToolWithBinary,
+// ToolWithSkillsDir, ToolWithMemoryPaths, ToolWithDataDirs,
+// ToolWithSessionExcludes and ToolWithSQLiteWALFiles, so setup treats it like
+// a built-in.
 type DeclaredTool struct {
 	def    *Definition
 	binary string // [tool] binary override; empty means def.Binary
@@ -345,7 +346,7 @@ func (d *DeclaredTool) BuildCommand(sessionID string, resume bool, resumeSession
 // system prompt.
 func (d *DeclaredTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	if spec.SystemPromptFile != "" {
-		return nil, fmt.Errorf("tool %q has no system-prompt support for a launch spec", d.Name())
+		return nil, NoSystemPromptError(d.Name())
 	}
 	p := d.def.Prompt
 	if spec.PromptFile != "" && !p.declared() {
@@ -367,8 +368,9 @@ func (d *DeclaredTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	return cmd, nil
 }
 
-// HasHeadlessPrompt reports whether `coi run --prompt` can run the tool: its
-// [prompt] declares the prompt and headless_args.
+// HasHeadlessPrompt implements ToolWithOptionalHeadlessPrompt: `coi run
+// --prompt` can run the tool when its [prompt] declares the prompt and
+// headless_args.
 func (d *DeclaredTool) HasHeadlessPrompt() bool {
 	return d.def.Prompt.declared() && len(d.def.Prompt.HeadlessArgs) > 0
 }

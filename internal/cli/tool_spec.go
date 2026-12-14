@@ -100,12 +100,12 @@ func init() {
 // Prompt is set only for tools that can't embed the initial prompt in their
 // launch command (they don't implement ToolWithPrompt, e.g. opencode, the
 // prompt is too large for it, e.g. codex at 128 KiB or more, or a declared
-// tool has no [prompt]). It is the
-// in-container path to the staged prompt file — the same file embedding tools
-// reference in Command — so the orchestrator delivers it out-of-band after
-// launch (e.g. `tmux load-buffer <prompt>` + `paste-buffer`, which is
-// file-based and safe for arbitrary content). Empty when the prompt is
-// embedded in Command, or when no prompt was given.
+// tool has no [prompt]). It is the in-container path to the staged prompt
+// file — the same file embedding tools reference in Command — so the
+// orchestrator delivers it out-of-band after launch (e.g. `tmux load-buffer
+// <prompt>` + `paste-buffer`, which is file-based and safe for arbitrary
+// content). Empty when the prompt is embedded in Command, or when no prompt
+// was given.
 type toolSpecResult struct {
 	Command []string          `json:"command"`
 	Env     map[string]string `json:"env"`
@@ -335,7 +335,7 @@ func buildToolLaunchArgv(t tool.Tool, spec tool.LaunchSpec) (argv []string, outO
 		}
 	} else {
 		if spec.SystemPromptFile != "" {
-			return nil, "", fmt.Errorf("tool %q has no system-prompt support for a launch spec", t.Name())
+			return nil, "", tool.NoSystemPromptError(t.Name())
 		}
 		argv = t.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 		// The prompt can't ride in argv for this tool; hand its staged path back

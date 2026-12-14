@@ -1,6 +1,9 @@
 package tool
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // LaunchSpec carries the session-specific dynamics an external orchestrator
 // supplies when it asks coi for a tool's launch spec (`coi tool spec`, #751).
@@ -43,6 +46,22 @@ type ToolWithPrompt interface {
 	// spec requests something the tool can't express (e.g. a system prompt on a
 	// tool without one) so the caller fails loudly instead of dropping it.
 	BuildCommandLaunch(spec LaunchSpec) ([]string, error)
+}
+
+// ToolWithOptionalHeadlessPrompt is implemented by tools whose definition
+// decides whether `coi run --prompt` can run them (a tool declared in
+// tool.toml: its [prompt] headless_args).
+type ToolWithOptionalHeadlessPrompt interface {
+	Tool
+	// HasHeadlessPrompt reports whether the tool can run a prompt to
+	// completion and exit.
+	HasHeadlessPrompt() bool
+}
+
+// NoSystemPromptError is the error for a launch spec that asks tool name,
+// which has no system prompt, for one.
+func NoSystemPromptError(name string) error {
+	return fmt.Errorf("tool %q has no system-prompt support for a launch spec", name)
 }
 
 // ToolWithHeadlessPrompt is implemented by tools whose headless (print-mode)
