@@ -105,7 +105,8 @@ func buildShVersion(t *testing.T, name string) string {
 
 // All selected mise agents go through one `mise install --raw` call at their
 // pinned versions; --raw keeps the checksum lines in a non-TTY build log.
-// Each command is linked into /usr/local/bin.
+// Each command is linked into /usr/local/bin, and mise's download cache is
+// cleared so the image does not keep the tarballs.
 func TestInstallMiseAgents_OneInstallCallWithPins(t *testing.T) {
 	res := runMiseAgents(t, "claude,opencode2,pi,opencode,codex,omp,goose")
 	if res.err != nil {
@@ -130,6 +131,9 @@ func TestInstallMiseAgents_OneInstallCallWithPins(t *testing.T) {
 		if target != filepath.Join(res.root, "installs", name) {
 			t.Errorf("/usr/local/bin/%s -> %s, want its mise install", name, target)
 		}
+	}
+	if last := res.miseLog[len(res.miseLog)-1]; last != "cache clear" {
+		t.Errorf("last mise call = %q, want the download cache cleared after the install", last)
 	}
 	cfg, err := os.ReadFile(filepath.Join(res.root, "etc", "goose", "config.yaml"))
 	if err != nil {

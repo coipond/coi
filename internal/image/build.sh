@@ -864,6 +864,9 @@ install_mise_agents() {
             goose) configure_goose ;;
         esac
     done
+
+    # mise keeps each download in its cache; the image does not need them.
+    su - "$CODE_USER" -c 'mise cache clear'
 }
 
 #######################################
