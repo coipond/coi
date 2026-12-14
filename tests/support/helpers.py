@@ -1722,6 +1722,19 @@ def container_forward_rules(container_ip):
     return rules
 
 
+def forward_accept_rules(container_ip, dest_ip):
+    """Return the ip coi forward-rule texts of container_ip that accept traffic
+    to dest_ip: the per-host accepts of [[network.hosts]] and `coi hosts add`.
+    The destination is matched as a whole address, so 10.0.0.5 does not match a
+    rule for 10.0.0.50 or for a wider prefix."""
+    dst_re = re.compile(r"ip daddr " + re.escape(dest_ip) + r"(?![\d./])")
+    return [
+        text
+        for _, text in container_forward_rules(container_ip)
+        if "accept" in text and dst_re.search(text)
+    ]
+
+
 def count_forward_rules(container_ip, match):
     """Replace each forward rule of container_ip containing match with the same
     rule plus a counter before its verdict; return how many were replaced.
