@@ -29,7 +29,7 @@ import (
 )
 
 var (
-	debugShell    bool
+	noTool        bool
 	background    bool
 	containerName string
 	grantsJSON    bool
@@ -65,7 +65,7 @@ Examples:
   coi shell --resume=<session-id>   # Resume specific session (note: = is required)
   coi shell --continue=<session-id> # Same as --resume (alias)
   coi shell --slot 2                # Use specific slot
-  coi shell --debug                 # Launch bash for debugging
+  coi shell --background --no-tool  # Set up the container, run bash instead of the tool
   coi shell --background --json     # Effective grants as one JSON line on stderr
 `,
 	Args: usageArgs(cobra.MaximumNArgs(1)),
@@ -73,7 +73,8 @@ Examples:
 }
 
 func init() {
-	shellCmd.Flags().BoolVar(&debugShell, "debug", false, "Launch interactive bash instead of AI tool (for debugging)")
+	shellCmd.Flags().BoolVar(&noTool, "no-tool", false, "Set up the container as usual but run bash instead of the AI tool")
+	shellCmd.Flags().BoolVar(&noTool, "debug", false, "Same as --no-tool")
 	shellCmd.Flags().BoolVar(&background, "background", false, "Run AI tool in background tmux session (detached)")
 	shellCmd.Flags().StringVar(&containerName, "container", "", "Use existing container (for testing)")
 	shellCmd.Flags().BoolVar(&grantsJSON, "json", false, "Print the effective grants report as one JSON line on stderr instead of text (names only, never values)")
@@ -271,9 +272,9 @@ func gitIdentityFrom(env []string, extra ...string) session.GitIdentity {
 }
 
 // buildCLICommand builds the CLI command string to execute in the container.
-// It handles debug shell mode, session ID discovery, tool command building, and dummy mode override.
+// It handles --no-tool (bash instead of the tool), session ID discovery, tool command building, and dummy mode override.
 func buildCLICommand(sessionID string, useResumeFlag, restoreOnly bool, sessionsDir, resumeID string, t tool.Tool) string {
-	if debugShell {
+	if noTool {
 		return "bash"
 	}
 
