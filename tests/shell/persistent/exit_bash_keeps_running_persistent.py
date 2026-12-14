@@ -29,7 +29,9 @@ from support.helpers import (
     spawn_coi,
     wait_for_bash_ready,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -74,23 +76,12 @@ def test_persistent_exit_bash_keeps_container_running(
 
     # Interact with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "test message")
         responded = wait_for_text_in_monitor(monitor, "test message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
     # Exit CLI to bash
     assert exit_tool_to_bash(child), "the tool should exit to bash"
-
-    # Verify we're in bash
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((99+1))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        in_bash = wait_for_text_in_monitor(monitor, "100", timeout=20)
-        assert in_bash, "Should be in bash shell"
 
     # Exit bash (not poweroff) - container should stay running
     child.send("exit")
@@ -113,10 +104,10 @@ def test_persistent_exit_bash_keeps_container_running(
 
     # === Phase 2: Verify container is still running ===
 
-    time.sleep(2)
-    containers = get_container_list()
-    assert container_name in containers, (
-        f"Container {container_name} should still be running after exit. Output was:\n{output1}"
+    status = wait_for_incus_status(container_name, "RUNNING")
+    assert status == "RUNNING", (
+        f"Container {container_name} should still be running after exit, got {status!r}. "
+        f"Output was:\n{output1}"
     )
 
     # Verify output mentions container kept running
@@ -141,7 +132,6 @@ def test_persistent_exit_bash_keeps_container_running(
         child2.send("echo attached-successfully")
         time.sleep(0.3)
         child2.send("\x0d")
-        time.sleep(1)
         attached = wait_for_text_in_monitor(monitor, "attached-successfully", timeout=10)
         assert attached, "Should be able to interact after attaching"
 
@@ -169,7 +159,7 @@ def test_persistent_exit_bash_keeps_container_running(
     )
 
     # Verify container is gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name)
     containers = get_container_list()
     assert container_name not in containers, (
         f"Container {container_name} should be deleted after cleanup"

@@ -16,18 +16,18 @@ For container state preservation, use coi attach on a kept container.
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     child_output,
     exit_tool_to_bash,
     get_container_list,
+    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     wait_for_text_on_screen,
     with_live_screen,
@@ -73,51 +73,31 @@ def test_persistent_resume_does_not_persist_home_files(
 
     # Quick interaction with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "init session")
         responded = wait_for_text_in_monitor(monitor, "init session-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
     # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Create a test file in home directory
     with with_live_screen(child) as monitor:
-        time.sleep(1)
         child.send("touch ~/test.txt && echo FILE_CREATED_$((99+1))")
         time.sleep(0.3)
         child.send("\x0d")
-        time.sleep(1)
         created = wait_for_text_in_monitor(monitor, "FILE_CREATED_100", timeout=10)
         assert created, "Should create test file"
 
     # Verify file exists
     with with_live_screen(child) as monitor:
-        time.sleep(1)
         child.send("test -f ~/test.txt && echo EXISTS_$((200+22))")
         time.sleep(0.3)
         child.send("\x0d")
-        time.sleep(1)
         exists = wait_for_text_in_monitor(monitor, "EXISTS_222", timeout=10)
         assert exists, "File should exist before poweroff"
 
     # Poweroff container
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
@@ -128,7 +108,9 @@ def test_persistent_resume_does_not_persist_home_files(
         capture_output=True,
         timeout=30,
     )
-    time.sleep(1)
+    assert wait_for_specific_container_deletion(container_name), (
+        f"{container_name} should be deleted"
+    )
 
     # === Phase 2: Resume and verify file is gone ===
 
@@ -148,36 +130,22 @@ def test_persistent_resume_does_not_persist_home_files(
     except TimeoutError:
         pass  # Continue anyway to check file
 
-    time.sleep(2)
+    wait_for_prompt(child2, timeout=90)
     # Exit CLI to bash
     assert exit_tool_to_bash(child2), "the tool should exit to bash"
 
     # Check that file does NOT exist
     with with_live_screen(child2) as monitor:
-        time.sleep(1)
         child2.send("test -f ~/test.txt && echo FILE_EXISTS || echo FILE_GONE_$((333+111))")
         time.sleep(0.3)
         child2.send("\x0d")
-        time.sleep(1)
         file_gone = wait_for_text_in_monitor(monitor, "FILE_GONE_444", timeout=10)
 
     # Get output for debugging
     output = child_output(child2)
 
     # Cleanup
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    poweroff_session(child2)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
@@ -191,7 +159,7 @@ def test_persistent_resume_does_not_persist_home_files(
     )
 
     # Verify container is gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name2)
     containers = get_container_list()
     assert container_name2 not in containers, (
         f"Container {container_name2} should be deleted after cleanup"

@@ -249,10 +249,11 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 // ones while the rest of the container stays. It runs as the session user (the
 // code user, root only for a /root home): the paths sit in a dir the agent
 // controls, and root would follow a planted symlink out of it. Paths are
-// coi-controlled (home + config dir + fixed names), so no shell-quoting is
-// needed. Saved sessions on the host are not touched. It reports whether it
-// ran the removal (false for a tool without memory paths), not whether any
-// path existed: rm -rf of a missing path succeeds.
+// home + config dir + memory paths, which a declared tool's Validate limits
+// to shell-safe characters, so no shell-quoting is needed. Saved sessions on
+// the host are not touched. It reports whether it ran the removal (false for
+// a tool without memory paths), not whether any path existed: rm -rf of a
+// missing path succeeds.
 func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, logger func(string)) (bool, error) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
@@ -299,7 +300,7 @@ func toolSessionLive(mgr containerCommandRunner, containerName, homeDir string, 
 // other file there as it is.
 func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessionsDir string, t tool.Tool, logger func(string)) error {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
-	if !ok || t.ConfigDirName() == "" {
+	if !ok || t.ConfigDirName() == "" || len(tmp.MemoryPaths()) == 0 {
 		return nil
 	}
 	saved := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())

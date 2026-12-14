@@ -13,21 +13,18 @@ Tests the resume lifecycle in persistent mode:
 """
 
 import subprocess
-import time
-
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
     child_output,
     exit_tool_and_poweroff,
-    exit_tool_to_bash,
     get_container_list,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     wait_for_text_on_screen,
     with_live_screen,
@@ -70,42 +67,12 @@ def test_persistent_session_with_resume(coi_binary, cleanup_containers, workspac
 
     # Interact with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "remember this message")
         responded = wait_for_text_in_monitor(monitor, "remember this message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
-    # Exit CLI to bash
-    assert exit_tool_to_bash(child), "the tool should exit to bash"
-
-    # Verify we're in bash
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((11111+22222))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        in_bash = wait_for_text_in_monitor(monitor, "33333", timeout=20)
-        assert in_bash, "Should be in bash shell"
-
-    # Poweroff container
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    # Wait for process to exit
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    # Get output
-    output1 = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    # Exit CLI to bash, then poweroff
+    output1 = exit_tool_and_poweroff(child)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
@@ -121,7 +88,9 @@ def test_persistent_session_with_resume(coi_binary, cleanup_containers, workspac
         capture_output=True,
         timeout=30,
     )
-    time.sleep(1)
+    assert wait_for_specific_container_deletion(container_name), (
+        f"{container_name} should be deleted"
+    )
 
     # === Phase 2: Resume persistent session ===
 
@@ -160,7 +129,7 @@ def test_persistent_session_with_resume(coi_binary, cleanup_containers, workspac
     )
 
     # Verify container is gone
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name2)
     containers = get_container_list()
     assert container_name2 not in containers, (
         f"Container {container_name2} should be deleted after cleanup"

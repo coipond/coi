@@ -17,9 +17,12 @@ set -euo pipefail
 CODE_USER="code"
 CODE_UID=1000
 OPENCODE_FALLBACK_VERSION="v1.19.3"
-# OpenCode v2 is installed with mise from its GitHub releases (#964), which
-# start at 2.2.0. coi's sandbox context reaches v2 through `instructions`,
-# which v2 reads from 2.0.30 on, so every release qualifies.
+# OpenCode v2 is installed with mise's github backend from its GitHub
+# releases (#964), which start at 2.2.0: it checks each download against the
+# release's sha256 digest and GitHub artifact attestation. The aqua registry
+# spec downloads 2.x from opencode.ai with no checksum. coi's sandbox context
+# reaches v2 through `instructions`, which v2 reads from 2.0.30 on, so every
+# release qualifies.
 OPENCODE2_FALLBACK_VERSION="2.4.3"
 # goose is pinned: build.sh checks each release tarball against its sha256.
 # Renovate bumps GOOSE_VERSION; update both hashes from the release assets.
@@ -762,10 +765,13 @@ install_opencode() {
 install_opencode2() {
     log "Installing opencode2..."
 
-    local tool="aqua:anomalyco/opencode" version attempt installed=""
+    local tool="github:anomalyco/opencode" version attempt installed=""
+    # --raw: without a TTY, mise's progress display shows a step only when a
+    # sample falls in it, so the build log can miss the checksum and
+    # attestation lines.
     for version in 2 "$OPENCODE2_FALLBACK_VERSION"; do
         for attempt in 1 2 3; do
-            if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --yes $tool@$version"; then
+            if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --raw --yes $tool@$version"; then
                 installed=1
                 break 2
             fi
@@ -790,11 +796,15 @@ install_opencode2() {
 # OpenCode v2, installed by coi with mise (#964), in its own mise data dir:
 # a shim named opencode in the default one would shadow OpenCode v1.
 export MISE_DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/coi/opencode2-mise
-tool=aqua:anomalyco/opencode
+tool=github:anomalyco/opencode
 if [ "${1:-}" = upgrade ]; then
     target=${2:-2}
     target=${target#v}
     case "$target" in
+        2.0 | 2.0.* | 2.1 | 2.1.*)
+            echo "opencode2 upgrade: versions before 2.2.0 have no GitHub release" >&2
+            exit 2
+            ;;
         2 | 2.*) ;;
         *)
             echo "usage: opencode2 upgrade [2.x version]" >&2

@@ -531,17 +531,17 @@ func ConfigureTimezoneAndMiseTrust(mgr container.ContainerManager, tz, container
 
 // gitIdentityGuardCmd is SetupGitIdentityGuard's in-container command.
 func gitIdentityGuardCmd(homeDir string) string {
-	return fmt.Sprintf(`HOME=%s git config --global user.useConfigOnly true`, shellEscape(homeDir))
+	return fmt.Sprintf(`HOME=%s git config --global user.useConfigOnly true`, container.ShellQuote(homeDir))
 }
 
 // gitIdentityCmd is SetupGitIdentity's in-container command.
 func gitIdentityCmd(homeDir string, identity GitIdentity) string {
 	return fmt.Sprintf(
 		`HOME=%s git config --global user.name %s && HOME=%s git config --global user.email %s`,
-		shellEscape(homeDir),
-		shellEscape(strings.TrimSpace(identity.Name)),
-		shellEscape(homeDir),
-		shellEscape(strings.TrimSpace(identity.Email)),
+		container.ShellQuote(homeDir),
+		container.ShellQuote(strings.TrimSpace(identity.Name)),
+		container.ShellQuote(homeDir),
+		container.ShellQuote(strings.TrimSpace(identity.Email)),
 	)
 }
 

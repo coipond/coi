@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ type LogReader struct {
 	journalChan   chan string
 	closeOnce     sync.Once
 	droppedEvents atomic.Int64
+	dedupe        packetLogDedupe
 }
 
 // NewLogReader creates a new log reader
@@ -75,6 +77,10 @@ func (lr *LogReader) Start(ctx context.Context) error {
 				// Check both the prefix IP and the actual SRC IP match
 				if event.ContainerIP == lr.config.ContainerIP &&
 					event.SrcIP == lr.config.ContainerIP {
+					if lr.dedupe.duplicate(msg) {
+						debugf("Duplicate log line for the same packet, skipping")
+						continue
+					}
 					debugf("Event matches container IP, sending to event channel")
 					select {
 					case lr.eventChan <- event:
@@ -123,20 +129,67 @@ func (lr *LogReader) Close() error {
 	return closeErr
 }
 
+// nftLogPrefixes are the log prefixes of the nft rules this reader parses.
+var nftLogPrefixes = []string{"NFT_COI[", "NFT_DNS[", "NFT_SUSPICIOUS["}
+
+// nftLogPrefix returns the first nft log prefix the line contains, or "" if
+// it carries none.
+func nftLogPrefix(line string) string {
+	for _, prefix := range nftLogPrefixes {
+		if strings.Contains(line, prefix) {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// packetLogDedupe recognizes the log lines one packet produced. Every nft
+// LOG rule a packet matches writes its own line, identical after the prefix,
+// so a line whose body repeats the previous packet's is the same packet
+// logged by another rule. A repeated prefix starts a new packet: two rules
+// share the NFT_SUSPICIOUS prefix, so a TCP packet to a private address on
+// a suspicious port logs it twice and counts twice, like an identical
+// packet from one socket (e.g. with IP ID 0).
+type packetLogDedupe struct {
+	body     string
+	prefixes []string
+}
+
+// duplicate reports whether line logs a packet already counted: its body
+// matches the last packet's and its prefix was not seen for it yet. Any other
+// line starts a new packet and resets the state to it.
+func (d *packetLogDedupe) duplicate(line string) bool {
+	prefix := nftLogPrefix(line)
+	if prefix == "" {
+		return false
+	}
+	start := strings.Index(line, prefix) + len(prefix)
+	end := strings.Index(line[start:], "]")
+	if end == -1 {
+		return false
+	}
+	body := line[start+end+1:]
+	if body == "" {
+		return false
+	}
+	if body == d.body && !slices.Contains(d.prefixes, prefix) {
+		d.prefixes = append(d.prefixes, prefix)
+		return true
+	}
+	d.body = body
+	d.prefixes = append(d.prefixes[:0], prefix)
+	return false
+}
+
 // parseNFTLog parses a nftables kernel log message into a NetworkEvent
 // Example log: "NFT_COI[10.47.62.50]: IN=incusbr0 OUT=eth0 SRC=10.47.62.50 DST=8.8.8.8 PROTO=TCP SPT=54321 DPT=53 SYN"
 func (lr *LogReader) parseNFTLog(line string) *NetworkEvent {
 	// Check for our log prefixes
-	var containerIP string
-	if strings.Contains(line, "NFT_COI[") {
-		containerIP = extractIPFromPrefix(line, "NFT_COI[")
-	} else if strings.Contains(line, "NFT_DNS[") {
-		containerIP = extractIPFromPrefix(line, "NFT_DNS[")
-	} else if strings.Contains(line, "NFT_SUSPICIOUS[") {
-		containerIP = extractIPFromPrefix(line, "NFT_SUSPICIOUS[")
-	} else {
+	prefix := nftLogPrefix(line)
+	if prefix == "" {
 		return nil
 	}
+	containerIP := extractIPFromPrefix(line, prefix)
 
 	if containerIP == "" {
 		return nil

@@ -8,6 +8,7 @@ import (
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/network"
 	"github.com/spf13/cobra"
 )
 
@@ -52,10 +53,32 @@ Examples:
 		description, _ := cmd.Flags().GetString("description")
 		compression, _ := cmd.Flags().GetString("compression")
 
+		// The image will carry the container's managed /etc/hosts block if
+		// it has one: record the alias BEFORE the image exists, so a mark
+		// that cannot be written stops the publish rather than leaving an
+		// unrecorded image behind (a stale mark only costs one later
+		// clear). An earlier mark is retired only after the publish proved
+		// the alias clean (see network.UserHostsMayBePresent).
+		mayCarry, err := network.UserHostsMayBePresent(containerName)
+		if err != nil {
+			return fmt.Errorf("failed to check container user-hosts state: %v", err)
+		}
+		if mayCarry {
+			if err := network.MarkImageWithHosts(aliasName); err != nil {
+				return fmt.Errorf("failed to record user-hosts state: %v", err)
+			}
+		}
+
 		// Publish container
 		fingerprint, err := container.PublishContainer(containerName, aliasName, description, compression)
 		if err != nil {
 			return fmt.Errorf("failed to publish container: %v", err)
+		}
+
+		if !mayCarry {
+			if err := network.DeleteImageWithHosts(aliasName); err != nil {
+				return fmt.Errorf("failed to record user-hosts state: %v", err)
+			}
 		}
 
 		// Output as JSON

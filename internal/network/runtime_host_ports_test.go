@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +77,18 @@ func TestClearRuntimeHostPorts(t *testing.T) {
 	if calls, _ := os.ReadFile(logPath); len(calls) != 0 {
 		t.Errorf("clear called incus:\n%s", calls)
 	}
+	// The user-hosts state records are a separate concern: clearing the ports
+	// record must not put the block back to unknown, or every setup would
+	// cost the container its clean record and re-trigger the clear exec.
+	if err := defaultCacheManager().MarkHostsDirty(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearRuntimeHostPorts(c); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := defaultCacheManager().HasHostsDirty(c); err != nil || !dirty {
+		t.Errorf("clearing the ports record must leave the hosts state record alone (dirty=%v err=%v)", dirty, err)
+	}
 }
 
 // Session setup drops a record left by an earlier session, also when the
@@ -135,8 +146,8 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 // runtime directory, and setup does not fail.
 func TestRuntimeHostPorts_HomeUnset(t *testing.T) {
 	t.Setenv("HOME", "")
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	tmp := setTmpBaseDir(t)
+	xdg := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
 	fakeIncus(t)
 	c := "coi-rhp-nohome"
 
@@ -145,7 +156,7 @@ func TestRuntimeHostPorts_HomeUnset(t *testing.T) {
 	if err := m.SetupForContainer(context.Background(), c); err != nil {
 		t.Fatalf("setup without $HOME: %v", err)
 	}
-	if want := filepath.Join(tmp, "coi-"+strconv.Itoa(os.Getuid()), "network-cache"); m.cacheManager.cacheDir != want {
+	if want := filepath.Join(xdg, "coi", "network-cache"); m.cacheManager.cacheDir != want {
 		t.Errorf("IP cache dir %q, want %q", m.cacheManager.cacheDir, want)
 	}
 

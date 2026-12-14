@@ -61,7 +61,7 @@ func (b deprecatedBuildField) isSet() bool {
 
 // migrationDocURL points users to the wiki page that explains the new
 // layout. Surfaced in every migration error so the fix is one click away.
-const migrationDocURL = "https://github.com/coipond/coi-wiki/blob/master/Usage/Configuration.md"
+const migrationDocURL = "https://github.com/coipond/coi/wiki/Configuration"
 
 // checkDeprecatedConfigFields decodes a global-config file into the trap
 // struct and returns a non-nil error if any pre-0.8.0 fields are present.

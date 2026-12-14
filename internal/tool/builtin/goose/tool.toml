@@ -1,0 +1,18 @@
+# goose. Launch args, GOOSE_MODE and session discovery are code (goose.go).
+binary = "goose"
+bundle = "goose"
+# The shared ~/.agents/skills.
+skills_dir = ".agents/skills"
+# The memory extension's global memories. Sessions live in the data dirs.
+memory_paths = ["memory"]
+# The TLS and roaming private keys of `goose serve`, which coi does not run.
+session_excluded_files = ["tls", "roaming_node_key"]
+
+# The SQLite session database (with its WAL files), then the logs.
+[[data_dirs]]
+name = "share"
+path = ".local/share/goose"
+
+[[data_dirs]]
+name = "state"
+path = ".local/state/goose"

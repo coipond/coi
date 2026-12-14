@@ -1,0 +1,61 @@
+package cli
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
+)
+
+// coi run's open-mode short-circuit reconciles the user-hosts block even when
+// no [[network.hosts]] entries are configured. The dirty marker (written by
+// `coi hosts add`; see internal/network/cache.go) is what tells the setup to
+// clear.
+func TestApplyNetworkIsolation_OpenModeClearsUserHosts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := network.NewCacheManager(home).MarkHostsDirty("c1"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := fakeIncusLog(t)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	off := false
+	cfg.Network.BlockMetadataEndpoint = &off
+
+	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1")
+	if err != nil || td != nil {
+		t.Fatalf("applyNetworkIsolation = (%v, %v), want (nil, nil)", td, err)
+	}
+	logged, _ := os.ReadFile(logPath)
+	const emptyBlock = "# BEGIN coi hosts (managed by coi — edits will be overwritten)\n# END coi hosts"
+	if !strings.Contains(string(logged), emptyBlock) {
+		t.Errorf("open-mode setup with the marker set must clear the user-hosts block, got:\n%s", logged)
+	}
+}
+
+// Without a state record to clear (the container is recorded clean) the
+// open-mode short-circuit must not exec: it runs on every `coi run`.
+func TestApplyNetworkIsolation_OpenModeKnownCleanNoExec(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := network.NewCacheManager(home).MarkHostsClean("c1"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := fakeIncusLog(t)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	off := false
+	cfg.Network.BlockMetadataEndpoint = &off
+
+	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1")
+	if err != nil || td != nil {
+		t.Fatalf("applyNetworkIsolation = (%v, %v), want (nil, nil)", td, err)
+	}
+	logged, _ := os.ReadFile(logPath)
+	if strings.Contains(string(logged), "exec") {
+		t.Errorf("open-mode setup on a known-clean container must not exec, got:\n%s", logged)
+	}
+}

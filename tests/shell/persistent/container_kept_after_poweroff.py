@@ -12,20 +12,18 @@ Tests that in persistent mode:
 """
 
 import subprocess
-import time
-
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
-    child_output,
     exit_tool_to_bash,
     get_container_list,
+    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -66,7 +64,6 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
 
     # Interact with dummy
     with with_live_screen(child) as monitor:
-        time.sleep(2)
         send_prompt(child, "hello from test")
         responded = wait_for_text_in_monitor(monitor, "hello from test-BACK", timeout=30)
         assert responded, "Dummy CLI should respond with echo"
@@ -74,38 +71,12 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
     # Exit CLI to get to bash shell
     assert exit_tool_to_bash(child), "the tool should exit to bash"
 
-    # Verify we're in bash
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((12345+54321))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        in_bash = wait_for_text_in_monitor(monitor, "66666", timeout=20)
-        assert in_bash, "Should be in bash shell after exiting claude"
-
     # Verify container is running before shutdown
     containers = get_container_list()
     assert container_name in containers, f"Container {container_name} should be running"
 
     # Issue sudo poweroff
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    # Wait for process to exit
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    # Get output for verification
-    output = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output = poweroff_session(child)
 
     status = wait_for_incus_status(container_name, "STOPPED")
     assert status == "STOPPED", f"{container_name} should be STOPPED after poweroff, got {status!r}"
@@ -132,7 +103,7 @@ def test_persistent_container_kept_after_poweroff(coi_binary, cleanup_containers
     )
 
     # Verify cleanup
-    time.sleep(1)
+    wait_for_specific_container_deletion(container_name)
     containers = get_container_list()
     assert container_name not in containers, (
         f"Container {container_name} should be deleted after cleanup"

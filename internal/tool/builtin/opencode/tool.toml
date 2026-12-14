@@ -1,0 +1,19 @@
+# OpenCode v1. Launch args, sandbox settings and session discovery are code
+# (opencode.go).
+binary = "opencode"
+bundle = "opencode"
+skills_dir = ".config/opencode/skills"
+
+# The SQLite session database and the snapshot git repo, then prompt history
+# and model picks. The snapshot repo tracks the whole workspace, so these
+# must stay out of it: under /workspace each snapshot re-added the snapshot
+# repo itself. Older coi kept them in the workspace (from_workspace).
+[[data_dirs]]
+name = "share"
+path = ".local/share/opencode"
+from_workspace = true
+
+[[data_dirs]]
+name = "state"
+path = ".local/state/opencode"
+from_workspace = true
