@@ -187,13 +187,16 @@ func TestInstallMiseAgents_CodexWithoutResumePromptFails(t *testing.T) {
 // latest release at build time, and Renovate bumps each pin.
 func TestBuildScriptPinsMiseAndAgents(t *testing.T) {
 	exact := regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
-	for _, name := range []string{"MISE_VERSION", "CLAUDE_VERSION", "OPENCODE_VERSION",
-		"OPENCODE2_VERSION", "CODEX_VERSION", "OMP_VERSION", "GOOSE_VERSION"} {
+	names := []string{
+		"MISE_VERSION", "CLAUDE_VERSION", "OPENCODE_VERSION", "OPENCODE2_VERSION",
+		"CODEX_VERSION", "OMP_VERSION", "GOOSE_VERSION",
+	}
+	for _, name := range names {
 		if v := buildShVersion(t, name); !exact.MatchString(v) {
 			t.Errorf("%s = %q, want an exact version", name, v)
 		}
-		if !strings.Contains(string(embeddedCoiBuildScript), "\n"+name+"=") ||
-			!regexp.MustCompile(`# renovate: datasource=\S+ depName=\S+.*\n`+name+`=`).Match(embeddedCoiBuildScript) {
+		renovate := regexp.MustCompile(`# renovate: datasource=\S+ depName=\S+.*\n` + name + `=`)
+		if !renovate.Match(embeddedCoiBuildScript) {
 			t.Errorf("%s has no `# renovate:` line above it", name)
 		}
 	}
