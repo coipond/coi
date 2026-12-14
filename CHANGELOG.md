@@ -9,7 +9,7 @@
 
 ### Changed
 
-- [Change] **Faster container start** — `coi run` checks Incus availability and version side by side, and in restricted and allowlist network modes `coi shell` creates a new container with its eth0 anti-spoofing keys and IPv6 settings in the same Incus call.
+- [Change] **Faster container start** — `coi run` checks Incus availability and version side by side, and in restricted and allowlist network modes `coi shell` and `coi run` create a new container with its eth0 anti-spoofing keys and IPv6 settings in the same Incus call.
 
 ## 0.20.0 (2026-12-14)
 
