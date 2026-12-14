@@ -41,6 +41,26 @@ func TestExfiltrationRisk(t *testing.T) {
 			want: []exfiltrationLeg{{Kind: riskMounts, Items: []string{"/shared"}}, egress("learn")},
 		},
 		{
+			name: "ssh agent, restricted",
+			g: &Grants{Sockets: []SocketEntry{{
+				HostPath: "/run/user/1000/agent.sock", ContainerPath: "/tmp/ssh-agent.sock",
+				EnvVar: "SSH_AUTH_SOCK", DeviceName: "ssh-agent",
+			}}, Network: restricted},
+			want: []exfiltrationLeg{{Kind: riskSockets, Items: []string{"/tmp/ssh-agent.sock"}}, egress("restricted")},
+		},
+		{
+			name: "docker socket, restricted",
+			g:    &Grants{Sockets: []SocketEntry{{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock", DeviceName: "socket-0"}}, Network: restricted},
+			want: []exfiltrationLeg{{Kind: riskSockets, Items: []string{"/var/run/docker.sock"}}, egress("restricted")},
+		},
+		{
+			name: "sockets, allowlist",
+			g: &Grants{Sockets: []SocketEntry{
+				{HostPath: "/run/user/1000/agent.sock", ContainerPath: "/tmp/ssh-agent.sock", EnvVar: "SSH_AUTH_SOCK"},
+				{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock"},
+			}, Network: NetworkGrants{Mode: "allowlist"}},
+		},
+		{
 			name: "host env, no network config",
 			g:    (&Grants{}).WithEnv(EnvGrants{FromHost: []string{"GH_TOKEN"}, Minted: []string{"AWS_SESSION_TOKEN"}, Configured: []string{"FOO"}}, ToolStarted),
 			want: []exfiltrationLeg{{Kind: riskHostEnv, Items: []string{"GH_TOKEN", "AWS_SESSION_TOKEN"}}, egress("open")},
@@ -56,6 +76,7 @@ func TestExfiltrationRisk(t *testing.T) {
 			name: "every leg",
 			g: (&Grants{
 				Mounts:      []MountGrant{{HostPath: "/data", ContainerPath: "/mnt/data"}},
+				Sockets:     []SocketEntry{{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock"}},
 				Credentials: []CredentialGrant{{HostPath: "/home/u/.npmrc"}},
 				ToolFiles:   toolFile,
 				Network:     restricted,
@@ -64,6 +85,7 @@ func TestExfiltrationRisk(t *testing.T) {
 				{Kind: riskToolFiles, Items: []string{"/home/u/.claude/.credentials.json"}},
 				{Kind: riskCredentials, Items: []string{"/home/u/.npmrc"}},
 				{Kind: riskMounts, Items: []string{"/mnt/data"}},
+				{Kind: riskSockets, Items: []string{"/var/run/docker.sock"}},
 				{Kind: riskHostEnv, Items: []string{"GH_TOKEN"}},
 				egress("restricted"),
 			},
@@ -110,13 +132,46 @@ func TestGrantsRender_ExfiltrationRisk(t *testing.T) {
 	if got := g.Render(); strings.Contains(got, "Risk") {
 		t.Errorf("allowlist mode: unexpected Risk row in:\n%s", got)
 	}
+
+	g = &Grants{
+		Workspace: MountGrant{HostPath: "/p", ContainerPath: "/workspace"},
+		Sockets: []SocketEntry{
+			{HostPath: "/run/user/1000/agent.sock", ContainerPath: "/tmp/ssh-agent.sock", EnvVar: "SSH_AUTH_SOCK"},
+			{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock"},
+		},
+		Network: NetworkGrants{Mode: "restricted", LANBlocked: true, MetadataBlock: true},
+	}
+	want = `Effective grants:
+  Workspace  /p -> /workspace (read-write)
+  Mounts     none
+  Protected  none
+  Network    restricted: internet (LAN blocked, metadata endpoint blocked)
+  Sockets    /run/user/1000/agent.sock -> /tmp/ssh-agent.sock (SSH_AUTH_SOCK)
+             /var/run/docker.sock -> /var/run/docker.sock
+  Env        none
+  Agent      runs as non-root, Docker available
+  Risk       exfiltration: sockets (/tmp/ssh-agent.sock, /var/run/docker.sock) + public egress (restricted)
+             content the agent reads can steer it to send these out; remove a leg: [network] mode = "allowlist", or grant less
+`
+	if got := g.Render(); got != want {
+		t.Errorf("Render() =\n%s\nwant:\n%s", got, want)
+	}
+
+	g.Network = NetworkGrants{Mode: "allowlist"}
+	if got := g.Render(); strings.Contains(got, "Risk") {
+		t.Errorf("allowlist mode: unexpected Risk row in:\n%s", got)
+	}
 }
 
 func TestGrantsJSON_ExfiltrationRisk(t *testing.T) {
 	g := &Grants{
 		Mounts:      []MountGrant{{HostPath: "shared", ContainerPath: "/shared", Pool: "default"}},
 		Credentials: []CredentialGrant{{HostPath: "/home/u/.aws/credentials", ContainerPath: "/home/code/.aws/credentials"}},
-		Network:     NetworkGrants{Mode: "open"},
+		Sockets: []SocketEntry{
+			{HostPath: "/run/user/1000/agent.sock", ContainerPath: "/tmp/ssh-agent.sock", EnvVar: "SSH_AUTH_SOCK"},
+			{HostPath: "/var/run/docker.sock", ContainerPath: "/var/run/docker.sock"},
+		},
+		Network: NetworkGrants{Mode: "open"},
 	}
 	got, err := g.JSON()
 	if err != nil {
@@ -131,7 +186,7 @@ func TestGrantsJSON_ExfiltrationRisk(t *testing.T) {
 		"network": {"mode": "open", "allowed_domains": null, "lan": null, "metadata_endpoint": "not_blocked",
 			"host_access": null, "allowed_ports": null, "dns_servers": null, "hosts": []},
 		"ports": [],
-		"sockets": [],
+		"sockets": [{"host_path": "/run/user/1000/agent.sock", "container_path": "/tmp/ssh-agent.sock", "env_var": "SSH_AUTH_SOCK"}, {"host_path": "/var/run/docker.sock", "container_path": "/var/run/docker.sock"}],
 		"env": {"launch": "started", "tool": [], "from_host": [], "env_commands": [], "configured": [], "container": []},
 		"tool_files": [],
 		"credentials": [{"host_path": "/home/u/.aws/credentials", "container_path": "/home/code/.aws/credentials", "state": "copied"}],
@@ -141,6 +196,7 @@ func TestGrantsJSON_ExfiltrationRisk(t *testing.T) {
 		"exfiltration_risk": [
 			{"kind": "credentials", "items": ["/home/u/.aws/credentials"]},
 			{"kind": "mounts", "items": ["/shared"]},
+			{"kind": "sockets", "items": ["/tmp/ssh-agent.sock", "/var/run/docker.sock"]},
 			{"kind": "egress", "items": ["open"]}
 		]
 	}`)
