@@ -15,7 +15,12 @@ import time
 from pathlib import Path
 
 from support.helpers import calculate_container_name, run_audit, write_trusted_coi_config
-from support.monitoring import cleanup_container, find_policy_record, get_policy_records
+from support.monitoring import (
+    audit_log_path,
+    cleanup_container,
+    find_policy_record,
+    get_policy_records,
+)
 
 TRUSTED_CONFIG = """
 [network]
@@ -47,7 +52,7 @@ def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
     (ws / ".coi" / "config.toml").write_text(PROJECT_CONFIG)
 
     container_name = calculate_container_name(workspace_dir, 1)
-    log = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
+    log = audit_log_path(container_name)
     log.unlink(missing_ok=True)
 
     env = write_trusted_coi_config(TRUSTED_CONFIG)

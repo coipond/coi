@@ -20,6 +20,8 @@ import time
 
 import pytest
 
+from support.monitoring import audit_log_path, read_audit_records
+
 # Minimal linux/process_creation rule (level high so it is loaded — see
 # compileSigmaFile, which only keeps high/critical). The distinctive token
 # "coi-sigma-canary-zzz" in CommandLine is what we trigger below.
@@ -140,7 +142,7 @@ process_spawn_rate_threshold = 9999
 
     fire()
 
-    log_path = coi_dir / "audit" / f"{container_name}.jsonl"
+    log_path = audit_log_path(container_name, home=fake_home)
     detected = False
     for i in range(40):
         time.sleep(1)
@@ -149,20 +151,13 @@ process_spawn_rate_threshold = 9999
         # Each launch is a fresh execve, guaranteeing one fires after subscription.
         if i % 3 == 2:
             fire()
-        if log_path.exists():
-            for raw in log_path.read_text().splitlines():
-                if not raw.strip():
-                    continue
-                try:
-                    ev = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if "level" not in ev:
-                    continue
-                text = ev.get("description", "") + ev.get("title", "")
-                if "Coi Sigma Canary" in text or "Sigma rule matched" in text:
-                    detected = True
-                    break
+        for ev in read_audit_records([log_path]):
+            if "level" not in ev:
+                continue
+            text = ev.get("description", "") + ev.get("title", "")
+            if "Coi Sigma Canary" in text or "Sigma rule matched" in text:
+                detected = True
+                break
         if detected:
             break
 

@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from support.helpers import container_ipv4
+from support.monitoring import audit_log_path, read_audit_records
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -75,21 +76,8 @@ def _wait_for_ip(container_name: str, timeout: int = 30) -> str:
 
 
 def _get_threat_events(container_name: str) -> list[dict]:
-    audit_file = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    if not audit_file.exists():
-        return []
-    events = []
-    with audit_file.open() as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                try:
-                    event = json.loads(line)
-                    if "level" in event:
-                        events.append(event)
-                except json.JSONDecodeError:
-                    pass
-    return events
+    events = read_audit_records([audit_log_path(container_name)])
+    return [e for e in events if "level" in e]
 
 
 def _poll_network_threats(container_name: str, max_wait: int = 75, extra_check=None) -> list[dict]:

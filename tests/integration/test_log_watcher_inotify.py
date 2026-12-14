@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from support.monitoring import audit_log_path, read_audit_records
+
 # ---------------------------------------------------------------------------
 # Shared helpers (mirror tests/support/monitoring.py)
 # ---------------------------------------------------------------------------
@@ -45,20 +47,8 @@ def wait_for_container_running(name, timeout=60):
 
 
 def get_threat_events(container_name):
-    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    if not log_path.exists():
-        return []
-    events = []
-    with open(log_path) as f:
-        for line in f:
-            if line.strip():
-                try:
-                    event = json.loads(line)
-                    if "level" in event:
-                        events.append(event)
-                except json.JSONDecodeError:
-                    pass
-    return events
+    events = read_audit_records([audit_log_path(container_name)])
+    return [e for e in events if "level" in e]
 
 
 def cleanup_container(name, coi_binary):
