@@ -45,9 +45,7 @@ grep virtiofs /proc/mounts | head -3
 
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get update
-# tmux is mandatory: the pytest cleanup_containers fixture runs `tmux kill-server`
-# unconditionally (tests/conftest.py) and a missing binary raises FileNotFoundError.
-sudo apt-get install -y btrfs-progs tmux nftables python3-venv curl ca-certificates
+sudo apt-get install -y btrfs-progs nftables python3-venv curl ca-certificates
 
 echo "=== Incus: Zabbly stable with Ubuntu-archive fallback (mirrors ci.yml) ==="
 sudo mkdir -p /etc/apt/keyrings/
