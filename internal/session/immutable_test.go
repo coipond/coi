@@ -359,67 +359,46 @@ func TestApplyImmutableUnsavableManifestSetsNoBit(t *testing.T) {
 	}
 }
 
-// TestApplyImmutableRollsBackWhenALaterSaveFails checks that when a save fails
-// after an earlier path was already made immutable, ApplyImmutable clears that
-// bit too and returns nothing. The first save resolves to a usable dir; every
-// later save resolves to one below a regular file, so it fails.
-func TestApplyImmutableRollsBackWhenALaterSaveFails(t *testing.T) {
+// TestApplyImmutableSavesManifestOnceForAllPaths checks the manifest is written
+// once for the whole call, not once per protected path: the save cost must not
+// grow with the number of paths.
+func TestApplyImmutableSavesManifestOnceForAllPaths(t *testing.T) {
 	skipUnlessImmutableCapable(t)
 
 	origDir := immutableManifestDir
 	t.Cleanup(func() { immutableManifestDir = origDir })
 
-	goodDir := t.TempDir()
-	blocker := filepath.Join(t.TempDir(), "blocker")
-	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	badDir := filepath.Join(blocker, "locks")
-
-	var calls int
+	dir := t.TempDir()
+	var saves int
 	immutableManifestDir = func() (string, error) {
-		calls++
-		if calls == 1 {
-			return goodDir, nil
-		}
-		return badDir, nil
+		saves++
+		return dir, nil
 	}
 
 	workspace := t.TempDir()
-	hooks := filepath.Join(workspace, ".git", "hooks")
-	if err := os.MkdirAll(hooks, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(workspace, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	gitConfig := filepath.Join(workspace, ".git", "config")
-	if err := os.WriteFile(gitConfig, []byte("[core]\n"), 0o644); err != nil {
-		t.Fatal(err)
+	var paths []string
+	for i := 0; i < 10; i++ {
+		rel := filepath.Join(".git", fmt.Sprintf("f%d", i))
+		if err := os.WriteFile(filepath.Join(workspace, rel), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, rel)
 	}
 	t.Cleanup(func() {
-		_ = clearImmutableRecursive(hooks)
-		_ = clearImmutable(gitConfig)
+		for _, rel := range paths {
+			_ = clearImmutable(filepath.Join(workspace, rel))
+		}
 	})
 
-	var logs []string
-	logger := func(msg string) { logs = append(logs, msg) }
-
-	applied := ApplyImmutable(workspace, []string{".git/hooks", ".git/config"}, "rollback-test", logger)
-	if len(applied) != 0 {
-		t.Errorf("applied = %v; want none", applied)
+	applied := ApplyImmutable(workspace, paths, "count-test", func(string) {})
+	if len(applied) != len(paths) {
+		t.Fatalf("applied = %d, want %d", len(applied), len(paths))
 	}
-
-	// .git/hooks was set after the first save, then cleared when the second
-	// save failed; .git/config was never reached.
-	if hasImmutableFlag(t, hooks) {
-		t.Error(".git/hooks left immutable after a later save failed")
-	}
-	if hasImmutableFlag(t, filepath.Join(hooks, "pre-commit")) {
-		t.Error(".git/hooks/pre-commit left immutable after a later save failed")
-	}
-	if hasImmutableFlag(t, gitConfig) {
-		t.Error(".git/config should never have been set")
+	if saves >= len(paths) {
+		t.Errorf("manifest saved %d times for %d paths; want a constant, not one per path", saves, len(paths))
 	}
 }
 
