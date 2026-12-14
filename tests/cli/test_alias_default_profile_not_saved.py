@@ -19,7 +19,11 @@ import json
 import os
 import subprocess
 
-from support.helpers import kill_workspace_containers, write_workspace_container_config
+from support.helpers import (
+    kill_workspace_containers,
+    saved_sessions,
+    write_workspace_container_config,
+)
 
 ALIAS = "defprofalias"
 
@@ -61,21 +65,13 @@ def _alias_entry(fake_home):
     return json.loads(path.read_text()).get(ALIAS)
 
 
-def _sessions(fake_home):
-    """Map of saved session ID to its metadata."""
-    sessions_dir = fake_home / ".coi" / "sessions-claude"
-    if not sessions_dir.is_dir():
-        return {}
-    return {
-        entry.name: json.loads((entry / "metadata.json").read_text())
-        for entry in sessions_dir.iterdir()
-        if (entry / "metadata.json").is_file()
+def _newly_saved(sessions_dir, workspace_dir, before):
+    """Metadata of the one session saved since `before` (a saved_sessions result)."""
+    new = {
+        sid: m
+        for sid, m in saved_sessions(sessions_dir, workspace_dir).items()
+        if sid not in before
     }
-
-
-def _new_session(fake_home, before):
-    """Metadata of the one session saved since `before` (a _sessions result)."""
-    new = {sid: m for sid, m in _sessions(fake_home).items() if sid not in before}
     assert len(new) == 1, f"expected one new saved session, got: {list(new)}"
     return next(iter(new.items()))
 
@@ -94,6 +90,7 @@ def test_default_profile_not_saved_into_alias(
     4. The session ran 'pb'; the alias entry still has no profile
     """
     fake_home, env = _setup_home(tmp_path)
+    sessions_dir = fake_home / ".coi" / "sessions-claude"
     write_workspace_container_config(workspace_dir, image=dummy_image, alias=ALIAS)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -107,7 +104,7 @@ def test_default_profile_not_saved_into_alias(
     assert _alias_entry(fake_home) == {"workspace": workspace_dir}, (
         f"[defaults] profile must not be saved into the alias: {_alias_entry(fake_home)}"
     )
-    _, metadata = _new_session(fake_home, {})
+    _, metadata = _newly_saved(sessions_dir, workspace_dir, {})
     assert metadata["profile_name"] == "pa", f"the session should run 'pa': {metadata}"
     assert metadata.get("profile_from_default") is True, (
         f"the session should mark 'pa' as from [defaults] profile: {metadata}"
@@ -116,11 +113,11 @@ def test_default_profile_not_saved_into_alias(
     # === Phase 2: a changed default applies to coi shell <alias> ===
 
     _set_default_profile(fake_home, "pb")
-    before = _sessions(fake_home)
+    before = saved_sessions(sessions_dir, workspace_dir)
     _shell(coi_binary, str(elsewhere), env, ALIAS)
     kill_workspace_containers(coi_binary, workspace_dir, env)
 
-    _, metadata = _new_session(fake_home, before)
+    _, metadata = _newly_saved(sessions_dir, workspace_dir, before)
     assert metadata["profile_name"] == "pb", (
         f"coi shell {ALIAS} should run the new default 'pb': {metadata}"
     )
@@ -145,6 +142,7 @@ def test_explicit_and_alias_profile_saved(
     6. The session ran 'pa' from the default; the entry still has 'pb'
     """
     fake_home, env = _setup_home(tmp_path)
+    sessions_dir = fake_home / ".coi" / "sessions-claude"
     write_workspace_container_config(workspace_dir, image=dummy_image, alias=ALIAS)
     _set_default_profile(fake_home, "pa")
     elsewhere = tmp_path / "elsewhere"
@@ -162,11 +160,11 @@ def test_explicit_and_alias_profile_saved(
 
     # === Phase 2: the alias's profile is used and kept ===
 
-    before = _sessions(fake_home)
+    before = saved_sessions(sessions_dir, workspace_dir)
     _shell(coi_binary, str(elsewhere), env, ALIAS)
     kill_workspace_containers(coi_binary, workspace_dir, env)
 
-    _, metadata = _new_session(fake_home, before)
+    _, metadata = _newly_saved(sessions_dir, workspace_dir, before)
     assert metadata["profile_name"] == "pb", (
         f"coi shell {ALIAS} should run the alias's profile 'pb': {metadata}"
     )
@@ -179,11 +177,11 @@ def test_explicit_and_alias_profile_saved(
 
     # === Phase 3: a default-only launch keeps the saved profile ===
 
-    before = _sessions(fake_home)
+    before = saved_sessions(sessions_dir, workspace_dir)
     _shell(coi_binary, workspace_dir, env)
     kill_workspace_containers(coi_binary, workspace_dir, env)
 
-    _, metadata = _new_session(fake_home, before)
+    _, metadata = _newly_saved(sessions_dir, workspace_dir, before)
     assert metadata["profile_name"] == "pa" and metadata.get("profile_from_default") is True, (
         f"a bare coi shell should run the default 'pa': {metadata}"
     )
@@ -206,6 +204,7 @@ def test_resume_of_default_profile_session_not_saved(
     4. The alias entry has no profile
     """
     fake_home, env = _setup_home(tmp_path)
+    sessions_dir = fake_home / ".coi" / "sessions-claude"
     write_workspace_container_config(workspace_dir, image=dummy_image, alias=ALIAS)
 
     # === Phase 1: save a default-only session ===
@@ -213,7 +212,7 @@ def test_resume_of_default_profile_session_not_saved(
     _set_default_profile(fake_home, "pa")
     _shell(coi_binary, workspace_dir, env)
     kill_workspace_containers(coi_binary, workspace_dir, env)
-    session_id, metadata = _new_session(fake_home, {})
+    session_id, metadata = _newly_saved(sessions_dir, workspace_dir, {})
     assert metadata.get("profile_from_default") is True, (
         f"the session should mark 'pa' as from [defaults] profile: {metadata}"
     )
@@ -227,7 +226,7 @@ def test_resume_of_default_profile_session_not_saved(
     assert "Inherited profile 'pa' from session" in result.stderr, (
         f"the resume should inherit the session's profile 'pa':\n{result.stderr}"
     )
-    metadata = _sessions(fake_home)[session_id]
+    metadata = saved_sessions(sessions_dir, workspace_dir)[session_id]
     assert metadata["profile_name"] == "pa" and metadata.get("profile_from_default") is True, (
         f"the resumed session should keep 'pa' marked as from the default: {metadata}"
     )
