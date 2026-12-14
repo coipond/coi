@@ -114,10 +114,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			if err := validateSlotFlag(a.slot); err != nil {
 				return nil, err
 			}
-			if !container.Available() {
-				return nil, container.IncusNotAvailableError()
-			}
-			if err := checkIncusVersion(); err != nil {
+			if err := checkIncus(); err != nil {
 				return nil, err
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
