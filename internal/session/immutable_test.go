@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -399,6 +400,137 @@ func TestApplyImmutableSavesManifestOnceForAllPaths(t *testing.T) {
 	}
 	if saves >= len(paths) {
 		t.Errorf("manifest saved %d times for %d paths; want a constant, not one per path", saves, len(paths))
+	}
+}
+
+// skipIfImmutableCapable skips the test when immutable sets succeed, because
+// these tests need a set to fail with EPERM (no CAP_LINUX_IMMUTABLE).
+func skipIfImmutableCapable(t *testing.T) {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "cap-probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := setImmutable(probe); err == nil {
+		_ = clearImmutable(probe)
+		t.Skip("CAP_LINUX_IMMUTABLE is available; this test needs immutable sets to fail")
+	}
+}
+
+// makeSocket creates a unix socket file at path and keeps the listener open
+// until the test ends (closing it would unlink the file). Opening a socket
+// file fails with ENXIO, which makes setImmutable fail with a generic (not
+// capability- or filesystem-related) error on any host.
+func makeSocket(t *testing.T, path string) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Skipf("cannot create unix socket: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+}
+
+// TestApplyImmutableFailedSetNotReported checks that a path whose set failed
+// with a generic error is not reported as applied, but stays listed in the
+// manifest: a failed set can leave a partial bit (a partly set directory),
+// so RemoveImmutable must still see the path. Runs with or without the
+// capability: the socket set fails either way.
+func TestApplyImmutableFailedSetNotReported(t *testing.T) {
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+	t.Cleanup(func() { removeImmutableManifest("failed-set-test") })
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeSocket(t, filepath.Join(gitDir, "sock"))
+
+	applied := ApplyImmutable(workspace, []string{".git/sock"}, "failed-set-test", func(string) {})
+	for _, p := range applied {
+		if p == ".git/sock" {
+			t.Errorf("failed path reported as applied: %v; want none", applied)
+		}
+	}
+
+	manifest := loadImmutableManifest("failed-set-test")
+	if manifest == nil {
+		t.Fatal("manifest missing; a failed set may have left a partial bit, so the path must stay listed")
+	}
+	if len(manifest.Paths) != 1 || manifest.Paths[0] != ".git/sock" {
+		t.Errorf("manifest paths = %v; want [.git/sock]", manifest.Paths)
+	}
+}
+
+// TestApplyImmutableNoCapabilityLeavesNoManifest checks the degradation branch
+// that runs on every start without CAP_LINUX_IMMUTABLE: the manifest saved
+// before the set loop is removed again when no bit could be set, so no stale
+// recovery record is left behind.
+func TestApplyImmutableNoCapabilityLeavesNoManifest(t *testing.T) {
+	skipIfImmutableCapable(t)
+
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	applied := ApplyImmutable(workspace, []string{".git/config"}, "eperm-test", func(string) {})
+	if len(applied) != 0 {
+		t.Errorf("applied = %v; want none", applied)
+	}
+	if _, err := os.Stat(filepath.Join(manifestTmp, "eperm-test.json")); !os.IsNotExist(err) {
+		t.Error("manifest left behind although no bit was set")
+	}
+}
+
+// TestApplyImmutableUnsupportedAfterPartialFailure checks the manifest rewrite
+// when an unsupported error stops the loop after an earlier path failed
+// generically: the earlier path stays listed (it may hold a partial bit), the
+// path that hit the unsupported error does not (it never got a bit), and the
+// failed path is not reported as applied. Without the capability the second
+// set fails EPERM, which is classified as unsupported; with the capability the
+// branch needs two filesystems in one workspace, so the test skips there.
+func TestApplyImmutableUnsupportedAfterPartialFailure(t *testing.T) {
+	skipIfImmutableCapable(t)
+
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeSocket(t, filepath.Join(gitDir, "sock"))
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	applied := ApplyImmutable(workspace, []string{".git/sock", ".git/config"}, "partial-test", func(string) {})
+	if len(applied) != 0 {
+		t.Errorf("applied = %v; want none", applied)
+	}
+
+	manifest := loadImmutableManifest("partial-test")
+	if manifest == nil {
+		t.Fatal("manifest missing; the failed socket path may hold a partial bit and must stay listed")
+	}
+	if len(manifest.Paths) != 1 || manifest.Paths[0] != ".git/sock" {
+		t.Errorf("manifest paths = %v; want [.git/sock]", manifest.Paths)
 	}
 }
 
