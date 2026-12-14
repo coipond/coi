@@ -19,6 +19,7 @@ from support.helpers import (
     container_ipv4,
     exec_in,
     forward_accept_rules,
+    getent_hosts,
     start_background_shell,
     wait_for_firewall_rules,
     wait_for_incus_status,
@@ -69,8 +70,8 @@ def test_network_hosts_cleared_after_restart(
     assert forward_accept_rules(ip, LAN_IP), (
         f"hosts add should install an accept to {LAN_IP} for {ip}"
     )
-    rc, out = exec_in(coi_binary, name, f"getent hosts {HOST}")
-    assert rc == 0 and LAN_IP in out, f"{HOST} should resolve to {LAN_IP}. Got:\n{out}"
+    status, out = getent_hosts(coi_binary, name, HOST)
+    assert status == 0 and LAN_IP in out, f"{HOST} should resolve to {LAN_IP}. Got:\n{out}"
     listed = subprocess.run(
         [coi_binary, "hosts", "list", name],
         capture_output=True,
@@ -126,18 +127,17 @@ def test_network_hosts_cleared_after_restart(
     # address, so neither the old nor the new IP may hold an accept.
     deadline = time.monotonic() + 30
     while True:
-        rc, out = exec_in(coi_binary, name, f"getent hosts {HOST}")
+        status, out = getent_hosts(coi_binary, name, HOST)
         accepts = forward_accept_rules(ip, LAN_IP) + forward_accept_rules(new_ip, LAN_IP)
-        if (rc == 2 and not accepts) or time.monotonic() > deadline:
+        if (status == 2 and not accepts) or time.monotonic() > deadline:
             break
         time.sleep(1)
-    # getent exits 2 on no match; a failed coi container exec exits 1, 3 or 4.
-    assert rc == 2, f"{HOST} must not resolve after the restart. Got:\n{out}"
+    assert status == 2, f"{HOST} must not resolve after the restart. Got:\n{out}"
     assert not accepts, (
         f"no accept to {LAN_IP} may return after the restart "
         f"(old {ip}, new {new_ip}):\n" + "\n".join(accepts)
     )
-    rc, out = exec_in(coi_binary, name, f"grep -c '{HOST}' /etc/hosts")
+    _, out = exec_in(coi_binary, name, f"grep -c '{HOST}' /etc/hosts")
     assert out.strip() == "0", f"/etc/hosts must hold no {HOST} line. Got:\n{out}"
     listed = subprocess.run(
         [coi_binary, "hosts", "list", name],
