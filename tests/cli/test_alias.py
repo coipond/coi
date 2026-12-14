@@ -15,6 +15,7 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     container_config_get,
+    container_prefix,
     get_container_list,
     incus_status,
     spawn_coi,
@@ -349,7 +350,7 @@ class TestAliasWithContainerPrefix:
         self, coi_binary, workspace_dir, cleanup_containers, dummy_image
     ):
         """Alias "<prefix>web..." reaches its container in attach, monitor, unfreeze and kill."""
-        prefix = os.environ.get("COI_CONTAINER_PREFIX", "coi-")
+        prefix = container_prefix()
         prefixed = f"{prefix}web{uuid.uuid4().hex[:8]}"
         env = {**os.environ, "COI_USE_DUMMY": "1"}
 
@@ -471,7 +472,7 @@ class TestAliasEdgeCases:
         # Try to kill a container with exact name format (even if it doesn't exist)
         result = run_coi(
             coi_binary,
-            ["kill", "coi-abc12345-1", "--force"],
+            ["kill", f"{container_prefix()}abc12345-1", "--force"],
         )
         # Should NOT error with "alias not found" — should pass through as container name
         if result.returncode != 0:

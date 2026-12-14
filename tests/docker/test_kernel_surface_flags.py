@@ -31,7 +31,7 @@ import subprocess
 
 import pytest
 
-from support.helpers import container_config_get, incus_status
+from support.helpers import container_config_get, container_prefix, incus_status
 
 DENY_SYSCALLS = [
     "io_uring_setup",
@@ -56,7 +56,7 @@ def skip_unless_bootable(coi_binary):
     """Launch coi-default bare; skip the calling test if this environment can't
     boot it at all (CI's nested lane sometimes can't complete a container START
     regardless of hardening). Cleans up the baseline container."""
-    base = "coi-ks-boot-base"
+    base = f"{container_prefix()}ks-boot-base"
     try:
         launch(coi_binary, base)
         if incus_status(base) != "RUNNING":
@@ -91,7 +91,7 @@ def test_docker_disabled_via_project_config(coi_binary, cleanup_containers, work
     it; the container then carries none of the Docker-support keys and no
     syscall deny list."""
     write_project_config(workspace_dir, "[container]\ndocker = false\n")
-    name = "coi-ks-docker-off"
+    name = f"{container_prefix()}ks-docker-off"
     try:
         launch(coi_binary, name, cwd=workspace_dir)
         for key in DOCKER_KEYS:
@@ -111,7 +111,7 @@ def test_reduce_kernel_surface_hardening(coi_binary, cleanup_containers, tmp_pat
     cfg = tmp_path / "trusted.toml"
     cfg.write_text("[security]\nreduce_kernel_surface = true\n")
     env = {**os.environ, "COI_CONFIG": str(cfg)}
-    name = "coi-ks-hardened"
+    name = f"{container_prefix()}ks-hardened"
     try:
         launch(coi_binary, name, env=env)
         for key in DOCKER_KEYS:
@@ -134,7 +134,7 @@ def test_reduce_kernel_surface_strict_adds_perf_event_open(
     cfg = tmp_path / "trusted.toml"
     cfg.write_text("[security]\nreduce_kernel_surface_strict = true\n")
     env = {**os.environ, "COI_CONFIG": str(cfg)}
-    name = "coi-ks-strict"
+    name = f"{container_prefix()}ks-strict"
     try:
         launch(coi_binary, name, env=env)
         for key in DOCKER_KEYS:
@@ -169,7 +169,7 @@ def test_reduce_kernel_surface_container_boots(coi_binary, cleanup_containers, t
     cfg = tmp_path / "trusted.toml"
     cfg.write_text("[security]\nreduce_kernel_surface = true\n")
     env = {**os.environ, "COI_CONFIG": str(cfg)}
-    name = "coi-ks-boot-hardened"
+    name = f"{container_prefix()}ks-boot-hardened"
     try:
         launch(coi_binary, name, env=env)
         state = incus_status(name)
@@ -190,7 +190,7 @@ def test_reduce_kernel_surface_strict_container_boots(coi_binary, cleanup_contai
     cfg = tmp_path / "trusted.toml"
     cfg.write_text("[security]\nreduce_kernel_surface_strict = true\n")
     env = {**os.environ, "COI_CONFIG": str(cfg)}
-    name = "coi-ks-boot-strict"
+    name = f"{container_prefix()}ks-boot-strict"
     try:
         launch(coi_binary, name, env=env)
         state = incus_status(name)
@@ -210,7 +210,7 @@ def test_reduce_kernel_surface_deny_format(coi_binary, cleanup_containers, tmp_p
     cfg = tmp_path / "trusted.toml"
     cfg.write_text("[security]\nreduce_kernel_surface = true\n")
     env = {**os.environ, "COI_CONFIG": str(cfg)}
-    name = "coi-ks-deny-format"
+    name = f"{container_prefix()}ks-deny-format"
     try:
         launch(coi_binary, name, env=env)
         raw = container_config_get(name, "security.syscalls.deny")
@@ -240,7 +240,7 @@ def test_untrusted_docker_reenable_ignored(coi_binary, cleanup_containers, works
     cfg.write_text("[container]\ndocker = false\n")
     env = {**os.environ, "COI_CONFIG": str(cfg)}
     write_project_config(workspace_dir, "[container]\ndocker = true\n")
-    name = "coi-ks-untrusted"
+    name = f"{container_prefix()}ks-untrusted"
     try:
         result = launch(coi_binary, name, env=env, cwd=workspace_dir)
         assert "container.docker" in result.stderr, (

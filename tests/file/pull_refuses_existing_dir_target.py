@@ -5,6 +5,8 @@ Test for coi file pull - an existing directory at the final target is refused.
 import os
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def _write_sentinel(directory, name="sentinel.txt", content="must survive"):
     path = os.path.join(directory, name)
@@ -24,7 +26,7 @@ def test_pull_refuses_existing_dir_target(coi_binary, workspace_dir):
     sentinel, content = _write_sentinel(target_dir)
 
     result = subprocess.run(
-        [coi_binary, "file", "pull", "coi-no-such-container:/tmp/data", "."],
+        [coi_binary, "file", "pull", f"{container_prefix()}no-such-container:/tmp/data", "."],
         capture_output=True,
         text=True,
         timeout=30,
@@ -45,7 +47,7 @@ def test_pull_recursive_refuses_existing_dir_target(coi_binary, workspace_dir):
     sentinel, content = _write_sentinel(target_dir)
 
     result = subprocess.run(
-        [coi_binary, "file", "pull", "-r", "coi-no-such-container:/tmp/data", "."],
+        [coi_binary, "file", "pull", "-r", f"{container_prefix()}no-such-container:/tmp/data", "."],
         capture_output=True,
         text=True,
         timeout=30,
