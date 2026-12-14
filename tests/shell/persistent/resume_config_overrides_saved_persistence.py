@@ -20,7 +20,11 @@ import subprocess
 
 import pytest
 
-from support.helpers import calculate_container_name, write_workspace_container_config
+from support.helpers import (
+    calculate_container_name,
+    saved_sessions,
+    write_workspace_container_config,
+)
 
 
 def _shell(coi_binary, workspace_dir, env, *args):
@@ -88,10 +92,11 @@ def test_resume_config_overrides_saved_persistence(
     assert result.returncode == 0, f"coi shell --background failed:\n{result.stderr}"
     _kill(coi_binary, container_name, env)
 
-    sessions = [p for p in sessions_dir.iterdir() if (p / "metadata.json").is_file()]
-    assert len(sessions) == 1, f"expected one saved session, got: {sessions}"
-    metadata_path = sessions[0] / "metadata.json"
-    assert json.loads(metadata_path.read_text())["persistent"] is saved_persistent, (
+    sessions = saved_sessions(sessions_dir, workspace_dir)
+    assert len(sessions) == 1, f"expected one saved session, got: {list(sessions)}"
+    session_id = next(iter(sessions))
+    metadata_path = sessions_dir / session_id / "metadata.json"
+    assert sessions[session_id]["persistent"] is saved_persistent, (
         f"the first session should be saved with persistent = {saved_persistent}"
     )
 
@@ -99,7 +104,7 @@ def test_resume_config_overrides_saved_persistence(
 
     config_path.unlink()
     write_workspace_container_config(workspace_dir, persistent=configured)
-    result = _shell(coi_binary, workspace_dir, env, f"--resume={sessions[0].name}")
+    result = _shell(coi_binary, workspace_dir, env, f"--resume={session_id}")
     assert result.returncode == 0, f"coi shell --resume failed:\n{result.stderr}"
 
     value = "true" if configured else "false"
