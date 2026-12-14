@@ -163,6 +163,7 @@ def test_install_opencode2_fails_after_three_attempts(tmp_path):
     assert result.returncode != 0, f"expected failure, got rc=0: {result.stdout}"
     assert requested == [pinned] * 3, requested
     assert "ERROR: opencode2 installation failed after 3 attempts." in result.stdout
+    assert "does not run OpenCode v2" not in result.stdout, "the build went on after the failure"
 
 
 def test_install_opencode2_fails_when_not_v2(tmp_path):
