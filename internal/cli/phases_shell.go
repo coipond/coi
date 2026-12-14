@@ -341,7 +341,6 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				Timezone:              resolvedTimezone,
 				Alias:                 a.cfg.Container.Alias,
 				ReadyTimeout:          a.cfg.Container.ReadyTimeoutSeconds(),
-				DebugShell:            debugShell,
 				Git: session.GitOptions{
 					Identity:                 resolveGitIdentity(&a.cfg.Git),
 					Readonly:                 a.cfg.Git.IsReadonlyEnabled(),
@@ -448,7 +447,7 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 		Persistent:     a.persistent,
 		ProfileName:    a.profile,
 		SessionsDir:    s.sessionsDir,
-		SaveSession:    !debugShell,
+		SaveSession:    true,
 		Workspace:      s.absWorkspace,
 		Tool:           s.toolInstance,
 		NetworkManager: s.result.NetworkManager,

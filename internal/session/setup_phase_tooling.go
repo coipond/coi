@@ -116,9 +116,6 @@ func (st *setupState) freshMemory() bool {
 
 // 11. Setup CLI tool config (skip if resuming — config already restored).
 func (st *setupState) phaseSetupCLIConfig(_ context.Context) (Teardown, error) {
-	if st.opts.DebugShell {
-		return nil, nil
-	}
 	if st.freshMemory() && st.opts.ResumeFromID == "" {
 		cleared, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger)
 		if err != nil {
@@ -186,7 +183,7 @@ func (st *setupState) phaseApplyToolEnv(ctx context.Context) (Teardown, error) {
 
 // 11.5 Setup configured [[credentials]] entries (fresh, non-resume launches).
 func (st *setupState) phaseSetupCredentials(_ context.Context) (Teardown, error) {
-	if !st.opts.DebugShell && !st.skipLaunch && st.opts.ResumeFromID == "" && st.opts.CredentialConfig != nil && len(st.opts.CredentialConfig.Entries) > 0 {
+	if !st.skipLaunch && st.opts.ResumeFromID == "" && st.opts.CredentialConfig != nil && len(st.opts.CredentialConfig.Entries) > 0 {
 		st.opts.Logger("Setting up configured credentials...")
 		copied, err := setupCredentials(st.result.Manager, st.result.HomeDir, st.opts.CredentialConfig.Entries, st.opts.Logger)
 		if err != nil {
