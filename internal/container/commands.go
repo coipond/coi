@@ -980,8 +980,9 @@ func EnableNICSecurity(containerName string) error {
 	}
 	// A separate call, not an `incus init -d eth0,...` override
 	// (PreBootInitArgs): a key Incus rejects (e.g. on a macvlan NIC) aborts
-	// the creation, but in open mode this hardening is non-fatal. Materialize the profile NIC at the instance level with the keys set, in
-	// one call. On failure (e.g. a persistent container that was already
+	// the creation, but in open mode this hardening is non-fatal. Materialize
+	// the profile NIC at the instance level with the keys set, in one call.
+	// On failure (e.g. a persistent container that was already
 	// overridden reports "already exists"), fall back to a plain override,
 	// ignored on failure, and set the keys on the instance device: that
 	// `config device set` surfaces any real problem.
