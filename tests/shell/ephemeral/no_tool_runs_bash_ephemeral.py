@@ -15,14 +15,16 @@ import time
 import pytest
 
 from support.helpers import exec_in, start_background_shell, tmux_as_code_user
+from support.tool_config import seed_fake_claude_home
 
 
 @pytest.mark.parametrize("flag", ["--no-tool", "--debug"])
-def test_no_tool_runs_bash(coi_binary, cleanup_containers, workspace_dir, flag):
+def test_no_tool_runs_bash(coi_binary, cleanup_containers, workspace_dir, tmp_path, flag):
     """
     Flow:
     1. Write .coi/config.toml with [tool] name = "claude"
     2. Start `coi shell --background <flag>` (no COI_USE_DUMMY: the real tool would start)
+       with a fake HOME that has ~/.claude: coi sets up Claude's config only when the host has it
     3. Check the container's tool config exists
     4. Check the tmux pane runs bash and no claude process runs
     5. Send a command to the session and find its output
@@ -34,6 +36,7 @@ def test_no_tool_runs_bash(coi_binary, cleanup_containers, workspace_dir, flag):
         f.write('[tool]\nname = "claude"\n')
 
     env = {k: v for k, v in os.environ.items() if k != "COI_USE_DUMMY"}
+    env["HOME"] = str(seed_fake_claude_home(tmp_path))
     container_name, _ = start_background_shell(
         coi_binary, workspace_dir, env, debug=False, extra_args=(flag,)
     )
