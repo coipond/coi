@@ -220,32 +220,32 @@ func (st *setupState) saveStoppedLeftover() error {
 		return nil
 	}
 	baseDir := filepath.Dir(st.opts.SessionsDir)
-	ownerTool, owner, metadata, savedAt := newestSessionForContainer(baseDir, allSessionsTools(st.opts.Tool), st.result.ContainerName)
-	if owner == "" || ownerTool.ConfigDirName() == "" {
+	owner := newestSessionForContainer(baseDir, allSessionsTools(st.opts.Tool), st.result.ContainerName)
+	if owner.id == "" || owner.tool.ConfigDirName() == "" {
 		return nil
 	}
-	sessionsDir := GetSessionsDir(baseDir, ownerTool)
-	resumed := sessionsDir == st.opts.SessionsDir && owner == st.opts.ResumeFromID
+	sessionsDir := GetSessionsDir(baseDir, owner.tool)
+	resumed := sessionsDir == st.opts.SessionsDir && owner.id == st.opts.ResumeFromID
 	created, err := leftoverCreatedAt(st.result.Manager)
 	if err != nil {
 		if resumed {
 			return st.leftoverSaveError(fmt.Errorf("failed to read when it was created: %w", err))
 		}
 		st.logLeftover(fmt.Sprintf("Could not read when stopped container %s was created (%v), so session %s may not own it: deleting it unsaved",
-			st.result.ContainerName, err, owner))
+			st.result.ContainerName, err, owner.id))
 		return nil
 	}
-	if !savedAfterCreation(savedAt, created) {
+	if !savedAfterCreation(owner.savedAt, created) {
 		st.logLeftover(fmt.Sprintf("Stopped container %s was created after session %s last saved, so no saved session owns it: deleting it unsaved",
-			st.result.ContainerName, owner))
+			st.result.ContainerName, owner.id))
 		return nil
 	}
 	if resumed {
 		st.opts.Logger("Found stopped leftover container of the resumed session, saving its session data first...")
 	} else {
-		st.opts.Logger(fmt.Sprintf("Found stopped leftover container of session %s, saving its session data first...", owner))
+		st.opts.Logger(fmt.Sprintf("Found stopped leftover container of session %s, saving its session data first...", owner.id))
 	}
-	err = saveSessionData(st.result.Manager, st.result.ContainerName, owner, metadata.Persistent, metadata.ProfileName, metadata.ProfileFromDefault, metadata.Workspace, sessionsDir, ownerTool, st.opts.Logger, st.sessionDebug)
+	err = saveSessionData(st.result.Manager, st.result.ContainerName, owner.id, owner.md.Persistent, owner.md.ProfileName, owner.md.ProfileFromDefault, owner.md.Workspace, sessionsDir, owner.tool, st.opts.Logger, st.sessionDebug)
 	if err == nil {
 		return nil
 	}
@@ -253,7 +253,7 @@ func (st *setupState) saveStoppedLeftover() error {
 		return st.leftoverSaveError(err)
 	}
 	msg := fmt.Sprintf("Warning: failed to save session data of session %s from stopped container %s before deleting it (%v): the conversation since its last saved copy is lost",
-		owner, st.result.ContainerName, err)
+		owner.id, st.result.ContainerName, err)
 	st.logLeftover(msg)
 	return nil
 }
@@ -297,15 +297,23 @@ func (st *setupState) logLeftover(msg string) {
 	st.sessionDebug(msg)
 }
 
-// newestSessionForContainer returns the tool, id, metadata and saved_at of
-// the saved session in the sessions dirs of tools under baseDir whose
-// metadata names containerName with the newest saved_at, or "" when none
-// does.
-func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName string) (tool.Tool, string, *SessionMetadata, time.Time) {
-	var newestTool tool.Tool
-	var newest string
-	var newestMetadata *SessionMetadata
-	var newestTime time.Time
+// containerOwner is a saved session that names a container: the tool that
+// saved it, the session id, its metadata and its parsed saved_at.
+type containerOwner struct {
+	tool    tool.Tool
+	id      string
+	md      *SessionMetadata
+	savedAt time.Time
+}
+
+// newestSessionsByContainer scans the sessions dirs of tools under baseDir
+// once and maps every container name a session's metadata names to the
+// session with the newest saved_at for it. A session with unreadable metadata
+// or saved_at is skipped, and one naming no container is not a candidate.
+// One scan serves any number of lookups, so a caller checking many containers
+// pays for the sessions once, not once per container.
+func newestSessionsByContainer(baseDir string, tools []tool.Tool) map[string]containerOwner {
+	newest := make(map[string]containerOwner)
 	for _, t := range tools {
 		dir := GetSessionsDir(baseDir, t)
 		sessions, err := ListSavedSessions(dir)
@@ -314,19 +322,27 @@ func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName 
 		}
 		for _, sessionID := range sessions {
 			metadata, err := LoadSessionMetadata(filepath.Join(dir, sessionID, "metadata.json"))
-			if err != nil || metadata.ContainerName != containerName {
+			if err != nil || metadata.ContainerName == "" {
 				continue
 			}
 			savedTime, err := time.Parse(time.RFC3339, metadata.SavedAt)
 			if err != nil {
 				continue
 			}
-			if newest == "" || savedTime.After(newestTime) {
-				newestTool, newest, newestMetadata, newestTime = t, sessionID, metadata, savedTime
+			cur, ok := newest[metadata.ContainerName]
+			if !ok || savedTime.After(cur.savedAt) {
+				newest[metadata.ContainerName] = containerOwner{tool: t, id: sessionID, md: metadata, savedAt: savedTime}
 			}
 		}
 	}
-	return newestTool, newest, newestMetadata, newestTime
+	return newest
+}
+
+// newestSessionForContainer returns the saved session in the sessions dirs
+// of tools under baseDir whose metadata names containerName with the newest
+// saved_at, or the zero containerOwner when none does.
+func newestSessionForContainer(baseDir string, tools []tool.Tool, containerName string) containerOwner {
+	return newestSessionsByContainer(baseDir, tools)[containerName]
 }
 
 // sessionDebug writes msg to the session log only, as sessionDebug does for

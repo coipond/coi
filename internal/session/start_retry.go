@@ -99,8 +99,9 @@ var listPrefixInstances = func() ([]container.ContainerStatus, error) {
 // (user.coi.persistent = "false"; unset or true is kept), named like a
 // session slot, and not the container being started. Each candidate is then
 // saved and deleted by reclaimStoppedContainer only if it is provably safe to
-// delete. The listing is project-scoped, so containers of other incus
-// projects are never seen.
+// delete. The sessions dirs are scanned once for the whole sweep, whatever
+// the candidate count, and not at all when there is no candidate. The listing
+// is project-scoped, so containers of other incus projects are never seen.
 func reclaimStaleContainerAddresses(self string, logger func(string)) {
 	rows, err := listPrefixInstances()
 	if err != nil {
@@ -109,25 +110,39 @@ func reclaimStaleContainerAddresses(self string, logger func(string)) {
 		}
 		return
 	}
+	var candidates []string
 	for _, c := range rows {
 		if c.Name == self || !container.StatusIsStopped(c.Status) || c.KeyValue != "false" {
 			continue
 		}
-		reclaimStoppedContainer(c.Name, logger)
+		candidates = append(candidates, c.Name)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	owners := newestSessionsByContainer(filepath.Join(home, ".coi"), allSessionsTools(tool.GetDefault()))
+	for _, name := range candidates {
+		reclaimStoppedContainer(name, owners[name], logger)
 	}
 }
 
 // reclaimStoppedContainer frees one stopped slot container's address, saving
-// its session data first when a saved session owns it. It takes the identity
-// launch lock and the container's cleanup lock — both held across the save and
-// delete and released on every path — and skips the container when either is
-// busy: a launch or a cleanup in progress means it is not a leftover, and a
-// launch is exactly what a burst of starts looks like. It deletes only when no
-// saved session names the container, when the container was created after the
-// newest save, or when the save succeeds; a failed save or an unreadable
-// creation time keeps it, so the address stays taken rather than losing a
-// conversation. Every skip is silent; a failed delete only warns.
-func reclaimStoppedContainer(name string, logger func(string)) {
+// its session data first when a saved session owns it; owner is that session
+// as found by the sweep's single scan, the zero value when no saved session
+// names the container. It takes the identity launch lock and the container's
+// cleanup lock — both held across the save and delete and released on every
+// path — and skips the container when either is busy: a launch or a cleanup in
+// progress means it is not a leftover, and a launch is exactly what a burst of
+// starts looks like. It deletes only when no saved session names the
+// container, when the container was created after the nominating save, or
+// when the save succeeds; a failed save or an unreadable creation time keeps
+// it, so the address stays taken rather than losing a conversation. Every
+// skip is silent; a failed delete only warns.
+func reclaimStoppedContainer(name string, owner containerOwner, logger func(string)) {
 	hash, _, err := ParseContainerName(name)
 	if err != nil {
 		return
@@ -157,9 +172,8 @@ func reclaimStoppedContainer(name string, logger func(string)) {
 		return
 	}
 	baseDir := filepath.Join(home, ".coi")
-	ownerTool, owner, md, savedAt := newestSessionForContainer(baseDir, allSessionsTools(tool.GetDefault()), name)
 	mgr := sweptContainerManager(name)
-	if owner == "" || ownerTool.ConfigDirName() == "" {
+	if owner.id == "" || owner.tool.ConfigDirName() == "" {
 		deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Deleted stopped container %s (no live session) to free its network address", name))
 		return
 	}
@@ -168,16 +182,16 @@ func reclaimStoppedContainer(name string, logger func(string)) {
 		logf(fmt.Sprintf("Warning: could not read when stopped container %s was created, so its session may not be safe to delete: keeping it", name))
 		return
 	}
-	if !savedAfterCreation(savedAt, created) {
+	if !savedAfterCreation(owner.savedAt, created) {
 		deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Deleted stopped container %s (created after its session last saved) to free its network address", name))
 		return
 	}
-	sessionsDir := GetSessionsDir(baseDir, ownerTool)
-	if err := saveSessionData(mgr, name, owner, md.Persistent, md.ProfileName, md.ProfileFromDefault, md.Workspace, sessionsDir, ownerTool, logf, func(string) {}); err != nil {
-		logf(fmt.Sprintf("Warning: could not save session %s from stopped container %s before deleting it (%v): keeping it so its conversation is not lost", owner, name, err))
+	sessionsDir := GetSessionsDir(baseDir, owner.tool)
+	if err := saveSessionData(mgr, name, owner.id, owner.md.Persistent, owner.md.ProfileName, owner.md.ProfileFromDefault, owner.md.Workspace, sessionsDir, owner.tool, logf, func(string) {}); err != nil {
+		logf(fmt.Sprintf("Warning: could not save session %s from stopped container %s before deleting it (%v): keeping it so its conversation is not lost", owner.id, name, err))
 		return
 	}
-	deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Saved session %s and deleted stopped container %s to free its network address", owner, name))
+	deleteSweptContainer(mgr, name, logf, fmt.Sprintf("Saved session %s and deleted stopped container %s to free its network address", owner.id, name))
 }
 
 // deleteSweptContainer deletes a swept container and logs okMsg on success or

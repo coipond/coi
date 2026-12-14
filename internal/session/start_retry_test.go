@@ -13,7 +13,14 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/flock"
+	"github.com/coipond/coi/internal/tool"
 )
+
+// ownerFor finds the owner entry the sweep would pass for a container, from
+// the saved sessions under home.
+func ownerFor(home, name string) containerOwner {
+	return newestSessionForContainer(filepath.Join(home, ".coi"), allSessionsTools(tool.GetDefault()), name)
+}
 
 const addressErr = `Error: Failed to start device "eth0": No available IP could not be found`
 
@@ -285,7 +292,7 @@ func TestReclaimStoppedContainer_SavesBeforeDelete(t *testing.T) {
 	}
 	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
 
-	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+	reclaimStoppedContainer("coi-bbbbbbbb-2", ownerFor(home, "coi-bbbbbbbb-2"), func(string) {})
 
 	if got := strings.Join(fake.calls, ","); got != "pull,delete" {
 		t.Errorf("calls = %q, want pull,delete", got)
@@ -308,7 +315,7 @@ func TestReclaimStoppedContainer_KeepsWhenSaveFails(t *testing.T) {
 	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
 
 	var logs []string
-	reclaimStoppedContainer("coi-bbbbbbbb-2", func(m string) { logs = append(logs, m) })
+	reclaimStoppedContainer("coi-bbbbbbbb-2", ownerFor(home, "coi-bbbbbbbb-2"), func(m string) { logs = append(logs, m) })
 
 	if got := strings.Join(fake.calls, ","); got != "pull" {
 		t.Errorf("calls = %q, want pull and no delete", got)
@@ -330,7 +337,7 @@ func TestReclaimStoppedContainer_KeepsWhenCreationUnknown(t *testing.T) {
 	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
 
 	var logs []string
-	reclaimStoppedContainer("coi-bbbbbbbb-2", func(m string) { logs = append(logs, m) })
+	reclaimStoppedContainer("coi-bbbbbbbb-2", ownerFor(home, "coi-bbbbbbbb-2"), func(m string) { logs = append(logs, m) })
 
 	if n := len(fake.calls); n != 0 {
 		t.Errorf("calls = %q, want none", fake.calls)
@@ -355,11 +362,35 @@ func TestReclaimStoppedContainer_DeletesUnsavedWhenCreatedAfterNewestSave(t *tes
 	}
 	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
 
-	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+	reclaimStoppedContainer("coi-bbbbbbbb-2", ownerFor(home, "coi-bbbbbbbb-2"), func(string) {})
 
 	if got := strings.Join(fake.calls, ","); got != "delete" {
 		t.Errorf("calls = %q, want delete (unsaved)", got)
 	}
+}
+
+// When two saved sessions name the container, the one with the newest
+// saved_at owns it: the sweep saves into that one, not the older one.
+func TestReclaimStoppedContainer_NewestSaveOwns(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sessions := filepath.Join(home, ".coi", "sessions-claude")
+	writeLeftoverSession(t, sessions, "aaa", "coi-bbbbbbbb-2", "2026-11-22T09:00:00Z", "older")
+	writeLeftoverSession(t, sessions, "bbb", "coi-bbbbbbbb-2", "2026-11-22T11:00:00Z", "newer")
+	fake := &stoppedLeftoverFake{
+		files:   map[string]string{"history.jsonl": "latest"},
+		created: time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC),
+	}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
+
+	reclaimStoppedContainer("coi-bbbbbbbb-2", ownerFor(home, "coi-bbbbbbbb-2"), func(string) {})
+
+	if got := strings.Join(fake.calls, ","); got != "pull,delete" {
+		t.Errorf("calls = %q, want pull,delete", got)
+	}
+	assertSavedCopy(t, filepath.Join(sessions, "bbb", ".claude"), "latest")
 }
 
 // A container whose Cleanup is saving it (cleanup lock held) is skipped.
@@ -375,7 +406,7 @@ func TestReclaimStoppedContainer_SkipsWhileCleanupLockHeld(t *testing.T) {
 	}
 	defer cl.Close()
 
-	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+	reclaimStoppedContainer("coi-bbbbbbbb-2", containerOwner{}, func(string) {})
 
 	if n := len(fake.calls); n != 0 {
 		t.Errorf("calls = %q, want none while the cleanup lock is held", fake.calls)
@@ -390,7 +421,7 @@ func TestReclaimStoppedContainer_ReleasesLocks(t *testing.T) {
 	fake := &stoppedLeftoverFake{}
 	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-bbbbbbbb-2": fake})
 
-	reclaimStoppedContainer("coi-bbbbbbbb-2", func(string) {})
+	reclaimStoppedContainer("coi-bbbbbbbb-2", containerOwner{}, func(string) {})
 
 	lp, err := launchLockFile("coi-bbbbbbbb")
 	if err != nil {
