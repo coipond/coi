@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -34,8 +35,10 @@ type ImmutableManifest struct {
 }
 
 // ApplyImmutable sets FS_IMMUTABLE_FL on each protected path (host-side).
-// For directories, applies recursively. Writes a manifest for crash recovery.
-// Returns the list of paths that were made immutable (empty if degraded).
+// For directories, applies recursively. It saves the crash-recovery manifest
+// before each path's attribute is set, so a failed save never leaves a path
+// immutable: on a save failure it clears the bits it already set and returns
+// nil. Returns the list of paths that were made immutable (empty if degraded).
 // On non-Linux platforms, returns nil silently (immutable is Linux-only).
 func ApplyImmutable(workspacePath string, protectedPaths []string, containerName string, logger func(string)) []string {
 	if runtime.GOOS != "linux" {
@@ -43,6 +46,11 @@ func ApplyImmutable(workspacePath string, protectedPaths []string, containerName
 	}
 
 	var applied []string
+	// recorded lists every path whose set was attempted: its bits may be set,
+	// and a directory may be only partly set. The on-disk manifest always lists
+	// recorded plus the path about to be set, so a crash or a later failure
+	// still leaves RemoveImmutable able to clear every bit this call set.
+	var recorded []string
 	dirs := realDirs{}
 
 	for _, relPath := range protectedPaths {
@@ -69,6 +77,21 @@ func ApplyImmutable(workspacePath string, protectedPaths []string, containerName
 			continue
 		}
 
+		// Save the manifest before setting this path's bit. If the manifest
+		// dir is unusable, nothing is set and any bits from earlier paths are
+		// rolled back, so a failed save never strands an immutable path.
+		if err := saveManifestForApplied(slices.Concat(recorded, []string{relPath}), workspacePath, containerName); err != nil {
+			logger(fmt.Sprintf("Warning: Cannot save immutable lock manifest, so protected paths get no immutable attribute: %v", err))
+			logger("  Protected paths rely on read-only bind mounts only (bypassable with root in container).")
+			// Clear from the in-memory list, not the on-disk manifest: a failed
+			// save can leave that file truncated, so it may not list what was
+			// set.
+			if clearImmutablePaths(workspacePath, recorded, logger) == 0 {
+				removeImmutableManifest(containerName)
+			}
+			return nil
+		}
+
 		if info.IsDir() {
 			err = setImmutableRecursive(hostPath)
 		} else {
@@ -89,38 +112,40 @@ func ApplyImmutable(workspacePath string, protectedPaths []string, containerName
 				} else {
 					logger("    sudo setcap cap_linux_immutable=ep /path/to/coi")
 				}
-				// Save manifest for any paths already applied before this failure
-				if len(applied) > 0 {
-					saveManifestForApplied(applied, workspacePath, containerName, logger)
+				// This path got no bit, so drop it from the manifest the pre-set
+				// save already wrote. Earlier applied paths keep their bits and
+				// stay listed.
+				if len(recorded) > 0 {
+					if err := saveManifestForApplied(recorded, workspacePath, containerName); err != nil {
+						logger(fmt.Sprintf("Warning: Failed to update immutable lock manifest: %v", err))
+					}
+				} else {
+					removeImmutableManifest(containerName)
 				}
 				return nil
 			}
 			logger(fmt.Sprintf("Warning: Failed to set immutable on %s: %v", relPath, err))
+			// A directory can be partly set, so keep it listed for cleanup.
+			recorded = append(recorded, relPath)
 			continue
 		}
 
+		recorded = append(recorded, relPath)
 		applied = append(applied, relPath)
-	}
-
-	// Save manifest for crash recovery
-	if len(applied) > 0 {
-		saveManifestForApplied(applied, workspacePath, containerName, logger)
 	}
 
 	return applied
 }
 
-// saveManifestForApplied persists a manifest for the given applied paths.
-func saveManifestForApplied(applied []string, workspacePath, containerName string, logger func(string)) {
+// saveManifestForApplied persists a manifest listing the given paths.
+func saveManifestForApplied(paths []string, workspacePath, containerName string) error {
 	manifest := &ImmutableManifest{
 		ContainerName: containerName,
 		Workspace:     workspacePath,
-		Paths:         applied,
+		Paths:         paths,
 		AppliedAt:     time.Now().Format(time.RFC3339),
 	}
-	if err := saveImmutableManifest(manifest); err != nil {
-		logger(fmt.Sprintf("Warning: Failed to save immutable manifest: %v", err))
-	}
+	return saveImmutableManifest(manifest)
 }
 
 // RemoveImmutable clears FS_IMMUTABLE_FL from paths listed in the manifest.
@@ -138,13 +163,25 @@ func RemoveImmutable(containerName string, logger func(string)) {
 		return
 	}
 
+	if clearImmutablePaths(manifest.Workspace, manifest.Paths, logger) == 0 {
+		removeImmutableManifest(containerName)
+	}
+}
+
+// clearImmutablePaths clears FS_IMMUTABLE_FL from each path under
+// workspacePath and returns how many failed. A path that is gone or a symlink
+// is skipped; only a filesystem that does not support the attribute
+// (ENOTTY/EOPNOTSUPP) is a non-failure. EPERM means the capability is missing
+// and the bits are still set, so it counts as a failure: the caller must keep
+// the recovery record.
+func clearImmutablePaths(workspacePath string, paths []string, logger func(string)) int {
 	var failures int
-	for _, relPath := range manifest.Paths {
+	for _, relPath := range paths {
 		if err := validateRelPath(relPath); err != nil {
 			continue
 		}
 
-		hostPath := filepath.Join(manifest.Workspace, filepath.Clean(relPath))
+		hostPath := filepath.Join(workspacePath, filepath.Clean(relPath))
 
 		info, err := os.Lstat(hostPath)
 		if err != nil {
@@ -171,10 +208,7 @@ func RemoveImmutable(containerName string, logger func(string)) {
 			failures++
 		}
 	}
-
-	if failures == 0 {
-		removeImmutableManifest(containerName)
-	}
+	return failures
 }
 
 // CleanStaleImmutableLocks scans ~/.coi/immutable-locks/ for manifests

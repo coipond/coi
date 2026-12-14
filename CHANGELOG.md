@@ -38,6 +38,7 @@
 - [Bug Fix] **`coi health` reads storage pool sizes given in PiB** — `incus storage info` prints a pool of 1 PiB or more as e.g. `1.50PiB`, which the check took as 1.5 GiB, so the pool's usage and free space were wrong.
 - [Bug Fix] **An alias conflict found after a `coi shell` setup no longer leaves the container behind** — when another launch registered the same `[container] alias` for another workspace while this one was setting up, the container stayed running with its host-side immutable flags set. The launch is now undone the way a failed setup step is: a created container is removed, a persistent or restarted one is stopped, and the flags are cleared.
 - [Bug Fix] **Runtime `coi hosts` entries are cleared at the next session setup** — entries added with `coi hosts add` are now cleared when the next session sets the container up: session setup reconciles the container's managed `/etc/hosts` block with the configured `[[network.hosts]]` entries.
+- [Bug Fix] **A failed immutable-lock manifest save no longer leaves protected paths immutable** — coi set the host-side immutable attribute and then saved the manifest that `coi clean` and session cleanup use to clear it; when the save failed, the paths stayed immutable until `sudo chattr -R -i`. coi now saves the manifest first and sets no attribute when it cannot.
 
 ## 0.19.0 (2026-12-10)
 
