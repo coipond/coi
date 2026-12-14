@@ -206,9 +206,9 @@ func TestBuildAllUsesDefaultsProfileDespiteProfileFlag(t *testing.T) {
 	}
 }
 
-// A bare `coi build` builds coi-default even when [defaults] profile has its own
-// image: the remedy coi health and install.sh give ("run coi build") builds
-// coi-default.
+// A bare `coi build` builds coi-default even when [defaults] profile has its
+// own image: the remedy coi health and install.sh give ("run coi build")
+// builds coi-default.
 func TestBuildDefaultsProfileCustomImageStillBuildsCoiDefault(t *testing.T) {
 	opts := captureBuildOptions(t,
 		map[string]string{
@@ -224,8 +224,8 @@ func TestBuildDefaultsProfileCustomImageStillBuildsCoiDefault(t *testing.T) {
 	}
 }
 
-// A bare `coi build` applies the [defaults] profile when it maps to coi-default,
-// so coi-default is built from that profile's resolved build.
+// A bare `coi build` applies the [defaults] profile when it maps to
+// coi-default, so coi-default is built from that profile's resolved build.
 func TestBuildDefaultsProfileCoiDefaultAppliesProfile(t *testing.T) {
 	opts := captureBuildOptions(t,
 		map[string]string{
@@ -283,7 +283,8 @@ func TestBuildAllIgnoresProfileLeak(t *testing.T) {
 }
 
 // `coi build --all` builds coi-default from the resolved build: the [defaults]
-// source profile without its own [container.build] inherits the top-level agents.
+// source profile without its own [container.build] inherits the top-level
+// agents.
 func TestBuildAllCoiDefaultUsesResolvedBuild(t *testing.T) {
 	opts := captureBuildOptions(t,
 		map[string]string{

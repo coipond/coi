@@ -295,9 +295,9 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 
 // buildConfigDiffers reports whether two [container.build] sections would build
 // a different image. For coi-default the build is the embedded script, so only
-// base, compression, agents and cloud-init change the result; for a custom image
-// the build is the profile's own script/commands, so those (plus base and
-// compression) decide.
+// base, compression, agents and cloud-init change the result; for a custom
+// image the build is the profile's own script/commands, so those (plus base
+// and compression) decide.
 func buildConfigDiffers(a, b config.BuildConfig, custom bool) bool {
 	if a.Base != b.Base || a.Compression != b.Compression {
 		return true

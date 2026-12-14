@@ -324,8 +324,8 @@ func (a *App) applyDefaultProfileFallback(cmd *cobra.Command) (bool, error) {
 
 // defaultsProfileName returns the [defaults] profile name in cfg, validated to
 // name a known profile, or "" when none is set. A name that resolves to no
-// known profile is reported with an actionable message rather than ApplyProfile's
-// terser wording.
+// known profile is reported with an actionable message rather than
+// ApplyProfile's terser wording.
 func defaultsProfileName(cfg *config.Config) (string, error) {
 	name := cfg.Defaults.Profile
 	if name == "" {
