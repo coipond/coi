@@ -40,6 +40,7 @@ def test_shell_help(coi_binary):
     assert "--slot" in output, f"Should document --slot flag. Got:\n{output}"
     assert "--resume" in output, f"Should document --resume flag. Got:\n{output}"
     assert "--debug" in output, f"Should document --debug flag. Got:\n{output}"
+    assert "--no-tool" in output, f"Should document --no-tool flag. Got:\n{output}"
 
     # Config-shaped settings are config/profile-driven (0.10): the
     # --persistent/--image/--tmux/--tool flags were all removed.
