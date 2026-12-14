@@ -69,14 +69,29 @@ func ContainerName(workspacePath, sessionName string, slot int) string {
 	return fmt.Sprintf("%s%s-%d", prefix, hash, slot)
 }
 
-// listSlotInstances lists instance names and statuses. It asks Incus for the
-// name and status columns only (CSV), so the daemon skips the per-instance
-// state fetch (network counters, processes, disk usage) that `--format=json`
-// always pays for — that fetch grows with every container on the host and
-// dominated launch latency. Each entry's KeyValue is its
-// PersistentConfigKey. A variable so tests can stub Incus.
-var listSlotInstances = func() ([]container.ContainerStatus, error) {
-	return container.ListContainerStatusesKey("", PersistentConfigKey)
+// listSlotInstances lists the names and statuses of the identity's slot
+// instances. It asks Incus for the name and status columns only (CSV), so the
+// daemon skips the per-instance state fetch (network counters, processes,
+// disk usage) that `--format=json` always pays for — that fetch grows with
+// every container on the host and dominated launch latency. The name filter
+// (slotListFilter) makes Incus return only this identity's instances; callers
+// still match each name with slotNameRegexp, which stays the authority. Each
+// entry's KeyValue is its PersistentConfigKey. A variable so tests can stub
+// Incus.
+var listSlotInstances = func(workspacePath, sessionName string) ([]container.ContainerStatus, error) {
+	return container.ListContainerStatusesKey(slotListFilter(workspacePath, sessionName), PersistentConfigKey)
+}
+
+// slotPrefix is the name prefix of the identity's slot containers:
+// <prefix><identity-hash>-.
+func slotPrefix(workspacePath, sessionName string) string {
+	return fmt.Sprintf("%s%s-", GetContainerPrefix(), IdentityHash(workspacePath, sessionName))
+}
+
+// slotListFilter is the anchored Incus name filter for the identity's slot
+// containers: ^<prefix><hash>-\d+$, the prefix regexp-quoted.
+func slotListFilter(workspacePath, sessionName string) string {
+	return `^` + regexp.QuoteMeta(slotPrefix(workspacePath, sessionName)) + `\d+$`
 }
 
 // slotOf returns the slot number of an instance name for the given identity
@@ -94,14 +109,13 @@ func slotOf(re *regexp.Regexp, name string) (int, bool) {
 }
 
 func slotNameRegexp(workspacePath, sessionName string) *regexp.Regexp {
-	prefix := fmt.Sprintf("%s%s-", GetContainerPrefix(), IdentityHash(workspacePath, sessionName))
-	return regexp.MustCompile(fmt.Sprintf(`^%s(\d+)$`, regexp.QuoteMeta(prefix)))
+	return regexp.MustCompile(fmt.Sprintf(`^%s(\d+)$`, regexp.QuoteMeta(slotPrefix(workspacePath, sessionName))))
 }
 
 // usedSlots lists the slots that have an instance (in any state) for the
 // identity.
 func usedSlots(workspacePath, sessionName string) (map[int]bool, error) {
-	instances, err := listSlotInstances()
+	instances, err := listSlotInstances(workspacePath, sessionName)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +164,7 @@ func FindReusablePersistentSlot(workspacePath, sessionName string, maxSlots int)
 	if maxSlots == 0 {
 		maxSlots = MaxSlots
 	}
-	instances, err := listSlotInstances()
+	instances, err := listSlotInstances(workspacePath, sessionName)
 	if err != nil {
 		return 0, false
 	}

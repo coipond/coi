@@ -26,7 +26,7 @@ func AllocateSlotPreferPersisted(workspacePath, sessionName string, maxSlots int
 	if maxSlots == 0 {
 		maxSlots = MaxSlots
 	}
-	instances, err := listSlotInstances()
+	instances, err := listSlotInstances(workspacePath, sessionName)
 	if err != nil {
 		return 0, false, err
 	}

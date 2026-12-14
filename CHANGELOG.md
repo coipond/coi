@@ -6,6 +6,10 @@
 
 - [Breaking] **The image installs claude, codex, omp, goose and OpenCode v1 with mise, at pinned versions** — before, `coi build` ran the claude, codex and omp install scripts and downloaded the newest OpenCode v1 release, so each build got the latest release, and the binaries were in `~/.local/bin` (claude, codex) and `~/.opencode/bin` (opencode). Now each image gets the same fixed version of each tool, installed with mise into its own data dir (`~/.local/share/coi/agents-mise/installs`); each download is checked against the release's sha256 digest, and `/usr/local/bin/<tool>` links each tool as before. The tools' own updaters see an unknown install: `codex update` fails with `Could not detect the Codex installation method`, and OpenCode v1's `opencode upgrade` asks whether to install anyway; `omp update` still replaces omp in place. A newer version of each tool comes with a newer coi image. The build also installs a pinned mise and a pinned OpenCode v2 (`opencode2`); `opencode2 upgrade` still installs the newest 2.x.
 
+### Changed
+
+- [Enhancement] **Slot lookup asks Incus only for this identity's instances** — finding a free or reusable slot listed every instance on the host and kept this workspace's names in Go; the `incus list` call now carries a name filter, so containers of other workspaces no longer slow it down.
+
 ## 0.20.0 (2026-12-14)
 
 ### Features
