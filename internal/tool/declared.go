@@ -101,13 +101,23 @@ func (p DefinitionPrompt) declared() bool {
 	return false
 }
 
+// placeholderHomes names, for each placeholder [prompt] does not expand,
+// the keys that do.
+var placeholderHomes = map[string]string{
+	SessionIDPlaceholder: "launch_args and resume_args",
+	WorkspacePlaceholder: "[env] values",
+}
+
 // validatePlaceholders refuses a placeholder that [prompt] does not expand:
-// {session_id} anywhere in it, {prompt_file} in headless_args.
+// {session_id} and {workspace} anywhere in it, {prompt_file} in
+// headless_args.
 func (p DefinitionPrompt) validatePlaceholders() error {
 	for key, args := range map[string][]string{"[prompt] args": p.Args, "[prompt] headless_args": p.HeadlessArgs} {
 		for _, arg := range args {
-			if strings.Contains(arg, SessionIDPlaceholder) {
-				return fmt.Errorf("%s value %q: %s expands only in launch_args and resume_args", key, arg, SessionIDPlaceholder)
+			for ph, home := range placeholderHomes {
+				if strings.Contains(arg, ph) {
+					return fmt.Errorf("%s value %q: %s expands only in %s", key, arg, ph, home)
+				}
 			}
 		}
 	}

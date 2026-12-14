@@ -53,10 +53,10 @@ the container as files and referenced from the command ("<file" on stdin and
 "--append-system-prompt-file <file>" for claude; "<file" or the file's path
 in args, as its tool.toml [prompt] declares, for a tool in ~/.coi/tools;
 "$(cat <file>)" otherwise), keeping arbitrary prompt content off the command
-line. Only tool-derived env
-is emitted: model and effort settings, goose's GOOSE_MODE, plus the
-session-dir redirects to the workspace for pi and omp. Secrets and auth stay
-with the caller, which adds its own --env when it execs.
+line. Only tool-derived env is emitted: model and effort settings, goose's
+GOOSE_MODE, plus the session-dir redirects to the workspace for pi and omp.
+Secrets and auth stay with the caller, which adds its own --env when it
+execs.
 
 Tools that can't embed the initial prompt in their launch command (e.g.
 opencode, codex with a prompt of 128 KiB or more, or a tool in ~/.coi/tools

@@ -318,6 +318,8 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"headless args without prompt", "binary = \"x\"\n[prompt]\nheadless_args = [\"--exit\"]", "[prompt] needs stdin = true or {prompt_file} in args"},
 		{"session id in prompt args", "binary = \"x\"\n[prompt]\nargs = [\"--sid={session_id}\", \"{prompt_file}\"]", "[prompt] args value \"--sid={session_id}\": {session_id} expands only in"},
 		{"session id in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"--session={session_id}\"]", "[prompt] headless_args value \"--session={session_id}\": {session_id}"},
+		{"workspace in prompt args", "binary = \"x\"\n[prompt]\nargs = [\"--cwd={workspace}\", \"{prompt_file}\"]", "[prompt] args value \"--cwd={workspace}\": {workspace} expands only in [env] values"},
+		{"workspace in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"--root={workspace}\"]", "[prompt] headless_args value \"--root={workspace}\": {workspace} expands only in [env] values"},
 		{"prompt file in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"run\", \"--file={prompt_file}\"]", "put {prompt_file} in [prompt] args"},
 		{"duplicate data dir path", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\n[[data_dirs]]\nname = \"e\"\npath = \"./d\"", "path \"./d\" is used twice"},
 	}
