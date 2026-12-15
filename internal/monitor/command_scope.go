@@ -301,14 +301,16 @@ func isRenamedSocat(cmd string, pos int) bool {
 // isSocatNetAddr reports whether a whole argument is a socat network address.
 // Unlike the whole-line match in looksLikeSocat, it takes one argv word, which
 // may carry spaces: text that only mentions an address (`printf 'db at
-// tcp:h:p'`, `'tcp:h:p is up'`) is not one. A socat address starts its argument
-// and is followed by no other word; its own options follow a comma
-// (tcp:h:p,reuseaddr), never a space.
+// tcp:h:p'`, `'tcp:h:p is up'`) is not one. The address starts the argument and
+// holds no whitespace up to its first comma, which starts socat's own options;
+// an option value may carry spaces (`tcp:h:p,setsockopt-string=1:7:x y`), and
+// socat itself refuses whitespace in the address part.
 func isSocatNetAddr(arg string) bool {
-	if strings.ContainsAny(arg, " \t\n") {
+	addr, _, _ := strings.Cut(arg, ",")
+	if strings.ContainsAny(addr, " \t\n") {
 		return false
 	}
-	loc := socatNetAddrRe.FindStringIndex(arg)
+	loc := socatNetAddrRe.FindStringIndex(addr)
 	return loc != nil && loc[0] == 0
 }
 
