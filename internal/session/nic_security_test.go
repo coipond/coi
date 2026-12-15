@@ -19,7 +19,7 @@ const nicKeysYAML = "    security.ipv4_filtering: \"true\"\n    security.mac_fil
 // Extra fake incus cases (fakeLimitsIncusCases): refuse the eth0 security
 // keys, write them on `config device override`, fail `config show`.
 const (
-	refuseNICCase = `  *"eth0 security"*) echo "Error: refused" >&2; exit 1 ;;
+	refuseNICCase = `  *"eth0 security"*|*"eth0,security"*) echo "Error: refused" >&2; exit 1 ;;
 `
 	failShowCase = `  *"config show "*) echo "Error: refused" >&2; exit 1 ;;
 `
@@ -226,5 +226,72 @@ func TestCreateAndStartContainer_NICSecurity(t *testing.T) {
 				t.Errorf("want no start, calls:\n%s", b)
 			}
 		})
+	}
+}
+
+// Restricted/allowlist: the eth0 anti-spoofing keys and the IPv6 sysctls ride
+// on `incus init`, so no separate call sets them before the start. Open mode
+// creates the container without them and hardens eth0 with its own call.
+func TestCreateAndStartContainer_PreBootKeysAtInit(t *testing.T) {
+	for _, mode := range []config.NetworkMode{config.NetworkModeRestricted, config.NetworkModeAllowlist, config.NetworkModeOpen} {
+		t.Run(string(mode), func(t *testing.T) {
+			logPath := fakeLimitsIncusCases(t, "nic-init", "", "", "")
+			result := &SetupResult{ContainerName: "nic-init", Manager: container.NewManager("nic-init")}
+			opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+			opts.Network.Config = &config.NetworkConfig{Mode: mode}
+			_ = createAndStartContainer(result, opts, "img", "nic-init")
+			b, _ := os.ReadFile(logPath)
+			calls := string(b)
+
+			var inits []string
+			for _, line := range strings.Split(calls, "\n") {
+				if strings.Contains(line, " init img nic-init ") || strings.HasPrefix(line, "init img nic-init ") {
+					inits = append(inits, line)
+				}
+			}
+			if len(inits) != 1 {
+				t.Fatalf("want one init, calls:\n%s", calls)
+			}
+			atInit := strings.Contains(inits[0], " -d eth0,security.ipv4_filtering=true -d eth0,security.mac_filtering=true -d eth0,security.port_isolation=true") &&
+				strings.Contains(inits[0], " -c linux.sysctl.net.ipv6.conf.all.disable_ipv6=1 -c linux.sysctl.net.ipv6.conf.default.disable_ipv6=1")
+			separate := strings.Contains(calls, "config device override nic-init eth0")
+			if wantAtInit := mode != config.NetworkModeOpen; atInit != wantAtInit || separate == wantAtInit {
+				t.Errorf("keys at init = %v, separate eth0 override = %v; want at init %v, calls:\n%s", atInit, separate, wantAtInit, calls)
+			}
+			if strings.Contains(calls, "disable_ipv6=1\n") && strings.Contains(calls, "config set nic-init linux.sysctl") {
+				t.Errorf("IPv6 sysctls set twice, calls:\n%s", calls)
+			}
+			if !strings.Contains(calls, "start nic-init") {
+				t.Errorf("want a start, calls:\n%s", calls)
+			}
+		})
+	}
+}
+
+// An init that refuses the pre-boot keys is retried without them, and the
+// keys are set one by one, so the IPv6 sysctls still land before the start.
+func TestCreateAndStartContainer_PreBootKeysRefusedAtInit(t *testing.T) {
+	refuseInitKeys := `  *" init "*"eth0,security"*) echo "Error: refused" >&2; exit 1 ;;
+`
+	logPath := fakeLimitsIncusCases(t, "nic-retry", "", "", refuseInitKeys)
+	result := &SetupResult{ContainerName: "nic-retry", Manager: container.NewManager("nic-retry")}
+	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeRestricted}
+	_ = createAndStartContainer(result, opts, "img", "nic-retry")
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	order := []string{
+		"init img nic-retry -c",
+		"config device override nic-retry eth0 security.ipv4_filtering=true",
+		"config set nic-retry linux.sysctl.net.ipv6.conf.all.disable_ipv6=1",
+		"start nic-retry",
+	}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(calls, want)
+		if i <= last {
+			t.Fatalf("want %q after the calls before it, calls:\n%s", want, calls)
+		}
+		last = i
 	}
 }

@@ -776,13 +776,27 @@ func LaunchContainerWithPreStart(imageAlias, containerName, pool string, ephemer
 // needs the workspace UID mapping set before first boot, and `incus launch`
 // would start too early. A nil preStart is a no-op.
 func LaunchContainerWithPreStartPolicy(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy) error {
-	return launchContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, nil)
+	return launchContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, initOptions{})
 }
 
-// launchContainer is LaunchContainerWithPreStartPolicy that also sets
-// initConfig ("key=value" pairs) at init.
-func launchContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, initConfig []string) error {
-	if err := initAndConfigureContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, initConfig); err != nil {
+// initOptions is what a launch sets at `incus init` besides the image, the
+// name, the pool and the kernel-surface policy.
+type initOptions struct {
+	// config holds "key=value" pairs, each passed as `-c`.
+	config []string
+	// preBoot holds extra init flags (PreBootInitArgs) tried at creation.
+	// Incus refuses the whole creation when it refuses one of them; the
+	// container is then created without them.
+	preBoot []string
+	// preBootApplied, when set, is told whether the creation took preBoot,
+	// before preStart runs, so preStart sets the same keys only when it did not.
+	preBootApplied *bool
+}
+
+// launchContainer is LaunchContainerWithPreStartPolicy that also applies opts
+// at init.
+func launchContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	if err := initAndConfigureContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, opts); err != nil {
 		return err
 	}
 	// Non-fatal: unset and retry at start time if the environment lacks subuid space.
@@ -816,7 +830,7 @@ func launchContainer(imageAlias, containerName, pool string, ephemeral bool, pre
 			// prove that, and an idmapped-mount failure (#678) is a different
 			// class entirely (#716).
 			fmt.Fprintf(os.Stderr, "Warning: container start failed; recreating without UID namespace isolation and retrying\n")
-			recreateErr := initConfigureAndStart(imageAlias, containerName, pool, true, preStart, policy, initConfig)
+			recreateErr := initConfigureAndStart(imageAlias, containerName, pool, true, preStart, policy, opts)
 			// The recreate's start (a plain `incus start`) can soft-fail —
 			// forkstart exits non-zero though the container came up — on the same
 			// nested/CI hosts the initial start does; treat a running container as
@@ -873,7 +887,7 @@ var OnContainerCreated func(containerName, imageAlias string)
 // (used for start-time-only settings like raw.idmap) before the caller starts
 // the container. The policy is applied once here, before first boot, so no
 // caller needs to patch it on afterward.
-func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, initConfig []string) error {
+func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
 	args := []string{"init", imageAlias, containerName}
 	if ephemeral {
 		args = append(args, "--ephemeral")
@@ -882,12 +896,21 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 		args = append(args, "-s", pool)
 	}
 	args = append(args, "-c", ManagedConfigKey+"=true", "-c", ImageAliasConfigKey+"="+imageAlias)
-	for _, kv := range initConfig {
+	for _, kv := range opts.config {
 		args = append(args, "-c", kv)
 	}
 	args = append(args, InitConfigArgs(policy)...)
-	if err := IncusExec(args...); err != nil {
-		return err
+	// A refused preBoot key creates nothing: retry the plain creation, which
+	// reports a real failure, and let preStart set the keys one by one.
+	applied := len(opts.preBoot) > 0 &&
+		IncusExecQuiet(append(append([]string{}, args...), opts.preBoot...)...) == nil
+	if opts.preBootApplied != nil {
+		*opts.preBootApplied = applied
+	}
+	if !applied {
+		if err := IncusExec(args...); err != nil {
+			return err
+		}
 	}
 	if OnContainerCreated != nil {
 		OnContainerCreated(containerName, imageAlias)
@@ -911,8 +934,8 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 
 // initConfigureAndStart creates, configures, and starts a container without
 // security.idmap.isolated — used as the isolation-unsupported fallback path.
-func initConfigureAndStart(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, initConfig []string) error {
-	if err := initAndConfigureContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, initConfig); err != nil {
+func initConfigureAndStart(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	if err := initAndConfigureContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, opts); err != nil {
 		return err
 	}
 	return IncusExec("start", containerName)
@@ -978,10 +1001,11 @@ func EnableNICSecurity(containerName string) error {
 	for i, k := range nicSecurityKeys {
 		keys[i] = k + "=true"
 	}
-	// Not an `incus init -d eth0,...` override: a key Incus rejects (e.g. on a
-	// macvlan NIC) would abort the creation, but this hardening is non-fatal.
-	// Materialize the profile NIC at the instance level with the keys set, in
-	// one call. On failure (e.g. a persistent container that was already
+	// A separate call, not an `incus init -d eth0,...` override
+	// (PreBootInitArgs): a key Incus rejects (e.g. on a macvlan NIC) aborts
+	// the creation, but in open mode this hardening is non-fatal. Materialize
+	// the profile NIC at the instance level with the keys set, in one call.
+	// On failure (e.g. a persistent container that was already
 	// overridden reports "already exists"), fall back to a plain override,
 	// ignored on failure, and set the keys on the instance device: that
 	// `config device set` surfaces any real problem.
@@ -1062,13 +1086,32 @@ func MissingNICSecurityKeys(containerName string) ([]string, error) {
 //
 // It is defence-in-depth only: in-container root can re-enable IPv6 at runtime,
 // which is why the host-side ip6 drop (network.ApplyIPv6BlockForContainer) is the
-// actual enforced boundary. Must be set before first boot. It stays apart from
-// `incus init` because it is non-fatal: a rejected key must not abort the
-// creation.
+// actual enforced boundary. Must be set before first boot. Non-fatal: a
+// rejected key must not abort the creation, so a creation that PreBootInitArgs
+// fails falls back to this call.
 func DisableIPv6AtBoot(containerName string) error {
-	return IncusExec("config", "set", containerName,
-		"linux.sysctl.net.ipv6.conf.all.disable_ipv6=1",
-		"linux.sysctl.net.ipv6.conf.default.disable_ipv6=1")
+	return IncusExec(append([]string{"config", "set", containerName}, ipv6DisableKeys...)...)
+}
+
+// ipv6DisableKeys are the sysctls DisableIPv6AtBoot sets.
+var ipv6DisableKeys = []string{
+	"linux.sysctl.net.ipv6.conf.all.disable_ipv6=1",
+	"linux.sysctl.net.ipv6.conf.default.disable_ipv6=1",
+}
+
+// PreBootInitArgs returns the `incus init` flags that set, at creation, what
+// EnableNICSecurity and DisableIPv6AtBoot set before the first boot: the eth0
+// anti-spoofing keys (as an override of the profile's eth0) and the IPv6
+// sysctls. Incus refuses the whole creation when it refuses one of them.
+func PreBootInitArgs() []string {
+	var args []string
+	for _, k := range nicSecurityKeys {
+		args = append(args, "-d", nicSecurityDevice+","+k+"=true")
+	}
+	for _, kv := range ipv6DisableKeys {
+		args = append(args, "-c", kv)
+	}
+	return args
 }
 
 // networkdConfigFilename is the on-disk name of the coi networkd config. The
