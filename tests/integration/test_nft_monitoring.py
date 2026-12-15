@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_ipv4
+from support.helpers import container_ipv4, container_prefix
 from support.monitoring import (
     coi_session_logs,
     get_nft_threat_events,
@@ -38,7 +38,7 @@ def get_container_name_from_workspace(workspace, slot=1):
     """Generate expected container name from workspace path."""
     abs_path = os.path.abspath(workspace)
     hash_digest = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    return f"coi-{hash_digest}-{slot}"
+    return f"{container_prefix()}{hash_digest}-{slot}"
 
 
 def wait_for_container_ip(container_name, timeout=30):

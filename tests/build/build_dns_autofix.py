@@ -18,6 +18,8 @@ import time
 
 import pytest
 
+from support.helpers import container_prefix
+
 
 def get_incus_network():
     """Get the name of the Incus bridge network."""
@@ -210,7 +212,7 @@ def test_dns_works_in_container_from_fixed_image(coi_binary, tmp_path):
         pytest.skip("Could not determine Incus network name")
 
     image_name = "coi-test-dns-persistence"
-    container_name = "coi-test-dns-container"
+    container_name = f"{container_prefix()}dns-container"
 
     # Create profile with build script that ALWAYS configures static DNS for persistence
     # This must be unconditional because the builder's tryFixDNS() may have

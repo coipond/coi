@@ -20,6 +20,7 @@ import time
 
 import pytest
 
+from support.helpers import container_prefix
 from support.monitoring import audit_log_path, read_audit_records
 
 # Minimal linux/process_creation rule (level high so it is loaded — see
@@ -42,8 +43,7 @@ level: high
 def _container_name(workspace):
     abs_path = os.path.abspath(workspace)
     h = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    prefix = os.getenv("COI_CONTAINER_PREFIX", "coi-")
-    return f"{prefix}{h}-1"
+    return f"{container_prefix()}{h}-1"
 
 
 def _container_state(name):

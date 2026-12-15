@@ -19,6 +19,7 @@ import time
 
 import pytest
 
+from support.helpers import container_prefix
 from support.monitoring import audit_log_path, read_audit_records
 
 # Minimal GTFOBins YAML for a fictional binary "frobnicator".
@@ -38,8 +39,7 @@ functions:
 def _container_name(workspace):
     abs_path = os.path.abspath(workspace)
     h = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    prefix = os.getenv("COI_CONTAINER_PREFIX", "coi-")
-    return f"{prefix}{h}-1"
+    return f"{container_prefix()}{h}-1"
 
 
 def _container_state(name):

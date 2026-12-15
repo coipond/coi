@@ -399,3 +399,9 @@ func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenCreationUnknown(t *testin
 	}
 	assertSavedCopy(t, filepath.Join(sessions, "abc", ".claude"), "old")
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeDirProbe) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}

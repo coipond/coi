@@ -8,6 +8,8 @@ Tests that:
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_kill_nonexistent_container(coi_binary, cleanup_containers):
     """
@@ -17,7 +19,7 @@ def test_kill_nonexistent_container(coi_binary, cleanup_containers):
     1. Try to kill nonexistent container
     2. Verify it fails with an error message
     """
-    fake_container = "coi-nonexistent-kill-test-99999"
+    fake_container = f"{container_prefix()}nonexistent-kill-test-99999"
 
     result = subprocess.run(
         [coi_binary, "kill", fake_container],

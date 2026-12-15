@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import container_prefix
 from support.monitoring import audit_log_path, read_audit_records
 
 # ---------------------------------------------------------------------------
@@ -30,7 +31,7 @@ from support.monitoring import audit_log_path, read_audit_records
 def get_container_name_from_workspace(workspace):
     abs_path = os.path.abspath(workspace)
     hash_digest = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    return f"coi-{hash_digest}-1"
+    return f"{container_prefix()}{hash_digest}-1"
 
 
 def wait_for_container_running(name, timeout=60):

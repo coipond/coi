@@ -17,7 +17,6 @@ The delegation needs an Incus restart. The test restores /etc/subuid,
 """
 
 import json
-import os
 import shutil
 import time
 
@@ -25,6 +24,7 @@ import pytest
 
 from support.helpers import (
     calculate_container_name,
+    container_prefix,
     exec_in,
     read_root_file,
     restore_root_file,
@@ -85,7 +85,7 @@ def _as_user(args, cwd):
     env = [
         "COI_USE_DUMMY=1",
         "COI_TRUST_ALL=1",
-        f"COI_CONTAINER_PREFIX={os.environ.get('COI_CONTAINER_PREFIX', 'coi-')}",
+        f"COI_CONTAINER_PREFIX={container_prefix()}",
     ]
     script = 'cd "$1" && shift && exec "$@"'
     return sudo_run(

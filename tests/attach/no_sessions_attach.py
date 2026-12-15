@@ -18,7 +18,7 @@ def test_attach_shows_sessions(coi_binary, cleanup_containers):
     2. Run coi attach
     3. Verify output shows session info or usage hint
     """
-    # Forcefully clean ALL containers to ensure clean state
+    # Forcefully clean all of this run's containers (its prefix) to ensure clean state
     # This prevents issues with leftover containers from previous tests
     subprocess.run(
         [coi_binary, "kill", "--all", "--force"],

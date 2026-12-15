@@ -8,6 +8,8 @@ Tests that:
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_attach_nonexistent_container(coi_binary, cleanup_containers):
     """
@@ -17,7 +19,7 @@ def test_attach_nonexistent_container(coi_binary, cleanup_containers):
     1. Run coi attach with a fake container name
     2. Verify it returns error about container not found
     """
-    fake_container = "coi-nonexistent-99999"
+    fake_container = f"{container_prefix()}nonexistent-99999"
 
     result = subprocess.run(
         [coi_binary, "attach", fake_container],
