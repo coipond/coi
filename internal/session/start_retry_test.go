@@ -31,7 +31,7 @@ func stubAddressRetry(t *testing.T) *[]time.Duration {
 }
 
 func TestStartWithAddressRetry_SucceedsAfterRetry(t *testing.T) {
-	stubSlotInstances(t, nil, nil)
+	stubPrefixInstances(t, nil, nil)
 	waits := stubAddressRetry(t)
 	starts := 0
 	err := StartWithAddressRetry(context.Background(), "c1", func(string) error {
@@ -53,7 +53,7 @@ func TestStartWithAddressRetry_SucceedsAfterRetry(t *testing.T) {
 }
 
 func TestStartWithAddressRetry_ExhaustsPool(t *testing.T) {
-	stubSlotInstances(t, nil, nil)
+	stubPrefixInstances(t, nil, nil)
 	// The fake answers the lookups logAddressLeases makes: the instance
 	// query reports no NIC (so the default profile's bridge is used) and
 	// the lease list has one row.
@@ -93,7 +93,7 @@ func TestStartWithAddressRetry_ExhaustsPool(t *testing.T) {
 }
 
 func TestStartWithAddressRetry_OtherErrorUnchanged(t *testing.T) {
-	stubSlotInstances(t, nil, nil)
+	stubPrefixInstances(t, nil, nil)
 	waits := stubAddressRetry(t)
 	want := errors.New("forklxc: exit status 1")
 	starts := 0
@@ -113,7 +113,7 @@ func TestStartWithAddressRetry_OtherErrorUnchanged(t *testing.T) {
 }
 
 func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
-	stubSlotInstances(t, nil, nil)
+	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -146,7 +146,7 @@ func TestReclaimStaleContainerAddresses(t *testing.T) {
 	}
 	defer f.Close()
 
-	stubSlotInstances(t, []container.ContainerStatus{
+	stubPrefixInstances(t, []container.ContainerStatus{
 		{Name: "coi-aaaaaaaa-1", Status: "STOPPED", KeyValue: "false"},        // this launch's own container
 		{Name: "coi-bbbbbbbb-2", Status: "STOPPED", KeyValue: "false"},        // the only orphan
 		{Name: "coi-cccccccc-1", Status: "RUNNING", KeyValue: "false"},        // live session
@@ -186,7 +186,7 @@ func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
 	cases := `  *" start ` + name + `") [ -f $d/started ] || { touch $d/started; echo '` + addressErr + `' >&2; exit 1; } ;;
 `
 	logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "STOPPED", cases)
-	stubSlotInstances(t, nil, nil)
+	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 	opts := &SetupOptions{Logger: func(string) {}}
@@ -213,7 +213,7 @@ func TestCreateAndStartContainer_AddressRetry(t *testing.T) {
 ` + cases
 		}
 		logPath := fakeLimitsIncusCases(t, name, "", "", cases)
-		stubSlotInstances(t, nil, nil)
+		stubPrefixInstances(t, nil, nil)
 		stubAddressRetry(t)
 		result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 		opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
@@ -226,4 +226,13 @@ func TestCreateAndStartContainer_AddressRetry(t *testing.T) {
 			t.Errorf("isolateFails=%v: start calls = %d, want 2 (failed start + retry)", isolateFails, n)
 		}
 	}
+}
+
+// stubPrefixInstances makes listPrefixInstances return list and err for the
+// test.
+func stubPrefixInstances(t *testing.T, list []container.ContainerStatus, err error) {
+	t.Helper()
+	orig := listPrefixInstances
+	t.Cleanup(func() { listPrefixInstances = orig })
+	listPrefixInstances = func() ([]container.ContainerStatus, error) { return list, err }
 }

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -62,6 +63,15 @@ func StartWithAddressRetry(ctx context.Context, containerName string, start func
 	return fmt.Errorf("%w after %d start attempts: %w", container.ErrAddressPoolExhausted, attempts, lastErr)
 }
 
+// listPrefixInstances lists the names, statuses and PersistentConfigKey of
+// every instance whose name starts with the coi container prefix, across all
+// session identities: the address sweep looks past this identity's slots.
+// Name and status columns only (CSV), like listSlotInstances. A variable so
+// tests can stub Incus.
+var listPrefixInstances = func() ([]container.ContainerStatus, error) {
+	return container.ListContainerStatusesKey("^"+regexp.QuoteMeta(GetContainerPrefix()), PersistentConfigKey)
+}
+
 // reclaimStaleContainerAddresses deletes stopped coi session containers that
 // provably hold no live session, so the addresses they hold go free. A row
 // must be stopped, explicitly non-persistent (user.coi.persistent = "false";
@@ -72,7 +82,7 @@ func StartWithAddressRetry(ctx context.Context, containerName string, start func
 // a failed delete only warns. The listing is project-scoped, so containers
 // of other incus projects are never seen.
 func reclaimStaleContainerAddresses(self string, logger func(string)) {
-	rows, err := listSlotInstances()
+	rows, err := listPrefixInstances()
 	if err != nil {
 		if logger != nil {
 			logger(fmt.Sprintf("Warning: could not list containers to free network addresses: %v", err))
