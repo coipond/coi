@@ -79,3 +79,33 @@ func TestNextShellWord(t *testing.T) {
 		}
 	}
 }
+
+// isSocatNetAddr takes one argument: a socat address must be the whole word,
+// so text that only mentions one is not. The caller lower-cases the word.
+func TestIsSocatNetAddr(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want bool
+	}{
+		{"tcp:10.0.0.1:4444", true},
+		{"udp:1.2.3.4:53", true},
+		{"tcp:10.0.0.1:4444,reuseaddr", true},
+		{"tcp-listen:4444", true},
+		{"openssl:attacker:443", true},
+		{"tcp6:[::1]:4444", true},
+		{"listening on tcp:localhost:8080", false},
+		{"db at tcp:db.internal:5432", false},
+		{"tcp:api.example.com:443 is up", false},
+		{"tcp:api.example.com:443\nup", false},
+		{"tcp:api.example.com:443\tup", false},
+		{`{"endpoint":"tcp:1.2.3.4:4444"}`, false},
+		{"exec:sh", false},
+		{"tcpSocket: health", false},
+		{"tcp://docker:2375", false},
+		{"", false},
+	} {
+		if got := isSocatNetAddr(tc.arg); got != tc.want {
+			t.Errorf("isSocatNetAddr(%q) = %v, want %v", tc.arg, got, tc.want)
+		}
+	}
+}

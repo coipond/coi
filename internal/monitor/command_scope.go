@@ -294,8 +294,22 @@ func isRenamedSocat(cmd string, pos int) bool {
 		}
 	}
 	isExec := func(a string) bool { return strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") }
-	return (socatNetAddrRe.MatchString(addrs[0]) && isExec(addrs[1])) ||
-		(isExec(addrs[0]) && socatNetAddrRe.MatchString(addrs[1]))
+	return (isSocatNetAddr(addrs[0]) && isExec(addrs[1])) ||
+		(isExec(addrs[0]) && isSocatNetAddr(addrs[1]))
+}
+
+// isSocatNetAddr reports whether a whole argument is a socat network address.
+// Unlike the whole-line match in looksLikeSocat, it takes one argv word, which
+// may carry spaces: text that only mentions an address (`printf 'db at
+// tcp:h:p'`, `'tcp:h:p is up'`) is not one. A socat address starts its argument
+// and is followed by no other word; its own options follow a comma
+// (tcp:h:p,reuseaddr), never a space.
+func isSocatNetAddr(arg string) bool {
+	if strings.ContainsAny(arg, " \t\n") {
+		return false
+	}
+	loc := socatNetAddrRe.FindStringIndex(arg)
+	return loc != nil && loc[0] == 0
 }
 
 // isShellAssignment reports whether w is a NAME=value prefix of a command.
