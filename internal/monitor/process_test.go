@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckEnvAccess(t *testing.T) {
@@ -371,9 +372,20 @@ func TestReadProcessFromProc_RecordsArgv(t *testing.T) {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 	})
-	p, err := readProcessFromProc(cmd.Process.Pid)
-	if err != nil {
-		t.Skipf("no /proc: %v", err)
+	// A child just started can still be inside execve, where
+	// /proc/<pid>/cmdline reads empty; poll until argv appears.
+	var p Process
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var err error
+		p, err = readProcessFromProc(cmd.Process.Pid)
+		if err != nil {
+			t.Skipf("no /proc: %v", err)
+		}
+		if len(p.Argv) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	want := []string{"sh", "-c", "sleep 30", "x; y"}
 	if !reflect.DeepEqual(p.Argv, want) {
