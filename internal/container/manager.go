@@ -34,6 +34,19 @@ type Manager struct {
 	ContainerName string
 	// InitConfig holds "key=value" pairs the Launch methods set at init.
 	InitConfig []string
+	// PreBootArgs holds extra `incus init` flags (PreBootInitArgs) the
+	// LaunchWithPolicy and LaunchWithPreStartPolicy methods try at creation.
+	// When Incus refuses them, the container is created without them.
+	PreBootArgs []string
+	// PreBootApplied reports whether the last creation took PreBootArgs. It
+	// is set before preStart runs, so preStart sets the same keys separately
+	// only when it is false.
+	PreBootApplied bool
+}
+
+// initOptions is what the Launch methods set at init.
+func (m *Manager) initOptions() initOptions {
+	return initOptions{config: m.InitConfig, preBoot: m.PreBootArgs, preBootApplied: &m.PreBootApplied}
 }
 
 // ExitError represents a command that ran but exited with non-zero status
@@ -72,7 +85,7 @@ func (m *Manager) Launch(image string, ephemeral bool, pool string) error {
 // before first boot, so callers with config in scope (e.g. `coi container
 // launch`) can honor [container] docker / [security] reduce_kernel_surface.
 func (m *Manager) LaunchWithPolicy(image string, ephemeral bool, pool string, policy HardeningPolicy) error {
-	return launchContainer(image, m.ContainerName, pool, ephemeral, nil, policy, m.InitConfig)
+	return launchContainer(image, m.ContainerName, pool, ephemeral, nil, policy, m.initOptions())
 }
 
 // LaunchWithPreStart launches the container, running preStart after init/config
@@ -86,7 +99,7 @@ func (m *Manager) LaunchWithPreStart(image string, ephemeral bool, pool string, 
 // policy applied once before first boot (used by the run pipeline so a hardened
 // config is honored without a second reconcile pass).
 func (m *Manager) LaunchWithPreStartPolicy(image string, ephemeral bool, pool string, preStart func() error, policy HardeningPolicy) error {
-	return launchContainer(image, m.ContainerName, pool, ephemeral, preStart, policy, m.InitConfig)
+	return launchContainer(image, m.ContainerName, pool, ephemeral, preStart, policy, m.initOptions())
 }
 
 // Stop stops the container

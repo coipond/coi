@@ -20,6 +20,7 @@ import time
 import pytest
 
 from support.helpers import container_prefix
+from support.monitoring import audit_log_path, read_audit_records
 
 # Minimal GTFOBins YAML for a fictional binary "frobnicator".
 # The token "--frobsocket" is the only distinctive keyword: "attacker.com" is
@@ -150,7 +151,7 @@ process_spawn_rate_threshold = 9999
 
     fire()
 
-    log_path = coi_dir / "audit" / f"{container_name}.jsonl"
+    log_path = audit_log_path(container_name, home=fake_home)
     detected = False
     for i in range(40):
         time.sleep(1)
@@ -159,20 +160,13 @@ process_spawn_rate_threshold = 9999
         # Each launch is a fresh execve, guaranteeing one fires after subscription.
         if i % 3 == 2:
             fire()
-        if log_path.exists():
-            for raw in log_path.read_text().splitlines():
-                if not raw.strip():
-                    continue
-                try:
-                    ev = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if "level" not in ev:
-                    continue
-                text = ev.get("description", "") + ev.get("title", "")
-                if "frobnicator-reverse-shell" in text:
-                    detected = True
-                    break
+        for ev in read_audit_records([log_path]):
+            if "level" not in ev:
+                continue
+            text = ev.get("description", "") + ev.get("title", "")
+            if "frobnicator-reverse-shell" in text:
+                detected = True
+                break
         if detected:
             break
 

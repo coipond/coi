@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -199,7 +200,7 @@ func TestCreateAndStartContainer_FreshDevicesAreOnePatch(t *testing.T) {
 	opts.Security.ProtectedPaths = []string{".git/hooks", ".husky", ".vscode"}
 	result := &SetupResult{ContainerName: "cas-fresh", Manager: container.NewManager("cas-fresh")}
 
-	if err := createAndStartContainer(result, opts, "coi-default", "cas-fresh"); err == nil || !strings.Contains(err.Error(), "security.privileged=true") {
+	if err := createAndStartContainer(context.Background(), result, opts, "coi-default", "cas-fresh"); err == nil || !strings.Contains(err.Error(), "security.privileged=true") {
 		t.Fatalf("want the privileged error, got %v", err)
 	}
 	b, _ := os.ReadFile(logPath)
@@ -238,7 +239,7 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 	opts.Security.HostImmutable = true
 	result := &SetupResult{ContainerName: "cas-refused", Manager: container.NewManager("cas-refused")}
 
-	err := createAndStartContainer(result, opts, "coi-default", "cas-refused")
+	err := createAndStartContainer(context.Background(), result, opts, "coi-default", "cas-refused")
 	if !errors.Is(err, ErrProtectFailed) || !strings.Contains(err.Error(), "/workspace/.vscode: ") {
 		t.Fatalf("want ErrProtectFailed naming .vscode, got %v", err)
 	}
@@ -285,7 +286,7 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 			opts.Security.HostImmutable = true
 			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 
-			err := restartStoppedContainer(result, opts, name)
+			err := restartStoppedContainer(context.Background(), result, opts, name)
 			all := strings.Join(logs, "\n")
 			audit, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", name+".jsonl"))
 			if !refused {
@@ -336,7 +337,7 @@ func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 	opts.Security.ProtectedPaths = []string{".husky"}
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 
-	if err := restartStoppedContainer(result, opts, name); err != nil {
+	if err := restartStoppedContainer(context.Background(), result, opts, name); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(logPath)

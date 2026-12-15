@@ -178,7 +178,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 				m.metadataBlocked = blockMetadata
 			}
 		} else if m.config.SudoAllowed() && NeedsIptablesFallback() {
-			bridgeName, err := containerNetworkName(containerName)
+			bridgeName, err := ContainerNetworkName(containerName)
 			if err != nil {
 				m.logger.Errorf("Warning: could not get bridge name for iptables fallback: %v", err)
 			} else {
@@ -1139,7 +1139,7 @@ func GetContainerGatewayIP(containerName string) (string, error) {
 // getContainerGatewayIP auto-detects the gateway IP of the network the
 // container's eth0 is attached to (not the default profile's).
 func getContainerGatewayIP(containerName string) (string, error) {
-	networkName, err := containerNetworkName(containerName)
+	networkName, err := ContainerNetworkName(containerName)
 	if err != nil {
 		return "", err
 	}

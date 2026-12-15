@@ -2,11 +2,11 @@
 
 import subprocess
 import time
-from pathlib import Path
 
 import pytest
 
 from support.monitoring import (
+    audit_log_path,
     cleanup_container,
     get_container_name_from_workspace,
     get_threat_events,
@@ -58,7 +58,7 @@ def test_audit_log_jsonl_format(test_workspace, enable_monitoring, coi_binary):
     time.sleep(10)
 
     # Read audit log file directly
-    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
+    log_path = audit_log_path(container_name)
     assert log_path.exists(), "Audit log file should exist"
 
     # Parse and validate JSONL format

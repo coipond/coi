@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -506,11 +507,30 @@ func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
 	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
   *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
 `)
-	err := launchOrReuseContainer(container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
+	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
 	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {
 		t.Fatalf("err = %v, want the delete-protection refusal", err)
 	}
 	if !strings.Contains(err.Error(), "coi container unprotect coi-abc12345-1") {
 		t.Errorf("err = %q, want it to name the override command", err)
+	}
+}
+
+// The persistent-restart path runs the address retry: with the launch context
+// already cancelled the wait stops there, so the error is the context's and
+// not the raw incus address error.
+func TestLaunchOrReuse_AddressRetryHonorsLaunchCtx(t *testing.T) {
+	logPath := fakeIncusCases(t, "coi-addr1234-1", "config: {}\ndevices: {}\n", "STOPPED",
+		`  *" start coi-addr1234-1"*) echo 'Error: Failed to start device "eth0": No available IP could not be found' >&2; exit 1 ;;
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := launchOrReuseContainer(ctx, container.NewManager("coi-addr1234-1"), "img", "", "coi-addr1234-1", true, true, nil, nil, container.HardeningPolicy{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the address retry must run and honor the launch ctx, got %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start coi-addr1234-1"); n != 1 {
+		t.Errorf("start calls = %d, want 1", n)
 	}
 }

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from support.monitoring import (
+    audit_log_path,
     cleanup_container,
     container_absent,
     get_container_name_from_workspace,
@@ -115,7 +116,7 @@ mode = "restricted"
             for i, event in enumerate(events):
                 print(f"Event {i}: {event}")
             # Check if audit log exists
-            log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
+            log_path = audit_log_path(container_name)
             print(f"Audit log exists: {log_path.exists()}")
             if log_path.exists():
                 print(f"Audit log size: {log_path.stat().st_size} bytes")

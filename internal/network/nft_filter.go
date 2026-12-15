@@ -1229,16 +1229,16 @@ func EnsureBridgeInTrustedZone() (bool, string, error) {
 // network the container's eth0 is attached to. When that network cannot be
 // determined, it adds no rules and returns an error.
 func EnsureContainerBridgeInTrustedZone(containerName string) (bool, string, error) {
-	bridgeName, err := containerNetworkName(containerName)
+	bridgeName, err := ContainerNetworkName(containerName)
 	if err != nil {
 		return false, "", fmt.Errorf("could not determine bridge name: %w", err)
 	}
 	return ensureBridgeForwardOnce(bridgeName)
 }
 
-// containerNetworkName returns the Incus network the container's eth0 is
+// ContainerNetworkName returns the Incus network the container's eth0 is
 // attached to, or an error when it has none.
-func containerNetworkName(containerName string) (string, error) {
+func ContainerNetworkName(containerName string) (string, error) {
 	n, err := lookupInstanceNet(containerName)
 	if err != nil {
 		return "", err

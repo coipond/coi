@@ -210,8 +210,9 @@ func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
 	return st.result, nil
 }
 
-// dockerDaemonJSON is the daemon.json written to new containers.
-// It merges two concerns:
+// dockerDaemonJSON is the daemon.json written to containers whose image does
+// not ship it (images built before build.sh wrote the same file). It merges
+// two concerns:
 //   - "group": "code" — preserves the base-image setting that gives the
 //     non-root `code` user access to /var/run/docker.sock (also enforced
 //     via a systemd socket drop-in written in build.sh). Omitting this
@@ -230,10 +231,12 @@ const dockerDaemonJSON = `{
 }`
 
 // ConfigureDockerDaemon writes /etc/docker/daemon.json inside the container
-// to configure bridge CIDRs that don't overlap with the host network.
+// to configure bridge CIDRs that don't overlap with the host network. A
+// daemon.json that already sets "bip" is kept: the image ships it, and dockerd,
+// started on demand, reads it from the start.
 func ConfigureDockerDaemon(mgr container.ContainerExecution, logFn func(string)) error {
 	cmd := fmt.Sprintf(
-		"mkdir -p /etc/docker && printf '%%s' %s > /etc/docker/daemon.json",
+		"grep -qs '\"bip\"' /etc/docker/daemon.json || { mkdir -p /etc/docker && printf '%%s' %s > /etc/docker/daemon.json; }",
 		container.ShellQuote(dockerDaemonJSON),
 	)
 	if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{Capture: true}); err != nil {
@@ -499,7 +502,7 @@ func ResolveCodeUID(mgr container.ContainerExecution, codeUser string) (int, err
 // security-device setup a fresh launch uses (issue #610) and applies the boot
 // network block; it mutates result (workspace path, immutable flag) and
 // opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
-func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerName string) error {
+func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *SetupOptions, containerName string) error {
 	if err := RefuseMovedMountSources(containerName, MountSourcesRemedy(containerName, opts.ContainerName != "")); err != nil {
 		return err
 	}
@@ -625,7 +628,7 @@ func restartStoppedContainer(result *SetupResult, opts *SetupOptions, containerN
 	// container may carry security.idmap.isolated, and its disk devices
 	// only materialize at start, so an idmap-incompatible mount fails
 	// right here with nothing to catch it (#685).
-	if err := container.StartWithIsolationFallback(result.ContainerName); err != nil {
+	if err := StartWithAddressRetry(ctx, result.ContainerName, container.StartWithIsolationFallback, opts.Logger); err != nil {
 		return fmt.Errorf("failed to start container: %w", err)
 	}
 	// Block network immediately: a previous session's AI agent may have
@@ -678,7 +681,7 @@ func containerInitArgs(image, containerName string, opts *SetupOptions) []string
 // workspace + configured/worktree/security devices, applies limits and the
 // pre-boot hardening, starts it, and applies the boot network block. It mutates
 // result and opts.Security.ProtectedPaths in place. Extracted verbatim from Setup.
-func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, containerName string) error {
+func createAndStartContainer(ctx context.Context, result *SetupResult, opts *SetupOptions, image, containerName string) error {
 	opts.Logger(fmt.Sprintf("Creating container from %s...", image))
 	// Create container without starting it (init). Honor the configured
 	// storage pool ([container] storage_pool) the same way the run pipeline
@@ -706,8 +709,16 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 			initArgs = append(initArgs, "-c", kv)
 		}
 	}
-	if err := container.IncusExec(initArgs...); err != nil {
-		return fmt.Errorf("failed to create container: %w", err)
+	// Restricted/allowlist: the eth0 anti-spoofing keys and the IPv6 sysctls
+	// ride on init. A refused key fails the whole init, so then create the
+	// container without them and set them one by one below, which reports the
+	// failure as it does for a container created without them.
+	preBootAtInit := NICSecurityRequired(networkMode(opts.Network.Config)) &&
+		container.IncusExecQuiet(append(initArgs, container.PreBootInitArgs()...)...) == nil
+	if !preBootAtInit {
+		if err := container.IncusExec(initArgs...); err != nil {
+			return fmt.Errorf("failed to create container: %w", err)
+		}
 	}
 
 	// Detect a git worktree checkout (.git is a file whose real git internals
@@ -827,16 +838,20 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// bridge port (so the container can't reach sibling containers at L2).
 	// Fail closed in restricted/allowlist mode: without it a second source IP
 	// bypasses every egress rule. Open mode degrades to a warning.
-	if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
-		return err
+	if !preBootAtInit {
+		if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
+			return err
+		}
 	}
 
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first
 	// instant so there is no IPv6 egress window before the host-side ip6 drop
 	// is installed. Open mode opts into unrestricted egress, so skip it.
 	if opts.Network.Config != nil && !opts.Network.Config.Mode.IsOpen() {
-		if err := container.DisableIPv6AtBoot(result.ContainerName); err != nil {
-			opts.Logger(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
+		if !preBootAtInit {
+			if err := container.DisableIPv6AtBoot(result.ContainerName); err != nil {
+				opts.Logger(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
+			}
 		}
 		// With IPv6 disabled, keep systemd-networkd from wedging on it (#548).
 		if err := container.ConfigureNetworkdIPv4Only(result.ContainerName); err != nil {
@@ -852,14 +867,14 @@ func createAndStartContainer(result *SetupResult, opts *SetupOptions, image, con
 	// Now start the container
 	opts.Logger("Starting container...")
 	if idmapIsolated {
-		if err := container.StartWithIsolationFallback(result.ContainerName); err != nil {
+		if err := StartWithAddressRetry(ctx, result.ContainerName, container.StartWithIsolationFallback, opts.Logger); err != nil {
 			return fmt.Errorf("failed to start container: %w", err)
 		}
 	} else {
 		// Isolation was never set, so the isolation fallback has nothing to
 		// unset — but the #678 idmapped-mount failure is orthogonal to it and
 		// hits this branch just the same (#685).
-		if err := container.StartWithIdmapFallback(result.ContainerName); err != nil {
+		if err := StartWithAddressRetry(ctx, result.ContainerName, container.StartWithIdmapFallback, opts.Logger); err != nil {
 			return fmt.Errorf("failed to start container: %w", err)
 		}
 	}

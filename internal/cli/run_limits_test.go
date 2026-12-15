@@ -18,8 +18,10 @@ func fakeStoppedIncus(t *testing.T, name, configYAML string) (logPath string) {
 	return fakeIncusCases(t, name, configYAML, "STOPPED", "")
 }
 
-// refuseNICCase is a fakeIncusCases line that refuses the eth0 security keys.
-const refuseNICCase = `  *"eth0 security"*) echo "Error: refused" >&2; exit 1 ;;
+// refuseNICCase is a fakeIncusCases line that refuses the eth0 security keys,
+// both as an `incus init -d eth0,...` override and set on their own.
+const refuseNICCase = `  *"init "*"-d eth0,"*) echo "Error: refused" >&2; exit 1 ;;
+  *"eth0 security"*) echo "Error: refused" >&2; exit 1 ;;
 `
 
 // fakeIncusCases is fakeStoppedIncus with the container's status (none when
@@ -182,6 +184,52 @@ func TestLaunchContainerRunPhase_CreateNICSecurity(t *testing.T) {
 			}
 			if started {
 				t.Errorf("want no start, calls:\n%s", b)
+			}
+		})
+	}
+}
+
+// In restricted and allowlist mode a fresh container gets the eth0
+// anti-spoofing keys and the IPv6 sysctls on `incus init`, and no separate
+// call sets them; open mode sets neither.
+func TestLaunchContainerRunPhase_CreatePreBootKeysAtInit(t *testing.T) {
+	for _, mode := range []config.NetworkMode{config.NetworkModeRestricted, config.NetworkModeAllowlist, config.NetworkModeOpen} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			logPath := fakeIncusCases(t, "run-preboot", "", "", "")
+			a := runWorkspaceKeyApp(false)
+			a.cfg.Network.Mode = mode
+			s := &runState{absWorkspace: t.TempDir(), containerName: "run-preboot", img: "coi-default", slot: 1}
+
+			// Restricted/allowlist then stop at the boot network block, which
+			// needs a real veth; the calls before it are what this checks.
+			_, err := a.launchContainerRunPhase(s).Run(context.Background())
+			if mode == config.NetworkModeOpen && err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(logPath)
+			var inits []string
+			for _, l := range strings.Split(string(b), "\n") {
+				if strings.Contains(l, "init coi-default run-preboot") {
+					inits = append(inits, l)
+				}
+			}
+			if len(inits) != 1 {
+				t.Fatalf("want one init, got %q", inits)
+			}
+			preBoot := strings.Join(container.PreBootInitArgs(), " ")
+			separate := strings.Contains(string(b), "eth0 security") || strings.Contains(string(b), "config set run-preboot linux.sysctl.net.ipv6")
+			if mode == config.NetworkModeOpen {
+				if strings.Contains(inits[0], "-d eth0,") || strings.Contains(inits[0], "disable_ipv6") {
+					t.Errorf("open mode init carries pre-boot keys: %q", inits[0])
+				}
+				return
+			}
+			if !strings.HasSuffix(inits[0], preBoot) {
+				t.Errorf("init lacks the pre-boot keys %q: %q", preBoot, inits[0])
+			}
+			if separate {
+				t.Errorf("want no separate eth0 or IPv6 calls after init; calls:\n%s", b)
 			}
 		})
 	}
