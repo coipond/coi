@@ -11,16 +11,14 @@ while `close` was powering it off, telling the user their instance was still
 up when it was going (or already) down.
 """
 
-import time
-
 from support.helpers import (
     calculate_container_name,
     exit_tool_to_bash,
-    incus_status,
     leave_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     with_live_screen,
@@ -66,18 +64,9 @@ def test_close_stops_and_keeps_persistent(coi_binary, cleanup_containers, worksp
 
     # The container must be KEPT (persistent) and reach STOPPED: close
     # invokes a poweroff, so "still running" is never the end state.
-    status = ""
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        status = incus_status(container_name)
-        if status.lower() == "stopped":
-            break
-        time.sleep(1)
-
+    status = wait_for_incus_status(container_name, "STOPPED")
     assert status != "", f"Persistent container {container_name} must be kept after close"
-    assert status.lower() == "stopped", (
-        f"close powers the container off; expected STOPPED, got {status}"
-    )
+    assert status == "STOPPED", f"close powers the container off; expected STOPPED, got {status}"
 
     # The cleanup message must reflect that: claiming the container was
     # "kept running" (and suggesting `coi attach`) after a poweroff is the

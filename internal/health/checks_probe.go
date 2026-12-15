@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,6 +87,23 @@ func subidSkip(name string) (HealthCheck, bool) {
 		Message: fmt.Sprintf("Skipped — host UID %d is inside /etc/subuid range %s, so the probe "+
 			"workspace can't be idmapped; run coi as a uid-%d user to verify. (not a masking failure)",
 			os.Getuid(), line, container.CodeUID),
+	}, true
+}
+
+// probeGatewayFailure returns a FAILED network_restriction result (and true)
+// when the probe container's gateway could not be read: the restricted rules
+// need it, and the probe must not test a rule set built without it.
+func probeGatewayFailure(gatewayIP string, err error) (HealthCheck, bool) {
+	if err == nil && gatewayIP != "" {
+		return HealthCheck{}, false
+	}
+	if err == nil {
+		err = errors.New("no default route")
+	}
+	return HealthCheck{
+		Name:    "network_restriction",
+		Status:  StatusFailed,
+		Message: fmt.Sprintf("Could not read the test container's gateway: %v", err),
 	}, true
 }
 
@@ -355,6 +373,9 @@ func CheckNetworkRestriction(imageName string, policy container.HardeningPolicy)
 	// This avoids running ip route inside the container, where the output could
 	// be spoofed by a compromised binary or bind-mount.
 	gatewayIP, gwErr := getContainerGatewayIPFromProc(containerName)
+	if hc, failed := probeGatewayFailure(gatewayIP, gwErr); failed {
+		return hc
+	}
 
 	// Apply restricted mode firewall rules
 	nftManager = network.NewNftManager(containerIP, gatewayIP)
@@ -404,9 +425,6 @@ func CheckNetworkRestriction(imageName string, policy container.HardeningPolicy)
 		"private_10_blocked":  privateBlocked,
 		"private_192_blocked": private2Blocked,
 		"metadata_blocked":    metadataBlocked,
-	}
-	if gwErr != nil {
-		details["gateway_read_error"] = gwErr.Error()
 	}
 
 	if externalOK {
