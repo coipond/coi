@@ -3,6 +3,8 @@ package monitor
 import (
 	"slices"
 	"strings"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 // maxShellNesting bounds how deep commandScope follows `sh -c` and eval
@@ -86,12 +88,25 @@ var commandPrefixWords = map[string]bool{
 	"builtin": true, "env": true,
 }
 
-// newCommandScope builds the scope of a process from its command line and
-// kernel process name. Options are parsed in their original case (python -W
-// takes a value, -w does not); heads and bodies are stored lower-cased,
-// except an interpreter's value-option letters in a head (foldHeadArg).
+// newCommandScope builds the scope of a process from its argv, or from its
+// command line and kernel process name when argv is missing or a single word.
+// Options are parsed in their original case (python -W takes a value, -w does
+// not); heads and bodies are stored lower-cased, except an interpreter's
+// value-option letters in a head (foldHeadArg).
+//
+// The words after argv[0] are quoted as shell words and read as shell code: a
+// shell then takes only the word after -c as code, as it does in reality, and
+// the words after it are the payload's positional arguments. argv[0] is read
+// as words split by spaces: a process that renames itself to read as a
+// reverse-shell command is matched on purpose, and a path with spaces parses
+// as it did when the whole command line was space-joined.
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
+	if len(proc.Argv) > 1 {
+		code := proc.Argv[0] + " " + container.ShellQuoteArgs(proc.Argv[1:])
+		s.addCommand(code, programName(proc.Name), 0, true)
+		return s
+	}
 	s.addCommand(proc.Command, programName(proc.Name), 0, false)
 	return s
 }
@@ -112,10 +127,11 @@ func (s *commandScope) contains(pat string) bool {
 	return false
 }
 
-// addCommand adds one command: a process's argv joined by spaces, or a simple
-// command from a shell payload. name is the kernel process name, "" inside a
-// payload. fromCode is true when cmd is a simple command of shell code rather
-// than argv joined by spaces.
+// addCommand adds one command: a process's argv quoted as shell words or
+// joined by spaces, or a simple command from a shell payload. name is the
+// kernel process name, "" inside a payload. fromCode is true when cmd is text
+// a shell parses — shell code, or argv quoted as shell words — rather than
+// words split by spaces.
 func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	if depth > maxShellNesting {
 		s.bodies = append(s.bodies, strings.ToLower(cmd))
@@ -171,9 +187,10 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	switch {
 	case shellArgv0[prog] || shellArgv0[name]:
 		if payload, ok := shellPayload(cmd, pos); ok {
-			// A shell runs only the first word of a nested shell's -c payload
-			// as code, with its quotes removed; the rest are its positional
-			// args. A payload of shell code carries those quotes; argv has none.
+			// A shell runs only the first word of its -c payload as code, with
+			// its quotes removed; the rest are the payload's positional args.
+			// Shell code and quoted argv carry those word boundaries; a
+			// space-joined command line has lost them, so all of it is read.
 			if fromCode {
 				payload, _, _, _ = nextShellWord(payload, 0)
 			}

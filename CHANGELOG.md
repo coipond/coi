@@ -20,6 +20,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **The reverse-shell monitor reads only the -c argument of a shell as code** — a shell's positional arguments after its code (`sh -c 'echo' 'x; nc -e ...'`) were read as code and flagged as a reverse shell; the monitor now reads the process's argv words.
 - [Bug Fix] **A failed immutable-lock manifest save no longer leaves protected paths immutable** — coi set the host-side immutable attribute and then saved the manifest that `coi clean` and session cleanup use to clear it; when the save failed, the paths stayed immutable until `sudo chattr -R -i`. coi now saves the manifest first and sets no attribute when it cannot.
 
 ## 0.20.0 (2026-12-14)

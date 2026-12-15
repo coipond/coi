@@ -2,6 +2,8 @@ package monitor
 
 import (
 	"os"
+	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -112,39 +114,44 @@ func TestParseStatusFields(t *testing.T) {
 	}
 }
 
-func TestParseCmdline(t *testing.T) {
+func TestSplitCmdline(t *testing.T) {
 	tests := []struct {
 		name  string
 		input []byte
-		want  string
+		want  []string
 	}{
 		{
 			name:  "simple command",
 			input: []byte("bash\x00"),
-			want:  "bash",
+			want:  []string{"bash"},
 		},
 		{
 			name:  "command with args",
 			input: []byte("python3\x00-c\x00import os\x00"),
-			want:  "python3 -c import os",
+			want:  []string{"python3", "-c", "import os"},
 		},
 		{
 			name:  "no trailing null",
 			input: []byte("sleep\x0030"),
-			want:  "sleep 30",
+			want:  []string{"sleep", "30"},
 		},
 		{
 			name:  "empty",
 			input: []byte("\x00"),
-			want:  "",
+			want:  nil,
+		},
+		{
+			name:  "empty argument in the middle",
+			input: []byte("sh\x00-c\x00\x00x\x00"),
+			want:  []string{"sh", "-c", "", "x"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseCmdline(tt.input)
-			if got != tt.want {
-				t.Errorf("parseCmdline(%q) = %q, want %q", tt.input, got, tt.want)
+			got := splitCmdline(tt.input)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("splitCmdline(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}
@@ -165,12 +172,12 @@ func TestParseStatusFields_TabAndSpaceDelimited(t *testing.T) {
 	}
 }
 
-func TestParseCmdline_KernelThread(t *testing.T) {
+func TestSplitCmdline_KernelThread(t *testing.T) {
 	// Kernel threads have empty cmdline; fall back to Name from status.
-	// parseCmdline returns "" for empty input; caller uses Name as fallback.
-	got := parseCmdline([]byte{})
-	if got != "" {
-		t.Errorf("expected empty string for kernel thread, got %q", got)
+	// splitCmdline returns nil for empty input; caller uses Name as fallback.
+	got := splitCmdline([]byte{})
+	if len(got) != 0 {
+		t.Errorf("expected no words for kernel thread, got %q", got)
 	}
 }
 
@@ -350,6 +357,30 @@ func TestReadProcessFromProc_RecordsName(t *testing.T) {
 	}
 	if p.Name == "" {
 		t.Error("Name should be filled from /proc/<pid>/status")
+	}
+}
+
+// The collector records argv with its word boundaries: a word carrying spaces
+// must not be split, and Command must stay the space-joined form.
+func TestReadProcessFromProc_RecordsArgv(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "sleep 30", "x; y")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start a process: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	p, err := readProcessFromProc(cmd.Process.Pid)
+	if err != nil {
+		t.Skipf("no /proc: %v", err)
+	}
+	want := []string{"sh", "-c", "sleep 30", "x; y"}
+	if !reflect.DeepEqual(p.Argv, want) {
+		t.Errorf("Argv = %q, want %q", p.Argv, want)
+	}
+	if p.Command != "sh -c sleep 30 x; y" {
+		t.Errorf("Command = %q, want %q", p.Command, "sh -c sleep 30 x; y")
 	}
 }
 
