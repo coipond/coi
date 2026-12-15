@@ -231,3 +231,9 @@ func TestUserPreLaunchScript_CommandsGetNoInput(t *testing.T) {
 		t.Errorf("a read should get EOF immediately (code %d):\n%s", code, out)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (r *preLaunchRecorder) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return r.ExecCommand(script, opts)
+}

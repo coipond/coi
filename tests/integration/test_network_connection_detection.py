@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_ipv4
+from support.helpers import container_ipv4, container_prefix
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -36,7 +36,7 @@ def _container_name(workspace: str) -> str:
     """Derive container name from workspace path (matches Go naming logic)."""
     abs_path = os.path.abspath(workspace)
     digest = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    return f"coi-{digest}-1"
+    return f"{container_prefix()}{digest}-1"
 
 
 def _container_state(name: str) -> str:

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -264,7 +265,7 @@ func stubSlotInstances(t *testing.T, list []container.ContainerStatus, err error
 	t.Helper()
 	orig := listSlotInstances
 	t.Cleanup(func() { listSlotInstances = orig })
-	listSlotInstances = func() ([]container.ContainerStatus, error) { return list, err }
+	listSlotInstances = func(string, string) ([]container.ContainerStatus, error) { return list, err }
 }
 
 func TestAllocateSlot(t *testing.T) {
@@ -373,7 +374,7 @@ func TestAllocateSlotFrom(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			orig := listSlotInstances
 			t.Cleanup(func() { listSlotInstances = orig })
-			listSlotInstances = func() ([]container.ContainerStatus, error) {
+			listSlotInstances = func(string, string) ([]container.ContainerStatus, error) {
 				out := []container.ContainerStatus{{Name: ContainerName("/other", "", 1), Status: "RUNNING"}}
 				for _, n := range tt.used {
 					out = append(out, container.ContainerStatus{Name: ContainerName(workspace, "", n), Status: "RUNNING"})
@@ -445,7 +446,69 @@ func TestFindReusablePersistentSlot(t *testing.T) {
 		t.Errorf("FindReusablePersistentSlot() = %d, %v; want 2, true", slot, ok)
 	}
 	b, _ := os.ReadFile(logPath)
-	if call := strings.TrimSpace(string(b)); call != "--project default list --format=csv --columns=ns,"+PersistentConfigKey {
+	if call := strings.TrimSpace(string(b)); call != "--project default list ^"+prefix+`\d+$ --format=csv --columns=ns,`+PersistentConfigKey {
 		t.Errorf("incus call = %q", call)
+	}
+}
+
+// Every slot listing asks Incus only for this identity's slot instances
+// (an anchored, quoted name filter), and the Go-side name match still
+// decides: a listing that also holds other names gives the same answer.
+func TestSlotListings_FilterToTheIdentity(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "coi.t+")
+	prefix := "coi.t+" + IdentityHash("/home/u/proj", "team") + "-"
+	wantFilter := "^" + regexp.QuoteMeta(prefix) + `\d+$`
+	if got := slotListFilter("/home/u/proj", "team"); got != wantFilter {
+		t.Fatalf("slotListFilter() = %q, want %q", got, wantFilter)
+	}
+	// The filter selects exactly the names slotNameRegexp accepts.
+	re := slotNameRegexp("/home/u/proj", "team")
+	f := regexp.MustCompile(wantFilter)
+	names := []string{
+		prefix + "1", prefix + "10", prefix + "x", prefix + "2-backup",
+		"coiXtt" + prefix[6:] + "1", "x" + prefix + "1", "coi-" + IdentityHash("/home/u/proj", "team") + "-1",
+	}
+	for _, name := range names {
+		if f.MatchString(name) != re.MatchString(name) {
+			t.Errorf("%q: filter match %v, slotNameRegexp match %v", name, f.MatchString(name), re.MatchString(name))
+		}
+	}
+
+	// The listing holds other identities' names too (as an unfiltered Incus
+	// would return): results are those of the unfiltered parse.
+	rows := prefix + "1,RUNNING,false\n" + prefix + "2,STOPPED,true\n" + prefix + "3,STOPPED,false\n" +
+		"coi.t+other-1,STOPPED,true\n" + prefix + "4-backup,STOPPED,true\n"
+	for name, call := range map[string]func() string{
+		"AllocateSlot": func() string {
+			n, err := AllocateSlot("/home/u/proj", "team", MaxSlots)
+			return fmt.Sprint(n, err)
+		},
+		"AllocateSlotFrom": func() string {
+			n, err := AllocateSlotFrom("/home/u/proj", "team", 2, MaxSlots)
+			return fmt.Sprint(n, err)
+		},
+		"FindReusablePersistentSlot": func() string {
+			n, ok := FindReusablePersistentSlot("/home/u/proj", "team", MaxSlots)
+			return fmt.Sprint(n, ok)
+		},
+		"AllocateSlotPreferPersisted": func() string {
+			n, kept, err := AllocateSlotPreferPersisted("/home/u/proj", "team", MaxSlots)
+			return fmt.Sprint(n, kept, err)
+		},
+	} {
+		want := map[string]string{
+			"AllocateSlot":                "4 <nil>",
+			"AllocateSlotFrom":            "4 <nil>",
+			"FindReusablePersistentSlot":  "2 true",
+			"AllocateSlotPreferPersisted": "2 true <nil>",
+		}[name]
+		logPath := fakeListIncus(t, rows)
+		if got := call(); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+		b, _ := os.ReadFile(logPath)
+		if c := strings.TrimSpace(string(b)); c != "--project default list "+wantFilter+" --format=csv --columns=ns,"+PersistentConfigKey {
+			t.Errorf("%s: incus call = %q, want the identity filter", name, c)
+		}
 	}
 }

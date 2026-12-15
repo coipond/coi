@@ -12,15 +12,13 @@ import os
 import secrets
 import subprocess
 
+from support.helpers import sudo_run
+
 
 def test_clean_orphans_keeps_unrecorded_veth(coi_binary):
     a = f"veth{secrets.token_hex(4)}"
     b = f"veth{secrets.token_hex(4)}"
-    subprocess.run(
-        ["sudo", "-n", "ip", "link", "add", a, "type", "veth", "peer", "name", b],
-        check=True,
-        timeout=30,
-    )
+    sudo_run("ip", "link", "add", a, "type", "veth", "peer", "name", b)
     try:
         result = subprocess.run(
             [coi_binary, "clean", "--orphans", "--force"],
@@ -38,4 +36,4 @@ def test_clean_orphans_keeps_unrecorded_veth(coi_binary):
                 f"coi clean --orphans deleted the unrecorded veth {veth}"
             )
     finally:
-        subprocess.run(["sudo", "-n", "ip", "link", "delete", a], timeout=30)
+        sudo_run("ip", "link", "delete", a, check=False)

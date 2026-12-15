@@ -3,7 +3,7 @@
 `coi list --status frozen`.
 
 The existing unfreeze tests always pass a name. With no name, coi unfreezes
-every frozen `coi-*` container and prints `Unfroze N container(s)`, or
+every frozen container under its prefix and prints `Unfroze N container(s)`, or
 `No frozen Coi containers found` when there is none. A named container that is
 not frozen is an error.
 
@@ -13,11 +13,16 @@ Setup: two containers from coi-default; the second is paused with `incus pause`.
 import json
 import subprocess
 
-from support.helpers import calculate_container_name, incus_status, run_coi_command
+from support.helpers import (
+    calculate_container_name,
+    container_prefix,
+    incus_status,
+    run_coi_command,
+)
 
 
 def _frozen_coi_containers():
-    """Frozen `coi-*` containers, read the way `coi unfreeze` reads them."""
+    """Frozen containers of this run, read the way `coi unfreeze` reads them."""
     result = subprocess.run(
         ["incus", "list", "--format", "csv", "-c", "ns"],
         capture_output=True,
@@ -28,7 +33,7 @@ def _frozen_coi_containers():
     frozen = []
     for line in result.stdout.splitlines():
         name, _, status = line.partition(",")
-        if name.startswith("coi-") and status.strip().lower() == "frozen":
+        if name.startswith(container_prefix()) and status.strip().lower() == "frozen":
             frozen.append(name)
     return frozen
 

@@ -3,6 +3,7 @@ Pytest configuration and fixtures for CLI integration tests.
 """
 
 import os
+import secrets
 import subprocess
 import sys
 import uuid
@@ -20,6 +21,13 @@ if tests_dir not in sys.path:
 # tests keep working without per-test trust setup. The dedicated trust test
 # (tests/mount/test_untrusted_mount_trust.py) removes this var to exercise the gate.
 os.environ.setdefault("COI_TRUST_ALL", "1")
+
+# Every run gets its own container prefix, so a run only ever reaches the containers it
+# made: the final `coi kill --all` and the tests of `--all` commands act on this prefix
+# and never on the user's other coi containers. Always overwritten, also when the user
+# exported one: that prefix names the user's own containers. It starts with "coi-", which
+# the tests and CI's last `coi kill --all` rely on.
+os.environ["COI_CONTAINER_PREFIX"] = f"coi-t{secrets.token_hex(3)}-"
 
 
 # Load skip list for temporarily disabled tests
@@ -151,6 +159,32 @@ def foreign_containers():
                 timeout=60,
                 check=False,
             )
+
+
+@pytest.fixture
+def other_coi_container():
+    """A RUNNING container named the way coi names its own (`coi-<8 hex>-1`) but
+    outside this run's prefix, as a user's own coi session would be, launched with
+    plain `incus launch`. Yields its name; deletes exactly that name after.
+    """
+    name = f"coi-{uuid.uuid4().hex[:8]}-1"
+    assert not name.startswith(os.environ["COI_CONTAINER_PREFIX"])
+    try:
+        result = subprocess.run(
+            ["incus", "launch", "coi-default", name],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, f"incus launch {name} failed: {result.stderr}"
+        yield name
+    finally:
+        subprocess.run(
+            ["incus", "delete", "--force", name],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
 
 
 @pytest.fixture(scope="session")
@@ -304,7 +338,8 @@ def pytest_sessionfinish(session, exitstatus):
     """Clean up orphaned resources at the end of the test session.
 
     This runs even if tests crash, ensuring firewall rules, veth interfaces,
-    and other resources don't leak on the developer's machine.
+    and other resources don't leak on the developer's machine. Both commands
+    inherit this run's COI_CONTAINER_PREFIX, so they reach only its containers.
     """
     # Find the coi binary
     coi_binary = None
@@ -326,7 +361,7 @@ def pytest_sessionfinish(session, exitstatus):
         check=False,
     )
 
-    # Also kill all test containers to be safe
+    # Also kill all of this run's containers (its prefix only) to be safe
     subprocess.run(
         [coi_binary, "kill", "--all", "--force"],
         capture_output=True,

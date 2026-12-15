@@ -846,7 +846,7 @@ def kill_coi_and_stop_container(child, container_name, timeout=60):
     return False
 
 
-def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.5):
+def wait_for_container_deletion(prefix=None, timeout=30, poll_interval=0.5):
     """
     Wait for all containers matching prefix to be deleted.
 
@@ -858,7 +858,7 @@ def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.
     a seamless visual experience.
 
     Args:
-        prefix: Container name prefix to wait for (default: "coi-test-")
+        prefix: Container name prefix to wait for (default: this run's prefix)
         timeout: Maximum time to wait in seconds (default: 30)
         poll_interval: How often to check in seconds (default: 0.5)
 
@@ -872,6 +872,8 @@ def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.
     """
     import sys
 
+    if prefix is None:
+        prefix = container_prefix()
     start_time = time.time()
     last_display = None
 
@@ -966,14 +968,16 @@ def get_container_list():
         return []
 
 
-def cleanup_all_test_containers(pattern="coi-test-"):
+def cleanup_all_test_containers(pattern=None):
     """
     Clean up all containers matching pattern.
-    Default cleans coi-test-* containers ONLY (not user's active sessions).
+    Default cleans this run's containers ONLY (its prefix; not user's active sessions).
 
     IMPORTANT: This should NEVER clean up containers with 'claude-' prefix
     to avoid interfering with user's active sessions.
     """
+    if pattern is None:
+        pattern = container_prefix()
     containers = get_container_list()
     test_containers = [c for c in containers if c.startswith(pattern)]
 
@@ -1645,6 +1649,22 @@ def exec_in(coi_binary, container_name, cmd, user=None, timeout=60):
     return result.returncode, result.stdout + result.stderr
 
 
+def getent_hosts(coi_binary, container_name, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent hosts host`
+    in the container: 0 when it resolves, 2 when it does not, None when the
+    command did not run at all.
+
+    coi container exec does not pass the command's exit code through — a
+    working exec of a failing command exits 1 — so the command echoes its own
+    status and the caller reads that. The echoed marker, not coi's exit code,
+    is what proves the command ran."""
+    _, out = exec_in(
+        coi_binary, container_name, f"getent hosts {host}; echo getent_rc=$?", timeout=timeout
+    )
+    match = re.search(r"getent_rc=(\d+)", out)
+    return (int(match.group(1)) if match else None), out
+
+
 def import_nested_docker_image(coi_binary, container_name):
     """Wait for Docker in the container and import the image `coi-usr` offline
     (symlinks to /usr, no registry pull); run it with `-v /usr:/usr:ro`.
@@ -1722,6 +1742,21 @@ def container_forward_rules(container_ip):
     return rules
 
 
+def forward_accept_rules(container_ip, dest_ip):
+    """Return the ip coi forward-rule texts of container_ip that accept traffic
+    to dest_ip: the targeted forward accept of a private (LAN) host entry
+    ([[network.hosts]] or `coi hosts add`). Allowlist set elements and the
+    host-address input accept are not forward rules and do not match. The
+    destination is matched as a whole address, so 10.0.0.5 does not match a
+    rule for 10.0.0.50 or for a wider prefix."""
+    dst_re = re.compile(r"ip daddr " + re.escape(dest_ip) + r"(?![\d./])")
+    return [
+        text
+        for _, text in container_forward_rules(container_ip)
+        if "accept" in text and dst_re.search(text)
+    ]
+
+
 def count_forward_rules(container_ip, match):
     """Replace each forward rule of container_ip containing match with the same
     rule plus a counter before its verdict; return how many were replaced.
@@ -1783,6 +1818,14 @@ def get_screen_display(child, refresh=False, clear_buffer=False):
         return ""
 
 
+def container_prefix():
+    """Return this run's container name prefix (set by tests/conftest.py).
+
+    A missing COI_CONTAINER_PREFIX raises KeyError: no default prefix exists.
+    """
+    return os.environ["COI_CONTAINER_PREFIX"]
+
+
 def calculate_container_name(workspace_dir, slot, session_name=None):
     """
     Calculate the expected container name for a given session identity and slot.
@@ -1798,12 +1841,11 @@ def calculate_container_name(workspace_dir, slot, session_name=None):
         session_name: Optional [container] session_name keying the identity
 
     Returns:
-        Expected container name (e.g., "coi-test-85918044-1")
+        Expected container name under this run's prefix (e.g., "coi-t1a2b3c-85918044-1")
     """
     import hashlib
 
-    # Get container prefix from environment (defaults to "coi-" but tests use "coi-test-")
-    prefix = os.environ.get("COI_CONTAINER_PREFIX", "coi-")
+    prefix = container_prefix()
 
     # For the path case, use os.path.abspath (not Path.resolve) to match Go's
     # filepath.Abs behavior (abspath doesn't follow symlinks, resolve does).
@@ -1864,13 +1906,28 @@ def create_session_metadata(container_name, workspace_dir, persistent=False):
     return metadata_path
 
 
+def _find_saved_session(sessions_dir, container_name):
+    """Return (session id, metadata) of the first saved session in sessions_dir
+    whose metadata names container_name, or (None, None)."""
+    for metadata_path in Path(sessions_dir).glob("*/metadata.json"):
+        metadata = json.loads(metadata_path.read_text())
+        if metadata.get("container_name") == container_name:
+            return metadata_path.parent.name, metadata
+    return None, None
+
+
 def session_for_container(sessions_dir, container_name):
     """Return the id of the saved session in sessions_dir whose metadata names
     container_name, or None."""
-    for metadata in Path(sessions_dir).glob("*/metadata.json"):
-        if json.loads(metadata.read_text()).get("container_name") == container_name:
-            return metadata.parent.name
-    return None
+    session_id, _ = _find_saved_session(sessions_dir, container_name)
+    return session_id
+
+
+def metadata_for_container(sessions_dir, container_name):
+    """Return the metadata of the saved session in sessions_dir whose metadata
+    names container_name, or None."""
+    _, metadata = _find_saved_session(sessions_dir, container_name)
+    return metadata
 
 
 def saved_sessions(sessions_dir, workspace_dir, match_realpath=False):
