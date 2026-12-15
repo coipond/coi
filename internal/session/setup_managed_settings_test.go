@@ -158,3 +158,9 @@ func TestSetupClaudeManagedSettingsSkipsWriteWhenMkdirFails(t *testing.T) {
 		t.Fatalf("expected exactly one warning carrying the mkdir failure, got %v", logs)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (r *managedSettingsRecorder) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return r.ExecCommand(script, opts)
+}

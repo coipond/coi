@@ -12,6 +12,8 @@ Currently covered:
 import subprocess
 import time
 
+from support.helpers import container_prefix
+
 # The default-image variant (`coi build --force` with compression = "none")
 # used to live here. It rebuilt the whole coi image from the network — its
 # apt step alone took up to 24 minutes against a slow mirror, or failed with
@@ -75,7 +77,7 @@ echo "Custom build completed" > /tmp/build_marker.txt
     assert result.returncode == 0, "Custom image should exist"
 
     # Launch container from custom image to verify
-    container_name = "coi-test-compression-verify"
+    container_name = f"{container_prefix()}compression-verify"
     result = subprocess.run(
         [coi_binary, "container", "launch", image_name, container_name],
         capture_output=True,

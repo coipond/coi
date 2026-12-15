@@ -35,7 +35,7 @@ func newFakeAutoCtxManager() *fakeAutoCtxManager {
 
 var (
 	fakeReadRe  = regexp.MustCompile(`if \[ -f '([^']*)' \]`)
-	fakeWriteRe = regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]*)' \| base64 -d > .* mv -f '[^']*' '([^']*)'; } \|\| exit 1$`)
+	fakeWriteRe = regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]*)' \| base64 -d > .* mv -f '[^']*' '([^']*)'; } </dev/null \|\| exit 1$`)
 )
 
 func (f *fakeAutoCtxManager) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
@@ -389,4 +389,10 @@ func TestInjectSandboxContextFiles_DeclaredToolWithoutAutoContextFile(t *testing
 			t.Errorf("auto-context written to the home directory %q", path)
 		}
 	}
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeAutoCtxManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
 }

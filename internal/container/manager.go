@@ -852,6 +852,28 @@ func (m *Manager) execEnv(opts ExecCommandOptions, stdinFree bool) ([]string, io
 
 // ExecCommand executes a bash command in the container with user context
 func (m *Manager) ExecCommand(command string, opts ExecCommandOptions) (string, error) {
+	return m.execBash([]string{"bash", "-c", command}, opts)
+}
+
+// ExecScript runs script in the container as a bash script read from stdin
+// (`bash -s`), captured like ExecCommand with Capture. The script is never an
+// argv element, so Linux's per-argument limit (MAX_ARG_STRLEN, 128 KiB) does
+// not apply to it. opts.Stdin must be unset: stdin carries the script.
+func (m *Manager) ExecScript(script string, opts ExecCommandOptions) (string, error) {
+	if opts.Stdin != nil {
+		return "", fmt.Errorf("ExecScript: opts.Stdin must be nil, stdin carries the script")
+	}
+	if opts.Interactive {
+		return "", fmt.Errorf("ExecScript: Interactive is not supported, stdin carries the script")
+	}
+	opts.Capture = true
+	opts.Stdin = strings.NewReader(script)
+	return m.execBash([]string{"bash", "-s"}, opts)
+}
+
+// execBash runs bashArgv (bash plus its arguments) in the container with
+// opts' user, group, cwd, env and I/O.
+func (m *Manager) execBash(bashArgv []string, opts ExecCommandOptions) (string, error) {
 	args := []string{"exec", m.ContainerName}
 
 	// Add force-interactive flag for interactive sessions (required for tmux attach)
@@ -870,7 +892,7 @@ func (m *Manager) ExecCommand(command string, opts ExecCommandOptions) (string, 
 	// Add command
 	args = append(args, "--")
 	args = append(args, envArgs...)
-	args = append(args, "bash", "-c", command)
+	args = append(args, bashArgv...)
 
 	if opts.Capture {
 		if opts.Stdin != nil {
