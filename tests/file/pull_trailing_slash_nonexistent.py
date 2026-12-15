@@ -5,6 +5,8 @@ Test for coi file pull - trailing slash on a nonexistent destination fails fast.
 import os
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_pull_trailing_slash_nonexistent(coi_binary, workspace_dir):
     """
@@ -17,7 +19,13 @@ def test_pull_trailing_slash_nonexistent(coi_binary, workspace_dir):
     with zero side effects.
     """
     result = subprocess.run(
-        [coi_binary, "file", "pull", "coi-no-such-container:/tmp/example.output", "newdir/"],
+        [
+            coi_binary,
+            "file",
+            "pull",
+            f"{container_prefix()}no-such-container:/tmp/example.output",
+            "newdir/",
+        ],
         capture_output=True,
         text=True,
         timeout=30,

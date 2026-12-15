@@ -41,6 +41,8 @@ import tempfile
 
 import pytest
 
+from support.helpers import container_prefix
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 INSTALL_SH = os.path.join(REPO_ROOT, "install.sh")
 
@@ -116,7 +118,7 @@ def incus_init_container():
     if subprocess.run(["which", "incus"], capture_output=True).returncode != 0:
         pytest.skip("host `incus` not found; cannot launch nested test container")
 
-    name = "coi-incus-init-detection"
+    name = f"{container_prefix()}incus-init-detection"
     subprocess.run(["incus", "delete", name, "--force"], capture_output=True, check=False)
 
     launch = subprocess.run(

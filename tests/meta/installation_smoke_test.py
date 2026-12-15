@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import container_prefix
+
 BUILD_SH = Path(__file__).resolve().parents[2] / "profiles" / "default" / "build.sh"
 
 # Cap for one apt try: a healthy try without a mirror takes about 3 minutes on
@@ -49,7 +51,7 @@ def meta_container():
     This validates that the README installation steps work correctly
     and produce a functioning coi binary.
     """
-    container_name = "coi-meta-test"
+    container_name = f"{container_prefix()}meta-test"
 
     # Clean up any existing test container
     subprocess.run(

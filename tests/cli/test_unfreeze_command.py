@@ -7,11 +7,13 @@ user-facing error is regression-guarded end to end.
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_unfreeze_nonexistent_errors(coi_binary):
     """`coi unfreeze <nonexistent>` fails clearly with a not-found error."""
     result = subprocess.run(
-        [coi_binary, "unfreeze", "coi-nonexistent-unfreeze-9f3a2b"],
+        [coi_binary, "unfreeze", f"{container_prefix()}nonexistent-unfreeze-9f3a2b"],
         capture_output=True,
         text=True,
         timeout=30,
