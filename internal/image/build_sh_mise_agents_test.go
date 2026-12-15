@@ -24,13 +24,12 @@ type miseAgentsRun struct {
 // /usr/local/bin, /etc/goose and /etc/claude-code moved into a temp root, su
 // running the command with $ROOT/shims ahead of PATH (the image's `mise
 // activate` puts the default data dir's shims ahead of /usr/local/bin), and a
-// fake mise on PATH. The fake
-// fails `mise install` while $FAIL_INSTALL is set; an install into the default
-// data dir (no MISE_DATA_DIR) leaves a shim per agent that refuses to run, as
-// mise does for a tool in no config. `mise exec <spec> -- which <cmd>` answers
-// with a fake agent that prints a [PROMPT] positional for `resume --help`
-// unless $NO_PROMPT is set, and fails `--version` while $FAIL_VERSION is set.
-// opencode2 and pi are stubbed out.
+// fake mise on PATH. The fake fails `mise install` while $FAIL_INSTALL is set;
+// an install into the default data dir (no MISE_DATA_DIR) leaves a shim per
+// agent that refuses to run, as mise does for a tool in no config. `mise exec
+// <spec> -- which <cmd>` answers with a fake agent that prints a [PROMPT]
+// positional for `resume --help` unless $NO_PROMPT is set, and fails
+// `--version` while $FAIL_VERSION is set. opencode2 and pi are stubbed out.
 func runMiseAgents(t *testing.T, agents string, env ...string) miseAgentsRun {
 	t.Helper()
 	if _, err := exec.LookPath("bash"); err != nil {
