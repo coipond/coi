@@ -629,6 +629,21 @@ install_claude_cli() {
 }
 
 #######################################
+# Turn off Claude Code's auto-updater
+#######################################
+configure_claude() {
+    # The updater installs the latest release into ~/.local/bin, which login
+    # shells put ahead of /usr/local/bin, so it would replace the pinned
+    # version. coi rewrites managed-settings.json at each session start;
+    # Claude Code merges managed-settings.d files into it, and no user setting
+    # overrides a managed one.
+    mkdir -p /etc/claude-code/managed-settings.d
+    cat > /etc/claude-code/managed-settings.d/coi.json << 'EOF'
+{"env": {"DISABLE_AUTOUPDATER": "1"}}
+EOF
+}
+
+#######################################
 # Queue opencode (OpenCode v1; opt-in: add "opencode" to
 # [container.build] agents) for install_mise_agents
 # See: https://opencode.ai
@@ -869,6 +884,7 @@ install_mise_agents() {
         fi
         log "$name $version"
         case "$name" in
+            claude) configure_claude ;;
             codex) check_codex_resume_grammar ;;
             goose) configure_goose ;;
         esac
