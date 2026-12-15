@@ -48,7 +48,7 @@ func ApplyImmutable(workspacePath string, protectedPaths []string, containerName
 
 	// Without CAP_LINUX_IMMUTABLE no set can succeed, so bail before the
 	// per-path checks and the manifest write: a host without the capability
-	// pays one syscall per start and leaves nothing to clean up.
+	// pays one /proc read per start and leaves nothing to clean up.
 	if !processHasImmutableCapability() {
 		logImmutableUnavailable(logger, "CAP_LINUX_IMMUTABLE not held")
 		return nil
