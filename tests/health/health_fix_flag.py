@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import sudo_run
+
 
 def _run_health(coi_binary, *args, timeout=300):
     return subprocess.run(
@@ -55,12 +57,7 @@ def _sudo_stat(path):
     hosts without passwordless sudo, keeping the comparison valid — the
     contract simply isn't assertable where we cannot look.
     """
-    result = subprocess.run(
-        ["sudo", "-n", "stat", "-c", "%s|%y|%a", str(path)],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = sudo_run("stat", "-c", "%s|%y|%a", str(path), check=False, timeout=10)
     if result.returncode == 0:
         return result.stdout.strip()
     if "No such file" in result.stderr:

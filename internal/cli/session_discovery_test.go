@@ -184,3 +184,9 @@ func TestPrepareLaunch_NewSessionSkipsLookup(t *testing.T) {
 		t.Errorf("launch command = %q with %d lookups, want %q with none", d.cmd, mgr.calls, want)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeDiscoveryManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}

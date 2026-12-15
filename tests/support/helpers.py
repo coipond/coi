@@ -1895,13 +1895,28 @@ def create_session_metadata(container_name, workspace_dir, persistent=False):
     return metadata_path
 
 
+def _find_saved_session(sessions_dir, container_name):
+    """Return (session id, metadata) of the first saved session in sessions_dir
+    whose metadata names container_name, or (None, None)."""
+    for metadata_path in Path(sessions_dir).glob("*/metadata.json"):
+        metadata = json.loads(metadata_path.read_text())
+        if metadata.get("container_name") == container_name:
+            return metadata_path.parent.name, metadata
+    return None, None
+
+
 def session_for_container(sessions_dir, container_name):
     """Return the id of the saved session in sessions_dir whose metadata names
     container_name, or None."""
-    for metadata in Path(sessions_dir).glob("*/metadata.json"):
-        if json.loads(metadata.read_text()).get("container_name") == container_name:
-            return metadata.parent.name
-    return None
+    session_id, _ = _find_saved_session(sessions_dir, container_name)
+    return session_id
+
+
+def metadata_for_container(sessions_dir, container_name):
+    """Return the metadata of the saved session in sessions_dir whose metadata
+    names container_name, or None."""
+    _, metadata = _find_saved_session(sessions_dir, container_name)
+    return metadata
 
 
 def saved_sessions(sessions_dir, workspace_dir, match_realpath=False):

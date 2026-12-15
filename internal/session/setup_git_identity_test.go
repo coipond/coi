@@ -88,3 +88,9 @@ func TestSetupGitIdentityLeavesGuardOnlyWhenIncomplete(t *testing.T) {
 		}
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (r *recordingExecution) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return r.ExecCommand(script, opts)
+}
