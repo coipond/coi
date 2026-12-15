@@ -152,7 +152,7 @@ func TestApplyOpenRules_ReuseIsNoop_Integration(t *testing.T) {
 
 	// A restricted leftover for the IP is replaced by the open rule.
 	_ = DeleteCOIFilterRulesForIP(batchTestIP)
-	if err := NewNftManager(batchTestIP, "").ApplyRestricted(restrictedTestConfig()); err != nil {
+	if err := NewNftManager(batchTestIP, "10.253.7.1").ApplyRestricted(restrictedTestConfig()); err != nil {
 		t.Fatal(err)
 	}
 	m.applyOpenRules(batchTestIP)
@@ -203,7 +203,7 @@ func TestOpenMetadataBlock_Integration(t *testing.T) {
 	if second := listing(); second != first {
 		t.Fatalf("second apply must find the rules in place:\n%s\nthen:\n%s", first, second)
 	}
-	if err := NewNftManager(batchTestIP, "").ApplyRestricted(restrictedTestConfig()); err != nil {
+	if err := NewNftManager(batchTestIP, "10.253.7.1").ApplyRestricted(restrictedTestConfig()); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyOpenMetadataRules(batchTestIP); err != nil {

@@ -570,13 +570,15 @@ func (m *Manager) setupRestricted(ctx context.Context, containerName string) err
 	m.containerIP = containerIP
 	m.logger.Printf("Container IP: %s", containerIP)
 
-	// Get gateway IP
+	// The gateway keys the gateway accept rule of the restricted set; rules
+	// built with an empty gateway would leave it out. Failing here is
+	// fail-closed: the boot block stays in place and the container has no
+	// egress at all.
 	gatewayIP, err := getContainerGatewayIP(containerName)
 	if err != nil {
-		m.logger.Errorf("Warning: Could not auto-detect gateway IP: %v", err)
-	} else {
-		m.logger.Printf("Gateway IP: %s", gatewayIP)
+		return fmt.Errorf("failed to determine gateway IP (required for restricted mode): %w", err)
 	}
+	m.logger.Printf("Gateway IP: %s", gatewayIP)
 
 	// Disable IPv6 inside the container (defence-in-depth; reversible by
 	// in-container root, so the host-side drop below is the enforced boundary),
