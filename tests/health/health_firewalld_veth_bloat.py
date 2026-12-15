@@ -17,14 +17,7 @@ import subprocess
 
 import pytest
 
-
-def nft(*args):
-    return subprocess.run(
-        ["sudo", "-n", "nft", *args],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+from support.helpers import sudo_run
 
 
 def run_health(coi_binary, workspace_dir):
@@ -40,7 +33,7 @@ def run_health(coi_binary, workspace_dir):
 
 
 def test_health_firewalld_veth_bloat(coi_binary, workspace_dir):
-    probe = nft("list", "tables")
+    probe = sudo_run("nft", "list", "tables", check=False)
     if probe.returncode != 0:
         pytest.skip(f"nft not usable via sudo: {probe.stderr}")
     if "inet firewalld" in probe.stdout:
@@ -49,10 +42,11 @@ def test_health_firewalld_veth_bloat(coi_binary, workspace_dir):
     try:
         # Synthesize the leak: a firewalld table whose rules reference veths
         # that don't exist (NetworkManager's leftover zone registrations).
-        assert nft("add", "table", "inet", "firewalld").returncode == 0
-        assert nft("add", "chain", "inet", "firewalld", "filter_FORWARD").returncode == 0
+        sudo_run("nft", "add", "table", "inet", "firewalld")
+        sudo_run("nft", "add", "chain", "inet", "firewalld", "filter_FORWARD")
         for i in range(4):
-            r = nft(
+            sudo_run(
+                "nft",
                 "add",
                 "rule",
                 "inet",
@@ -64,7 +58,6 @@ def test_health_firewalld_veth_bloat(coi_binary, workspace_dir):
                 "vethdead0009",
                 "drop",
             )
-            assert r.returncode == 0, r.stderr
 
         check = run_health(coi_binary, workspace_dir)
         assert check["status"] == "warning", f"expected warning, got: {check}"
@@ -75,7 +68,7 @@ def test_health_firewalld_veth_bloat(coi_binary, workspace_dir):
         # The synthetic table is GLOBAL state: a silently failed delete would
         # leak it into every later test on this runner (and skip this test
         # forever), so the cleanup itself is asserted.
-        deleted = nft("delete", "table", "inet", "firewalld")
+        deleted = sudo_run("nft", "delete", "table", "inet", "firewalld", check=False)
         assert deleted.returncode == 0, f"failed to remove synthetic table: {deleted.stderr}"
 
     # Healthy path: table gone -> OK, no scary message.
