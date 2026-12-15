@@ -404,7 +404,8 @@ func TestApplyImmutableSavesManifestOnceForAllPaths(t *testing.T) {
 }
 
 // skipIfImmutableCapable skips the test when immutable sets succeed, because
-// these tests need a set to fail with EPERM (no CAP_LINUX_IMMUTABLE).
+// these tests need a set to fail: no CAP_LINUX_IMMUTABLE, or a filesystem
+// that rejects the attribute.
 func skipIfImmutableCapable(t *testing.T) {
 	t.Helper()
 	probe := filepath.Join(t.TempDir(), "cap-probe")
@@ -433,9 +434,12 @@ func makeSocket(t *testing.T, path string) {
 // TestApplyImmutableFailedSetNotReported checks that a path whose set failed
 // with a generic error is not reported as applied, but stays listed in the
 // manifest: a failed set can leave a partial bit (a partly set directory),
-// so RemoveImmutable must still see the path. Runs with or without the
-// capability: the socket set fails either way.
+// so RemoveImmutable must still see the path. Needs the capability: without
+// it ApplyImmutable returns at the capability check before the manifest is
+// written.
 func TestApplyImmutableFailedSetNotReported(t *testing.T) {
+	skipUnlessImmutableCapable(t)
+
 	origDir := immutableManifestDir
 	t.Cleanup(func() { immutableManifestDir = origDir })
 	manifestTmp := t.TempDir()
@@ -465,10 +469,10 @@ func TestApplyImmutableFailedSetNotReported(t *testing.T) {
 	}
 }
 
-// TestApplyImmutableNoCapabilityLeavesNoManifest checks the degradation branch
-// that runs on every start without CAP_LINUX_IMMUTABLE: the manifest saved
-// before the set loop is removed again when no bit could be set, so no stale
-// recovery record is left behind.
+// TestApplyImmutableNoCapabilityLeavesNoManifest checks that when no bit can
+// be set no recovery record is left: without the capability nothing is
+// written at all, and with the capability on a filesystem that rejects sets
+// the manifest saved before the loop is removed again.
 func TestApplyImmutableNoCapabilityLeavesNoManifest(t *testing.T) {
 	skipIfImmutableCapable(t)
 
@@ -495,42 +499,83 @@ func TestApplyImmutableNoCapabilityLeavesNoManifest(t *testing.T) {
 	}
 }
 
-// TestApplyImmutableUnsupportedAfterPartialFailure checks the manifest rewrite
-// when an unsupported error stops the loop after an earlier path failed
-// generically: the earlier path stays listed (it may hold a partial bit), the
-// path that hit the unsupported error does not (it never got a bit), and the
-// failed path is not reported as applied. Without the capability the second
-// set fails EPERM, which is classified as unsupported; with the capability the
-// branch needs two filesystems in one workspace, so the test skips there.
-func TestApplyImmutableUnsupportedAfterPartialFailure(t *testing.T) {
-	skipIfImmutableCapable(t)
+// TestApplyImmutableNoCapabilityBailsEarly forces the capability check to
+// report no capability and checks ApplyImmutable returns before any per-path
+// work: no manifest write is even attempted, so a host without
+// CAP_LINUX_IMMUTABLE does constant work per start regardless of the number
+// of protected paths.
+func TestApplyImmutableNoCapabilityBailsEarly(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("immutable is Linux-only")
+	}
 
+	origCap := processHasImmutableCapability
 	origDir := immutableManifestDir
-	t.Cleanup(func() { immutableManifestDir = origDir })
+	t.Cleanup(func() {
+		processHasImmutableCapability = origCap
+		immutableManifestDir = origDir
+	})
+	processHasImmutableCapability = func() bool { return false }
 	manifestTmp := t.TempDir()
-	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+	var dirLookups int
+	immutableManifestDir = func() (string, error) {
+		dirLookups++
+		return manifestTmp, nil
+	}
 
 	workspace := t.TempDir()
 	gitDir := filepath.Join(workspace, ".git")
 	if err := os.MkdirAll(gitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	makeSocket(t, filepath.Join(gitDir, "sock"))
 	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	applied := ApplyImmutable(workspace, []string{".git/sock", ".git/config"}, "partial-test", func(string) {})
+	var logs []string
+	applied := ApplyImmutable(workspace, []string{".git/config"}, "nocap-test", func(msg string) { logs = append(logs, msg) })
 	if len(applied) != 0 {
 		t.Errorf("applied = %v; want none", applied)
 	}
-
-	manifest := loadImmutableManifest("partial-test")
-	if manifest == nil {
-		t.Fatal("manifest missing; the failed socket path may hold a partial bit and must stay listed")
+	if dirLookups != 0 {
+		t.Errorf("manifest dir looked up %d times; without the capability ApplyImmutable must return before any manifest write", dirLookups)
 	}
-	if len(manifest.Paths) != 1 || manifest.Paths[0] != ".git/sock" {
-		t.Errorf("manifest paths = %v; want [.git/sock]", manifest.Paths)
+	var warned bool
+	for _, log := range logs {
+		if strings.Contains(log, "Cannot set immutable attribute on protected paths") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no setcap warning in logs: %q", logs)
+	}
+}
+
+// TestProcessHasImmutableCapability checks the CapEff read against a parse
+// of /proc/self/status made in the test, independent of the code under test.
+func TestProcessHasImmutableCapability(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("immutable is Linux-only")
+	}
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Skip("cannot read /proc/self/status")
+	}
+	var capEff uint64
+	var found bool
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "CapEff:") {
+			if _, err := fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "CapEff:")), "%x", &capEff); err != nil {
+				t.Skip("cannot parse CapEff")
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Skip("no CapEff line")
+	}
+	if got, want := processHasImmutableCapability(), capEff&(1<<9) != 0; got != want {
+		t.Errorf("processHasImmutableCapability = %v; CapEff 0x%x says %v", got, capEff, want)
 	}
 }
 
@@ -886,11 +931,13 @@ func TestImmutableOptOut(t *testing.T) {
 
 // TestApplyImmutableSkipsSymlinkedParent verifies that a path below a
 // symlinked dir is skipped with a warning before any ioctl, and a path below a
-// missing dir is skipped silently.
+// missing dir is skipped silently. Needs the capability: without it
+// ApplyImmutable returns at the capability check before these checks run.
 func TestApplyImmutableSkipsSymlinkedParent(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("immutable is Linux-only")
 	}
+	skipUnlessImmutableCapable(t)
 	ws := t.TempDir()
 	outside := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o755); err != nil {

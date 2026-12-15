@@ -34,13 +34,23 @@ type ImmutableManifest struct {
 }
 
 // ApplyImmutable sets FS_IMMUTABLE_FL on each protected path (host-side).
-// For directories, applies recursively. It saves the crash-recovery manifest
-// once, before setting any bit, listing every path the call will set: a failed
-// save sets nothing, and a crash mid-loop still leaves every possibly-set path
-// for RemoveImmutable to clear. Returns the list of paths that were made
-// immutable (empty if degraded). On non-Linux platforms, returns nil silently.
+// For directories, applies recursively. Without CAP_LINUX_IMMUTABLE it warns
+// and returns nil before any per-path work. It saves the crash-recovery
+// manifest once, before setting any bit, listing every path the call will
+// set: a failed save sets nothing, and a crash mid-loop still leaves every
+// possibly-set path for RemoveImmutable to clear. Returns the list of paths
+// that were made immutable (empty if degraded). On non-Linux platforms,
+// returns nil silently.
 func ApplyImmutable(workspacePath string, protectedPaths []string, containerName string, logger func(string)) []string {
 	if runtime.GOOS != "linux" {
+		return nil
+	}
+
+	// Without CAP_LINUX_IMMUTABLE no set can succeed, so bail before the
+	// per-path checks and the manifest write: a host without the capability
+	// pays one syscall per start and leaves nothing to clean up.
+	if !processHasImmutableCapability() {
+		logImmutableUnavailable(logger, "CAP_LINUX_IMMUTABLE not held")
 		return nil
 	}
 
@@ -114,17 +124,7 @@ func ApplyImmutable(workspacePath string, protectedPaths []string, containerName
 		if err != nil {
 			// Graceful degradation: missing capability or unsupported filesystem
 			if isImmutableUnsupported(err) {
-				logger(fmt.Sprintf("Warning: Cannot set immutable attribute on protected paths: %v", err))
-				logger("  Protected paths rely on read-only bind mounts only (bypassable with root in container).")
-				logger("  To enable host-side immutable protection, run:")
-				if exe, exeErr := os.Executable(); exeErr == nil {
-					if resolved, linkErr := filepath.EvalSymlinks(exe); linkErr == nil {
-						exe = resolved
-					}
-					logger(fmt.Sprintf("    sudo setcap cap_linux_immutable=ep %s", exe))
-				} else {
-					logger("    sudo setcap cap_linux_immutable=ep /path/to/coi")
-				}
+				logImmutableUnavailable(logger, err.Error())
 				// This path and the rest get no bit, so rewrite the manifest to
 				// the kept paths. Earlier kept paths may still hold their bits.
 				if len(kept) > 0 {
@@ -159,6 +159,51 @@ func saveManifestForApplied(paths []string, workspacePath, containerName string)
 		AppliedAt:     time.Now().Format(time.RFC3339),
 	}
 	return saveImmutableManifest(manifest)
+}
+
+// processHasImmutableCapability reports whether the process holds
+// CAP_LINUX_IMMUTABLE, which FS_IOC_SETFLAGS needs for every set. It is a
+// variable so tests can force either side of the check.
+var processHasImmutableCapability = defaultProcessHasImmutableCapability
+
+// defaultProcessHasImmutableCapability reads the same CapEff bit as the
+// health check (health imports session, so the parse cannot be shared).
+// An unreadable or unparseable status reports capable: the set loop then
+// meets the real error and degrades there.
+func defaultProcessHasImmutableCapability() bool {
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "CapEff:") {
+			continue
+		}
+		var capEff uint64
+		if _, err := fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "CapEff:")), "%x", &capEff); err != nil {
+			return true
+		}
+		const capLinuxImmutable = uint64(1) << 9 // CAP_LINUX_IMMUTABLE is bit 9
+		return capEff&capLinuxImmutable != 0
+	}
+	return true
+}
+
+// logImmutableUnavailable logs the degradation warning and the setcap fix.
+// reason names why no bit could be set: the missing capability, or the ioctl
+// error that stopped the set loop.
+func logImmutableUnavailable(logger func(string), reason string) {
+	logger(fmt.Sprintf("Warning: Cannot set immutable attribute on protected paths: %s", reason))
+	logger("  Protected paths rely on read-only bind mounts only (bypassable with root in container).")
+	logger("  To enable host-side immutable protection, run:")
+	if exe, exeErr := os.Executable(); exeErr == nil {
+		if resolved, linkErr := filepath.EvalSymlinks(exe); linkErr == nil {
+			exe = resolved
+		}
+		logger(fmt.Sprintf("    sudo setcap cap_linux_immutable=ep %s", exe))
+	} else {
+		logger("    sudo setcap cap_linux_immutable=ep /path/to/coi")
+	}
 }
 
 // RemoveImmutable clears FS_IMMUTABLE_FL from paths listed in the manifest.
