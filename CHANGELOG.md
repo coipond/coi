@@ -20,8 +20,8 @@
 
 ### Bug Fixes
 
-- [Bug Fix] **A failed immutable-lock manifest save no longer leaves protected paths immutable** — coi set the host-side immutable attribute and then saved the manifest that `coi clean` and session cleanup use to clear it; when the save failed, the paths stayed immutable until `sudo chattr -R -i`. coi now saves the manifest first and sets no attribute when it cannot.
 - [Bug Fix] **A failed or interrupted persistent `coi shell` launch removes the container it created** — before, a container that a persistent launch had just created was stopped and kept, and kept holding its bridge address; now it is deleted like a non-persistent one. A delete-protected container, or an existing container the launch restarted, is still stopped and kept.
+- [Bug Fix] **A failed immutable-lock manifest save no longer leaves protected paths immutable** — coi set the host-side immutable attribute and then saved the manifest that `coi clean` and session cleanup use to clear it; when the save failed, the paths stayed immutable until `sudo chattr -R -i`. coi now saves the manifest first and sets no attribute when it cannot.
 
 ## 0.20.0 (2026-12-14)
 
