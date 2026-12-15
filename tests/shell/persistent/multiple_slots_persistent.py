@@ -13,13 +13,11 @@ Tests that:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
     exit_tool_to_bash,
     get_container_list,
+    leave_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -95,22 +93,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
     # === Phase 2: Detach from slot 1 (exit bash, container stays running) ===
 
     # Exit bash (detach - container stays running)
-    child1.send("exit")
-    time.sleep(0.3)
-    child1.send("\x0d")
-
-    try:
-        child1.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    # Get output for debugging
-    output1 = child_output(child1)
-
-    try:
-        child1.close(force=False)
-    except Exception:
-        child1.close(force=True)
+    output1 = leave_session(child1, "exit", timeout=30)
 
     # Verify slot 1 container is still running
     status = wait_for_incus_status(container_name_1, "RUNNING")
@@ -186,19 +169,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
         assert no_leak, "Slot 1's data should not leak to slot 2's home directory"
 
     # Close child2 (already in bash, just exit)
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    leave_session(child2, "exit", timeout=30)
 
     # === Phase 6: Cleanup both containers ===
 

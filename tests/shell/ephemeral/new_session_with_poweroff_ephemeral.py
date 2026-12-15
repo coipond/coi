@@ -12,12 +12,10 @@ Tests the complete lifecycle:
 
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
     get_container_list,
+    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -88,23 +86,7 @@ def test_ephemeral_session_with_shutdown(coi_binary, cleanup_containers, workspa
     assert container_name in containers, f"Container {container_name} should be running"
 
     # Step 3: Issue sudo poweroff (more immediate than shutdown 0)
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    # Step 4: Wait for process to exit
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    # Get output for verification
-    output = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output = poweroff_session(child)
 
     # Step 5: Wait for container to be deleted (60s to account for network teardown)
     container_deleted = wait_for_specific_container_deletion(container_name, timeout=60)

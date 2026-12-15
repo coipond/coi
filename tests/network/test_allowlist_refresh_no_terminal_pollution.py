@@ -29,6 +29,7 @@ import pexpect
 from support.helpers import (
     TerminalEmulator,
     calculate_container_name,
+    exit_tool_and_poweroff,
     session_log_path,
     spawn_coi,
     wait_for_container_ready,
@@ -231,10 +232,7 @@ def test_background_refresh_does_not_pollute_attached_terminal(
     finally:
         if child is not None:
             try:
-                child.sendline("exit")
-                time.sleep(0.3)
-                child.sendline("sudo poweroff")
-                time.sleep(1)
+                exit_tool_and_poweroff(child)
             except Exception:
                 pass
             try:

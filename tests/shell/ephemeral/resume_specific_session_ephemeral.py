@@ -13,10 +13,9 @@ Tests that:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
+    exit_tool_and_poweroff,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -63,23 +62,7 @@ def test_resume_specific_session(coi_binary, cleanup_containers, workspace_dir):
         assert responded, "First session should respond"
 
     # Poweroff to save session
-    child1.send("exit")
-    time.sleep(0.3)
-    child1.send("\x0d")
-    time.sleep(2)
-    child1.send("sudo poweroff")
-    time.sleep(0.3)
-    child1.send("\x0d")
-
-    try:
-        child1.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child1.close(force=False)
-    except Exception:
-        child1.close(force=True)
+    exit_tool_and_poweroff(child1)
 
     time.sleep(5)
 
@@ -142,24 +125,7 @@ def test_resume_specific_session(coi_binary, cleanup_containers, workspace_dir):
         send_prompt(child2, "second session marker")
         responded = wait_for_text_in_monitor(monitor, "second session marker-BACK", timeout=30)
 
-    # Poweroff
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    exit_tool_and_poweroff(child2)
 
     time.sleep(5)
 
@@ -184,23 +150,7 @@ def test_resume_specific_session(coi_binary, cleanup_containers, workspace_dir):
 
     # === Phase 5: Cleanup ===
 
-    child3.send("exit")
-    time.sleep(0.3)
-    child3.send("\x0d")
-    time.sleep(2)
-    child3.send("sudo poweroff")
-    time.sleep(0.3)
-    child3.send("\x0d")
-
-    try:
-        child3.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child3.close(force=False)
-    except Exception:
-        child3.close(force=True)
+    exit_tool_and_poweroff(child3)
 
     time.sleep(3)
 

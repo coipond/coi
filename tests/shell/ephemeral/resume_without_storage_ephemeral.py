@@ -12,12 +12,11 @@ Verifies that:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     child_output,
     get_container_list,
+    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -94,20 +93,7 @@ def test_resume_does_not_persist_home_files(coi_binary, cleanup_containers, work
         exists = wait_for_text_in_monitor(monitor, "EXISTS_222", timeout=10)
         assert exists, "File should exist before poweroff"
 
-    # Poweroff container
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     # Give cleanup process time to detect stopped container and initiate deletion
     # The cleanup loop checks if container is stopped (up to 5s), then saves session
@@ -166,19 +152,7 @@ def test_resume_does_not_persist_home_files(coi_binary, cleanup_containers, work
     output = child_output(child2)
 
     # Cleanup
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    poweroff_session(child2)
 
     # Give cleanup process time to detect stopped container and initiate deletion
     time.sleep(5)
