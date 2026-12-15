@@ -23,6 +23,10 @@ var (
 	// ErrDeleteProtected means an incus delete was refused because the
 	// instance has security.protection.delete enabled.
 	ErrDeleteProtected = errors.New("container is delete-protected")
+
+	// ErrAddressPoolExhausted means the container's incus network had no free
+	// address to hand it and every start retry failed the same way.
+	ErrAddressPoolExhausted = errors.New("incus network address pool exhausted")
 )
 
 // ClassifyIncusErr wraps err with a sentinel (ErrContainerNotFound or

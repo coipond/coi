@@ -1,0 +1,78 @@
+package session
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/coipond/coi/internal/flock"
+)
+
+// Cleanup lock.
+//
+// A stopped non-persistent container can hold the only copy of a session's
+// last turns while its Cleanup saves that data. The address-retry sweep frees
+// stale containers' addresses by deleting them, so it must not delete one that
+// a Cleanup is saving right now, and a start that retries on a full address
+// pool must not have its target deleted between attempts. The cleanup lock is
+// taken for the whole of Cleanup, for the whole of such a retry, and, next to
+// the launch lock, by the sweep around each delete: a container whose lock is
+// held is being saved, deleted or started by someone else and the sweep skips
+// it. It is per container, so it never waits behind another container's work.
+// Only the sweep ever TryLocks, so a Cleanup that waits for the lock cannot
+// deadlock against it.
+
+// cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock. Its
+// legitimate holders - a sweep or another Cleanup - save and delete one
+// container: seconds, tens at worst for a big session. A holder past this
+// bound is stuck, and waiting longer would hang the session end for no gain.
+// A seam so tests shorten it.
+var cleanupLockTimeout = 60 * time.Second
+
+// cleanupLockPoll is how often waitCleanupLock re-tries a held lock.
+const cleanupLockPoll = 250 * time.Millisecond
+
+// cleanupLockFile is the path of the cleanup lock for a container, beside the
+// launch locks so one temp dir redirects both in tests.
+func cleanupLockFile(containerName string) (string, error) {
+	dir, err := launchLocksDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, containerName+".cleanup.lock"), nil
+}
+
+// tryCleanupLock takes a container's cleanup lock without waiting, returning
+// ErrBusy when another holder has it. The caller closes the file to release
+// it.
+func tryCleanupLock(containerName string) (*os.File, error) {
+	dir, err := launchLocksDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path, err := cleanupLockFile(containerName)
+	if err != nil {
+		return nil, err
+	}
+	return flock.TryLock(path)
+}
+
+// waitCleanupLock takes a container's cleanup lock, waiting up to
+// cleanupLockTimeout for a holder to release it. When the wait expires it
+// returns the ErrBusy as-is: the caller then runs its path without the lock,
+// because hanging the session end behind a stuck holder is worse than the
+// small race that allows.
+func waitCleanupLock(containerName string) (*os.File, error) {
+	deadline := time.Now().Add(cleanupLockTimeout)
+	for {
+		lock, err := tryCleanupLock(containerName)
+		if err == nil || !errors.Is(err, flock.ErrBusy) || !time.Now().Before(deadline) {
+			return lock, err
+		}
+		time.Sleep(cleanupLockPoll)
+	}
+}

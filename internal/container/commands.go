@@ -488,6 +488,32 @@ func isIdmapMountUnsupported(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "idmapping abilities are required")
 }
 
+// IsNetworkDeviceStartFailure reports whether incus could not bring up the
+// container's network device at all: the `Failed to start device "eth0"`
+// wrapper, whatever its cause. No config change on the start paths fixes a
+// NIC failure, so callers that retry return the error to their retry loop
+// instead of running their own fallbacks. The wrapper text is identical in
+// incus 6.1 through 7.x (driver_lxc).
+func IsNetworkDeviceStartFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, `failed to start device "eth0"`) ||
+		strings.Contains(lower, "no available ip could not be found")
+}
+
+// IsAddressPoolExhausted reports whether the network device failure is
+// specifically that the container's network has no free address for it:
+// `Failed to start device "eth0": No available IP could not be found`. incus
+// counts every instance's static DHCP host file, stopped instances included,
+// so the pool only frees up when those containers are deleted — the failure
+// is transient. The text is identical in incus 6.1 through 7.x (dhcpalloc,
+// wrapped by driver_lxc).
+func IsAddressPoolExhausted(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no available ip could not be found")
+}
+
 // shiftEnabledDiskDevices returns the names of the container's disk devices that
 // have shift=true set — the ones that would fail on a host without idmapped-mount
 // support and need converting to a raw.idmap workspace mapping instead.
@@ -623,6 +649,12 @@ func startWithIdmapRecovery(containerName string) error {
 	if firstErr == nil {
 		return nil
 	}
+	if IsNetworkDeviceStartFailure(firstErr) {
+		// A failed network device is not a soft forkstart error and no config
+		// change fixes it: the caller's start-retry loop owns the retries, so
+		// the settle poll and the unchanged retry here would only multiply them.
+		return firstErr
+	}
 	// Poll: maybe it came up despite the forkstart error (soft error on some hosts).
 	deadline := time.Now().Add(startSettleTimeout)
 	for time.Now().Before(deadline) {
@@ -694,6 +726,12 @@ func StartWithIsolationFallback(containerName string) error {
 	firstErr := startWithIdmapRecovery(containerName)
 	if firstErr == nil {
 		return nil
+	}
+	if IsNetworkDeviceStartFailure(firstErr) {
+		// Unsetting isolation cannot fix a failed network device. Return the
+		// raw incus error before the fallback print so the start-retry caller
+		// can classify it and the container keeps its isolation.
+		return firstErr
 	}
 
 	// Persistent failure — isolation may genuinely be unsupported. Surface the

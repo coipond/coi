@@ -171,7 +171,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "launch-container",
-		RunFn: func(_ context.Context) (session.Teardown, error) {
+		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			ensureBridgeTrustedZone()
 			fmt.Fprintf(os.Stderr, "Launching container %s from image %s...\n", s.containerName, s.img)
 
@@ -445,7 +445,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			}
 
 			stopLaunch := timing.Start(timing.CatStep, "launch-or-reuse")
-			launchErr := launchOrReuseContainer(mgr, s.img, a.cfg.Container.StoragePool, s.containerName, containerExists, a.persistent, preStart, preRestart, hardening)
+			launchErr := launchOrReuseContainer(ctx, mgr, s.img, a.cfg.Container.StoragePool, s.containerName, containerExists, a.persistent, preStart, preRestart, hardening)
 			stopLaunch()
 			// The slot is now visibly ours (container created and running) or
 			// the launch failed: either way a concurrent launch may go ahead.

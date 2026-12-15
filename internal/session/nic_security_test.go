@@ -107,7 +107,7 @@ func TestRestartStoppedContainer_NICSecurityFailsClosed(t *testing.T) {
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 	opts := &SetupOptions{Logger: func(string) {}}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeAllowlist}
-	err := restartStoppedContainer(result, opts, name)
+	err := restartStoppedContainer(context.Background(), result, opts, name)
 	if err == nil || !strings.Contains(err.Error(), "allowlist mode") {
 		t.Fatalf("want a fail-closed error, got %v", err)
 	}
@@ -210,7 +210,7 @@ func TestCreateAndStartContainer_NICSecurity(t *testing.T) {
 			result := &SetupResult{ContainerName: "nic-create", Manager: container.NewManager("nic-create")}
 			opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(s string) { logs = append(logs, s) }}
 			opts.Network.Config = &config.NetworkConfig{Mode: mode}
-			err := createAndStartContainer(result, opts, "img", "nic-create")
+			err := createAndStartContainer(context.Background(), result, opts, "img", "nic-create")
 			b, _ := os.ReadFile(logPath)
 			started := strings.Contains(string(b), "start nic-create")
 			if mode == config.NetworkModeOpen {

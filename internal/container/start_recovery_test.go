@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,17 +9,23 @@ import (
 	"time"
 )
 
-// fakeStartIncus puts an `incus` on PATH whose `start` always fails, whose
-// `list` reports the container RUNNING, and whose `exec ... true` exits with
-// execRC. It returns the file the calls are logged to.
-func fakeStartIncus(t *testing.T, execRC string) (logPath string) {
+const (
+	forklxcErr = "Error: Failed to run: forklxc: exit status 1"
+	addressErr = `Error: Failed to start device "eth0": No available IP could not be found`
+)
+
+// fakeStartIncus puts an `incus` on PATH whose `start` always fails with
+// startErr, whose `list` reports the container RUNNING, and whose
+// `exec ... true` exits with execRC. It returns the file the calls are
+// logged to.
+func fakeStartIncus(t *testing.T, execRC, startErr string) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath = filepath.Join(dir, "calls")
 	script := `#!/bin/sh
 echo "$*" >> ` + logPath + `
 case "$*" in
-  *" start c1"*) echo "Error: Failed to run: forklxc: exit status 1" >&2; exit 1 ;;
+  *" start c1"*) echo '` + startErr + `' >&2; exit 1 ;;
   *" list ^c1"*) echo "c1,RUNNING" ;;
   *" exec c1 -- true"*) exit ` + execRC + ` ;;
 esac
@@ -51,7 +58,7 @@ func countCalls(t *testing.T, logPath, substr string) int {
 // not count as "came up anyway": the container can't run a command, so the
 // start error is returned instead of a stopped container being handed on.
 func TestStartWithIdmapRecovery_AbortedStartIsNotRunning(t *testing.T) {
-	logPath := fakeStartIncus(t, "1")
+	logPath := fakeStartIncus(t, "1", forklxcErr)
 	if err := startWithIdmapRecovery("c1"); err == nil {
 		t.Fatal("an aborted start that only LOOKS running must return the start error")
 	}
@@ -61,7 +68,7 @@ func TestStartWithIdmapRecovery_AbortedStartIsNotRunning(t *testing.T) {
 }
 
 func TestStartWithIsolationFallback_AbortedStartIsNotRunning(t *testing.T) {
-	fakeStartIncus(t, "1")
+	fakeStartIncus(t, "1", forklxcErr)
 	if err := StartWithIsolationFallback("c1"); err == nil {
 		t.Fatal("an aborted start that only LOOKS running must return an error")
 	}
@@ -70,11 +77,82 @@ func TestStartWithIsolationFallback_AbortedStartIsNotRunning(t *testing.T) {
 // The soft forkstart error the poll exists for (start exits non-zero although
 // the container is up) still counts as started, without a retry.
 func TestStartWithIdmapRecovery_SoftForkstartErrorIsRunning(t *testing.T) {
-	logPath := fakeStartIncus(t, "0")
+	logPath := fakeStartIncus(t, "0", forklxcErr)
 	if err := startWithIdmapRecovery("c1"); err != nil {
 		t.Fatalf("a container that is running and executes commands is up: %v", err)
 	}
 	if n := countCalls(t, logPath, " start c1"); n != 1 {
 		t.Errorf("start attempts = %d, want 1", n)
+	}
+}
+
+func TestIsNetworkDeviceStartFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"device wrapper", errors.New(`Failed to start device "eth0": whatever`), true},
+		{"parent device missing", errors.New(`Failed to start device "eth0": Parent device "incusbr0" doesn't exist`), true},
+		{"dhcpalloc text", errors.New("Error: No available IP could not be found"), true},
+		{"idmap text", errors.New(`Failed to setup device mount "workspace": idmapping abilities are required but aren't supported on system`), false},
+		{"unrelated", errors.New("Failed to run: forklxc: exit status 1"), false},
+	}
+	for _, tt := range tests {
+		if got := IsNetworkDeviceStartFailure(tt.err); got != tt.want {
+			t.Errorf("%s: IsNetworkDeviceStartFailure = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestIsAddressPoolExhausted(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"dhcpalloc text", errors.New(`Failed to start device "eth0": No available IP could not be found`), true},
+		{"parent device missing", errors.New(`Failed to start device "eth0": Parent device "incusbr0" doesn't exist`), false},
+		{"device wrapper", errors.New(`Failed to start device "eth0": whatever`), false},
+		{"unrelated", errors.New("Failed to run: forklxc: exit status 1"), false},
+	}
+	for _, tt := range tests {
+		if got := IsAddressPoolExhausted(tt.err); got != tt.want {
+			t.Errorf("%s: IsAddressPoolExhausted = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// An address failure returns from startWithIdmapRecovery at once: one start
+// call, no settle poll.
+func TestStartWithIdmapRecovery_AddressFailureReturnsAtOnce(t *testing.T) {
+	logPath := fakeStartIncus(t, "1", addressErr)
+	err := startWithIdmapRecovery("c1")
+	if err == nil || !strings.Contains(err.Error(), "No available IP") {
+		t.Fatalf("want the incus address error, got %v", err)
+	}
+	if n := countCalls(t, logPath, " start c1"); n != 1 {
+		t.Errorf("start attempts = %d, want 1", n)
+	}
+	if n := countCalls(t, logPath, " exec c1 -- true"); n != 0 {
+		t.Errorf("settle poll ran %d times, want 0", n)
+	}
+}
+
+// On an address failure the isolation fallback leaves
+// security.idmap.isolated untouched and returns the raw incus error.
+func TestStartWithIsolationFallback_AddressFailureKeepsIsolation(t *testing.T) {
+	logPath := fakeStartIncus(t, "1", addressErr)
+	err := StartWithIsolationFallback("c1")
+	if err == nil || !strings.Contains(err.Error(), "No available IP") {
+		t.Fatalf("want the incus address error, got %v", err)
+	}
+	if n := countCalls(t, logPath, " start c1"); n != 1 {
+		t.Errorf("start attempts = %d, want 1", n)
+	}
+	if n := countCalls(t, logPath, "security.idmap.isolated"); n != 0 {
+		t.Errorf("isolation config touched %d times, want 0", n)
 	}
 }

@@ -50,7 +50,7 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 	var teardown Teardown
 	if !st.skipLaunch {
 		teardown = st.launchTeardown(ctx, true)
-		if err := createAndStartContainer(st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
+		if err := createAndStartContainer(ctx, st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
 			return teardown, err
 		}
 	}

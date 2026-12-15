@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func createWithLimits(t *testing.T, name, cases string, lc *config.LimitsConfig)
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}, LimitsConfig: lc}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
-	err := createAndStartContainer(result, opts, "img", name)
+	err := createAndStartContainer(context.Background(), result, opts, "img", name)
 	b, _ := os.ReadFile(logPath)
 	return string(b), err
 }
