@@ -8,6 +8,8 @@ Tests that:
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_tmux_send_nonexistent_container(coi_binary, cleanup_containers):
     """
@@ -17,7 +19,7 @@ def test_tmux_send_nonexistent_container(coi_binary, cleanup_containers):
     1. Try to use coi tmux send on nonexistent container
     2. Verify error message
     """
-    fake_container = "coi-nonexistent-tmux-test-99999"
+    fake_container = f"{container_prefix()}nonexistent-tmux-test-99999"
 
     # === Phase 1: Try to send command to nonexistent container ===
 

@@ -8,6 +8,8 @@ Tests that:
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_tmux_capture_nonexistent_container(coi_binary, cleanup_containers):
     """
@@ -17,7 +19,7 @@ def test_tmux_capture_nonexistent_container(coi_binary, cleanup_containers):
     1. Try to use coi tmux capture on nonexistent container
     2. Verify error message
     """
-    fake_container = "coi-nonexistent-tmux-test-88888"
+    fake_container = f"{container_prefix()}nonexistent-tmux-test-88888"
 
     # === Phase 1: Try to capture from nonexistent container ===
 

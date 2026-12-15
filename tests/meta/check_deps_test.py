@@ -38,6 +38,8 @@ import time
 
 import pytest
 
+from support.helpers import container_prefix
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MAKEFILE_PATH = os.path.join(REPO_ROOT, "Makefile")
 
@@ -104,14 +106,14 @@ def _push_makefile(container_name):
 
 @pytest.fixture(scope="module")
 def system_deps_container():
-    name = _launch_bare_container("coi-check-deps-system")
+    name = _launch_bare_container(f"{container_prefix()}check-deps-system")
     yield name
     _delete_container(name)
 
 
 @pytest.fixture(scope="module")
 def missing_go_container():
-    name = _launch_bare_container("coi-check-deps-nogo")
+    name = _launch_bare_container(f"{container_prefix()}check-deps-nogo")
     yield name
     _delete_container(name)
 

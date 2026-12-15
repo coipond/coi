@@ -19,6 +19,7 @@ import pytest
 
 from support.helpers import (
     container_config_get,
+    container_prefix,
     create_storage_pool,
     delete_storage_pool,
     incus_status,
@@ -37,7 +38,7 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
     3. The container is still RUNNING and still delete-protected
     """
     pool_name = f"coi-test-protectpool-{os.urandom(4).hex()}"
-    container_name = "coi-test-protected-container-pp"
+    container_name = f"{container_prefix()}protected-container-pp"
 
     ok, err = create_storage_pool(pool_name)
     if not ok:

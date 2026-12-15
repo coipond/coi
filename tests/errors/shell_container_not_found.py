@@ -10,6 +10,8 @@ full ready_timeout wait (~30s). It must instead fail FAST with a clear
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_shell_container_not_found(coi_binary, cleanup_containers, workspace_dir):
     """
@@ -18,7 +20,7 @@ def test_shell_container_not_found(coi_binary, cleanup_containers, workspace_dir
     2. Verify it exits 4 (container not found) quickly (no 30s ready_timeout hang)
     3. Verify the error names the missing container, not "not ready"
     """
-    missing = "coi-does-not-exist-9c1f2a"
+    missing = f"{container_prefix()}does-not-exist-9c1f2a"
 
     result = subprocess.run(
         [

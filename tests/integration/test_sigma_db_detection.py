@@ -20,6 +20,8 @@ import time
 
 import pytest
 
+from support.helpers import container_prefix
+
 # Minimal linux/process_creation rule (level high so it is loaded — see
 # compileSigmaFile, which only keeps high/critical). The distinctive token
 # "coi-sigma-canary-zzz" in CommandLine is what we trigger below.
@@ -40,8 +42,7 @@ level: high
 def _container_name(workspace):
     abs_path = os.path.abspath(workspace)
     h = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    prefix = os.getenv("COI_CONTAINER_PREFIX", "coi-")
-    return f"{prefix}{h}-1"
+    return f"{container_prefix()}{h}-1"
 
 
 def _container_state(name):

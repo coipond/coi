@@ -15,7 +15,6 @@ import time
 from support.helpers import (
     calculate_container_name,
     child_output,
-    get_container_list,
     poweroff_session,
     send_prompt,
     spawn_coi,
@@ -25,6 +24,7 @@ from support.helpers import (
     wait_for_text_in_monitor,
     wait_for_text_on_screen,
     with_live_screen,
+    workspace_containers,
 )
 
 
@@ -162,13 +162,11 @@ def test_resume_does_not_persist_home_files(coi_binary, cleanup_containers, work
     wait_for_specific_container_deletion(container_name2, timeout=90)
 
     # Force cleanup any remaining
-    containers = get_container_list()
-    for c in containers:
-        if c.startswith("coi-test-"):
-            subprocess.run(
-                ["sg", "incus-admin", "-c", f"incus delete --force {c}"],
-                capture_output=True,
-            )
+    for c in workspace_containers(workspace_dir):
+        subprocess.run(
+            ["sg", "incus-admin", "-c", f"incus delete --force {c}"],
+            capture_output=True,
+        )
 
     # Assert file was NOT persisted
     assert file_gone, (

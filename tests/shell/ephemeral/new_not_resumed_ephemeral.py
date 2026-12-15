@@ -15,7 +15,6 @@ from support.helpers import (
     calculate_container_name,
     child_output,
     exit_tool_and_poweroff,
-    get_container_list,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -23,6 +22,7 @@ from support.helpers import (
     wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
+    workspace_containers,
 )
 
 
@@ -95,13 +95,11 @@ def test_new_session_not_resumed(coi_binary, cleanup_containers, workspace_dir):
     wait_for_specific_container_deletion(container_name2, timeout=30)
 
     # Force cleanup any remaining
-    containers = get_container_list()
-    for c in containers:
-        if c.startswith("coi-test-"):
-            subprocess.run(
-                ["sg", "incus-admin", "-c", f"incus delete --force {c}"],
-                capture_output=True,
-            )
+    for c in workspace_containers(workspace_dir):
+        subprocess.run(
+            ["sg", "incus-admin", "-c", f"incus delete --force {c}"],
+            capture_output=True,
+        )
 
     # Assert the unique marker from first session is NOT present
     assert not marker_found, (
