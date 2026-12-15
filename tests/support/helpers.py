@@ -2824,3 +2824,26 @@ stop_idle_wait = "{idle_wait}"
 stop_idle_max_wait = "{idle_max_wait}"
 """
     )
+
+
+# curl flags for the tests that check a container reaches the public internet.
+# They only need proof that an HTTP response came back: a CDN may answer the
+# runner with a challenge page instead of the site, so the body is not checked,
+# and a dropped connection is retried rather than failing the test.
+PUBLIC_CURL_FLAGS = [
+    "-sS",
+    "--retry",
+    "3",
+    "--retry-delay",
+    "2",
+    "--retry-all-errors",
+    "-w",
+    "\nHTTP_STATUS=%{http_code}\n",
+]
+
+
+def assert_public_http_response(output, url="example.com"):
+    """Fail unless output (of curl run with PUBLIC_CURL_FLAGS) holds an HTTP
+    status, i.e. the request got through to a server and back."""
+    match = re.search(r"HTTP_STATUS=([1-5]\d\d)", output)
+    assert match, f"No HTTP response from {url}. Got:\n{output}"

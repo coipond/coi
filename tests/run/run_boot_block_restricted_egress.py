@@ -11,6 +11,8 @@ not left stranding the container's network (#726 follow-up).
 import pathlib
 import subprocess
 
+from support.helpers import PUBLIC_CURL_FLAGS, assert_public_http_response
+
 
 def test_run_boot_block_does_not_strand_egress(coi_binary, cleanup_containers, workspace_dir):
     """Restricted coi run must still reach public internet after the boot block."""
@@ -26,7 +28,7 @@ def test_run_boot_block_does_not_strand_egress(coi_binary, cleanup_containers, w
             workspace_dir,
             "--",
             "curl",
-            "-s",
+            *PUBLIC_CURL_FLAGS,
             "--connect-timeout",
             "10",
             "http://example.com",
@@ -40,4 +42,4 @@ def test_run_boot_block_does_not_strand_egress(coi_binary, cleanup_containers, w
         f"stderr: {result.stderr}"
     )
     combined = result.stdout + result.stderr
-    assert "Example Domain" in combined, f"Expected example.com HTML. Got:\n{combined}"
+    assert_public_http_response(combined)

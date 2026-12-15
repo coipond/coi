@@ -12,7 +12,7 @@ Network isolation is implemented using nft rules.
 import pathlib
 import subprocess
 
-from support.helpers import wait_for_firewall_rules
+from support.helpers import PUBLIC_CURL_FLAGS, assert_public_http_response, wait_for_firewall_rules
 
 
 def test_restricted_allows_internet(coi_binary, workspace_dir, cleanup_containers):
@@ -71,19 +71,19 @@ def test_restricted_allows_internet(coi_binary, workspace_dir, cleanup_container
             container_name,
             "--",
             "curl",
-            "-s",
+            *PUBLIC_CURL_FLAGS,
             "--connect-timeout",
             "10",
             "http://example.com",
         ],
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
     )
 
     assert result.returncode == 0, f"Should be able to reach example.com. stderr: {result.stderr}"
     # Note: coi container exec outputs to stderr, not stdout
-    assert "Example Domain" in result.stderr, "Should receive example.com HTML content"
+    assert_public_http_response(result.stderr)
 
     # Test 2: Curl registry.npmjs.org (should work)
     result = subprocess.run(

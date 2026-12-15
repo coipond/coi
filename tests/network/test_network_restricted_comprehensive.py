@@ -11,6 +11,8 @@ import os
 import subprocess
 import tempfile
 
+from support.helpers import PUBLIC_CURL_FLAGS, assert_public_http_response
+
 
 def test_restricted_allows_public_internet(coi_binary, workspace_dir, cleanup_containers):
     """
@@ -66,20 +68,18 @@ mode = "restricted"
                 container_name,
                 "--",
                 "curl",
-                "-s",
+                *PUBLIC_CURL_FLAGS,
                 "-m",
                 "10",
                 "http://example.com",
             ],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=60,
         )
 
         assert result.returncode == 0, f"Failed to reach example.com: {result.stderr}"
-        assert "Example Domain" in result.stderr, (
-            f"Unexpected response from example.com: {result.stderr}"
-        )
+        assert_public_http_response(result.stderr)
 
         # Test: curl api.github.com (HTTPS)
         result = subprocess.run(
@@ -91,14 +91,14 @@ mode = "restricted"
                 "--",
                 "curl",
                 "-I",
-                "-s",
+                *PUBLIC_CURL_FLAGS,
                 "-m",
                 "10",
                 "https://api.github.com",
             ],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=60,
         )
 
         assert result.returncode == 0, f"Failed to reach api.github.com: {result.stderr}"

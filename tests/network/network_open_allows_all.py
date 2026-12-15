@@ -10,7 +10,7 @@ Tests that:
 import subprocess
 from pathlib import Path
 
-from support.helpers import wait_for_firewall_rules
+from support.helpers import PUBLIC_CURL_FLAGS, assert_public_http_response, wait_for_firewall_rules
 
 
 def test_open_mode_allows_all(coi_binary, workspace_dir, cleanup_containers):
@@ -71,19 +71,19 @@ mode = "open"
             container_name,
             "--",
             "curl",
-            "-s",
+            *PUBLIC_CURL_FLAGS,
             "--connect-timeout",
             "10",
             "http://example.com",
         ],
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
     )
 
     assert result.returncode == 0, f"Should be able to reach example.com. stderr: {result.stderr}"
     # Note: coi container exec outputs to stderr, not stdout
-    assert "Example Domain" in result.stderr, "Should receive example.com HTML content"
+    assert_public_http_response(result.stderr)
 
     # Test 2: Private networks should NOT be blocked by ACL
     # Note: They may still fail if no device exists at that IP, but it won't be blocked by ACL

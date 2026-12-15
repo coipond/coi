@@ -9,7 +9,7 @@ Tests that:
 
 import subprocess
 
-from support.helpers import wait_for_firewall_rules
+from support.helpers import PUBLIC_CURL_FLAGS, assert_public_http_response, wait_for_firewall_rules
 
 
 def test_open_allows_local_gateway(coi_binary, workspace_dir, cleanup_containers):
@@ -76,19 +76,19 @@ def test_open_allows_local_gateway(coi_binary, workspace_dir, cleanup_containers
             container_name,
             "--",
             "curl",
-            "-s",
+            *PUBLIC_CURL_FLAGS,
             "--connect-timeout",
             "5",
             "http://example.com",
         ],
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=60,
     )
 
     assert result.returncode == 0, f"Should be able to reach internet. stderr: {result.stderr}"
     # Note: coi container exec outputs to stderr, not stdout
-    assert "Example Domain" in result.stderr, "Should receive example.com content"
+    assert_public_http_response(result.stderr)
 
     # Discover the gateway IP from inside the container
     result = subprocess.run(
