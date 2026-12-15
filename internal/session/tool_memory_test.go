@@ -437,3 +437,9 @@ func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (m *memoryManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return m.ExecCommand(script, opts)
+}

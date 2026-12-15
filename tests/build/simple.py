@@ -12,6 +12,8 @@ import time
 
 import pytest
 
+from support.helpers import container_prefix
+
 
 def test_build_custom_simple(coi_binary, tmp_path):
     """Test building a custom image with a simple script via profile."""
@@ -61,7 +63,7 @@ echo "Custom build completed" > /tmp/build_marker.txt
     assert result.returncode == 0, "Custom image should exist"
 
     # Launch container from custom image to verify
-    container_name = "coi-test-custom-verify"
+    container_name = f"{container_prefix()}custom-verify"
     result = subprocess.run(
         [coi_binary, "container", "launch", image_name, container_name],
         capture_output=True,

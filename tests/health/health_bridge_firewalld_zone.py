@@ -18,7 +18,7 @@ firewalld presence is required.
 import json
 import subprocess
 
-from support.helpers import sudo_ok
+from support.helpers import sudo_ok, sudo_run
 
 
 def get_bridge_name():
@@ -43,12 +43,7 @@ def get_bridge_name():
 def bridge_has_forward_rules(bridge_name):
     """Check if coi-bridge-forward iptables FORWARD rules exist for the bridge."""
     try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-S", "FORWARD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        result = sudo_run("iptables", "-S", "FORWARD", check=False, timeout=10)
         if result.returncode != 0:
             return False
         return "coi-bridge-forward" in result.stdout and bridge_name in result.stdout

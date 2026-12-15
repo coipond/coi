@@ -799,7 +799,7 @@ type ToolConfig struct {
 	AutoContext     *bool            `toml:"auto_context"`      // Auto-inject sandbox context into tool's native system (default: true)
 	ContextJSON     *bool            `toml:"context_json"`      // Write ~/SANDBOX_CONTEXT.json for programmatic consumers (default: true)
 	ContextJSONFile string           `toml:"context_json_file"` // Path to custom context .json file (supports ~ expansion; overrides the generated JSON; trusted scope only)
-	PreLaunch       []string         `toml:"pre_launch"`        // Shell commands run in the container before the tool starts in coi shell (e.g. "claude update"); trusted scope only
+	PreLaunch       []string         `toml:"pre_launch"`        // Shell commands run in the container before the tool starts in coi shell (e.g. "npm install"); trusted scope only
 	Memory          ToolMemory       `toml:"memory"`            // Tool memory in a reused persistent container: "keep" (default) or "fresh"
 	Skills          []string         `toml:"skills"`            // Host skill folders (each holding a SKILL.md; supports ~ expansion) copied into the tool's skills dir at launch; trusted scope only
 	Claude          ClaudeToolConfig `toml:"claude"`            // Claude-specific settings
