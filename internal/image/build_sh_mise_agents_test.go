@@ -178,6 +178,21 @@ func TestInstallMiseAgents_NoMiseAgentsNoInstall(t *testing.T) {
 	}
 }
 
+// Claude Code's managed setting is written when claude is selected, and only
+// then.
+func TestInstallMiseAgents_ClaudeUpdaterOffOnlyWithClaude(t *testing.T) {
+	for agents, want := range map[string]bool{"claude": true, "goose": false} {
+		res := runMiseAgents(t, agents)
+		if res.err != nil {
+			t.Fatalf("install_selected_agents %s failed: %v\n%s", agents, res.err, res.out)
+		}
+		_, err := os.Stat(filepath.Join(res.root, "etc", "claude-code", "managed-settings.d", "coi.json"))
+		if got := err == nil; got != want {
+			t.Errorf("agents %s: managed-settings.d/coi.json written = %v, want %v", agents, got, want)
+		}
+	}
+}
+
 // A mise install that keeps failing fails the build after 3 attempts and
 // links nothing.
 func TestInstallMiseAgents_FailsAfterThreeAttempts(t *testing.T) {
