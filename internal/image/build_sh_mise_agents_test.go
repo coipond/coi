@@ -14,14 +14,14 @@ import (
 // miseAgentsRun is one run of the REAL install_selected_agents with the mise
 // agent installers from build.sh.
 type miseAgentsRun struct {
-	root    string // holds usr/local/bin and etc/goose
+	root    string // holds usr/local/bin, etc/goose and etc/claude-code
 	miseLog []string
 	out     string
 	err     error
 }
 
 // runMiseAgents runs install_selected_agents from build.sh for agents, with
-// /usr/local/bin and /etc/goose moved into a temp root, su running the command
+// /usr/local/bin, /etc/goose and /etc/claude-code moved into a temp root, su running the command
 // with $ROOT/shims ahead of PATH (the image's `mise activate` puts the default
 // data dir's shims ahead of /usr/local/bin), and a fake mise on PATH. The fake
 // fails `mise install` while $FAIL_INSTALL is set; an install into the default
@@ -79,8 +79,8 @@ install_opencode2() { :; }
 install_pi() { :; }
 eval "$(grep -E '^[A-Z0-9_]+_VERSION=' "$1")"
 for fn in install_selected_agents install_claude_cli install_opencode install_codex \
-    install_omp install_goose install_mise_agents check_codex_resume_grammar configure_goose; do
-    source <(sed -n "/^$fn()/,/^}/p" "$1" | sed "s#/usr/local/bin#$ROOT/usr/local/bin#g; s#/etc/goose#$ROOT/etc/goose#g")
+    install_omp install_goose install_mise_agents check_codex_resume_grammar configure_goose configure_claude; do
+    source <(sed -n "/^$fn()/,/^}/p" "$1" | sed "s#/usr/local/bin#$ROOT/usr/local/bin#g; s#/etc/goose#$ROOT/etc/goose#g; s#/etc/claude-code#$ROOT/etc/claude-code#g")
 done
 install_selected_agents
 `
@@ -120,8 +120,9 @@ func buildShVersion(t *testing.T, name string) string {
 
 // All selected mise agents go through one `mise install --raw` call at their
 // pinned versions; --raw keeps the checksum lines in a non-TTY build log.
-// Each command is linked into /usr/local/bin, and mise's download cache is
-// cleared so the image does not keep the tarballs.
+// Each command is linked into /usr/local/bin, Claude Code's auto-updater is
+// turned off so it cannot replace the pinned claude, and mise's download cache
+// is cleared so the image does not keep the tarballs.
 func TestInstallMiseAgents_OneInstallCallWithPins(t *testing.T) {
 	res := runMiseAgents(t, "claude,opencode2,pi,opencode,codex,omp,goose")
 	if res.err != nil {
@@ -157,6 +158,13 @@ func TestInstallMiseAgents_OneInstallCallWithPins(t *testing.T) {
 	if string(cfg) != "GOOSE_TELEMETRY_ENABLED: false\nGOOSE_DISABLE_KEYRING: true\n" {
 		t.Errorf("/etc/goose/config.yaml = %q", cfg)
 	}
+	policy, err := os.ReadFile(filepath.Join(res.root, "etc", "claude-code", "managed-settings.d", "coi.json"))
+	if err != nil {
+		t.Fatalf("Claude Code's managed-settings.d/coi.json not written: %v", err)
+	}
+	if string(policy) != `{"env": {"DISABLE_AUTOUPDATER": "1"}}`+"\n" {
+		t.Errorf("managed-settings.d/coi.json = %q, want the auto-updater off", policy)
+	}
 }
 
 // Agents not installed with mise run no mise command at all.
@@ -188,6 +196,9 @@ func TestInstallMiseAgents_FailsAfterThreeAttempts(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(res.root, "etc", "goose")); err == nil {
 		t.Error("/etc/goose was written despite the failed install")
+	}
+	if _, err := os.Stat(filepath.Join(res.root, "etc", "claude-code")); err == nil {
+		t.Error("/etc/claude-code was written despite the failed install")
 	}
 }
 
