@@ -116,7 +116,16 @@ def append_sudoers_line(container_name):
     )
 
 
-def _read_audit_records(log_paths):
+def audit_log_path(container_name, nft=False, home=None):
+    """Path of coi's audit log for container: <home>/.coi/audit/<container>.jsonl,
+    or the nft monitor's <container>-nft.jsonl with nft. home overrides the real
+    home for tests that run coi with HOME pointed at a temp dir."""
+    base = Path(home) if home is not None else Path.home()
+    suffix = "-nft" if nft else ""
+    return base / ".coi" / "audit" / f"{container_name}{suffix}.jsonl"
+
+
+def read_audit_records(log_paths):
     """Every JSON-object record of the audit logs at log_paths, in file order.
     A missing log yields nothing; blank lines, lines that are not JSON and JSON
     that is not an object are skipped."""
@@ -138,22 +147,21 @@ def _read_audit_records(log_paths):
 def get_threat_events(container_name, nft=False):
     """Get threat events from audit log. With nft, also from the nft monitor's
     log (<container>-nft.jsonl), which sees a packet the firewall rejects."""
-    audit_dir = Path.home() / ".coi" / "audit"
-    log_paths = [audit_dir / f"{container_name}.jsonl"]
+    log_paths = [audit_log_path(container_name)]
     if nft:
-        log_paths.append(audit_dir / f"{container_name}-nft.jsonl")
+        log_paths.append(audit_log_path(container_name, nft=True))
     return _read_threat_events(log_paths)
 
 
 def get_nft_threat_events(container_name):
     """Get threat events from the nft monitor's log (<container>-nft.jsonl) only."""
-    return _read_threat_events([Path.home() / ".coi" / "audit" / f"{container_name}-nft.jsonl"])
+    return _read_threat_events([audit_log_path(container_name, nft=True)])
 
 
 def get_policy_records(container_name):
     """Get coi's policy decision records (category "policy") from the audit log."""
-    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    return [r for r in _read_audit_records([log_path]) if r.get("category") == "policy"]
+    log_path = audit_log_path(container_name)
+    return [r for r in read_audit_records([log_path]) if r.get("category") == "policy"]
 
 
 def find_policy_record(records, point, action, resource=None):
@@ -175,7 +183,7 @@ def _read_threat_events(log_paths):
     share a threat event's shape but are decisions, not threats."""
     return [
         event
-        for event in _read_audit_records(log_paths)
+        for event in read_audit_records(log_paths)
         if "level" in event and event.get("category") != "policy"
     ]
 
@@ -564,8 +572,8 @@ def monitor_snapshots(container_name):
     """The monitor snapshot records of the container's audit log, in order.
     A snapshot is a record with a "processes" key; threat events and policy
     records have none."""
-    log_path = Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
-    return [s for s in _read_audit_records([log_path]) if "processes" in s]
+    log_path = audit_log_path(container_name)
+    return [s for s in read_audit_records([log_path]) if "processes" in s]
 
 
 def disk_space_snapshots(container_name):
