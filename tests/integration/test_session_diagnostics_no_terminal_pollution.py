@@ -49,10 +49,13 @@ def _raw_terminal(child):
 def _shutdown(child):
     if child is None:
         return
-    try:
-        exit_tool_and_poweroff(child)
-    except Exception:
-        pass
+    if child.isalive():
+        # A dead child cannot answer the bash-ready probe: powering off would
+        # wait out its 30 s deadline (the runtime-limit test ends the session).
+        try:
+            exit_tool_and_poweroff(child)
+        except Exception:
+            pass
     try:
         child.close(force=True)
     except Exception:
