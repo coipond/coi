@@ -34,17 +34,37 @@ type ImmutableManifest struct {
 }
 
 // ApplyImmutable sets FS_IMMUTABLE_FL on each protected path (host-side).
-// For directories, applies recursively. Writes a manifest for crash recovery.
-// Returns the list of paths that were made immutable (empty if degraded).
-// On non-Linux platforms, returns nil silently (immutable is Linux-only).
+// For directories, applies recursively. Without CAP_LINUX_IMMUTABLE it warns
+// and returns nil before any per-path work. It saves the crash-recovery
+// manifest once, before setting any bit, listing every path the call will
+// set: a failed save sets nothing, and a crash mid-loop still leaves every
+// possibly-set path for RemoveImmutable to clear. Returns the list of paths
+// that were made immutable (empty if degraded). On non-Linux platforms,
+// returns nil silently.
 func ApplyImmutable(workspacePath string, protectedPaths []string, containerName string, logger func(string)) []string {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
 
-	var applied []string
-	dirs := realDirs{}
+	// Without CAP_LINUX_IMMUTABLE no set can succeed, so bail before the
+	// per-path checks and the manifest write: a host without the capability
+	// pays one /proc read per start and leaves nothing to clean up.
+	if !processHasImmutableCapability() {
+		logImmutableUnavailable(logger, "CAP_LINUX_IMMUTABLE not held")
+		return nil
+	}
 
+	// Collect the paths to set first, so the manifest can list all of them in
+	// one write before any bit is set. The checks are the same ones the set loop
+	// would do; running them up front keeps the manifest a single write instead
+	// of one per path.
+	dirs := realDirs{}
+	type target struct {
+		relPath  string
+		hostPath string
+		isDir    bool
+	}
+	var targets []target
 	for _, relPath := range protectedPaths {
 		if err := validateRelPath(relPath); err != nil {
 			logger(fmt.Sprintf("Warning: Skipping invalid protected path %q: %v", relPath, err))
@@ -69,57 +89,120 @@ func ApplyImmutable(workspacePath string, protectedPaths []string, containerName
 			continue
 		}
 
-		if info.IsDir() {
-			err = setImmutableRecursive(hostPath)
+		targets = append(targets, target{relPath, hostPath, info.IsDir()})
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	// Save the manifest before setting any bit. If the manifest dir is
+	// unusable, nothing is set, so a failed save never strands an immutable
+	// path.
+	paths := make([]string, len(targets))
+	for i, t := range targets {
+		paths[i] = t.relPath
+	}
+	if err := saveManifestForApplied(paths, workspacePath, containerName); err != nil {
+		logger(fmt.Sprintf("Warning: Cannot save immutable lock manifest, so protected paths get no immutable attribute: %v", err))
+		logger("  Protected paths rely on read-only bind mounts only (bypassable with root in container).")
+		return nil
+	}
+
+	// kept lists the paths the manifest must keep: the ones whose bit was set,
+	// plus the ones whose set failed in a way that could have left a partial
+	// bit (a directory can be partly set). applied lists only the paths that
+	// were actually set, and is the return value.
+	var kept, applied []string
+	for _, t := range targets {
+		var err error
+		if t.isDir {
+			err = setImmutableRecursive(t.hostPath)
 		} else {
-			err = setImmutable(hostPath)
+			err = setImmutable(t.hostPath)
 		}
 
 		if err != nil {
 			// Graceful degradation: missing capability or unsupported filesystem
 			if isImmutableUnsupported(err) {
-				logger(fmt.Sprintf("Warning: Cannot set immutable attribute on protected paths: %v", err))
-				logger("  Protected paths rely on read-only bind mounts only (bypassable with root in container).")
-				logger("  To enable host-side immutable protection, run:")
-				if exe, exeErr := os.Executable(); exeErr == nil {
-					if resolved, linkErr := filepath.EvalSymlinks(exe); linkErr == nil {
-						exe = resolved
+				logImmutableUnavailable(logger, err.Error())
+				// This path and the rest get no bit, so rewrite the manifest to
+				// the kept paths. Earlier kept paths may still hold their bits.
+				if len(kept) > 0 {
+					if err := saveManifestForApplied(kept, workspacePath, containerName); err != nil {
+						logger(fmt.Sprintf("Warning: Failed to update immutable lock manifest: %v", err))
 					}
-					logger(fmt.Sprintf("    sudo setcap cap_linux_immutable=ep %s", exe))
 				} else {
-					logger("    sudo setcap cap_linux_immutable=ep /path/to/coi")
-				}
-				// Save manifest for any paths already applied before this failure
-				if len(applied) > 0 {
-					saveManifestForApplied(applied, workspacePath, containerName, logger)
+					removeImmutableManifest(containerName)
 				}
 				return nil
 			}
-			logger(fmt.Sprintf("Warning: Failed to set immutable on %s: %v", relPath, err))
+			logger(fmt.Sprintf("Warning: Failed to set immutable on %s: %v", t.relPath, err))
+			// A directory can be partly set, so keep it listed for cleanup,
+			// but do not report it as applied.
+			kept = append(kept, t.relPath)
 			continue
 		}
 
-		applied = append(applied, relPath)
-	}
-
-	// Save manifest for crash recovery
-	if len(applied) > 0 {
-		saveManifestForApplied(applied, workspacePath, containerName, logger)
+		kept = append(kept, t.relPath)
+		applied = append(applied, t.relPath)
 	}
 
 	return applied
 }
 
-// saveManifestForApplied persists a manifest for the given applied paths.
-func saveManifestForApplied(applied []string, workspacePath, containerName string, logger func(string)) {
+// saveManifestForApplied persists a manifest listing the given paths.
+func saveManifestForApplied(paths []string, workspacePath, containerName string) error {
 	manifest := &ImmutableManifest{
 		ContainerName: containerName,
 		Workspace:     workspacePath,
-		Paths:         applied,
+		Paths:         paths,
 		AppliedAt:     time.Now().Format(time.RFC3339),
 	}
-	if err := saveImmutableManifest(manifest); err != nil {
-		logger(fmt.Sprintf("Warning: Failed to save immutable manifest: %v", err))
+	return saveImmutableManifest(manifest)
+}
+
+// processHasImmutableCapability reports whether the process holds
+// CAP_LINUX_IMMUTABLE, which FS_IOC_SETFLAGS needs for every set. It is a
+// variable so tests can force either side of the check.
+var processHasImmutableCapability = defaultProcessHasImmutableCapability
+
+// defaultProcessHasImmutableCapability reads the same CapEff bit as the
+// health check (health imports session, so the parse cannot be shared).
+// An unreadable or unparseable status reports capable: the set loop then
+// meets the real error and degrades there.
+func defaultProcessHasImmutableCapability() bool {
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "CapEff:") {
+			continue
+		}
+		var capEff uint64
+		if _, err := fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "CapEff:")), "%x", &capEff); err != nil {
+			return true
+		}
+		const capLinuxImmutable = uint64(1) << 9 // CAP_LINUX_IMMUTABLE is bit 9
+		return capEff&capLinuxImmutable != 0
+	}
+	return true
+}
+
+// logImmutableUnavailable logs the degradation warning and the setcap fix.
+// reason names why no bit could be set: the missing capability, or the ioctl
+// error that stopped the set loop.
+func logImmutableUnavailable(logger func(string), reason string) {
+	logger(fmt.Sprintf("Warning: Cannot set immutable attribute on protected paths: %s", reason))
+	logger("  Protected paths rely on read-only bind mounts only (bypassable with root in container).")
+	logger("  To enable host-side immutable protection, run:")
+	if exe, exeErr := os.Executable(); exeErr == nil {
+		if resolved, linkErr := filepath.EvalSymlinks(exe); linkErr == nil {
+			exe = resolved
+		}
+		logger(fmt.Sprintf("    sudo setcap cap_linux_immutable=ep %s", exe))
+	} else {
+		logger("    sudo setcap cap_linux_immutable=ep /path/to/coi")
 	}
 }
 

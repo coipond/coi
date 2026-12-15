@@ -15,6 +15,10 @@
 
 - [Change] **Slot lookup asks Incus only for this identity's instances** — finding a free or reusable slot listed every instance on the host and kept this workspace's names in Go; the `incus list` call now carries a name filter, so containers of other workspaces no longer slow it down.
 
+### Bug Fixes
+
+- [Bug Fix] **A failed immutable-lock manifest save no longer leaves protected paths immutable** — coi set the host-side immutable attribute and then saved the manifest that `coi clean` and session cleanup use to clear it; when the save failed, the paths stayed immutable until `sudo chattr -R -i`. coi now saves the manifest first and sets no attribute when it cannot.
+
 ## 0.20.0 (2026-12-14)
 
 ### Features
