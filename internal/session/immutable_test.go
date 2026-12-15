@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -278,6 +279,350 @@ func TestApplyAndRemoveImmutableRoundTrip(t *testing.T) {
 	// Verify manifest removed
 	if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
 		t.Error("manifest should be removed after RemoveImmutable")
+	}
+}
+
+// hasImmutableFlag reports whether path currently has FS_IMMUTABLE_FL set.
+func hasImmutableFlag(t *testing.T, path string) bool {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer f.Close()
+	flags, err := ioctlGetFlags(f)
+	if err != nil {
+		t.Fatalf("ioctlGetFlags %s: %v", path, err)
+	}
+	return flags&fsImmutableFL != 0
+}
+
+// TestApplyImmutableUnsavableManifestSetsNoBit checks that when the manifest
+// cannot be saved, no protected path is left immutable: the manifest dir is
+// below a regular file, so MkdirAll fails ENOTDIR even as root.
+func TestApplyImmutableUnsavableManifestSetsNoBit(t *testing.T) {
+	skipUnlessImmutableCapable(t)
+
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	immutableManifestDir = func() (string, error) {
+		return filepath.Join(blocker, "locks"), nil
+	}
+
+	workspace := t.TempDir()
+	hooks := filepath.Join(workspace, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	preCommit := filepath.Join(hooks, "pre-commit")
+	if err := os.WriteFile(preCommit, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitConfig := filepath.Join(workspace, ".git", "config")
+	if err := os.WriteFile(gitConfig, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = clearImmutableRecursive(hooks)
+		_ = clearImmutable(gitConfig)
+	})
+
+	var logs []string
+	logger := func(msg string) { logs = append(logs, msg) }
+
+	applied := ApplyImmutable(workspace, []string{".git/hooks", ".git/config"}, "unsavable-test", logger)
+	if len(applied) != 0 {
+		t.Errorf("applied = %v; want none", applied)
+	}
+
+	var warned bool
+	for _, log := range logs {
+		if strings.Contains(log, "Cannot save immutable lock manifest") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no save-failure warning in logs: %q", logs)
+	}
+
+	for _, p := range []string{hooks, preCommit, gitConfig} {
+		if hasImmutableFlag(t, p) {
+			t.Errorf("%s left immutable after a failed manifest save", p)
+		}
+	}
+	if err := os.WriteFile(preCommit, []byte("modified\n"), 0o755); err != nil {
+		t.Errorf("pre-commit should stay writable: %v", err)
+	}
+}
+
+// TestApplyImmutableSavesManifestOnceForAllPaths checks the manifest is written
+// once for the whole call, not once per protected path: the save cost must not
+// grow with the number of paths.
+func TestApplyImmutableSavesManifestOnceForAllPaths(t *testing.T) {
+	skipUnlessImmutableCapable(t)
+
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+
+	dir := t.TempDir()
+	var saves int
+	immutableManifestDir = func() (string, error) {
+		saves++
+		return dir, nil
+	}
+
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for i := 0; i < 10; i++ {
+		rel := filepath.Join(".git", fmt.Sprintf("f%d", i))
+		if err := os.WriteFile(filepath.Join(workspace, rel), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, rel)
+	}
+	t.Cleanup(func() {
+		for _, rel := range paths {
+			_ = clearImmutable(filepath.Join(workspace, rel))
+		}
+	})
+
+	applied := ApplyImmutable(workspace, paths, "count-test", func(string) {})
+	if len(applied) != len(paths) {
+		t.Fatalf("applied = %d, want %d", len(applied), len(paths))
+	}
+	if saves >= len(paths) {
+		t.Errorf("manifest saved %d times for %d paths; want a constant, not one per path", saves, len(paths))
+	}
+}
+
+// skipIfImmutableCapable skips the test when immutable sets succeed, because
+// these tests need a set to fail: no CAP_LINUX_IMMUTABLE, or a filesystem
+// that rejects the attribute.
+func skipIfImmutableCapable(t *testing.T) {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "cap-probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := setImmutable(probe); err == nil {
+		_ = clearImmutable(probe)
+		t.Skip("CAP_LINUX_IMMUTABLE is available; this test needs immutable sets to fail")
+	}
+}
+
+// makeSocket creates a unix socket file at path and keeps the listener open
+// until the test ends (closing it would unlink the file). Opening a socket
+// file fails with ENXIO, which makes setImmutable fail with a generic (not
+// capability- or filesystem-related) error on any host.
+func makeSocket(t *testing.T, path string) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Skipf("cannot create unix socket: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+}
+
+// TestApplyImmutableFailedSetNotReported checks that a path whose set failed
+// with a generic error is not reported as applied, but stays listed in the
+// manifest: a failed set can leave a partial bit (a partly set directory),
+// so RemoveImmutable must still see the path. Needs the capability: without
+// it ApplyImmutable returns at the capability check before the manifest is
+// written.
+func TestApplyImmutableFailedSetNotReported(t *testing.T) {
+	skipUnlessImmutableCapable(t)
+
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+	t.Cleanup(func() { removeImmutableManifest("failed-set-test") })
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeSocket(t, filepath.Join(gitDir, "sock"))
+
+	applied := ApplyImmutable(workspace, []string{".git/sock"}, "failed-set-test", func(string) {})
+	for _, p := range applied {
+		if p == ".git/sock" {
+			t.Errorf("failed path reported as applied: %v; want none", applied)
+		}
+	}
+
+	manifest := loadImmutableManifest("failed-set-test")
+	if manifest == nil {
+		t.Fatal("manifest missing; a failed set may have left a partial bit, so the path must stay listed")
+	}
+	if len(manifest.Paths) != 1 || manifest.Paths[0] != ".git/sock" {
+		t.Errorf("manifest paths = %v; want [.git/sock]", manifest.Paths)
+	}
+}
+
+// TestApplyImmutableUnsupportedSetLeavesNoManifest forces the capability
+// check to report capable in an environment where sets fail (no
+// CAP_LINUX_IMMUTABLE, or a filesystem that rejects the attribute): the
+// manifest saved before the set loop must be removed again when no bit could
+// be set, so no stale recovery record is left behind.
+func TestApplyImmutableUnsupportedSetLeavesNoManifest(t *testing.T) {
+	skipIfImmutableCapable(t)
+
+	origCap := processHasImmutableCapability
+	processHasImmutableCapability = func() bool { return true }
+	t.Cleanup(func() { processHasImmutableCapability = origCap })
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	applied := ApplyImmutable(workspace, []string{".git/config"}, "eperm-test", func(string) {})
+	if len(applied) != 0 {
+		t.Errorf("applied = %v; want none", applied)
+	}
+	if _, err := os.Stat(filepath.Join(manifestTmp, "eperm-test.json")); !os.IsNotExist(err) {
+		t.Error("manifest left behind although no bit was set")
+	}
+}
+
+// TestApplyImmutableUnsupportedAfterPartialFailure forces the capability
+// check to report capable in an environment where sets fail: the socket set
+// fails generically (the path may hold a partial bit and must stay listed),
+// the next set fails as unsupported and stops the loop, and the manifest is
+// rewritten to exactly the kept path. With the capability on a filesystem
+// that accepts sets the unsupported stop needs two filesystems in one
+// workspace, which a test cannot build; forcing the seam reproduces the
+// branch where the set fails.
+func TestApplyImmutableUnsupportedAfterPartialFailure(t *testing.T) {
+	skipIfImmutableCapable(t)
+
+	origCap := processHasImmutableCapability
+	processHasImmutableCapability = func() bool { return true }
+	t.Cleanup(func() { processHasImmutableCapability = origCap })
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifestTmp := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifestTmp, nil }
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeSocket(t, filepath.Join(gitDir, "sock"))
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	applied := ApplyImmutable(workspace, []string{".git/sock", ".git/config"}, "partial-test", func(string) {})
+	if len(applied) != 0 {
+		t.Errorf("applied = %v; want none", applied)
+	}
+
+	manifest := loadImmutableManifest("partial-test")
+	if manifest == nil {
+		t.Fatal("manifest missing; the failed socket path may hold a partial bit and must stay listed")
+	}
+	if len(manifest.Paths) != 1 || manifest.Paths[0] != ".git/sock" {
+		t.Errorf("manifest paths = %v; want [.git/sock]", manifest.Paths)
+	}
+}
+
+// TestApplyImmutableNoCapabilityBailsEarly forces the capability check to
+// report no capability and checks ApplyImmutable returns before any per-path
+// work: no manifest write is even attempted, so a host without
+// CAP_LINUX_IMMUTABLE does constant work per start regardless of the number
+// of protected paths.
+func TestApplyImmutableNoCapabilityBailsEarly(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("immutable is Linux-only")
+	}
+
+	origCap := processHasImmutableCapability
+	origDir := immutableManifestDir
+	t.Cleanup(func() {
+		processHasImmutableCapability = origCap
+		immutableManifestDir = origDir
+	})
+	processHasImmutableCapability = func() bool { return false }
+	manifestTmp := t.TempDir()
+	var dirLookups int
+	immutableManifestDir = func() (string, error) {
+		dirLookups++
+		return manifestTmp, nil
+	}
+
+	workspace := t.TempDir()
+	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	applied := ApplyImmutable(workspace, []string{".git/config"}, "nocap-test", func(msg string) { logs = append(logs, msg) })
+	if len(applied) != 0 {
+		t.Errorf("applied = %v; want none", applied)
+	}
+	if dirLookups != 0 {
+		t.Errorf("manifest dir looked up %d times; without the capability ApplyImmutable must return before any manifest write", dirLookups)
+	}
+	var warned bool
+	for _, log := range logs {
+		if strings.Contains(log, "Cannot set immutable attribute on protected paths") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no setcap warning in logs: %q", logs)
+	}
+}
+
+// TestProcessHasImmutableCapability checks the CapEff read against a parse
+// of /proc/self/status made in the test, independent of the code under test.
+func TestProcessHasImmutableCapability(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("immutable is Linux-only")
+	}
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Skip("cannot read /proc/self/status")
+	}
+	var capEff uint64
+	var found bool
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "CapEff:") {
+			if _, err := fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(line, "CapEff:")), "%x", &capEff); err != nil {
+				t.Skip("cannot parse CapEff")
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Skip("no CapEff line")
+	}
+	if got, want := processHasImmutableCapability(), capEff&(1<<9) != 0; got != want {
+		t.Errorf("processHasImmutableCapability = %v; CapEff 0x%x says %v", got, capEff, want)
 	}
 }
 
@@ -633,11 +978,13 @@ func TestImmutableOptOut(t *testing.T) {
 
 // TestApplyImmutableSkipsSymlinkedParent verifies that a path below a
 // symlinked dir is skipped with a warning before any ioctl, and a path below a
-// missing dir is skipped silently.
+// missing dir is skipped silently. Needs the capability: without it
+// ApplyImmutable returns at the capability check before these checks run.
 func TestApplyImmutableSkipsSymlinkedParent(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("immutable is Linux-only")
 	}
+	skipUnlessImmutableCapable(t)
 	ws := t.TempDir()
 	outside := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o755); err != nil {

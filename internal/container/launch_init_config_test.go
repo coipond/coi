@@ -41,7 +41,7 @@ func TestInitAndConfigureContainer_CreationHook(t *testing.T) {
 	prev := OnContainerCreated
 	OnContainerCreated = func(name, alias string) { got = append(got, name+" "+alias) }
 	t.Cleanup(func() { OnContainerCreated = prev })
-	if err := initAndConfigureContainer("img", "hook-1", "", true, nil, DefaultHardeningPolicy(), nil); err != nil {
+	if err := initAndConfigureContainer("img", "hook-1", "", true, nil, DefaultHardeningPolicy(), initOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0] != "hook-1 img" {
@@ -62,7 +62,7 @@ func TestInitAndConfigureContainer_SetsManagedAndInitConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.Remove(logPath)
-			if err := initAndConfigureContainer("img", "lic-1", "", true, nil, DefaultHardeningPolicy(), tc.initConfig); err != nil {
+			if err := initAndConfigureContainer("img", "lic-1", "", true, nil, DefaultHardeningPolicy(), initOptions{config: tc.initConfig}); err != nil {
 				t.Fatal(err)
 			}
 			if got := initCalls(t, logPath); len(got) != 1 || got[0] != tc.want {
@@ -76,7 +76,7 @@ func TestInitAndConfigureContainer_SetsManagedAndInitConfig(t *testing.T) {
 // no `config set` runs before preStart.
 func TestInitAndConfigureContainer_SettingsAtInit(t *testing.T) {
 	logPath := fakeIncusScript(t, "exit 0")
-	if err := initAndConfigureContainer("img", "c1", "pool1", true, nil, HardeningPolicy{}, nil); err != nil {
+	if err := initAndConfigureContainer("img", "c1", "pool1", true, nil, HardeningPolicy{}, initOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got := incusCalls(t, logPath)
@@ -121,12 +121,68 @@ func TestLaunchContainer_RecreateKeepsInitConfig(t *testing.T) {
 	failed := filepath.Join(t.TempDir(), "failed")
 	logPath := fakeIncusScript(t, "case \"$*\" in\n  *\"start rli-1\"*) [ -f "+failed+" ] && exit 0; touch "+failed+"; exit 1 ;;\nesac\nexit 0")
 
-	if err := launchContainer("img", "rli-1", "", true, nil, DefaultHardeningPolicy(), []string{"user.coi.workspace=/home/u/proj"}); err != nil {
+	if err := launchContainer("img", "rli-1", "", true, nil, DefaultHardeningPolicy(), initOptions{config: []string{"user.coi.workspace=/home/u/proj"}}); err != nil {
 		t.Fatal(err)
 	}
 	want := "init img rli-1 --ephemeral -c user.coi.managed=true -c user.coi.image=img -c user.coi.workspace=/home/u/proj" + defaultPolicyInit
 	got := initCalls(t, logPath)
 	if len(got) != 2 || got[0] != want || got[1] != want {
 		t.Errorf("init calls = %q, want the first init and the recreate both %q", got, want)
+	}
+}
+
+// Manager.PreBootArgs ride on the one `incus init` when Incus takes them, and
+// preStart sees PreBootApplied true.
+func TestManagerLaunch_PreBootArgsAtInit(t *testing.T) {
+	logPath := fakeIncusScript(t, "exit 0")
+	m := &Manager{ContainerName: "pba-1", PreBootArgs: PreBootInitArgs()}
+	var seen []bool
+	preStart := func() error { seen = append(seen, m.PreBootApplied); return nil }
+	if err := m.LaunchWithPreStartPolicy("img", true, "", preStart, DefaultHardeningPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	want := "init img pba-1 --ephemeral -c user.coi.managed=true -c user.coi.image=img" + defaultPolicyInit + " " + strings.Join(PreBootInitArgs(), " ")
+	if got := initCalls(t, logPath); len(got) != 1 || got[0] != want {
+		t.Errorf("init calls = %q, want [%q]", got, want)
+	}
+	if len(seen) != 1 || !seen[0] {
+		t.Errorf("PreBootApplied seen by preStart = %v, want [true]", seen)
+	}
+}
+
+// When Incus refuses the creation with PreBootArgs, coi creates the container
+// without them, and preStart sees PreBootApplied false so it sets the keys
+// itself before first boot.
+func TestManagerLaunch_PreBootArgsRefused(t *testing.T) {
+	logPath := fakeIncusScript(t, "case \"$*\" in\n  *\"init img \"*\"-d eth0,\"*) exit 1 ;;\nesac\nexit 0")
+	m := &Manager{ContainerName: "pbr-1", PreBootArgs: PreBootInitArgs(), PreBootApplied: true}
+	var seen []bool
+	preStart := func() error { seen = append(seen, m.PreBootApplied); return nil }
+	if err := m.LaunchWithPreStartPolicy("img", true, "", preStart, DefaultHardeningPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	plain := "init img pbr-1 --ephemeral -c user.coi.managed=true -c user.coi.image=img" + defaultPolicyInit
+	got := initCalls(t, logPath)
+	if len(got) != 2 || got[0] != plain+" "+strings.Join(PreBootInitArgs(), " ") || got[1] != plain {
+		t.Errorf("init calls = %q, want the init with the pre-boot keys, then %q", got, plain)
+	}
+	if len(seen) != 1 || seen[0] {
+		t.Errorf("PreBootApplied seen by preStart = %v, want [false]", seen)
+	}
+}
+
+// Without PreBootArgs there is one plain init and PreBootApplied stays false.
+func TestManagerLaunch_NoPreBootArgs(t *testing.T) {
+	logPath := fakeIncusScript(t, "exit 0")
+	m := &Manager{ContainerName: "pbn-1"}
+	if err := m.LaunchWithPreStartPolicy("img", true, "", nil, DefaultHardeningPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	want := "init img pbn-1 --ephemeral -c user.coi.managed=true -c user.coi.image=img" + defaultPolicyInit
+	if got := initCalls(t, logPath); len(got) != 1 || got[0] != want {
+		t.Errorf("init calls = %q, want [%q]", got, want)
+	}
+	if m.PreBootApplied {
+		t.Error("PreBootApplied = true, want false")
 	}
 }

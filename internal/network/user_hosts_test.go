@@ -301,6 +301,16 @@ func TestSetupForContainer_RestrictedClearsUserHostsBlock(t *testing.T) {
 	const c = "coi-uh-restricted-1"
 	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", network: "incusbr0", at: time.Now()})
 	t.Cleanup(func() { instanceNetCache.Delete(c) })
+	// Restricted mode needs the network's gateway, which the fake incus does not answer.
+	gatewayMu.Lock()
+	prevGateways := gatewayByNetwork
+	gatewayByNetwork = map[string]string{"incusbr0": "10.0.0.1"}
+	gatewayMu.Unlock()
+	t.Cleanup(func() {
+		gatewayMu.Lock()
+		gatewayByNetwork = prevGateways
+		gatewayMu.Unlock()
+	})
 	fakeForwardHost(t, nftIptables, "")
 	incusLog := fakeIncusInstance(t, c, "10.0.0.2")
 	if err := defaultCacheManager().MarkHostsDirty(c); err != nil {

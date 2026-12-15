@@ -19,3 +19,15 @@ func checkIncusVersion() error {
 	}
 	return nil
 }
+
+// checkIncus fails when Incus is not reachable or is below the minimum
+// version. The `incus info` and `incus version` round trips are independent,
+// so they run side by side.
+func checkIncus() error {
+	versionErr := make(chan error, 1)
+	go func() { versionErr <- checkIncusVersion() }()
+	if !container.Available() {
+		return container.IncusNotAvailableError()
+	}
+	return <-versionErr
+}

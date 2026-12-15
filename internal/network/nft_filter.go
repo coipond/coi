@@ -84,6 +84,9 @@ func (f *NftManager) ApplyRestricted(cfg *config.NetworkConfig) error {
 // applied in the same transaction as the new rules. inputChainReady means the
 // prefix already provides the coi input chain.
 func (f *NftManager) applyRestricted(cfg *config.NetworkConfig, prefix [][]string, inputChainReady bool) error {
+	if f.gatewayIP == "" {
+		return errRestrictedNoGateway
+	}
 	// Validate the optional egress controls up front. Setup is fail-closed, so a
 	// bad dns_servers/allowed_ports value aborts here with the boot block still in
 	// place rather than installing a half-applied policy.
@@ -119,12 +122,18 @@ func (f *NftManager) applyRestricted(cfg *config.NetworkConfig, prefix [][]strin
 	return nil
 }
 
+// errRestrictedNoGateway refuses restricted rules without the gateway: the
+// set would lack its gateway accept. setupRestricted already fails when the
+// gateway cannot be detected; this states it where the rules are built.
+var errRestrictedNoGateway = errors.New("restricted mode requires a gateway IP (for the gateway accept rule)")
+
 // addRestrictedRules emits restricted mode's rules, in order.
 func (f *NftManager) addRestrictedRules(cfg *config.NetworkConfig, dnsServers []string, allowedPorts []int) error {
-	if f.gatewayIP != "" {
-		if err := f.addRule(f.containerIP, f.gatewayIP+"/32", "accept"); err != nil {
-			return fmt.Errorf("failed to add gateway allow rule: %w", err)
-		}
+	if f.gatewayIP == "" {
+		return errRestrictedNoGateway
+	}
+	if err := f.addRule(f.containerIP, f.gatewayIP+"/32", "accept"); err != nil {
+		return fmt.Errorf("failed to add gateway allow rule: %w", err)
 	}
 
 	// DNS pinning must precede the private network block so a pinned LAN

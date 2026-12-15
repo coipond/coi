@@ -2,9 +2,13 @@
 Pytest configuration and fixtures for CLI integration tests.
 """
 
+import atexit
 import os
+import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 import pytest
@@ -14,12 +18,28 @@ tests_dir = os.path.dirname(os.path.abspath(__file__))
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
+# The run's own tmux server: the tests and the coi they start inherit it, so the
+# cleanup after each test never reaches the user's sessions. TMUX goes too: it
+# wins over TMUX_TMPDIR when the run is started from inside tmux.
+TMUX_DIR = tempfile.mkdtemp(prefix="coi-tmux-")
+TMUX_SOCKET = os.path.join(TMUX_DIR, f"tmux-{os.getuid()}", "default")
+os.environ["TMUX_TMPDIR"] = TMUX_DIR
+os.environ.pop("TMUX", None)
+atexit.register(shutil.rmtree, TMUX_DIR, ignore_errors=True)
+
 # Many integration tests intentionally configure out-of-workspace mounts via a
 # project .coi/config.toml (host paths under pytest's tmp_path). Those are gated
 # behind `coi trust` by default; opt the whole suite into the CI bypass so those
 # tests keep working without per-test trust setup. The dedicated trust test
 # (tests/mount/test_untrusted_mount_trust.py) removes this var to exercise the gate.
 os.environ.setdefault("COI_TRUST_ALL", "1")
+
+# Every run gets its own container prefix, so a run only ever reaches the containers it
+# made: the final `coi kill --all` and the tests of `--all` commands act on this prefix
+# and never on the user's other coi containers. Always overwritten, also when the user
+# exported one: that prefix names the user's own containers. It starts with "coi-", which
+# the tests and CI's last `coi kill --all` rely on.
+os.environ["COI_CONTAINER_PREFIX"] = f"coi-t{secrets.token_hex(3)}-"
 
 
 # Load skip list for temporarily disabled tests
@@ -111,8 +131,9 @@ def cleanup_containers(workspace_dir, coi_binary):
 
     # Kill any orphaned tmux sessions to prevent test pollution
     # This ensures clean state between tests, especially after tmux command tests
+    # Only the run's own server (-S): the default one holds the user's sessions
     subprocess.run(
-        ["tmux", "kill-server"],
+        ["tmux", "-S", TMUX_SOCKET, "kill-server"],
         capture_output=True,
         timeout=5,
         check=False,
@@ -153,6 +174,32 @@ def foreign_containers():
             )
 
 
+@pytest.fixture
+def other_coi_container():
+    """A RUNNING container named the way coi names its own (`coi-<8 hex>-1`) but
+    outside this run's prefix, as a user's own coi session would be, launched with
+    plain `incus launch`. Yields its name; deletes exactly that name after.
+    """
+    name = f"coi-{uuid.uuid4().hex[:8]}-1"
+    assert not name.startswith(os.environ["COI_CONTAINER_PREFIX"])
+    try:
+        result = subprocess.run(
+            ["incus", "launch", "coi-default", name],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, f"incus launch {name} failed: {result.stderr}"
+        yield name
+    finally:
+        subprocess.run(
+            ["incus", "delete", "--force", name],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+
+
 @pytest.fixture(scope="session")
 def dummy_path():
     """Return path to dummy CLI for testing.
@@ -187,7 +234,6 @@ def dummy_image(coi_binary, tmp_path_factory):
     # Generate hash of install script AND dummy binary to version the image
     # Both files affect the image content, so changes to either should trigger rebuild
     import hashlib
-    import shutil
 
     hasher = hashlib.sha256()
 
@@ -304,7 +350,8 @@ def pytest_sessionfinish(session, exitstatus):
     """Clean up orphaned resources at the end of the test session.
 
     This runs even if tests crash, ensuring firewall rules, veth interfaces,
-    and other resources don't leak on the developer's machine.
+    and other resources don't leak on the developer's machine. Both commands
+    inherit this run's COI_CONTAINER_PREFIX, so they reach only its containers.
     """
     # Find the coi binary
     coi_binary = None
@@ -326,7 +373,7 @@ def pytest_sessionfinish(session, exitstatus):
         check=False,
     )
 
-    # Also kill all test containers to be safe
+    # Also kill all of this run's containers (its prefix only) to be safe
     subprocess.run(
         [coi_binary, "kill", "--all", "--force"],
         capture_output=True,

@@ -846,7 +846,7 @@ def kill_coi_and_stop_container(child, container_name, timeout=60):
     return False
 
 
-def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.5):
+def wait_for_container_deletion(prefix=None, timeout=30, poll_interval=0.5):
     """
     Wait for all containers matching prefix to be deleted.
 
@@ -858,7 +858,7 @@ def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.
     a seamless visual experience.
 
     Args:
-        prefix: Container name prefix to wait for (default: "coi-test-")
+        prefix: Container name prefix to wait for (default: this run's prefix)
         timeout: Maximum time to wait in seconds (default: 30)
         poll_interval: How often to check in seconds (default: 0.5)
 
@@ -872,6 +872,8 @@ def wait_for_container_deletion(prefix="coi-test-", timeout=30, poll_interval=0.
     """
     import sys
 
+    if prefix is None:
+        prefix = container_prefix()
     start_time = time.time()
     last_display = None
 
@@ -966,14 +968,16 @@ def get_container_list():
         return []
 
 
-def cleanup_all_test_containers(pattern="coi-test-"):
+def cleanup_all_test_containers(pattern=None):
     """
     Clean up all containers matching pattern.
-    Default cleans coi-test-* containers ONLY (not user's active sessions).
+    Default cleans this run's containers ONLY (its prefix; not user's active sessions).
 
     IMPORTANT: This should NEVER clean up containers with 'claude-' prefix
     to avoid interfering with user's active sessions.
     """
+    if pattern is None:
+        pattern = container_prefix()
     containers = get_container_list()
     test_containers = [c for c in containers if c.startswith(pattern)]
 
@@ -1814,6 +1818,14 @@ def get_screen_display(child, refresh=False, clear_buffer=False):
         return ""
 
 
+def container_prefix():
+    """Return this run's container name prefix (set by tests/conftest.py).
+
+    A missing COI_CONTAINER_PREFIX raises KeyError: no default prefix exists.
+    """
+    return os.environ["COI_CONTAINER_PREFIX"]
+
+
 def calculate_container_name(workspace_dir, slot, session_name=None):
     """
     Calculate the expected container name for a given session identity and slot.
@@ -1829,12 +1841,11 @@ def calculate_container_name(workspace_dir, slot, session_name=None):
         session_name: Optional [container] session_name keying the identity
 
     Returns:
-        Expected container name (e.g., "coi-test-85918044-1")
+        Expected container name under this run's prefix (e.g., "coi-t1a2b3c-85918044-1")
     """
     import hashlib
 
-    # Get container prefix from environment (defaults to "coi-" but tests use "coi-test-")
-    prefix = os.environ.get("COI_CONTAINER_PREFIX", "coi-")
+    prefix = container_prefix()
 
     # For the path case, use os.path.abspath (not Path.resolve) to match Go's
     # filepath.Abs behavior (abspath doesn't follow symlinks, resolve does).

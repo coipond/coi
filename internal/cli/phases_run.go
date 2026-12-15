@@ -114,10 +114,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			if err := validateSlotFlag(a.slot); err != nil {
 				return nil, err
 			}
-			if !container.Available() {
-				return nil, container.IncusNotAvailableError()
-			}
-			if err := checkIncusVersion(); err != nil {
+			if err := checkIncus(); err != nil {
 				return nil, err
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
@@ -242,6 +239,12 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				mgr.InitConfig = append(mgr.InitConfig, pairs...)
 			}
+			// Restricted/allowlist: the eth0 anti-spoofing keys and the IPv6
+			// sysctls ride on init (shell parity). When Incus refuses them,
+			// the container is created without them and preStart sets them.
+			if session.NICSecurityRequired(a.cfg.Network.Mode) {
+				mgr.PreBootArgs = container.PreBootInitArgs()
+			}
 
 			// A reused persistent container still carries the previous
 			// session's port devices; strip them while it is STOPPED so they
@@ -319,27 +322,8 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 						return fmt.Errorf("failed to apply resource limits: %w", err)
 					}
 				}
-				// Harden the bridge NIC against egress-isolation bypass: anti-spoof
-				// the source IP/MAC (so saddr-keyed nft rules can't be dodged) and
-				// isolate the bridge port (no L2 reach to sibling containers). The
-				// shell path applies this; coi run must too, or a restricted/allowlist
-				// run can bypass its own egress allowlist (#726 follow-up). Must be set
-				// before first boot. Fails closed in restricted/allowlist mode.
-				if err := session.EnableNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
+				if err := applyRunPreBootNetwork(s.containerName, a.cfg.Network.Mode, mgr.PreBootApplied, logFn); err != nil {
 					return err
-				}
-				// Restricted/allowlist: kill IPv6 from the kernel's first instant so
-				// there is no IPv6 egress window before the host-side ip6 drop lands
-				// (shell parity), and pre-seed an IPv4-only networkd config so the link
-				// reaches "configured" and systemd-networkd-wait-online does not hang
-				// (#548). Non-fatal. Open mode opts into unrestricted egress.
-				if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
-					if err := container.DisableIPv6AtBoot(s.containerName); err != nil {
-						logFn(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
-					}
-					if err := container.ConfigureNetworkdIPv4Only(s.containerName); err != nil {
-						logFn(fmt.Sprintf("Warning: networkd IPv4-only config not applied: %v", err))
-					}
 				}
 				if layout != nil && session.WorkspaceUnderSystemDir(s.absWorkspace) {
 					return fmt.Errorf("git worktree workspace %q is under a system directory; cannot preserve its host path to mount git internals safely", s.absWorkspace)
@@ -970,4 +954,37 @@ func (a *App) seedSecurityOptions() session.SecurityOptions {
 		ReduceKernelSurface: a.cfg.Security.IsReduceKernelSurfaceEnabled(),
 		NoSudo:              !a.cfg.Security.IsPasswordlessSudoEnabled(),
 	}
+}
+
+// applyRunPreBootNetwork applies a fresh `coi run` container's network
+// hardening before its first boot. Harden the bridge NIC against
+// egress-isolation bypass: anti-spoof the source IP/MAC (so saddr-keyed nft
+// rules can't be dodged) and isolate the bridge port (no L2 reach to sibling
+// containers). The shell path applies this; coi run must too, or a
+// restricted/allowlist run can bypass its own egress allowlist (#726
+// follow-up). Fails closed in restricted/allowlist mode. Restricted/allowlist
+// also kill IPv6 from the kernel's first instant, so there is no IPv6 egress
+// window before the host-side ip6 drop lands (shell parity), and pre-seed an
+// IPv4-only networkd config so the link reaches "configured" and
+// systemd-networkd-wait-online does not hang (#548); both non-fatal. Open mode
+// opts into unrestricted egress. preBootApplied (the keys rode on `incus
+// init`, Manager.PreBootApplied) skips the NIC keys and the IPv6 sysctls.
+func applyRunPreBootNetwork(name string, mode config.NetworkMode, preBootApplied bool, logFn func(string)) error {
+	if !preBootApplied {
+		if err := session.EnableNICSecurity(name, mode, logFn); err != nil {
+			return err
+		}
+	}
+	if mode == "" || mode.IsOpen() {
+		return nil
+	}
+	if !preBootApplied {
+		if err := container.DisableIPv6AtBoot(name); err != nil {
+			logFn(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
+		}
+	}
+	if err := container.ConfigureNetworkdIPv4Only(name); err != nil {
+		logFn(fmt.Sprintf("Warning: networkd IPv4-only config not applied: %v", err))
+	}
+	return nil
 }

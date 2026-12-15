@@ -9,6 +9,8 @@ Tests that:
 
 import subprocess
 
+from support.helpers import container_prefix
+
 
 def test_persist_nonexistent_container(coi_binary):
     """
@@ -19,7 +21,7 @@ def test_persist_nonexistent_container(coi_binary):
     2. Verify warning/error message
     3. Verify command behavior
     """
-    nonexistent_container = "coi-test-nonexistent-xyz123"
+    nonexistent_container = f"{container_prefix()}test-nonexistent-xyz123"
 
     # === Phase 1: Try to persist nonexistent container ===
 

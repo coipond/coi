@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from support.helpers import (
+    container_prefix,
     create_storage_pool,
     delete_storage_pool,
     incus_status,
@@ -42,7 +43,7 @@ def _delete_container(name):
 def test_clean_pools_removes_unreferenced(coi_binary, workspace_dir):
     """clean --pools --force removes coi containers in unreferenced pools."""
     pool_name = f"coi-test-removepool-{os.urandom(4).hex()}"
-    container_name = "coi-test-orphan-container-rm"
+    container_name = f"{container_prefix()}orphan-container-rm"
 
     ok, err = create_storage_pool(pool_name)
     if not ok:

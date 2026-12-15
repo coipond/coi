@@ -8,7 +8,7 @@ def test_list_format_json_empty(coi_binary, cleanup_containers):
     """Test that coi list --format=json outputs valid JSON with no containers."""
     # cleanup_containers fixture ensures all test containers are cleaned up
 
-    # First, forcefully clean ALL containers to ensure truly empty state
+    # First, forcefully clean all of this run's containers (its prefix) to ensure an empty list
     subprocess.run(
         [coi_binary, "kill", "--all", "--force"],
         capture_output=True,
