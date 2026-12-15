@@ -2,7 +2,6 @@ package session
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,10 +35,10 @@ func TestRenderGuestScript_RunsInBash(t *testing.T) {
 
 	tricky := "a'b\"c $(touch " + filepath.Join(dir, "pwned") + ") `x`\n\\n end\n"
 	script := renderGuestScript([]guestOp{
-		guestCmd("mkdir -p " + shellEscape(filepath.Join(dir, "new"))),
+		guestCmd("mkdir -p " + container.ShellQuote(filepath.Join(dir, "new"))),
 		guestFile(filepath.Join(dir, "new", "f"), tricky, uid, gid, "0751"),
 		guestFile(link, "replaced", uid, gid, "0644"),
-		guestCmd("ln -sf f " + shellEscape(filepath.Join(dir, "new", "g"))),
+		guestCmd("ln -sf f " + container.ShellQuote(filepath.Join(dir, "new", "g"))),
 	})
 	if out, err := exec.Command("bash", "-c", script).CombinedOutput(); err != nil {
 		t.Fatalf("script failed: %v\n%s\n--- script ---\n%s", err, out, script)
@@ -82,7 +81,7 @@ func TestRenderGuestScript_StopsOnError(t *testing.T) {
 			continue // root can chown to 0
 		}
 		_ = os.Remove(marker)
-		script := renderGuestScript([]guestOp{failing, guestCmd("touch " + shellEscape(marker))})
+		script := renderGuestScript([]guestOp{failing, guestCmd("touch " + container.ShellQuote(marker))})
 		if err := exec.Command("bash", "-c", script).Run(); err == nil {
 			t.Errorf("%s: script should fail", name)
 		}
@@ -94,9 +93,15 @@ func TestRenderGuestScript_StopsOnError(t *testing.T) {
 
 type guestOpsRecorder struct {
 	container.ContainerManager
-	execs   []string
+	execs   []string // per-command ExecCommand calls (argv `bash -c`)
+	scripts []string // ExecScript calls: scripts fed to bash on stdin
 	creates []string
 	execErr error
+}
+
+func (r *guestOpsRecorder) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	r.scripts = append(r.scripts, script)
+	return "", r.execErr
 }
 
 func (r *guestOpsRecorder) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
@@ -112,8 +117,8 @@ func (r *guestOpsRecorder) CreateFileWithOwner(path, _ string, _, _ int, _ strin
 func TestRunGuestOps_OneExec(t *testing.T) {
 	r := &guestOpsRecorder{}
 	err := runGuestOps(r, []guestOp{guestCmd("true"), guestFile("/x", "y", 0, 0, "0644")}, container.ExecCommandOptions{})
-	if err != nil || len(r.execs) != 1 || len(r.creates) != 0 {
-		t.Fatalf("want one exec, got err=%v execs=%d creates=%d", err, len(r.execs), len(r.creates))
+	if err != nil || len(r.scripts) != 1 || len(r.execs) != 0 || len(r.creates) != 0 {
+		t.Fatalf("want one script exec, got err=%v scripts=%d execs=%d creates=%d", err, len(r.scripts), len(r.execs), len(r.creates))
 	}
 	r.execErr = errors.New("boom")
 	if err := runGuestOps(r, []guestOp{guestCmd("true")}, container.ExecCommandOptions{}); err == nil {
@@ -121,15 +126,71 @@ func TestRunGuestOps_OneExec(t *testing.T) {
 	}
 }
 
-// A batch too big for one argv element falls back to one call per op.
-func TestRunGuestOps_LargeBatchFallsBack(t *testing.T) {
+// A batch of any size is ONE script exec carrying every op: the script is on
+// stdin, so the argv limit does not apply and nothing is split per op.
+func TestRunGuestOps_LargeScriptIsOneExec(t *testing.T) {
 	r := &guestOpsRecorder{}
-	big := strings.Repeat("x", maxGuestScriptBytes)
+	big := strings.Repeat("x", 97*1024)
 	ops := []guestOp{guestCmd("mkdir -p /d"), guestFile("/d/big", big, 1000, 1000, "0644"), guestCmd("true")}
+	if want := renderGuestScript(ops); len(want) <= 97*1024 {
+		t.Fatalf("test script is only %d bytes", len(want))
+	}
 	if err := runGuestOps(r, ops, container.ExecCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(r.execs) != "[mkdir -p /d true]" || fmt.Sprint(r.creates) != "[/d/big]" {
-		t.Errorf("fallback order wrong: execs=%v creates=%v", r.execs, r.creates)
+	if len(r.scripts) != 1 || len(r.execs) != 0 || len(r.creates) != 0 {
+		t.Fatalf("want exactly one script exec, got scripts=%d execs=%v creates=%v", len(r.scripts), r.execs, r.creates)
+	}
+	if r.scripts[0] != renderGuestScript(ops) {
+		t.Error("the exec'd script is not the full rendered batch")
+	}
+}
+
+func runBashStdin(t *testing.T, script string) string {
+	t.Helper()
+	cmd := exec.Command("bash", "-s")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bash -s: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+// An op that reads stdin must not eat the rest of the script (`bash -s` reads
+// the script from stdin): every later op still runs.
+func TestRenderGuestScript_OpsNeverReadTheScript(t *testing.T) {
+	if _, err := exec.LookPath("base64"); err != nil {
+		t.Skip("base64 not available")
+	}
+	target := filepath.Join(t.TempDir(), "f")
+	script := renderGuestScript([]guestOp{
+		guestCmd("cat"),
+		guestFile(target, "hello", os.Getuid(), os.Getgid(), "0644"),
+		guestCmd("read -r x || true"),
+		guestCmd("echo AFTER-MARKER"),
+	})
+	if out := runBashStdin(t, script); !strings.Contains(out, "AFTER-MARKER") {
+		t.Fatalf("later op did not run, output: %q", out)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "hello" {
+		t.Fatalf("file not written: %q %v", got, err)
+	}
+}
+
+// A script far over any argv limit runs from stdin and writes exact content.
+func TestRenderGuestScript_HugeScriptViaStdin(t *testing.T) {
+	if _, err := exec.LookPath("base64"); err != nil {
+		t.Skip("base64 not available")
+	}
+	target := filepath.Join(t.TempDir(), "big")
+	content := strings.Repeat("0123456789abcdef", 200*1024/16)
+	script := renderGuestScript([]guestOp{guestFile(target, content, os.Getuid(), os.Getgid(), "0644")})
+	if len(script) <= 128*1024 {
+		t.Fatalf("script only %d bytes", len(script))
+	}
+	runBashStdin(t, script)
+	if got, err := os.ReadFile(target); err != nil || string(got) != content {
+		t.Fatalf("content mismatch (len %d) %v", len(got), err)
 	}
 }

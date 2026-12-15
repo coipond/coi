@@ -2,8 +2,8 @@
 Tests for the opencode2 (OpenCode v2) install in build.sh.
 
 coi installs OpenCode v2 with mise from its GitHub releases
-(github:anomalyco/opencode, #964): install_opencode2 installs the newest 2.x,
-falls back to OPENCODE2_FALLBACK_VERSION, and writes /usr/local/bin/opencode2,
+(github:anomalyco/opencode, #964): install_opencode2 installs the pinned
+OPENCODE2_VERSION and writes /usr/local/bin/opencode2,
 which runs the newest installed 2.x and handles `opencode2 upgrade` itself. These
 tests source the real function from build.sh with su, mise and sleep faked via
 PATH and /usr/local/bin moved under tmp_path. Hermetic: no network, no Incus.
@@ -17,12 +17,12 @@ from support.build_sh import BUILD_SH, build_sh_var
 
 TOOL = "github:anomalyco/opencode"
 
-# Sources the fallback version, log and install_opencode2 from build.sh, and
+# Sources the pinned version, log and install_opencode2 from build.sh, and
 # runs the installer with /usr/local/bin moved under $TEST_ROOT.
 _RUN_INSTALL = r"""
 set -euo pipefail
 CODE_USER=code
-source <(grep -E '^OPENCODE2_FALLBACK_VERSION=' "$BUILD_SH")
+source <(grep -E '^OPENCODE2_VERSION=' "$BUILD_SH")
 source <(sed -n "/^log()/,/^}/p" "$BUILD_SH")
 source <(sed -n '/^install_opencode2()/,/^}/p' "$BUILD_SH" |
     sed -e "s|/usr/local/bin|$TEST_ROOT/bin|g")
@@ -128,22 +128,23 @@ def _installed(tmp_path):
     return sorted(p.name for p in (tmp_path / "installs").iterdir())
 
 
-def test_opencode2_fallback_version_has_a_release():
-    """The fallback is an explicit stable 2.x version with GitHub release
+def test_opencode2_version_is_an_exact_release():
+    """The build installs an exact stable 2.x version with GitHub release
     assets (2.2.0 on), which mise's github backend installs."""
-    fallback = build_sh_var("OPENCODE2_FALLBACK_VERSION")
-    assert re.fullmatch(r"2\.\d+\.\d+", fallback)
-    assert tuple(int(p) for p in fallback.split(".")) >= (2, 2, 0), fallback
+    pinned = build_sh_var("OPENCODE2_VERSION")
+    assert re.fullmatch(r"2\.\d+\.\d+", pinned)
+    assert tuple(int(p) for p in pinned.split(".")) >= (2, 2, 0), pinned
 
 
-def test_install_opencode2_installs_newest_v2_with_mise(tmp_path):
-    """The newest 2.x is installed with mise, not activated in the global
+def test_install_opencode2_installs_pinned_v2_with_mise(tmp_path):
+    """The pinned 2.x is installed with mise, not activated in the global
     config (v1 owns `opencode`), and opencode2 runs it."""
-    result, requested = _run_install(tmp_path, ["2"])
+    pinned = build_sh_var("OPENCODE2_VERSION")
+    result, requested = _run_install(tmp_path, [pinned])
     assert result.returncode == 0, f"install_opencode2 failed: {result.stdout}{result.stderr}"
-    assert requested == ["2"], requested
+    assert requested == [pinned], requested
     assert "WARNING" not in result.stdout + result.stderr
-    assert "opencode2 opencode v2.9.0" in result.stdout
+    assert f"opencode2 opencode v{pinned}" in result.stdout
     log = (tmp_path / "mise.log").read_text()
     assert "use" not in log.split(), f"must not activate opencode globally:\n{log}"
     # Its own mise data dir: a shim named opencode in the default one (on
@@ -154,28 +155,20 @@ def test_install_opencode2_installs_newest_v2_with_mise(tmp_path):
     assert "export MISE_DATA_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/coi/opencode2-mise" in wrapper
 
 
-def test_install_opencode2_falls_back_when_install_fails(tmp_path):
-    """A failed install of the newest 2.x falls back after 3 attempts."""
-    fallback = build_sh_var("OPENCODE2_FALLBACK_VERSION")
-    result, requested = _run_install(tmp_path, [fallback])
-    assert result.returncode == 0, f"install_opencode2 failed: {result.stdout}{result.stderr}"
-    assert requested == ["2"] * 3 + [fallback], requested
-    assert f"WARNING: opencode2 2 install failed, falling back to {fallback}" in result.stdout
-    assert f"opencode2 opencode v{fallback}" in result.stdout
-
-
-def test_install_opencode2_fails_when_nothing_installs(tmp_path):
-    """When the newest and the fallback versions both fail, the build fails."""
-    fallback = build_sh_var("OPENCODE2_FALLBACK_VERSION")
+def test_install_opencode2_fails_after_three_attempts(tmp_path):
+    """When the pinned version does not install, the build fails after 3
+    attempts."""
+    pinned = build_sh_var("OPENCODE2_VERSION")
     result, requested = _run_install(tmp_path, [])
     assert result.returncode != 0, f"expected failure, got rc=0: {result.stdout}"
-    assert requested == ["2"] * 3 + [fallback] * 3, requested
-    assert "ERROR: opencode2 installation failed" in result.stdout
+    assert requested == [pinned] * 3, requested
+    assert "ERROR: opencode2 installation failed after 3 attempts." in result.stdout
+    assert "does not run OpenCode v2" not in result.stdout, "the build went on after the failure"
 
 
 def test_install_opencode2_fails_when_not_v2(tmp_path):
     """The build fails when opencode2 does not report OpenCode v2."""
-    env = _setup(tmp_path, ["2"])
+    env = _setup(tmp_path, [build_sh_var("OPENCODE2_VERSION")])
     (tmp_path / "fakebin" / "mise").write_text(
         _FAKE_MISE.replace('"opencode v%s ', '"opencode v1 %s ')
     )
@@ -190,20 +183,21 @@ def test_opencode2_runs_as_a_process_named_opencode2(tmp_path):
     """opencode2 runs OpenCode with the arguments unchanged, through a symlink
     named opencode2 and as argv[0] opencode2: coi checks for a running tool
     with `pgrep -x opencode2`, and the real-TUI tests look for argv[0]."""
-    assert _run_install(tmp_path, ["2"])[0].returncode == 0
+    assert _run_install(tmp_path, [build_sh_var("OPENCODE2_VERSION")])[0].returncode == 0
+    pinned = build_sh_var("OPENCODE2_VERSION")
     result = _opencode2(tmp_path, "run", "--auto", "hi there")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip() == "opencode v2.9.0 comm=opencode2 args=run --auto hi there"
+    assert result.stdout.strip() == f"opencode v{pinned} comm=opencode2 args=run --auto hi there"
     # A script cannot see its argv[0] (the kernel passes its path); check the call.
     assert 'exec -a opencode2 "$link" "$@"' in (tmp_path / "bin" / "opencode2").read_text()
     link = tmp_path / "home" / ".local" / "share" / "coi" / "opencode2"
-    assert link.resolve() == (tmp_path / "installs" / "2.9.0" / "opencode").resolve()
+    assert link.resolve() == (tmp_path / "installs" / pinned / "opencode").resolve()
 
 
 def test_opencode2_upgrade_installs_newest_and_removes_others(tmp_path):
     """`opencode2 upgrade <version>` installs that version with mise and
     uninstalls the others; `opencode2 upgrade` goes to the newest 2.x."""
-    assert _run_install(tmp_path, ["2"])[0].returncode == 0
+    assert _run_install(tmp_path, [build_sh_var("OPENCODE2_VERSION")])[0].returncode == 0
     result = _opencode2(tmp_path, "upgrade", "v2.3.0")
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.startswith("opencode v2.3.0 "), result.stdout
@@ -220,7 +214,7 @@ def test_opencode2_upgrade_installs_newest_and_removes_others(tmp_path):
 def test_opencode2_upgrade_refuses_other_majors(tmp_path):
     """opencode2 is OpenCode v2: an upgrade to another major is refused
     before mise installs anything."""
-    assert _run_install(tmp_path, ["2"])[0].returncode == 0
+    assert _run_install(tmp_path, [build_sh_var("OPENCODE2_VERSION")])[0].returncode == 0
     result = _opencode2(tmp_path, "upgrade", "3.0.0")
     assert result.returncode == 2
     assert "usage: opencode2 upgrade" in result.stderr
@@ -230,7 +224,7 @@ def test_opencode2_upgrade_refuses_other_majors(tmp_path):
 def test_opencode2_upgrade_refuses_versions_before_2_2_0(tmp_path):
     """OpenCode's GitHub releases start at 2.2.0: an upgrade to an older 2.x
     is refused before mise installs anything; 2.10.0 is not older."""
-    assert _run_install(tmp_path, ["2"])[0].returncode == 0
+    assert _run_install(tmp_path, [build_sh_var("OPENCODE2_VERSION")])[0].returncode == 0
     for target in ["2.1.4", "v2.0.0", "2.1", "2.0"]:
         result = _opencode2(tmp_path, "upgrade", target)
         assert result.returncode == 2, (target, result.stdout, result.stderr)
@@ -246,7 +240,7 @@ def test_opencode2_upgrade_refuses_versions_before_2_2_0(tmp_path):
 
 def test_opencode2_installs_v2_when_none_is_installed(tmp_path):
     """With no 2.x installed (removed by hand), opencode2 installs the newest."""
-    assert _run_install(tmp_path, ["2"])[0].returncode == 0
+    assert _run_install(tmp_path, [build_sh_var("OPENCODE2_VERSION")])[0].returncode == 0
     for p in (tmp_path / "installs").iterdir():
         subprocess.run(["rm", "-rf", str(p)], check=True)
     result = _opencode2(tmp_path, "--version")

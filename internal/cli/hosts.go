@@ -24,9 +24,9 @@ For entries that should always be present, declare them in config instead:
   ip        = "10.0.0.5"
   hostnames = ["db.internal"]
 
-Entries added here are session-scoped — they are gone when the container stops.
-Run with the same network config the container was launched with, so the firewall
-reachability matches its mode.
+Entries added here are session-scoped — they are cleared at the next session
+setup. Run with the same network config the container was launched with, so the
+firewall reachability matches its mode.
 
 Examples:
   coi hosts add coi-abc12345-1 10.0.0.5 db.internal cache.internal

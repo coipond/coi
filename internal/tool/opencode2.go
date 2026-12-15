@@ -1,7 +1,5 @@
 package tool
 
-import "path/filepath"
-
 // Opencode2Tool implements Tool for OpenCode v2, installed next to v1 as
 // "opencode2". It launches like opencode (same --continue/--session/run
 // flags, plus --standalone) and reuses its config dir and container env;
@@ -14,7 +12,7 @@ type Opencode2Tool struct {
 
 // NewOpencode2 creates a new opencode2 tool instance
 func NewOpencode2() Tool {
-	return &Opencode2Tool{OpencodeTool{binary: "opencode2"}}
+	return &Opencode2Tool{OpencodeTool{binary: mustBuiltin("opencode2").Binary}}
 }
 
 // Name returns "opencode2".
@@ -57,48 +55,38 @@ func insertFlags(cmd []string, at int, flags []string) []string {
 	return append(append(append([]string{}, cmd[:at]...), flags...), cmd[at:]...)
 }
 
-// SessionExcludedFiles implements ToolWithSessionExcludes. service.json holds
-// the v2 background service's URL, PID and password; a saved session must not
-// keep it, even if opencode2 was started by hand without --standalone.
-func (c *Opencode2Tool) SessionExcludedFiles() []string { return []string{"service.json"} }
+// SessionExcludedFiles implements ToolWithSessionExcludes.
+func (c *Opencode2Tool) SessionExcludedFiles() []string {
+	return mustBuiltin("opencode2").SessionExcludedFiles
+}
 
 // SessionDiscoveryCommand returns nil: OpenCode v2 keeps sessions in
 // session_v2, which the inherited v1 query does not read, so opencode2 resumes
 // with --continue.
 func (c *Opencode2Tool) SessionDiscoveryCommand(string) []string { return nil }
 
-// DataDirs implements ToolWithDataDirs. opencode2 uses opencode's container
-// paths, backed by its own host dirs, so OpenCode v1 never opens a v2 DB. They
-// are not taken from the workspace: data older coi kept there is v1's. Plus
-// ~/.opencode/plan, where v2's Plan agent writes its plan files (v1 wrote them
-// to <workspace>/.opencode/plans, which the workspace already keeps).
-func (c *Opencode2Tool) DataDirs() []DataDir {
-	return []DataDir{
-		{Name: "share", HomeRelPath: filepath.Join(".local", "share", "opencode")},
-		{Name: "state", HomeRelPath: filepath.Join(".local", "state", "opencode")},
-		{Name: "plan", HomeRelPath: filepath.Join(".opencode", "plan"), FromContainer: true},
-	}
-}
+// DataDirs implements ToolWithDataDirs.
+func (c *Opencode2Tool) DataDirs() []DataDir { return mustBuiltin("opencode2").DataDirs }
 
 // ConfigDirName returns opencode2's config dir, shared with opencode.
-func (c *Opencode2Tool) ConfigDirName() string { return mustBundle("opencode2").ConfigDir }
+func (c *Opencode2Tool) ConfigDirName() string { return mustBuiltin("opencode2").ConfigDir }
 
 // EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (c *Opencode2Tool) EssentialConfigFiles() []string {
-	return mustBundle("opencode2").Files
+	return mustBuiltin("opencode2").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 func (c *Opencode2Tool) SandboxSettingsFileName() string {
-	return mustBundle("opencode2").SandboxSettingsFile
+	return mustBuiltin("opencode2").SandboxSettingsFile
 }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 func (c *Opencode2Tool) StateConfigFileName() string { return mustBundle("opencode2").StateFile }
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
-func (c *Opencode2Tool) AlwaysSetupConfig() bool { return mustBundle("opencode2").AlwaysSetup }
+func (c *Opencode2Tool) AlwaysSetupConfig() bool { return mustBuiltin("opencode2").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: OpenCode v2 keeps v1's global
 // skills dir, ~/.config/opencode/skills/<name>/SKILL.md.
-func (c *Opencode2Tool) SkillsDir() string { return ".config/opencode/skills" }
+func (c *Opencode2Tool) SkillsDir() string { return mustBuiltin("opencode2").SkillsDir }

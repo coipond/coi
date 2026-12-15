@@ -34,41 +34,16 @@ from support.helpers import (
     child_output,
     exit_tool_to_bash,
     get_container_list,
+    session_for_container,
     spawn_coi,
     wait_for_bash_ready,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
 )
-
-
-def _find_session_for_container(container_name: str) -> str | None:
-    """Find the most recently modified session whose metadata matches the given container."""
-    if not CLAUDE_SESSIONS_DIR.exists():
-        return None
-
-    candidates = []
-    for session_dir in CLAUDE_SESSIONS_DIR.iterdir():
-        if not session_dir.is_dir():
-            continue
-        metadata_file = session_dir / "metadata.json"
-        if not metadata_file.exists():
-            continue
-        try:
-            with metadata_file.open() as f:
-                meta = json.load(f)
-            if meta.get("container_name") == container_name:
-                candidates.append((metadata_file.stat().st_mtime, session_dir.name))
-        except (json.JSONDecodeError, OSError):
-            continue
-
-    if not candidates:
-        return None
-
-    candidates.sort(reverse=True)
-    return candidates[0][1]
 
 
 def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
@@ -112,7 +87,9 @@ def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
     except Exception:
         child.close(force=True)
 
-    time.sleep(2)
+    container_name = calculate_container_name(workspace_dir, 1)
+    status = wait_for_incus_status(container_name, "RUNNING")
+    assert status == "RUNNING", f"{container_name} should be RUNNING after exit, got {status!r}"
     return raw_output
 
 
@@ -151,7 +128,7 @@ def test_resume_running_container_succeeds(coi_binary, cleanup_containers, works
 
     # Find session ID from sessions directory (metadata is saved by SaveMetadataEarly
     # right after container setup, before the dummy tool starts).
-    session_id = _find_session_for_container(container_name)
+    session_id = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
     assert session_id is not None, (
         f"Could not find session metadata for container {container_name} in {CLAUDE_SESSIONS_DIR}. "
         f"Output:\n{raw_output}"
@@ -274,7 +251,6 @@ def test_workaround_attach_bash_works_when_container_running(
         child2.send("echo WORKAROUND_OK_12345")
         time.sleep(0.3)
         child2.send("\x0d")
-        time.sleep(2)
         workaround_works = wait_for_text_in_monitor(monitor, "WORKAROUND_OK_12345", timeout=15)
 
     assert workaround_works, (

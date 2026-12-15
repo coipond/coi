@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from support.helpers import calculate_container_name, exec_in
+from support.helpers import calculate_container_name, exec_in, sudo_run
 
 
 def test_push_directory_rename_foreign_owner(coi_binary, cleanup_containers, workspace_dir):
@@ -62,13 +62,7 @@ def test_push_directory_rename_foreign_owner(coi_binary, cleanup_containers, wor
         for rel in ["mine.txt", "root-dir/root.txt"]:
             with open(os.path.join(tree, rel), "w") as f:
                 f.write(f"{rel}\n")
-        result = subprocess.run(
-            ["sudo", "-n", "chown", "-R", "0:0", owned],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0, f"sudo chown should succeed. stderr: {result.stderr}"
+        sudo_run("chown", "-R", "0:0", owned)
 
         expected = {}
         for rel in ["", "mine.txt", "root-dir", "root-dir/root.txt"]:
@@ -102,7 +96,7 @@ def test_push_directory_rename_foreign_owner(coi_binary, cleanup_containers, wor
     finally:
         # === Phase 5: Cleanup ===
 
-        subprocess.run(["sudo", "-n", "rm", "-rf", owned], capture_output=True, timeout=30)
+        sudo_run("rm", "-rf", owned, check=False)
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],
             capture_output=True,

@@ -9,9 +9,7 @@ tests/build/test_auto_build_prompt.py
 tests/build/test_build_error_cases.py
 tests/build/test_build_from_config_misc.py
 tests/build/test_build_from_config_script.py
-tests/build/test_goose_install.py
 tests/build/test_opencode2_install.py
-tests/build/test_opencode_arch_selection.py
 tests/build/test_stale_base_check.py
 tests/cli/test_alias.py
 tests/cli/test_alias_default_profile_not_saved.py

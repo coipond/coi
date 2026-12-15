@@ -29,7 +29,7 @@ func (c *CodexTool) Binary() string {
 	if c.binary != "" {
 		return c.binary
 	}
-	return "codex"
+	return mustBuiltin("codex").Binary
 }
 
 // SetBinary implements ToolWithBinary: the executable to launch instead of
@@ -41,7 +41,7 @@ func (c *CodexTool) SetBinary(path string) {
 }
 
 // ConfigDirName returns the config directory for codex (~/.codex, aka CODEX_HOME).
-func (c *CodexTool) ConfigDirName() string { return mustBundle("codex").ConfigDir }
+func (c *CodexTool) ConfigDirName() string { return mustBuiltin("codex").ConfigDir }
 
 // SessionsDirName returns "sessions-codex".
 func (c *CodexTool) SessionsDirName() string { return "sessions-codex" }
@@ -124,15 +124,16 @@ func (c *CodexTool) BuildCommand(sessionID string, resume bool, resumeSessionID 
 // [PROMPT]` and `codex resume [OPTIONS] --last [PROMPT]` both accept the prompt
 // positional (verified against codex-cli 0.152.0, the version coi's installer
 // pulls — #755), so appending it after BuildCommand's resume rendering is
-// correct and the prompt is not dropped. codex is unpinned (latest at image
-// build), so install_codex in internal/image/build.sh smoke-checks that `codex
-// resume --help` still advertises the [PROMPT] positional and fails the build if
-// a future release drops it. Codex has no first-class system-prompt
-// flag (instructions live in AGENTS.md), so a SystemPromptFile is rejected
-// rather than silently dropped. The prompt is passed as `"$(cat <file>)"` so
-// arbitrary content stays in the file, after `--` so a prompt starting with
-// "-" is not parsed as options. Interactive codex refuses a non-terminal
-// stdin, so a prompt too large for one argument returns ErrPromptOutOfBand.
+// correct and the prompt is not dropped. A codex bump in
+// internal/image/build.sh can change this, so check_codex_resume_grammar there
+// smoke-checks that `codex resume --help` still advertises the [PROMPT]
+// positional and fails the build if a release drops it. Codex has no
+// first-class system-prompt flag (instructions live in AGENTS.md), so a
+// SystemPromptFile is rejected rather than silently dropped. The prompt is
+// passed as `"$(cat <file>)"` so arbitrary content stays in the file, after
+// `--` so a prompt starting with "-" is not parsed as options. Interactive
+// codex refuses a non-terminal stdin, so a prompt too large for one argument
+// returns ErrPromptOutOfBand.
 func (c *CodexTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	if spec.SystemPromptFile != "" {
 		return nil, fmt.Errorf("codex has no system-prompt flag; use AGENTS.md instead of --system-prompt-file")
@@ -218,35 +219,31 @@ func (c *CodexTool) SetEffortLevel(level string) {
 
 // EssentialConfigFiles implements ToolWithConfigDirFiles.
 func (c *CodexTool) EssentialConfigFiles() []string {
-	return mustBundle("codex").Files
+	return mustBuiltin("codex").ConfigFiles
 }
 
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 // Empty: codex has no JSON settings file to inject into (see GetSandboxSettings).
-func (c *CodexTool) SandboxSettingsFileName() string { return mustBundle("codex").SandboxSettingsFile }
+func (c *CodexTool) SandboxSettingsFileName() string { return mustBuiltin("codex").SandboxSettingsFile }
 
 // StateConfigFileName implements ToolWithConfigDirFiles.
 // Codex has no sibling state file (everything lives inside ~/.codex).
 func (c *CodexTool) StateConfigFileName() string { return mustBundle("codex").StateFile }
 
-// MemoryPaths implements ToolWithMemoryPaths: session rollouts, prompt
-// history and memories (the opt-in memories feature). config.toml, auth.json
-// and AGENTS.md stay.
-func (c *CodexTool) MemoryPaths() []string {
-	return []string{"sessions", "archived_sessions", "history.jsonl", "memories"}
-}
+// MemoryPaths implements ToolWithMemoryPaths.
+func (c *CodexTool) MemoryPaths() []string { return mustBuiltin("codex").MemoryPaths }
 
 // AlwaysSetupConfig implements ToolWithConfigDirFiles.
 // Codex needs credentials from ~/.codex (auth.json), so skip setup when the
 // host dir is missing — auto-context injection runs independently either way.
-func (c *CodexTool) AlwaysSetupConfig() bool { return mustBundle("codex").AlwaysSetup }
+func (c *CodexTool) AlwaysSetupConfig() bool { return mustBuiltin("codex").AlwaysSetupConfig }
 
 // SkillsDir implements ToolWithSkillsDir: Codex loads user skills from
 // ~/.codex/skills/<name>/SKILL.md.
-func (c *CodexTool) SkillsDir() string { return ".codex/skills" }
+func (c *CodexTool) SkillsDir() string { return mustBuiltin("codex").SkillsDir }
 
 // AutoContextFile implements ToolWithAutoContextFile.
 // Codex reads ~/.codex/AGENTS.md as global instructions; coi injects its
 // managed sandbox-context block there (container-side), never into the
 // workspace AGENTS.md, which lives on the host bind-mount.
-func (c *CodexTool) AutoContextFile() string { return mustBundle("codex").AutoContextFile }
+func (c *CodexTool) AutoContextFile() string { return mustBuiltin("codex").autoContextPath() }

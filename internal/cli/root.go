@@ -322,25 +322,16 @@ func (a *App) applyDefaultProfileFallback(cmd *cobra.Command) (bool, error) {
 	return true, nil
 }
 
-// defaultProfileFallbackName returns the [defaults] profile that
-// applyDefaultProfileFallback would apply, or "" when another source already
-// chose a profile or none is configured. It applies nothing.
-//
-// This is the single guard for a misconfigured [defaults] profile: it runs only
-// for the commands that consume the default profile (coi shell/run, directly or
-// through applyDefaultProfileFallback), before any container work, so a typo
-// fails those sessions fast without breaking unrelated commands. A name that
-// resolves to no known profile is reported with an actionable message rather
-// than ApplyProfile's terser wording.
-func (a *App) defaultProfileFallbackName(cmd *cobra.Command) (string, error) {
-	if a.profile != "" || cmd.Flags().Changed("profile") {
-		return "", nil
-	}
-	name := a.cfg.Defaults.Profile
+// defaultsProfileName returns the [defaults] profile name in cfg, validated to
+// name a known profile, or "" when none is set. A name that resolves to no
+// known profile is reported with an actionable message rather than
+// ApplyProfile's terser wording.
+func defaultsProfileName(cfg *config.Config) (string, error) {
+	name := cfg.Defaults.Profile
 	if name == "" {
 		return "", nil
 	}
-	p, err := a.cfg.LookupProfile(name)
+	p, err := cfg.LookupProfile(name)
 	if err != nil {
 		return "", fmt.Errorf("failed to load config: %w", err)
 	}
@@ -350,6 +341,21 @@ func (a *App) defaultProfileFallbackName(cmd *cobra.Command) (string, error) {
 				"run 'coi profile list' to see available profiles", name)
 	}
 	return name, nil
+}
+
+// defaultProfileFallbackName returns the [defaults] profile that
+// applyDefaultProfileFallback would apply, or "" when another source already
+// chose a profile or none is configured. It applies nothing.
+//
+// This is the single guard for a misconfigured [defaults] profile: it runs only
+// for the commands that consume the default profile (coi shell/run, directly or
+// through applyDefaultProfileFallback), before any container work, so a typo
+// fails those sessions fast without breaking unrelated commands.
+func (a *App) defaultProfileFallbackName(cmd *cobra.Command) (string, error) {
+	if a.profile != "" || cmd.Flags().Changed("profile") {
+		return "", nil
+	}
+	return defaultsProfileName(a.cfg)
 }
 
 // Execute runs the root command

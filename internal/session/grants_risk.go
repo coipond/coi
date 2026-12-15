@@ -14,6 +14,7 @@ const (
 	riskToolFiles   riskKind = "tool_files"  // the tool's config and login files
 	riskCredentials riskKind = "credentials" // [[credentials]] files
 	riskMounts      riskKind = "mounts"      // host disks besides the workspace
+	riskSockets     riskKind = "sockets"     // forwarded host sockets
 	riskHostEnv     riskKind = "host_env"    // forward_env and env_commands names
 	riskEgress      riskKind = "egress"      // the mode that lets public egress out
 )
@@ -23,13 +24,15 @@ var riskLabels = map[riskKind]string{
 	riskToolFiles:   "tool config",
 	riskCredentials: "credentials",
 	riskMounts:      "mounts",
+	riskSockets:     "sockets",
 	riskHostEnv:     "host env",
 	riskEgress:      "public egress",
 }
 
 // exfiltrationLeg is a leg present in the session and the grants behind it:
 // the host paths of copied files, the container paths of mounts (a storage
-// volume has no host path), env names, or the network mode.
+// volume has no host path) and of forwarded sockets, env names, or the
+// network mode.
 type exfiltrationLeg struct {
 	Kind  riskKind `json:"kind"`
 	Items []string `json:"items"`
@@ -57,6 +60,11 @@ func (g *Grants) exfiltrationRisk() []exfiltrationLeg {
 		mounts = append(mounts, m.ContainerPath)
 	}
 	add(riskMounts, mounts)
+	var sockets []string
+	for _, s := range g.Sockets {
+		sockets = append(sockets, s.ContainerPath)
+	}
+	add(riskSockets, sockets)
 	var env []string
 	for _, src := range g.envSources() {
 		if src.kind == envFromHost || src.kind == envMinted {

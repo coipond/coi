@@ -375,3 +375,15 @@ func TestPhaseForwardSockets_ReusedOnly(t *testing.T) {
 		}
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeForwarder) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (m *fakeSocketManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return m.ExecCommand(script, opts)
+}

@@ -250,3 +250,9 @@ func TestAttachToContainer_SignalExitIsNotAnError(t *testing.T) {
 		t.Errorf("attachToContainer = %v, want nil after Ctrl+C", err)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeAttachManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}

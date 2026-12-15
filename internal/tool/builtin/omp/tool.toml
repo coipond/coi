@@ -1,0 +1,13 @@
+# Oh My Pi. The sandbox context link is code (omp.go).
+binary = "omp"
+bundle = "omp"
+# omp's agents skill provider reads the shared ~/.agents/skills.
+skills_dir = ".agents/skills"
+continue_args = ["--continue"]
+
+# Sessions go to the workspace mount, so they outlive an ephemeral container.
+# omp reads PI_CODING_AGENT_SESSION_DIR; OMP_SESSION_DIR is kept for scripts
+# that read it.
+[env]
+PI_CODING_AGENT_SESSION_DIR = "{workspace}/.omp-sessions"
+OMP_SESSION_DIR = "{workspace}/.omp-sessions"

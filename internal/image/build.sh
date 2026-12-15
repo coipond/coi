@@ -16,19 +16,30 @@ set -euo pipefail
 # Configuration
 CODE_USER="code"
 CODE_UID=1000
-OPENCODE_FALLBACK_VERSION="v1.19.3"
+# mise and the agents it installs are pinned to exact versions, so an image
+# never picks up a release at build time. mise checks each agent download
+# against the release's sha256 digest. Renovate bumps every version below that
+# has a `# renovate:` line (renovate.json).
+# renovate: datasource=github-releases depName=jdx/mise
+MISE_VERSION="v2026.12.7"
+# renovate: datasource=github-releases depName=anthropics/claude-code extractVersion=^v(?<version>.+)$
+CLAUDE_VERSION="2.1.346"
+# renovate: datasource=github-releases depName=opencode packageName=anomalyco/opencode extractVersion=^v(?<version>.+)$
+OPENCODE_VERSION="1.19.6"
 # OpenCode v2 is installed with mise's github backend from its GitHub
 # releases (#964), which start at 2.2.0: it checks each download against the
 # release's sha256 digest and GitHub artifact attestation. The aqua registry
 # spec downloads 2.x from opencode.ai with no checksum. coi's sandbox context
 # reaches v2 through `instructions`, which v2 reads from 2.0.30 on, so every
 # release qualifies.
-OPENCODE2_FALLBACK_VERSION="2.4.3"
-# goose is pinned: build.sh checks each release tarball against its sha256.
-# Renovate bumps GOOSE_VERSION; update both hashes from the release assets.
-GOOSE_VERSION="v1.59.2"
-GOOSE_SHA256_X86_64="c63cf82953e968d84b7542eb38a621dfdb5050b967728ed363517be5cdc666ea"
-GOOSE_SHA256_AARCH64="ec2e0aded1e2aba8d310727a5138f2e3cce0769f2611fbe196ed014c31ce370a"
+# renovate: datasource=github-releases depName=opencode2 packageName=anomalyco/opencode extractVersion=^v(?<version>.+)$
+OPENCODE2_VERSION="2.5.1"
+# renovate: datasource=github-releases depName=openai/codex extractVersion=^rust-v(?<version>.+)$
+CODEX_VERSION="0.177.4"
+# renovate: datasource=github-releases depName=can1357/oh-my-pi extractVersion=^v(?<version>.+)$
+OMP_VERSION="19.6.0"
+# renovate: datasource=github-releases depName=aaif-goose/goose extractVersion=^v(?<version>.+)$
+GOOSE_VERSION="1.63.0"
 
 log() {
     echo "[coi] $*"
@@ -503,7 +514,7 @@ install_mise() {
     # Install to /usr/local/bin so it's available system-wide
     local attempt
     for attempt in 1 2 3; do
-        if curl -fsSL https://mise.jdx.dev/install.sh | MISE_INSTALL_PATH=/usr/local/bin/mise sh; then
+        if curl -fsSL https://mise.jdx.dev/install.sh | MISE_VERSION="$MISE_VERSION" MISE_INSTALL_PATH=/usr/local/bin/mise sh; then
             break
         fi
         if [ "$attempt" -eq 3 ]; then
@@ -610,143 +621,35 @@ WRAPPER_EOF
 }
 
 #######################################
-# Install Claude CLI using native installer
-# Note: npm installation is deprecated as of 2025
+# Queue Claude CLI for install_mise_agents
 # See: https://code.claude.com/docs/en/setup
 #######################################
 install_claude_cli() {
-    log "Installing Claude CLI (native)..."
-
-    # Run the native installer as the code user (with retries for transient
-    # network failures). `set -o pipefail` inside the su login shell is what
-    # makes the retry work: without it the pipeline's status is bash's, which
-    # exits 0 on the empty stdin a failed curl leaves behind — so a transient
-    # network failure would "succeed", skip the retries, and hard-fail the
-    # build at the binary check below.
-    local attempt
-    for attempt in 1 2 3; do
-        if su - "$CODE_USER" -c 'set -o pipefail; curl -4 -fsSL https://claude.ai/install.sh | bash'; then
-            break
-        fi
-        if [ "$attempt" -eq 3 ]; then
-            log "ERROR: Claude CLI installation failed after 3 attempts."
-            exit 1
-        fi
-        log "Claude CLI install failed (attempt $attempt/3), retrying in 10s..."
-        sleep 10
-    done
-
-    # Verify that the installer actually created the Claude CLI binary
-    local CLAUDE_PATH="/home/$CODE_USER/.local/bin/claude"
-    if [[ ! -x "$CLAUDE_PATH" ]]; then
-        log "ERROR: Claude CLI binary not found at $CLAUDE_PATH after installation."
-        log "Installation may have failed or installed to an unexpected location."
-        exit 1
-    fi
-
-    # Create a global symlink so it's accessible system-wide
-    ln -sf "$CLAUDE_PATH" /usr/local/bin/claude
-
-    log "Claude CLI $(claude --version 2>/dev/null || echo 'installed')"
+    MISE_AGENTS+=("claude=claude@$CLAUDE_VERSION")
 }
 
 #######################################
-# Map the host CPU architecture to the opencode release asset suffix.
-# opencode publishes opencode-linux-x64.tar.gz and opencode-linux-arm64.tar.gz.
-# Installing the x86_64 build on an arm64 host fails at runtime with
-# "qemu-x86_64: Could not open '/lib64/ld-linux-x86-64.so.2'" (issue #506).
-# Echoes the suffix on stdout; returns non-zero for unsupported architectures.
+# Turn off Claude Code's auto-updater
 #######################################
-opencode_asset_arch() {
-    case "$(uname -m)" in
-        x86_64 | amd64) echo "x64" ;;
-        aarch64 | arm64) echo "arm64" ;;
-        *) return 1 ;;
-    esac
+configure_claude() {
+    # The updater installs the latest release into ~/.local/bin, which login
+    # shells put ahead of /usr/local/bin, so it would replace the pinned
+    # version. coi rewrites managed-settings.json at each session start;
+    # Claude Code merges managed-settings.d files into it, and no user setting
+    # overrides a managed one.
+    mkdir -p /etc/claude-code/managed-settings.d
+    cat > /etc/claude-code/managed-settings.d/coi.json << 'EOF'
+{"env": {"DISABLE_AUTOUPDATER": "1"}}
+EOF
 }
 
 #######################################
-# Print the newest stable OpenCode v1.x release tag (vMAJOR.MINOR.PATCH).
-# OpenCode v2 ships through npm, so following GitHub "latest" would switch
-# majors silently once upstream moves it. git ls-remote uses the git endpoint,
-# not api.github.com, so it is not subject to API rate limits. If the lookup
-# fails, prints OPENCODE_FALLBACK_VERSION.
-#######################################
-opencode_v1_release_tag() {
-    local tag
-    tag="$(timeout 30 env GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs \
-        https://github.com/anomalyco/opencode 'v1.*' 2>/dev/null |
-        sed -n 's|.*refs/tags/\(v1\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
-        sort -V | tail -n 1 || true)"
-    if [[ -z "$tag" ]]; then
-        log "WARNING: could not list opencode v1 tags, using $OPENCODE_FALLBACK_VERSION" >&2
-        tag="$OPENCODE_FALLBACK_VERSION"
-    fi
-    echo "$tag"
-}
-
-#######################################
-# Install opencode (OpenCode v1; opt-in: add "opencode" to
-# [container.build] agents)
+# Queue opencode (OpenCode v1; opt-in: add "opencode" to
+# [container.build] agents) for install_mise_agents
 # See: https://opencode.ai
 #######################################
 install_opencode() {
-    log "Installing opencode..."
-
-    # Select the release asset for the host architecture (issue #506).
-    local OPENCODE_ARCH
-    if ! OPENCODE_ARCH="$(opencode_asset_arch)"; then
-        log "ERROR: unsupported CPU architecture '$(uname -m)' for opencode."
-        exit 1
-    fi
-
-    # Download the binary from a release tag, not /latest/ (see
-    # opencode_v1_release_tag). The release download URL does NOT hit the
-    # GitHub API and is not subject to rate limits (unlike the official
-    # installer which calls api.github.com). A new tag can exist before its
-    # assets are uploaded, so a failed download falls back to the known tag.
-    local OPENCODE_VERSION
-    OPENCODE_VERSION="$(opencode_v1_release_tag)"
-    local INSTALL_DIR="/home/$CODE_USER/.opencode/bin"
-    local OPENCODE_PATH="$INSTALL_DIR/opencode"
-
-    mkdir -p "$INSTALL_DIR"
-    chown "$CODE_USER:$CODE_USER" "$INSTALL_DIR"
-
-    local version attempt installed=""
-    for version in "$OPENCODE_VERSION" "$OPENCODE_FALLBACK_VERSION"; do
-        local DOWNLOAD_URL="https://github.com/anomalyco/opencode/releases/download/${version}/opencode-linux-${OPENCODE_ARCH}.tar.gz"
-        for attempt in 1 2 3; do
-            if curl -fsSL "$DOWNLOAD_URL" | tar xz -C "$INSTALL_DIR"; then
-                chmod +x "$OPENCODE_PATH"
-                chown "$CODE_USER:$CODE_USER" "$OPENCODE_PATH"
-                installed=1
-                break 2
-            fi
-            if [ "$attempt" -lt 3 ]; then
-                log "opencode $version download failed (attempt $attempt/3), retrying in 10s..."
-                sleep 10
-            fi
-        done
-        if [ "$version" = "$OPENCODE_FALLBACK_VERSION" ]; then
-            break
-        fi
-        log "WARNING: opencode $version download failed, falling back to $OPENCODE_FALLBACK_VERSION"
-    done
-
-    if [ -z "$installed" ]; then
-        log "ERROR: opencode installation failed after 3 attempts per tag."
-        exit 1
-    fi
-
-    if [[ ! -x "$OPENCODE_PATH" ]]; then
-        log "ERROR: opencode binary not found at $OPENCODE_PATH after installation."
-        exit 1
-    fi
-
-    ln -sf "$OPENCODE_PATH" /usr/local/bin/opencode
-
-    log "opencode $(opencode --version 2>/dev/null || echo 'installed')"
+    MISE_AGENTS+=("opencode=aqua:anomalyco/opencode@$OPENCODE_VERSION")
 }
 
 #######################################
@@ -765,31 +668,21 @@ install_opencode() {
 install_opencode2() {
     log "Installing opencode2..."
 
-    local tool="github:anomalyco/opencode" version attempt installed=""
+    local tool="github:anomalyco/opencode" attempt
     # --raw: without a TTY, mise's progress display shows a step only when a
     # sample falls in it, so the build log can miss the checksum and
     # attestation lines.
-    for version in 2 "$OPENCODE2_FALLBACK_VERSION"; do
-        for attempt in 1 2 3; do
-            if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --raw --yes $tool@$version"; then
-                installed=1
-                break 2
-            fi
-            if [ "$attempt" -lt 3 ]; then
-                log "opencode2 $version install failed (attempt $attempt/3), retrying in 10s..."
-                sleep 10
-            fi
-        done
-        if [ "$version" = "$OPENCODE2_FALLBACK_VERSION" ]; then
+    for attempt in 1 2 3; do
+        if su - "$CODE_USER" -c "MISE_DATA_DIR=\$HOME/.local/share/coi/opencode2-mise mise install --raw --yes $tool@$OPENCODE2_VERSION"; then
             break
         fi
-        log "WARNING: opencode2 $version install failed, falling back to $OPENCODE2_FALLBACK_VERSION"
+        if [ "$attempt" -eq 3 ]; then
+            log "ERROR: opencode2 installation failed after 3 attempts."
+            exit 1
+        fi
+        log "opencode2 install failed (attempt $attempt/3), retrying in 10s..."
+        sleep 10
     done
-
-    if [ -z "$installed" ]; then
-        log "ERROR: opencode2 installation failed after 3 attempts per version."
-        exit 1
-    fi
 
     cat > /usr/local/bin/opencode2 << 'OPENCODE2_EOF'
 #!/bin/bash
@@ -848,7 +741,9 @@ install_pi() {
     log "Installing pi..."
 
     # Install as the code user via the official installer. `set -o pipefail`
-    # makes a failed curl actually trigger the retries — see install_claude_cli.
+    # makes a failed curl actually trigger the retries: without it the
+    # pipeline's status is sh's, which exits 0 on the empty stdin a failed curl
+    # leaves behind.
     local attempt
     for attempt in 1 2 3; do
         if su - "$CODE_USER" -c 'set -o pipefail; curl -fsSL https://pi.dev/install.sh | sh'; then
@@ -879,54 +774,27 @@ install_pi() {
 }
 
 #######################################
-# Install OpenAI Codex CLI using native installer
+# Queue OpenAI Codex CLI for install_mise_agents
 # See: https://developers.openai.com/codex/cli
 #
 # Not in the default agent set — opt in via [container.build]
 # agents = ["claude", "codex"] before building (issue #698).
 #######################################
 install_codex() {
-    log "Installing Codex CLI (native)..."
+    MISE_AGENTS+=("codex=codex@$CODEX_VERSION")
+}
 
-    # Run the native installer as the code user (with retries for transient
-    # network failures). `set -o pipefail` inside the su login shell is
-    # required for the retry to work at all: without it the pipeline's status
-    # is sh's, and sh exits 0 on the empty stdin a failed curl leaves behind —
-    # so a transient network failure would "succeed", skip the retries, and
-    # hard-fail the build at the binary check below.
-    local attempt
-    for attempt in 1 2 3; do
-        if su - "$CODE_USER" -c 'set -o pipefail; CODEX_NON_INTERACTIVE=1 curl -4 -fsSL https://chatgpt.com/codex/install.sh | sh'; then
-            break
-        fi
-        if [ "$attempt" -eq 3 ]; then
-            log "ERROR: Codex CLI installation failed after 3 attempts."
-            exit 1
-        fi
-        log "Codex CLI install failed (attempt $attempt/3), retrying in 10s..."
-        sleep 10
-    done
-
-    # Verify that the installer actually created the Codex CLI binary
-    local CODEX_PATH="/home/$CODE_USER/.local/bin/codex"
-    if [[ ! -x "$CODEX_PATH" ]]; then
-        log "ERROR: Codex CLI binary not found at $CODEX_PATH after installation."
-        log "Installation may have failed or installed to an unexpected location."
-        exit 1
-    fi
-
-    # Create a global symlink so it's accessible system-wide
-    ln -sf "$CODEX_PATH" /usr/local/bin/codex
-
-    log "Codex CLI $(codex --version 2>/dev/null || echo 'installed')"
-
+#######################################
+# Check that the installed codex still takes a resume prompt
+#######################################
+check_codex_resume_grammar() {
     # Smoke-check the resume grammar coi's codex integration depends on. coi
     # renders `codex resume <id> "$(cat prompt)"` (CodexTool.BuildCommandLaunch),
     # which requires the `resume` subcommand to accept a trailing [PROMPT]
-    # positional. codex is unpinned (latest at build time), so fail the build
-    # loudly if a release drops it — instead of silently shipping a broken
-    # resume+prompt path (coi#755). Run as the code user (login shell, so codex
-    # is on PATH with its HOME); --help is offline and needs no auth.
+    # positional. Fail the build loudly if a codex bump drops it — instead of
+    # silently shipping a broken resume+prompt path (coi#755). Run as the code
+    # user (login shell, so codex is on PATH with its HOME); --help is offline
+    # and needs no auth.
     local resume_help
     resume_help="$(su - "$CODE_USER" -c 'codex resume --help' 2>&1 || true)"
     if ! printf '%s' "$resume_help" | grep -qi '\[prompt\]'; then
@@ -938,89 +806,31 @@ install_codex() {
 }
 
 #######################################
-# Install Oh My Pi (omp) using the native installer
+# Queue Oh My Pi (omp) for install_mise_agents
 # See: https://github.com/can1357/oh-my-pi
 #
 # Not in the default agent set — opt in via [container.build]
 # agents = ["claude", "omp"] before building (issue #699).
 #######################################
 install_omp() {
-    log "Installing omp..."
-
-    # Install as the code user via the official installer. `set -o pipefail`
-    # makes a failed curl actually trigger the retries — see install_pi.
-    local attempt
-    for attempt in 1 2 3; do
-        if su - "$CODE_USER" -c 'set -o pipefail; curl -fsSL https://omp.sh/install | sh'; then
-            break
-        fi
-        if [ "$attempt" -eq 3 ]; then
-            log "ERROR: omp installation failed after 3 attempts."
-            exit 1
-        fi
-        log "omp install failed (attempt $attempt/3), retrying in 10s..."
-        sleep 10
-    done
-
-    # Ensure omp is available system-wide for non-login/non-interactive shells
-    local OMP_BIN
-    OMP_BIN="$(su - "$CODE_USER" -c 'which omp' 2>/dev/null || true)"
-    if [[ -z "$OMP_BIN" ]]; then
-        log "ERROR: omp binary not found after installation."
-        exit 1
-    fi
-    ln -sf "$OMP_BIN" /usr/local/bin/omp
-
-    log "omp $(su - "$CODE_USER" -c 'omp --version' 2>/dev/null || echo 'installed')"
+    MISE_AGENTS+=("omp=oh-my-pi@$OMP_VERSION")
 }
 
 #######################################
-# Install goose from its pinned release tarball
+# Queue goose for install_mise_agents
 # See: https://goose-docs.ai
 #
 # Not in the default agent set — opt in via [container.build]
 # agents = ["claude", "goose"] before building (issue #970).
 #######################################
 install_goose() {
-    log "Installing goose $GOOSE_VERSION..."
+    MISE_AGENTS+=("goose=goose-agent@$GOOSE_VERSION")
+}
 
-    local GOOSE_ARCH GOOSE_SHA256
-    case "$(uname -m)" in
-        x86_64) GOOSE_ARCH="x86_64"; GOOSE_SHA256="$GOOSE_SHA256_X86_64" ;;
-        aarch64|arm64) GOOSE_ARCH="aarch64"; GOOSE_SHA256="$GOOSE_SHA256_AARCH64" ;;
-        *)
-            log "ERROR: unsupported CPU architecture '$(uname -m)' for goose."
-            exit 1
-            ;;
-    esac
-
-    local URL="https://github.com/aaif-goose/goose/releases/download/${GOOSE_VERSION}/goose-${GOOSE_ARCH}-unknown-linux-gnu.tar.gz"
-    local TMP_DIR
-    TMP_DIR="$(mktemp -d)"
-    local TARBALL="$TMP_DIR/goose.tar.gz"
-
-    local attempt
-    for attempt in 1 2 3; do
-        if curl -fsSL -o "$TARBALL" "$URL"; then
-            break
-        fi
-        if [ "$attempt" -eq 3 ]; then
-            log "ERROR: goose download failed after 3 attempts."
-            exit 1
-        fi
-        log "goose download failed (attempt $attempt/3), retrying in 10s..."
-        sleep 10
-    done
-
-    if ! echo "$GOOSE_SHA256  $TARBALL" | sha256sum -c --quiet -; then
-        log "ERROR: goose tarball sha256 mismatch (want $GOOSE_SHA256)."
-        exit 1
-    fi
-
-    tar xzf "$TARBALL" -C "$TMP_DIR" ./goose
-    install -m 0755 "$TMP_DIR/goose" /usr/local/bin/goose
-    rm -rf "$TMP_DIR"
-
+#######################################
+# Write goose's image-wide config
+#######################################
+configure_goose() {
     # Lowest-precedence config: the user's copied ~/.config/goose/config.yaml
     # still wins. Any config file also skips goose's first-time setup.
     mkdir -p /etc/goose
@@ -1028,8 +838,60 @@ install_goose() {
 GOOSE_TELEMETRY_ENABLED: false
 GOOSE_DISABLE_KEYRING: true
 EOF
+}
 
-    log "goose $(goose --version 2>/dev/null || echo 'installed')"
+#######################################
+# Install the agents queued in MISE_AGENTS (<command>=<mise spec>) with one
+# mise install call, link each command into /usr/local/bin, and run its
+# post-install step. They get their own mise data dir
+# (~/.local/share/coi/agents-mise), as opencode2 does: they are not in any
+# mise config, and `mise activate` puts the default data dir's shims ahead of
+# /usr/local/bin, where a shim for a tool with no configured version refuses
+# to run.
+#######################################
+install_mise_agents() {
+    local mise="MISE_DATA_DIR=\$HOME/.local/share/coi/agents-mise mise"
+    local specs=() entry name bin version attempt
+    for entry in "${MISE_AGENTS[@]}"; do
+        specs+=("${entry#*=}")
+    done
+    log "Installing ${specs[*]} with mise..."
+
+    # --raw: without a TTY, mise's progress display shows a step only when a
+    # sample falls in it, so the build log can miss the checksum lines.
+    for attempt in 1 2 3; do
+        if su - "$CODE_USER" -c "$mise install --raw --yes ${specs[*]}"; then
+            break
+        fi
+        if [ "$attempt" -eq 3 ]; then
+            log "ERROR: mise agent installation failed after 3 attempts."
+            exit 1
+        fi
+        log "mise agent install failed (attempt $attempt/3), retrying in 10s..."
+        sleep 10
+    done
+
+    for entry in "${MISE_AGENTS[@]}"; do
+        name="${entry%%=*}"
+        if ! bin="$(su - "$CODE_USER" -c "$mise exec ${entry#*=} -- which $name")"; then
+            log "ERROR: $name not found in its mise install (${entry#*=})."
+            exit 1
+        fi
+        ln -sf "$bin" "/usr/local/bin/$name"
+        if ! version="$(su - "$CODE_USER" -c "$name --version")"; then
+            log "ERROR: $name --version fails in the code user's login shell."
+            exit 1
+        fi
+        log "$name $version"
+        case "$name" in
+            claude) configure_claude ;;
+            codex) check_codex_resume_grammar ;;
+            goose) configure_goose ;;
+        esac
+    done
+
+    # mise keeps each download in its cache; the image does not need them.
+    su - "$CODE_USER" -c "$mise cache clear"
 }
 
 #######################################
@@ -1318,6 +1180,7 @@ cleanup() {
 # before build, so this is defense-in-depth).
 install_selected_agents() {
     local agents="${COI_AGENTS:-claude opencode2 pi}"
+    MISE_AGENTS=()
     for agent in ${agents//,/ }; do
         case "$agent" in
             claude) install_claude_cli ;;
@@ -1331,6 +1194,9 @@ install_selected_agents() {
             *) log "WARNING: unknown agent '$agent' in COI_AGENTS, skipping" ;;
         esac
     done
+    if [ "${#MISE_AGENTS[@]}" -gt 0 ]; then
+        install_mise_agents
+    fi
 }
 
 #######################################

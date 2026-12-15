@@ -34,7 +34,7 @@ image = "old-image"
 		"old-image",
 		"[container]",
 		`image = "old-image"`,
-		"https://github.com/coipond/coi-wiki/blob/master/Usage/Configuration.md",
+		"https://github.com/coipond/coi/wiki/Configuration",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error missing %q\n--- error ---\n%s", want, msg)
@@ -156,7 +156,7 @@ image = "rust-image"
 		"Root-level image",
 		"rust-image",
 		"[container]",
-		"https://github.com/coipond/coi-wiki/blob/master/Usage/Configuration.md",
+		"https://github.com/coipond/coi/wiki/Configuration",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error missing %q\n--- error ---\n%s", want, msg)

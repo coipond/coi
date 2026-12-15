@@ -320,6 +320,15 @@ func TestRestoreToolMemory_MissingSessionFails(t *testing.T) {
 	}
 }
 
+// A declared tool without memory_paths has no memory to restore, so a resume
+// whose saved session holds no config dir is not an error.
+func TestRestoreToolMemory_NoMemoryPathsSkips(t *testing.T) {
+	declared := tool.NewDeclared(&tool.Definition{Name: "aider", Binary: "aider", ConfigDir: ".aider"})
+	if err := restoreToolMemory(&memoryManager{}, "gone", "/home/code", t.TempDir(), declared, func(string) {}); err != nil {
+		t.Fatalf("restoreToolMemory = %v, want nil for a tool without memory paths", err)
+	}
+}
+
 // A fresh resume on a reused container first removes whatever memory the
 // container holds (a later session's), then pushes back the resumed
 // session's: without the removal the resumed session would also see the
@@ -427,4 +436,10 @@ func TestRestoreToolMemory_SkipsMounts(t *testing.T) {
 	if !reflect.DeepEqual(m.pushed, want) {
 		t.Errorf("pushed = %q, want %q", m.pushed, want)
 	}
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (m *memoryManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return m.ExecCommand(script, opts)
 }

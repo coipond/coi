@@ -62,7 +62,7 @@ func TestSetupGitIdentityConfiguresCompleteIdentity(t *testing.T) {
 	}
 	got := rec.commands[0]
 	for _, want := range []string{
-		"HOME='/home/code' git config --global user.name 'O'\"'\"'Connor'",
+		"HOME='/home/code' git config --global user.name 'O'\\''Connor'",
 		"HOME='/home/code' git config --global user.email 'dev@example.com'",
 	} {
 		if !strings.Contains(got, want) {
@@ -87,4 +87,10 @@ func TestSetupGitIdentityLeavesGuardOnlyWhenIncomplete(t *testing.T) {
 			t.Fatalf("identity %+v should not configure git, got %v", identity, rec.commands)
 		}
 	}
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (r *recordingExecution) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return r.ExecCommand(script, opts)
 }

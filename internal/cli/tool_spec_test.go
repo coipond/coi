@@ -232,7 +232,7 @@ type bashExecManager struct {
 	container.ContainerManager
 }
 
-func (bashExecManager) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
+func (f bashExecManager) ExecCommand(cmd string, _ container.ExecCommandOptions) (string, error) {
 	out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
 	return string(out), err
 }
@@ -271,4 +271,10 @@ func TestEnsureContainerRunsDir_ChownsCreatedDirs(t *testing.T) {
 	if string(log) != want {
 		t.Errorf("chown calls = %q, want %q", log, want)
 	}
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f bashExecManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
 }

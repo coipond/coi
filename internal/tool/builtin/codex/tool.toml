@@ -1,0 +1,8 @@
+# OpenAI Codex CLI. Launch args, model, reasoning effort and session
+# discovery are code (codex.go).
+binary = "codex"
+bundle = "codex"
+skills_dir = ".codex/skills"
+# Session rollouts, prompt history and memories (the opt-in memories
+# feature). config.toml, auth.json and AGENTS.md stay.
+memory_paths = ["sessions", "archived_sessions", "history.jsonl", "memories"]

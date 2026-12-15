@@ -159,10 +159,12 @@ func checkHostAddressPorts(mode config.NetworkMode, entry config.HostEntry, allo
 // #605) into the container's /etc/hosts and makes each address reachable under the
 // active network mode. Reachability is validated for EVERY entry up front, so a
 // refused entry aborts before any /etc/hosts or firewall change. Works on a
-// running container. An empty slice clears the managed block.
+// running container. An empty slice reconciles a leftover managed block (see
+// clearRuntimeUserHosts); writing entries marks the block dirty for a later
+// entry-free setup.
 func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNetworkAccess bool, entries []config.HostEntry, allowedPorts []int) error {
 	if len(entries) == 0 {
-		return WriteUserHosts(containerName, nil)
+		return clearRuntimeUserHosts(containerName)
 	}
 	if mode == "" {
 		mode = config.NetworkModeRestricted // the config default
@@ -193,7 +195,76 @@ func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNet
 	}
 
 	// 3. Write /etc/hosts (all modes).
-	return WriteUserHosts(containerName, entries)
+	if err := WriteUserHosts(containerName, entries); err != nil {
+		return err
+	}
+	// The block now holds exactly these configured entries; mark it dirty so a
+	// later setup that configures none reconciles them.
+	return defaultCacheManager().MarkHostsDirty(containerName)
+}
+
+// clearRuntimeUserHosts reconciles the managed /etc/hosts block when the
+// config has no entries for it. The state records (see hostsDirtyFile) gate
+// it without an exec: dirty clears and is consumed, clean is a no-op, and a
+// container with neither record — created before the records existed — is
+// cleared once and recorded clean.
+func clearRuntimeUserHosts(containerName string) error {
+	cache := defaultCacheManager()
+	dirty, err := cache.HasHostsDirty(containerName)
+	if err != nil {
+		return err
+	}
+	if !dirty {
+		clean, err := cache.HasHostsClean(containerName)
+		if err != nil || clean {
+			return err
+		}
+	}
+	if err := WriteUserHosts(containerName, nil); err != nil {
+		return err
+	}
+	return cache.MarkHostsClean(containerName)
+}
+
+// DeleteHostsState removes the container's user-hosts state records (see
+// CacheManager.DeleteHostsState).
+func DeleteHostsState(containerName string) error {
+	return defaultCacheManager().DeleteHostsState(containerName)
+}
+
+// UserHostsMayBePresent reports whether the container's managed /etc/hosts
+// block may hold entries: dirty or unknown says yes, clean says no (see
+// hostsDirtyFile). Conservative: a false positive only costs one later
+// clear.
+func UserHostsMayBePresent(containerName string) (bool, error) {
+	cache := defaultCacheManager()
+	dirty, err := cache.HasHostsDirty(containerName)
+	if err != nil || dirty {
+		return dirty, err
+	}
+	clean, err := cache.HasHostsClean(containerName)
+	if err != nil {
+		return false, err
+	}
+	return !clean, nil
+}
+
+// MarkImageWithHosts records that the image published under alias may carry
+// a user-hosts block (see CacheManager.MarkImageWithHosts).
+func MarkImageWithHosts(alias string) error {
+	return defaultCacheManager().MarkImageWithHosts(alias)
+}
+
+// HasImageWithHosts reports whether alias is recorded as possibly carrying a
+// user-hosts block (see CacheManager.MarkImageWithHosts).
+func HasImageWithHosts(alias string) (bool, error) {
+	return defaultCacheManager().HasImageWithHosts(alias)
+}
+
+// DeleteImageWithHosts removes an image's record (see
+// CacheManager.DeleteImageWithHosts).
+func DeleteImageWithHosts(alias string) error {
+	return defaultCacheManager().DeleteImageWithHosts(alias)
 }
 
 // ReadUserHosts returns the host entries currently in the container's Coi
@@ -279,6 +350,11 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 			return err
 		}
 	}
+	// Mark before the write: a non-empty block must never stand recorded
+	// clean; a dirty marker with no block only costs one harmless clear.
+	if err := defaultCacheManager().MarkHostsDirty(containerName); err != nil {
+		return err
+	}
 	// Merge into the existing block (union hostnames for a repeated IP).
 	existing, err := ReadUserHosts(containerName)
 	if err != nil {
@@ -348,6 +424,14 @@ func RemoveUserHost(containerName string, hostnames []string) ([]config.HostEntr
 	}
 	if err := WriteUserHosts(containerName, kept); err != nil {
 		return nil, err
+	}
+	cache := defaultCacheManager()
+	if len(kept) == 0 {
+		if err := cache.MarkHostsClean(containerName); err != nil {
+			return kept, err
+		}
+	} else if err := cache.MarkHostsDirty(containerName); err != nil {
+		return kept, err
 	}
 	return kept, nil
 }
