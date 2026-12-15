@@ -156,7 +156,7 @@ func TestRestartStoppedContainer_MovedMountSourceRefused(t *testing.T) {
 				opts.ContainerName = name
 			}
 			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-			err := restartStoppedContainer(result, opts, name)
+			err := restartStoppedContainer(context.Background(), result, opts, name)
 			if err == nil || !strings.Contains(err.Error(), "device mount-0") {
 				t.Fatalf("want a moved mount source refusal, got %v", err)
 			}

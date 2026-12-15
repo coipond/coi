@@ -68,7 +68,7 @@ func hairpinInPlace(listing, ip, bridge string) bool {
 // ApplyHairpinBlock installs the container's hairpin chain for its address
 // ip on the bridge its eth0 is attached to (see above).
 func ApplyHairpinBlock(containerName, ip string) error {
-	bridge, err := containerNetworkName(containerName)
+	bridge, err := ContainerNetworkName(containerName)
 	if err != nil {
 		return fmt.Errorf("could not determine the bridge of %s for the hairpin block: %w", containerName, err)
 	}

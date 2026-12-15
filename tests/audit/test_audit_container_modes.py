@@ -19,7 +19,6 @@ import signal
 import subprocess
 import threading
 import time
-from pathlib import Path
 
 from support.helpers import (
     calculate_container_name,
@@ -28,10 +27,12 @@ from support.helpers import (
     write_trusted_coi_config,
 )
 from support.monitoring import (
+    audit_log_path,
     cleanup_container,
     find_policy_record,
     get_policy_records,
     inject_literal_process,
+    monitor_snapshots,
 )
 
 # Monitoring on, automated responses off: the session must stay up while the
@@ -52,10 +53,6 @@ process_spawn_rate_threshold = 9999
 """
 
 SENTINEL = "coi-audit-follow-sentinel-5e2b"
-
-
-def _audit_log(container_name):
-    return Path.home() / ".coi" / "audit" / f"{container_name}.jsonl"
 
 
 def _start_monitored_shell(coi_binary, workspace_dir):
@@ -89,7 +86,7 @@ def test_audit_container_prints_monitor_log(coi_binary, cleanup_containers, work
     4. coi audit with no argument from the workspace: the same log
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    log = _audit_log(container_name)
+    log = audit_log_path(container_name)
     log.unlink(missing_ok=True)
     try:
         # === Phase 1: Monitored session ===
@@ -98,12 +95,10 @@ def test_audit_container_prints_monitor_log(coi_binary, cleanup_containers, work
         # === Phase 2: Monitor writes the log ===
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            if log.exists() and _snapshots(log.read_text(), container_name):
+            if monitor_snapshots(container_name):
                 break
             time.sleep(1)
-        assert log.exists() and _snapshots(log.read_text(), container_name), (
-            f"the monitor wrote no snapshot to {log}"
-        )
+        assert monitor_snapshots(container_name), f"the monitor wrote no snapshot to {log}"
 
         # === Phase 3: Explicit container ===
         r = run_audit(coi_binary, container_name)
@@ -137,7 +132,7 @@ def test_audit_container_without_log_errors(coi_binary, cleanup_containers, work
        found" error
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    log = _audit_log(container_name)
+    log = audit_log_path(container_name)
     log.unlink(missing_ok=True)
 
     launch_container(coi_binary, container_name)
@@ -199,7 +194,7 @@ def test_audit_follow_running_container_streams(coi_binary, cleanup_containers, 
        stderr has "[audit] streaming from <container>"
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    log = _audit_log(container_name)
+    log = audit_log_path(container_name)
     log.unlink(missing_ok=True)
     proc = None
     try:

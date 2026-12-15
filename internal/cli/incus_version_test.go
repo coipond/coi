@@ -77,3 +77,49 @@ func TestStartupRefusesIncusBelowMinimum(t *testing.T) {
 		t.Errorf("no warning expected below the minimum; stderr:\n%s", got)
 	}
 }
+
+// `incus info` and `incus version` each wait for the other to have started:
+// run one after the other, the first one times out and the check fails.
+func TestStartupRunsIncusChecksConcurrently(t *testing.T) {
+	commands := map[string]func(t *testing.T) error{
+		"shell": func(t *testing.T) error {
+			a, cmd, _ := newResumeTestApp(t, "")
+			return (&session.Pipeline{}).Run(t.Context(), a.validateEnvPhase(cmd, &shellState{}))
+		},
+		"run": func(t *testing.T) error {
+			a, _, _ := newResumeTestApp(t, "")
+			return (&session.Pipeline{}).Run(t.Context(), a.validateEnvRunPhase(&runState{absWorkspace: t.TempDir()}))
+		},
+	}
+	for name, run := range commands {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("COI_CONTAINER_PREFIX", "")
+			dir := t.TempDir()
+			script := `#!/bin/sh
+d=` + dir + `
+await() {
+  touch "$d/$1"
+  i=0
+  while [ ! -e "$d/$2" ]; do
+    i=$((i+1)); [ "$i" -gt 50 ] && exit 1
+    sleep 0.1
+  done
+}
+case "$*" in
+  *version*) await version info; printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *info*) await info version ;;
+  *) exit 1 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var err error
+			got := captureOutput(t, &os.Stderr, func() { err = run(t) })
+			if err != nil && (strings.Contains(err.Error(), "Incus") || strings.Contains(err.Error(), "incus")) {
+				t.Errorf("Incus checks failed, want them run side by side: %v\n%s", err, got)
+			}
+		})
+	}
+}

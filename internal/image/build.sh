@@ -956,10 +956,17 @@ install_docker() {
     #    the socket unit (default: docker). The daemon.json setting alone is
     #    not enough when systemd socket activation is in play; this drop-in
     #    ensures the socket is created with root:$CODE_USER (0660) from the start.
+    #
+    # "bip" and "default-address-pools" keep Docker's bridges off its default
+    # 172.17-172.29 pool, which overlaps many corporate VPNs and cloud subnets.
     mkdir -p /etc/docker
     cat > /etc/docker/daemon.json << EOF
 {
-    "group": "$CODE_USER"
+    "group": "$CODE_USER",
+    "bip": "172.30.0.1/24",
+    "default-address-pools": [
+        {"base": "172.31.0.0/16", "size": 24}
+    ]
 }
 EOF
 
@@ -968,6 +975,12 @@ EOF
 [Socket]
 SocketGroup=$CODE_USER
 EOF
+
+    # Start Docker on demand: docker.socket stays enabled, and the first
+    # connection to it starts dockerd, which pulls in containerd. Enabled,
+    # both daemons start on every boot, competing with the session start.
+    # Not masked: a masked unit cannot be started by the socket.
+    systemctl disable docker.service containerd.service
 
     log "Docker $(docker --version 2>/dev/null || echo 'installed')"
 }

@@ -112,7 +112,7 @@ var containerStartCmd = &cobra.Command{
 		// isolation fallback is deliberately not used: this command runs against
 		// an arbitrary container, and it must not unset security.idmap.isolated
 		// on someone's container as a side effect of a failed start.
-		if err := container.StartWithIdmapFallback(name); err != nil {
+		if err := session.StartWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
 			return fmt.Errorf("failed to start container: %v", err)
 		}
 

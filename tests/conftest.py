@@ -2,10 +2,13 @@
 Pytest configuration and fixtures for CLI integration tests.
 """
 
+import atexit
 import os
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 import pytest
@@ -14,6 +17,15 @@ import pytest
 tests_dir = os.path.dirname(os.path.abspath(__file__))
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
+
+# The run's own tmux server: the tests and the coi they start inherit it, so the
+# cleanup after each test never reaches the user's sessions. TMUX goes too: it
+# wins over TMUX_TMPDIR when the run is started from inside tmux.
+TMUX_DIR = tempfile.mkdtemp(prefix="coi-tmux-")
+TMUX_SOCKET = os.path.join(TMUX_DIR, f"tmux-{os.getuid()}", "default")
+os.environ["TMUX_TMPDIR"] = TMUX_DIR
+os.environ.pop("TMUX", None)
+atexit.register(shutil.rmtree, TMUX_DIR, ignore_errors=True)
 
 # Many integration tests intentionally configure out-of-workspace mounts via a
 # project .coi/config.toml (host paths under pytest's tmp_path). Those are gated
@@ -119,8 +131,9 @@ def cleanup_containers(workspace_dir, coi_binary):
 
     # Kill any orphaned tmux sessions to prevent test pollution
     # This ensures clean state between tests, especially after tmux command tests
+    # Only the run's own server (-S): the default one holds the user's sessions
     subprocess.run(
-        ["tmux", "kill-server"],
+        ["tmux", "-S", TMUX_SOCKET, "kill-server"],
         capture_output=True,
         timeout=5,
         check=False,
@@ -221,7 +234,6 @@ def dummy_image(coi_binary, tmp_path_factory):
     # Generate hash of install script AND dummy binary to version the image
     # Both files affect the image content, so changes to either should trigger rebuild
     import hashlib
-    import shutil
 
     hasher = hashlib.sha256()
 

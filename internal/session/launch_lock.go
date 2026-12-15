@@ -45,6 +45,18 @@ var launchLocksDir = func() (string, error) {
 	return filepath.Join(home, ".coi", "locks"), nil
 }
 
+// launchLockFile is the path of the launch lock for key
+// ("<container-prefix><identity hash>"). One copy of the rule: a caller that
+// must prove no launch is in progress for a container has to look at exactly
+// the file AcquireLaunchLock takes.
+func launchLockFile(key string) (string, error) {
+	dir, err := launchLocksDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, key+".lock"), nil
+}
+
 // AcquireLaunchLock takes the launch lock for the workspace/session_name
 // identity, waiting up to launchLockTimeout for a concurrent launch to finish
 // its slot selection and container start. The returned release is idempotent
@@ -60,7 +72,10 @@ func AcquireLaunchLock(ctx context.Context, workspacePath, sessionName string, l
 	}
 	// The container prefix is part of the name so test containers
 	// (COI_CONTAINER_PREFIX) never wait on a user's real launches.
-	path := filepath.Join(dir, GetContainerPrefix()+IdentityHash(workspacePath, sessionName)+".lock")
+	path, err := launchLockFile(GetContainerPrefix() + IdentityHash(workspacePath, sessionName))
+	if err != nil {
+		return nil, fmt.Errorf("launch lock: %w", err)
+	}
 
 	deadline := time.Now().Add(launchLockTimeout)
 	var interrupted chan os.Signal // set up only once we actually have to wait

@@ -30,6 +30,8 @@
 # agents = ["claude", "opencode2", "pi"]  # AI agents to install (any of claude/opencode/opencode2/pi/codex/omp/goose);
 #                                #   omit to install this default set — codex, omp, goose and opencode
 #                                #   (OpenCode v1) are opt-in and must be listed explicitly (#698)
+# cloud_init = false             # keep cloud-init enabled in the image (off: faster container boot);
+#                                #   rebuild after changing it
 
 [defaults]
 # Profile to apply when --profile is not passed, so your setup applies without

@@ -335,7 +335,7 @@ func headlessPromptToolList() string {
 // launchOrReuseContainer restarts an existing persistent container, or
 // recreates / creates a fresh one on the given storage pool. policy is the
 // resolved kernel-surface policy, applied once at init on the fresh path.
-func launchOrReuseContainer(mgr container.ContainerManager, img, pool, containerName string, containerExists, persistent bool, preStart, preRestart func() error, policy container.HardeningPolicy) error {
+func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager, img, pool, containerName string, containerExists, persistent bool, preStart, preRestart func() error, policy container.HardeningPolicy) error {
 	if containerExists && persistent {
 		// Fail fast on an already-running container (another session may own
 		// it). Master's plain Start() errored here; StartWithIsolationFallback's
@@ -363,7 +363,7 @@ func launchOrReuseContainer(mgr container.ContainerManager, img, pool, container
 		// filesystem (virtiofs workspace, #534) fails the start under
 		// security.idmap.isolated — same class the fresh-launch path handles.
 		// Safe for persistent containers: a failed start does not delete them.
-		if err := container.StartWithIsolationFallback(containerName); err != nil {
+		if err := session.StartWithAddressRetry(ctx, containerName, container.StartWithIsolationFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
 			return fmt.Errorf("failed to start container: %w", err)
 		}
 		if err := container.UnsetStateReasonKeys(context.Background(), containerName, reasonKeys); err != nil {
