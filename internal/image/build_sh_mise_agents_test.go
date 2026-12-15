@@ -21,9 +21,10 @@ type miseAgentsRun struct {
 }
 
 // runMiseAgents runs install_selected_agents from build.sh for agents, with
-// /usr/local/bin, /etc/goose and /etc/claude-code moved into a temp root, su running the command
-// with $ROOT/shims ahead of PATH (the image's `mise activate` puts the default
-// data dir's shims ahead of /usr/local/bin), and a fake mise on PATH. The fake
+// /usr/local/bin, /etc/goose and /etc/claude-code moved into a temp root, su
+// running the command with $ROOT/shims ahead of PATH (the image's `mise
+// activate` puts the default data dir's shims ahead of /usr/local/bin), and a
+// fake mise on PATH. The fake
 // fails `mise install` while $FAIL_INSTALL is set; an install into the default
 // data dir (no MISE_DATA_DIR) leaves a shim per agent that refuses to run, as
 // mise does for a tool in no config. `mise exec <spec> -- which <cmd>` answers
