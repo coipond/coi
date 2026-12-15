@@ -314,6 +314,32 @@ func TestReclaimStaleContainerAddresses(t *testing.T) {
 	}
 }
 
+// The sweep's real listing must stay a prefix-wide `incus list` carrying the
+// persistent key: master's #1338 narrowed the slot listing to one identity
+// and only a compile error caught it. This runs the real listPrefixInstances
+// against a fake incus and checks the call args and that a stopped false row
+// of another identity is swept.
+func TestReclaimStaleContainerAddresses_RealPrefixListing(t *testing.T) {
+	useTempLaunchLocks(t)
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeLimitsIncusCases(t, "rl-none", "", "",
+		`  *"--columns=ns,user.coi.persistent"*) echo coi-dddddddd-9,STOPPED,false ;;`+"\n")
+	fake := &stoppedLeftoverFake{}
+	stubSweptManagers(t, map[string]*stoppedLeftoverFake{"coi-dddddddd-9": fake})
+
+	reclaimStaleContainerAddresses("coi-aaaaaaaa-1", nil)
+
+	if got := strings.Join(fake.calls, ","); got != "delete" {
+		t.Errorf("other identity's stopped row calls = %q, want delete", got)
+	}
+	b, _ := os.ReadFile(logPath)
+	want := "--project default list ^coi- --format=csv --columns=ns,user.coi.persistent"
+	if !strings.Contains(string(b), want) {
+		t.Errorf("listing calls =\n%s\nwant a line %q", b, want)
+	}
+}
+
 // A stopped leftover whose session was saved before the container was created
 // is saved into that session before it is deleted.
 func TestReclaimStoppedContainer_SavesBeforeDelete(t *testing.T) {
