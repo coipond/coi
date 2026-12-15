@@ -107,3 +107,9 @@ func TestRemapContainerUserIfNeeded_SkipsWhenUIDMatchesImageDefault(t *testing.T
 		t.Fatalf("expected no exec calls at all, got execCommandCall=%d idProbeCall=%d", mgr.execCommandCall, mgr.idProbeCall)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeRemapManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}

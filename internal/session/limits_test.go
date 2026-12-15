@@ -14,7 +14,8 @@ import (
 )
 
 // fakeLimitsIncus puts an `incus` on PATH that logs each argv line and
-// answers `config show <name>` with configYAML. Each test uses its own
+// answers `config show <name>` with configYAML. A `bash -s` exec also logs
+// the guest script it receives on stdin, right after its argv line. Each test uses its own
 // container name, so the package's config cache never serves another test.
 func fakeLimitsIncus(t *testing.T, name, configYAML string) (logPath string) {
 	t.Helper()
@@ -43,6 +44,7 @@ func fakeLimitsIncusCases(t *testing.T, name, configYAML, status, cases string) 
 	script := `#!/bin/sh
 d=` + dir + `
 echo "$*" >> ` + logPath + `
+case "$*" in *" exec "*" bash -s") cat >> ` + logPath + ` ;; esac
 case "$*" in
 ` + cases + `  *"config show "*` + name + `) cat ` + filepath.Join(dir, "config.yaml") + ` ;;
   *"config get "*` + name + `" "*) k=${*##* }; [ -f ` + filepath.Join(dir, "keys") + `/"$k" ] && cat ` + filepath.Join(dir, "keys") + `/"$k" ;;

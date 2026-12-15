@@ -9,11 +9,15 @@ Tests that:
 5. Verify success message shows "Persisted 2"
 """
 
-import json
 import subprocess
 import time
 
-from support.helpers import CLAUDE_SESSIONS_DIR, calculate_container_name, create_session_metadata
+from support.helpers import (
+    CLAUDE_SESSIONS_DIR,
+    calculate_container_name,
+    create_session_metadata,
+    metadata_for_container,
+)
 
 
 def test_persist_all_flag(coi_binary, cleanup_containers, workspace_dir):
@@ -82,33 +86,12 @@ def test_persist_all_flag(coi_binary, cleanup_containers, workspace_dir):
 
     assert CLAUDE_SESSIONS_DIR.exists(), f"Sessions directory should exist: {CLAUDE_SESSIONS_DIR}"
 
-    # Helper to find metadata for a container
-    def find_metadata(container_name):
-        for session_dir in CLAUDE_SESSIONS_DIR.iterdir():
-            if not session_dir.is_dir():
-                continue
-
-            metadata_path = session_dir / "metadata.json"
-            if not metadata_path.exists():
-                continue
-
-            try:
-                with open(metadata_path) as f:
-                    metadata = json.load(f)
-
-                if metadata.get("container_name") == container_name:
-                    return metadata
-            except (json.JSONDecodeError, KeyError):
-                continue
-
-        return None
-
     # Check container 1 metadata
-    metadata_1 = find_metadata(container_name_1)
+    metadata_1 = metadata_for_container(CLAUDE_SESSIONS_DIR, container_name_1)
     assert metadata_1 is not None, f"Should find metadata for container {container_name_1}"
     assert metadata_1["persistent"] is True, "Container 1 should be persistent"
 
     # Check container 2 metadata
-    metadata_2 = find_metadata(container_name_2)
+    metadata_2 = metadata_for_container(CLAUDE_SESSIONS_DIR, container_name_2)
     assert metadata_2 is not None, f"Should find metadata for container {container_name_2}"
     assert metadata_2["persistent"] is True, "Container 2 should be persistent"

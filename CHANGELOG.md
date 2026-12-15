@@ -6,6 +6,10 @@
 
 - [Breaking] **The image installs claude, codex, omp, goose and OpenCode v1 with mise, at pinned versions** — before, `coi build` ran the claude, codex and omp install scripts and downloaded the newest OpenCode v1 release, so each build got the latest release, and the binaries were in `~/.local/bin` (claude, codex) and `~/.opencode/bin` (opencode). Now each image gets the same fixed version of each tool, installed with mise into its own data dir (`~/.local/share/coi/agents-mise/installs`); each download is checked against the release's sha256 digest, and `/usr/local/bin/<tool>` links each tool as before. The tools' own updaters see an unknown install: `codex update` fails with `Could not detect the Codex installation method`, and OpenCode v1's `opencode upgrade` asks whether to install anyway; `omp update` still replaces omp in place. Claude Code's auto-updater is off; `claude update` still installs the latest release into `~/.local/bin`, but coi launches the pinned claude. A newer version of each tool comes with a newer coi image. The build also installs a pinned mise and a pinned OpenCode v2 (`opencode2`); `opencode2 upgrade` still installs the newest 2.x.
 
+### Bug Fixes
+
+- [Bug Fix] **A large context file no longer makes a reused container report a skipped check** — setup steps over 96 KiB in total (e.g. with a big `[tool] context_file`) were sent to the container one by one, and their outputs ran together: when the timezone also changed, the `coi shell` grants report said `(could not check the container for files copied by earlier sessions)` although the check had finished. The steps now always run as one script sent on stdin, with no size limit, and every file is written to a temp file and renamed into place.
+
 ## 0.20.0 (2026-12-14)
 
 ### Features

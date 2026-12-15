@@ -20,6 +20,9 @@ type ContainerExecution interface {
 	ExecArgs(commandArgs []string, opts ExecCommandOptions) error
 	ExecArgsCapture(commandArgs []string, opts ExecCommandOptions) (string, error)
 	ExecCommand(command string, opts ExecCommandOptions) (string, error)
+	// ExecScript runs script as a bash script on stdin (`bash -s`), captured;
+	// opts.Stdin must be nil. No argv length limit applies to the script.
+	ExecScript(script string, opts ExecCommandOptions) (string, error)
 	ExecHostCommand(command string, capture bool) (string, error)
 }
 
