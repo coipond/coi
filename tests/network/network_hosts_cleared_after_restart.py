@@ -137,8 +137,9 @@ def test_network_hosts_cleared_after_restart(
         f"no accept to {LAN_IP} may return after the restart "
         f"(old {ip}, new {new_ip}):\n" + "\n".join(accepts)
     )
-    _, out = exec_in(coi_binary, name, f"grep -c '{HOST}' /etc/hosts")
-    assert out.strip() == "0", f"/etc/hosts must hold no {HOST} line. Got:\n{out}"
+    rc, hosts = exec_in(coi_binary, name, "cat /etc/hosts")
+    assert rc == 0, f"could not read /etc/hosts: {hosts}"
+    assert HOST not in hosts, f"/etc/hosts must hold no {HOST} line. Got:\n{hosts}"
     listed = subprocess.run(
         [coi_binary, "hosts", "list", name],
         capture_output=True,
