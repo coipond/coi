@@ -13,15 +13,13 @@ import secrets
 import subprocess
 from pathlib import Path
 
+from support.helpers import sudo_run
+
 
 def test_clean_orphans_removes_recorded_veth(coi_binary):
     a = f"veth{secrets.token_hex(4)}"
     b = f"veth{secrets.token_hex(4)}"
-    subprocess.run(
-        ["sudo", "-n", "ip", "link", "add", a, "type", "veth", "peer", "name", b],
-        check=True,
-        timeout=30,
-    )
+    sudo_run("ip", "link", "add", a, "type", "veth", "peer", "name", b)
     record = Path.home() / ".coi" / "veths" / a
     record.parent.mkdir(parents=True, exist_ok=True)
     record.touch()
@@ -41,4 +39,4 @@ def test_clean_orphans_removes_recorded_veth(coi_binary):
     finally:
         record.unlink(missing_ok=True)
         if os.path.exists(f"/sys/class/net/{a}"):
-            subprocess.run(["sudo", "-n", "ip", "link", "delete", a], timeout=30)
+            sudo_run("ip", "link", "delete", a, check=False)

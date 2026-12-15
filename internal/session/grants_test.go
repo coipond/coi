@@ -1094,3 +1094,15 @@ func TestBuildGrants_FallbackWorktreeProtections(t *testing.T) {
 		t.Errorf("fallback still summarizes: %v", g.Protected)
 	}
 }
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *fakeGrantsManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}
+
+// ExecScript records the script like ExecCommand: a guest script travels on
+// stdin, the tests inspect the same text.
+func (f *restoreFake) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	return f.ExecCommand(script, opts)
+}
