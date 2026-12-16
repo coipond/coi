@@ -50,14 +50,17 @@ coi builds the command from the profile's tool via the tool.Tool abstraction
 (session id, resume, model, permission), so it is correct for any supported
 tool (claude/codex/…). The prompt (and optional system prompt) are staged into
 the container as files and referenced from the command ("<file" on stdin and
-"--append-system-prompt-file <file>" for claude, "$(cat <file>)" otherwise),
-keeping arbitrary prompt content off the command line. Only tool-derived env
-is emitted: model and effort settings, goose's GOOSE_MODE, plus the
-session-dir redirects to the workspace for pi and omp. Secrets and auth stay
-with the caller, which adds its own --env when it execs.
+"--append-system-prompt-file <file>" for claude; "<file" or the file's path
+in args, as its tool.toml [prompt] declares, for a tool in ~/.coi/tools;
+"$(cat <file>)" otherwise), keeping arbitrary prompt content off the command
+line. Only tool-derived env is emitted: model and effort settings, goose's
+GOOSE_MODE, plus the session-dir redirects to the workspace for pi and omp.
+Secrets and auth stay with the caller, which adds its own --env when it
+execs.
 
 Tools that can't embed the initial prompt in their launch command (e.g.
-opencode, or codex with a prompt of 128 KiB or more) instead get a "prompt"
+opencode, codex with a prompt of 128 KiB or more, or a tool in ~/.coi/tools
+whose tool.toml has no [prompt]) instead get a "prompt"
 field: the in-container path to the staged prompt file, for the orchestrator
 to deliver out-of-band after launch (e.g. tmux load-buffer + paste-buffer).
 
@@ -96,13 +99,14 @@ func init() {
 // Secrets/auth are deliberately absent — the caller adds those itself.
 //
 // Prompt is set only for tools that can't embed the initial prompt in their
-// launch command (they don't implement ToolWithPrompt, e.g. opencode, or the
-// prompt is too large for it, e.g. codex at 128 KiB or more). It is the
-// in-container path to the staged prompt file — the same file embedding tools
-// reference in Command — so the orchestrator delivers it out-of-band after
-// launch (e.g. `tmux load-buffer <prompt>` + `paste-buffer`, which is
-// file-based and safe for arbitrary content). Empty when the prompt is
-// embedded in Command, or when no prompt was given.
+// launch command (they don't implement ToolWithPrompt, e.g. opencode, the
+// prompt is too large for it, e.g. codex at 128 KiB or more, or a declared
+// tool has no [prompt]). It is the in-container path to the staged prompt
+// file — the same file embedding tools reference in Command — so the
+// orchestrator delivers it out-of-band after launch (e.g. `tmux load-buffer
+// <prompt>` + `paste-buffer`, which is file-based and safe for arbitrary
+// content). Empty when the prompt is embedded in Command, or when no prompt
+// was given.
 type toolSpecResult struct {
 	Command []string          `json:"command"`
 	Env     map[string]string `json:"env"`
@@ -307,7 +311,8 @@ func (a *App) stageSpecFile(mgr container.ContainerManager, hostPath, destPath s
 // without one is still rejected loudly (those tools have no such concept).
 // A print-mode spec on a ToolWithHeadlessPrompt (opencode) uses the tool's
 // headless form instead, which carries the prompt itself. A prompt too large
-// for the tool's command (tool.ErrPromptOutOfBand, codex) goes out-of-band too.
+// for the tool's command (tool.ErrPromptOutOfBand: codex, or a declared tool
+// without [prompt]) goes out-of-band too.
 //
 // It does NOT apply the COI_USE_DUMMY test override: `coi run --prompt` runs the
 // tool by its real binary name (the dummy test image installs the stub AS
@@ -331,7 +336,7 @@ func buildToolLaunchArgv(t tool.Tool, spec tool.LaunchSpec) (argv []string, outO
 		}
 	} else {
 		if spec.SystemPromptFile != "" {
-			return nil, "", fmt.Errorf("tool %q has no system-prompt support for a launch spec", t.Name())
+			return nil, "", tool.NoSystemPromptError(t.Name())
 		}
 		argv = t.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
 		// The prompt can't ride in argv for this tool; hand its staged path back

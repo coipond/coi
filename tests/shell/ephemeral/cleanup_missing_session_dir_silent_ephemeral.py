@@ -66,11 +66,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
+    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -122,22 +120,7 @@ def test_cleanup_silent_when_tool_config_dir_missing(coi_binary, workspace_dir, 
         time.sleep(2)
 
         # === Phase 4: sudo poweroff → triggers cleanup's saveSessionData ===
-        child.send("sudo poweroff")
-        time.sleep(0.3)
-        child.send("\x0d")
-
-        try:
-            child.expect(EOF, timeout=90)
-        except TIMEOUT:
-            pass
-
-        # === Phase 5: collect all captured output ===
-        output = child_output(child)
-
-        try:
-            child.close(force=False)
-        except Exception:
-            child.close(force=True)
+        output = poweroff_session(child, timeout=90)
 
         # === Phase 6: assert no scary warning, assert silent skip ===
         assert "Warning: Failed to save session data" not in output, (

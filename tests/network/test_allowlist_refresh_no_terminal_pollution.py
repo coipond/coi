@@ -29,6 +29,7 @@ import pexpect
 from support.helpers import (
     TerminalEmulator,
     calculate_container_name,
+    exit_tool_and_poweroff,
     session_log_path,
     spawn_coi,
     wait_for_container_ready,
@@ -230,13 +231,13 @@ def test_background_refresh_does_not_pollute_attached_terminal(
         assert "IP refresh:" in log, f"refresh output not routed to session log:\n{log}"
     finally:
         if child is not None:
-            try:
-                child.sendline("exit")
-                time.sleep(0.3)
-                child.sendline("sudo poweroff")
-                time.sleep(1)
-            except Exception:
-                pass
+            if child.isalive():
+                # A dead child cannot answer the bash-ready probe: powering off
+                # would wait out its 30 s deadline (the loop may break on EOF).
+                try:
+                    exit_tool_and_poweroff(child)
+                except Exception:
+                    pass
             try:
                 child.close(force=True)
             except Exception:

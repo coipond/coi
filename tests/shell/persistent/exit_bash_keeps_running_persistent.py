@@ -18,13 +18,11 @@ Expected:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
     exit_tool_to_bash,
     get_container_list,
+    leave_session,
     send_prompt,
     spawn_coi,
     wait_for_bash_ready,
@@ -84,23 +82,7 @@ def test_persistent_exit_bash_keeps_container_running(
     assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Exit bash (not poweroff) - container should stay running
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    # Wait for coi shell to exit
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    # Get output for verification
-    output1 = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output1 = leave_session(child, "exit", timeout=30)
 
     # === Phase 2: Verify container is still running ===
 
@@ -129,26 +111,14 @@ def test_persistent_exit_bash_keeps_container_running(
 
     # Verify we can interact in bash
     with with_live_screen(child2) as monitor:
-        child2.send("echo attached-successfully")
+        child2.send("echo attached-successfully-$((100+1))")
         time.sleep(0.3)
         child2.send("\x0d")
-        attached = wait_for_text_in_monitor(monitor, "attached-successfully", timeout=10)
+        attached = wait_for_text_in_monitor(monitor, "attached-successfully-101", timeout=10)
         assert attached, "Should be able to interact after attaching"
 
     # Exit the attached session
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=10)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    leave_session(child2, "exit", timeout=10)
 
     # === Phase 4: Cleanup - kill the container ===
 

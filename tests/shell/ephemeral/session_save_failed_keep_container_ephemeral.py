@@ -17,13 +17,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
     calculate_container_name,
-    child_output,
     exit_cli_to_bash,
+    poweroff_session,
     session_for_container,
     spawn_coi,
     wait_for_container_ready,
@@ -60,14 +59,7 @@ def test_failed_save_on_poweroff(coi_binary, cleanup_containers, workspace_dir, 
         session_dir.rename(moved)
         session_dir.write_text("")
 
-        child.send("sudo poweroff")
-        child.send("\x0d")
-        try:
-            child.expect(EOF, timeout=120)
-        except TIMEOUT:
-            pass
-        output = child_output(child)
-        child.close(force=True)
+        output = poweroff_session(child, timeout=120)
 
         assert "Failed to save session data" in output, f"the save should fail. Output:\n{output}"
         if keep:

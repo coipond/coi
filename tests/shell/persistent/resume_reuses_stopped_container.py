@@ -73,7 +73,7 @@ def test_persistent_resume_reuses_stopped_container(coi_binary, cleanup_containe
     # Create a marker file outside workspace and config dirs
     # This simulates system-level state (like apt-installed packages)
     with with_live_screen(child) as monitor:
-        child.send("touch /var/tmp/persist-marker-Coi-TEST && echo MARKER_CREATED_999")
+        child.send("touch /var/tmp/persist-marker-Coi-TEST && echo MARKER_CREATED_$((990+9))")
         time.sleep(0.5)
         child.send("\x0d")
         marker_created = wait_for_text_in_monitor(monitor, "MARKER_CREATED_999", timeout=10)

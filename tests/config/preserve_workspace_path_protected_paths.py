@@ -13,10 +13,9 @@ import os
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     has_read_only_error,
+    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -128,19 +127,7 @@ preserve_workspace_path = true
     assert "Original hook" in content, "Hook should still have original content"
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
 
 def test_protected_paths_default_workspace(coi_binary, cleanup_containers, workspace_dir):
@@ -205,16 +192,4 @@ def test_protected_paths_default_workspace(coi_binary, cleanup_containers, works
         )
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
