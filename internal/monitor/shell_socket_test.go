@@ -19,13 +19,16 @@ import (
 func fakeSocketProc(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	oldRoot, oldProtos := procRoot, readContainerFDProtocols
-	t.Cleanup(func() { procRoot, readContainerFDProtocols = oldRoot, oldProtos })
+	oldRoot, oldProtos, oldLinks := procRoot, readContainerFDProtocols, readContainerFDLinks
+	t.Cleanup(func() {
+		procRoot, readContainerFDProtocols, readContainerFDLinks = oldRoot, oldProtos, oldLinks
+	})
 	procRoot = root
-	readContainerFDProtocols = func(context.Context, string, []string) (map[string]string, error) {
+	unexpected := func(context.Context, string, []string) (map[string]string, error) {
 		t.Fatal("unexpected container-side fallback")
 		return nil, nil
 	}
+	readContainerFDProtocols, readContainerFDLinks = unexpected, unexpected
 	return root
 }
 
@@ -91,6 +94,22 @@ func TestMarkSocketShells(t *testing.T) {
 	}
 }
 
+// fakeDeniedFDs gives host pid fd 0 and fd 1 the host may not read (a mode-000
+// fd directory) and the container PID nsPID in its status.
+func fakeDeniedFDs(t *testing.T, root string, pid, nsPID int) {
+	t.Helper()
+	fakeFDs(t, root, pid, "pipe:[1]", "pipe:[1]")
+	status := fmt.Sprintf("Name:\tsh\nNSpid:\t%d\t%d\n", pid, nsPID)
+	if err := os.WriteFile(filepath.Join(root, fmt.Sprint(pid), "status"), []byte(status), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fdDir := filepath.Join(root, fmt.Sprint(pid), "fd")
+	if err := os.Chmod(fdDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(fdDir, 0o755) })
+}
+
 func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 directory")
@@ -98,18 +117,8 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 	root := fakeSocketProc(t)
 	// The container reports a TCP socket on fd 0 of pid 7 and a unix socket on
 	// fd 1 of pid 8; the host may read neither fd directory.
-	for pid, nsPID := range map[int]int{20: 7, 21: 8} {
-		fakeFDs(t, root, pid, "pipe:[1]", "pipe:[1]")
-		status := fmt.Sprintf("Name:\tsh\nNSpid:\t%d\t%d\n", pid, nsPID)
-		if err := os.WriteFile(filepath.Join(root, fmt.Sprint(pid), "status"), []byte(status), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		fdDir := filepath.Join(root, fmt.Sprint(pid), "fd")
-		if err := os.Chmod(fdDir, 0); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(fdDir, 0o755) })
-	}
+	fakeDeniedFDs(t, root, 20, 7)
+	fakeDeniedFDs(t, root, 21, 8)
 
 	var asked []string
 	readContainerFDProtocols = func(_ context.Context, name string, paths []string) (map[string]string, error) {
@@ -131,6 +140,82 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 	}
 	if procs[1].StdioTCPSocket {
 		t.Error("shell on a unix socket marked through the container fallback")
+	}
+}
+
+// TestMarkSocketShellsWithoutPython3MarksSocketOfOwnNetns covers an image
+// without python3 (images:debian/*): the container answers the fd paths with
+// their link targets, and an inode the shell's own namespace lists is TCP.
+func TestMarkSocketShellsWithoutPython3MarksSocketOfOwnNetns(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	root := fakeSocketProc(t)
+	fakeDeniedFDs(t, root, 30, 9)
+	fakeNetTables(t, root, 30, nestedC2Line)
+	readContainerFDProtocols = func(context.Context, string, []string) (map[string]string, error) {
+		return nil, errors.New(`exec: "python3": executable file not found`)
+	}
+	var asked []string
+	readContainerFDLinks = func(_ context.Context, name string, paths []string) (map[string]string, error) {
+		if name != "c" {
+			t.Errorf("container = %q, want c", name)
+		}
+		asked = paths
+		return map[string]string{"/proc/9/fd/0": "socket:[777]"}, nil
+	}
+
+	procs := []Process{{PID: 30, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c", procs)
+	if !procs[0].StdioTCPSocket {
+		t.Errorf("shell on inode 777 of its own namespace not marked (asked %v)", asked)
+	}
+}
+
+// TestMarkSocketShellsWithoutPython3MissesOtherNetnsSocket states what the
+// inode fallback cannot do: without python3 the protocol of a socket of another
+// namespace stays unknown, and the shell stays unmarked.
+func TestMarkSocketShellsWithoutPython3MissesOtherNetnsSocket(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	root := fakeSocketProc(t)
+	fakeDeniedFDs(t, root, 30, 9)
+	fakeNetTables(t, root, 30)
+	readContainerFDProtocols = func(context.Context, string, []string) (map[string]string, error) {
+		return nil, errors.New(`exec: "python3": executable file not found`)
+	}
+	readContainerFDLinks = func(context.Context, string, []string) (map[string]string, error) {
+		return map[string]string{"/proc/9/fd/0": "socket:[777]"}, nil
+	}
+
+	procs := []Process{{PID: 30, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c", procs)
+	if procs[0].StdioTCPSocket {
+		t.Error("a socket of another namespace is not known to be TCP without python3")
+	}
+}
+
+// TestMarkSocketShellsKeepsNonSocketStdioOffTheContainer: a pipe or a pty on
+// stdio answers no protocol (EOPNOTSUPP), and must not send the check to the
+// container: that would be one exec per poll for every ordinary shell.
+func TestMarkSocketShellsKeepsNonSocketStdioOffTheContainer(t *testing.T) {
+	root := fakeSocketProc(t)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	fakeFDs(t, root, 40, fmt.Sprintf("/proc/self/fd/%d", r.Fd()), "/dev/null")
+	status := "Name:\tsh\nNSpid:\t40\t11\n"
+	if err := os.WriteFile(filepath.Join(root, "40", "status"), []byte(status), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	procs := []Process{{PID: 40, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c", procs)
+	if procs[0].StdioTCPSocket {
+		t.Error("a pipe and a character device are not a TCP socket")
 	}
 }
 

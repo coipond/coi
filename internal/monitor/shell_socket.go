@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,13 +30,18 @@ var fdScanTimeout = 5 * time.Second
 // container can blind it; the host-side argv patterns do not depend on it.
 var readContainerFDProtocols = readContainerFDProtocolsViaIncus
 
+// readContainerFDLinks resolves the link targets of the same paths with the
+// container's own sh and find, for images without python3 (images:debian/*).
+var readContainerFDLinks = readContainerFDLinksViaIncus
+
 // markSocketShells sets StdioTCPSocket on every shell in processes whose fd 0
 // or fd 1 is a TCP socket, in any network namespace: the protocol comes from
 // the socket itself (the system.sockprotoname xattr of the fd), so no network
 // table is read and a socket kept alive in a namespace no thread is in counts
 // the same. Host /proc is read first; fds the host may not read are resolved
-// with one incus exec. Errors leave the processes unmarked: argv matching
-// still runs.
+// with one incus exec, and images without python3 fall back to the socket
+// inode in the tables of the shell's own namespace. Errors leave the
+// processes unmarked: argv matching still runs.
 func markSocketShells(ctx context.Context, containerName string, processes []Process) {
 	denied := map[string]*Process{} // container-side fd path -> process
 	for i := range processes {
@@ -60,17 +66,56 @@ func markSocketShells(ctx context.Context, containerName string, processes []Pro
 		}
 	}
 
-	if len(denied) > 0 {
-		paths := make([]string, 0, len(denied))
-		for p := range denied {
-			paths = append(paths, p)
-		}
-		if protos, err := readContainerFDProtocols(ctx, containerName, paths); err == nil {
-			for p, proto := range protos {
-				if process, ok := denied[p]; ok && isTCPProtocol(proto) {
-					process.StdioTCPSocket = true
-				}
+	if len(denied) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(denied))
+	for p := range denied {
+		paths = append(paths, p)
+	}
+	// One deadline covers both execs: a container that hangs the protocol
+	// reader must not get the link reader to hang after it.
+	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
+	defer cancel()
+
+	if protos, err := readContainerFDProtocols(ctx, containerName, paths); err == nil {
+		for p, proto := range protos {
+			if process, ok := denied[p]; ok && isTCPProtocol(proto) {
+				process.StdioTCPSocket = true
 			}
+		}
+		return
+	}
+	markLinkedSocketShells(ctx, containerName, denied, paths)
+}
+
+// markLinkedSocketShells covers images without python3 (images:debian/*), where
+// the container cannot answer a protocol: one find run reads the socket inode
+// of each fd, and an inode the tables of the shell's own namespace list is a
+// TCP socket. There a socket of another namespace stays unmarked - reading its
+// protocol is what needs python3.
+func markLinkedSocketShells(ctx context.Context, containerName string, denied map[string]*Process, paths []string) {
+	links, err := readContainerFDLinks(ctx, containerName, paths)
+	if err != nil {
+		return
+	}
+	byNetns := map[uint64]map[uint64]bool{} // netns key -> TCP socket inodes
+	for path, link := range links {
+		process, ok := denied[path]
+		inode := socketInode(link)
+		if !ok || inode == 0 {
+			continue
+		}
+		key, known := netnsKey(process.PID)
+		inodes := byNetns[key]
+		if inodes == nil {
+			inodes = tcpSocketInodes(process.PID)
+			if known {
+				byNetns[key] = inodes
+			}
+		}
+		if inodes[inode] {
+			process.StdioTCPSocket = true
 		}
 	}
 }
@@ -97,6 +142,34 @@ func isTCPProtocol(proto string) bool {
 		return true
 	}
 	return false
+}
+
+// tcpSocketInodes returns the socket inodes in the TCP tables of the network
+// namespace of host pid (/proc/<pid>/net is readable without ptrace rights).
+func tcpSocketInodes(pid int) map[uint64]bool {
+	inodes := map[uint64]bool{}
+	for _, table := range []string{"tcp", "tcp6"} {
+		conns, _ := parseProcNetTCP(fmt.Sprintf("%s/%d/net/%s", procRoot, pid, table), table)
+		for _, c := range conns {
+			if c.Inode != 0 {
+				inodes[c.Inode] = true
+			}
+		}
+	}
+	return inodes
+}
+
+// socketInode returns N from an fd link "socket:[N]", or 0.
+func socketInode(link string) uint64 {
+	rest, ok := strings.CutPrefix(link, "socket:[")
+	if !ok {
+		return 0
+	}
+	inode, err := strconv.ParseUint(strings.TrimSuffix(rest, "]"), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return inode
 }
 
 // containerPID returns the PID of host pid in the container's PID namespace,
@@ -149,4 +222,32 @@ func parseFDProtocols(output string) map[string]string {
 		}
 	}
 	return protos
+}
+
+// readContainerFDLinksViaIncus reads the link targets of paths with one find
+// run in the container. Paths that vanished or are no socket are left out.
+func readContainerFDLinksViaIncus(ctx context.Context, containerName string, paths []string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
+	defer cancel()
+	args := []string{
+		"exec", containerName, "--",
+		"sh", "-c", `find "$@" -maxdepth 0 -lname 'socket:*' -printf '%p %l\n' 2>/dev/null; exit 0`, "coi-fdscan",
+	}
+	output, err := container.IncusOutputContext(ctx, append(args, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseFDLinks(output), nil
+}
+
+// parseFDLinks parses "<path> <link>" lines.
+func parseFDLinks(output string) map[string]string {
+	links := map[string]string{}
+	for _, line := range strings.Split(output, "\n") {
+		path, link, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if ok {
+			links[path] = link
+		}
+	}
+	return links
 }
