@@ -301,17 +301,26 @@ func isRenamedSocat(cmd string, pos int) bool {
 // isSocatNetAddr reports whether a whole argument is a socat network address.
 // Unlike the whole-line match in looksLikeSocat, it takes one argv word, which
 // may carry spaces: text that only mentions an address (`printf 'db at
-// tcp:h:p'`, `'tcp:h:p is up'`) is not one. The address starts the argument and
-// holds no whitespace up to its first comma, which starts socat's own options;
-// an option value may carry spaces (`tcp:h:p,setsockopt-string=1:7:x y`), and
-// socat itself refuses whitespace in the address part.
+// tcp:h:p'`, `'tcp:h:p is up'`) is not one. The shape checked is socat's own:
+// it refuses whitespace in the address and in an option name, so only a value
+// after `=` may carry spaces (`tcp:h:p,setsockopt-string=1:7:x y`).
 func isSocatNetAddr(arg string) bool {
-	addr, _, _ := strings.Cut(arg, ",")
+	addr, opts, _ := strings.Cut(arg, ",")
 	if strings.ContainsAny(addr, " \t\n") {
 		return false
 	}
 	loc := socatNetAddrRe.FindStringIndex(addr)
-	return loc != nil && loc[0] == 0
+	if loc == nil || loc[0] != 0 {
+		return false
+	}
+	for opts != "" {
+		var opt string
+		opt, opts, _ = strings.Cut(opts, ",")
+		if name, _, _ := strings.Cut(opt, "="); strings.ContainsAny(name, " \t\n") {
+			return false
+		}
+	}
+	return true
 }
 
 // isShellAssignment reports whether w is a NAME=value prefix of a command.

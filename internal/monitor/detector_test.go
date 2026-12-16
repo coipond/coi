@@ -424,6 +424,10 @@ func TestDetectReverseShells(t *testing.T) {
 		// spaces: only a word that is a socat address on its own is one, so
 		// text that mentions an address does not make a reverse shell.
 		{name: "log text naming a socat address", processes: []Process{argvProcess("logger", "logger", "system: worker started", "listening on tcp:localhost:8080")}, wantCount: 0},
+		// Prose after a comma is not a socat option: socat refuses whitespace in
+		// an option name, only a value after = may carry spaces.
+		{name: "log text starting with a socat address and prose after a comma", processes: []Process{argvProcess("logger", "logger", "system: db down", "tcp:db.internal:5432, retrying in 5s")}, wantCount: 0},
+		{name: "log text naming a socat address and a spaced option name", processes: []Process{argvProcess("logger", "logger", "system: db down", "tcp:db.internal:5432,retrying in 5s")}, wantCount: 0},
 		{name: "printf text naming a socat address", processes: []Process{argvProcess("printf", "/usr/bin/printf", "system: %s\n", "db at tcp:db.internal:5432")}, wantCount: 0},
 		{name: "notification text starting with a socat address", processes: []Process{argvProcess("notify-send", "notify-send", "System: deploy done", "tcp:api.example.com:443 is up")}, wantCount: 0},
 		{name: "multi-line argument starting with a socat address", processes: []Process{argvProcess("notify-send", "notify-send", "System: deploy done", "tcp:api.example.com:443\nup")}, wantCount: 0},
