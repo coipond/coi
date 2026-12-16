@@ -239,7 +239,7 @@ func TestCreateAndStartContainer_PreBootKeysAtInit(t *testing.T) {
 			result := &SetupResult{ContainerName: "nic-init", Manager: container.NewManager("nic-init")}
 			opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
 			opts.Network.Config = &config.NetworkConfig{Mode: mode}
-			_ = createAndStartContainer(result, opts, "img", "nic-init")
+			_ = createAndStartContainer(context.Background(), result, opts, "img", "nic-init")
 			b, _ := os.ReadFile(logPath)
 			calls := string(b)
 
@@ -277,7 +277,7 @@ func TestCreateAndStartContainer_PreBootKeysRefusedAtInit(t *testing.T) {
 	result := &SetupResult{ContainerName: "nic-retry", Manager: container.NewManager("nic-retry")}
 	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeRestricted}
-	_ = createAndStartContainer(result, opts, "img", "nic-retry")
+	_ = createAndStartContainer(context.Background(), result, opts, "img", "nic-retry")
 	b, _ := os.ReadFile(logPath)
 	calls := string(b)
 	order := []string{
