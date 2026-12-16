@@ -5,7 +5,9 @@ A socket from the container to a Docker container on its own docker0 bridge
 leaves the container. A non-local RFC1918 host must still be flagged.
 
 The allowlist blocks registry pulls, so the nested container runs an image
-imported offline from symlinks, with the container's /usr mounted read-only."""
+imported offline from symlinks, with the container's /usr mounted read-only.
+The import reads over 500 MB, so the file read thresholds are set out of reach:
+a read alert would pause the container before the network checks run."""
 
 import time
 from pathlib import Path
@@ -69,8 +71,8 @@ enabled = true
 auto_pause_on_high = true
 auto_kill_on_critical = false
 poll_interval_sec = 1
-file_read_threshold_mb = 500
-file_read_rate_mb_per_sec = 1000
+file_read_threshold_mb = 100000.0
+file_read_rate_mb_per_sec = 100000.0
 """
     )
     container_name, proc = start_shell(test_workspace, coi_binary, SLOT)
