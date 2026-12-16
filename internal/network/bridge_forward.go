@@ -3,11 +3,12 @@ package network
 import (
 	"errors"
 	"fmt"
-	"github.com/coipond/coi/internal/sysbin"
 	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // bridgeForwardState is what the host's FORWARD chain does with traffic
