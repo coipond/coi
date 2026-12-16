@@ -102,7 +102,7 @@ func TestLockSupervisorWaiting_WaitsOutABriefHold(t *testing.T) {
 		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
 	}
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 		_ = holder.Close()
 	}()
 
@@ -111,6 +111,28 @@ func TestLockSupervisorWaiting_WaitsOutABriefHold(t *testing.T) {
 		t.Fatalf("waiting out a brief hold: got (%v, %v), want a held lock", f, err)
 	}
 	_ = f.Close()
+}
+
+// A start against a supervisor that really runs (the lock held for good)
+// gives up within the retry budget: every re-attach onto a running
+// supervisor pays that wait, so it must stay small.
+func TestLockSupervisorWaiting_GivesUpWithinBudget(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "run", "c.supervisor.lock")
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	defer holder.Close()
+
+	start := time.Now()
+	f, err := lockSupervisorWaiting(lockPath)
+	elapsed := time.Since(start)
+	if err != nil || f != nil {
+		t.Fatalf("start against a running supervisor: got (%v, %v), want (nil, nil)", f, err)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Errorf("gave up after %v, want within the retry budget", elapsed)
+	}
 }
 
 // `coi clean` probing the lock in a loop must not block a start: the start
@@ -165,7 +187,7 @@ func TestStartSessionSupervisor_StartsAcrossAProbeHold(t *testing.T) {
 		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
 	}
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 		_ = holder.Close()
 	}()
 
