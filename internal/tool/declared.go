@@ -34,9 +34,10 @@ var toolNameSafe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // the tmux wrapper's single quotes, so no whitespace, quotes or $.
 var argSafe = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,{}-]+$`)
 
-// memoryPathSafe is one memory_paths entry: clearToolMemory joins them into
-// an `rm -rf` shell command, so no whitespace, quotes, globs or $.
-var memoryPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
+// shellPathSafe is one config_files or memory_paths entry: toolConfigSeeded
+// joins config files into a `test -f` shell command and clearToolMemory joins
+// memory paths into an `rm -rf` one, so no whitespace, quotes, globs or $.
+var shellPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
 
 // envNameSafe is an environment variable name.
 var envNameSafe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -158,9 +159,13 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
-	for _, p := range d.MemoryPaths {
-		if !memoryPathSafe.MatchString(p) {
-			return fmt.Errorf("memory_paths value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", p)
+	for key, paths := range map[string][]string{
+		"config_files": d.ConfigFiles, "memory_paths": d.MemoryPaths,
+	} {
+		for _, p := range paths {
+			if !shellPathSafe.MatchString(p) {
+				return fmt.Errorf("%s value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", key, p)
+			}
 		}
 	}
 	if err := validateWALFiles(d.SQLiteWALFiles, d.ConfigFiles); err != nil {
