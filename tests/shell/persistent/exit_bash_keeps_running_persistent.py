@@ -127,9 +127,7 @@ def test_persistent_exit_bash_keeps_container_running(
 
     assert wait_for_bash_ready(child2), "bash should answer after attach"
 
-    # Verify we can interact in bash. The marker is built with $((...)) so
-    # only the command's output contains it, not the echoed command line
-    # (which would cause false matches in the monitor).
+    # Verify we can interact in bash
     with with_live_screen(child2) as monitor:
         child2.send("echo attached-successfully-$((100+1))")
         time.sleep(0.3)

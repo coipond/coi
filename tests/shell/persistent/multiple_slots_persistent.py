@@ -81,9 +81,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
     # Exit CLI to bash to create marker file
     assert exit_tool_to_bash(child1), "the tool should exit to bash"
 
-    # Create a unique marker file in slot 1's home directory. The marker is
-    # built with $((...)) so only the command's output contains it, not the
-    # echoed command line (which would cause false matches in the monitor).
+    # Create a unique marker file in slot 1's home directory
     with with_live_screen(child1) as monitor:
         child1.send('echo "slot1-secret-$((1000+1))" > ~/slot1_marker.txt')
         time.sleep(0.5)
@@ -155,9 +153,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
 
     # === Phase 5: Verify home directory isolation ===
 
-    # Create a marker file in slot 2's home directory. The marker is built
-    # with $((...)) so only the command's output contains it, not the echoed
-    # command line (which would cause false matches in the monitor).
+    # Create a marker file in slot 2's home directory
     with with_live_screen(child2) as monitor:
         child2.send('echo "slot2-secret-$((1000+1))" > ~/slot2_marker.txt')
         time.sleep(0.5)
@@ -181,9 +177,7 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
             "Slot 2 should NOT see slot 1's home directory files (isolation violation!)"
         )
 
-    # Verify slot 2 does NOT contain slot 1's secret data. The grep pattern
-    # and the marker are built with $((...)) so neither appears in the echoed
-    # command line, only in the output.
+    # Verify slot 2 does NOT contain slot 1's secret data
     with with_live_screen(child2) as monitor:
         child2.send(
             'grep -r "slot1-secret-$((1000+1))" ~/ 2>/dev/null || echo "ISOLATION_OK_$((100+1))"'

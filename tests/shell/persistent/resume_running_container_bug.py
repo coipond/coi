@@ -247,9 +247,6 @@ def test_workaround_attach_bash_works_when_container_running(
 
     assert wait_for_bash_ready(child2), "bash should answer after attach"
 
-    # The marker is built with $((...)) so only the command's output contains
-    # it, not the echoed command line (which would cause false matches in the
-    # monitor).
     with with_live_screen(child2) as monitor:
         child2.send("echo WORKAROUND_OK_$((10000+2345))")
         time.sleep(0.3)
