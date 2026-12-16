@@ -10,6 +10,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **The security monitor flags a shell whose stdin or stdout is a TCP socket of another network namespace** — e.g. a socket opened before `unshare -n`, or kept alive in a namespace no thread is in; before, only sockets of the shell's own namespace counted. In an image without python3 (`images:debian/*`) a socket of another namespace is still missed unless coi reads the shell's file descriptors from the host, which it does when it runs as root.
 - [Bug Fix] **Restricted mode fails when it cannot find the gateway** — setup logged "Could not auto-detect gateway IP" and built the rules without it, which opened ports 53 and 67 on every address of the host. It now stops with the detection error, the boot block left in place, as allowlist mode already did. The `coi health` network check fails too when it cannot read the gateway.
 - [Bug Fix] **A large context file no longer makes a reused container report a skipped check** — setup steps over 96 KiB in total (e.g. with a big `[tool] context_file`) were sent to the container one by one, and their outputs ran together: when the timezone also changed, the `coi shell` grants report said `(could not check the container for files copied by earlier sessions)` although the check had finished. The steps now always run as one script sent on stdin, with no size limit, and every file is written to a temp file and renamed into place.
 
