@@ -32,10 +32,13 @@ var fdScanTimeout = 5 * time.Second
 var readContainerFDLinks = readContainerFDLinksViaIncus
 
 // markSocketShells sets StdioTCPSocket on every shell in processes whose fd 0
-// or fd 1 is a TCP socket (an inode in the /proc/<pid>/net/tcp or tcp6 of the
-// shell itself, so a shell in a nested network namespace counts too). Host
-// /proc is read first; fds the host may not read are resolved with one incus
-// exec. TCP tables are read only for shells with a socket on fd 0 or fd 1.
+// or fd 1 is a TCP socket. A socket is matched first against the TCP tables of
+// the shell's own network namespace (/proc/<pid>/net/tcp and tcp6, so a shell
+// in a nested namespace counts too). A socket in neither those tables nor the
+// shell's own unix table is matched against the TCP sockets of the container's
+// other namespaces, hidden ones included, read with one incus exec per call.
+// Host /proc is read first; fds the host may not read are resolved with one
+// incus exec. TCP tables are read only for shells with a socket on fd 0 or 1.
 // Errors leave the processes unmarked: argv matching still runs.
 func markSocketShells(ctx context.Context, containerName string, processes []Process) {
 	sockets := map[int][]uint64{} // index in processes -> socket inodes on fd 0/1
@@ -78,6 +81,9 @@ func markSocketShells(ctx context.Context, containerName string, processes []Pro
 	}
 
 	byNetns := map[uint64]map[uint64]bool{} // netns key -> TCP socket inodes
+	unixByNetns := map[uint64]map[uint64]bool{}
+	// fd inodes in neither the TCP nor the unix table of the shell's netns
+	unknown := map[int][]uint64{}
 	for i, fdInodes := range sockets {
 		key, ok := netnsKey(processes[i].PID)
 		inodes := byNetns[key]
@@ -90,6 +96,35 @@ func markSocketShells(ctx context.Context, containerName string, processes []Pro
 		for _, inode := range fdInodes {
 			if inodes[inode] {
 				processes[i].StdioTCPSocket = true
+			}
+		}
+		if processes[i].StdioTCPSocket {
+			continue
+		}
+		// A socket in the shell's own unix table is a unix socket (Node/libuv
+		// gives child shells a socketpair on stdio): not TCP, and it must not
+		// make every poll scan the container's other namespaces.
+		unixInodes := unixByNetns[key]
+		if !ok || unixInodes == nil {
+			unixInodes = unixSocketInodes(processes[i].PID)
+			if ok {
+				unixByNetns[key] = unixInodes
+			}
+		}
+		for _, inode := range fdInodes {
+			if !inodes[inode] && !unixInodes[inode] {
+				unknown[i] = append(unknown[i], inode)
+			}
+		}
+	}
+
+	if len(unknown) > 0 {
+		other := otherNetnsTCPInodes(ctx, containerName)
+		for i, fdInodes := range unknown {
+			for _, inode := range fdInodes {
+				if other[inode] {
+					processes[i].StdioTCPSocket = true
+				}
 			}
 		}
 	}
@@ -119,6 +154,44 @@ func tcpSocketInodes(pid int) map[uint64]bool {
 			if c.Inode != 0 {
 				inodes[c.Inode] = true
 			}
+		}
+	}
+	return inodes
+}
+
+// unixSocketInodes returns the socket inodes in the unix table of the network
+// namespace of host pid. An unreadable table gives none.
+func unixSocketInodes(pid int) map[uint64]bool {
+	inodes := map[uint64]bool{}
+	data, err := os.ReadFile(fmt.Sprintf("%s/%d/net/unix", procRoot, pid))
+	if err != nil {
+		return inodes
+	}
+	for _, line := range strings.Split(string(data), "\n")[1:] { // skip the header
+		fields := strings.Fields(line)
+		if len(fields) < 7 {
+			continue // the Path column may be missing, the other columns may not
+		}
+		if inode, err := strconv.ParseUint(fields[6], 10, 64); err == nil {
+			inodes[inode] = true
+		}
+	}
+	return inodes
+}
+
+// otherNetnsTCPInodes returns the TCP socket inodes of the container's network
+// namespaces beyond the one read per shell: the init namespace, every thread's
+// namespace, and the namespaces no thread is in (one incus exec). Errors give
+// none.
+func otherNetnsTCPInodes(ctx context.Context, containerName string) map[uint64]bool {
+	conns, _, err := parseConnections(ctx, containerName, "")
+	if err != nil {
+		return nil
+	}
+	inodes := map[uint64]bool{}
+	for _, c := range conns {
+		if (c.Protocol == "tcp" || c.Protocol == "tcp6") && c.Inode != 0 {
+			inodes[c.Inode] = true
 		}
 	}
 	return inodes

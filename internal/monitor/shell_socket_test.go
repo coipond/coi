@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,8 +59,27 @@ func fakeFDs(t *testing.T, root string, pid int, fd0, fd1 string) {
 	}
 }
 
+// fakeUnixTable gives host pid's network namespace unix sockets of the given
+// inodes in /proc/<pid>/net/unix.
+func fakeUnixTable(t *testing.T, root string, pid int, inodes ...uint64) {
+	t.Helper()
+	dir := filepath.Join(root, fmt.Sprint(pid), "net")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	table := "Num       RefCount Protocol Flags    Type St Inode Path\n"
+	for _, inode := range inodes {
+		table += fmt.Sprintf("0000000000000000: 00000002 00000000 00010000 0002 01 %d\n", inode)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unix"), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMarkSocketShells(t *testing.T) {
 	root := fakeSocketProc(t)
+	fakeCgroupRoot(t)
+	fakePauseIncus(t)
 	container := []uint64{4242}
 	for pid := 10; pid <= 16; pid++ {
 		fakeTCPTables(t, root, pid, container, []uint64{6666})
@@ -70,6 +90,7 @@ func TestMarkSocketShells(t *testing.T) {
 	fakeFDs(t, root, 12, "pipe:[77]", "socket:[4242]")     // stdout only
 	fakeFDs(t, root, 13, "socket:[4242]", "socket:[4242]") // not a shell
 	fakeFDs(t, root, 14, "socket:[999]", "socket:[999]")   // unix socket, not TCP
+	fakeUnixTable(t, root, 14, 999)
 	fakeFDs(t, root, 15, "socket:[4242]", "pipe:[1]")      // busybox sh, stdin only
 	fakeFDs(t, root, 16, "socket:[6666]", "socket:[6666]") // tcp6 socket
 	fakeFDs(t, root, 17, "socket:[5151]", "socket:[5151]") // socket of its own netns
@@ -99,6 +120,8 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 		t.Skip("root reads a mode-000 directory")
 	}
 	root := fakeSocketProc(t)
+	fakeCgroupRoot(t)
+	fakePauseIncus(t)
 	// 20: TCP socket on fd 0; 21: unix socket (e.g. journald) on fd 1.
 	for pid, nsPID := range map[int]int{20: 7, 21: 8} {
 		fakeTCPTables(t, root, pid, []uint64{4242}, nil)
@@ -113,6 +136,7 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(fdDir, 0o755) })
 	}
+	fakeUnixTable(t, root, 21, 999)
 
 	var asked []string
 	readContainerFDLinks = func(_ context.Context, name string, paths []string) (map[string]string, error) {
@@ -155,6 +179,8 @@ func TestMarkSocketShellsIgnoresShellsWithoutSocket(t *testing.T) {
 
 func TestMarkSocketShellsReadsTablesOncePerNetns(t *testing.T) {
 	root := fakeSocketProc(t)
+	fakeCgroupRoot(t)
+	logPath := fakePauseIncus(t)
 	fakeTCPTables(t, root, 30, []uint64{4242}, nil)
 	fakeTCPTables(t, root, 32, []uint64{5151}, nil) // nested netns
 	// 31 shares 30's netns: same /proc/<pid>/net.
@@ -186,6 +212,121 @@ func TestMarkSocketShellsReadsTablesOncePerNetns(t *testing.T) {
 	}
 	if reads[30]+reads[31] != 1 || reads[32] != 1 {
 		t.Errorf("table reads per pid = %v, want one for the netns of 30/31 and one for 32", reads)
+	}
+	// PID 31's fd 0 is in no table of its netns, but the shell is marked by
+	// fd 1: an already-marked shell must not trigger the container scan.
+	if calls, err := os.ReadFile(logPath); err == nil && strings.TrimSpace(string(calls)) != "" {
+		t.Errorf("incus calls = %q, want none", calls)
+	}
+}
+
+func TestMarkSocketShellsReadsSocketOfHiddenNetns(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	logPath := fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== tcp\n`+tcpTableHeader+hiddenC2Line+`' ;;`)
+	fakeTCPTables(t, procRoot, 60, nil, nil)
+	fakeFDs(t, procRoot, 60, "socket:[888]", "socket:[888]")
+
+	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c1", procs)
+
+	if !procs[0].StdioTCPSocket {
+		t.Error("shell on a TCP socket of a hidden netns not marked")
+	}
+	calls, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
+		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
+	}
+}
+
+func TestMarkSocketShellsReadsSocketOfContainerNetns(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	fakeNetTables(t, procRoot, 40, nestedC2Line) // the socket predates the shell's unshare -n
+	fakePauseIncus(t)
+	fakeTCPTables(t, procRoot, 60, nil, nil)
+	fakeFDs(t, procRoot, 60, "socket:[777]", "socket:[777]")
+
+	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c1", procs)
+
+	if !procs[0].StdioTCPSocket {
+		t.Error("shell on a TCP socket of the container's init netns not marked")
+	}
+}
+
+func TestMarkSocketShellsSkipsContainerScanForUnixSocket(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	logPath := fakePauseIncus(t)
+	fakeTCPTables(t, procRoot, 60, nil, nil)
+	fakeUnixTable(t, procRoot, 60, 999)
+	fakeFDs(t, procRoot, 60, "socket:[999]", "socket:[999]")
+
+	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c1", procs)
+
+	if procs[0].StdioTCPSocket {
+		t.Error("shell on a unix socket marked")
+	}
+	if calls, err := os.ReadFile(logPath); err == nil && strings.TrimSpace(string(calls)) != "" {
+		t.Errorf("incus calls = %q, want none", calls)
+	}
+}
+
+func TestMarkSocketShellsIgnoresUDPSocketOfHiddenNetns(t *testing.T) {
+	arms := map[string]string{
+		"udp socket": `*"exec c1 -- python3 -"*) printf '== udp\n` + tcpTableHeader + hiddenC2Line + `' ;;`,
+		"exec error": `*"exec c1 -- python3 -"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
+	}
+	for name, arm := range arms {
+		t.Run(name, func(t *testing.T) {
+			fakeHiddenNetnsCgroup(t)
+			fakePauseIncus(t, arm)
+			fakeTCPTables(t, procRoot, 60, nil, nil)
+			fakeFDs(t, procRoot, 60, "socket:[888]", "socket:[888]")
+
+			procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
+			markSocketShells(t.Context(), "c1", procs)
+
+			if procs[0].StdioTCPSocket {
+				t.Error("shell marked through the hidden netns scan")
+			}
+		})
+	}
+}
+
+func TestMarkSocketShellsScansContainerOncePerPoll(t *testing.T) {
+	fakeHiddenNetnsCgroup(t)
+	logPath := fakePauseIncus(t)
+	for pid := 60; pid <= 61; pid++ {
+		fakeTCPTables(t, procRoot, pid, nil, nil)
+		fakeFDs(t, procRoot, pid, fmt.Sprintf("socket:[%d]", 880+pid), fmt.Sprintf("socket:[%d]", 880+pid))
+	}
+
+	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}, {PID: 61, Name: "bash", Command: "bash"}}
+	markSocketShells(t.Context(), "c1", procs)
+
+	calls, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
+		t.Errorf("got %d incus execs, want one for two shells: %q", n, calls)
+	}
+}
+
+func TestUnixSocketInodes(t *testing.T) {
+	root := fakeSocketProc(t)
+	dir := filepath.Join(root, "70", "net")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	table := "Num       RefCount Protocol Flags    Type St Inode Path\n" +
+		"0000000000000000: 00000002 00000000 00010000 0002 01 999 /tmp/sock\n" +
+		"0000000000000000: 00000002 00000000 00010000 0001 01 1000\n" +
+		"garbage line\n"
+	if err := os.WriteFile(filepath.Join(dir, "unix"), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inodes := unixSocketInodes(70)
+	if !inodes[999] || !inodes[1000] || len(inodes) != 2 {
+		t.Errorf("inodes = %v, want 999 and 1000", inodes)
 	}
 }
 
