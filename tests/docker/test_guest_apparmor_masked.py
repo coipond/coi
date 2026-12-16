@@ -139,9 +139,13 @@ PLAYWRIGHT_SETUP_STEPS = 3
 PLAYWRIGHT_SETUP_ATTEMPTS = 2
 
 # A killed install-deps can leave dpkg's work half done, so an attempt first
-# waits for apt and dpkg to exit and finishes that work.
+# waits for apt, dpkg and unattended-upgrades (which holds the dpkg lock under
+# its own name, "unattended-upgr") to exit and finishes that work. apt-get also
+# waits for the lock instead of failing at once, should a timer start one after
+# the check.
 PLAYWRIGHT_SETUP_SCRIPT = r"""
-while pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null; do sleep 1; done
+while pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null || pgrep -f unattended-upgrade >/dev/null; do sleep 1; done
+echo 'DPkg::Lock::Timeout "60";' | sudo tee /etc/apt/apt.conf.d/90coi-test-lock-timeout >/dev/null
 sudo dpkg --configure -a
 set -e
 mkdir -p ~/pw && cd ~/pw
