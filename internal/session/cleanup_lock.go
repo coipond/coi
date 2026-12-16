@@ -76,3 +76,43 @@ func waitCleanupLock(containerName string) (*os.File, error) {
 		time.Sleep(cleanupLockPoll)
 	}
 }
+
+// TryLockForDelete takes, without waiting, the locks a launch, a session
+// Cleanup and the address sweep hold around a container: the launch lock of
+// its identity (for a slot-named container) and its cleanup lock. While both
+// are held no coi launch can pick, create or restart the container and no
+// Cleanup is saving it, so a caller that re-checks the container under them
+// sees what it deletes. It returns an error wrapping flock.ErrBusy when
+// either lock is held; release frees both and is safe to call once.
+func TryLockForDelete(containerName string) (release func(), err error) {
+	var launch *os.File
+	if hash, _, perr := ParseContainerName(containerName); perr == nil {
+		dir, err := launchLocksDir()
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		path, err := launchLockFile(GetContainerPrefix() + hash)
+		if err != nil {
+			return nil, err
+		}
+		if launch, err = flock.TryLock(path); err != nil {
+			return nil, err
+		}
+	}
+	cleanup, err := tryCleanupLock(containerName)
+	if err != nil {
+		if launch != nil {
+			_ = launch.Close()
+		}
+		return nil, err
+	}
+	return func() {
+		_ = cleanup.Close()
+		if launch != nil {
+			_ = launch.Close()
+		}
+	}, nil
+}

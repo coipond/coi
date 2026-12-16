@@ -199,6 +199,10 @@ type SessionInfo struct {
 	session.Provenance
 }
 
+// uuidConfigKey is the Incus instance's UUID, new for every instance even
+// when it reuses a name.
+const uuidConfigKey = "volatile.uuid"
+
 // listActiveContainers lists all active Coi containers
 func listActiveContainers() ([]ContainerInfo, error) {
 	output, err := container.IncusOutput("list", session.ContainerPattern(), "--format=json")
@@ -230,7 +234,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		deleteProtected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
-		uuid, _ := config["volatile.uuid"].(string)
+		uuid, _ := config[uuidConfigKey].(string)
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)
 		stateReason, _ := config[container.StateReasonConfigKey].(string)
 		stateReasonAt, _ := config[container.StateReasonAtConfigKey].(string)
