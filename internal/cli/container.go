@@ -113,7 +113,7 @@ var containerStartCmd = &cobra.Command{
 		// an arbitrary container, and it must not unset security.idmap.isolated
 		// on someone's container as a side effect of a failed start.
 		if err := session.StartWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
-			return fmt.Errorf("failed to start container: %v", err)
+			return fmt.Errorf("failed to start container: %w", err)
 		}
 
 		// A stop removes the container's firewall rules (they are keyed by an IP
