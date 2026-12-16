@@ -42,7 +42,7 @@ func runSetupPipeline(ctx context.Context, phases []Phase, result *SetupResult) 
 
 // launchTeardown undoes the container start of a failed or interrupted
 // (ctx cancelled) launch. A container this launch created is removed unless
-// the session is persistent; a persistent one, or an existing container this
+// it is delete-protected; a protected one, or an existing container this
 // launch restarted, is stopped and kept.
 func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown {
 	return func() {
@@ -61,7 +61,7 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 		if !exists {
 			return
 		}
-		if created && !st.opts.Persistent {
+		if created && !st.opts.DeleteProtection {
 			st.opts.Logger(fmt.Sprintf("Launch %s, removing the container...", how))
 			if st.result.NetworkManager != nil {
 				if err := st.result.NetworkManager.Teardown(context.Background(), name); err != nil {

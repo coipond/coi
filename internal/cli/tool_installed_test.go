@@ -133,6 +133,55 @@ func TestBuildPromptRunScript_Guarded(t *testing.T) {
 	}
 }
 
+// A declared tool's coi run --prompt script runs it with headless_args and
+// the prompt file as [prompt] declares; prompt text with shell syntax stays
+// in the file.
+func TestBuildPromptRunScript_DeclaredTool(t *testing.T) {
+	dir := t.TempDir()
+	promptPath := filepath.Join(dir, "p.prompt")
+	const prompt = "--x $(touch pwned) `id`; ' \" | done\n"
+	if err := os.WriteFile(promptPath, []byte(prompt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agent := "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\ncat > stdin\n"
+	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte(agent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name      string
+		promptDef string
+		wantArgs  string
+		wantStdin string
+	}{
+		{"stdin", "stdin = true", "--exit\n", prompt},
+		{"file arg", `args = ["--file={prompt_file}"]`, "--exit\n--file=" + promptPath + "\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeToolDefinition(t, "ag", "binary = \"agent\"\n[prompt]\n"+tt.promptDef+"\nheadless_args = [\"--exit\"]\n")
+			tl, err := tool.Get("ag")
+			if err != nil {
+				t.Fatal(err)
+			}
+			script, err := buildPromptRunScript(tl, "sid", promptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, stderr, code := runGuarded(t, dir, script); code != 0 {
+				t.Fatalf("script %q: exit %d, stderr %q", script, code, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+				t.Fatal("the prompt text ran as shell code")
+			}
+			args, _ := os.ReadFile(filepath.Join(dir, "args"))
+			stdin, _ := os.ReadFile(filepath.Join(dir, "stdin"))
+			if string(args) != tt.wantArgs || string(stdin) != tt.wantStdin {
+				t.Errorf("args=%q stdin=%q, want args=%q stdin=%q", args, stdin, tt.wantArgs, tt.wantStdin)
+			}
+		})
+	}
+}
+
 // A tool that cannot take the prompt in argv is a usage error (exit 2).
 func TestBuildPromptRunScript_OutOfBandRejected(t *testing.T) {
 	_, err := buildPromptRunScript(tool.NewPi(), "sid", "/tmp/p.prompt")

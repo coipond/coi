@@ -454,6 +454,8 @@ func TestContainerLocalNets_MissingFile(t *testing.T) {
 // ESTABLISHED, inode 777.
 const nestedC2Line = "   0: 0500000A:9C40 04030201:115C 01 00000000:00000000 00:00000000 00000000     0        0 777 1 0000000000000000 20 4 30 10 -1\n"
 
+const tcpTableHeader = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
 // fakeNetTables gives host pid's network namespace empty tcp6, udp and udp6
 // tables and a tcp table with the given lines.
 func fakeNetTables(t *testing.T, root string, pid int, tcpLines ...string) {

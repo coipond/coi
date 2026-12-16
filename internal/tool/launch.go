@@ -1,6 +1,9 @@
 package tool
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // LaunchSpec carries the session-specific dynamics an external orchestrator
 // supplies when it asks coi for a tool's launch spec (`coi tool spec`, #751).
@@ -45,6 +48,22 @@ type ToolWithPrompt interface {
 	BuildCommandLaunch(spec LaunchSpec) ([]string, error)
 }
 
+// ToolWithOptionalHeadlessPrompt is implemented by tools whose definition
+// decides whether `coi run --prompt` can run them (a tool declared in
+// tool.toml: its [prompt] headless_args).
+type ToolWithOptionalHeadlessPrompt interface {
+	Tool
+	// HasHeadlessPrompt reports whether the tool can run a prompt to
+	// completion and exit.
+	HasHeadlessPrompt() bool
+}
+
+// NoSystemPromptError is the error for a launch spec that asks tool name,
+// which has no system prompt, for one.
+func NoSystemPromptError(name string) error {
+	return fmt.Errorf("tool %q has no system-prompt support for a launch spec", name)
+}
+
 // ToolWithHeadlessPrompt is implemented by tools whose headless (print-mode)
 // launch is a separate CLI form that carries the prompt itself, even when
 // their interactive launch can't (e.g. `opencode run <prompt-file`). It backs
@@ -63,9 +82,10 @@ type ToolWithHeadlessPrompt interface {
 const maxArgLen = 131071
 
 // ErrPromptOutOfBand is returned by BuildCommandLaunch when the prompt can't
-// ride in the command (too large for one argument). The caller builds the
-// launch without it and delivers the staged prompt file out-of-band.
-var ErrPromptOutOfBand = errors.New("prompt too large for the launch command; deliver it out-of-band")
+// ride in the command (too large for one argument, or a declared tool without
+// [prompt]). The caller builds the launch without it and delivers the staged
+// prompt file out-of-band.
+var ErrPromptOutOfBand = errors.New("prompt cannot ride in the launch command; deliver it out-of-band")
 
 // catSubst returns a `"$(cat <path>)"` token whose value the container shell
 // expands to the file's contents at launch. path is a coi-controlled file
