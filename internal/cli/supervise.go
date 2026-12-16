@@ -54,6 +54,11 @@ const supervisorBusyRetry = 50 * time.Millisecond
 // supervisor lock.
 const supervisorBusyPoll = time.Millisecond
 
+// supervisorBusyHook, when non-nil, runs in lockSupervisorWaiting after an
+// attempt finds the lock held. A test seam: a test releases a held lock
+// there instead of racing the wall clock.
+var supervisorBusyHook func()
+
 // supervisorState is what `coi shell` hands its supervisor: only the config
 // sections the supervised services read. Tool, credential and environment
 // settings are deliberately left out — they can hold secrets, and the
@@ -132,6 +137,9 @@ func lockSupervisorWaiting(lockPath string) (*os.File, error) {
 		if err != nil || f != nil {
 			return f, err
 		}
+		if supervisorBusyHook != nil {
+			supervisorBusyHook()
+		}
 		if time.Now().After(deadline) {
 			return nil, nil
 		}
@@ -198,21 +206,32 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	if err != nil {
 		return false, err
 	}
+	if err := startSupervisorProcess(exe, statePath, log.ErrPath()); err != nil {
+		return false, fmt.Errorf("start supervisor: %w", err)
+	}
+	log.Printf("[supervisor] started for %s", state.ContainerName)
+	return false, nil
+}
+
+// startSupervisorProcess launches the detached supervisor process for
+// statePath, logging startup failures to logPath. A test seam: the real
+// one execs this binary; a test records the call instead of starting a
+// process.
+var startSupervisorProcess = func(exe, statePath, logPath string) error {
 	cmd := exec.Command(exe, "supervise", "--state", statePath) //nolint:gosec // our own binary
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Dir = "/"
 	// The supervisor writes its diagnostics to the session log itself; its
 	// stdout/stderr only carry a startup failure, so send them there too.
-	if out, err := os.OpenFile(log.ErrPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
+	if out, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
 		cmd.Stdout, cmd.Stderr = out, out
 		defer out.Close()
 	}
 	if err := cmd.Start(); err != nil {
-		return false, fmt.Errorf("start supervisor: %w", err)
+		return err
 	}
 	_ = cmd.Process.Release()
-	log.Printf("[supervisor] started for %s", state.ContainerName)
-	return false, nil
+	return nil
 }
 
 // waitSupervisorExit waits up to timeout for the container's supervisor to

@@ -101,22 +101,26 @@ func TestLockSupervisorWaiting_WaitsOutABriefHold(t *testing.T) {
 	if err != nil || holder == nil {
 		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
 	}
-	go func() {
-		time.Sleep(20 * time.Millisecond)
+	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
+	fires := 0
+	supervisorBusyHook = func() {
+		fires++
 		_ = holder.Close()
-	}()
+	}
 
 	f, err := lockSupervisorWaiting(lockPath)
 	if err != nil || f == nil {
 		t.Fatalf("waiting out a brief hold: got (%v, %v), want a held lock", f, err)
 	}
+	if fires != 1 {
+		t.Errorf("hook fired %d times, want once after the first busy attempt", fires)
+	}
 	_ = f.Close()
 }
 
 // A start against a supervisor that really runs (the lock held for good)
-// gives up within the retry budget: every re-attach onto a running
-// supervisor pays that wait, so it must stay small.
-func TestLockSupervisorWaiting_GivesUpWithinBudget(t *testing.T) {
+// gives up and reports "already running".
+func TestLockSupervisorWaiting_GivesUpWhenSupervisorRuns(t *testing.T) {
 	lockPath := filepath.Join(t.TempDir(), "run", "c.supervisor.lock")
 	holder, err := lockSupervisor(lockPath)
 	if err != nil || holder == nil {
@@ -124,14 +128,17 @@ func TestLockSupervisorWaiting_GivesUpWithinBudget(t *testing.T) {
 	}
 	defer holder.Close()
 
-	start := time.Now()
 	f, err := lockSupervisorWaiting(lockPath)
-	elapsed := time.Since(start)
 	if err != nil || f != nil {
-		t.Fatalf("start against a running supervisor: got (%v, %v), want (nil, nil)", f, err)
+		t.Errorf("start against a running supervisor: got (%v, %v), want (nil, nil)", f, err)
 	}
-	if elapsed > 200*time.Millisecond {
-		t.Errorf("gave up after %v, want within the retry budget", elapsed)
+}
+
+// Every re-attach onto a running supervisor waits the retry budget in full,
+// so the budget must stay small (measured: one ~50 ms wait per re-attach).
+func TestSupervisorBusyRetryStaysSmall(t *testing.T) {
+	if supervisorBusyRetry > 100*time.Millisecond {
+		t.Errorf("supervisorBusyRetry = %v, want small: a re-attach onto a running supervisor pays it in full", supervisorBusyRetry)
 	}
 }
 
@@ -186,17 +193,71 @@ func TestStartSessionSupervisor_StartsAcrossAProbeHold(t *testing.T) {
 	if err != nil || holder == nil {
 		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
 	}
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		_ = holder.Close()
-	}()
+	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
+	supervisorBusyHook = func() { _ = holder.Close() }
+
+	var started int
+	prev := startSupervisorProcess
+	t.Cleanup(func() { startSupervisorProcess = prev })
+	startSupervisorProcess = func(exe, statePath, logPath string) error {
+		started++
+		return nil
+	}
 
 	already, err := startSessionSupervisor(supervisorState{ContainerName: "c"}, logger.NewDiscard())
 	if err != nil || already {
 		t.Fatalf("start across a brief hold: got (already=%v, err=%v), want the supervisor started", already, err)
 	}
+	if started != 1 {
+		t.Errorf("supervisor process started %d times, want 1", started)
+	}
 	if _, err := os.Stat(statePath); err != nil {
 		t.Errorf("no state file, the supervisor was not started: %v", err)
+	}
+}
+
+// runSupervisor must take the lock across a brief hold (a `coi clean`
+// probe): the child `coi shell` starts is the one that can meet a probe,
+// and giving up there leaves the container unmonitored.
+func TestRunSupervisor_SupervisesAcrossAProbeHold(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	off := false
+	statePath, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(supervisorState{
+		ContainerName: "c",
+		Monitoring:    config.MonitoringConfig{Enabled: &off},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
+	supervisorBusyHook = func() { _ = holder.Close() }
+	// The fake lists the container Stopped: the supervisor ends after one poll.
+	fakeIncusCases(t, "c", "", "", `  *"list "*"--columns=s"*) echo "Stopped" ;;
+`)
+
+	if err := runSupervisor(statePath); err != nil {
+		t.Fatal(err)
+	}
+	logData, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".coi", "logs", "c.stdout.log"))
+	if err != nil {
+		t.Fatalf("no supervisor log: %v", err)
+	}
+	if !strings.Contains(string(logData), "[supervisor] supervising c") {
+		t.Errorf("the supervisor did not start supervising:\n%s", logData)
 	}
 }
 
