@@ -2,47 +2,45 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-const tcpTableHeader = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-
 // fakeSocketProc points the socket check at an empty fake /proc tree and fails
-// the test on an unexpected incus exec fallback.
+// the test on an unexpected container-side fallback.
 func fakeSocketProc(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	oldRoot, oldLinks := procRoot, readContainerFDLinks
-	t.Cleanup(func() { procRoot, readContainerFDLinks = oldRoot, oldLinks })
+	oldRoot, oldProtos := procRoot, readContainerFDProtocols
+	t.Cleanup(func() { procRoot, readContainerFDProtocols = oldRoot, oldProtos })
 	procRoot = root
-	readContainerFDLinks = func(context.Context, string, []string) (map[string]string, error) {
-		t.Fatal("unexpected incus exec fallback")
+	readContainerFDProtocols = func(context.Context, string, []string) (map[string]string, error) {
+		t.Fatal("unexpected container-side fallback")
 		return nil, nil
 	}
 	return root
 }
 
-// fakeTCPTables gives host pid's network namespace TCP sockets of the given
-// inodes in /proc/<pid>/net/tcp and tcp6.
-func fakeTCPTables(t *testing.T, root string, pid int, tcp4, tcp6 []uint64) {
+// realSocketLink opens a socket in the test process and returns a path the
+// check resolves to it through /proc/self/fd, so its xattr answers like a
+// live socket's.
+func realSocketLink(t *testing.T, family, stype, protocol int) string {
 	t.Helper()
-	dir := filepath.Join(root, fmt.Sprint(pid), "net")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	fd, err := unix.Socket(family, stype, protocol)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for name, inodes := range map[string][]uint64{"tcp": tcp4, "tcp6": tcp6} {
-		table := tcpTableHeader
-		for n, inode := range inodes {
-			table += fmt.Sprintf("   %d: 0100007F:1F90 0100007F:115B 01 00000000:00000000 00:00000000 00000000  1000        0 %d 1 0000000000000000 20 4 30 10 -1\n", n, inode)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(table), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	return fmt.Sprintf("/proc/self/fd/%d", fd)
 }
 
 // fakeFDs gives host pid the fd 0 and fd 1 link targets in root.
@@ -59,41 +57,20 @@ func fakeFDs(t *testing.T, root string, pid int, fd0, fd1 string) {
 	}
 }
 
-// fakeUnixTable gives host pid's network namespace unix sockets of the given
-// inodes in /proc/<pid>/net/unix.
-func fakeUnixTable(t *testing.T, root string, pid int, inodes ...uint64) {
-	t.Helper()
-	dir := filepath.Join(root, fmt.Sprint(pid), "net")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	table := "Num       RefCount Protocol Flags    Type St Inode Path\n"
-	for _, inode := range inodes {
-		table += fmt.Sprintf("0000000000000000: 00000002 00000000 00010000 0002 01 %d\n", inode)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "unix"), []byte(table), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMarkSocketShells(t *testing.T) {
 	root := fakeSocketProc(t)
-	fakeCgroupRoot(t)
-	fakePauseIncus(t)
-	container := []uint64{4242}
-	for pid := 10; pid <= 16; pid++ {
-		fakeTCPTables(t, root, pid, container, []uint64{6666})
-	}
-	fakeTCPTables(t, root, 17, []uint64{5151}, nil)        // nested netns
-	fakeFDs(t, root, 10, "socket:[4242]", "socket:[4242]") // sh on the TCP socket
-	fakeFDs(t, root, 11, "/dev/pts/0", "/dev/pts/0")       // interactive shell
-	fakeFDs(t, root, 12, "pipe:[77]", "socket:[4242]")     // stdout only
-	fakeFDs(t, root, 13, "socket:[4242]", "socket:[4242]") // not a shell
-	fakeFDs(t, root, 14, "socket:[999]", "socket:[999]")   // unix socket, not TCP
-	fakeUnixTable(t, root, 14, 999)
-	fakeFDs(t, root, 15, "socket:[4242]", "pipe:[1]")      // busybox sh, stdin only
-	fakeFDs(t, root, 16, "socket:[6666]", "socket:[6666]") // tcp6 socket
-	fakeFDs(t, root, 17, "socket:[5151]", "socket:[5151]") // socket of its own netns
+	tcp := realSocketLink(t, unix.AF_INET, unix.SOCK_STREAM, 0)
+	tcp6 := realSocketLink(t, unix.AF_INET6, unix.SOCK_STREAM, 0)
+	unixSock := realSocketLink(t, unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	udp := realSocketLink(t, unix.AF_INET, unix.SOCK_DGRAM, 0)
+	fakeFDs(t, root, 10, tcp, tcp)                   // sh on the TCP socket
+	fakeFDs(t, root, 11, "/dev/pts/0", "/dev/pts/0") // interactive shell
+	fakeFDs(t, root, 12, "pipe:[77]", tcp)           // stdout only
+	fakeFDs(t, root, 13, tcp, tcp)                   // not a shell
+	fakeFDs(t, root, 14, unixSock, unixSock)         // unix socket, not TCP
+	fakeFDs(t, root, 15, tcp, "pipe:[1]")            // busybox sh, stdin only
+	fakeFDs(t, root, 16, tcp6, tcp6)                 // tcp6 socket
+	fakeFDs(t, root, 17, udp, udp)                   // udp socket, not TCP
 
 	procs := []Process{
 		{PID: 10, Name: "sh", Command: "sh"},
@@ -107,7 +84,7 @@ func TestMarkSocketShells(t *testing.T) {
 	}
 	markSocketShells(t.Context(), "c", procs)
 
-	want := map[int]bool{10: true, 12: true, 15: true, 16: true, 17: true}
+	want := map[int]bool{10: true, 12: true, 15: true, 16: true}
 	for _, p := range procs {
 		if p.StdioTCPSocket != want[p.PID] {
 			t.Errorf("PID %d (%s): StdioTCPSocket = %v, want %v", p.PID, p.Command, p.StdioTCPSocket, want[p.PID])
@@ -120,11 +97,9 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 		t.Skip("root reads a mode-000 directory")
 	}
 	root := fakeSocketProc(t)
-	fakeCgroupRoot(t)
-	fakePauseIncus(t)
-	// 20: TCP socket on fd 0; 21: unix socket (e.g. journald) on fd 1.
+	// The container reports a TCP socket on fd 0 of pid 7 and a unix socket on
+	// fd 1 of pid 8; the host may read neither fd directory.
 	for pid, nsPID := range map[int]int{20: 7, 21: 8} {
-		fakeTCPTables(t, root, pid, []uint64{4242}, nil)
 		fakeFDs(t, root, pid, "pipe:[1]", "pipe:[1]")
 		status := fmt.Sprintf("Name:\tsh\nNSpid:\t%d\t%d\n", pid, nsPID)
 		if err := os.WriteFile(filepath.Join(root, fmt.Sprint(pid), "status"), []byte(status), 0o644); err != nil {
@@ -136,15 +111,14 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(fdDir, 0o755) })
 	}
-	fakeUnixTable(t, root, 21, 999)
 
 	var asked []string
-	readContainerFDLinks = func(_ context.Context, name string, paths []string) (map[string]string, error) {
+	readContainerFDProtocols = func(_ context.Context, name string, paths []string) (map[string]string, error) {
 		if name != "c" {
 			t.Errorf("container = %q, want c", name)
 		}
 		asked = paths
-		return parseFDLinks("/proc/7/fd/0 socket:[4242]\n/proc/8/fd/1 socket:[999]\n"), nil
+		return parseFDProtocols("/proc/7/fd/0 TCP\n/proc/8/fd/1 UNIX-STREAM\n"), nil
 	}
 
 	procs := []Process{{PID: 20, Name: "sh", Command: "sh"}, {PID: 21, Name: "sh", Command: "sh"}}
@@ -163,7 +137,6 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 
 func TestMarkSocketShellsIgnoresShellsWithoutSocket(t *testing.T) {
 	root := fakeSocketProc(t)
-	fakeTCPTables(t, root, 11, []uint64{4242}, nil)
 	fakeFDs(t, root, 11, "/dev/pts/0", "pipe:[1]")
 	procs := []Process{
 		{PID: 13, Name: "sleep", Command: "sleep 1"},
@@ -177,170 +150,192 @@ func TestMarkSocketShellsIgnoresShellsWithoutSocket(t *testing.T) {
 	}
 }
 
-func TestMarkSocketShellsReadsTablesOncePerNetns(t *testing.T) {
-	root := fakeSocketProc(t)
-	fakeCgroupRoot(t)
-	logPath := fakePauseIncus(t)
-	fakeTCPTables(t, root, 30, []uint64{4242}, nil)
-	fakeTCPTables(t, root, 32, []uint64{5151}, nil) // nested netns
-	// 31 shares 30's netns: same /proc/<pid>/net.
-	if err := os.MkdirAll(filepath.Join(root, "31"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(root, "30", "net"), filepath.Join(root, "31", "net")); err != nil {
-		t.Fatal(err)
-	}
-	fakeFDs(t, root, 30, "socket:[4242]", "socket:[4242]")
-	fakeFDs(t, root, 31, "socket:[999]", "socket:[4242]")
-	fakeFDs(t, root, 32, "socket:[5151]", "pipe:[1]")
+// hiddenNetnsShellHolder makes a TCP socket pair, moves the process into a new
+// network namespace, and execs a shell holding the socket on fd 0 and fd 1: the
+// socket stays in the namespace the shell left, so nothing under the shell's
+// /proc/<pid>/net lists it. It prints the socket's inode after the move, so a
+// test that reads the tables afterwards already sees the new namespace.
+const hiddenNetnsShellHolder = `
+import os
+from socket import AF_INET, SOCK_STREAM, socket
 
-	reads := map[int]int{}
-	readTCPInodes = func(pid int) map[uint64]bool { reads[pid]++; return tcpSocketInodes(pid) }
-	t.Cleanup(func() { readTCPInodes = tcpSocketInodes })
+srv = socket(AF_INET, SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(1)
+cli = socket(AF_INET, SOCK_STREAM)
+cli.connect(srv.getsockname())
+conn, _ = srv.accept()
+os.unshare(os.CLONE_NEWNET)
+print(os.fstat(conn.fileno()).st_ino, flush=True)
+os.dup2(conn.fileno(), 0)
+os.dup2(conn.fileno(), 1)
+os.execv("/bin/sh", ["/bin/sh", "-c", "sleep 60"])
+`
 
-	procs := []Process{
-		{PID: 30, Name: "sh", Command: "sh"},
-		{PID: 31, Name: "bash", Command: "bash"},
-		{PID: 32, Name: "sh", Command: "sh"},
-	}
-	markSocketShells(t.Context(), "c", procs)
-
-	for _, p := range procs {
-		if !p.StdioTCPSocket {
-			t.Errorf("PID %d not marked", p.PID)
+// netnsListsSocket reports whether host pid's own network namespace tables list
+// the socket inode, the only thing the check had before.
+func netnsListsSocket(t *testing.T, pid int, inode uint64) bool {
+	t.Helper()
+	for _, file := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, file))
+		if err != nil {
+			t.Fatalf("read %d's %s: %v", pid, file, err)
 		}
-	}
-	if reads[30]+reads[31] != 1 || reads[32] != 1 {
-		t.Errorf("table reads per pid = %v, want one for the netns of 30/31 and one for 32", reads)
-	}
-	// PID 31's fd 0 is in no table of its netns, but the shell is marked by
-	// fd 1: an already-marked shell must not trigger the container scan.
-	if calls, err := os.ReadFile(logPath); err == nil && strings.TrimSpace(string(calls)) != "" {
-		t.Errorf("incus calls = %q, want none", calls)
-	}
-}
-
-func TestMarkSocketShellsReadsSocketOfHiddenNetns(t *testing.T) {
-	fakeHiddenNetnsCgroup(t)
-	logPath := fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== tcp\n`+tcpTableHeader+hiddenC2Line+`' ;;`)
-	fakeTCPTables(t, procRoot, 60, nil, nil)
-	fakeFDs(t, procRoot, 60, "socket:[888]", "socket:[888]")
-
-	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
-	markSocketShells(t.Context(), "c1", procs)
-
-	if !procs[0].StdioTCPSocket {
-		t.Error("shell on a TCP socket of a hidden netns not marked")
-	}
-	calls, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
-		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
-	}
-}
-
-func TestMarkSocketShellsReadsSocketOfContainerNetns(t *testing.T) {
-	fakeHiddenNetnsCgroup(t)
-	fakeNetTables(t, procRoot, 40, nestedC2Line) // the socket predates the shell's unshare -n
-	fakePauseIncus(t)
-	fakeTCPTables(t, procRoot, 60, nil, nil)
-	fakeFDs(t, procRoot, 60, "socket:[777]", "socket:[777]")
-
-	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
-	markSocketShells(t.Context(), "c1", procs)
-
-	if !procs[0].StdioTCPSocket {
-		t.Error("shell on a TCP socket of the container's init netns not marked")
-	}
-}
-
-func TestMarkSocketShellsSkipsContainerScanForUnixSocket(t *testing.T) {
-	fakeHiddenNetnsCgroup(t)
-	logPath := fakePauseIncus(t)
-	fakeTCPTables(t, procRoot, 60, nil, nil)
-	fakeUnixTable(t, procRoot, 60, 999)
-	fakeFDs(t, procRoot, 60, "socket:[999]", "socket:[999]")
-
-	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
-	markSocketShells(t.Context(), "c1", procs)
-
-	if procs[0].StdioTCPSocket {
-		t.Error("shell on a unix socket marked")
-	}
-	if calls, err := os.ReadFile(logPath); err == nil && strings.TrimSpace(string(calls)) != "" {
-		t.Errorf("incus calls = %q, want none", calls)
-	}
-}
-
-func TestMarkSocketShellsIgnoresUDPSocketOfHiddenNetns(t *testing.T) {
-	arms := map[string]string{
-		"udp socket": `*"exec c1 -- python3 -"*) printf '== udp\n` + tcpTableHeader + hiddenC2Line + `' ;;`,
-		"exec error": `*"exec c1 -- python3 -"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
-	}
-	for name, arm := range arms {
-		t.Run(name, func(t *testing.T) {
-			fakeHiddenNetnsCgroup(t)
-			fakePauseIncus(t, arm)
-			fakeTCPTables(t, procRoot, 60, nil, nil)
-			fakeFDs(t, procRoot, 60, "socket:[888]", "socket:[888]")
-
-			procs := []Process{{PID: 60, Name: "sh", Command: "sh"}}
-			markSocketShells(t.Context(), "c1", procs)
-
-			if procs[0].StdioTCPSocket {
-				t.Error("shell marked through the hidden netns scan")
+		for _, line := range strings.Split(string(data), "\n")[1:] {
+			fields := strings.Fields(line)
+			if len(fields) > 9 && fields[9] == fmt.Sprint(inode) {
+				return true
 			}
-		})
-	}
-}
-
-func TestMarkSocketShellsScansContainerOncePerPoll(t *testing.T) {
-	fakeHiddenNetnsCgroup(t)
-	logPath := fakePauseIncus(t)
-	for pid := 60; pid <= 61; pid++ {
-		fakeTCPTables(t, procRoot, pid, nil, nil)
-		fakeFDs(t, procRoot, pid, fmt.Sprintf("socket:[%d]", 880+pid), fmt.Sprintf("socket:[%d]", 880+pid))
-	}
-
-	procs := []Process{{PID: 60, Name: "sh", Command: "sh"}, {PID: 61, Name: "bash", Command: "bash"}}
-	markSocketShells(t.Context(), "c1", procs)
-
-	calls, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
-		t.Errorf("got %d incus execs, want one for two shells: %q", n, calls)
-	}
-}
-
-func TestUnixSocketInodes(t *testing.T) {
-	root := fakeSocketProc(t)
-	dir := filepath.Join(root, "70", "net")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	table := "Num       RefCount Protocol Flags    Type St Inode Path\n" +
-		"0000000000000000: 00000002 00000000 00010000 0002 01 999 /tmp/sock\n" +
-		"0000000000000000: 00000002 00000000 00010000 0001 01 1000\n" +
-		"garbage line\n"
-	if err := os.WriteFile(filepath.Join(dir, "unix"), []byte(table), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	inodes := unixSocketInodes(70)
-	if !inodes[999] || !inodes[1000] || len(inodes) != 2 {
-		t.Errorf("inodes = %v, want 999 and 1000", inodes)
-	}
-}
-
-func TestSocketInode(t *testing.T) {
-	cases := map[string]uint64{
-		"socket:[4242]": 4242,
-		"pipe:[4242]":   0,
-		"/dev/pts/0":    0,
-		"socket:[x]":    0,
-	}
-	for link, want := range cases {
-		if got := socketInode(link); got != want {
-			t.Errorf("socketInode(%q) = %d, want %d", link, got, want)
 		}
+	}
+	return false
+}
+
+// TestMarkSocketShellsMarksSocketOfAnotherNetns is the case the card is
+// about: a shell whose stdio socket lives in a namespace the shell itself is
+// not in. Needs root for network namespaces, so it skips in ordinary CI runs.
+func TestMarkSocketShellsMarksSocketOfAnotherNetns(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to create a network namespace")
+	}
+	cmd := exec.Command("python3", "-c", hiddenNetnsShellHolder)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	var inode uint64
+	if _, err := fmt.Fscan(stdout, &inode); err != nil {
+		t.Fatalf("holder: %v", err)
+	}
+	pid := cmd.Process.Pid
+
+	// The premise: the shell's own namespace does not know the socket, so no
+	// amount of table reading finds it.
+	if netnsListsSocket(t, pid, inode) {
+		t.Fatalf("socket %d is in the shell's own namespace, want another", inode)
+	}
+
+	procs := []Process{{PID: pid, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), "c", procs)
+	if !procs[0].StdioTCPSocket {
+		t.Errorf("shell on socket %d of another namespace not marked", inode)
+	}
+}
+
+func TestSocketProtocol(t *testing.T) {
+	if got, err := socketProtocol(realSocketLink(t, unix.AF_INET, unix.SOCK_STREAM, 0)); err != nil || got != "TCP" {
+		t.Errorf(`socketProtocol(TCP socket) = %q, %v, want "TCP"`, got, err)
+	}
+	if got, err := socketProtocol(realSocketLink(t, unix.AF_UNIX, unix.SOCK_STREAM, 0)); err != nil || got != "UNIX-STREAM" {
+		t.Errorf(`socketProtocol(unix socket) = %q, %v, want "UNIX-STREAM"`, got, err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	if _, err := socketProtocol(fmt.Sprintf("/proc/self/fd/%d", r.Fd())); !errors.Is(err, unix.EOPNOTSUPP) {
+		t.Errorf("socketProtocol(pipe) err = %v, want EOPNOTSUPP", err)
+	}
+	if _, err := socketProtocol("/proc/self/fd/99999"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("socketProtocol(missing) err = %v, want ENOENT", err)
+	}
+}
+
+func TestIsTCPProtocol(t *testing.T) {
+	tcp := []string{"TCP", "TCPv6", "MPTCP", "MPTCPv6"}
+	other := []string{"UNIX-STREAM", "UNIX-DGRAM", "UDP", "UDPv6", "NETLINK", ""}
+	for _, proto := range tcp {
+		if !isTCPProtocol(proto) {
+			t.Errorf("isTCPProtocol(%q) = false, want true", proto)
+		}
+	}
+	for _, proto := range other {
+		if isTCPProtocol(proto) {
+			t.Errorf("isTCPProtocol(%q) = true, want false", proto)
+		}
+	}
+}
+
+func TestReadContainerFDProtocolsSendsScriptOnStdin(t *testing.T) {
+	stdin := filepath.Join(t.TempDir(), "stdin")
+	fakePauseIncus(t, `*"exec c1 -- python3 -"*) cat > `+stdin+`; printf '/proc/7/fd/0 TCP\n' ;;`)
+
+	protos, err := readContainerFDProtocolsViaIncus(t.Context(), "c1", []string{"/proc/7/fd/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protos["/proc/7/fd/0"] != "TCP" {
+		t.Errorf("protos = %v, want the TCP the script printed", protos)
+	}
+	if got, _ := os.ReadFile(stdin); string(got) != fdProtocolScript {
+		t.Errorf("python3 got stdin %q, want fdProtocolScript", got)
+	}
+}
+
+// TestReadContainerFDProtocolsRunsTheScript hands fdProtocolScript to python3
+// for real (the fake incus keeps it on stdin), so a script that asks for the
+// wrong xattr or prints the wrong format fails here.
+func TestReadContainerFDProtocolsRunsTheScript(t *testing.T) {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec python3 - "$@" ;;`)
+
+	paths := []string{
+		fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd),
+		fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), r.Fd()),
+		fmt.Sprintf("/proc/%d/fd/99999", os.Getpid()),
+	}
+	protos, err := readContainerFDProtocolsViaIncus(t.Context(), "c1", paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protos[paths[0]] != "TCP" {
+		t.Errorf("protos = %v, want %q to be TCP", protos, paths[0])
+	}
+	if len(protos) != 1 {
+		t.Errorf("protos = %v, want only the socket", protos)
+	}
+}
+
+func TestReadContainerFDProtocolsBoundsHungExec(t *testing.T) {
+	old := fdScanTimeout
+	t.Cleanup(func() { fdScanTimeout = old })
+	fdScanTimeout = 200 * time.Millisecond
+	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec sleep 30 ;;`)
+
+	start := time.Now()
+	protos, err := readContainerFDProtocolsViaIncus(t.Context(), "c1", []string{"/proc/7/fd/0"})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
+	}
+	if protos != nil || err == nil {
+		t.Errorf("got %v, %v, want none from a timed-out exec", protos, err)
+	}
+}
+
+func TestParseFDProtocols(t *testing.T) {
+	protos := parseFDProtocols("/proc/7/fd/0 TCP\n/proc/7/fd/1 UNIX-STREAM\n/proc/7/fd/2 \n/proc/7/fd/3\n")
+	if protos["/proc/7/fd/0"] != "TCP" || protos["/proc/7/fd/1"] != "UNIX-STREAM" {
+		t.Errorf("protos = %v, want the two socket protocols", protos)
+	}
+	if len(protos) != 2 {
+		t.Errorf("protos = %v, want the two socket lines only", protos)
 	}
 }
 

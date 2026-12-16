@@ -124,6 +124,16 @@ func parseConnections(ctx context.Context, containerName, containerIP string) ([
 	return filtered, 0, nil
 }
 
+// netnsKey identifies the network namespace of host pid without ptrace
+// rights: /proc/<pid>/net/tcp has one inode per namespace.
+func netnsKey(pid int) (uint64, bool) {
+	var st unix.Stat_t
+	if err := unix.Stat(fmt.Sprintf("%s/%d/net/tcp", procRoot, pid), &st); err != nil {
+		return 0, false
+	}
+	return st.Ino, true
+}
+
 // netnsConnections reads the tcp, tcp6, udp and udp6 tables of the network
 // namespace of host pid. ok is false when none of them could be read.
 func netnsConnections(pid int) (connections []Connection, ok bool) {
