@@ -13,10 +13,9 @@ Tests that:
 import os
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
+    exit_tool_and_poweroff,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -62,23 +61,7 @@ def test_resume_with_profile(coi_binary, cleanup_containers, workspace_dir):
     wait_for_prompt(child1, timeout=90)
 
     # Exit dummy, then poweroff to save session
-    child1.send("exit")
-    time.sleep(0.3)
-    child1.send("\x0d")
-    time.sleep(2)
-    child1.send("sudo poweroff")
-    time.sleep(0.3)
-    child1.send("\x0d")
-
-    try:
-        child1.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child1.close(force=False)
-    except Exception:
-        child1.close(force=True)
+    exit_tool_and_poweroff(child1)
 
     time.sleep(5)
 
@@ -110,23 +93,7 @@ def test_resume_with_profile(coi_binary, cleanup_containers, workspace_dir):
 
     # === Phase 4: Cleanup ===
 
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    exit_tool_and_poweroff(child2)
 
     time.sleep(3)
 

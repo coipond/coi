@@ -339,6 +339,15 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"wal db not in files", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"c.yml\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
 		{"wal db missing, wal listed", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a.db-wal\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
 		{"wal file not in files", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a.db\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
+		{"unsafe prompt arg", "binary = \"x\"\n[prompt]\nargs = [\"--file={prompt_file};id\"]", "[prompt] args value"},
+		{"unsafe headless arg", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"$(id)\"]", "[prompt] headless_args value"},
+		{"prompt args without prompt file", "binary = \"x\"\n[prompt]\nargs = [\"--message\"]", "[prompt] needs stdin = true or {prompt_file} in args"},
+		{"headless args without prompt", "binary = \"x\"\n[prompt]\nheadless_args = [\"--exit\"]", "[prompt] needs stdin = true or {prompt_file} in args"},
+		{"session id in prompt args", "binary = \"x\"\n[prompt]\nargs = [\"--sid={session_id}\", \"{prompt_file}\"]", "[prompt] args value \"--sid={session_id}\": {session_id} expands only in"},
+		{"session id in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"--session={session_id}\"]", "[prompt] headless_args value \"--session={session_id}\": {session_id}"},
+		{"workspace in prompt args", "binary = \"x\"\n[prompt]\nargs = [\"--cwd={workspace}\", \"{prompt_file}\"]", "[prompt] args value \"--cwd={workspace}\": {workspace} expands only in [env] values"},
+		{"workspace in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"--root={workspace}\"]", "[prompt] headless_args value \"--root={workspace}\": {workspace} expands only in [env] values"},
+		{"prompt file in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"run\", \"--file={prompt_file}\"]", "put {prompt_file} in [prompt] args"},
 		{"duplicate data dir path", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\n[[data_dirs]]\nname = \"e\"\npath = \"./d\"", "path \"./d\" is used twice"},
 	}
 	for _, tt := range tests {
@@ -406,5 +415,105 @@ func TestDeclaredTools_SymlinkedDir(t *testing.T) {
 	}
 	if got := DeclaredTools(); len(got) != 1 || got[0].Name() != "aider" {
 		t.Errorf("DeclaredTools = %v, want the symlinked aider tool", got)
+	}
+}
+
+// BuildCommandLaunch passes the prompt as [prompt] declares it, adds
+// headless_args only in print mode, and sends the prompt out-of-band for a
+// tool without [prompt].
+func TestDeclaredTool_BuildCommandLaunch(t *testing.T) {
+	const fileArgs = "binary = \"ag\"\nlaunch_args = [\"--id={session_id}\"]\nresume_args = [\"--chat={session_id}\"]\n" +
+		"[prompt]\nargs = [\"--message-file\", \"{prompt_file}\"]\nheadless_args = [\"--exit\"]\n"
+	const stdinArgs = "binary = \"ag\"\n[prompt]\nstdin = true\nheadless_args = [\"run\"]\n"
+	tests := []struct {
+		name    string
+		def     string
+		spec    LaunchSpec
+		want    []string
+		wantErr error
+	}{
+		{
+			"file arg", fileArgs,
+			LaunchSpec{SessionID: "s", PromptFile: "/p"},
+			[]string{"ag", "--id=s", "--message-file", "/p"},
+			nil,
+		},
+		{
+			"file arg print", fileArgs,
+			LaunchSpec{SessionID: "s", PromptFile: "/p", Print: true},
+			[]string{"ag", "--id=s", "--exit", "--message-file", "/p"},
+			nil,
+		},
+		{
+			"file arg resume", fileArgs,
+			LaunchSpec{SessionID: "s", Resume: true, ResumeSessionID: "c1", PromptFile: "/p"},
+			[]string{"ag", "--chat=c1", "--message-file", "/p"},
+			nil,
+		},
+		{"no prompt", fileArgs, LaunchSpec{SessionID: "s"}, []string{"ag", "--id=s"}, nil},
+		{"stdin", stdinArgs, LaunchSpec{SessionID: "s", PromptFile: "/p"}, []string{"ag", "</p"}, nil},
+		{
+			"stdin print", stdinArgs,
+			LaunchSpec{SessionID: "s", PromptFile: "/p", Print: true},
+			[]string{"ag", "run", "</p"},
+			nil,
+		},
+		{"no [prompt]", "binary = \"ag\"", LaunchSpec{SessionID: "s", PromptFile: "/p"}, nil, ErrPromptOutOfBand},
+		{"no [prompt], no prompt", "binary = \"ag\"", LaunchSpec{SessionID: "s"}, []string{"ag"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeDefinition(t, "ag", tt.def)
+			got, err := Get("ag")
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			cmd, err := got.(ToolWithPrompt).BuildCommandLaunch(tt.spec)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("BuildCommandLaunch error = %v, want %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(cmd, tt.want) {
+				t.Errorf("BuildCommandLaunch = %q, want %q", cmd, tt.want)
+			}
+		})
+	}
+}
+
+// No declared tool has a system prompt: a spec asking for one fails.
+func TestDeclaredTool_BuildCommandLaunchRejectsSystemPrompt(t *testing.T) {
+	writeDefinition(t, "ag", "binary = \"ag\"\n[prompt]\nstdin = true\n")
+	got, err := Get("ag")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	_, err = got.(ToolWithPrompt).BuildCommandLaunch(LaunchSpec{SessionID: "s", PromptFile: "/p", SystemPromptFile: "/sp"})
+	if err == nil || !strings.Contains(err.Error(), `tool "ag" has no system-prompt support`) {
+		t.Errorf("BuildCommandLaunch error = %v, want a system-prompt error", err)
+	}
+}
+
+// coi run --prompt needs a declared prompt and headless_args.
+func TestDeclaredTool_HasHeadlessPrompt(t *testing.T) {
+	tests := []struct {
+		name string
+		def  string
+		want bool
+	}{
+		{"stdin and headless args", "binary = \"ag\"\n[prompt]\nstdin = true\nheadless_args = [\"run\"]", true},
+		{"file arg and headless args", "binary = \"ag\"\n[prompt]\nargs = [\"-f={prompt_file}\"]\nheadless_args = [\"-q\"]", true},
+		{"no headless args", "binary = \"ag\"\n[prompt]\nstdin = true", false},
+		{"no [prompt]", "binary = \"ag\"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeDefinition(t, "ag", tt.def)
+			got, err := Get("ag")
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if h := got.(*DeclaredTool).HasHeadlessPrompt(); h != tt.want {
+				t.Errorf("HasHeadlessPrompt = %v, want %v", h, tt.want)
+			}
+		})
 	}
 }

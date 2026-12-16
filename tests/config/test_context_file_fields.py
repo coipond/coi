@@ -10,10 +10,9 @@ import json
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
+    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -82,19 +81,7 @@ def test_context_file_contains_environment_details(
     context_exists = result.returncode == 0
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     time.sleep(5)
 
@@ -185,19 +172,7 @@ def test_context_file_contains_container_name(
     context_content = result.stdout
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     time.sleep(5)
 
@@ -253,17 +228,7 @@ def _read_context_json(coi_binary, workspace_dir, tmp_path, env):
     )
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
     time.sleep(5)
     subprocess.run(
         [coi_binary, "container", "delete", container_name, "--force"],

@@ -118,9 +118,9 @@ func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 }
 
 // removesOnFailure reports whether a failed setup deletes the container: one
-// this launch created for a session that is not persistent (launchTeardown).
+// this launch created that is not delete-protected (launchTeardown).
 func (st *setupState) removesOnFailure() bool {
-	return !st.skipLaunch && !st.opts.Persistent
+	return !st.skipLaunch && !st.opts.DeleteProtection
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.
@@ -153,12 +153,13 @@ func (st *setupState) phaseSizeTmpfs(_ context.Context) (Teardown, error) {
 }
 
 // 6.4 Finalize the execution context by probing the container for the `code`
-// user; fall back to root when it has none.
+// user; run as root only when the image has none. A probe that FAILED (incus
+// error, unparseable output) stops the session: it must not be mistaken for
+// "no code user".
 func (st *setupState) phaseDetectUser(_ context.Context) (Teardown, error) {
 	hasCodeUser, err := DetectCodeUser(st.result.Manager, container.CodeUser)
 	if err != nil {
-		st.opts.Logger(fmt.Sprintf("Warning: could not probe container for %s user: %v — falling back to root", container.CodeUser, err))
-		hasCodeUser = false
+		return nil, fmt.Errorf("probe container for %s user: %w", container.CodeUser, err)
 	}
 	st.hasCodeUser = hasCodeUser
 	st.result.RunAsRoot = !hasCodeUser

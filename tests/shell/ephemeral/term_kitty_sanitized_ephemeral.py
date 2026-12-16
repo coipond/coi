@@ -20,6 +20,7 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_and_poweroff,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -59,20 +60,8 @@ def test_shell_starts_with_kitty_term(coi_binary, cleanup_containers, workspace_
 
     # === Cleanup ===
     if started:
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(1)
-        child.send("sudo poweroff")
-        time.sleep(0.3)
-        child.send("\x0d")
-    try:
-        child.expect(EOF, timeout=60)
-    except (TIMEOUT, EOF):
-        pass
-    try:
-        child.close(force=False)
-    except Exception:
+        exit_tool_and_poweroff(child)
+    else:
         child.close(force=True)
     time.sleep(3)
     subprocess.run(

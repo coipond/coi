@@ -153,6 +153,39 @@ func TestBuildToolSpecCommand_ToolWithoutPromptOutOfBand(t *testing.T) {
 	}
 }
 
+// A declared tool embeds the prompt as its [prompt] declares; without
+// [prompt] the prompt goes out-of-band.
+func TestBuildToolSpecCommand_DeclaredTool(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	writeToolDefinition(t, "ag", "binary = \"ag\"\n[prompt]\nargs = [\"--message-file={prompt_file}\"]\n")
+	tl, err := tool.Get("ag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, prompt, err := buildToolSpecCommand(tl, tool.LaunchSpec{SessionID: "sid", PromptFile: "/run/p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(argv, " "); got != "ag --message-file=/run/p" || prompt != "" {
+		t.Errorf("declared prompt: argv=%q prompt=%q, want the prompt file in argv and no out-of-band prompt", got, prompt)
+	}
+
+	writeToolDefinition(t, "ag", "binary = \"ag\"\n")
+	if tl, err = tool.Get("ag"); err != nil {
+		t.Fatal(err)
+	}
+	argv, prompt, err = buildToolSpecCommand(tl, tool.LaunchSpec{SessionID: "sid", PromptFile: "/run/p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(argv, " "); got != "ag" || prompt != "/run/p" {
+		t.Errorf("no [prompt]: argv=%q prompt=%q, want the base command and the out-of-band prompt", got, prompt)
+	}
+	if _, _, err := buildToolSpecCommand(tl, tool.LaunchSpec{SessionID: "sid", SystemPromptFile: "/run/s"}); err == nil {
+		t.Error("a system prompt on a declared tool must error")
+	}
+}
+
 func TestBuildToolSpecCommand_ResumeIDClaude(t *testing.T) {
 	// --resume-id renders as claude's `--resume <id>`, replacing --session-id.
 	argv, _, err := buildToolSpecCommand(tool.NewClaude(), tool.LaunchSpec{

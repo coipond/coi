@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/network"
 )
 
@@ -105,7 +106,8 @@ func TestConfigureContainer_NetworkFirstInEveryMode(t *testing.T) {
 	network.SetSudoAllowed(false)
 	t.Cleanup(func() { network.SetSudoAllowed(true) })
 	const name = "cfg-net-first"
-	logPath := fakeLimitsIncusStatus(t, name, "config: {}\ndevices: {}\n", "RUNNING")
+	// The code-user probe (`id -u`) must answer: a failed probe stops configure.
+	logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "RUNNING", "  *\" id -u \"*) echo 1000 ;;\n")
 
 	result, err := ConfigureContainer(context.Background(), ConfigureOptions{
 		ContainerName: name,
@@ -182,6 +184,53 @@ func TestConfigureContainer_NICSecurity(t *testing.T) {
 			}
 			if reachedNetwork || strings.Contains(string(b), "exec ") {
 				t.Errorf("want no network setup or exec after the refusal, calls:\n%s", b)
+			}
+		})
+	}
+}
+
+// The code-user probe (`id -u`) decides the home dir and who runs the session:
+// an incus-level failure stops configure with the probe error, only a genuine
+// "no such user" runs as root.
+func TestConfigureContainer_CodeUserProbe(t *testing.T) {
+	const (
+		notRunning = "  *\" id -u \"*) echo 'Error: The instance is not running' >&2; exit 1 ;;\n"
+		noSuchUser = "  *\" id -u \"*) echo \"id: 'code': no such user\" >&2; exit 1 ;;\n"
+		uidOK      = "  *\" id -u \"*) echo 1000 ;;\n"
+	)
+	tests := []struct {
+		name, idCase string
+		wantErr      string
+		wantHome     string
+	}{
+		{"probe fails", notRunning, "Error: The instance is not running", ""},
+		{"no such user", noSuchUser, "", "/root"},
+		{"user exists", uidOK, "", "/home/" + container.CodeUser},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "cfg-probe-" + strings.ReplaceAll(tt.name, " ", "-")
+			fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "RUNNING", tt.idCase)
+
+			result, err := ConfigureContainer(context.Background(), ConfigureOptions{
+				ContainerName: name,
+				Logger:        func(string) {},
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), "probe container for "+container.CodeUser+" user") ||
+					!strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want the probe error %q", err, tt.wantErr)
+				}
+				if result != nil {
+					t.Errorf("result = %+v, want none after a failed probe", result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.HomeDir != tt.wantHome {
+				t.Errorf("HomeDir = %q, want %q", result.HomeDir, tt.wantHome)
 			}
 		})
 	}

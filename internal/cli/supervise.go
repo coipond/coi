@@ -42,6 +42,23 @@ const supervisorPollInterval = 2 * time.Second
 // restart, short enough not to leave a stray process behind forever.
 const supervisorMaxQueryFailure = 5 * time.Minute
 
+// supervisorBusyRetry is how long a supervisor start keeps retrying its lock
+// when it finds it held: `coi clean` probes the lock for a moment
+// (supervisorLockHeld), and a start landing in that window must wait it out —
+// concluding "already running" would leave the session unmonitored. Sized to
+// the probe's hold with margin: a running supervisor holds the lock for its
+// whole life, so every re-attach onto one pays this budget in full.
+const supervisorBusyRetry = 50 * time.Millisecond
+
+// supervisorBusyPoll is how often lockSupervisorWaiting retries a held
+// supervisor lock.
+const supervisorBusyPoll = time.Millisecond
+
+// supervisorBusyHook, when non-nil, runs in lockSupervisorWaiting after an
+// attempt finds the lock held. A test seam: a test releases a held lock
+// there instead of racing the wall clock.
+var supervisorBusyHook func()
+
 // supervisorState is what `coi shell` hands its supervisor: only the config
 // sections the supervised services read. Tool, credential and environment
 // settings are deliberately left out — they can hold secrets, and the
@@ -107,6 +124,56 @@ func lockSupervisor(lockPath string) (*os.File, error) {
 	return f, nil
 }
 
+// lockSupervisorWaiting takes the supervisor lock like lockSupervisor, but
+// retries a held lock for supervisorBusyRetry before concluding a supervisor
+// already runs: a `coi clean` probe holds it for a moment only, and a start
+// that mistook that for a running supervisor would leave the session
+// unmonitored. It returns (nil, nil) only when the lock stays held for the
+// whole retry.
+func lockSupervisorWaiting(lockPath string) (*os.File, error) {
+	deadline := time.Now().Add(supervisorBusyRetry)
+	for {
+		f, err := lockSupervisor(lockPath)
+		if err != nil || f != nil {
+			return f, err
+		}
+		if supervisorBusyHook != nil {
+			supervisorBusyHook()
+		}
+		if time.Now().After(deadline) {
+			return nil, nil
+		}
+		time.Sleep(supervisorBusyPoll)
+	}
+}
+
+// supervisorLockHeld reports whether a supervisor currently holds the
+// container's supervisor lock. It takes the lock and releases it at once;
+// a supervisor start waits out that moment (lockSupervisorWaiting), so the
+// probe cannot strand a session unmonitored. A container that never had a
+// supervisor reports false without creating the lock file.
+func supervisorLockHeld(containerName string) (bool, error) {
+	_, lockPath, err := supervisorPaths(containerName)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	f, err := lockSupervisor(lockPath)
+	if err != nil {
+		return false, err
+	}
+	if f == nil {
+		return true, nil
+	}
+	_ = f.Close()
+	return false, nil
+}
+
 // startSessionSupervisor starts the container's supervisor unless one is
 // already running for it (a re-attach keeps the existing one, so its runtime
 // limit keeps counting from the original start). alreadyRunning reports the
@@ -116,7 +183,7 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	if err != nil {
 		return false, err
 	}
-	held, err := lockSupervisor(lockPath)
+	held, err := lockSupervisorWaiting(lockPath)
 	if err != nil {
 		return false, fmt.Errorf("supervisor lock: %w", err)
 	}
@@ -139,21 +206,32 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	if err != nil {
 		return false, err
 	}
+	if err := startSupervisorProcess(exe, statePath, log.ErrPath()); err != nil {
+		return false, fmt.Errorf("start supervisor: %w", err)
+	}
+	log.Printf("[supervisor] started for %s", state.ContainerName)
+	return false, nil
+}
+
+// startSupervisorProcess launches the detached supervisor process for
+// statePath, logging startup failures to logPath. A test seam: the real
+// one execs this binary; a test records the call instead of starting a
+// process.
+var startSupervisorProcess = func(exe, statePath, logPath string) error {
 	cmd := exec.Command(exe, "supervise", "--state", statePath) //nolint:gosec // our own binary
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Dir = "/"
 	// The supervisor writes its diagnostics to the session log itself; its
 	// stdout/stderr only carry a startup failure, so send them there too.
-	if out, err := os.OpenFile(log.ErrPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
+	if out, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
 		cmd.Stdout, cmd.Stderr = out, out
 		defer out.Close()
 	}
 	if err := cmd.Start(); err != nil {
-		return false, fmt.Errorf("start supervisor: %w", err)
+		return err
 	}
 	_ = cmd.Process.Release()
-	log.Printf("[supervisor] started for %s", state.ContainerName)
-	return false, nil
+	return nil
 }
 
 // waitSupervisorExit waits up to timeout for the container's supervisor to
@@ -231,7 +309,7 @@ func runSupervisor(statePath string) error {
 	if err != nil {
 		return err
 	}
-	held, err := lockSupervisor(lockPath)
+	held, err := lockSupervisorWaiting(lockPath)
 	if err != nil {
 		return fmt.Errorf("supervisor lock: %w", err)
 	}

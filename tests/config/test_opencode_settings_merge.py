@@ -11,10 +11,9 @@ import os
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
+    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
 )
@@ -90,19 +89,7 @@ def test_opencode_settings_merge_preserves_user_config(
     child.send("\x03")
     time.sleep(2)
 
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     time.sleep(5)
 
@@ -211,19 +198,7 @@ def test_opencode_settings_created_when_no_host_config(
     child.send("\x03")
     time.sleep(2)
 
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
     time.sleep(5)
 

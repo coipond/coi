@@ -29,6 +29,7 @@ import pytest
 from support.helpers import (
     TerminalEmulator,
     calculate_container_name,
+    exit_tool_and_poweroff,
     session_log_path,
     spawn_coi,
     wait_for_container_ready,
@@ -45,16 +46,16 @@ def _raw_terminal(child):
     return raw
 
 
-def _shutdown(child):
+def _shutdown(child, ended=False):
     if child is None:
         return
-    try:
-        child.sendline("exit")
-        time.sleep(0.3)
-        child.sendline("sudo poweroff")
-        time.sleep(1)
-    except Exception:
-        pass
+    if not ended and child.isalive():
+        # A dead child cannot answer the bash-ready probe: powering off would
+        # wait out its 30 s deadline, and sends after EOF do not raise.
+        try:
+            exit_tool_and_poweroff(child)
+        except Exception:
+            pass
     try:
         child.close(force=True)
     except Exception:
@@ -183,6 +184,7 @@ stop_graceful = false
         config_file = f.name
 
     child = None
+    stopped = False
     try:
         env = {"COI_USE_DUMMY": "1", "COI_CONFIG": config_file}
         child = spawn_coi(
@@ -200,7 +202,6 @@ stop_graceful = false
 
         # Drain the terminal until the watchdog fires and stops the container
         # (the session ends, or the log records the stop).
-        stopped = False
         post_drain_until = None
         deadline = time.time() + 120
         while time.time() < deadline:
@@ -238,5 +239,5 @@ stop_graceful = false
         log = Path(log_path).read_text()
         assert "[limits]" in log, f"runtime-limit diagnostics not routed to session log:\n{log}"
     finally:
-        _shutdown(child)
+        _shutdown(child, ended=stopped)
         os.unlink(config_file)
