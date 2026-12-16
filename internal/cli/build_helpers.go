@@ -72,15 +72,18 @@ func ResolveImageName(cfg *config.Config) string {
 }
 
 // autoBuildProfile returns the profile the launch auto-build builds a custom
-// image from: the resolved profile, except one applied only through
-// [defaults] that does not map to coi-default — `coi build` ignores such a
-// profile too (buildDefaultSource), so both paths pick the same build source.
+// image from: the resolved profile, except a [defaults] profile that does
+// not declare an image of its own — it authors no custom image, so the
+// resolved config's [container.build] builds the launch image instead. A
+// [defaults] profile that declares its own image stays the source: `coi
+// build --profile` builds that image from the profile's raw build, and the
+// auto-build must agree.
 func (a *App) autoBuildProfile() string {
 	if !a.profileFromDefault {
 		return a.profile
 	}
-	name, err := buildDefaultSource(a.cfg)
-	if err != nil || name != a.profile {
+	p, err := a.cfg.LookupProfile(a.profile)
+	if err != nil || p == nil || p.Container.Image == "" {
 		return ""
 	}
 	return a.profile
@@ -220,11 +223,12 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 }
 
 // customBuildSource returns the [container.build] a launch auto-build uses
-// for a custom image: the named profile's own raw section, or the top-level
-// one when no profile was selected. The merged config is never the source: a
-// top-level [container.build] is meant for coi-default and must not leak into
-// a custom image. With no profile, cfg.Container.Build is the only source —
-// the built-in default profile is synthesized before a project config is
+// for a custom image: the authoring profile's own raw section, or the
+// resolved config's one when no profile authors the image. An authoring
+// profile's section is never merged with the top level: a top-level
+// [container.build] is meant for coi-default and must not leak into a custom
+// image. With no authoring profile, cfg.Container.Build is the source — the
+// built-in default profile is synthesized before a project config is
 // overlaid, so consulting it would drop a project [container.build] that
 // works today.
 func customBuildSource(cfg *config.Config, profileName string) (*config.BuildConfig, error) {

@@ -132,11 +132,10 @@ func TestRunInlineBuild_ProfileCompressionApplied(t *testing.T) {
 	}
 }
 
-// A [defaults] profile that does not map to coi-default does not author the
-// custom-image build — the rule `coi build` applies (buildDefaultSource):
-// the build falls back to the top-level [container.build], so the printed
-// remedy is a command that works.
-func TestAutoBuildProfileDefaultsProfileWithOwnImage(t *testing.T) {
+// A [defaults] profile that declares no image of its own does not author the
+// custom-image build: the resolved config's [container.build] builds the
+// image, so the printed remedy is a command that works.
+func TestAutoBuildProfileDefaultsProfileTopLevelImage(t *testing.T) {
 	cfg := loadOnDemandWithProfiles(t,
 		"[defaults]\nprofile = \"work\"\n[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n",
 		map[string]string{
@@ -159,20 +158,37 @@ func TestAutoBuildProfileDefaultsProfileWithOwnImage(t *testing.T) {
 	}
 }
 
-// A [defaults] profile that maps to coi-default stays the resolved profile.
-func TestAutoBuildProfileDefaultsProfileCoiDefault(t *testing.T) {
+// A [defaults] profile that declares its own image authors that custom image:
+// the top-level base, compression and commands do not leak into it.
+func TestAutoBuildProfileDefaultsProfileOwnImage(t *testing.T) {
 	cfg := loadOnDemandWithProfiles(t,
-		"[defaults]\nprofile = \"work\"\n",
+		"[defaults]\nprofile = \"rust\"\n[container.build]\nbase = \"images:leak\"\ncompression = \"xz\"\ncommands = [\"echo top\"]\n",
 		map[string]string{
-			"work": "[container]\npersistent = false\n",
+			"rust": "[container]\nimage = \"coi-rust\"\n[container.build]\ncommands = [\"echo own\"]\n",
 		})
-	if err := cfg.ApplyProfile("work"); err != nil {
+	if err := cfg.ApplyProfile("rust"); err != nil {
 		t.Fatal(err)
 	}
-	a := &App{cfg: cfg, profile: "work", profileFromDefault: true}
+	a := &App{cfg: cfg, profile: "rust", profileFromDefault: true}
 
-	if got := a.autoBuildProfile(); got != "work" {
-		t.Errorf("autoBuildProfile = %q, want work", got)
+	if got := a.autoBuildProfile(); got != "rust" {
+		t.Errorf("autoBuildProfile = %q, want rust", got)
+	}
+	opts, script, err := captureInlineBuild(t, cfg, a.autoBuildProfile(), "coi-rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil {
+		t.Fatal("no build ran")
+	}
+	if opts.BaseImage != image.CoiAlias {
+		t.Errorf("base = %q, want %q, not the top-level images:leak", opts.BaseImage, image.CoiAlias)
+	}
+	if opts.Compression != "" {
+		t.Errorf("compression = %q, want empty, not the top-level xz", opts.Compression)
+	}
+	if !strings.Contains(script, "echo own") || strings.Contains(script, "echo top") {
+		t.Errorf("build script = %q, want the profile's own commands only", script)
 	}
 }
 
