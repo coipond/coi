@@ -121,8 +121,7 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 	// Detect code user to determine home directory
 	hasCodeUser, err := DetectCodeUser(mgr, container.CodeUser)
 	if err != nil {
-		opts.Logger(fmt.Sprintf("Warning: could not probe for %s user: %v — assuming root", container.CodeUser, err))
-		hasCodeUser = false
+		return nil, fmt.Errorf("probe container for %s user: %w", container.CodeUser, err)
 	}
 
 	homeDir := "/root"

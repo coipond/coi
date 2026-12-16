@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
@@ -27,6 +28,9 @@ type fakeRemapManager struct {
 	// itself errors, to check whether the UID change actually landed).
 	idProbeUIDs []string
 	idProbeCall int
+
+	// idProbeErr, when set, is returned by every ExecArgsCapture call.
+	idProbeErr error
 }
 
 func (f *fakeRemapManager) ExecCommand(_ string, _ container.ExecCommandOptions) (string, error) {
@@ -39,6 +43,10 @@ func (f *fakeRemapManager) ExecCommand(_ string, _ container.ExecCommandOptions)
 }
 
 func (f *fakeRemapManager) ExecArgsCapture(_ []string, _ container.ExecCommandOptions) (string, error) {
+	if f.idProbeErr != nil {
+		f.idProbeCall++
+		return "", f.idProbeErr
+	}
 	if f.idProbeCall >= len(f.idProbeUIDs) {
 		return "", errors.New("fakeRemapManager: unexpected extra id -u probe")
 	}
@@ -105,6 +113,39 @@ func TestRemapContainerUserIfNeeded_SkipsWhenUIDMatchesImageDefault(t *testing.T
 	}
 	if mgr.execCommandCall != 0 || mgr.idProbeCall != 0 {
 		t.Fatalf("expected no exec calls at all, got execCommandCall=%d idProbeCall=%d", mgr.execCommandCall, mgr.idProbeCall)
+	}
+}
+
+// A probe that FAILED (incus error, not "no such user") stops the remap with
+// the error naming the user; it must not be read as "no code user" and skipped.
+func TestRemapContainerUserIfNeeded_FatalWhenProbeFails(t *testing.T) {
+	withCodeUID(t, 1001)
+
+	mgr := &fakeRemapManager{idProbeErr: errors.New("Error: The instance is not running")}
+	err := remapContainerUserIfNeeded(mgr, false)
+	if err == nil {
+		t.Fatal("expected an error when the code-user probe fails, got nil")
+	}
+	if !strings.Contains(err.Error(), "probe container for "+container.CodeUser+" user") ||
+		!strings.Contains(err.Error(), "not running") {
+		t.Fatalf("err = %v, want the probe error naming the user", err)
+	}
+	if mgr.execCommandCall != 0 {
+		t.Fatalf("no remap may run after a failed probe, got %d exec calls", mgr.execCommandCall)
+	}
+}
+
+// An image without the code user (id reports no such user) is not an error:
+// nothing to remap, the session runs as root.
+func TestRemapContainerUserIfNeeded_NoCodeUserIsNotAnError(t *testing.T) {
+	withCodeUID(t, 1001)
+
+	mgr := &fakeRemapManager{idProbeErr: &container.ExitError{ExitCode: 1, Stderr: "id: 'code': no such user"}}
+	if err := remapContainerUserIfNeeded(mgr, false); err != nil {
+		t.Fatalf("expected no error for an image without the code user, got: %v", err)
+	}
+	if mgr.execCommandCall != 0 {
+		t.Fatalf("no remap may run without a code user, got %d exec calls", mgr.execCommandCall)
 	}
 }
 
