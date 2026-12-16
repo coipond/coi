@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- [Feature] **A tool declared in `tool.toml` can take a prompt with `coi run --prompt` and `coi tool spec --prompt-file`** — its `[prompt]` table says how: `stdin = true` sends the prompt file to the tool's stdin, and `args` are added to the command, with `{prompt_file}` set to the prompt file's path. `coi run --prompt` also needs `headless_args`, the arguments that make the tool run the prompt and exit. A declared tool without `[prompt]` works as before: `coi tool spec` returns the prompt file for the caller to deliver, and `coi run --prompt` refuses the tool.
+
 ### Breaking
 
 - [Breaking] **A failed check for the `code` user stops `coi shell` and `coi run`** — when coi could not check whether the container has the `code` user (an Incus error, or `id` not working in the container), `coi shell` logged a warning and ran the session as root, and `coi run` skipped the UID/GID remap of a new container whose `code_uid` is not 1000. Both now stop with the error. In `coi shell`, an image without a `code` user still runs as root.
@@ -11,6 +15,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **The security monitor flags a shell whose stdin or stdout is a TCP socket of another network namespace** — e.g. a socket opened before `unshare -n`, or kept alive in a namespace no thread is in; before, only sockets of the shell's own namespace counted. In an image without python3 (`images:debian/*`) a socket of another namespace is still missed unless coi reads the shell's file descriptors from the host, which it does when it runs as root.
 - [Bug Fix] **Restricted mode fails when it cannot find the gateway** — setup logged "Could not auto-detect gateway IP" and built the rules without it, which opened ports 53 and 67 on every address of the host. It now stops with the detection error, the boot block left in place, as allowlist mode already did. The `coi health` network check fails too when it cannot read the gateway.
 - [Bug Fix] **A large context file no longer makes a reused container report a skipped check** — setup steps over 96 KiB in total (e.g. with a big `[tool] context_file`) were sent to the container one by one, and their outputs ran together: when the timezone also changed, the `coi shell` grants report said `(could not check the container for files copied by earlier sessions)` although the check had finished. The steps now always run as one script sent on stdin, with no size limit, and every file is written to a temp file and renamed into place.
 
@@ -21,6 +26,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **A failed or interrupted persistent `coi shell` launch removes the container it created** — before, a container that a persistent launch had just created was stopped and kept, and kept holding its bridge address; now it is deleted like a non-persistent one. A delete-protected container, or an existing container the launch restarted, is still stopped and kept.
 - [Bug Fix] **A failed immutable-lock manifest save no longer leaves protected paths immutable** — coi set the host-side immutable attribute and then saved the manifest that `coi clean` and session cleanup use to clear it; when the save failed, the paths stayed immutable until `sudo chattr -R -i`. coi now saves the manifest first and sets no attribute when it cannot.
 
 ## 0.20.0 (2026-12-14)

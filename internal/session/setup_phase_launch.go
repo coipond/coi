@@ -118,9 +118,9 @@ func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 }
 
 // removesOnFailure reports whether a failed setup deletes the container: one
-// this launch created for a session that is not persistent (launchTeardown).
+// this launch created that is not delete-protected (launchTeardown).
 func (st *setupState) removesOnFailure() bool {
-	return !st.skipLaunch && !st.opts.Persistent
+	return !st.skipLaunch && !st.opts.DeleteProtection
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.

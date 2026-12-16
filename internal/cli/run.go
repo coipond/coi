@@ -54,13 +54,15 @@ ruby, python, ...).
 Headless prompt mode (--prompt / --prompt-file / --prompt-name) runs the
 configured AI agent to completion with a predefined prompt and exits with its
 status code — "fire and forget" for cron automation. The prompt is staged into
-the container as a file and fed to the agent on stdin (never on the command
-line), the agent's auth and context are seeded exactly as in an interactive
+the container as a file and fed to the agent on stdin, or by the file's path
+for a declared tool whose tool.toml [prompt] says so (never as command-line
+text), the agent's auth and context are seeded exactly as in an interactive
 session, and each fire is a fresh ephemeral session by default. --prompt-name
 looks the prompt up in the [prompts] config table (inline text or
 { file = "..." }, profile-inheritable).
 Prompt mode supports the claude, goose, opencode and opencode2 tools (goose
-and opencode run the prompt via their "run" subcommand) with
+and opencode run the prompt via their "run" subcommand), and a tool declared
+in ~/.coi/tools whose tool.toml [prompt] sets headless_args, with
 permission_mode = "bypass" (a headless run has no TTY to approve tool use).
 
 coi flags go before the command: everything after the command's name is
@@ -285,7 +287,7 @@ func (a *App) resolvePromptMode(cmd *cobra.Command, s *runState, args []string) 
 	}
 	if !supportsHeadlessPrompt(t) {
 		return &ExitCodeError{Code: 2, Message: fmt.Sprintf(
-			"coi run headless prompt mode supports only the %s tools (configured: %q)",
+			"coi run headless prompt mode supports only the %s tools, or a tool declared in ~/.coi/tools whose tool.toml [prompt] sets headless_args (configured: %q)",
 			headlessPromptToolList(), t.Name())}
 	}
 
@@ -301,11 +303,15 @@ func (a *App) resolvePromptMode(cmd *cobra.Command, s *runState, args []string) 
 }
 
 // supportsHeadlessPrompt reports whether t can run a prompt to completion
-// under `coi run --prompt`: claude via its print mode, or a tool with a
-// separate headless form (opencode run).
+// under `coi run --prompt`: claude via its print mode, a tool with a
+// separate headless form (opencode run), or a declared tool whose [prompt]
+// sets headless_args.
 func supportsHeadlessPrompt(t tool.Tool) bool {
 	if t.Name() == "claude" {
 		return true
+	}
+	if o, ok := t.(tool.ToolWithOptionalHeadlessPrompt); ok {
+		return o.HasHeadlessPrompt()
 	}
 	_, ok := t.(tool.ToolWithHeadlessPrompt)
 	return ok
