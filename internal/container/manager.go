@@ -136,7 +136,7 @@ func (m *Manager) StartLogErrors(maxLines int) []string {
 
 // Exists checks if container exists (running or stopped)
 func (m *Manager) Exists() (bool, error) {
-	output, err := IncusOutput("list", "^"+m.ContainerName+"$", "--format=csv", "--columns=n")
+	output, err := IncusOutput("list", "^"+regexp.QuoteMeta(m.ContainerName)+"$", "--format=csv", "--columns=n")
 	if err != nil {
 		return false, err
 	}
