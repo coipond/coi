@@ -302,8 +302,9 @@ func isRenamedSocat(cmd string, pos int) bool {
 // Unlike the whole-line match in looksLikeSocat, it takes one argv word, which
 // may carry spaces: text that only mentions an address (`printf 'db at
 // tcp:h:p'`, `'tcp:h:p is up'`) is not one. The shape checked is socat's own:
-// it refuses whitespace in the address and in an option name, so only a value
-// after `=` may carry spaces (`tcp:h:p,setsockopt-string=1:7:x y`).
+// it refuses whitespace in the address and in its first option name; past that
+// socat parses the value itself, which may carry spaces and nest commas at
+// `\x`, in quotes or in brackets (`tcp:h:p,setsockopt-string=1:7:x\, y`).
 func isSocatNetAddr(arg string) bool {
 	addr, opts, _ := strings.Cut(arg, ",")
 	if strings.ContainsAny(addr, " \t\n") {
@@ -313,12 +314,12 @@ func isSocatNetAddr(arg string) bool {
 	if loc == nil || loc[0] != 0 {
 		return false
 	}
-	for opts != "" {
-		var opt string
-		opt, opts, _ = strings.Cut(opts, ",")
-		if name, _, _ := strings.Cut(opt, "="); strings.ContainsAny(name, " \t\n") {
-			return false
-		}
+	// The first option name ends at its '=' or the next comma; splitting the
+	// rest would mean repeating socat's nesting rules, and a missed reverse
+	// shell costs more than an alert on a command socat itself would reject.
+	name, _, _ := strings.Cut(opts, "=")
+	if name, _, _ = strings.Cut(name, ","); strings.ContainsAny(name, " \t\n") {
+		return false
 	}
 	return true
 }

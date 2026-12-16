@@ -92,10 +92,17 @@ func TestIsSocatNetAddr(t *testing.T) {
 		{"tcp:10.0.0.1:4444,reuseaddr", true},
 		{"tcp:10.0.0.1:4444,setsockopt-string=1:7:x y", true},
 		{"tcp:10.0.0.1:4444,reuseaddr,x=1:7:a b", true},
+		// socat nests a comma in an option value at \x, in quotes or in a
+		// bracket group; the address stays one word.
+		{`tcp:10.0.0.1:4444,setsockopt-string=1:7:x\, y`, true},
+		{`tcp:10.0.0.1:4444,setsockopt-string=1:7:"x, y"`, true},
+		{"tcp:10.0.0.1:4444,setsockopt-string=1:7:(x, y)", true},
 		{"tcp:h.example:5432, retrying in 5s", false},
 		{"tcp:h.example:5432,retrying in 5s", false},
-		{"tcp:10.0.0.1:4444,reuseaddr,retry ing=1", false},
-		{"tcp:10.0.0.1:4444,x=1,retry ing=2", false},
+		// Past the first option name socat parses the value itself, so a spaced
+		// name there is not checked: socat rejects it, and a missed reverse
+		// shell costs more than an alert on a command socat would refuse.
+		{"tcp:10.0.0.1:4444,reuseaddr,retry ing=1", true},
 		{"tcp:10.0.0.1:4444 ,nodelay", false},
 		{" tcp:10.0.0.1:4444", false},
 		{",nodelay", false},
