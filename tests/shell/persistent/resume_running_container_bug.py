@@ -232,7 +232,7 @@ def test_workaround_attach_bash_works_when_container_running(
     assert wait_for_bash_ready(child2), "bash should answer after attach"
 
     with with_live_screen(child2) as monitor:
-        child2.send("echo WORKAROUND_OK_12345")
+        child2.send("echo WORKAROUND_OK_$((10000+2345))")
         time.sleep(0.3)
         child2.send("\x0d")
         workaround_works = wait_for_text_in_monitor(monitor, "WORKAROUND_OK_12345", timeout=15)
