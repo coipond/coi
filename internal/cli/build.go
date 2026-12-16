@@ -153,14 +153,19 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Custom profile build: uses the profile's own [container.build] (raw p),
+	// Custom profile build: uses the profile's own [container.build] (raw),
 	// not the merged config — a top-level [container.build] base is meant for
-	// coi-default and must not leak into a custom image.
-	if !p.Container.Build.HasBuildConfig() {
+	// coi-default and must not leak into a custom image. Same source the
+	// launch auto-build resolves (customBuildSource).
+	src, err := customBuildSource(a.cfg, a.profile)
+	if err != nil {
+		return err
+	}
+	if !src.HasBuildConfig() {
 		return fmt.Errorf("profile '%s' has no [container.build] section — add a build script or commands to the profile", profileName)
 	}
 
-	opts, cleanup, err := customImageBuildOptions(&p.Container.Build, imageName, buildForce, ctr.StoragePool, stderrLogFn)
+	opts, cleanup, err := customImageBuildOptions(src, imageName, buildForce, ctr.StoragePool, stderrLogFn)
 	if err != nil {
 		return err
 	}

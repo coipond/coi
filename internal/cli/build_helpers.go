@@ -74,10 +74,10 @@ func ResolveImageName(cfg *config.Config) string {
 // autoBuildProfile returns the profile the launch auto-build builds a custom
 // image from: the resolved profile, except a [defaults] profile that does
 // not declare an image of its own — it authors no custom image, so the
-// resolved config's [container.build] builds the launch image instead. A
-// [defaults] profile that declares its own image stays the source: `coi
-// build --profile` builds that image from the profile's raw build, and the
-// auto-build must agree.
+// top-level config builds the launch image instead, as a bare `coi build`
+// does. A [defaults] profile that declares its own image stays the source:
+// `coi build --profile` builds that image from the profile's raw build, and
+// the auto-build must agree.
 func (a *App) autoBuildProfile() string {
 	if !a.profileFromDefault {
 		return a.profile
@@ -223,17 +223,15 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 }
 
 // customBuildSource returns the [container.build] a launch auto-build uses
-// for a custom image: the authoring profile's own raw section, or the
-// resolved config's one when no profile authors the image. An authoring
-// profile's section is never merged with the top level: a top-level
-// [container.build] is meant for coi-default and must not leak into a custom
-// image. With no authoring profile, cfg.Container.Build is the source — the
-// built-in default profile is synthesized before a project config is
-// overlaid, so consulting it would drop a project [container.build] that
-// works today.
+// for a custom image: the authoring profile's own raw section, never merged
+// with the resolved config — a top-level [container.build] is meant for
+// coi-default, and a [defaults] profile applied at launch must not leak into
+// a custom image either. With no authoring profile the source is the built-in
+// "default" profile, synthesized from the top-level config at load time: the
+// same source a bare `coi build` uses for that image.
 func customBuildSource(cfg *config.Config, profileName string) (*config.BuildConfig, error) {
 	if profileName == "" {
-		return &cfg.Container.Build, nil
+		profileName = "default"
 	}
 	p, err := cfg.LookupProfile(profileName)
 	if err != nil {

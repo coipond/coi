@@ -133,7 +133,7 @@ func TestRunInlineBuild_ProfileCompressionApplied(t *testing.T) {
 }
 
 // A [defaults] profile that declares no image of its own does not author the
-// custom-image build: the resolved config's [container.build] builds the
+// custom-image build: the top-level config's [container.build] builds the
 // image, so the printed remedy is a command that works.
 func TestAutoBuildProfileDefaultsProfileTopLevelImage(t *testing.T) {
 	cfg := loadOnDemandWithProfiles(t,
@@ -155,6 +155,40 @@ func TestAutoBuildProfileDefaultsProfileTopLevelImage(t *testing.T) {
 	}
 	if opts == nil || !strings.Contains(script, "echo top") {
 		t.Errorf("opts = %+v script = %q, want a build from the top-level commands", opts, script)
+	}
+}
+
+// A [defaults] profile with its own [container.build] but no image of its own
+// must not contribute to the top-level custom image either: the auto-build
+// must produce exactly what a bare `coi build` produces for that image — the
+// top-level [container.build] with no profile applied.
+func TestAutoBuildMatchesCoiBuildForTopLevelImage(t *testing.T) {
+	top := "[defaults]\nprofile = \"work\"\n[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n"
+	profiles := map[string]string{
+		"work": "[container.build]\nbase = \"images:work\"\ncompression = \"xz\"\n",
+	}
+
+	cfg := loadOnDemandWithProfiles(t, top, profiles)
+	if err := cfg.ApplyProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg, profile: "work", profileFromDefault: true}
+
+	auto, autoScript, err := captureInlineBuild(t, cfg, a.autoBuildProfile(), "proj-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auto == nil {
+		t.Fatal("no auto-build ran")
+	}
+	builds, buildScripts := captureBuildOptions(t, profiles, top, "build")
+	if len(builds) != 1 {
+		t.Fatalf("coi build ran %d builds, want 1", len(builds))
+	}
+	if auto.BaseImage != builds[0].BaseImage || auto.Compression != builds[0].Compression || autoScript != buildScripts[0] {
+		t.Errorf("auto-build base=%q compression=%q script=%q, but `coi build` gives base=%q compression=%q script=%q",
+			auto.BaseImage, auto.Compression, autoScript,
+			builds[0].BaseImage, builds[0].Compression, buildScripts[0])
 	}
 }
 
