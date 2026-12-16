@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -158,22 +159,30 @@ func TestPlanBuildAll_SharedCustomAliasOnce(t *testing.T) {
 }
 
 // captureBuildOptions drives a `coi build` command with a fake incus and a stub
-// buildImage, returning the image.BuildOptions of every build it would run. The
-// stub reports each build skipped, so nothing is recorded.
-func captureBuildOptions(t *testing.T, profiles map[string]string, userConfig string, args ...string) []image.BuildOptions {
+// buildImage, returning the image.BuildOptions of every build it would run and
+// the contents of each build script. The script is read inside the stub:
+// cleanup removes the temporary file when the command returns. The stub reports
+// each build skipped, so nothing is recorded.
+func captureBuildOptions(t *testing.T, profiles map[string]string, userConfig string, args ...string) ([]image.BuildOptions, []string) {
 	t.Helper()
 	fakeIncusLog(t)
 	var opts []image.BuildOptions
+	var scripts []string
 	orig := buildImage
 	buildImage = func(o image.BuildOptions) *image.BuildResult {
 		opts = append(opts, o)
+		script := ""
+		if b, err := os.ReadFile(o.BuildScript); err == nil {
+			script = string(b)
+		}
+		scripts = append(scripts, script)
 		return &image.BuildResult{Skipped: true}
 	}
 	t.Cleanup(func() { buildImage = orig })
 	if err := executeWithProfiles(t, profiles, userConfig, args...); err != nil {
 		t.Fatalf("coi %v: %v", args, err)
 	}
-	return opts
+	return opts, scripts
 }
 
 // coiDefaultOptions returns the coi-default builds among opts.
@@ -190,7 +199,7 @@ func coiDefaultOptions(opts []image.BuildOptions) []image.BuildOptions {
 // `coi build --all --profile X` still builds coi-default from the [defaults]
 // profile: --all ignores --profile.
 func TestBuildAllUsesDefaultsProfileDespiteProfileFlag(t *testing.T) {
-	opts := captureBuildOptions(t,
+	opts, _ := captureBuildOptions(t,
 		map[string]string{
 			"codexdev": "[container.build]\nagents = [\"claude\", \"codex\"]\n",
 			"rust":     "[network]\nmode = \"restricted\"\n",
@@ -210,7 +219,7 @@ func TestBuildAllUsesDefaultsProfileDespiteProfileFlag(t *testing.T) {
 // own image: the remedy coi health and install.sh give ("run coi build")
 // builds coi-default.
 func TestBuildDefaultsProfileCustomImageStillBuildsCoiDefault(t *testing.T) {
-	opts := captureBuildOptions(t,
+	opts, _ := captureBuildOptions(t,
 		map[string]string{
 			"rustimg": "[container]\nimage = \"coi-rust\"\n[container.build]\ncommands = [\"echo hi\"]\n",
 		},
@@ -227,7 +236,7 @@ func TestBuildDefaultsProfileCustomImageStillBuildsCoiDefault(t *testing.T) {
 // A bare `coi build` applies the [defaults] profile when it maps to
 // coi-default, so coi-default is built from that profile's resolved build.
 func TestBuildDefaultsProfileCoiDefaultAppliesProfile(t *testing.T) {
-	opts := captureBuildOptions(t,
+	opts, _ := captureBuildOptions(t,
 		map[string]string{
 			"codexdev": "[container.build]\nagents = [\"claude\", \"codex\"]\n",
 		},
@@ -247,7 +256,7 @@ func TestBuildDefaultsProfileCoiDefaultAppliesProfile(t *testing.T) {
 // `coi build --profile X` where X has no [container.build] builds coi-default
 // from the resolved build (top-level agents inherited), not the raw profile.
 func TestBuildProfileInheritsTopLevelBuild(t *testing.T) {
-	opts := captureBuildOptions(t,
+	opts, _ := captureBuildOptions(t,
 		map[string]string{
 			"rust": "[network]\nmode = \"restricted\"\n",
 		},
@@ -261,12 +270,64 @@ func TestBuildProfileInheritsTopLevelBuild(t *testing.T) {
 	}
 }
 
+// `coi build --profile X` builds a custom image from the profile's own
+// [container.build]: the top-level base, compression and commands do not leak
+// into it.
+func TestBuildProfileCustomImageUsesRawBuild(t *testing.T) {
+	opts, scripts := captureBuildOptions(t,
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo own\"]\n",
+		},
+		"[container.build]\nbase = \"images:leak\"\ncompression = \"xz\"\ncommands = [\"echo top\"]\n",
+		"build", "--profile", "custom")
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if opts[0].AliasName != "myimg" || opts[0].ImageType != "custom" {
+		t.Errorf("built %q type %q, want custom image myimg", opts[0].AliasName, opts[0].ImageType)
+	}
+	if opts[0].BaseImage != image.CoiAlias {
+		t.Errorf("base = %q, want %q, not the top-level images:leak", opts[0].BaseImage, image.CoiAlias)
+	}
+	if opts[0].Compression != "" {
+		t.Errorf("compression = %q, want empty, not the top-level xz", opts[0].Compression)
+	}
+	if !strings.Contains(scripts[0], "echo own") || strings.Contains(scripts[0], "echo top") {
+		t.Errorf("build script = %q, want the profile's own commands only", scripts[0])
+	}
+}
+
+// `coi build --profile X` with a custom image but no [container.build] of its
+// own fails: the top-level build is not used for a custom image.
+func TestBuildProfileCustomImageWithoutOwnBuildFails(t *testing.T) {
+	fakeIncusLog(t)
+	built := 0
+	orig := buildImage
+	buildImage = func(o image.BuildOptions) *image.BuildResult {
+		built++
+		return &image.BuildResult{Skipped: true}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	err := executeWithProfiles(t,
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n",
+		},
+		"[container.build]\ncommands = [\"echo top\"]\n",
+		"build", "--profile", "custom")
+	if err == nil || !strings.Contains(err.Error(), "has no [container.build] section") {
+		t.Fatalf("err = %v, want the no-[container.build] error", err)
+	}
+	if built != 0 {
+		t.Errorf("builds = %d, want none", built)
+	}
+}
+
 // `coi build --all --profile X` must not let X's [container] leak into the
 // coi-default build: --all plans against a config without X applied. The source
 // is a [defaults] profile (plain) that maps to coi-default without its own
 // agents, so it inherits the top-level agents — the leak would replace them.
 func TestBuildAllIgnoresProfileLeak(t *testing.T) {
-	opts := captureBuildOptions(t,
+	opts, _ := captureBuildOptions(t,
 		map[string]string{
 			"leaky": "[container.build]\nagents = [\"opencode\"]\n",
 			"plain": "[network]\nmode = \"restricted\"\n",
@@ -286,7 +347,7 @@ func TestBuildAllIgnoresProfileLeak(t *testing.T) {
 // source profile without its own [container.build] inherits the top-level
 // agents.
 func TestBuildAllCoiDefaultUsesResolvedBuild(t *testing.T) {
-	opts := captureBuildOptions(t,
+	opts, _ := captureBuildOptions(t,
 		map[string]string{
 			"rust": "[network]\nmode = \"restricted\"\n",
 		},
@@ -298,5 +359,36 @@ func TestBuildAllCoiDefaultUsesResolvedBuild(t *testing.T) {
 	}
 	if !reflect.DeepEqual(coi[0].Agents, []string{"claude", "codex"}) {
 		t.Errorf("coi-default agents = %v, want inherited [claude codex]", coi[0].Agents)
+	}
+}
+
+// `coi build --all` builds a custom image from the profile's own
+// [container.build]: the top-level base and compression do not leak into it.
+func TestBuildAllCustomProfileUsesRawBuild(t *testing.T) {
+	opts, scripts := captureBuildOptions(t,
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo own\"]\n",
+		},
+		"[container.build]\nbase = \"images:leak\"\ncompression = \"xz\"\n",
+		"build", "--all")
+	var custom *image.BuildOptions
+	var script string
+	for i, o := range opts {
+		if o.AliasName == "myimg" {
+			custom = &opts[i]
+			script = scripts[i]
+		}
+	}
+	if custom == nil {
+		t.Fatalf("no build for myimg (%+v)", opts)
+	}
+	if custom.BaseImage != image.CoiAlias {
+		t.Errorf("base = %q, want %q, not the top-level images:leak", custom.BaseImage, image.CoiAlias)
+	}
+	if custom.Compression != "" {
+		t.Errorf("compression = %q, want empty, not the top-level xz", custom.Compression)
+	}
+	if !strings.Contains(script, "echo own") {
+		t.Errorf("build script = %q, want the profile's own commands", script)
 	}
 }

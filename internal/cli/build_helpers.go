@@ -74,7 +74,8 @@ func ResolveImageName(cfg *config.Config) string {
 // AutoBuildIfNeeded checks if the image is missing. When stdin is an
 // interactive terminal it prompts the user to build the image on the spot;
 // otherwise it returns an actionable error with build instructions.
-func AutoBuildIfNeeded(cfg *config.Config, imageName string) error {
+// profileName is the profile the launch resolved, "" when none was selected.
+func AutoBuildIfNeeded(cfg *config.Config, profileName, imageName string) error {
 	exists, err := container.ImageExists(imageName)
 	if err != nil {
 		return fmt.Errorf("failed to check image: %w", err)
@@ -91,7 +92,7 @@ func AutoBuildIfNeeded(cfg *config.Config, imageName string) error {
 		return imageNotFoundError(imageName)
 	}
 
-	return runInlineBuild(cfg, imageName)
+	return runInlineBuild(cfg, profileName, imageName)
 }
 
 // imageNotFoundError returns the standard actionable error for a missing image.
@@ -123,8 +124,10 @@ func promptYesNo(prompt string) bool {
 }
 
 // runInlineBuild builds imageName using the same logic as `coi build`,
-// driven by the already-resolved config (profile already applied).
-func runInlineBuild(cfg *config.Config, imageName string) error {
+// driven by the already-resolved config (profile already applied). A custom
+// image is built from the profile's own raw [container.build], never the
+// merged one, so top-level build settings cannot leak into it.
+func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 	buildPool := cfg.Container.StoragePool
 	if err := container.ValidateStoragePool(buildPool); err != nil {
 		return err
@@ -155,7 +158,7 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 			Logger:      stderrLogFn,
 		}
 		fmt.Fprintf(os.Stderr, "Building image '%s'...\n", imageName)
-		result := image.NewBuilder(opts).Build()
+		result := buildImage(opts)
 		if result.Error != nil {
 			return fmt.Errorf("build failed: %w", result.Error)
 		}
@@ -168,35 +171,27 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 		return nil
 	}
 
-	// Custom image: requires build config in the resolved cfg.
-	if !cfg.Container.Build.HasBuildConfig() {
+	// Custom image: built from the profile's own [container.build], as
+	// `coi build --profile` does.
+	b, err := customBuildSource(cfg, profileName)
+	if err != nil {
+		return err
+	}
+	if !b.HasBuildConfig() {
+		if profileName != "" {
+			return fmt.Errorf("cannot auto-build '%s': profile '%s' has no [container.build] section — add a build script or commands to the profile, then run 'coi build --profile %s'", imageName, profileName, profileName)
+		}
 		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in config — add a build script or commands, then run 'coi build --profile <profile>'", imageName)
 	}
 
-	scriptPath, cleanup, err := resolveBuildScript(&cfg.Container.Build)
+	opts, cleanup, err := customImageBuildOptions(b, imageName, false, buildPool, stderrLogFn)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	baseImage := cfg.Container.Build.Base
-	if baseImage == "" {
-		baseImage = image.CoiAlias
-	}
-
-	opts := image.BuildOptions{
-		ImageType:   "custom",
-		AliasName:   imageName,
-		Description: fmt.Sprintf("Custom image (%s)", imageName),
-		BaseImage:   baseImage,
-		BuildScript: scriptPath,
-		Force:       false,
-		StoragePool: buildPool,
-		Logger:      stderrLogFn,
-	}
-
-	fmt.Fprintf(os.Stderr, "Building image '%s' (base: %s)...\n", imageName, baseImage)
-	result := image.NewBuilder(opts).Build()
+	fmt.Fprintf(os.Stderr, "Building image '%s' (base: %s)...\n", imageName, opts.BaseImage)
+	result := buildImage(opts)
 	if result.Error != nil {
 		return fmt.Errorf("build failed: %w", result.Error)
 	}
@@ -205,8 +200,30 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", imageName)
-	recordBuildAndPrune(cfg, imageName, baseImage)
+	recordBuildAndPrune(cfg, imageName, opts.BaseImage)
 	return nil
+}
+
+// customBuildSource returns the [container.build] a launch auto-build uses
+// for a custom image: the named profile's own raw section, or the top-level
+// one when no profile was selected. The merged config is never the source: a
+// top-level [container.build] is meant for coi-default and must not leak into
+// a custom image. With no profile, cfg.Container.Build is the only source —
+// the built-in default profile is synthesized before a project config is
+// overlaid, so consulting it would drop a project [container.build] that
+// works today.
+func customBuildSource(cfg *config.Config, profileName string) (*config.BuildConfig, error) {
+	if profileName == "" {
+		return &cfg.Container.Build, nil
+	}
+	p, err := cfg.LookupProfile(profileName)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("profile '%s' not found", profileName)
+	}
+	return &p.Container.Build, nil
 }
 
 // coiDataDir returns the path to the ~/.coi directory used for Coi state files.

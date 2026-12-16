@@ -1,0 +1,133 @@
+package cli
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/image"
+)
+
+// captureInlineBuild runs runInlineBuild with a stub buildImage and returns
+// the options of the build it ran (nil when it ran none) and the contents of
+// the build script. The script is read inside the stub: cleanup removes the
+// temporary file when runInlineBuild returns. The stub reports the build
+// skipped, so nothing is recorded.
+func captureInlineBuild(t *testing.T, cfg *config.Config, profileName, imageName string) (*image.BuildOptions, string, error) {
+	t.Helper()
+	var got *image.BuildOptions
+	var script string
+	orig := buildImage
+	buildImage = func(o image.BuildOptions) *image.BuildResult {
+		got = &o
+		if b, err := os.ReadFile(o.BuildScript); err == nil {
+			script = string(b)
+		}
+		return &image.BuildResult{Skipped: true}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	err := runInlineBuild(cfg, profileName, imageName)
+	return got, script, err
+}
+
+// The launch auto-build builds a custom image from the profile's own
+// [container.build]: the top-level base, compression and commands do not leak
+// into it.
+func TestRunInlineBuild_CustomImageUsesProfileRawBuild(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container.build]\nbase = \"images:leak\"\ncompression = \"xz\"\ncommands = [\"echo top\"]\n",
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo own\"]\n",
+		})
+	if err := cfg.ApplyProfile("custom"); err != nil {
+		t.Fatal(err)
+	}
+
+	opts, script, err := captureInlineBuild(t, cfg, "custom", "myimg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil {
+		t.Fatal("no build ran")
+	}
+	if opts.AliasName != "myimg" || opts.ImageType != "custom" {
+		t.Errorf("built %q type %q, want custom image myimg", opts.AliasName, opts.ImageType)
+	}
+	if opts.BaseImage != image.CoiAlias {
+		t.Errorf("base = %q, want %q, not the top-level images:leak", opts.BaseImage, image.CoiAlias)
+	}
+	if opts.Compression != "" {
+		t.Errorf("compression = %q, want empty, not the top-level xz", opts.Compression)
+	}
+	if !strings.Contains(script, "echo own") || strings.Contains(script, "echo top") {
+		t.Errorf("build script = %q, want the profile's own commands only", script)
+	}
+}
+
+// A profile without its own [container.build] cannot be auto-built: the error
+// names the profile, and no build runs.
+func TestRunInlineBuild_CustomImageWithoutOwnBuildFails(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container.build]\ncommands = [\"echo top\"]\n",
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n",
+		})
+	if err := cfg.ApplyProfile("custom"); err != nil {
+		t.Fatal(err)
+	}
+
+	opts, _, err := captureInlineBuild(t, cfg, "custom", "myimg")
+	if err == nil || !strings.Contains(err.Error(), "cannot auto-build 'myimg'") || !strings.Contains(err.Error(), "'custom'") {
+		t.Fatalf("err = %v, want cannot auto-build 'myimg' naming profile 'custom'", err)
+	}
+	if opts != nil {
+		t.Error("no build must run when the profile has no [container.build]")
+	}
+}
+
+// With no profile selected the top-level [container.build] is the only build
+// config, and the auto-build uses it.
+func TestRunInlineBuild_NoProfileUsesTopLevelBuild(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo top\"]\n",
+		nil)
+
+	opts, script, err := captureInlineBuild(t, cfg, "", "myimg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil {
+		t.Fatal("no build ran")
+	}
+	if opts.AliasName != "myimg" {
+		t.Errorf("built %q, want myimg", opts.AliasName)
+	}
+	if !strings.Contains(script, "echo top") {
+		t.Errorf("build script = %q, want the top-level commands", script)
+	}
+}
+
+// The profile's [container.build] compression applies to the auto-build, as it
+// does to `coi build --profile`.
+func TestRunInlineBuild_ProfileCompressionApplied(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"",
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo own\"]\ncompression = \"xz\"\n",
+		})
+	if err := cfg.ApplyProfile("custom"); err != nil {
+		t.Fatal(err)
+	}
+
+	opts, _, err := captureInlineBuild(t, cfg, "custom", "myimg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil {
+		t.Fatal("no build ran")
+	}
+	if opts.Compression != "xz" {
+		t.Errorf("compression = %q, want xz", opts.Compression)
+	}
+}

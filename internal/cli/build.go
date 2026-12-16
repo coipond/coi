@@ -160,34 +160,13 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("profile '%s' has no [container.build] section — add a build script or commands to the profile", profileName)
 	}
 
-	// Resolve build script
-	scriptPath, cleanup, err := resolveBuildScript(&p.Container.Build)
+	opts, cleanup, err := customImageBuildOptions(&p.Container.Build, imageName, buildForce, ctr.StoragePool, stderrLogFn)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	// Determine base image
-	baseImage := p.Container.Build.Base
-	if baseImage == "" {
-		baseImage = image.CoiAlias
-	}
-
-	opts := image.BuildOptions{
-		ImageType:   "custom",
-		AliasName:   imageName,
-		Description: fmt.Sprintf("Custom image (%s)", imageName),
-		BaseImage:   baseImage,
-		BuildScript: scriptPath,
-		Force:       buildForce,
-		Compression: p.Container.Build.Compression,
-		StoragePool: ctr.StoragePool,
-		Logger: func(msg string) {
-			fmt.Fprintf(os.Stderr, "%s\n", msg)
-		},
-	}
-
-	fmt.Fprintf(os.Stderr, "Building image '%s' from profile '%s' (base: %s)...\n", imageName, profileName, baseImage)
+	fmt.Fprintf(os.Stderr, "Building image '%s' from profile '%s' (base: %s)...\n", imageName, profileName, opts.BaseImage)
 	result := buildImage(opts)
 
 	if result.Error != nil {
@@ -201,7 +180,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", imageName)
 	fmt.Fprintf(os.Stderr, "  Fingerprint: %s\n", result.Fingerprint)
-	recordBuildAndPrune(a.cfg, imageName, baseImage)
+	recordBuildAndPrune(a.cfg, imageName, opts.BaseImage)
 	return nil
 }
 
@@ -412,26 +391,11 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 		}
 
 		// Custom image: built from the profile's own [container.build].
-		scriptPath, cleanup, err := resolveBuildScript(&t.build)
+		opts, cleanup, err := customImageBuildOptions(&t.build, t.image, buildForce, t.pool, stderrLogFn)
 		if err != nil {
 			buildErrors = append(buildErrors, fmt.Sprintf("  profile '%s': %v", t.profile, err))
 			errored++
 			continue
-		}
-		baseImage := t.build.Base
-		if baseImage == "" {
-			baseImage = image.CoiAlias
-		}
-		opts := image.BuildOptions{
-			ImageType:   "custom",
-			AliasName:   t.image,
-			Description: fmt.Sprintf("Custom image (%s)", t.image),
-			BaseImage:   baseImage,
-			BuildScript: scriptPath,
-			Force:       buildForce,
-			Compression: t.build.Compression,
-			StoragePool: t.pool,
-			Logger:      stderrLogFn,
 		}
 		result := buildImage(opts)
 		cleanup()
@@ -448,7 +412,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 		}
 		fmt.Fprintf(os.Stderr, "[%s] Image '%s' built successfully.\n", t.profile, t.image)
 		if dir, err := coiDataDir(); err == nil {
-			image.RecordBuild(dir, t.image, baseImage)
+			image.RecordBuild(dir, t.image, opts.BaseImage)
 		}
 		built++
 	}
@@ -487,6 +451,35 @@ func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, logger
 		CloudInit:   b.IsCloudInitEnabled(),
 		Logger:      logger,
 	}
+}
+
+// customImageBuildOptions returns the options for building a custom image
+// from a raw [container.build]: its script or commands, base (else
+// coi-default), compression and the target storage pool. Shared by `coi
+// build`, `coi build --all` and the launch auto-build, so a custom image is
+// always authored by one profile's own section and a top-level
+// [container.build] cannot leak into it. The returned cleanup removes the
+// temporary script generated from commands; callers run it after the build.
+func customImageBuildOptions(b *config.BuildConfig, imageName string, force bool, pool string, logger func(string)) (image.BuildOptions, func(), error) {
+	scriptPath, cleanup, err := resolveBuildScript(b)
+	if err != nil {
+		return image.BuildOptions{}, cleanup, err
+	}
+	baseImage := b.Base
+	if baseImage == "" {
+		baseImage = image.CoiAlias
+	}
+	return image.BuildOptions{
+		ImageType:   "custom",
+		AliasName:   imageName,
+		Description: fmt.Sprintf("Custom image (%s)", imageName),
+		BaseImage:   baseImage,
+		BuildScript: scriptPath,
+		Force:       force,
+		Compression: b.Compression,
+		StoragePool: pool,
+		Logger:      logger,
+	}, cleanup, nil
 }
 
 // validateBuildAgents checks that every name in a [container.build] agents list is a
