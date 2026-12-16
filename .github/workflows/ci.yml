@@ -160,10 +160,16 @@ jobs:
         run: go test -v -run TestInstallMacos ./internal/installer/
 
   # Integration tests run in parallel with unit tests (after build passes)
-  # Split into 15 test groups for parallel execution
+  # Split into test groups for parallel execution, each run on two hosts:
+  # - native: the runner itself (Ubuntu);
+  # - debian-13: a Debian 13 KVM VM on the runner (debian-host-vm.sh). GitHub has
+  #   no Debian runners, and Debian differs where coi touches the host: a regular
+  #   user's PATH has no /usr/sbin or /sbin (#1370), and its kernel, AppArmor
+  #   policy and nftables are Debian's. The tests run in the VM as the test user
+  #   in a login shell (on-test-host.sh), so they get Debian's own PATH.
   # Network isolation uses nftables (ip coi forward chain)
   integration:
-    name: Integration Tests (${{ matrix.test_group.name }})
+    name: Integration Tests (${{ matrix.test_group.name }}${{ matrix.host != 'native' && format(', {0}', matrix.host) || '' }})
     runs-on: ${{ matrix.test_group.runner || 'ubuntu-24.04' }}
     needs: [build, prepare-coi-image]
     # Runs when build passed even if prepare-coi-image failed: then the lane builds the image itself, as before.
@@ -176,10 +182,20 @@ jobs:
     # removed the indefinite hang; this gives the genuinely-long cold runs room
     # to finish instead of being cancelled at the cap. Fast/warm lanes are
     # unaffected (they finish well under either limit).
-    timeout-minutes: 90
+    # The Debian lanes add the VM's boot and setup, and run nested in it: 120.
+    timeout-minutes: ${{ matrix.host == 'native' && 90 || 120 }}
+    env:
+      # Set on the Debian lanes: the VM on-test-host.sh runs the tests in.
+      COI_TEST_VM: ${{ matrix.host != 'native' && 'coi-test-host' || '' }}
     strategy:
       fail-fast: false
       matrix:
+        host: [native, debian-13]
+        exclude:
+          # Its point is the Ubuntu 26.04 runner: on Debian it would repeat core-run.
+          - host: debian-13
+            test_group:
+              name: core-run-ubuntu-26.04
         test_group:
           - name: shell-ephemeral
             path: tests/shell/ephemeral
@@ -341,7 +357,7 @@ jobs:
           channel: ${{ matrix.test_group.incus_channel || 'stable' }}
 
       - name: Check Incus is below 7.5
-        if: matrix.test_group.incus_channel
+        if: matrix.test_group.incus_channel && matrix.host == 'native'
         run: |
           incus version
           for v in "$(incus version | sed -n 's/^Client version: //p')" \
@@ -486,12 +502,34 @@ jobs:
           key: ${{ runner.os }}-coi-image-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image.toml') }}
 
       - name: Free disk space for image-intensive tests
-        if: matrix.test_group.name == 'core-build' || startsWith(matrix.test_group.name, 'core-run')
+        # The Debian lanes need it too: their VM disk holds a second copy of everything.
+        if: matrix.test_group.name == 'core-build' || startsWith(matrix.test_group.name, 'core-run') || matrix.host != 'native'
         run: |
           # core-build publishes many full images; free up space to avoid "no space left on device"
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
           df -h
+
+      - name: Start the ${{ matrix.host }} test host VM
+        if: matrix.host != 'native'
+        env:
+          INCUS_CHANNEL: ${{ matrix.test_group.incus_channel || 'stable' }}
+          NO_SUDOERS: ${{ matrix.test_group.no_sudoers }}
+          FILE_CAPS: ${{ matrix.test_group.file_caps }}
+        run: timeout 1800 bash .github/scripts/debian-host-vm.sh "$COI_TEST_VM" "$INCUS_CHANNEL"
+
+      - name: Check the VM's Incus is below 7.5
+        if: matrix.test_group.incus_channel && matrix.host != 'native'
+        run: |
+          bash .github/scripts/on-test-host.sh '
+            incus version
+            for v in "$(incus version | sed -n "s/^Client version: //p")" \
+                     "$(incus version | sed -n "s/^Server version: //p")"; do
+              if ! printf "6.1\n%s\n" "$v" | sort -V -C || printf "7.5\n%s\n" "$v" | sort -V -C; then
+                echo "ERROR: Incus $v is not in [6.1, 7.5)"
+                exit 1
+              fi
+            done'
 
       - name: Debug iptables/nft state before tests
         run: |
@@ -507,29 +545,46 @@ jobs:
       - name: Run ${{ matrix.test_group.name }} tests with coverage
         run: |
           echo "============================================"
-          echo "Running: ${{ matrix.test_group.description }}"
-          echo "Path: ${{ matrix.test_group.path }}"
-          echo "Args: ${{ matrix.test_group.pytest_args }}"
+          echo "Running: $TEST_DESCRIPTION"
+          echo "Path: $TEST_PATH"
+          echo "Host: $TEST_HOST"
           echo "============================================"
 
           # Run test group with coverage reporting.
-          # pytest_args allows filtering specific test classes within a file.
           # --reruns retries a failed test a couple of times before giving up:
           # these lanes drive real containers/incus/nft and have a documented tail
           # of timing flakes (monitoring dedup, auth-log/inotify watchers,
           # shell poweroff detection — see #653/#658/#665) where a single transient
           # miss reds the whole run. A genuine bug still fails after every attempt;
           # only integration lanes get this, never the strict Go unit lane.
-          python -m pytest ${{ matrix.test_group.path }} ${{ matrix.test_group.pytest_args }} -v -rs --tb=short --durations=0 --reruns 2 --reruns-delay 3 --cov=tests --cov-report=term-missing
+          # On a Debian lane this runs in the VM (on-test-host.sh); TEST_PATH is
+          # left unquoted on purpose: it holds several space-separated paths.
+          bash .github/scripts/on-test-host.sh \
+            'python -m pytest $TEST_PATH -v -rs --tb=short --durations=0 --reruns 2 --reruns-delay 3 --cov=tests --cov-report=term-missing'
         env:
           COI_BINARY: ./coi
           GITHUB_REPOSITORY_URL: ${{ github.event.pull_request.head.repo.clone_url || format('https://github.com/{0}.git', github.repository) }}
+          TEST_PATH: ${{ matrix.test_group.path }}
+          TEST_DESCRIPTION: ${{ matrix.test_group.description }}
+          TEST_HOST: ${{ matrix.host }}
+          FORWARD_ENV: COI_BINARY GITHUB_REPOSITORY_URL TEST_PATH
+
+      - name: Diagnostics from the ${{ matrix.host }} VM (on failure)
+        if: failure() && matrix.host != 'native'
+        run: |
+          set +e
+          # shellcheck disable=SC2016 # expanded in the VM
+          timeout 120 incus exec "$COI_TEST_VM" -- bash -c '
+            . /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r)"
+            incus list; incus warning list | head -20
+            journalctl -u incus -n 80 --no-pager | tail -n 60
+            dmesg | tail -n 40
+            df -h /; free -m' 2>&1 | head -n 250
 
       - name: Cleanup
         if: always()
         run: |
-          ./coi kill --all --force || true
-          ./coi clean --force || true
+          bash .github/scripts/on-test-host.sh './coi kill --all --force || true; ./coi clean --force || true' || true
 
   # Coi inside a Lima VM (issue #543): runner -> Lima/QEMU-KVM Ubuntu guest with a
   # virtiofs $HOME mount -> Incus -> Coi containers. This is the only lane where

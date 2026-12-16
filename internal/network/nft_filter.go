@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // NftManager manages nftables rules for container network isolation.
@@ -1120,10 +1121,10 @@ func parseInstanceNet(output string) (instanceNet, error) {
 	return n, nil
 }
 
-// NftInstalled checks if the nft binary is installed
+// NftInstalled checks if the nft binary is installed, also in the sbin
+// directories a regular user's PATH may lack (#1370).
 func NftInstalled() bool {
-	_, err := exec.LookPath("nft")
-	return err == nil
+	return sysbin.Installed("nft")
 }
 
 // NftAvailable checks if nft is available and passwordless sudo is configured.
@@ -1163,10 +1164,9 @@ func NftUsable(cfg *config.NetworkConfig) bool {
 	return cfg.SudoAllowed() && NftAvailable()
 }
 
-// UfwInstalled checks if the ufw binary is installed
+// UfwInstalled checks if the ufw binary is installed (see NftInstalled).
 func UfwInstalled() bool {
-	_, err := exec.LookPath("ufw")
-	return err == nil
+	return sysbin.Installed("ufw")
 }
 
 // UfwActive checks if ufw is active.
@@ -1249,10 +1249,10 @@ func ContainerNetworkName(containerName string) (string, error) {
 	return n.network, nil
 }
 
-// IptablesAvailable checks if the iptables binary is installed
+// IptablesAvailable checks if the iptables binary is installed (see
+// NftInstalled).
 func IptablesAvailable() bool {
-	_, err := exec.LookPath("iptables")
-	return err == nil
+	return sysbin.Installed("iptables")
 }
 
 // ForwardPolicyIsDrop checks if the iptables FORWARD chain policy is DROP

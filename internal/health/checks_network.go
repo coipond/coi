@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/sysbin"
 	"github.com/coipond/coi/internal/vmhost"
 )
 
@@ -295,7 +295,7 @@ func CheckIptablesSudo() HealthCheck {
 		}
 	}
 
-	iptablesPath, err := exec.LookPath("iptables")
+	iptablesPath, err := sysbin.LookPath("iptables")
 	if err != nil {
 		return HealthCheck{
 			Name:    "iptables_sudo",
