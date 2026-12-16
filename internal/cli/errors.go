@@ -74,6 +74,15 @@ func unknownSubcommandArgs(cmd *cobra.Command, args []string) error {
 	return fmt.Errorf("unknown command %q for %q%s", args[0], cmd.CommandPath(), suggestions.String())
 }
 
+// incusCheckError reports a failed Incus existence or state check of subject.
+// The check's own error is not always classified by ClassifyIncusErr (a refused
+// query, a bad project), and exit 1 means "no", so an Incus failure must carry
+// ErrIncusUnavailable itself or it would read as a negative answer.
+func incusCheckError(subject string, err error) error {
+	return fmt.Errorf("failed to check %s: %w", subject,
+		container.SentinelError(container.ErrIncusUnavailable, err.Error()))
+}
+
 // ExitCodeFor maps an error to a process exit code. An explicit ExitCodeError
 // wins; otherwise typed/sentinel errors map to their dedicated code; anything
 // else is ExitGeneric.
