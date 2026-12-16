@@ -34,7 +34,7 @@ def test_exists_metacharacter_name(coi_binary, cleanup_containers, workspace_dir
             capture_output=True,
             text=True,
             timeout=30,
-        ).returncode
+        )
 
     # === Phase 1: Launch container ===
 
@@ -50,16 +50,20 @@ def test_exists_metacharacter_name(coi_binary, cleanup_containers, workspace_dir
 
     deadline = time.monotonic() + 30
     while True:
-        rc = exists(container_name)
-        if rc == 0 or time.monotonic() > deadline:
+        probe = exists(container_name)
+        if probe.returncode == 0 or time.monotonic() > deadline:
             break
         time.sleep(0.5)
-    assert rc == 0, f"Exists should return 0 for the launched container. stderr: {result.stderr}"
+    assert probe.returncode == 0, (
+        f"Exists should return 0 for the launched container. stderr: {probe.stderr}"
+    )
 
     # === Phase 3: a metacharacter name matches no container ===
 
-    rc = exists(pattern_name)
-    assert rc == 1, f"Exists should return 1 for {pattern_name!r}, got {rc}"
+    probe = exists(pattern_name)
+    assert probe.returncode == 1, (
+        f"Exists should return 1 for {pattern_name!r}, got {probe.returncode}"
+    )
 
     # === Phase 4: Cleanup ===
 
