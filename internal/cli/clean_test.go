@@ -946,6 +946,59 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 	}
 }
 
+// A failing supervisor-lock probe keeps the log (fail safe): the warning
+// names the log and its entries survive.
+func TestPruneAuditLogs_SupervisorProbeErrorKeepsLog(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := cleanFixedNow.Add(-400 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	path := filepath.Join(audit, "coi-bad-1.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the lock file belongs: flock cannot open it.
+	_, lockPath, err := supervisorPaths("coi-bad-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var n int
+	out := captureOutput(t, &os.Stderr, func() {
+		var err error
+		n, err = pruneAuditLogs(30, false, nil)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	if n != 0 {
+		t.Errorf("pruned %d entries although the probe failed, want 0", n)
+	}
+	if !strings.Contains(out, "failed to check the supervisor of coi-bad-1.jsonl") {
+		t.Errorf("stderr lacks the warning:\n%s", out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content {
+		t.Errorf("the log was pruned although the probe failed:\n%s", data)
+	}
+}
+
 // cleanPoolsProtectedIncusCases puts a delete-protected (expanded config)
 // and an ephemeral stopped container in unreferenced pool "old".
 const cleanPoolsProtectedIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;

@@ -42,6 +42,17 @@ const supervisorPollInterval = 2 * time.Second
 // restart, short enough not to leave a stray process behind forever.
 const supervisorMaxQueryFailure = 5 * time.Minute
 
+// supervisorBusyRetry is how long a supervisor start keeps retrying its lock
+// when it finds it held: `coi clean` probes the lock for a moment
+// (supervisorLockHeld), and a start landing in that window must wait it out -
+// concluding "already running" would leave the session unmonitored. Long
+// against that probe, short against a session start.
+const supervisorBusyRetry = 500 * time.Millisecond
+
+// supervisorBusyPoll is how often lockSupervisorWaiting retries a held
+// supervisor lock.
+const supervisorBusyPoll = 10 * time.Millisecond
+
 // supervisorState is what `coi shell` hands its supervisor: only the config
 // sections the supervised services read. Tool, credential and environment
 // settings are deliberately left out — they can hold secrets, and the
@@ -107,11 +118,31 @@ func lockSupervisor(lockPath string) (*os.File, error) {
 	return f, nil
 }
 
+// lockSupervisorWaiting takes the supervisor lock like lockSupervisor, but
+// retries a held lock for supervisorBusyRetry before concluding a supervisor
+// already runs: a `coi clean` probe holds it for a moment only, and a start
+// that mistook that for a running supervisor would leave the session
+// unmonitored. It returns (nil, nil) only when the lock stays held for the
+// whole retry.
+func lockSupervisorWaiting(lockPath string) (*os.File, error) {
+	deadline := time.Now().Add(supervisorBusyRetry)
+	for {
+		f, err := lockSupervisor(lockPath)
+		if err != nil || f != nil {
+			return f, err
+		}
+		if time.Now().After(deadline) {
+			return nil, nil
+		}
+		time.Sleep(supervisorBusyPoll)
+	}
+}
+
 // supervisorLockHeld reports whether a supervisor currently holds the
-// container's supervisor lock. It takes the lock and releases it at once: a
-// supervisor starting up that finds it held assumes one already runs, so
-// holding it any longer would strand that session unmonitored. A container
-// that never had a supervisor reports false without creating the lock file.
+// container's supervisor lock. It takes the lock and releases it at once;
+// a supervisor start waits out that moment (lockSupervisorWaiting), so the
+// probe cannot strand a session unmonitored. A container that never had a
+// supervisor reports false without creating the lock file.
 func supervisorLockHeld(containerName string) (bool, error) {
 	_, lockPath, err := supervisorPaths(containerName)
 	if err != nil {
@@ -143,7 +174,7 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 	if err != nil {
 		return false, err
 	}
-	held, err := lockSupervisor(lockPath)
+	held, err := lockSupervisorWaiting(lockPath)
 	if err != nil {
 		return false, fmt.Errorf("supervisor lock: %w", err)
 	}
@@ -258,7 +289,7 @@ func runSupervisor(statePath string) error {
 	if err != nil {
 		return err
 	}
-	held, err := lockSupervisor(lockPath)
+	held, err := lockSupervisorWaiting(lockPath)
 	if err != nil {
 		return fmt.Errorf("supervisor lock: %w", err)
 	}

@@ -444,12 +444,8 @@ func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, 
 		if info, err := e.Info(); err == nil && cleanNow().Sub(info.ModTime()) < fresh {
 			continue
 		}
-		// A supervisor holds ~/.coi/run/<c>.supervisor.lock for its whole
-		// life, so a held lock says the container's monitors are live
-		// however quiet its logs are - the guard for a pre-lock (v0.19.0)
-		// monitor of a container the listing does not cover. An nft log
-		// probes the un-cut name too: "<x>-nft.jsonl" is also the security
-		// log of a container named "<x>-nft".
+		// An nft log probes the un-cut name too: "<x>-nft.jsonl" is also
+		// the security log of a container named "<x>-nft".
 		held, err := supervisorLockHeld(containerName)
 		if err == nil && !held && nft {
 			held, err = supervisorLockHeld(strings.TrimSuffix(name, ".jsonl"))

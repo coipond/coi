@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 )
 
 func TestNeedsSupervisor(t *testing.T) {
@@ -89,6 +91,91 @@ func TestSupervisorLockHeld(t *testing.T) {
 		t.Errorf("the probe left the lock taken: got (%v, %v), want a held lock", free, err)
 	}
 	_ = free.Close()
+}
+
+// A supervisor start that finds the lock held waits out a brief hold (a
+// `coi clean` probe) instead of concluding a supervisor already runs.
+func TestLockSupervisorWaiting_WaitsOutABriefHold(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "run", "c.supervisor.lock")
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = holder.Close()
+	}()
+
+	f, err := lockSupervisorWaiting(lockPath)
+	if err != nil || f == nil {
+		t.Fatalf("waiting out a brief hold: got (%v, %v), want a held lock", f, err)
+	}
+	_ = f.Close()
+}
+
+// `coi clean` probing the lock in a loop must not block a start: the start
+// waits out every probe and takes the lock.
+func TestLockSupervisorWaiting_ProbingDoesNotBlockAStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := lockSupervisor(lockPath) // the file exists once a supervisor ran
+	if err != nil || created == nil {
+		t.Fatalf("creating the lock file: got (%v, %v)", created, err)
+	}
+	_ = created.Close()
+
+	stop := make(chan struct{})
+	probing := make(chan struct{})
+	go func() {
+		defer close(probing)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := supervisorLockHeld("c"); err != nil {
+				return
+			}
+		}
+	}()
+	f, err := lockSupervisorWaiting(lockPath)
+	close(stop)
+	<-probing
+	if err != nil || f == nil {
+		t.Fatalf("start during continuous probing: got (%v, %v), want a held lock", f, err)
+	}
+	_ = f.Close()
+}
+
+// startSessionSupervisor must start the supervisor across a brief hold of
+// the lock (a `coi clean` probe): mistaking the probe for a running
+// supervisor would leave the session unmonitored.
+func TestStartSessionSupervisor_StartsAcrossAProbeHold(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	statePath, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = holder.Close()
+	}()
+
+	already, err := startSessionSupervisor(supervisorState{ContainerName: "c"}, logger.NewDiscard())
+	if err != nil || already {
+		t.Fatalf("start across a brief hold: got (already=%v, err=%v), want the supervisor started", already, err)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Errorf("no state file, the supervisor was not started: %v", err)
+	}
 }
 
 // The state written for the supervisor carries only the sections it needs;
