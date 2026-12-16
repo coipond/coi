@@ -414,14 +414,14 @@ func AnnotateReadyTimeout(err error, limitsCfg *config.LimitsConfig) error {
 
 // DetectCodeUser returns true if the named user account exists inside
 // the running container. It is used to decide whether to run sessions
-// as `code` or fall back to root — replacing the old broken heuristic
+// as `code` or, only when the account is absent, as root — replacing the old broken heuristic
 // that matched the image alias literally against "coi-default" and
 // misclassified every custom image built from it as a root image.
 //
 // Implemented on probeCodeUser (shared with ResolveCodeUID): "user not
 // present" is recognized by `id`'s own stderr, while incus-level exec
-// failures return an error so the caller can decide whether to warn or
-// fall back. See probeCodeUser for the argv-injection defence notes.
+// failures return an error that callers must treat as fatal, never as
+// "no code user". See probeCodeUser for the argv-injection defence notes.
 func DetectCodeUser(mgr container.ContainerExecution, codeUser string) (bool, error) {
 	_, exists, err := probeCodeUser(mgr, codeUser)
 	return exists, err

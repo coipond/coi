@@ -430,14 +430,7 @@ func remapContainerUserIfNeeded(mgr container.ContainerManager, wasRestarted boo
 	}
 	hasCodeUser, err := session.DetectCodeUser(mgr, container.CodeUser)
 	if err != nil {
-		// Surface connectivity / exec failures to stderr so an unexpectedly
-		// skipped remap doesn't look like a silent success. We still proceed
-		// without remapping — the alternative would be to abort `coi run`
-		// on a transient probe failure, which is worse UX.
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not probe container for %s user, skipping UID/GID remap: %v\n",
-			container.CodeUser, err)
-		return nil
+		return fmt.Errorf("probe container for %s user before UID/GID remap: %w", container.CodeUser, err)
 	}
 	if !hasCodeUser {
 		return nil
