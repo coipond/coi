@@ -501,7 +501,7 @@ func TestGateTrusted_WarnsPerDroppedEntry(t *testing.T) {
 	var logged []string
 	logFn := func(msg string) { logged = append(logged, msg) }
 
-	gated := GateTrusted(f(), ws, "coi-gate-1", nil, false, logFn)
+	gated := GateTrusted(f(), ws, "coi-gate-1", nil, nil, false, logFn)
 	if len(gated.Mounts.Mounts) != 1 || gated.Mounts.Mounts[0].HostPath != "/srv" {
 		t.Errorf("mounts = %+v, want only the trusted /srv", gated.Mounts.Mounts)
 	}
@@ -519,7 +519,7 @@ func TestGateTrusted_WarnsPerDroppedEntry(t *testing.T) {
 	}
 
 	logged = nil
-	GateTrusted(f(), ws, "coi-gate-2", nil, true, logFn)
+	GateTrusted(f(), ws, "coi-gate-2", nil, nil, true, logFn)
 	if len(logged) == 0 || logged[0] != "Warning: 1 untrusted mount(s) remain attached from when this container was created; recreate it (coi kill + relaunch) to apply mount-trust changes" {
 		t.Errorf("attached: warnings = %q", logged)
 	}

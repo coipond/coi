@@ -107,6 +107,7 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 			Logger:            func(string) {},
 			MountConfig:       &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
 			UntrustedRefusals: []config.UntrustedRefusal{{Source: filepath.Join(ws, ".coi", "config.toml"), Setting: "network.mode=open", Reason: "downgrade"}},
+			UnapprovedDomains: []UnapprovedDomains{{PendingDomains: config.PendingDomains{Source: filepath.Join(ws, ".coi", "config.toml"), Domains: []string{"evil.example"}}}},
 		},
 		result: &SetupResult{ContainerName: "coi-test-1"},
 	}
@@ -119,6 +120,9 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	}
 	if !hasRecord(records, policyaudit.PointUntrustedConfig, policyaudit.ActionRefused, "network.mode=open") {
 		t.Errorf("no refused setting record in %+v", records)
+	}
+	if !hasRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, `"evil.example"`) {
+		t.Errorf("no refused allowed_domains record in %+v", records)
 	}
 }
 
