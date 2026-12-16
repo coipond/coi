@@ -144,7 +144,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/ubuntu-base-image.tar.gz
-        key: ${{ runner.os }}-ubuntu-24.04-base-image
+        key: ${{ runner.os }}-ubuntu-24.04-base-image${{ runner.arch == 'ARM64' && '-arm64' || '' }}
 
     - name: Import or download base Ubuntu image
       shell: bash
@@ -178,4 +178,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/ubuntu-base-image.tar.gz
-        key: ${{ runner.os }}-ubuntu-24.04-base-image
+        key: ${{ runner.os }}-ubuntu-24.04-base-image${{ runner.arch == 'ARM64' && '-arm64' || '' }}

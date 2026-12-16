@@ -79,7 +79,14 @@ show_sources() {
 
 add_fallback_source() {
     local mirror
-    mirror="${COI_APT_MIRROR:-http://archive.ubuntu.com/ubuntu}"
+    mirror="${COI_APT_MIRROR:-}"
+    if [ -z "$mirror" ]; then
+        # archive.ubuntu.com carries amd64 (and i386) only: arm64 is on ports.
+        case "$(dpkg --print-architecture)" in
+            amd64 | i386) mirror=http://archive.ubuntu.com/ubuntu ;;
+            *) mirror=http://ports.ubuntu.com/ubuntu-ports ;;
+        esac
+    fi
     echo "::warning::apt has no Ubuntu archive source after update; adding $mirror ($codename)"
     sudo tee "$sources_dir/coi-ubuntu-fallback.sources" >/dev/null <<EOF
 Types: deb

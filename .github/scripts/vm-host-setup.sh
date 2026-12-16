@@ -1,61 +1,17 @@
 #!/usr/bin/env bash
-# debian-host-setup.sh: set up the Debian VM of a Debian integration lane.
-# Runs in the VM as root (see debian-host-vm.sh). It mirrors what the native
-# lanes get on the runner: setup-incus (Incus, preseed, subuid, forwarding),
-# the nft sudoers rule, the coi binary's file capabilities, the open-mode Coi
-# config, the Python test dependencies and the cached images. Anything else is
-# left as Debian ships it: that is what the lane tests.
+# vm-host-setup.sh: the distribution-independent part of setting up the VM of
+# an integration lane on another distribution (see vm-test-host.sh). It runs in
+# the VM as root, after <distro>-host-packages.sh, in the same bash: the two
+# files are sent as one script, so it gets the same arguments and functions.
+# It mirrors what the native lanes get on the runner: setup-incus (preseed,
+# subuid, forwarding), the nft sudoers rule, the coi binary's file
+# capabilities, the open-mode Coi config, the Python test dependencies and the
+# cached images. Anything else is left as the distribution ships it: that is
+# what the lane tests.
 #
-# Usage: debian-host-setup.sh <user> <uid> <gid> <workspace> <incus channel>
-# Env:   NO_SUDOERS=true skips the nft sudoers rule; FILE_CAPS adds file
-#        capabilities to the coi binary.
-set -euo pipefail
-
-USER_NAME="${1:?}"
-USER_UID="${2:?}"
-USER_GID="${3:?}"
-WORKSPACE="${4:?}"
-CHANNEL="${5:-stable}"
-export DEBIAN_FRONTEND=noninteractive
-
-# shellcheck disable=SC1091 # the VM's own release file
-. /etc/os-release
-echo "=== $PRETTY_NAME, kernel $(uname -r) ==="
-
-apt_retry() {
-    for attempt in 1 2 3; do
-        if "$@"; then
-            return 0
-        fi
-        echo "apt failed (attempt $attempt/3), retrying in 10s..."
-        sleep 10
-    done
-    return 1
-}
-
-echo "=== packages ==="
-apt_retry apt-get update
-# What the tests drive on the host. iptables is not in a minimal Debian, but
-# the runner has it and the iptables fallback tests need it.
-apt_retry apt-get install -y ca-certificates curl sudo git tmux jq btrfs-progs \
-    nftables iptables python3-venv libcap2-bin acl attr procps psmisc lsof \
-    openssh-client xz-utils
-
-echo "=== Incus (Zabbly $CHANNEL) ==="
-mkdir -p /etc/apt/keyrings
-curl -fsSL --retry 3 --retry-delay 5 https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
-cat >/etc/apt/sources.list.d/zabbly-incus.sources <<SOURCES
-Enabled: yes
-Types: deb
-URIs: https://pkgs.zabbly.com/incus/${CHANNEL}
-Suites: ${VERSION_CODENAME}
-Components: main
-Architectures: $(dpkg --print-architecture)
-Signed-By: /etc/apt/keyrings/zabbly.asc
-SOURCES
-apt_retry apt-get update
-apt_retry apt-get install -y incus
-incus version || true
+# Expects USER_NAME, USER_UID, USER_GID, WORKSPACE from the packages script.
+# Env: NO_SUDOERS=true skips the nft sudoers rule; FILE_CAPS adds file
+#      capabilities to the coi binary.
 
 echo "=== test user $USER_NAME ($USER_UID:$USER_GID) ==="
 getent group "$USER_GID" >/dev/null || groupadd -g "$USER_GID" "$USER_NAME"
@@ -63,7 +19,11 @@ useradd -m -u "$USER_UID" -g "$USER_GID" -s /bin/bash "$USER_NAME"
 # GitHub runners give the runner user passwordless sudo for everything.
 echo "$USER_NAME ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/90-ci-user
 chmod 0440 /etc/sudoers.d/90-ci-user
-usermod -aG incus-admin,systemd-journal,adm "$USER_NAME"
+for group in incus-admin systemd-journal adm; do
+    if getent group "$group" >/dev/null; then
+        usermod -aG "$group" "$USER_NAME"
+    fi
+done
 
 echo "=== subuid/subgid (raw.idmap tests) ==="
 echo "root:$USER_UID:1" >>/etc/subuid
@@ -127,7 +87,7 @@ getcap "$WORKSPACE/coi"
 chmod a+r /var/tmp/coi-image.tar /var/tmp/ubuntu-base-image.tar.gz 2>/dev/null || true
 
 echo "=== Coi config, Python venv and images, as $USER_NAME ==="
-# A login shell, as the tests get: PATH is Debian's, without sbin.
+# A login shell, as the tests get: the distribution's own PATH (on Debian, no sbin).
 su - "$USER_NAME" -c "set -euo pipefail
 echo \"PATH=\$PATH\"
 mkdir -p ~/.coi
