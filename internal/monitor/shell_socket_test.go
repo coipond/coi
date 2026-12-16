@@ -19,16 +19,13 @@ import (
 func fakeSocketProc(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	oldRoot, oldProtos, oldLinks := procRoot, readContainerFDProtocols, readContainerFDLinks
-	t.Cleanup(func() {
-		procRoot, readContainerFDProtocols, readContainerFDLinks = oldRoot, oldProtos, oldLinks
-	})
+	oldRoot, oldFDs := procRoot, readContainerFDs
+	t.Cleanup(func() { procRoot, readContainerFDs = oldRoot, oldFDs })
 	procRoot = root
-	unexpected := func(context.Context, string, []string) (map[string]string, error) {
+	readContainerFDs = func(context.Context, string, []string) (map[string]string, error) {
 		t.Fatal("unexpected container-side fallback")
 		return nil, nil
 	}
-	readContainerFDProtocols, readContainerFDLinks = unexpected, unexpected
 	return root
 }
 
@@ -121,12 +118,12 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 	fakeDeniedFDs(t, root, 21, 8)
 
 	var asked []string
-	readContainerFDProtocols = func(_ context.Context, name string, paths []string) (map[string]string, error) {
+	readContainerFDs = func(_ context.Context, name string, paths []string) (map[string]string, error) {
 		if name != "c" {
 			t.Errorf("container = %q, want c", name)
 		}
 		asked = paths
-		return parseFDProtocols("/proc/7/fd/0 TCP\n/proc/8/fd/1 UNIX-STREAM\n"), nil
+		return parseFDValues("/proc/7/fd/0 TCP\n/proc/8/fd/1 UNIX-STREAM\n"), nil
 	}
 
 	procs := []Process{{PID: 20, Name: "sh", Command: "sh"}, {PID: 21, Name: "sh", Command: "sh"}}
@@ -144,8 +141,9 @@ func TestMarkSocketShellsFallsBackToContainerWhenHostDenied(t *testing.T) {
 }
 
 // TestMarkSocketShellsWithoutPython3MarksSocketOfOwnNetns covers an image
-// without python3 (images:debian/*): the container answers the fd paths with
-// their link targets, and an inode the shell's own namespace lists is TCP.
+// without python3 (images:debian/*), where the container answers the fd paths
+// with their link targets: an inode the shell's own namespace lists is TCP. The
+// answer costs one exec, not a failed one and then a working one.
 func TestMarkSocketShellsWithoutPython3MarksSocketOfOwnNetns(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 directory")
@@ -153,27 +151,24 @@ func TestMarkSocketShellsWithoutPython3MarksSocketOfOwnNetns(t *testing.T) {
 	root := fakeSocketProc(t)
 	fakeDeniedFDs(t, root, 30, 9)
 	fakeNetTables(t, root, 30, nestedC2Line)
-	readContainerFDProtocols = func(context.Context, string, []string) (map[string]string, error) {
-		return nil, errors.New(`exec: "python3": executable file not found`)
-	}
-	var asked []string
-	readContainerFDLinks = func(_ context.Context, name string, paths []string) (map[string]string, error) {
-		if name != "c" {
-			t.Errorf("container = %q, want c", name)
-		}
-		asked = paths
+	var calls int
+	readContainerFDs = func(context.Context, string, []string) (map[string]string, error) {
+		calls++
 		return map[string]string{"/proc/9/fd/0": "socket:[777]"}, nil
 	}
 
 	procs := []Process{{PID: 30, Name: "sh", Command: "sh"}}
 	markSocketShells(t.Context(), "c", procs)
 	if !procs[0].StdioTCPSocket {
-		t.Errorf("shell on inode 777 of its own namespace not marked (asked %v)", asked)
+		t.Errorf("shell on inode 777 of its own namespace not marked after %d execs", calls)
+	}
+	if calls != 1 {
+		t.Errorf("container execs = %d, want one per poll", calls)
 	}
 }
 
 // TestMarkSocketShellsWithoutPython3MissesOtherNetnsSocket states what the
-// inode fallback cannot do: without python3 the protocol of a socket of another
+// inode answer cannot do: without python3 the protocol of a socket of another
 // namespace stays unknown, and the shell stays unmarked.
 func TestMarkSocketShellsWithoutPython3MissesOtherNetnsSocket(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -182,10 +177,7 @@ func TestMarkSocketShellsWithoutPython3MissesOtherNetnsSocket(t *testing.T) {
 	root := fakeSocketProc(t)
 	fakeDeniedFDs(t, root, 30, 9)
 	fakeNetTables(t, root, 30)
-	readContainerFDProtocols = func(context.Context, string, []string) (map[string]string, error) {
-		return nil, errors.New(`exec: "python3": executable file not found`)
-	}
-	readContainerFDLinks = func(context.Context, string, []string) (map[string]string, error) {
+	readContainerFDs = func(context.Context, string, []string) (map[string]string, error) {
 		return map[string]string{"/proc/9/fd/0": "socket:[777]"}, nil
 	}
 
@@ -347,26 +339,36 @@ func TestIsTCPProtocol(t *testing.T) {
 	}
 }
 
-func TestReadContainerFDProtocolsSendsScriptOnStdin(t *testing.T) {
+func TestReadContainerFDsSendsScriptOnStdin(t *testing.T) {
 	stdin := filepath.Join(t.TempDir(), "stdin")
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) cat > `+stdin+`; printf '/proc/7/fd/0 TCP\n' ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) cat > `+stdin+`; printf '/proc/7/fd/0 TCP\n' ;;`)
 
-	protos, err := readContainerFDProtocolsViaIncus(t.Context(), "c1", []string{"/proc/7/fd/0"})
+	values, err := readContainerFDsViaIncus(t.Context(), "c1", []string{"/proc/7/fd/0"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if protos["/proc/7/fd/0"] != "TCP" {
-		t.Errorf("protos = %v, want the TCP the script printed", protos)
+	if values["/proc/7/fd/0"] != "TCP" {
+		t.Errorf("values = %v, want the TCP the script printed", values)
 	}
 	if got, _ := os.ReadFile(stdin); string(got) != fdProtocolScript {
 		t.Errorf("python3 got stdin %q, want fdProtocolScript", got)
 	}
 }
 
-// TestReadContainerFDProtocolsRunsTheScript hands fdProtocolScript to python3
-// for real (the fake incus keeps it on stdin), so a script that asks for the
-// wrong xattr or prints the wrong format fails here.
-func TestReadContainerFDProtocolsRunsTheScript(t *testing.T) {
+// fdScanArm is the fake incus arm that runs the check's container command for
+// real: incus's own flags come before the exec, so the arm shifts to -c to find
+// it, then runs it with the paths as its argv and the script still on stdin. at
+// is what runs the command, plain `sh` or `env PATH=<dir> sh` to take python3
+// off PATH.
+func fdScanArm(at string) string {
+	return `*"exec c1 -- sh -c"*) while [ "$1" != -c ]; do shift; done; shift; cmd=$1; shift; exec ` +
+		at + ` -c "$cmd" "$@" ;;`
+}
+
+// TestReadContainerFDsRunsTheScript hands fdProtocolScript to python3 for real
+// (the fake incus keeps it on stdin), so a script that asks for the wrong xattr
+// or prints the wrong format fails here.
+func TestReadContainerFDsRunsTheScript(t *testing.T) {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -377,48 +379,83 @@ func TestReadContainerFDProtocolsRunsTheScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.Close(); w.Close() })
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec python3 - "$@" ;;`)
+	fakePauseIncus(t, fdScanArm("sh"))
 
 	paths := []string{
 		fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd),
 		fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), r.Fd()),
 		fmt.Sprintf("/proc/%d/fd/99999", os.Getpid()),
 	}
-	protos, err := readContainerFDProtocolsViaIncus(t.Context(), "c1", paths)
+	values, err := readContainerFDsViaIncus(t.Context(), "c1", paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if protos[paths[0]] != "TCP" {
-		t.Errorf("protos = %v, want %q to be TCP", protos, paths[0])
+	if values[paths[0]] != "TCP" {
+		t.Errorf("values = %v, want %q to be TCP", values, paths[0])
 	}
-	if len(protos) != 1 {
-		t.Errorf("protos = %v, want only the socket", protos)
+	if len(values) != 1 {
+		t.Errorf("values = %v, want only the socket", values)
 	}
 }
 
-func TestReadContainerFDProtocolsBoundsHungExec(t *testing.T) {
+// TestReadContainerFDsWithoutPython3RunsFind runs the container side with
+// python3 off PATH, as an image without it (images:debian/*) is: the same exec
+// answers each socket path with its link target.
+func TestReadContainerFDsWithoutPython3RunsFind(t *testing.T) {
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "find"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatal(err)
+	}
+	fakePauseIncus(t, fdScanArm("env PATH="+bin+" sh"))
+
+	path := fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd)
+	values, err := readContainerFDsViaIncus(t.Context(), "c1", []string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("socket:[%d]", st.Ino); values[path] != want {
+		t.Errorf("values[%s] = %q, want %s", path, values[path], want)
+	}
+}
+
+func TestReadContainerFDsBoundsHungExec(t *testing.T) {
 	old := fdScanTimeout
 	t.Cleanup(func() { fdScanTimeout = old })
 	fdScanTimeout = 200 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec sleep 30 ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
 
 	start := time.Now()
-	protos, err := readContainerFDProtocolsViaIncus(t.Context(), "c1", []string{"/proc/7/fd/0"})
+	values, err := readContainerFDsViaIncus(t.Context(), "c1", []string{"/proc/7/fd/0"})
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
 	}
-	if protos != nil || err == nil {
-		t.Errorf("got %v, %v, want none from a timed-out exec", protos, err)
+	if values != nil || err == nil {
+		t.Errorf("got %v, %v, want none from a timed-out exec", values, err)
 	}
 }
 
-func TestParseFDProtocols(t *testing.T) {
-	protos := parseFDProtocols("/proc/7/fd/0 TCP\n/proc/7/fd/1 UNIX-STREAM\n/proc/7/fd/2 \n/proc/7/fd/3\n")
-	if protos["/proc/7/fd/0"] != "TCP" || protos["/proc/7/fd/1"] != "UNIX-STREAM" {
-		t.Errorf("protos = %v, want the two socket protocols", protos)
+func TestParseFDValues(t *testing.T) {
+	values := parseFDValues("/proc/7/fd/0 TCP\n/proc/7/fd/1 socket:[777]\n/proc/7/fd/2 \n/proc/7/fd/3\n")
+	if values["/proc/7/fd/0"] != "TCP" || values["/proc/7/fd/1"] != "socket:[777]" {
+		t.Errorf("values = %v, want the protocol and the link target", values)
 	}
-	if len(protos) != 2 {
-		t.Errorf("protos = %v, want the two socket lines only", protos)
+	if len(values) != 2 {
+		t.Errorf("values = %v, want the two lines that carry a value", values)
 	}
 }
 
