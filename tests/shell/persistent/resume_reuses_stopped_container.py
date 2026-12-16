@@ -71,9 +71,12 @@ def test_persistent_resume_reuses_stopped_container(coi_binary, cleanup_containe
     assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Create a marker file outside workspace and config dirs
-    # This simulates system-level state (like apt-installed packages)
+    # This simulates system-level state (like apt-installed packages).
+    # The marker is built with $((...)) so only the command's output contains
+    # it, not the echoed command line (which would cause false matches in the
+    # monitor).
     with with_live_screen(child) as monitor:
-        child.send("touch /var/tmp/persist-marker-Coi-TEST && echo MARKER_CREATED_999")
+        child.send("touch /var/tmp/persist-marker-Coi-TEST && echo MARKER_CREATED_$((990+9))")
         time.sleep(0.5)
         child.send("\x0d")
         marker_created = wait_for_text_in_monitor(monitor, "MARKER_CREATED_999", timeout=10)

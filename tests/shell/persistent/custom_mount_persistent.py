@@ -87,9 +87,12 @@ def test_custom_mount_persistent(coi_binary, cleanup_containers, workspace_dir, 
 
     # === Phase 4: Create a new file inside container ===
 
+    # The marker is typed as $((10000+1111)) so only the command's output
+    # contains it, not the echoed command line (which would cause false
+    # matches in the monitor).
     new_file_content = "CREATED_INSIDE_CONTAINER_11111"
     with with_live_screen(child) as monitor:
-        child.send(f"echo '{new_file_content}' > /workspace/created_inside.txt")
+        child.send("echo CREATED_INSIDE_CONTAINER_$((10000+1111)) > /workspace/created_inside.txt")
         time.sleep(0.3)
         child.send("\x0d")
         child.send("cat /workspace/created_inside.txt")

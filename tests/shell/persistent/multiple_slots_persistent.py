@@ -81,15 +81,17 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
     # Exit CLI to bash to create marker file
     assert exit_tool_to_bash(child1), "the tool should exit to bash"
 
-    # Create a unique marker file in slot 1's home directory
+    # Create a unique marker file in slot 1's home directory. The marker is
+    # built with $((...)) so only the command's output contains it, not the
+    # echoed command line (which would cause false matches in the monitor).
     with with_live_screen(child1) as monitor:
-        child1.send("echo 'slot1-secret-data' > ~/slot1_marker.txt")
+        child1.send('echo "slot1-secret-$((1000+1))" > ~/slot1_marker.txt')
         time.sleep(0.5)
         child1.send("\x0d")
         child1.send("cat ~/slot1_marker.txt")
         time.sleep(0.5)
         child1.send("\x0d")
-        created = wait_for_text_in_monitor(monitor, "slot1-secret-data", timeout=20)
+        created = wait_for_text_in_monitor(monitor, "slot1-secret-1001", timeout=20)
         assert created, "Should create marker file in slot 1"
 
     # === Phase 2: Detach from slot 1 (exit bash, container stays running) ===
@@ -153,36 +155,42 @@ def test_persistent_multiple_slots_parallel(coi_binary, cleanup_containers, work
 
     # === Phase 5: Verify home directory isolation ===
 
-    # Create a marker file in slot 2's home directory
+    # Create a marker file in slot 2's home directory. The marker is built
+    # with $((...)) so only the command's output contains it, not the echoed
+    # command line (which would cause false matches in the monitor).
     with with_live_screen(child2) as monitor:
-        child2.send("echo 'slot2-secret-data' > ~/slot2_marker.txt")
+        child2.send('echo "slot2-secret-$((1000+1))" > ~/slot2_marker.txt')
         time.sleep(0.5)
         child2.send("\x0d")
         child2.send("cat ~/slot2_marker.txt")
         time.sleep(0.5)
         child2.send("\x0d")
-        created = wait_for_text_in_monitor(monitor, "slot2-secret-data", timeout=20)
+        created = wait_for_text_in_monitor(monitor, "slot2-secret-1001", timeout=20)
         assert created, "Should create marker file in slot 2"
 
     # Verify slot 2 CANNOT see slot 1's marker file (isolation check)
     with with_live_screen(child2) as monitor:
-        child2.send("cat ~/slot1_marker.txt 2>&1 || echo 'FILE_NOT_FOUND'")
+        child2.send('cat ~/slot1_marker.txt 2>&1 || echo "FILE_NOT_FOUND_$((400+4))"')
         time.sleep(0.5)
         child2.send("\x0d")
         # Should NOT find slot1's file - expect "No such file" or our marker
-        isolated = wait_for_text_in_monitor(
-            monitor, "FILE_NOT_FOUND", timeout=20
-        ) or wait_for_text_in_monitor(monitor, "No such file", timeout=2)
+        isolated = wait_for_text_in_monitor(monitor, "FILE_NOT_FOUND_404", timeout=20) or (
+            wait_for_text_in_monitor(monitor, "No such file", timeout=2)
+        )
         assert isolated, (
             "Slot 2 should NOT see slot 1's home directory files (isolation violation!)"
         )
 
-    # Verify slot 2 does NOT contain slot 1's secret data
+    # Verify slot 2 does NOT contain slot 1's secret data. The grep pattern
+    # and the marker are built with $((...)) so neither appears in the echoed
+    # command line, only in the output.
     with with_live_screen(child2) as monitor:
-        child2.send("grep -r 'slot1-secret-data' ~/ 2>/dev/null || echo 'ISOLATION_OK'")
+        child2.send(
+            'grep -r "slot1-secret-$((1000+1))" ~/ 2>/dev/null || echo "ISOLATION_OK_$((100+1))"'
+        )
         time.sleep(0.5)
         child2.send("\x0d")
-        no_leak = wait_for_text_in_monitor(monitor, "ISOLATION_OK", timeout=20)
+        no_leak = wait_for_text_in_monitor(monitor, "ISOLATION_OK_101", timeout=20)
         assert no_leak, "Slot 1's data should not leak to slot 2's home directory"
 
     # Close child2 (already in bash, just exit)
