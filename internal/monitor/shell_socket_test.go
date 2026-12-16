@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -173,17 +172,16 @@ os.execv("/bin/sh", ["/bin/sh", "-c", "sleep 60"])
 `
 
 // netnsListsSocket reports whether host pid's own network namespace tables list
-// the socket inode, the only thing the check had before.
+// the socket inode.
 func netnsListsSocket(t *testing.T, pid int, inode uint64) bool {
 	t.Helper()
-	for _, file := range []string{"tcp", "tcp6"} {
-		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, file))
+	for _, table := range []string{"tcp", "tcp6"} {
+		conns, err := parseProcNetTCP(fmt.Sprintf("/proc/%d/net/%s", pid, table), table)
 		if err != nil {
-			t.Fatalf("read %d's %s: %v", pid, file, err)
+			t.Fatalf("read %d's %s: %v", pid, table, err)
 		}
-		for _, line := range strings.Split(string(data), "\n")[1:] {
-			fields := strings.Fields(line)
-			if len(fields) > 9 && fields[9] == fmt.Sprint(inode) {
+		for _, c := range conns {
+			if c.Inode == inode {
 				return true
 			}
 		}
@@ -191,9 +189,9 @@ func netnsListsSocket(t *testing.T, pid int, inode uint64) bool {
 	return false
 }
 
-// TestMarkSocketShellsMarksSocketOfAnotherNetns is the case the card is
-// about: a shell whose stdio socket lives in a namespace the shell itself is
-// not in. Needs root for network namespaces, so it skips in ordinary CI runs.
+// TestMarkSocketShellsMarksSocketOfAnotherNetns marks a shell whose stdio
+// socket lives in a namespace the shell itself is not in. Needs root for
+// network namespaces, so it skips in ordinary CI runs.
 func TestMarkSocketShellsMarksSocketOfAnotherNetns(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to create a network namespace")
