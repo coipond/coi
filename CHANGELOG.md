@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- [Feature] **A tool declared in `tool.toml` can take a prompt with `coi run --prompt` and `coi tool spec --prompt-file`** — its `[prompt]` table says how: `stdin = true` sends the prompt file to the tool's stdin, and `args` are added to the command, with `{prompt_file}` set to the prompt file's path. `coi run --prompt` also needs `headless_args`, the arguments that make the tool run the prompt and exit. A declared tool without `[prompt]` works as before: `coi tool spec` returns the prompt file for the caller to deliver, and `coi run --prompt` refuses the tool.
+
 ### Breaking
 
 - [Breaking] **A container start that fails on its network device is retried** — when Incus answers `Failed to start device "eth0"` (whatever the cause), `coi shell`, `coi run`'s restart of a persistent container and `coi container start` now retry the start up to 5 times over about two minutes and log each attempt; before, `coi shell` made one quick retry and then printed a misleading UID-isolation warning. When the cause is specifically `No available IP could not be found` (the bridge's address pool is full: a stopped container holds its address until it is deleted, and stale leases expire only with time), each retry is also preceded by saving and deleting stopped non-persistent `coi-*` containers that provably hold no live session, because deleting them is what frees their addresses; a container whose session save fails, whose creation time cannot be read, or whose launch or cleanup is in progress is kept. If every attempt fails with no free address, the command ends with `incus network address pool exhausted after 5 start attempts: ...` and logs the bridge's DHCP leases; any other network-device failure ends with Incus's own error. The exit code is unchanged (1).
