@@ -1,5 +1,6 @@
 """
-Test for coi shell - the launch auto-build uses the profile's own build config.
+Test for coi shell and coi run - the launch auto-build uses the profile's own
+build config.
 
 Tests that:
 1. Answering "y" to "Build it now?" for a profile whose custom image has no
@@ -19,13 +20,15 @@ _FAKE_CUSTOM = "coi-raw-build-missing"
 _PROMPT_TEXT = "Build it now?"
 
 
-def test_auto_build_profile_without_own_build_fails(coi_binary, workspace_dir):
+@pytest.mark.parametrize("cmd", ["shell", "run"])
+def test_auto_build_profile_without_own_build_fails(coi_binary, workspace_dir, cmd):
     """
     Flow:
     1. Workspace config sets a top-level [container.build] commands
     2. A project profile sets [container] image to a missing custom image and
        no [container.build]
-    3. `coi shell --profile <profile>`, answer "y" at the build prompt
+    3. `coi shell --profile <profile>` or `coi run --profile <profile> true`,
+       answer "y" at the build prompt
     4. Non-zero exit; the error names the profile and says it cannot auto-build
     """
     # === Phase 1: top-level build config that must not leak ===
@@ -37,12 +40,10 @@ def test_auto_build_profile_without_own_build_fails(coi_binary, workspace_dir):
     write_profile(workspace_dir, "imgonly", f'[container]\nimage = "{_FAKE_CUSTOM}"\n')
 
     # === Phase 3: answer "y" at the build prompt ===
-    child = spawn_coi(
-        coi_binary,
-        ["shell", "--profile", "imgonly", "--workspace", str(workspace_dir)],
-        timeout=60,
-        cwd=workspace_dir,
-    )
+    argv = [cmd, "--profile", "imgonly", "--workspace", str(workspace_dir)]
+    if cmd == "run":
+        argv.append("true")
+    child = spawn_coi(coi_binary, argv, timeout=60, cwd=workspace_dir)
     try:
         child.expect(_PROMPT_TEXT, timeout=30)
         child.sendline("y")

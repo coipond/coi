@@ -131,3 +131,65 @@ func TestRunInlineBuild_ProfileCompressionApplied(t *testing.T) {
 		t.Errorf("compression = %q, want xz", opts.Compression)
 	}
 }
+
+// A [defaults] profile that does not map to coi-default does not author the
+// custom-image build — the rule `coi build` applies (buildDefaultSource):
+// the build falls back to the top-level [container.build], so the printed
+// remedy is a command that works.
+func TestAutoBuildProfileDefaultsProfileWithOwnImage(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[defaults]\nprofile = \"work\"\n[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n",
+		map[string]string{
+			"work": "[container]\npersistent = false\n",
+		})
+	if err := cfg.ApplyProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg, profile: "work", profileFromDefault: true}
+
+	if got := a.autoBuildProfile(); got != "" {
+		t.Errorf("autoBuildProfile = %q, want \"\"", got)
+	}
+	opts, script, err := captureInlineBuild(t, cfg, a.autoBuildProfile(), "proj-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil || !strings.Contains(script, "echo top") {
+		t.Errorf("opts = %+v script = %q, want a build from the top-level commands", opts, script)
+	}
+}
+
+// A [defaults] profile that maps to coi-default stays the resolved profile.
+func TestAutoBuildProfileDefaultsProfileCoiDefault(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[defaults]\nprofile = \"work\"\n",
+		map[string]string{
+			"work": "[container]\npersistent = false\n",
+		})
+	if err := cfg.ApplyProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg, profile: "work", profileFromDefault: true}
+
+	if got := a.autoBuildProfile(); got != "work" {
+		t.Errorf("autoBuildProfile = %q, want work", got)
+	}
+}
+
+// An explicitly selected profile is the build source even when it does not
+// map to coi-default.
+func TestAutoBuildProfileExplicitProfile(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nimage = \"proj-img\"\n",
+		map[string]string{
+			"work": "[container]\npersistent = false\n",
+		})
+	if err := cfg.ApplyProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg, profile: "work"}
+
+	if got := a.autoBuildProfile(); got != "work" {
+		t.Errorf("autoBuildProfile = %q, want work", got)
+	}
+}

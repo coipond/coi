@@ -144,7 +144,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			s.slot = slotNum
 
 			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, a.profile, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {

@@ -71,6 +71,21 @@ func ResolveImageName(cfg *config.Config) string {
 	return image.CoiAlias
 }
 
+// autoBuildProfile returns the profile the launch auto-build builds a custom
+// image from: the resolved profile, except one applied only through
+// [defaults] that does not map to coi-default — `coi build` ignores such a
+// profile too (buildDefaultSource), so both paths pick the same build source.
+func (a *App) autoBuildProfile() string {
+	if !a.profileFromDefault {
+		return a.profile
+	}
+	name, err := buildDefaultSource(a.cfg)
+	if err != nil || name != a.profile {
+		return ""
+	}
+	return a.profile
+}
+
 // AutoBuildIfNeeded checks if the image is missing. When stdin is an
 // interactive terminal it prompts the user to build the image on the spot;
 // otherwise it returns an actionable error with build instructions.
