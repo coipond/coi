@@ -61,9 +61,9 @@ The default step also prunes the monitoring audit logs in
 ~/.coi/audit/*.jsonl: entries older than [monitoring]
 audit_log_retention_days (default 30 days, 0 keeps everything) are removed
 and temp files left by a killed prune are swept. A log whose monitor daemon
-is still running (its lock is held) is skipped, also for containers outside
-this project, and so is the log of any listed container that is not
-stopped. --dry-run only counts what would go.
+or session supervisor is still running (its lock is held) is skipped, also
+for containers outside this project, and so is the log of any listed
+container that is not stopped. --dry-run only counts what would go.
 
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
@@ -390,11 +390,15 @@ func auditLogContainer(name string) (containerName string, nft bool) {
 // pruneAuditLogs prunes entries older than retentionDays from the host-side
 // audit logs (~/.coi/audit/*.jsonl). A log whose lock is held is skipped: its
 // monitor daemon is appending to it and prunes it itself, and pruning a file
-// another process appends to would orphan those writes. The listing is
-// scoped to the current [incus] project and prefix while ~/.coi/audit holds
-// the logs of every project, so the lock decides for the logs it does not
-// cover; a log of a container in live (see liveContainerNames) is skipped
-// too, which also covers a live monitor that predates the lock.
+// another process appends to would orphan those writes. A log whose
+// container's supervisor lock (~/.coi/run/<c>.supervisor.lock) is held is
+// skipped too: the supervisor holds it for its whole life, so it covers a
+// monitor that predates the sidecar lock even when the listing does not.
+// The listing is scoped to the current [incus] project and prefix while
+// ~/.coi/audit holds the logs of every project, so the lock decides for the
+// logs it does not cover; a log of a container in live (see
+// liveContainerNames) is skipped too, which also covers a live monitor that
+// predates the lock.
 // retentionDays <= 0 keeps everything. dryRun counts without rewriting.
 // Returns the number of entries pruned.
 func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, error) {
@@ -438,6 +442,19 @@ func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, 
 			fresh = auditNFTLogFreshWindow
 		}
 		if info, err := e.Info(); err == nil && cleanNow().Sub(info.ModTime()) < fresh {
+			continue
+		}
+		// An nft log probes the un-cut name too: "<x>-nft.jsonl" is also
+		// the security log of a container named "<x>-nft".
+		held, err := supervisorLockHeld(containerName)
+		if err == nil && !held && nft {
+			held, err = supervisorLockHeld(strings.TrimSuffix(name, ".jsonl"))
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to check the supervisor of %s: %v\n", name, err)
+			continue
+		}
+		if held {
 			continue
 		}
 		// A dry run only counts, so when no sidecar exists it counts
