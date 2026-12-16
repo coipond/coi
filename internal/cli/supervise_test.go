@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,6 +53,42 @@ func TestLockSupervisor_IsExclusive(t *testing.T) {
 		t.Fatalf("lock after release: got (%v, %v), want a held lock", third, err)
 	}
 	_ = third.Close()
+}
+
+// supervisorLockHeld reports a held supervisor lock, false for a free one,
+// and false without creating the file when no lock exists yet.
+func TestSupervisorLockHeld(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	held, err := supervisorLockHeld("c")
+	if err != nil || held {
+		t.Errorf("no lock file: got (%v, %v), want (false, nil)", held, err)
+	}
+	_, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Errorf("the probe created the lock file: %v", err)
+	}
+
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("taking the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	if held, err := supervisorLockHeld("c"); err != nil || !held {
+		t.Errorf("held lock: got (%v, %v), want (true, nil)", held, err)
+	}
+	_ = holder.Close()
+
+	if held, err := supervisorLockHeld("c"); err != nil || held {
+		t.Errorf("released lock: got (%v, %v), want (false, nil)", held, err)
+	}
+	free, err := lockSupervisor(lockPath)
+	if err != nil || free == nil {
+		t.Errorf("the probe left the lock taken: got (%v, %v), want a held lock", free, err)
+	}
+	_ = free.Close()
 }
 
 // The state written for the supervisor carries only the sections it needs;

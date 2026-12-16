@@ -107,6 +107,33 @@ func lockSupervisor(lockPath string) (*os.File, error) {
 	return f, nil
 }
 
+// supervisorLockHeld reports whether a supervisor currently holds the
+// container's supervisor lock. It takes the lock and releases it at once: a
+// supervisor starting up that finds it held assumes one already runs, so
+// holding it any longer would strand that session unmonitored. A container
+// that never had a supervisor reports false without creating the lock file.
+func supervisorLockHeld(containerName string) (bool, error) {
+	_, lockPath, err := supervisorPaths(containerName)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	f, err := lockSupervisor(lockPath)
+	if err != nil {
+		return false, err
+	}
+	if f == nil {
+		return true, nil
+	}
+	_ = f.Close()
+	return false, nil
+}
+
 // startSessionSupervisor starts the container's supervisor unless one is
 // already running for it (a re-attach keeps the existing one, so its runtime
 // limit keeps counting from the original start). alreadyRunning reports the

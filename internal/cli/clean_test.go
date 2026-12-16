@@ -726,7 +726,7 @@ func TestPruneAuditLogs_DryRunKeepsStalePruneTemps(t *testing.T) {
 }
 
 // --dry-run creates nothing: a log nobody holds is counted without its lock
-// sidecar being created.
+// sidecar or the supervisor lock file being created.
 func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
 	setupProfilesHome(t, nil, noSudoConfig)
 	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
@@ -752,6 +752,13 @@ func TestPruneAuditLogs_DryRunCreatesNoLockSidecars(t *testing.T) {
 	}
 	if _, err := os.Stat(monitor.AuditLockPath(path)); err == nil {
 		t.Error("--dry-run created the lock sidecar")
+	}
+	_, supLock, err := supervisorPaths("coi-gone-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(supLock); err == nil {
+		t.Error("--dry-run created the supervisor lock file")
 	}
 }
 
@@ -861,10 +868,12 @@ func TestPruneAuditLogs_RetentionZeroKeepsEverything(t *testing.T) {
 }
 
 // A monitor that predates the sidecar lock (coi v0.19.0) takes no lock, so
-// only the listing and the mtime can save its log: a listed live
-// container's log is skipped however quiet, and an unlisted nft log is
+// the listing, the mtime and the supervisor lock can save its log: a listed
+// live container's log is skipped however quiet; an unlisted nft log is
 // skipped until it has been quiet for a week, because the nft monitor
-// writes only on a threat.
+// writes only on a threat; and a log whose container's supervisor lock is
+// held is skipped however quiet, because the supervisor holds that lock for
+// its whole life.
 func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 	setupProfilesHome(t, nil, noSudoConfig)
 	orig := cleanNow
@@ -882,6 +891,15 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 		"other-abc-1-nft.jsonl": 2 * 24 * time.Hour,  // unlisted, quiet 2 days: skipped
 		"other-abc-2-nft.jsonl": 8 * 24 * time.Hour,  // unlisted, quiet 8 days: pruned
 		"other-abc-3.jsonl":     time.Hour,           // unlisted security log, quiet 1h: pruned
+		// unlisted, supervisor lock held: skipped however quiet
+		"other-abc-4-nft.jsonl": 8 * 24 * time.Hour,
+		"other-abc-4.jsonl":     time.Hour,
+		// read as the nft log of container "x", but it is the security log
+		// of container "x-nft", whose supervisor lock is held: skipped
+		"x-nft.jsonl": 8 * 24 * time.Hour,
+		// the nft log of container "y", whose supervisor lock is held
+		// while no container "y-nft" runs: skipped
+		"y-nft.jsonl": 8 * 24 * time.Hour,
 	}
 	for name, age := range mtimes {
 		path := filepath.Join(audit, name)
@@ -892,6 +910,17 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 		if err := os.Chtimes(path, when, when); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, c := range []string{"other-abc-4", "x-nft", "y"} {
+		_, lockPath, err := supervisorPaths(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := lockSupervisor(lockPath)
+		if err != nil || f == nil {
+			t.Fatalf("holding the supervisor lock of %s: got (%v, %v)", c, f, err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
 	}
 	live := liveContainerNames([]ContainerInfo{
 		{Name: "coi-live-1", Status: "Running"},
