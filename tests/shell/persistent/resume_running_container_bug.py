@@ -26,14 +26,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
     calculate_container_name,
-    child_output,
     exit_tool_to_bash,
     get_container_list,
+    leave_session,
     session_for_container,
     spawn_coi,
     wait_for_bash_ready,
@@ -71,21 +69,7 @@ def _start_persistent_session_and_exit(coi_binary, workspace_dir, env):
     assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Exit bash — coi exits, container stays Running (persistent mode)
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    raw_output = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    raw_output = leave_session(child, "exit", timeout=30)
 
     container_name = calculate_container_name(workspace_dir, 1)
     status = wait_for_incus_status(container_name, "RUNNING")
@@ -257,19 +241,7 @@ def test_workaround_attach_bash_works_when_container_running(
         "Workaround 'coi attach --bash' should work when container is already Running"
     )
 
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=10)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    leave_session(child2, "exit", timeout=10)
 
     # Cleanup
     subprocess.run(

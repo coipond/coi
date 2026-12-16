@@ -9,9 +9,8 @@ Tests that:
 import os
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
+    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -75,19 +74,7 @@ preserve_workspace_path = true
         assert found, f"Workspace should be mounted at {workspace_dir}, not /workspace"
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
 
 
 def test_preserve_workspace_path_disabled_default(coi_binary, cleanup_containers, workspace_dir):
@@ -130,16 +117,4 @@ def test_preserve_workspace_path_disabled_default(coi_binary, cleanup_containers
         assert found, "Workspace should be mounted at /workspace by default"
 
     # Cleanup
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    poweroff_session(child)
