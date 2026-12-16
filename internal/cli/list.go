@@ -121,7 +121,11 @@ func listCommand(cmd *cobra.Command, args []string) error {
 
 // ContainerInfo holds information about a container
 type ContainerInfo struct {
-	Name      string
+	Name string
+	// UUID is the instance's volatile.uuid: unlike the name, it tells apart
+	// instances of the same name in other Incus projects or recreated later.
+	// "" when Incus does not report it.
+	UUID      string
 	Status    string
 	CreatedAt string
 	Image     string
@@ -226,6 +230,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		deleteProtected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
+		uuid, _ := config["volatile.uuid"].(string)
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)
 		stateReason, _ := config[container.StateReasonConfigKey].(string)
 		stateReasonAt, _ := config[container.StateReasonAtConfigKey].(string)
@@ -252,6 +257,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 
 		result = append(result, ContainerInfo{
 			Name:      name,
+			UUID:      uuid,
 			Status:    status,
 			CreatedAt: createdTime,
 			Image:     image,
@@ -616,6 +622,9 @@ func outputJSON(containers []ContainerInfo, sessions []SessionInfo,
 		}
 		if ws, ok := workspaces[c.Name]; ok {
 			item["workspace"] = ws
+		}
+		if c.UUID != "" {
+			item["uuid"] = c.UUID
 		}
 		enrichedContainers = append(enrichedContainers, item)
 	}

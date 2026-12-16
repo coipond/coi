@@ -4,6 +4,7 @@
 
 ### Features
 
+- [Feature] **`coi list --json` gives each container's Incus instance UUID (#1277)** — each `active_containers` row has a `uuid` field with the instance's `volatile.uuid`, so a caller can tell apart instances of the same name in different Incus projects, or one recreated under the same name. The field is left out when Incus reports no UUID. Text output is unchanged.
 - [Feature] **A tool declared in `tool.toml` can take a prompt with `coi run --prompt` and `coi tool spec --prompt-file`** — its `[prompt]` table says how: `stdin = true` sends the prompt file to the tool's stdin, and `args` are added to the command, with `{prompt_file}` set to the prompt file's path. `coi run --prompt` also needs `headless_args`, the arguments that make the tool run the prompt and exit. A declared tool without `[prompt]` works as before: `coi tool spec` returns the prompt file for the caller to deliver, and `coi run --prompt` refuses the tool.
 
 ### Breaking
