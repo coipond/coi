@@ -44,7 +44,7 @@ const supervisorMaxQueryFailure = 5 * time.Minute
 
 // supervisorBusyRetry is how long a supervisor start keeps retrying its lock
 // when it finds it held: `coi clean` probes the lock for a moment
-// (supervisorLockHeld), and a start landing in that window must wait it out -
+// (supervisorLockHeld), and a start landing in that window must wait it out —
 // concluding "already running" would leave the session unmonitored. Long
 // against that probe, short against a session start.
 const supervisorBusyRetry = 500 * time.Millisecond
