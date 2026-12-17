@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -19,9 +20,14 @@ func ompCopiedDB(home string) []CredentialEntry {
 
 // TestSealedCredentialsOp covers when the probe op is planned and the command
 // it runs: as the session user, with the flags that pin the bare `1` output,
-// echoing the marker only on that sentinel.
+// echoing the marker only on that sentinel. The whole command is compared
+// exactly: a substring check would pass even if the runuser prefix were added
+// or dropped.
 func TestSealedCredentialsOp(t *testing.T) {
 	const query = "SELECT 1 FROM auth_credentials WHERE salt IS NOT NULL LIMIT 1"
+	wrap := func(probe string) string {
+		return fmt.Sprintf("{ [ \"$(%s)\" = 1 ] && echo %s; } 2>/dev/null || true", probe, sealedStoreMarker)
+	}
 	cases := []struct {
 		name     string
 		toolName string
@@ -33,12 +39,12 @@ func TestSealedCredentialsOp(t *testing.T) {
 		{
 			name: "omp with a copied agent.db", toolName: "omp", homeDir: "/home/code",
 			copied: ompCopiedDB("/home/code"), wantOK: true,
-			wantCmd: `runuser -u 'code' -- sqlite3 -readonly -init /dev/null '/home/code/.omp/agent/agent.db' '` + query + `'`,
+			wantCmd: wrap(`runuser -u 'code' -- sqlite3 -readonly -init /dev/null '/home/code/.omp/agent/agent.db' '` + query + `'`),
 		},
 		{
 			name: "root-home session", toolName: "omp", homeDir: "/root",
 			copied: ompCopiedDB("/root"), wantOK: true,
-			wantCmd: `sqlite3 -readonly -init /dev/null '/root/.omp/agent/agent.db' '` + query + `'`,
+			wantCmd: wrap(`sqlite3 -readonly -init /dev/null '/root/.omp/agent/agent.db' '` + query + `'`),
 		},
 		{name: "host had no agent.db", toolName: "omp", homeDir: "/home/code"},
 		{
@@ -55,11 +61,8 @@ func TestSealedCredentialsOp(t *testing.T) {
 			if !c.wantOK {
 				return
 			}
-			if !strings.Contains(op.cmd, c.wantCmd) {
-				t.Errorf("cmd = %q, want it to run %q", op.cmd, c.wantCmd)
-			}
-			if want := "= 1 ] && echo coi:sealed-credentials; } 2>/dev/null || true"; !strings.HasSuffix(op.cmd, want) {
-				t.Errorf("cmd = %q, want it to end in %q", op.cmd, want)
+			if op.cmd != c.wantCmd {
+				t.Errorf("cmd = %q, want exactly %q", op.cmd, c.wantCmd)
 			}
 		})
 	}
