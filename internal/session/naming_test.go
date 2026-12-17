@@ -162,9 +162,9 @@ func TestContainerNameDifferentSlots(t *testing.T) {
 }
 
 func TestParseContainerName(t *testing.T) {
-	t.Setenv("COI_CONTAINER_PREFIX", "")
 	tests := []struct {
 		name          string
+		prefix        string
 		containerName string
 		wantHash      string
 		wantSlot      int
@@ -235,10 +235,30 @@ func TestParseContainerName(t *testing.T) {
 			containerName: "coi-abcdef12-",
 			wantErr:       true,
 		},
+		{
+			name:          "custom prefix - matches",
+			prefix:        "coi.test+",
+			containerName: "coi.test+abc12345-1",
+			wantHash:      "abc12345",
+			wantSlot:      1,
+		},
+		{
+			name:          "custom prefix - matched literally, not as a regexp",
+			prefix:        "coi.test+",
+			containerName: "coiXtest+abc12345-1",
+			wantErr:       true,
+		},
+		{
+			name:          "custom prefix - default prefix rejected",
+			prefix:        "coi.test+",
+			containerName: "coi-abc12345-1",
+			wantErr:       true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("COI_CONTAINER_PREFIX", tt.prefix)
 			hash, slot, err := ParseContainerName(tt.containerName)
 
 			if tt.wantErr {
@@ -265,21 +285,25 @@ func TestParseContainerName(t *testing.T) {
 }
 
 func TestIsContainerName(t *testing.T) {
-	t.Setenv("COI_CONTAINER_PREFIX", "")
 	tests := []struct {
+		prefix        string
 		containerName string
 		want          bool
 	}{
-		{"coi-abc12345-1", true},
-		{"coi-abcdef12-10", true},
-		{"coi-abc1234-1", false},
-		{"coi-abc123456-1", false},
-		{"coi-abc12345", false},
-		{"container-abc12345-1", false},
-		{"abcdef12-1", false},
+		{"", "coi-abc12345-1", true},
+		{"", "coi-abcdef12-10", true},
+		{"", "coi-abc1234-1", false},
+		{"", "coi-abc123456-1", false},
+		{"", "coi-abc12345", false},
+		{"", "container-abc12345-1", false},
+		{"", "abcdef12-1", false},
+		{"coi.test+", "coi.test+abc12345-1", true},
+		{"coi.test+", "coiXtest+abc12345-1", false},
+		{"coi.test+", "coi-abc12345-1", false},
 	}
 
 	for _, tt := range tests {
+		t.Setenv("COI_CONTAINER_PREFIX", tt.prefix)
 		if got := IsContainerName(tt.containerName); got != tt.want {
 			t.Errorf("IsContainerName(%q) = %v, want %v", tt.containerName, got, tt.want)
 		}
