@@ -15,6 +15,10 @@ func ompCopiedDB(home string) []CredentialEntry {
 	}}
 }
 
+// TestWarnSealedCredentials covers the probe: it warns once only on the exact
+// sentinel output of a freshly copied sealed store, runs as the session user,
+// and stays silent on a plaintext store, any probe failure, a store that was
+// never copied, and tools without the probe.
 func TestWarnSealedCredentials(t *testing.T) {
 	const query = "SELECT 1 FROM auth_credentials WHERE salt IS NOT NULL LIMIT 1"
 	notFound := errors.New(`exec: "sqlite3": executable file not found in $PATH`)
@@ -124,6 +128,7 @@ func TestWarnSealedCredentials_RootHome(t *testing.T) {
 	}
 }
 
+// boolInt maps the table's want flags to the counted warnings.
 func boolInt(b bool) int {
 	if b {
 		return 1
@@ -136,6 +141,8 @@ func collectLogger(lines *[]string) func(string) {
 	return func(s string) { *lines = append(*lines, s) }
 }
 
+// countSealedWarnings counts the sealed-store warnings among collected log
+// lines.
 func countSealedWarnings(lines []string) int {
 	n := 0
 	for _, l := range lines {

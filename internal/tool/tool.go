@@ -466,8 +466,9 @@ type ToolWithKeychainCredential interface {
 type ToolWithSealedCredentials interface {
 	Tool
 	// SealedCredentialsProbe returns the store's path relative to the tool's
-	// config dir and a read-only SQL query that returns a row when the store
-	// holds sealed entries. Empty strings disable the probe.
+	// config dir and a read-only SQL query that prints exactly `1` when the
+	// store holds sealed entries and nothing otherwise; coi warns only on
+	// that exact output. Empty strings disable the probe.
 	SealedCredentialsProbe() (db, query string)
 	// SealedCredentialsWarning is the one-line warning naming the host-side
 	// fix. It must never suggest moving the key into the container.
