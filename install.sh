@@ -14,6 +14,12 @@ BINARY_NAME="coi"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 VERSION="${VERSION:-latest}"
 
+# Fingerprint of Zabbly's primary signing key. Taken from the "Repository key"
+# section of https://github.com/zabbly/incus (a source independent of
+# pkgs.zabbly.com). The downloaded key is trusted by apt only when it is exactly
+# this one key. Keep identical to scripts/zabbly-apt-key.sh (a test checks it).
+ZABBLY_KEY_FINGERPRINT="4EFC590696CB15B87C73A3AD82CC8797C838DCFD"
+
 # Detect non-interactive mode (CI, explicit opt-in, or no usable controlling terminal)
 if [ "${NONINTERACTIVE:-0}" = "1" ] || [ "${CI:-}" = "true" ] || ! { true </dev/tty; } 2>/dev/null; then
     NONINTERACTIVE=1
@@ -143,21 +149,76 @@ detect_platform() {
     echo -e "${BLUE}→ Detected platform: ${OS}/${ARCH}${NC}"
 }
 
+# Download Zabbly's apt signing key and install it at <dest> only when it is
+# exactly the key with ZABBLY_KEY_FINGERPRINT: one primary key, that fingerprint.
+# What is installed is gpg's own export of that key, not the downloaded bytes, so
+# apt reads only what was checked. Anything else (another key, extra keys, no
+# key, a gpg error) is refused and nothing is written under /etc/apt.
+# Needs gpg (installs gnupg on apt when missing).
+# Returns 0 installed, 1 download or install failure, 2 key refused (or gpg
+# missing and not installable): the caller must stop, not carry on without a check.
+fetch_zabbly_key() {
+    local dest="$1" tmp keyfile gpgout gpg_err found pubs
+    hash -r  # forget a cached gpg path, e.g. after gnupg was purged
+    if ! command -v gpg &> /dev/null; then
+        pkg_install gnupg || {
+            echo -e "${RED}✗ Cannot check the Zabbly signing key: gpg is missing and gnupg did not install${NC}"
+            return 2
+        }
+    fi
+    tmp="$(mktemp -d)"
+    keyfile="$tmp/key.asc"
+    mkdir -m 700 "$tmp/gnupg"
+    if ! curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --retry 3 --retry-delay 5 --max-filesize 1048576 \
+            https://pkgs.zabbly.com/key.asc -o "$keyfile" 2>"$tmp/curl.err"; then
+        echo -e "${YELLOW}⚠ Could not download the Zabbly signing key: $(tr '\n' ' ' < "$tmp/curl.err")${NC}"
+        rm -rf "$tmp"
+        return 1
+    fi
+    gpg_err=""
+    gpgout="$(GNUPGHOME="$tmp/gnupg" gpg --batch --show-keys --with-colons "$keyfile" 2>"$tmp/gpg.err")" || \
+        gpg_err="gpg: $(tr '\n' ' ' < "$tmp/gpg.err")"
+    pubs="$(printf '%s\n' "$gpgout" | grep -c '^pub:' || true)"
+    found="$(printf '%s\n' "$gpgout" | awk -F: '$1=="pub"{p=1;next} p&&$1=="fpr"{print $10; exit}')"
+    if [ -z "$gpg_err" ] && [ "$pubs" = "1" ] && [ "$found" = "$ZABBLY_KEY_FINGERPRINT" ]; then
+        # Re-export the verified key and check the export again; that is what gets installed.
+        if GNUPGHOME="$tmp/gnupg" gpg --batch --import "$keyfile" 2>"$tmp/gpg.err" &&
+           GNUPGHOME="$tmp/gnupg" gpg --batch --armor --export "$ZABBLY_KEY_FINGERPRINT" > "$tmp/clean.asc" 2>>"$tmp/gpg.err"; then
+            gpgout="$(GNUPGHOME="$tmp/gnupg" gpg --batch --show-keys --with-colons "$tmp/clean.asc" 2>>"$tmp/gpg.err")" || gpg_err="gpg: $(tr '\n' ' ' < "$tmp/gpg.err")"
+            pubs="$(printf '%s\n' "$gpgout" | grep -c '^pub:' || true)"
+            found="$(printf '%s\n' "$gpgout" | awk -F: '$1=="pub"{p=1;next} p&&$1=="fpr"{print $10; exit}')"
+        else
+            gpg_err="gpg: $(tr '\n' ' ' < "$tmp/gpg.err")"
+        fi
+    fi
+    if [ -n "$gpg_err" ] || [ "$pubs" != "1" ] || [ "$found" != "$ZABBLY_KEY_FINGERPRINT" ]; then
+        rm -rf "$tmp"
+        echo -e "${RED}✗ Refusing the Zabbly signing key: expected one key with fingerprint ${ZABBLY_KEY_FINGERPRINT}, found ${found:-no key} (${pubs} primary keys)${gpg_err:+ — $gpg_err}${NC}"
+        return 2
+    fi
+    sudo mkdir -p "$(dirname "$dest")"
+    if ! sudo install -m 0644 "$tmp/clean.asc" "$dest"; then
+        rm -rf "$tmp"
+        return 1
+    fi
+    rm -rf "$tmp"
+}
+
 # Install Incus from the Zabbly stable repository (apt only).
 #
 # Ubuntu ships Incus 6.0.x, which is below coi's 6.1 minimum, so a plain
 # `apt install incus` is a trap on Ubuntu — Zabbly provides a current Incus.
 # Also used to UPGRADE an existing too-old Incus (apt-get install pulls the
-# newer Zabbly build). Returns non-zero if Incus could not be installed.
+# newer Zabbly build). Returns non-zero if Incus could not be installed, and 2
+# when the Zabbly signing key was refused (the installer then stops).
 install_incus_zabbly() {
     echo -e "${BLUE}→ Adding the Zabbly stable repository and installing Incus...${NC}"
 
-    sudo mkdir -p /etc/apt/keyrings
-    if ! sudo curl -fsSL --connect-timeout 10 --retry 3 --retry-delay 5 \
-            https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc; then
-        echo -e "${YELLOW}⚠ Could not download the Zabbly signing key${NC}"
-        return 1
-    fi
+    # apt trusts the key only after it matched the pinned fingerprint.
+    # Returns 2 for a refused key (callers stop), 1 for any other failure.
+    local key_rc=0
+    fetch_zabbly_key /etc/apt/keyrings/zabbly.asc || key_rc=$?
+    [ "$key_rc" -eq 0 ] || return "$key_rc"
 
     local codename arch
     # shellcheck source=/dev/null  # /etc/os-release is a system file, not in-repo
@@ -180,8 +241,40 @@ SOURCES
 
     sudo apt-get update -qq || return 1
     APT_LISTS_UPDATED=1
+    zabbly_incus_candidate_ok || return 1
     sudo apt-get install -y incus || return 1
     return 0
+}
+
+# Succeeds only when the version apt would install for `incus` (the Candidate of
+# `apt-cache policy incus`) is listed with a source under
+# https://pkgs.zabbly.com/incus/. An unreachable Zabbly host makes `apt-get
+# update` print a warning and exit 0, and `apt-get install incus` would then
+# install Ubuntu's 6.0.x, below coi's minimum.
+zabbly_incus_candidate_ok() {
+    local policy candidate from_zabbly
+    if ! policy="$(LC_ALL=C apt-cache policy incus 2>&1)"; then
+        echo -e "${RED}✗ apt-cache policy incus failed: $(printf '%s' "$policy" | tr '\n' ' '); nothing was installed${NC}"
+        return 1
+    fi
+    candidate="$(awk '$1=="Candidate:"{print $2}' <<<"$policy")"
+    from_zabbly="$(awk -v cand="$candidate" '
+        /^( \*\*\* |     )[^ ]/ { line=$0; sub(/^( \*\*\* |     )/, "", line); split(line, f, " "); cur=(f[1]==cand); next }
+        cur && $2 ~ /^https:\/\/pkgs\.zabbly\.com\/incus\// { print "yes"; exit }
+    ' <<<"$policy")"
+    if [ -z "$candidate" ] || [ "$candidate" = "(none)" ] || [ "$from_zabbly" != "yes" ]; then
+        echo -e "${RED}✗ The incus candidate is ${candidate:-none}, which does not come from pkgs.zabbly.com: the Zabbly package list was not loaded, and nothing was installed${NC}"
+        return 1
+    fi
+    return 0
+}
+
+# A refused Zabbly signing key is a hard stop: no "continue anyway" prompt.
+stop_if_zabbly_key_refused() {
+    if [ "$1" -eq 2 ]; then
+        echo -e "${RED}✗ Installer stopped: the Zabbly signing key is not Zabbly's, so Incus was not installed${NC}"
+        exit 1
+    fi
 }
 
 # Decide whether the user agrees to a system-changing step (install Incus, add
@@ -220,7 +313,10 @@ check_incus() {
         # `curl | bash` on an empty machine works end-to-end. Other distros keep
         # the guided path below (Incus setup there is out of scope for now).
         if [ "$PKG_MANAGER" = "apt" ] && user_agrees "  Install Incus now from the Zabbly repo (recommended)? [Y/n]: "; then
-            if install_incus_zabbly && command -v incus &> /dev/null; then
+            local zabbly_rc=0
+            install_incus_zabbly || zabbly_rc=$?
+            stop_if_zabbly_key_refused "$zabbly_rc"
+            if [ "$zabbly_rc" -eq 0 ] && command -v incus &> /dev/null; then
                 echo -e "${GREEN}✓ Incus installed${NC}"
                 sudo systemctl enable --now incus 2>/dev/null || true
                 sudo incus admin waitready --timeout=60 2>/dev/null || true
@@ -276,7 +372,10 @@ check_incus() {
 
                     # On apt we can upgrade in place from Zabbly; elsewhere, guide.
                     if [ "$PKG_MANAGER" = "apt" ] && user_agrees "  Upgrade Incus from the Zabbly repo now? [Y/n]: "; then
-                        if install_incus_zabbly; then
+                        local zabbly_rc=0
+                        install_incus_zabbly || zabbly_rc=$?
+                        stop_if_zabbly_key_refused "$zabbly_rc"
+                        if [ "$zabbly_rc" -eq 0 ]; then
                             sudo systemctl restart incus 2>/dev/null || true
                             sudo incus admin waitready --timeout=60 2>/dev/null || true
                             echo -e "${GREEN}✓ Incus upgraded ($(sudo incus version 2>/dev/null | grep -i '^Server version:' | cut -d: -f2 | tr -d ' '))${NC}"
