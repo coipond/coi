@@ -11,6 +11,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
@@ -107,6 +108,29 @@ func probeGatewayFailure(gatewayIP string, err error) (HealthCheck, bool) {
 	}, true
 }
 
+// ensureOpenConnectivity opens a container's open-mode network path.
+// Indirected so a unit test can drive the warning mapping without a
+// container. Production value: the real entry point.
+var ensureOpenConnectivity = network.EnsureOpenConnectivity
+
+// applyProbeFirewall opens the probe's network path and maps the Manager's
+// warning lines to a container_connectivity warning: with firewall rules
+// missing the connectivity verdict would test through a broken path, so the
+// probe reports the problem instead. The returned cleanup is never nil.
+func applyProbeFirewall(containerName string) (cleanup func(), warn *HealthCheck) {
+	var warns []string
+	log := logger.NewFunc(func(string) {}, func(s string) { warns = append(warns, s) })
+	cleanup = ensureOpenConnectivity(containerName, log)
+	if len(warns) > 0 {
+		warn = &HealthCheck{
+			Name:    "container_connectivity",
+			Status:  StatusWarning,
+			Message: "Failed to apply firewall rules: " + strings.Join(warns, "; "),
+		}
+	}
+	return cleanup, warn
+}
+
 // CheckContainerConnectivity launches a throwaway container from imageName
 // (default coi-default) under the given hardening policy and verifies it gets
 // a DHCP address and can resolve DNS and reach HTTPS endpoints.
@@ -175,45 +199,11 @@ func CheckContainerConnectivity(imageName string, policy container.HardeningPoli
 
 	// Apply firewall rules to allow container traffic
 	// (FORWARD chain policy may be DROP with Docker)
-	var usedIptablesFallback bool
-	var iptablesBridgeName string
-
-	if network.NftAvailable() {
-		if err := network.EnsureOpenModeRules(containerIP); err != nil {
-			return HealthCheck{
-				Name:    "container_connectivity",
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("Failed to apply firewall rules: %v", err),
-			}
-		}
-	} else if network.NeedsIptablesFallback() {
-		bridgeName, err := network.GetIncusBridgeName()
-		if err != nil {
-			return HealthCheck{
-				Name:    "container_connectivity",
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("iptables fallback: could not get bridge name: %v", err),
-			}
-		}
-		if err := network.EnsureIptablesBridgeRules(bridgeName); err != nil {
-			return HealthCheck{
-				Name:    "container_connectivity",
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("iptables fallback: failed to add bridge rules: %v", err),
-			}
-		}
-		usedIptablesFallback = true
-		iptablesBridgeName = bridgeName
+	cleanup, warn := applyProbeFirewall(containerName)
+	defer cleanup()
+	if warn != nil {
+		return *warn
 	}
-
-	// Clean up firewall rules on exit
-	defer func() {
-		if usedIptablesFallback {
-			_ = network.RemoveIptablesBridgeRules(iptablesBridgeName)
-		} else if network.NftAvailable() {
-			_ = network.RemoveOpenModeRules(containerIP)
-		}
-	}()
 
 	// Give networking additional time to fully stabilize after DHCP
 	time.Sleep(3 * time.Second)

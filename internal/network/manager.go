@@ -149,46 +149,9 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 		} else {
 			m.logger.Println("Network mode: open (no restrictions)")
 		}
-		nftUsable := NftUsable(m.config)
-		if blockMetadata && !nftUsable {
-			return metadataNotEnforced(errNftNotUsable)
-		}
-		// Add ACCEPT rules via nft so traffic flows even when FORWARD policy is DROP
-		if nftUsable {
-			containerIP, err := GetContainerIP(containerName)
-			if err != nil {
-				if blockMetadata {
-					return metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
-				}
-				m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
-			} else {
-				m.containerIP = containerIP
-				m.nft = NewNftManager(containerIP, "")
-				// An open container could otherwise route into a restricted
-				// sibling via the gateway (hairpin.go). Open mode degrades.
-				if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
-					m.logger.Errorf("Warning: %v; a route via the gateway can reach sibling containers", err)
-				}
-				if err := m.applyOpenRules(containerIP); err != nil {
-					if blockMetadata {
-						return metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
-					}
-					m.logger.Errorf("Warning: could not add open mode rules: %v", err)
-				}
-				m.metadataBlocked = blockMetadata
-			}
-		} else if m.config.SudoAllowed() && NeedsIptablesFallback() {
-			bridgeName, err := ContainerNetworkName(containerName)
-			if err != nil {
-				m.logger.Errorf("Warning: could not get bridge name for iptables fallback: %v", err)
-			} else {
-				if err := EnsureIptablesBridgeRules(bridgeName); err != nil {
-					m.logger.Errorf("Warning: could not add iptables bridge rules: %v", err)
-				} else {
-					m.iptablesBridgeName = bridgeName
-					m.logger.Printf("iptables fallback: added FORWARD ACCEPT rules for bridge %s (FORWARD policy is DROP, nft not available)", bridgeName)
-				}
-			}
+		nftUsable, err := m.applyOpenConnectivity(containerName)
+		if err != nil {
+			return err
 		}
 		// A restricted or allowlist session of this container that ended
 		// without teardown, or the boot block, can leave a bridge isolation
@@ -368,7 +331,7 @@ func parseChainRules(listing, comment string) []chainRule {
 	return rules
 }
 
-// openModeRuleText is how nft lists EnsureOpenModeRules' accept rule.
+// openModeRuleText is how nft lists the open-mode accept rule.
 func openModeRuleText(ip string) string {
 	return fmt.Sprintf(`ip saddr %s accept comment "coi-%s"`, ip, ip)
 }

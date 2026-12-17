@@ -1,0 +1,77 @@
+package network
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
+)
+
+// EnsureOpenConnectivity opens the network path of a container that runs
+// outside a session (the image build container, a health probe): the same
+// open-mode decision a session applies — nft accept rules plus the hairpin
+// block, or the iptables bridge fallback when nft is unusable. Problems are
+// logged to log with Errorf, as in a session. The returned cleanup removes
+// what was added and is never nil; like a session teardown it keeps the
+// iptables bridge rules while any other container still runs.
+func EnsureOpenConnectivity(containerName string, log *logger.SessionLogger) (cleanup func()) {
+	useSudo := SudoEnabled()
+	cfg := &config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &useSudo}
+	m := &Manager{config: cfg, cacheManager: defaultCacheManager(), logger: log}
+	// BlockMetadataEndpoint is nil, so applyOpenConnectivity has no error
+	// path here: every failure is logged as a warning and tolerated.
+	_, _ = m.applyOpenConnectivity(containerName)
+	return func() { _ = m.Teardown(context.Background(), containerName) }
+}
+
+// applyOpenConnectivity applies the open-mode rules of setupForContainer to
+// containerName and reports whether nft was usable. It sets the Manager's
+// cached IP, nft manager, metadata-block flag and iptables fallback bridge,
+// the state Teardown needs. The error is the metadata-block refusal only:
+// without BlockMetadataEndpoint it never fires.
+func (m *Manager) applyOpenConnectivity(containerName string) (nftUsable bool, err error) {
+	blockMetadata := config.BoolVal(m.config.BlockMetadataEndpoint)
+	nftUsable = NftUsable(m.config)
+	if blockMetadata && !nftUsable {
+		return false, metadataNotEnforced(errNftNotUsable)
+	}
+	// Add ACCEPT rules via nft so traffic flows even when FORWARD policy is DROP
+	if nftUsable {
+		containerIP, err := GetContainerIP(containerName)
+		if err != nil {
+			if blockMetadata {
+				return false, metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
+			}
+			m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
+		} else {
+			m.containerIP = containerIP
+			m.nft = NewNftManager(containerIP, "")
+			// An open container could otherwise route into a restricted
+			// sibling via the gateway (hairpin.go). Open mode degrades.
+			if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
+				m.logger.Errorf("Warning: %v; a route via the gateway can reach sibling containers", err)
+			}
+			if err := m.applyOpenRules(containerIP); err != nil {
+				if blockMetadata {
+					return false, metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
+				}
+				m.logger.Errorf("Warning: could not add open mode rules: %v", err)
+			}
+			m.metadataBlocked = blockMetadata
+		}
+	} else if m.config.SudoAllowed() && NeedsIptablesFallback() {
+		bridgeName, err := ContainerNetworkName(containerName)
+		if err != nil {
+			m.logger.Errorf("Warning: could not get bridge name for iptables fallback: %v", err)
+		} else {
+			if err := EnsureIptablesBridgeRules(bridgeName); err != nil {
+				m.logger.Errorf("Warning: could not add iptables bridge rules: %v", err)
+			} else {
+				m.iptablesBridgeName = bridgeName
+				m.logger.Printf("iptables fallback: added FORWARD ACCEPT rules for bridge %s (FORWARD policy is DROP, nft not available)", bridgeName)
+			}
+		}
+	}
+	return nftUsable, nil
+}
