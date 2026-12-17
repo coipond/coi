@@ -25,6 +25,10 @@ import (
 // There are no env-var config overrides: config-shaped settings live in
 // config files and profiles only.
 //
+// A project .coi (<cwd>/.coi) owned by neither the current user nor root is
+// skipped with one warning naming its path and owner: another user's config
+// must not load, e.g. from a shared directory such as /tmp.
+//
 // Profile directories are scanned independently from config files.
 // See GetProfileParentDirs() for the full list of scanned locations.
 // Profiles from all scan locations are merged into a single namespace; if the
@@ -85,6 +89,14 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	}
 	if _, err := UserDir(); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
+	}
+	projectDir := projectCoiDir()
+	if owner, foreign := foreignProjectDir(projectDir); foreign {
+		// GetConfigPaths and GetProfileParentDirs skip the directory
+		// silently (internal/health calls them); this is the one place
+		// that tells the user why their project config did not load.
+		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+			projectDir, owner)
 	}
 
 	// Start with defaults

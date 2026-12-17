@@ -23,6 +23,54 @@ func writeCoiMountConfig(t *testing.T, dir string) string {
 	return path
 }
 
+// captureStderr returns everything fn wrote to stderr.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = w
+	fn()
+	os.Stderr = stderr
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	return string(out)
+}
+
+// loadCapturing runs one of the Load functions and returns its config and
+// everything it wrote to stderr.
+func loadCapturing(t *testing.T, load func() (*Config, error)) (*Config, string) {
+	t.Helper()
+	var cfg *Config
+	var err error
+	out := captureStderr(t, func() { cfg, err = load() })
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	return cfg, out
+}
+
+// fakeCurrentUID makes the current user look like uid+1, so the files the test
+// created belong to another user. It returns the real uid.
+func fakeCurrentUID(t *testing.T) int {
+	t.Helper()
+	uid := os.Getuid()
+	old := currentUID
+	currentUID = func() int { return uid + 1 }
+	t.Cleanup(func() { currentUID = old })
+	return uid
+}
+
+// fakeFileOwner replaces the file owner lookup for the duration of the test.
+func fakeFileOwner(t *testing.T, fn func(os.FileInfo) (int, bool)) {
+	t.Helper()
+	old := fileOwnerUID
+	fileOwnerUID = fn
+	t.Cleanup(func() { fileOwnerUID = old })
+}
+
 func TestLoadUserConfigOnceWhenCwdIsHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -241,20 +289,7 @@ func TestLoadUserConfigWithoutHome(t *testing.T) {
 	}
 	load := func() (*Config, string) {
 		t.Helper()
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		stderr := os.Stderr
-		os.Stderr = w
-		cfg, loadErr := Load()
-		os.Stderr = stderr
-		_ = w.Close()
-		out, _ := io.ReadAll(r)
-		if loadErr != nil {
-			t.Fatalf("Load() failed: %v", loadErr)
-		}
-		return cfg, string(out)
+		return loadCapturing(t, Load)
 	}
 
 	cfg, out := load()
@@ -265,10 +300,7 @@ func TestLoadUserConfigWithoutHome(t *testing.T) {
 		t.Errorf("stderr = %q, want no warning", out)
 	}
 
-	uid := os.Getuid()
-	old := currentUID
-	currentUID = func() int { return uid + 1 }
-	t.Cleanup(func() { currentUID = old })
+	uid := fakeCurrentUID(t)
 	if err := os.Rename(runtimeDir, filepath.Join(tmp, "coi-"+strconv.Itoa(uid+1))); err != nil {
 		t.Fatal(err)
 	}
@@ -279,5 +311,230 @@ func TestLoadUserConfigWithoutHome(t *testing.T) {
 	if want := "WARNING: user config and profiles not loaded: runtime directory "; !strings.Contains(out, want) ||
 		!strings.Contains(out, "not to the current user") || strings.Count(out, want) != 1 {
 		t.Errorf("stderr = %q, want one %q line with the reason", out, want)
+	}
+}
+
+// A project .coi owned by the current user loads as before.
+func TestLoadProjectConfigOwnedByCurrentUser(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of .coi/config.toml", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// A project .coi owned by root loads: a root-owned shared project config is a
+// deliberate setup.
+func TestLoadProjectConfigOwnedByRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	fakeCurrentUID(t)
+	fakeFileOwner(t, func(os.FileInfo) (int, bool) { return 0, true })
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of .coi/config.toml", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// A project .coi owned by another user is skipped: neither its config nor its
+// profiles load, and one warning names the path and the owner.
+func TestLoadProjectConfigOwnedByOtherUserSkipped(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	profileDir := filepath.Join(ws, ".coi", "profiles", "p")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "config.toml"), []byte("[container]\nimage = \"p-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	uid := fakeCurrentUID(t)
+
+	for name, load := range map[string]func() (*Config, error){
+		"Load":                Load,
+		"LoadOnDemand":        LoadOnDemand,
+		"LoadWithoutProfiles": LoadWithoutProfiles,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, out := loadCapturing(t, load)
+			if len(cfg.Mounts.Default) != 0 {
+				t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+			}
+			if _, ok := cfg.Profiles["p"]; ok {
+				t.Error("profile p loaded from another user's .coi")
+			}
+			want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+			if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+				t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+			}
+		})
+	}
+}
+
+// A .coi that is a regular file owned by another user is skipped too: Load
+// succeeds with the warning instead of failing on the unreadable path.
+func TestLoadProjectCoiFileOwnedByOtherUserSkipped(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi"), []byte("planted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	uid := fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
+// A project .coi that is a symlink into another user's directory is skipped:
+// the target's owner counts too.
+func TestLoadProjectCoiSymlinkToOtherUsersDirSkipped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, "config.toml"), []byte(trustTestMountConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(ws, ".coi")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	uid := os.Getuid()
+	fakeFileOwner(t, func(info os.FileInfo) (int, bool) {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return uid, true
+		}
+		return uid + 1, true
+	})
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid+1)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid+1)
+	}
+}
+
+// GetConfigPaths leaves out a foreign project .coi and prints nothing:
+// internal/health calls it without warning the user.
+func TestGetConfigPathsSkipsForeignProjectDir(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	fakeCurrentUID(t)
+
+	want := []string{filepath.Join(home, ".coi", "config.toml")}
+	out := captureStderr(t, func() {
+		if got := GetConfigPaths(); !slices.Equal(got, want) {
+			t.Errorf("GetConfigPaths() = %v, want %v", got, want)
+		}
+	})
+	if out != "" {
+		t.Errorf("stderr = %q, want silence", out)
+	}
+}
+
+// GetProfileParentDirs leaves out a foreign project .coi and prints nothing.
+func TestGetProfileParentDirsSkipsForeignProjectDir(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	fakeCurrentUID(t)
+
+	want := []string{filepath.Join(home, ".coi")}
+	out := captureStderr(t, func() {
+		if got := GetProfileParentDirs(); !slices.Equal(got, want) {
+			t.Errorf("GetProfileParentDirs() = %v, want %v", got, want)
+		}
+	})
+	if out != "" {
+		t.Errorf("stderr = %q, want silence", out)
+	}
+}
+
+// A project .coi whose owner cannot be resolved is not treated as foreign:
+// only a known owner other than the current user or root skips it.
+func TestLoadProjectConfigUnknownOwnerLoaded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	fakeFileOwner(t, func(os.FileInfo) (int, bool) { return 0, false })
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of .coi/config.toml", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// $COI_CONFIG naming a file inside a foreign project .coi still loads it:
+// the user pointed coi at that file.
+func TestLoadCOIConfigInsideForeignProjectDirStillLoaded(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	path := writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", path)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of $COI_CONFIG", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
 	}
 }
