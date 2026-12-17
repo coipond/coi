@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -14,7 +16,7 @@ import (
 func TestPhaseSudoPolicy_DisableFailsClosed(t *testing.T) {
 	r := &guestOpsRecorder{}
 	st := &setupState{
-		opts:   SetupOptions{Logger: func(string) {}, Security: SecurityOptions{NoSudo: true}},
+		opts:   SetupOptions{Instance: instance.Container(), Logger: func(string) {}, Security: SecurityOptions{NoSudo: true}},
 		result: &SetupResult{Manager: r},
 	}
 	if _, err := st.phaseSudoPolicy(context.Background()); err != nil {
@@ -40,7 +42,7 @@ func TestPhaseSudoPolicy_DisableFailsClosed(t *testing.T) {
 // restore op for the context exec.
 func TestPhaseSudoPolicy_Restore(t *testing.T) {
 	r := &guestOpsRecorder{}
-	st := &setupState{opts: SetupOptions{Logger: func(string) {}}, result: &SetupResult{Manager: r}}
+	st := &setupState{opts: SetupOptions{Instance: instance.Container(), Logger: func(string) {}}, result: &SetupResult{Manager: r}}
 	if _, err := st.phaseSudoPolicy(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,7 @@ func TestSetupPhases_SudoPolicyOrder(t *testing.T) {
 func TestPhaseSudoPolicy_RefusesRoot(t *testing.T) {
 	r := &guestOpsRecorder{}
 	st := &setupState{
-		opts:   SetupOptions{Logger: func(string) {}, Security: SecurityOptions{NoSudo: true}},
+		opts:   SetupOptions{Instance: instance.Container(), Logger: func(string) {}, Security: SecurityOptions{NoSudo: true}},
 		result: &SetupResult{Manager: r, RunAsRoot: true},
 	}
 	if _, err := st.phaseSudoPolicy(context.Background()); err == nil || !strings.Contains(err.Error(), "root") {
@@ -132,14 +134,14 @@ func TestDisableSudoCmd_RequiresCodeUser(t *testing.T) {
 
 // The context says there is no sudo and no Docker with sudo off.
 func TestContextInfo_SudoOff(t *testing.T) {
-	info := contextInfoFor(&SetupResult{}, SetupOptions{Security: SecurityOptions{Docker: true, NoSudo: true}})
+	info := contextInfoFor(&SetupResult{}, SetupOptions{Instance: instance.Container(), Security: SecurityOptions{Docker: true, NoSudo: true}})
 	if !info.SudoUnavailable {
 		t.Error("NoSudo must reach the context")
 	}
 	if !info.DockerUnavailable {
 		t.Error("no sudo must also mean no Docker")
 	}
-	if contextInfoFor(&SetupResult{}, SetupOptions{Security: SecurityOptions{Docker: true}}).SudoUnavailable {
+	if contextInfoFor(&SetupResult{}, SetupOptions{Instance: instance.Container(), Security: SecurityOptions{Docker: true}}).SudoUnavailable {
 		t.Error("sudo on by default")
 	}
 }
@@ -179,6 +181,7 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 	newState := func(noSudo bool) *setupState {
 		return &setupState{
 			opts: SetupOptions{
+				Instance:      instance.Container(),
 				ContainerName: "c1",
 				Logger:        func(string) {},
 				Security:      SecurityOptions{Docker: true, NoSudo: noSudo},
@@ -198,6 +201,7 @@ func TestPhaseReconcileExisting_RunningDockerWithoutSudo(t *testing.T) {
 	ws := t.TempDir()
 	persistent := &setupState{
 		opts: SetupOptions{
+			Instance:      instance.Container(),
 			Persistent:    true,
 			WorkspacePath: ws,
 			Logger:        func(string) {},
@@ -238,6 +242,7 @@ func (stoppedFake) Running() (bool, error) { return false, nil }
 // reconcile, so a no-sudo session refuses it while it still has Docker,
 // before starting it.
 func TestPhaseReconcileExisting_StoppedContainerDockerWithoutSudo(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	orig := effectiveDockerKeys
 	t.Cleanup(func() { effectiveDockerKeys = orig })
 	effectiveDockerKeys = func(string) ([]string, error) {
@@ -245,6 +250,7 @@ func TestPhaseReconcileExisting_StoppedContainerDockerWithoutSudo(t *testing.T) 
 	}
 	st := &setupState{
 		opts: SetupOptions{
+			Instance:      instance.Container(),
 			ContainerName: "c1",
 			Logger:        func(string) {},
 			Security:      SecurityOptions{Docker: true, NoSudo: true},

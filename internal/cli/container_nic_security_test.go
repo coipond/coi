@@ -66,7 +66,7 @@ func TestContainerLaunch_NICSecurityBeforeBoot(t *testing.T) {
 			if tc.container != "" {
 				name = tc.container
 			}
-			logPath := fakeIncusCases(t, name, nicBareConfig, "RUNNING", nicDeviceCases(t, tc.fail))
+			logPath := fakeIncusCases(t, name, nicBareConfig, "RUNNING", containerImageCase+nicDeviceCases(t, tc.fail))
 
 			var err error
 			stderr := captureOutput(t, &os.Stderr, func() {

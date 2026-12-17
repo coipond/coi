@@ -10,6 +10,7 @@ import (
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/image"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/nftmonitor"
 	"github.com/coipond/coi/internal/session"
@@ -145,7 +146,11 @@ func (a *App) validateEnvPhase(cmd *cobra.Command, s *shellState) session.Phase 
 			// Tmux mode is config-driven: [shell.tmux] enabled (default true).
 			s.useTmux = a.cfg.Shell.TmuxEnabled()
 
-			if err := checkIncus(); err != nil {
+			kind, err := a.cfg.InstanceType()
+			if err != nil {
+				return nil, err
+			}
+			if err := checkIncus(kind); err != nil {
 				return nil, err
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
@@ -165,6 +170,19 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 	return session.PhaseFunc{
 		PhaseName: "configure-session",
 		RunFn: func(ctx context.Context) (_ session.Teardown, retErr error) {
+			// Before any Incus call: an unset or unknown
+			// [container] backend stops the session here.
+			launchImage, err := image.ResolveLaunchImage(a.cfg)
+			if err != nil {
+				return nil, err
+			}
+			if err := session.CheckVMSupported(a.cfg, s.absWorkspace, launchImage); err != nil {
+				return nil, err
+			}
+			instType, err := a.cfg.InstanceType()
+			if err != nil {
+				return nil, err
+			}
 			ti, err := getConfiguredTool(a.cfg)
 			if err != nil {
 				return nil, err
@@ -242,8 +260,11 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			s.slotNum = slotNum
 
 			// Resolve image and auto-build if needed.
-			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, image.ResolveImageName(a.cfg)); err != nil {
+				return nil, err
+			}
+			img, err := image.ResolveLaunchImage(a.cfg)
+			if err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
@@ -318,6 +339,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			}
 
 			s.setupOpts = session.SetupOptions{
+				Instance:              instType,
 				OnContainerUp:         releaseLaunchLock,
 				WorkspacePath:         s.absWorkspace,
 				SessionName:           a.sessionName(),
@@ -344,7 +366,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				ContainerName:         containerName,
 				Timezone:              resolvedTimezone,
 				Alias:                 a.cfg.Container.Alias,
-				ReadyTimeout:          a.cfg.Container.ReadyTimeoutSeconds(),
+				ReadyTimeout:          a.cfg.Container.ReadyTimeoutFor(instType),
 				Git: session.GitOptions{
 					Identity:                 resolveGitIdentity(&a.cfg.Git),
 					Readonly:                 a.cfg.Git.IsReadonlyEnabled(),

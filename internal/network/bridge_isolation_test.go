@@ -249,3 +249,23 @@ func TestSetupForContainer_OpenRemovesBridgeIsolation(t *testing.T) {
 		t.Errorf("open mode must remove the bridge isolation chain, got:\n%s", calls)
 	}
 }
+
+func TestBootBlockRequired(t *testing.T) {
+	for _, tc := range []struct {
+		mode config.NetworkMode
+		vm   bool
+		want bool
+	}{
+		{config.NetworkModeOpen, false, false},
+		{config.NetworkModeOpen, true, true},
+		{config.NetworkModeRestricted, false, true},
+		{config.NetworkModeRestricted, true, true},
+		{config.NetworkModeAllowlist, false, true},
+		{config.NetworkModeAllowlist, true, true},
+		{"", false, false},
+	} {
+		if got := BootBlockRequired(tc.mode, tc.vm); got != tc.want {
+			t.Errorf("BootBlockRequired(%q, vm=%v) = %v, want %v", tc.mode, tc.vm, got, tc.want)
+		}
+	}
+}

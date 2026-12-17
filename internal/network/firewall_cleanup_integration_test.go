@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -18,6 +20,7 @@ import (
 func cleanupTestContainer(t *testing.T, containerName string) {
 	t.Helper()
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Get veth name before any cleanup (might fail if container doesn't exist)
 	vethName, _ := GetContainerVethName(containerName)
@@ -79,6 +82,7 @@ func TestOpenModeFirewallCleanup(t *testing.T) {
 	// Create a test container
 	containerName := "coi-firewall-test-open"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Register cleanup to run even if test fails
 	t.Cleanup(func() {
@@ -173,6 +177,7 @@ func TestRestrictedModeFirewallCleanup(t *testing.T) {
 	// Create a test container
 	containerName := "coi-firewall-test-restricted"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Register cleanup to run even if test fails
 	t.Cleanup(func() {
@@ -268,6 +273,7 @@ func TestFirewallCleanupBeforeContainerDeletion(t *testing.T) {
 	// Create a test container
 	containerName := "coi-firewall-test-order"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Register cleanup to run even if test fails
 	t.Cleanup(func() {
@@ -374,6 +380,7 @@ func TestFirewallCleanupCorrectOrder(t *testing.T) {
 	// Create a test container
 	containerName := "coi-firewall-test-correct"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Register cleanup to run even if test fails
 	t.Cleanup(func() {

@@ -94,6 +94,17 @@ func applyBridgeIsolation(containerName, vethName string) error {
 	return nil
 }
 
+// BootBlockRequired reports whether a launch must install the boot block and
+// fail when it cannot: every restricted/allowlist launch, and EVERY VM launch
+// whatever the mode. A VM in open mode still gets the block: the metadata
+// block that open mode installs is IP-keyed and lands only once the guest has
+// its lease, so a startup job in the guest would otherwise reach the metadata
+// endpoint in that window. A container in open mode opts into unrestricted
+// egress and gets none.
+func BootBlockRequired(mode config.NetworkMode, vm bool) bool {
+	return vm || (mode != "" && !mode.IsOpen())
+}
+
 // ApplyBootIsolation installs the boot block (ApplyBootBlockRule) and, in
 // restricted and allowlist mode, the bridge isolation chain with it. The boot
 // block is a netdev ingress chain on the veth, so it only stops what the

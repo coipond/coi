@@ -11,6 +11,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/image"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -357,12 +358,12 @@ func TestUpdatePersistentFlag_PreservesAllFields(t *testing.T) {
 
 func TestResolveImageName_ConfigDriven(t *testing.T) {
 	cfg := config.GetDefaultConfig()
-	if got := ResolveImageName(cfg); got == "" {
+	if got := image.ResolveImageName(cfg); got == "" {
 		t.Error("want built-in default image when config sets none")
 	}
 
 	cfg.Container.Image = "my-custom"
-	if got := ResolveImageName(cfg); got != "my-custom" {
+	if got := image.ResolveImageName(cfg); got != "my-custom" {
 		t.Errorf("want config image to win, got %q", got)
 	}
 }

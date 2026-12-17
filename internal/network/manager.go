@@ -157,22 +157,38 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 		// Add ACCEPT rules via nft so traffic flows even when FORWARD policy is DROP
 		if nftUsable {
 			containerIP, err := GetContainerIP(containerName)
+			vm, vmErr := instanceIsVM(containerName)
+			if vmErr != nil {
+				return vmErr
+			}
 			if err != nil {
 				if blockMetadata {
 					return metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
+				}
+				if vm {
+					// A VM never continues on a warning: without its address the
+					// open-mode rules are not in, and the boot block stays.
+					return fmt.Errorf("VM %s has no usable IPv4 address, so its open-mode rules cannot be applied: %w", containerName, err)
 				}
 				m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
 			} else {
 				m.containerIP = containerIP
 				m.nft = NewNftManager(containerIP, "")
 				// An open container could otherwise route into a restricted
-				// sibling via the gateway (hairpin.go). Open mode degrades.
+				// sibling via the gateway (hairpin.go). Open mode degrades
+				// for a container; a VM fails.
 				if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
+					if vm {
+						return fmt.Errorf("VM %s: %w", containerName, err)
+					}
 					m.logger.Errorf("Warning: %v; a route via the gateway can reach sibling containers", err)
 				}
 				if err := m.applyOpenRules(containerIP); err != nil {
 					if blockMetadata {
 						return metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
+					}
+					if vm {
+						return fmt.Errorf("VM %s: could not add the open-mode rules: %w", containerName, err)
 					}
 					m.logger.Errorf("Warning: could not add open mode rules: %v", err)
 				}
@@ -206,8 +222,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 		if err := m.applyUserHosts(containerName); err != nil {
 			return err
 		}
-		m.removeBootBlock(containerName)
-		return nil
+		return m.removeBootBlock(containerName)
 
 	case config.NetworkModeRestricted:
 		if err := m.setupRestricted(ctx, containerName); err != nil {
@@ -227,8 +242,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 	if err := m.applyUserHosts(containerName); err != nil {
 		return err
 	}
-	m.removeBootBlock(containerName)
-	return nil
+	return m.removeBootBlock(containerName)
 }
 
 // policyDecision describes the network policy applied for cfg: the blocks
@@ -305,12 +319,18 @@ func (m *Manager) applyUserHosts(containerName string) error {
 	return nil
 }
 
-// removeBootBlock removes the temporary boot-block nft rule for containerName,
-// logging a warning if removal fails (non-fatal).
-func (m *Manager) removeBootBlock(containerName string) {
-	if err := RemoveBootBlockRule(containerName); err != nil {
-		m.logger.Errorf("Warning: failed to remove boot block rule for %s: %v", containerName, err)
+// removeBootBlock removes the temporary boot-block nft rule for containerName.
+// A failure is an error, in every mode: the block drops all of the instance's
+// IP traffic, so the session would run with no network at all while looking
+// set up.
+func (m *Manager) removeBootBlock(containerName string) error {
+	if !m.config.SudoAllowed() {
+		return nil // [network] use_sudo = false: no nft rule, so no boot block, was ever applied
 	}
+	if err := RemoveBootBlockRule(containerName); err != nil {
+		return fmt.Errorf("could not lift the boot network block of %s (every IPv4 packet stays dropped): %w", containerName, err)
+	}
+	return nil
 }
 
 // purgeStaleRulesForIP removes any coi-<IP> rules left in the forward chain by a
@@ -1086,7 +1106,9 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 		// Use cached container IP if available (set during SetupForContainer)
 		// Only try to get from container if not cached
 		if m.containerIP == "" {
-			containerIP, err := GetContainerIP(containerName)
+			// The host-side lease, never waiting on the guest (a VM's guest
+			// may be hung or hostile; its rules must go regardless).
+			containerIP, err := GetContainerIPFast(containerName)
 			if err != nil {
 				return nil // Container might be already deleted, and IP wasn't cached
 			}
@@ -1133,9 +1155,7 @@ func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 
 	// Clean up any residual boot-block rule (idempotent — no-op if already removed
 	// by SetupForContainer, but handles the case where setup failed mid-way).
-	m.removeBootBlock(containerName)
-
-	return nil
+	return m.removeBootBlock(containerName)
 }
 
 // GetMode returns the current network mode
@@ -1173,6 +1193,44 @@ var (
 	gatewayMu        sync.Mutex
 	gatewayByNetwork = map[string]string{}
 )
+
+// ipv4InSubnet checks that ip is a plain unicast IPv4 address inside the
+// bridge's ipv4.address (a CIDR such as 10.0.0.1/24): the gate in front of an
+// address that becomes part of an nft rule. Its source is the host-side lease;
+// this refuses whatever else would reach a rule.
+func ipv4InSubnet(ip, cidr string) error {
+	addr := net.ParseIP(ip)
+	if addr == nil || addr.To4() == nil || strings.Contains(ip, ":") {
+		return fmt.Errorf("%q is not an IPv4 address", ip)
+	}
+	_, subnet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return fmt.Errorf("bridge subnet %q: %w", cidr, err)
+	}
+	if !subnet.Contains(addr) || addr.IsUnspecified() || addr.IsMulticast() || addr.IsLoopback() {
+		return fmt.Errorf("%s is not a unicast address inside the bridge subnet %s", ip, cidr)
+	}
+	return nil
+}
+
+// ValidateInstanceIPv4 refuses an address for containerName that is not an
+// IPv4 unicast address inside the subnet of the Incus network its eth0 is on.
+func ValidateInstanceIPv4(containerName, ip string) error {
+	networkName, err := ContainerNetworkName(containerName)
+	if err != nil {
+		return err
+	}
+	out, err := container.IncusOutput("network", "show", networkName)
+	if err != nil {
+		return fmt.Errorf("failed to get network info: %w", err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if cidr, ok := strings.CutPrefix(strings.TrimSpace(line), "ipv4.address:"); ok {
+			return ipv4InSubnet(ip, strings.TrimSpace(cidr))
+		}
+	}
+	return fmt.Errorf("could not find ipv4.address in network %s", networkName)
+}
 
 func lookupNetworkGateway(networkName string) (string, error) {
 	// Get network configuration

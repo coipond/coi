@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -32,7 +34,7 @@ func fakeBridgeHostNft(t *testing.T, c, net string, scriptExit int) string {
 	scripts := map[string]string{
 		"incus": fmt.Sprintf(`#!/bin/sh
 case "$*" in
-  *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","expanded_devices":{"eth0":{"type":"nic","network":"%[2]s"}},"state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
+  *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","type":"container","expanded_devices":{"eth0":{"type":"nic","network":"%[2]s"}},"state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
   *"profile device show default"*) printf 'eth0:\n  network: incusbr0\n' ;;
   *"config show --expanded %[1]s") printf 'devices:\n  eth0:\n    security.ipv4_filtering: "true"\n    security.mac_filtering: "true"\n    security.port_isolation: "true"\n' ;;
   *"--columns=ns"*) echo '%[1]s,RUNNING' ;;
@@ -84,8 +86,9 @@ func TestPhaseSetupNetwork_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-1", "coinetshell")
 	st := &setupState{
 		opts: SetupOptions{
-			Logger:  func(string) {},
-			Network: NetworkOptions{Config: &config.NetworkConfig{Mode: config.NetworkModeRestricted}},
+			Instance: instance.Container(),
+			Logger:   func(string) {},
+			Network:  NetworkOptions{Config: &config.NetworkConfig{Mode: config.NetworkModeRestricted}},
 		},
 		result: &SetupResult{ContainerName: "coi-br-1", Logger: logger.NewDiscard()},
 	}
@@ -141,7 +144,8 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 			var logged []string
 			st := &setupState{
 				opts: SetupOptions{
-					Logger: func(msg string) { logged = append(logged, msg) },
+					Instance: instance.Container(),
+					Logger:   func(msg string) { logged = append(logged, msg) },
 					Network: NetworkOptions{Config: &config.NetworkConfig{
 						Mode: tc.mode, BlockMetadataEndpoint: &on, UseSudo: tc.useSudo,
 					}},

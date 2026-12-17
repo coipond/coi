@@ -31,7 +31,7 @@ func StartLogErrors(containerName string, maxLines int) []string {
 func parseStartLogErrors(out string, maxLines int) []string {
 	_, logPart, found := strings.Cut(out, "Log (lxc.log):")
 	if !found {
-		return nil
+		return parseQemuLogErrors(out, maxLines)
 	}
 	var errs []string
 	for _, line := range strings.Split(logPart, "\n") {
@@ -40,6 +40,30 @@ func parseStartLogErrors(out string, maxLines int) []string {
 			continue
 		}
 		errs = append(errs, strings.Join(strings.Fields(line[idx+1:]), " "))
+	}
+	if maxLines > 0 && len(errs) > maxLines {
+		errs = errs[:maxLines]
+	}
+	return errs
+}
+
+// parseQemuLogErrors extracts what a VM's QEMU printed from `incus info
+// --show-log` output, whose sections are `Log (qemu.log):` (and
+// `Log (qemu.early.log):`) instead of lxc.log. QEMU prefixes every message with
+// its binary name; warnings (the Spice teardown notice every VM prints) are not
+// the cause and are left out.
+func parseQemuLogErrors(out string, maxLines int) []string {
+	_, logPart, found := strings.Cut(out, "Log (qemu")
+	if !found {
+		return nil
+	}
+	var errs []string
+	for _, line := range strings.Split(logPart, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "qemu-system-") || strings.Contains(line, "warning:") {
+			continue
+		}
+		errs = append(errs, strings.Join(strings.Fields(line), " "))
 	}
 	if maxLines > 0 && len(errs) > maxLines {
 		errs = errs[:maxLines]

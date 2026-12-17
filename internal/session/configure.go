@@ -8,6 +8,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -97,6 +98,18 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 		if err := RefuseMissingNICSecurity(opts.ContainerName, opts.NetworkConfig.Mode,
 			configureNICSecurityRemedy(opts.ContainerName)); err != nil {
 			return nil, err
+		}
+		// A VM is checked in EVERY mode (open included): the kind comes from
+		// Incus, and an unreadable kind is an error, not a guess.
+		isVM, err := container.InstanceIsVM(opts.ContainerName)
+		if err != nil {
+			return nil, fmt.Errorf("cannot tell whether %s is a VM: %w", opts.ContainerName, err)
+		}
+		if isVM {
+			if err := RefuseMissingNICSecurityFor(instance.VM(), opts.ContainerName, opts.NetworkConfig.Mode,
+				configureNICSecurityRemedy(opts.ContainerName)); err != nil {
+				return nil, err
+			}
 		}
 
 		// Ensure bridge is in trusted zone before applying network rules

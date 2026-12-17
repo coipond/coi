@@ -172,7 +172,7 @@ func TestApplyNetworkIsolation_OpenModeRecordsPolicy(t *testing.T) {
 	off := false
 	cfg.Network.BlockMetadataEndpoint = &off
 
-	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1")
+	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1", false)
 	if err != nil || td != nil {
 		t.Fatalf("applyNetworkIsolation = (%v, %v), want (nil, nil)", td, err)
 	}

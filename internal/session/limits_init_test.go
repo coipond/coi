@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/limits"
@@ -33,7 +35,7 @@ func createWithLimits(t *testing.T, name, cases string, lc *config.LimitsConfig)
 	t.Helper()
 	logPath := fakeLimitsIncusCases(t, name, "", "", cases)
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}, LimitsConfig: lc}
+	opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}, LimitsConfig: lc}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
 	err := createAndStartContainer(context.Background(), result, opts, "img", name)
 	b, _ := os.ReadFile(logPath)

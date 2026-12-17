@@ -1256,6 +1256,57 @@ NETPLAN_EOF
     fi
 }
 
+#######################################
+# VM only: bake what a container gets set at launch.
+#
+# The .link matches the virtio NIC (Driver=virtio_net), not Type=ether: a
+# Type=ether match would also rename the veth and bridge devices of the
+# guest's own Docker to eth0.
+#
+# A VM has no linux.sysctl.* and its NIC is not named eth0 unless told, so the
+# image carries what coi pushes into a container before boot: the NIC named
+# eth0, IPv4-only networkd (the 05- file is the same text as coi's
+# NetworkdIPv4OnlyConfig; a test keeps them equal) and IPv6 off from the first
+# sysctl pass. Run only when COI_INSTANCE_TYPE=vm.
+#######################################
+configure_vm_network() {
+    log "Baking the VM network config (eth0, IPv4-only networkd, IPv6 off)..."
+    mkdir -p /etc/systemd/network /etc/sysctl.d
+    cat > /etc/systemd/network/00-coi-eth0.link <<'LINK_EOF'
+[Match]
+Driver=virtio_net
+
+[Link]
+Name=eth0
+LINK_EOF
+    cat > /etc/systemd/network/05-coi-ipv4-only.network <<'NETWORKD_EOF'
+# Installed by coi in restricted/allowlist mode (issue #548).
+# coi disables IPv6 in the container; without this, systemd-networkd keeps
+# failing to add the IPv6 link-local address, the link never leaves the
+# "configuring" state, and systemd-networkd-wait-online (hence
+# network-online.target and everything ordered after it, e.g. docker.service)
+# hangs forever. Declaring eth0 IPv4-only lets the link reach "configured".
+[Match]
+Name=eth0
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[DHCPv4]
+UseMTU=true
+UseDomains=yes
+
+[Link]
+RequiredFamilyForOnline=ipv4
+NETWORKD_EOF
+    cat > /etc/sysctl.d/99-coi-no-ipv6.conf <<'SYSCTL_EOF'
+net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+SYSCTL_EOF
+}
+
 main() {
     log "Starting coi image build..."
 
@@ -1274,6 +1325,9 @@ main() {
     configure_tmp_cleanup
     configure_tmux
     configure_boot
+    if [[ "${COI_INSTANCE_TYPE:-}" == "vm" ]]; then
+        configure_vm_network
+    fi
     install_selected_agents
     install_dummy
     install_docker

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
@@ -482,10 +484,10 @@ func TestSetupSecurityMounts_UsesEarlyScan(t *testing.T) {
 
 func TestStartSetupNestedGitScan(t *testing.T) {
 	ws := t.TempDir()
-	if scan := startSetupNestedGitScan(SetupOptions{WorkspacePath: ws}); scan.result == nil || scan.workspacePath != ws {
+	if scan := startSetupNestedGitScan(SetupOptions{Instance: instance.Container(), WorkspacePath: ws}); scan.result == nil || scan.workspacePath != ws {
 		t.Error("Setup must start the nested git scan of its workspace")
 	}
-	opts := SetupOptions{WorkspacePath: ws}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws}
 	opts.Security.Config = &config.SecurityConfig{DisableProtection: true}
 	if scan := startSetupNestedGitScan(opts); scan.result != nil {
 		t.Error("no scan when protection is disabled")
@@ -519,7 +521,7 @@ func TestApplySessionSecurity_WritableHooksLeavesNestedHooks(t *testing.T) {
 	nestedConfig := filepath.Join("/workspace", ".git/modules/lib/config")
 
 	for _, writable := range []bool{true, false} {
-		opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+		opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(string) {}}
 		opts.Security.ProtectedPaths = []string{".git/config"}
 		mgr := &sessionMountRecorder{}
 		if _, _, err := applySessionSecurity(mgr, opts, "/workspace", false, nil, writable, "c1", NestedGitScan{}); err != nil {

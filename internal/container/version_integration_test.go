@@ -5,6 +5,8 @@ package container
 import (
 	"os/exec"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // Coi should be able to parse the real Incus server version from `incus version` output
@@ -50,7 +52,7 @@ func TestCheckIncusVersionIntegration(t *testing.T) {
 		t.Skip("incus daemon not running, skipping integration test")
 	}
 
-	_, err := CheckIncusVersion()
+	_, err := CheckIncusVersion(instance.Container())
 
 	// Get the actual version so we can verify the result makes sense
 	output, verr := IncusOutput("version")

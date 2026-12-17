@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -46,7 +48,7 @@ func TestPhaseReconcileExisting_WarnsOnOutdatedImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			var logged []string
-			opts := SetupOptions{Persistent: tc.persistent, WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+			opts := SetupOptions{Instance: instance.Container(), Persistent: tc.persistent, WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
 			if tc.explicit {
 				opts.ContainerName = name
 			}
@@ -96,7 +98,7 @@ func TestPhaseReconcileExisting_OtherImageIsNotOutdated(t *testing.T) {
 `)
 	var logged []string
 	st := &setupState{
-		opts:   SetupOptions{Persistent: true, WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }},
+		opts:   SetupOptions{Instance: instance.Container(), Persistent: true, WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }},
 		result: &SetupResult{Manager: container.NewManager(name), ContainerName: name},
 		image:  name + "-rust",
 	}

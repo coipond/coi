@@ -10,8 +10,10 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
-// ubuntuCacheAlias matches the aliases EnsureLocalUbuntuImage creates.
-var ubuntuCacheAlias = regexp.MustCompile(`^coi-ubuntu-(\d+\.\d+)$`)
+// ubuntuCacheAlias matches the aliases EnsureLocalUbuntuImage creates, and the
+// coi-ubuntu-<ver>-vm ones the VM base fetch creates (VMBaseAlias). Both follow
+// the same keep rule: a version no build needs loses its cache of either kind.
+var ubuntuCacheAlias = regexp.MustCompile(`^coi-ubuntu-(\d+\.\d+)(?:-vm)?$`)
 
 type cachedImage struct {
 	Fingerprint string

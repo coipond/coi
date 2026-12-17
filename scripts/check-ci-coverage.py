@@ -158,9 +158,15 @@ def main() -> int:
     with open(ci_file) as f:
         ci = yaml.safe_load(f)
 
-    # Collect every path token from every group's `path:` field.
+    # Collect every path token from every group's `path:` field, in the
+    # integration lanes and the VM lane (the VM tests need KVM and run there).
     covered: set[str] = set()
-    for group in ci["jobs"]["integration"]["strategy"]["matrix"]["test_group"]:
+    groups = [
+        g
+        for job in ("integration", "vm-integration")
+        for g in ci["jobs"][job]["strategy"]["matrix"]["test_group"]
+    ]
+    for group in groups:
         path_field = group.get("path", "")
         for token in path_field.split():
             covered.add(token)
@@ -215,7 +221,7 @@ def main() -> int:
             print(f"  {p}")
         print()
         print("Add them to a group in .github/workflows/ci.yml under")
-        print("jobs.integration.strategy.matrix.test_group[*].path")
+        print("jobs.integration.strategy.matrix.test_group[*].path (tests/vm: jobs.vm-integration)")
         return 1
 
     k_errors = check_pytest_k_filters(ci, repo)

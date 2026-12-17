@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -114,7 +116,7 @@ func TestMountSourcesInitConfig_NoMounts(t *testing.T) {
 // A fresh shell launch records the mount sources on `incus init`.
 func TestContainerInitArgs_RecordsMountSources(t *testing.T) {
 	mc := &MountConfig{Mounts: []MountEntry{{DeviceName: "mount-0", HostPath: t.TempDir()}}}
-	args := containerInitArgs("img", "c1", &SetupOptions{MountConfig: mc})
+	args := containerInitArgs(instance.Container(), "img", "c1", &SetupOptions{MountConfig: mc})
 	want := MountSourcesInitConfig(mc)
 	for i, a := range args {
 		if a == want && i > 0 && args[i-1] == "-c" {
@@ -185,7 +187,7 @@ func TestPhaseReconcileExisting_RunningMovedMountSource(t *testing.T) {
 			if tc.moved {
 				retargetLink(t, link, other)
 			}
-			opts := SetupOptions{Persistent: true, WorkspacePath: filepath.Dir(link), Logger: func(string) {}}
+			opts := SetupOptions{Instance: instance.Container(), Persistent: true, WorkspacePath: filepath.Dir(link), Logger: func(string) {}}
 			if tc.explicit {
 				opts.ContainerName = name
 			}

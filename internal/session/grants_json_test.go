@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -329,7 +331,7 @@ func (secretEnvTool) GetContainerEnv(string) map[string]string {
 // Both forms name a variable without its value.
 func TestGrants_NamesNotValues(t *testing.T) {
 	st := &setupState{
-		opts:        SetupOptions{Tool: secretEnvTool{}},
+		opts:        SetupOptions{Instance: instance.Container(), Tool: secretEnvTool{}},
 		result:      &SetupResult{Manager: &fakeGrantsManager{disks: map[string]container.DiskDevice{}, envNames: []string{"GIT_TOKEN"}}},
 		contextInfo: tool.ContextInfo{WorkspacePath: "/workspace"},
 	}

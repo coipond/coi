@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
@@ -405,7 +407,7 @@ func TestExpandNestedGit_LinkedWorktreeOptOutsAndSymlinks(t *testing.T) {
 func commonDirWarnings(t *testing.T, ws string, layout *GitWorktreeLayout) []string {
 	t.Helper()
 	var warnings []string
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(msg string) {
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(msg string) {
 		if strings.Contains(msg, "unexpected git commondir") {
 			warnings = append(warnings, msg)
 		}
@@ -873,7 +875,7 @@ func TestSetupCommonDirProtection_MountFailureFailsClosed(t *testing.T) {
 func TestApplySessionSecurity_CommonDirMountFailureAbortsStart(t *testing.T) {
 	common := t.TempDir()
 	mkGitDir(t, common, ".")
-	opts := SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}}
 	opts.Security.ProtectedPaths = []string{".git/hooks", ".vscode"}
 	_, f := newTakenDevices(true, filepath.Join(common, "hooks"))
 

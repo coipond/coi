@@ -6,6 +6,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // NICSecurityRequired reports whether mode needs the eth0 anti-spoofing keys:
@@ -64,6 +65,23 @@ func ReconcileNICSecurity(containerName string, mode config.NetworkMode, logger 
 	return nil
 }
 
+// ReconcileNICSecurityFor is ReconcileNICSecurity for an instance kind. A VM is
+// reconciled and verified in EVERY network mode (open included) and a failure
+// is an error, never a warning: its NIC keys and VM key set are not optional.
+func ReconcileNICSecurityFor(t instance.Type, containerName string, mode config.NetworkMode, logger func(string)) error {
+	if t != nil && !t.UsesContainerKeys() {
+		changed, err := container.ReconcileVMHardening(containerName)
+		if err != nil {
+			return err
+		}
+		if changed {
+			logger("Applied NIC anti-spoofing and port isolation to eth0 (missing on this VM)")
+		}
+		return nil
+	}
+	return ReconcileNICSecurity(containerName, mode, logger)
+}
+
 // RefuseMissingNICSecurity fails a restricted/allowlist session or start that
 // would use a container coi does not reconcile (a running or frozen one, or a
 // stopped one named with --container) while its eth0 lacks the anti-spoofing
@@ -81,6 +99,28 @@ func RefuseMissingNICSecurity(containerName string, mode config.NetworkMode, rem
 	if len(missing) > 0 {
 		return fmt.Errorf("network mode %s: container %s has no NIC anti-spoofing on eth0 (%s not set), so a second source IP bypasses the egress rules; %s",
 			mode, containerName, strings.Join(missing, ", "), remedy)
+	}
+	return nil
+}
+
+// RefuseMissingNICSecurityFor is RefuseMissingNICSecurity for an instance
+// kind. A VM is checked in EVERY network mode (open included): its VM key set,
+// raw.idmap and eth0 anti-spoofing keys must be in effect, and a missing one is
+// an error, never a warning. coi does not change a live instance's NIC.
+func RefuseMissingNICSecurityFor(t instance.Type, containerName string, mode config.NetworkMode, remedy string) error {
+	if t == nil || t.UsesContainerKeys() {
+		return RefuseMissingNICSecurity(containerName, mode, remedy)
+	}
+	if err := container.VerifyVMHardening(containerName); err != nil {
+		return fmt.Errorf("VM %s: %w; %s", containerName, err, remedy)
+	}
+	missing, err := container.MissingNICSecurityKeys(containerName)
+	if err != nil {
+		return fmt.Errorf("could not check the NIC anti-spoofing of VM %s: %w", containerName, err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("VM %s has no NIC anti-spoofing on eth0 (%s not set), so a second source IP bypasses the egress rules; %s",
+			containerName, strings.Join(missing, ", "), remedy)
 	}
 	return nil
 }

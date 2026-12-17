@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -52,6 +54,7 @@ func containerCanResolve(t *testing.T, mgr *container.Manager, name string) bool
 func launchE2EContainer(t *testing.T, containerName string) (*container.Manager, string) {
 	t.Helper()
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 	t.Cleanup(func() { cleanupTestContainer(t, containerName) })
 
 	if exists, _ := mgr.Exists(); exists {

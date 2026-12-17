@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -360,7 +362,7 @@ func TestPhaseForwardSockets_ReusedOnly(t *testing.T) {
 	for _, skipLaunch := range []bool{true, false} {
 		f := &fakeForwarder{devices: []string{"ssh-agent"}}
 		st := &setupState{
-			opts:       SetupOptions{Logger: func(string) {}},
+			opts:       SetupOptions{Instance: instance.Container(), Logger: func(string) {}},
 			result:     &SetupResult{Manager: &fakeSocketManager{f: f}},
 			skipLaunch: skipLaunch,
 		}

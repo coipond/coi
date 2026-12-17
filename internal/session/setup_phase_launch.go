@@ -105,7 +105,7 @@ func (st *setupState) phaseContainerUp(_ context.Context) (Teardown, error) {
 func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 	readyTimeout := st.opts.ReadyTimeout
 	if readyTimeout <= 0 {
-		readyTimeout = 30
+		readyTimeout = st.opts.Instance.ReadyTimeoutSeconds()
 	}
 	if err := WaitForReady(ctx, st.result.Manager, readyTimeout, st.opts.Logger); err != nil {
 		var stopped *bootStoppedError

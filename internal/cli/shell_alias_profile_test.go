@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
@@ -316,6 +318,7 @@ func TestSetupContainerPhase_OwnAliasReachesSetup(t *testing.T) {
 	a.cfg.Container.Alias = "proj"
 	s := &shellState{sessionID: "sess-o", sessionsDir: t.TempDir(), absWorkspace: ws}
 	s.setupOpts.WorkspacePath = ws
+	s.setupOpts.Instance = instance.Container()
 	s.setupOpts.Logger = func(string) {}
 	captureOutput(t, &os.Stderr, func() { _, err = a.setupContainerPhase(s).Run(t.Context()) })
 	if err != nil && strings.Contains(err.Error(), "alias conflict") {

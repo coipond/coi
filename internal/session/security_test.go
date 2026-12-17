@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
@@ -596,7 +598,7 @@ func TestApplySessionSecurity_SecretMaskCoversProtectedPath(t *testing.T) {
 	}
 	cfg := config.GetDefaultConfig()
 	cfg.Security.SecretPaths = config.HardenedProfileSecretPaths
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(string) {}}
 	opts.Security.ProtectedPaths = cfg.Security.ProtectedPaths
 	opts.Security.Config = &cfg.Security
 	opts.Security.SecretPaths = cfg.Security.SecretPaths
@@ -1417,7 +1419,7 @@ func TestApplySessionSecurity_MountFailureAbortsStart(t *testing.T) {
 	ws := t.TempDir()
 	mkGitDir(t, ws, ".git")
 	var logged []string
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
 	opts.Security.ProtectedPaths = []string{".git/hooks", ".git/config"}
 	_, f := newTakenDevices(true, "/workspace/.git/hooks")
 
@@ -1444,7 +1446,7 @@ func TestApplySessionSecurity_LogsProtectedPathCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logged []string
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
 	opts.Security.ProtectedPaths = []string{".vscode", ".husky"}
 
 	if _, _, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, &GitWorktreeLayout{CommonDir: common}, false, "c1", NestedGitScan{}); err != nil {
@@ -1479,7 +1481,7 @@ func TestApplySessionSecurity_LogsImmutablePathCount(t *testing.T) {
 		}
 	}
 	var logged []string
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(s string) { logged = append(logged, s) }}
 	opts.Security.ProtectedPaths = []string{".vscode", ".husky"}
 	opts.Security.HostImmutable = true
 

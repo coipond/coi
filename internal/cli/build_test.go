@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -298,5 +301,59 @@ func TestBuildAllCoiDefaultUsesResolvedBuild(t *testing.T) {
 	}
 	if !reflect.DeepEqual(coi[0].Agents, []string{"claude", "codex"}) {
 		t.Errorf("coi-default agents = %v, want inherited [claude codex]", coi[0].Agents)
+	}
+}
+
+// builtMetaKeys runs `coi build` with a stub that reports every build done and
+// returns the aliases recorded in image-meta.json.
+func builtMetaKeys(t *testing.T, profiles map[string]string, userConfig string, args ...string) map[string]image.BuildMeta {
+	t.Helper()
+	fakeVersionIncus(t, "7.8.0")
+	stubPruneUbuntuCache(t)
+	orig := buildImage
+	buildImage = func(image.BuildOptions) *image.BuildResult {
+		return &image.BuildResult{Fingerprint: "fp", VersionAlias: "v1"}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	if err := executeWithProfiles(t, profiles, userConfig, args...); err != nil {
+		t.Fatalf("coi %v: %v", args, err)
+	}
+	dir, err := coiDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "image-meta.json"))
+	if err != nil {
+		t.Fatalf("no image-meta.json: %v", err)
+	}
+	var meta map[string]image.BuildMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	return meta
+}
+
+// A VM build is recorded under the alias it is stored as (the -vm one), for
+// coi-default and for a custom image; a container build keeps the plain alias.
+func TestBuildRecordsAVMBuildUnderTheVMAlias(t *testing.T) {
+	custom := map[string]string{"rustimg": "[container]\nimage = \"coi-rust\"\n[container.build]\ncommands = [\"echo hi\"]\n"}
+	for _, tc := range []struct {
+		name, backend string
+		args          []string
+		want, notWant string
+	}{
+		{"vm coi-default", "vm", []string{"build"}, "coi-default-vm", "coi-default"},
+		{"vm custom", "vm", []string{"build", "--profile", "rustimg"}, "coi-rust-vm", "coi-rust"},
+		{"container coi-default", "container", []string{"build"}, "coi-default", "coi-default-vm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := builtMetaKeys(t, custom, "[container]\nbackend = \""+tc.backend+"\"\n", tc.args...)
+			if _, ok := meta[tc.want]; !ok {
+				t.Errorf("recorded %v, want %q", meta, tc.want)
+			}
+			if _, ok := meta[tc.notWant]; ok {
+				t.Errorf("recorded %v, must not hold %q", meta, tc.notWant)
+			}
+		})
 	}
 }

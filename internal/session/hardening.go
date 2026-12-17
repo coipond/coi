@@ -2,6 +2,7 @@ package session
 
 import (
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // hardeningPolicyFrom builds the container-level kernel-surface policy from
@@ -15,6 +16,27 @@ func hardeningPolicyFrom(opts *SetupOptions) container.HardeningPolicy {
 		ReduceKernelSurfaceStrict: opts.Security.ReduceKernelSurfaceStrict,
 		NoSudo:                    opts.Security.NoSudo,
 	}
+}
+
+// ReconcileKernelSurfaceFor converges a STOPPED reused instance to the
+// kernel-surface policy. Only a container has those keys: on a VM Docker runs
+// on the guest's own kernel and `docker` maps to no Incus key, so nothing is
+// read or written, and the VM key set is owned by ReconcileVMHardening
+// (ReconcileNICSecurityFor) alone.
+func ReconcileKernelSurfaceFor(t instance.Type, containerName string, p container.HardeningPolicy) (changed bool, err error) {
+	if t != nil && !t.UsesContainerKeys() {
+		return false, nil
+	}
+	return container.ReconcileKernelSurfacePolicy(containerName, p)
+}
+
+// warnHardeningMismatchFor is warnHardeningMismatch for an instance kind: a VM
+// has no container kernel-surface keys to compare.
+func warnHardeningMismatchFor(t instance.Type, containerName string, p container.HardeningPolicy, log func(string)) {
+	if t != nil && !t.UsesContainerKeys() {
+		return
+	}
+	warnHardeningMismatch(containerName, p, log)
 }
 
 // warnHardeningMismatch compares the desired kernel-surface policy against a

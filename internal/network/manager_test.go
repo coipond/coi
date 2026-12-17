@@ -538,3 +538,39 @@ func TestSetupForContainer_OpenMetadataRulesFail(t *testing.T) {
 		t.Errorf("the boot block must stay on failure, got:\n%s", calls)
 	}
 }
+
+func TestIPv4InSubnet(t *testing.T) {
+	for _, tc := range []struct {
+		ip, cidr string
+		ok       bool
+	}{
+		{"10.211.88.5", "10.211.88.1/24", true},
+		{"10.211.89.5", "10.211.88.1/24", false},
+		{"10.211.88.5 accept", "10.211.88.1/24", false},
+		{"fd00::5", "10.211.88.1/24", false},
+		{"::ffff:10.211.88.5", "10.211.88.1/24", false},
+		{"", "10.211.88.1/24", false},
+		{"10.211.88.255", "10.211.88.1/24", true},
+		{"224.0.0.1", "224.0.0.0/4", false},
+		{"10.211.88.5", "garbage", false},
+	} {
+		if err := ipv4InSubnet(tc.ip, tc.cidr); (err == nil) != tc.ok {
+			t.Errorf("ipv4InSubnet(%q, %q) = %v, want ok=%v", tc.ip, tc.cidr, err, tc.ok)
+		}
+	}
+}
+
+// A guest answer that cannot be read (timeout, oversize, error) confirms
+// nothing: the address is not used.
+func TestConfirmVMGuestIPv4_UnboundedGuestConfirmsNothing(t *testing.T) {
+	orig := vmGuestAddrs
+	t.Cleanup(func() { vmGuestAddrs = orig })
+	for _, err := range []error{errors.New("no answer within 5s, command stopped"), errors.New("output over 1048576 bytes, command stopped")} {
+		vmGuestAddrs = func(string) (string, error) {
+			return `[{"address":"aa:bb","addr_info":[{"family":"inet","local":"10.0.0.5"}]}]`, err
+		}
+		if confirmVMGuestIPv4("vm", "aa:bb", "10.0.0.5") {
+			t.Errorf("a failed guest query (%v) confirmed the address", err)
+		}
+	}
+}

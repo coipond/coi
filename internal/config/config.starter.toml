@@ -15,6 +15,7 @@
 # settings that are unset by default (e.g. model) they are examples.
 
 [container]
+# backend = "container"          # container | vm — Incus instance kind (vm = Incus VM, needs KVM)
 # image = "coi-default"          # base image to launch (built by `coi build`)
 # persistent = false             # reuse the container across sessions (keeps installed tools/state)
 # delete_protection = false      # keep launched containers against kill/shutdown/clean/delete

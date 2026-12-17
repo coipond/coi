@@ -4,6 +4,11 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
+
+	"github.com/coipond/coi/internal/instance"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Merge merges another config into this one (other takes precedence).
@@ -69,6 +74,64 @@ func (c *Config) Merge(other *Config) {
 	mergeDetectionInto(&c.Detection, &other.Detection)
 
 	expandConfigPaths(c)
+}
+
+// containerOnlyLimitKeys are the TOML key paths (under [limits]) of the limits a
+// VM does not have: the CPU allowance and priority, the memory enforce mode and
+// swap, and the process cap.
+var containerOnlyLimitKeys = [][]string{
+	{"limits", "cpu", "allowance"},
+	{"limits", "cpu", "priority"},
+	{"limits", "memory", "enforce"},
+	{"limits", "memory", "swap"},
+	{"limits", "runtime", "max_processes"},
+}
+
+// recordFileSetLimits notes which container-only limits the config file just
+// decoded (md) set explicitly.
+func (c *Config) recordFileSetLimits(md toml.MetaData) {
+	for _, k := range containerOnlyLimitKeys {
+		if md.IsDefined(k...) {
+			if c.fileSetLimits == nil {
+				c.fileSetLimits = map[string]bool{}
+			}
+			c.fileSetLimits[strings.Join(k, ".")] = true
+		}
+	}
+}
+
+// resetShippedLimitsForVM unsets the shipped container-only limit defaults
+// when the backend is "vm" (see resetShippedContainerOnlyLimits). A no-op for
+// a container.
+func (c *Config) resetShippedLimitsForVM() {
+	if c.Container.Backend == string(instance.KindVM) {
+		c.resetShippedContainerOnlyLimits()
+	}
+}
+
+// resetShippedContainerOnlyLimits unsets the container-only limits that still
+// hold the shipped defaults. A limit a config file set (even to the default's
+// value) stays, so a VM session refuses it by name instead of dropping it
+// (max_processes = 0 means unlimited, so no limits.processes is written).
+func (c *Config) resetShippedContainerOnlyLimits() {
+	l := &c.Limits
+	set := func(k string) bool { return c.fileSetLimits[k] }
+	if !set("limits.cpu.allowance") {
+		l.CPU.Allowance = ""
+	}
+	if !set("limits.cpu.priority") {
+		l.CPU.Priority = 0
+	}
+	if !set("limits.memory.enforce") {
+		l.Memory.Enforce = ""
+	}
+	if !set("limits.memory.swap") {
+		l.Memory.Swap = ""
+	}
+	if !set("limits.runtime.max_processes") {
+		zero := 0
+		l.Runtime.MaxProcesses = &zero
+	}
 }
 
 // mergeLimits merges limit configurations (other takes precedence)
@@ -334,6 +397,10 @@ func (c *Config) ApplyProfile(name string) error {
 	}
 
 	// Apply struct sections
+	// A VM has no container-only limits: unset those still holding the shipped
+	// defaults before the profile's own [limits] apply (a profile merge is
+	// additive, so they could not be removed afterwards).
+	c.resetShippedLimitsForVM()
 	if profile.Limits != nil {
 		mergeLimits(&c.Limits, profile.Limits)
 	}
@@ -515,6 +582,7 @@ func mergeContainerInto(dst *ContainerConfig, src *ContainerConfig) {
 	if src == nil {
 		return
 	}
+	mergeScalar(&dst.Backend, src.Backend)
 	mergeScalar(&dst.Image, src.Image)
 	mergePtr(&dst.Persistent, src.Persistent)
 	mergeScalar(&dst.ShutdownTimeout, src.ShutdownTimeout)

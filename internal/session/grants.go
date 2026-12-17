@@ -254,7 +254,9 @@ func buildGrants(st *setupState) *Grants {
 		g.Sockets = attachedSockets(applied.Sockets, st.forwardedSockets)
 		// DockerUnavailable stays info's, which already follows the applied
 		// nesting (dockerUnavailable), so the context file can't disagree.
-		g.DockerConfigDiffers = g.DockerUnavailable != !hardeningPolicyFrom(&opts).DockerEnabled()
+		// A VM has no container Docker keys to differ from (see dockerUnavailable).
+		isVM := opts.Instance != nil && !opts.Instance.UsesContainerKeys()
+		g.DockerConfigDiffers = !isVM && g.DockerUnavailable != !hardeningPolicyFrom(&opts).DockerEnabled()
 		if g.DockerConfigDiffers {
 			g.DockerSource = dockerSource(st.result.Manager, applied)
 			g.DockerNotReconciled = opts.ContainerName != ""

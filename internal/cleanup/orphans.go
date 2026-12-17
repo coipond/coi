@@ -44,7 +44,7 @@ func DetectOrphanedVeths() ([]string, error) {
 
 	var candidates []string
 	for _, name := range recorded {
-		if !strings.HasPrefix(name, "veth") {
+		if !isIncusHostNIC(name) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(netClassDir, name)); err != nil {
@@ -73,6 +73,14 @@ func DetectOrphanedVeths() ([]string, error) {
 		}
 	}
 	return orphaned, nil
+}
+
+// isIncusHostNIC reports whether name is one Incus gives an instance's
+// host-side NIC: "veth…" for a container, "tap…" for a VM (the per-kind name
+// predicate; coi recorded the name from volatile.<dev>.host_name, so the name
+// tells the kind). Any other recorded name is never reported.
+func isIncusHostNIC(name string) bool {
+	return strings.HasPrefix(name, "veth") || strings.HasPrefix(name, "tap")
 }
 
 // DetectOrphanedNftRules finds container IPs in the ip coi forward chain
@@ -164,7 +172,10 @@ func instanceHostVeths() (map[string]bool, error) {
 	}
 
 	var instances []struct {
-		State struct {
+		// A VM's NICs are in state.network only while it runs, but Incus keeps
+		// the host-side name of every NIC in volatile.<dev>.host_name.
+		ExpandedConfig map[string]string `json:"expanded_config"`
+		State          struct {
 			Network map[string]struct {
 				HostName string `json:"host_name"`
 			} `json:"network"`
@@ -179,6 +190,11 @@ func instanceHostVeths() (map[string]bool, error) {
 		for _, nic := range inst.State.Network {
 			if nic.HostName != "" {
 				veths[nic.HostName] = true
+			}
+		}
+		for key, v := range inst.ExpandedConfig {
+			if strings.HasPrefix(key, "volatile.") && strings.HasSuffix(key, ".host_name") && v != "" {
+				veths[v] = true
 			}
 		}
 	}

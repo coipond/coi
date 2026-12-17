@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -20,6 +22,7 @@ func TestApplyIPv6BlockRule_Integration(t *testing.T) {
 
 	containerName := "coi-ipv6-block-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -80,6 +83,7 @@ func TestSetupRestrictedInstallsIPv6Block_Integration(t *testing.T) {
 
 	containerName := "coi-ipv6-restricted-e2e"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -130,6 +134,7 @@ func TestIPv6BlockBlocksTraffic_Integration(t *testing.T) {
 
 	containerName := "coi-ipv6-traffic-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)

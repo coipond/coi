@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // runTimezoneOp runs timezoneOp's command in bash with /etc and
@@ -80,7 +82,7 @@ func TestReportTimezone(t *testing.T) {
 // The timezone phase makes no incus call of its own: it queues its op for
 // the context-files exec.
 func TestPhaseConfigureTimezone_Deferred(t *testing.T) {
-	st := &setupState{opts: SetupOptions{Timezone: "Europe/Warsaw"}, result: &SetupResult{}}
+	st := &setupState{opts: SetupOptions{Instance: instance.Container(), Timezone: "Europe/Warsaw"}, result: &SetupResult{}}
 	if _, err := st.phaseConfigureTimezone(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +123,7 @@ func TestConfigureTimezoneAndMiseTrust_OneExec(t *testing.T) {
 
 // The shell path queues mise trust for the context-files exec too.
 func TestPhaseMountsAndContextPath_DefersMiseTrust(t *testing.T) {
-	st := &setupState{opts: SetupOptions{Logger: func(string) {}}, result: &SetupResult{ContainerWorkspacePath: "/workspace"}}
+	st := &setupState{opts: SetupOptions{Instance: instance.Container(), Logger: func(string) {}}, result: &SetupResult{ContainerWorkspacePath: "/workspace"}}
 	if _, err := st.phaseMountsAndContextPath(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -236,6 +237,12 @@ func RemoveImmutable(containerName string, logger func(string)) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
+		// A FIFO, socket or device node never got the bit: the set refuses it
+		// (so the manifest saved before the set can name one). Nothing to clear,
+		// and it must not hold the manifest back; it is not opened here.
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			continue
+		}
 
 		if info.IsDir() {
 			err = clearImmutableRecursive(hostPath)
@@ -307,9 +314,48 @@ func immutableContainerExists(name string) bool {
 	return err == nil && exists
 }
 
-// setImmutable sets FS_IMMUTABLE_FL on a single file or directory.
+// openForFlags opens path for the flag ioctls without ever blocking or
+// following a symlink: O_NONBLOCK keeps a FIFO from stalling the open, and
+// O_NOFOLLOW refuses a symlink swapped in after an earlier Lstat. The opened
+// object is checked with fstat, so only a regular file or a directory goes on
+// to the ioctl.
+func openForFlags(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() && !info.IsDir() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is a %s, not a regular file or a directory", path, fileTypeName(info.Mode()))
+	}
+	return f, nil
+}
+
+// fileTypeName names the type of a file mode for an error message.
+func fileTypeName(m os.FileMode) string {
+	switch {
+	case m&os.ModeNamedPipe != 0:
+		return "named pipe (FIFO)"
+	case m&os.ModeSocket != 0:
+		return "socket"
+	case m&os.ModeCharDevice != 0:
+		return "character device"
+	case m&os.ModeDevice != 0:
+		return "block device"
+	case m&os.ModeSymlink != 0:
+		return "symlink"
+	}
+	return "special file (" + m.Type().String() + ")"
+}
+
+// setImmutable sets FS_IMMUTABLE_FL on a single regular file or directory.
 func setImmutable(path string) error {
-	f, err := os.Open(path)
+	f, err := openForFlags(path)
 	if err != nil {
 		return err
 	}
@@ -328,9 +374,9 @@ func setImmutable(path string) error {
 	return nil
 }
 
-// clearImmutable clears FS_IMMUTABLE_FL from a single file or directory.
+// clearImmutable clears FS_IMMUTABLE_FL from a single regular file or directory.
 func clearImmutable(path string) error {
-	f, err := os.Open(path)
+	f, err := openForFlags(path)
 	if err != nil {
 		return err
 	}
@@ -364,10 +410,15 @@ func setImmutableRecursive(dirPath string) error {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
-		if info.IsDir() {
+		switch {
+		case info.IsDir():
 			dirs = append(dirs, path)
-		} else {
+		case info.Mode().IsRegular():
 			files = append(files, path)
+		default:
+			// A FIFO, socket or device node (a guest can plant one) cannot
+			// be protected and must not be opened: fail, never skip.
+			return fmt.Errorf("%s is a %s, not a regular file or a directory", path, fileTypeName(info.Mode()))
 		}
 		return nil
 	})
@@ -419,6 +470,9 @@ func clearImmutableRecursive(dirPath string) error {
 			if err := clearImmutableRecursive(entryPath); err != nil {
 				return err
 			}
+		} else if !info.Mode().IsRegular() {
+			// setImmutableRecursive refuses these, so none ever got the bit.
+			continue
 		} else {
 			if err := clearImmutable(entryPath); err != nil {
 				return err

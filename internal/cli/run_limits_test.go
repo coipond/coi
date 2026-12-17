@@ -41,6 +41,7 @@ case "$*" in
   *"list "*"--columns=ns"*) [ -n "` + status + `" ] && echo "` + name + `,` + status + `" ;;
   *"list "*"--columns=n"*) [ -n "` + status + `" ] && echo "` + name + `" ;;
   *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
+  *"query /1.0/instances/"*"?project="*) echo '{"type":"'${FAKE_INSTANCE_TYPE:-container}'"}' ;;
 esac
 exit 0
 `

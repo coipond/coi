@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -20,6 +22,7 @@ import (
 func cleanupTestContainer(t *testing.T, containerName string) {
 	t.Helper()
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Get container IP for firewall rule cleanup
 	containerIP, _ := network.GetContainerIPFast(containerName)
@@ -67,6 +70,7 @@ func TestEndToEndCleanupWithOpenMode(t *testing.T) {
 	// Create a test container
 	containerName := "coi-e2e-cleanup-open"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Register cleanup to run even if test fails
 	t.Cleanup(func() {
@@ -201,6 +205,7 @@ func TestEndToEndCleanupWithRestrictedMode(t *testing.T) {
 	// Create a test container
 	containerName := "coi-e2e-cleanup-restricted"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	// Register cleanup to run even if test fails
 	t.Cleanup(func() {
@@ -338,6 +343,8 @@ func TestEndToEndCleanupMultipleContainers(t *testing.T) {
 		t.Logf("=== Testing container %d: %s ===", i, containerName)
 
 		mgr := container.NewManager(containerName)
+
+		mgr.Instance = instance.Container()
 
 		// Clean up any existing container
 		if exists, _ := mgr.Exists(); exists {

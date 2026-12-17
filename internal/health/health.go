@@ -8,6 +8,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/image"
 )
 
 // CheckStatus represents the status of a health check
@@ -67,13 +68,34 @@ func RunAllChecks(cfg *config.Config, verbose bool) *HealthResult {
 	checks["timezone"] = CheckTimezone()
 
 	// Critical checks
-	checks["incus"] = CheckIncus()
+	instType, typeErr := cfg.InstanceType()
+	if typeErr != nil {
+		checks["incus"] = HealthCheck{Name: "incus", Status: StatusFailed, Message: typeErr.Error()}
+	} else {
+		checks["incus"] = CheckIncus(instType)
+	}
 	checks["permissions"] = CheckPermissions()
-	checks["image"] = CheckImage(cfg.Container.Image)
-	checks["image_age"] = CheckImageAge(cfg.Container.Image)
+	// The image a session of the configured backend would launch: coi-default
+	// for a container, coi-default-vm for a VM (image.ResolveLaunchImage, the
+	// one the launch and `coi build` use).
+	launchImage, imageErr := image.ResolveLaunchImage(cfg)
+	if imageErr != nil {
+		checks["image"] = HealthCheck{Name: "image", Status: StatusFailed, Message: imageErr.Error()}
+		checks["image_age"] = HealthCheck{Name: "image_age", Status: StatusFailed, Message: imageErr.Error()}
+	} else {
+		checks["image"] = CheckImage(launchImage)
+		checks["image_age"] = CheckImageAge(launchImage)
+	}
 	checks["privileged_profile"] = CheckPrivilegedProfile()
 	checks["security_posture"] = CheckSecurityPosture()
 	checks["immutable_capability"] = CheckImmutableCapability()
+
+	// VM host requirements: only for [container] backend = "vm".
+	if cfg.Container.Backend == "vm" {
+		for name, c := range CheckVMHost() {
+			checks[name] = c
+		}
+	}
 
 	// Networking checks
 	checks["network_bridge"] = CheckNetworkBridge()
@@ -113,16 +135,24 @@ func RunAllChecks(cfg *config.Config, verbose bool) *HealthResult {
 		ReduceKernelSurfaceStrict: cfg.Security.IsReduceKernelSurfaceStrictEnabled(),
 		NoSudo:                    !cfg.Security.IsPasswordlessSudoEnabled(),
 	}
-	checks["container_connectivity"] = CheckContainerConnectivity(cfg.Container.Image, probePolicy)
-	checks["network_restriction"] = CheckNetworkRestriction(cfg.Container.Image, probePolicy)
+	// The four probes launch a container. With backend = "vm" that says nothing
+	// about a VM session, so none is run and none reports OK (see vmProbeNotRun).
+	if cfg.Container.Backend == "vm" {
+		for _, name := range containerProbeChecks {
+			checks[name] = vmProbeNotRun(name)
+		}
+	} else {
+		checks["container_connectivity"] = CheckContainerConnectivity(cfg.Container.Image, probePolicy)
+		checks["network_restriction"] = CheckNetworkRestriction(cfg.Container.Image, probePolicy)
 
-	// Runtime isolation proof: verify secret_paths masking actually hides a
-	// planted decoy secret from inside a container (not just that config parses).
-	checks["secret_masking"] = CheckSecretMasking(cfg.Container.Image, probePolicy)
+		// Runtime isolation proof: verify secret_paths masking actually hides a
+		// planted decoy secret from inside a container (not just that config parses).
+		checks["secret_masking"] = CheckSecretMasking(cfg.Container.Image, probePolicy)
 
-	// Runtime isolation proof: verify host home/credentials are not reachable
-	// inside the container (Coi's "credentials never exposed" guarantee).
-	checks["host_credential_isolation"] = CheckHostCredentialIsolation(cfg.Container.Image, probePolicy)
+		// Runtime isolation proof: verify host home/credentials are not reachable
+		// inside the container (Coi's "credentials never exposed" guarantee).
+		checks["host_credential_isolation"] = CheckHostCredentialIsolation(cfg.Container.Image, probePolicy)
+	}
 
 	// NFT monitoring checks (only if enabled in config)
 	if config.BoolVal(cfg.Monitoring.NFT.Enabled) {

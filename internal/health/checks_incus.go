@@ -12,11 +12,13 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/tool"
 )
 
-// CheckIncus verifies that Incus is available and running
-func CheckIncus() HealthCheck {
+// CheckIncus verifies that Incus is available and running, and that its version
+// meets the minimum of the instance kind: 6.1 for a container, 7.7 for a VM.
+func CheckIncus(t instance.Type) HealthCheck {
 	// Check if incus binary exists
 	if _, err := exec.LookPath("incus"); err != nil {
 		return HealthCheck{
@@ -38,36 +40,62 @@ func CheckIncus() HealthCheck {
 	// Get Incus version
 	versionOutput, err := container.IncusOutput("version")
 	if err != nil {
-		return HealthCheck{
-			Name:    "incus",
-			Status:  StatusOK,
-			Message: "Running (version unknown)",
-		}
+		return incusVersionUnknown(t, err)
 	}
 
-	return evaluateIncusVersion(versionOutput)
+	return evaluateIncusVersion(versionOutput, t)
+}
+
+// incusVersionUnknown is the result when the server version cannot be read. A
+// container passes with a note (as `coi shell` does); a VM fails, because the
+// VM minimum is the version the backend was verified on and an unreadable
+// version proves nothing.
+func incusVersionUnknown(t instance.Type, why error) HealthCheck {
+	if t.Kind() == instance.KindVM {
+		return HealthCheck{
+			Name:    "incus",
+			Status:  StatusFailed,
+			Message: fmt.Sprintf("Cannot read the Incus server version (%v); a VM ([container] backend = \"vm\") needs Incus >= %d.%d", why, container.MinIncusVersionVMMajor, container.MinIncusVersionVMMinor),
+		}
+	}
+	return HealthCheck{
+		Name:    "incus",
+		Status:  StatusOK,
+		Message: "Running (version unknown)",
+	}
 }
 
 // evaluateIncusVersion evaluates the raw `incus version` output and returns
 // the appropriate health check result, including minimum version validation.
-func evaluateIncusVersion(versionOutput string) HealthCheck {
+func evaluateIncusVersion(versionOutput string, t instance.Type) HealthCheck {
 	versionStr, err := container.ExtractServerVersion(versionOutput)
 	if err != nil {
-		return HealthCheck{
-			Name:    "incus",
-			Status:  StatusOK,
-			Message: "Running (version unknown)",
-		}
+		return incusVersionUnknown(t, err)
 	}
 
 	v, err := container.ParseIncusVersion(versionStr)
 	if err != nil {
+		if t.Kind() == instance.KindVM {
+			return incusVersionUnknown(t, err)
+		}
 		return HealthCheck{
 			Name:    "incus",
 			Status:  StatusOK,
 			Message: fmt.Sprintf("Running (version %s)", versionStr),
 			Details: map[string]interface{}{
 				"version": versionStr,
+			},
+		}
+	}
+
+	if t.Kind() == instance.KindVM && !container.MeetsMinimumVersionFor(v, t) {
+		return HealthCheck{
+			Name:    "incus",
+			Status:  StatusFailed,
+			Message: container.FormatMinVersionErrorVM(v),
+			Details: map[string]interface{}{
+				"version": versionStr,
+				"minimum": fmt.Sprintf("%d.%d", container.MinIncusVersionVMMajor, container.MinIncusVersionVMMinor),
 			},
 		}
 	}

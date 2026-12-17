@@ -7,6 +7,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -98,7 +99,7 @@ func TestCoiImageBuildOptions(t *testing.T) {
 	b := &config.BuildConfig{}
 	b.Compression = "none"
 	b.Agents = []string{"claude"}
-	opts := coiImageBuildOptions(b, true, "fast", nil)
+	opts := coiImageBuildOptions(b, true, "fast", instance.Container(), nil)
 	if opts.Compression != "none" || opts.StoragePool != "fast" || !opts.Force ||
 		opts.ImageType != "coi" || opts.AliasName != image.CoiAlias || opts.BaseImage != image.BaseImage ||
 		len(opts.Agents) != 1 {
@@ -106,7 +107,7 @@ func TestCoiImageBuildOptions(t *testing.T) {
 	}
 
 	b.Base = "images:ubuntu/24.04/cloud"
-	if got := coiImageBuildOptions(b, false, "", nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
+	if got := coiImageBuildOptions(b, false, "", instance.Container(), nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
 		t.Errorf("base override not applied: %q", got)
 	}
 }

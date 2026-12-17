@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // TestSetTmpfsSize verifies that SetTmpfsSize correctly configures the /tmp
@@ -27,6 +29,7 @@ func TestSetTmpfsSize(t *testing.T) {
 
 	containerName := "coi-test-tmpfs-size"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -103,6 +106,7 @@ func TestTmpDefaultUsesDisk(t *testing.T) {
 
 	containerName := "coi-test-tmp-disk-default"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

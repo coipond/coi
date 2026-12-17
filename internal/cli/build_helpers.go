@@ -11,6 +11,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // resolveBuildScript returns the path to the build script to use.
@@ -62,54 +63,66 @@ func resolveBuildScript(build *config.BuildConfig) (string, func(), error) {
 	return "", noop, fmt.Errorf("no build script or commands configured")
 }
 
-// ResolveImageName returns the effective image name using: config
-// container.image (globally, per project, or per profile) > CoiAlias.
-func ResolveImageName(cfg *config.Config) string {
-	if cfg.Container.Image != "" {
-		return cfg.Container.Image
-	}
-	return image.CoiAlias
-}
-
 // AutoBuildIfNeeded checks if the image is missing. When stdin is an
 // interactive terminal it prompts the user to build the image on the spot;
 // otherwise it returns an actionable error with build instructions.
 func AutoBuildIfNeeded(cfg *config.Config, imageName string) error {
-	exists, err := container.ImageExists(imageName)
+	instType, err := cfg.InstanceType()
+	if err != nil {
+		return err
+	}
+	// imageName is the configured name; the image is stored (and checked) under
+	// the instance kind's alias, the one the build uses.
+	stored := instType.ImageAlias(imageName)
+	exists, err := container.ImageExists(stored)
 	if err != nil {
 		return fmt.Errorf("failed to check image: %w", err)
 	}
 	if exists {
-		return nil
+		return container.CheckImageKind(stored, instType)
 	}
 
-	if !stdinIsTerminal() {
-		return imageNotFoundError(imageName)
+	// The names are the stored ones: the image that is missing, which for a VM
+	// is coi-default-vm, not the configured coi-default.
+	if !stdinIsTerminal() || !imageBuildable(instType, imageName) {
+		return imageNotFoundError(stored, imageName, instType)
 	}
 
-	if !promptYesNo(fmt.Sprintf("Image '%s' not found. Build it now? (~5 min) [y/N]: ", imageName)) {
-		return imageNotFoundError(imageName)
+	if !promptYesNo(fmt.Sprintf("Image '%s' not found. Build it now? (~5 min) [y/N]: ", stored)) {
+		return imageNotFoundError(stored, imageName, instType)
 	}
 
 	return runInlineBuild(cfg, imageName)
 }
 
-// imageNotFoundError returns the standard actionable error for a missing image.
-func imageNotFoundError(imageName string) error {
-	if imageName == image.CoiAlias {
-		return fmt.Errorf("image '%s' not found — run 'coi build' first", imageName)
+// imageBuildable reports whether coi can build the missing image for the
+// instance kind: any image for a container, only the coi image for a VM (the
+// builder refuses a custom image or a non-ubuntu base for a VM).
+func imageBuildable(t instance.Type, configured string) bool {
+	return t.Kind() != instance.KindVM || configured == image.CoiAlias
+}
+
+// imageNotFoundError returns the standard actionable error for a missing
+// image. stored is the alias that is missing (coi-default-vm for a VM) and
+// configured the name from [container] image.
+func imageNotFoundError(stored, configured string, t instance.Type) error {
+	switch {
+	case !imageBuildable(t, configured):
+		return fmt.Errorf("image '%s' not found — coi cannot build a custom image for [container] backend = \"vm\" (only %s, built with 'coi build'); create it in Incus or use a container backend", stored, t.ImageAlias(image.CoiAlias))
+	case configured == image.CoiAlias:
+		return fmt.Errorf("image '%s' not found — run 'coi build' first", stored)
 	}
-	return fmt.Errorf("image '%s' not found — run 'coi build --profile <profile>' first", imageName)
+	return fmt.Errorf("image '%s' not found — run 'coi build --profile <profile>' first", stored)
 }
 
 // stdinIsTerminal reports whether os.Stdin is connected to a real terminal.
-func stdinIsTerminal() bool {
-	return container.StdinIsTerminal()
-}
+// A variable so tests can stand in for a terminal.
+var stdinIsTerminal = container.StdinIsTerminal
 
 // promptYesNo prints prompt and reads a single line from stdin.
-// Returns true only if the user types "y" or "Y".
-func promptYesNo(prompt string) bool {
+// Returns true only if the user types "y" or "Y". A variable so tests can
+// answer it.
+var promptYesNo = func(prompt string) bool {
 	fmt.Fprint(os.Stderr, prompt)
 	scanner := bufio.NewScanner(os.Stdin)
 	if !scanner.Scan() {
@@ -125,6 +138,10 @@ func promptYesNo(prompt string) bool {
 // runInlineBuild builds imageName using the same logic as `coi build`,
 // driven by the already-resolved config (profile already applied).
 func runInlineBuild(cfg *config.Config, imageName string) error {
+	instType, err := cfg.InstanceType()
+	if err != nil {
+		return err
+	}
 	buildPool := cfg.Container.StoragePool
 	if err := container.ValidateStoragePool(buildPool); err != nil {
 		return err
@@ -152,6 +169,7 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 			StoragePool: buildPool,
 			Agents:      cfg.Container.Build.Agents,
 			CloudInit:   cfg.Container.Build.IsCloudInitEnabled(),
+			Instance:    instType,
 			Logger:      stderrLogFn,
 		}
 		fmt.Fprintf(os.Stderr, "Building image '%s'...\n", imageName)
@@ -164,7 +182,7 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 			return nil
 		}
 		fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", imageName)
-		recordBuildAndPrune(cfg, imageName, coiBaseImage)
+		recordBuildAndPrune(cfg, instType.ImageAlias(imageName), coiBaseImage)
 		return nil
 	}
 
@@ -192,6 +210,7 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 		BuildScript: scriptPath,
 		Force:       false,
 		StoragePool: buildPool,
+		Instance:    instType,
 		Logger:      stderrLogFn,
 	}
 
@@ -205,7 +224,7 @@ func runInlineBuild(cfg *config.Config, imageName string) error {
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", imageName)
-	recordBuildAndPrune(cfg, imageName, baseImage)
+	recordBuildAndPrune(cfg, instType.ImageAlias(imageName), baseImage)
 	return nil
 }
 

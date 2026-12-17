@@ -13,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -765,6 +766,12 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	// returns the effective list to drive logging + the immutable pass over the same
 	// set. The immutable pass runs even with warnings, so it is gated on the
 	// returned list rather than the error.
+	if a.cfg.Container.Backend == string(instance.KindVM) {
+		// A VM mounts no protect devices: the host immutable bit alone, and a
+		// failure to set it is an error (session.VMHostProtection).
+		_, _, vmErr := session.VMHostProtection(absWorkspace, protectedPaths, &a.cfg.Security, nestedScan, config.BoolVal(a.cfg.Git.WritableHooks), a.cfg.Security.IsHostImmutableEnabled(), containerName, stderrLogFn)
+		return vmErr
+	}
 	effectivePaths, err := session.SetupSecurityMounts(mgr, absWorkspace, containerWorkspacePath, protectedPaths, useShift, &a.cfg.Security, nestedScan, config.BoolVal(a.cfg.Git.WritableHooks))
 	if errors.Is(err, session.ErrProtectFailed) {
 		return err
@@ -855,14 +862,27 @@ type networkTeardown interface {
 	Teardown(ctx context.Context, containerName string) error
 }
 
+// openSkipsNetworkManager reports whether the open-mode short-circuit of
+// applyNetworkIsolation applies: a container in open mode only. A VM goes
+// through the network manager in every mode.
+func openSkipsNetworkManager(mode config.NetworkMode, vm bool) bool {
+	return (mode == "" || mode == config.NetworkModeOpen) && !vm
+}
+
 // applyNetworkIsolation installs firewall rules for the container when
 // network.mode is set to something other than "open" in config, or in open
 // mode the metadata reject under block_metadata_endpoint, and records the
 // applied policy in the container's audit log.
 // Returns what the caller must Teardown before container deletion, or nil.
-func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (networkTeardown, error) {
+//
+// A VM in open mode does not take the short-circuit below: every VM launch
+// installs the boot block (network.BootBlockRequired), and only the network
+// manager's open-mode setup lifts it again. Skipping it would leave the guest
+// without any network for the whole run.
+func (a *App) applyNetworkIsolation(ctx context.Context, containerName string, vm bool) (networkTeardown, error) {
 	networkConfig := a.cfg.Network
-	if networkConfig.Mode == "" || networkConfig.Mode == config.NetworkModeOpen {
+	open := networkConfig.Mode == "" || networkConfig.Mode == config.NetworkModeOpen
+	if openSkipsNetworkManager(networkConfig.Mode, vm) {
 		if err := network.ClearRuntimeHostPorts(containerName); err != nil {
 			return nil, err
 		}
@@ -888,10 +908,12 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		}
 		return block, nil
 	}
-	if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(containerName); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
+	if !open {
+		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(containerName); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
+		} else if changed {
+			fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
+		}
 	}
 	nm := network.NewManager(&networkConfig, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, containerName); err != nil {

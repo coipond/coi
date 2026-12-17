@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // TestMiseTools_AvailableInImage verifies that mise-managed tools (python3, pnpm,
@@ -25,6 +27,7 @@ func TestMiseTools_AvailableInImage(t *testing.T) {
 
 	containerName := "coi-test-mise-tools"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

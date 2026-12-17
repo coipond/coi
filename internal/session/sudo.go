@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // codeSudoersPath is the image's NOPASSWD rule for the code user
@@ -74,6 +75,16 @@ func dockerSudoRemedy(containerName string, explicit bool) string {
 // not clear one an Incus profile sets.
 func stoppedDockerSudoRemedy(containerName string) string {
 	return fmt.Sprintf("turn the listed keys off on it (incus config set %s <key>=false, or 1024 for ip_unprivileged_port_start) or in the Incus profile that sets them, or launch without --container", containerName)
+}
+
+// refuseDockerWithoutSudoFor is refuseDockerWithoutSudo for an instance kind:
+// a VM has no container Docker keys to read (its Docker runs on the guest's own
+// kernel), so there is nothing to check.
+func refuseDockerWithoutSudoFor(t instance.Type, containerName string, p container.HardeningPolicy, remedy string) error {
+	if t != nil && !t.UsesContainerKeys() {
+		return nil
+	}
+	return refuseDockerWithoutSudo(containerName, p, remedy)
 }
 
 // refuseDockerWithoutSudo fails a no-sudo session that would use a container

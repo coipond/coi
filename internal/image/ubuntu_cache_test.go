@@ -41,6 +41,20 @@ func TestPlanUbuntuCachePrune(t *testing.T) {
 			inUse:  map[string]bool{"a": true},
 		},
 		{
+			name:   "superseded VM cache goes whole",
+			images: []cachedImage{{Fingerprint: "a", Aliases: []string{"coi-ubuntu-24.04-vm"}}},
+			want:   ubuntuCachePrune{Images: []string{"coi-ubuntu-24.04-vm"}},
+		},
+		{
+			name:   "kept version keeps its VM cache",
+			images: []cachedImage{{Fingerprint: "a", Aliases: []string{"coi-ubuntu-26.04-vm"}}},
+		},
+		{
+			name:   "VM cache an instance uses is left alone",
+			images: []cachedImage{{Fingerprint: "a", Aliases: []string{"coi-ubuntu-24.04-vm"}}},
+			inUse:  map[string]bool{"a": true},
+		},
+		{
 			name: "aliases coi does not cache are ignored",
 			images: []cachedImage{
 				{Fingerprint: "a", Aliases: []string{"coi-default"}},

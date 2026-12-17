@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/policyaudit"
 )
@@ -103,6 +105,7 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	ws := t.TempDir()
 	st := &setupState{
 		opts: SetupOptions{
+			Instance:          instance.Container(),
 			WorkspacePath:     ws,
 			Logger:            func(string) {},
 			MountConfig:       &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
@@ -245,7 +248,7 @@ func TestApplySessionSecurity_RecordsProtectedPaths(t *testing.T) {
 	if err := os.Symlink("elsewhere", filepath.Join(common, "config")); err != nil {
 		t.Fatal(err)
 	}
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(string) {}}
 	opts.Security.ProtectedPaths = []string{".vscode", ".idea"}
 
 	if _, _, err := applySessionSecurity(&sessionMountRecorder{}, opts, "/workspace", false, &GitWorktreeLayout{CommonDir: common}, false, "c1", NestedGitScan{}); err != nil {

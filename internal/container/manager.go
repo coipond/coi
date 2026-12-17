@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/timing"
 	"gopkg.in/yaml.v3"
 )
@@ -42,12 +43,21 @@ type Manager struct {
 	// is set before preStart runs, so preStart sets the same keys separately
 	// only when it is false.
 	PreBootApplied bool
+	// Instance is the kind of instance the Launch methods create. NewManager
+	// sets the container kind (what every caller created before VM mode);
+	// the session pipelines overwrite it from [container] backend. A Manager
+	// built as a bare literal has none, and Launch then fails.
+	Instance instance.Type
 }
 
 // initOptions is what the Launch methods set at init.
 func (m *Manager) initOptions() initOptions {
 	return initOptions{config: m.InitConfig, preBoot: m.PreBootArgs, preBootApplied: &m.PreBootApplied}
 }
+
+// errNoInstanceType is returned by the Launch methods of a Manager whose
+// Instance was never set.
+var errNoInstanceType = errors.New("container manager has no instance type set")
 
 // ExitError represents a command that ran but exited with non-zero status
 type ExitError struct {
@@ -67,11 +77,12 @@ func (e *ExitError) Error() string {
 // Unwrap returns the underlying error.
 func (e *ExitError) Unwrap() error { return e.Err }
 
-// NewManager creates a new container manager
+// NewManager creates a manager with no instance type. Only the Launch methods
+// need one; a caller that launches sets Instance explicitly (from [container] backend
+// type), and a Launch without it fails with errNoInstanceType rather than
+// quietly creating a container.
 func NewManager(containerName string) *Manager {
-	return &Manager{
-		ContainerName: containerName,
-	}
+	return &Manager{ContainerName: containerName}
 }
 
 // Launch creates a new container from an image on the given storage pool.
@@ -85,21 +96,30 @@ func (m *Manager) Launch(image string, ephemeral bool, pool string) error {
 // before first boot, so callers with config in scope (e.g. `coi container
 // launch`) can honor [container] docker / [security] reduce_kernel_surface.
 func (m *Manager) LaunchWithPolicy(image string, ephemeral bool, pool string, policy HardeningPolicy) error {
-	return launchContainer(image, m.ContainerName, pool, ephemeral, nil, policy, m.initOptions())
+	if m.Instance == nil {
+		return errNoInstanceType
+	}
+	return launchContainer(m.Instance, image, m.ContainerName, pool, ephemeral, nil, policy, m.initOptions())
 }
 
 // LaunchWithPreStart launches the container, running preStart after init/config
 // but before start (for start-time-only settings like raw.idmap; see #530).
 // Applies the default hardening policy; use LaunchWithPreStartPolicy to honor config.
 func (m *Manager) LaunchWithPreStart(image string, ephemeral bool, pool string, preStart func() error) error {
-	return LaunchContainerWithPreStart(image, m.ContainerName, pool, ephemeral, preStart)
+	if m.Instance == nil {
+		return errNoInstanceType
+	}
+	return launchContainer(m.Instance, image, m.ContainerName, pool, ephemeral, preStart, DefaultHardeningPolicy(), initOptions{})
 }
 
 // LaunchWithPreStartPolicy is LaunchWithPreStart with an explicit kernel-surface
 // policy applied once before first boot (used by the run pipeline so a hardened
 // config is honored without a second reconcile pass).
 func (m *Manager) LaunchWithPreStartPolicy(image string, ephemeral bool, pool string, preStart func() error, policy HardeningPolicy) error {
-	return launchContainer(image, m.ContainerName, pool, ephemeral, preStart, policy, m.initOptions())
+	if m.Instance == nil {
+		return errNoInstanceType
+	}
+	return launchContainer(m.Instance, image, m.ContainerName, pool, ephemeral, preStart, policy, m.initOptions())
 }
 
 // Stop stops the container
@@ -148,8 +168,16 @@ func (m *Manager) Start() error {
 	return IncusExec("start", m.ContainerName)
 }
 
+// isVM reports whether the Manager's instance is a VM, whose directory disk
+// devices are virtiofs shares: never idmapped (shift=true), always mapped by
+// the instance's raw.idmap.
+func (m *Manager) isVM() bool {
+	return m.Instance != nil && m.Instance.Kind() == instance.KindVM
+}
+
 // MountDisk adds a disk device to the container
 func (m *Manager) MountDisk(name, source, path string, shift, readonly bool) error {
+	shift = shift && !m.isVM() // shift (idmapped mounts) does not exist for a VM's virtiofs share
 	args := []string{
 		"config", "device", "add", m.ContainerName, name, "disk",
 		fmt.Sprintf("source=%s", source),
@@ -158,12 +186,25 @@ func (m *Manager) MountDisk(name, source, path string, shift, readonly bool) err
 	if shift {
 		args = append(args, "shift=true")
 	}
+	if m.isVM() {
+		args = append(args, vmShareBusKey+"="+vmShareBus)
+	}
 	if readonly {
 		args = append(args, "readonly=true")
 	}
 
 	return incusExecWithCause(args...)
 }
+
+// vmShareBusKey and vmShareBus pin every directory share of a VM to virtiofs.
+// Left unset, Incus falls back to 9p when virtiofsd is missing, a slower share
+// with other ownership and permission semantics than the ones coi's idmap and
+// the host immutable bit are built for; with the bus pinned, a VM whose
+// virtiofsd is missing fails to start instead.
+const (
+	vmShareBusKey = "io.bus"
+	vmShareBus    = "virtiofs"
+)
 
 // DiskMount is one disk device for MountDisks.
 type DiskMount struct {
@@ -215,8 +256,11 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 	}
 	for _, d := range mounts {
 		dev := map[string]string{"type": "disk", "source": d.Source, "path": d.Path}
-		if d.Shift {
+		if d.Shift && !m.isVM() {
 			dev["shift"] = "true"
+		}
+		if m.isVM() {
+			dev[vmShareBusKey] = vmShareBus
 		}
 		if d.Readonly {
 			dev["readonly"] = "true"
@@ -784,6 +828,12 @@ func appendExecOpts(args []string, opts ExecCommandOptions) []string {
 	if opts.User != nil {
 		args = append(args, "--user", fmt.Sprintf("%d", *opts.User))
 		group := opts.User // default to same as user
+		if *opts.User == CodeUID {
+			// The code user's own group: gid 0 is unmapped in a VM's virtiofs
+			// share (writes fail with EIO), so never leave it to the default.
+			gid := CodeGID()
+			group = &gid
+		}
 		if opts.Group != nil {
 			group = opts.Group
 		}
