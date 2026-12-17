@@ -42,6 +42,11 @@ func (m *Manager) teardownOpenContainer(containerName string, nftUsable bool) {
 	_ = m.Teardown(context.Background(), containerName)
 }
 
+// openContainerIP is the lease lookup applyOpenConnectivity waits on.
+// Indirected so a unit test can drive the no-IP branch without waiting out the
+// 30 s the real lookup polls for a lease that never comes.
+var openContainerIP = GetContainerIP
+
 // applyOpenConnectivity applies the open-mode rules of setupForContainer to
 // containerName and reports whether nft was usable and whether a forward
 // rule was put in place (pathOpen). It sets the Manager's cached IP, nft
@@ -57,7 +62,7 @@ func (m *Manager) applyOpenConnectivity(containerName string) (nftUsable, pathOp
 	pathOpen = true
 	// Add ACCEPT rules via nft so traffic flows even when FORWARD policy is DROP
 	if nftUsable {
-		containerIP, err := GetContainerIP(containerName)
+		containerIP, err := openContainerIP(containerName)
 		if err != nil {
 			if blockMetadata {
 				return false, false, metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))

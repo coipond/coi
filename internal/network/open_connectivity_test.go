@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,6 +192,32 @@ func TestEnsureOpenConnectivity_RuleFailureClosesPath(t *testing.T) {
 	}
 	if !warnAbout(warns, "could not add open mode rules") {
 		t.Errorf("the rule failure must be reported, got %q", *warns)
+	}
+	cleanup()
+}
+
+// Without a lease no rule can name the container: nft is usable but nothing
+// was added, so the path is closed and no coi-<ip> script reaches nft.
+func TestEnsureOpenConnectivity_NoIPClosesPath(t *testing.T) {
+	logPath := fakeNftScriptSudo(t, "zzz-no-script-matches-zzz")
+	orig := openContainerIP
+	t.Cleanup(func() { openContainerIP = orig })
+	openContainerIP = func(string) (string, error) {
+		return "", errors.New("timeout waiting for container IP after 30 seconds")
+	}
+	const c = "oc-noip"
+	fakeIncus(t)
+
+	log, warns := collectLog()
+	cleanup, pathOpen := EnsureOpenConnectivity(c, log)
+	if pathOpen {
+		t.Error("no IP: no forward rule names the container")
+	}
+	if !warnAbout(warns, "could not get container IP") {
+		t.Errorf("the missing IP must be reported, got %q", *warns)
+	}
+	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "coi-") {
+		t.Errorf("no open mode rule may be added without an IP, nft scripts:\n%s", b)
 	}
 	cleanup()
 }
