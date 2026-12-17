@@ -14,11 +14,7 @@ import (
 // order they ran.
 type fakeOpsManager struct {
 	*fakeDirsManager
-	ops         []string
-	captureArgs []string
-	captureOpts container.ExecCommandOptions
-	captureOut  string
-	captureErr  error
+	ops []string
 }
 
 func (f *fakeOpsManager) ExecArgs(args []string, opts container.ExecCommandOptions) error {
@@ -27,14 +23,6 @@ func (f *fakeOpsManager) ExecArgs(args []string, opts container.ExecCommandOptio
 		f.dirs[args[4]] = true
 	}
 	return f.fakeDirsManager.ExecArgs(args, opts)
-}
-
-// ExecArgsCapture records the argv and options and answers with the set
-// output and error, standing in for the sealed-credentials probe.
-func (f *fakeOpsManager) ExecArgsCapture(commandArgs []string, opts container.ExecCommandOptions) (string, error) {
-	f.captureArgs = commandArgs
-	f.captureOpts = opts
-	return f.captureOut, f.captureErr
 }
 
 func (f *fakeOpsManager) PushFile(src, dest string) error {

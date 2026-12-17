@@ -15,10 +15,23 @@ func ompCopiedDB(home string) []CredentialEntry {
 	}}
 }
 
+// stubSealedProbe stands in for the host sqlite3 probe for one test: it
+// records the argv and answers with out and err.
+func stubSealedProbe(t *testing.T, out string, err error) *[]string {
+	t.Helper()
+	var argv []string
+	orig := sealedProbeExec
+	t.Cleanup(func() { sealedProbeExec = orig })
+	sealedProbeExec = func(a []string) (string, error) {
+		argv = a
+		return out, err
+	}
+	return &argv
+}
+
 // TestWarnSealedCredentials covers the probe: it warns once only on the exact
-// sentinel output of a freshly copied sealed store, runs as the session user,
-// and stays silent on a plaintext store, any probe failure, a store that was
-// never copied, and tools without the probe.
+// sentinel output of the store that was copied in, and stays silent on a
+// plaintext store, any probe failure, and a store that was never copied.
 func TestWarnSealedCredentials(t *testing.T) {
 	const query = "SELECT 1 FROM auth_credentials WHERE salt IS NOT NULL LIMIT 1"
 	notFound := errors.New(`exec: "sqlite3": executable file not found in $PATH`)
@@ -41,7 +54,7 @@ func TestWarnSealedCredentials(t *testing.T) {
 			out: "", wantProbe: true,
 		},
 		{
-			name: "no sqlite3 in the image", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
+			name: "no sqlite3 on the host", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
 			execErr: notFound, wantProbe: true,
 		},
 		{
@@ -58,6 +71,10 @@ func TestWarnSealedCredentials(t *testing.T) {
 		},
 		{name: "host had no agent.db", toolName: "omp", homeDir: "/home/code", wantProbe: false},
 		{
+			name: "root-home session", toolName: "omp", homeDir: "/root", copied: ompCopiedDB("/root"),
+			out: "1\n", wantProbe: true, wantWarn: true,
+		},
+		{
 			name: "tool without the probe", toolName: "claude", homeDir: "/home/code",
 			copied: []CredentialEntry{{ContainerPath: "/home/code/.claude/.credentials.json"}},
 			out:    "1\n", wantProbe: false,
@@ -65,20 +82,15 @@ func TestWarnSealedCredentials(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			m := &fakeOpsManager{captureOut: c.out, captureErr: c.execErr}
+			argv := stubSealedProbe(t, c.out, c.execErr)
 			var lines []string
-			warnSealedCredentials(m, mustTool(t, c.toolName), c.homeDir, c.copied,
+			warnSealedCredentials(mustTool(t, c.toolName), c.homeDir, c.copied,
 				func(s string) { lines = append(lines, s) })
-			probed := m.captureArgs != nil
+			probed := *argv != nil
 			if probed != c.wantProbe {
 				t.Errorf("probe ran = %v, want %v", probed, c.wantProbe)
 			}
-			warnings := 0
-			for _, l := range lines {
-				if strings.Contains(l, "auth.encrypt: false") {
-					warnings++
-				}
-			}
+			warnings := countSealedWarnings(lines)
 			if warnings != boolInt(c.wantWarn) {
 				t.Fatalf("warnings = %d, want %d; log: %q", warnings, boolInt(c.wantWarn), lines)
 			}
@@ -97,34 +109,11 @@ func TestWarnSealedCredentials(t *testing.T) {
 			if strings.Contains(w, "auth key") {
 				t.Errorf("warning %q must not suggest the key export", w)
 			}
-			wantArgv := []string{"sqlite3", "-readonly", c.homeDir + "/.omp/agent/agent.db", query}
-			if strings.Join(m.captureArgs, " ") != strings.Join(wantArgv, " ") {
-				t.Errorf("probe argv = %q, want %q", m.captureArgs, wantArgv)
-			}
-			if !m.captureOpts.Capture {
-				t.Error("probe must capture its output")
-			}
-			if m.captureOpts.User == nil {
-				t.Fatal("probe must run as the session user, not root")
-			}
-			if *m.captureOpts.User != 1000 {
-				t.Errorf("probe user = %d, want 1000", *m.captureOpts.User)
+			wantArgv := []string{"sqlite3", "-readonly", "/host/.omp/agent/agent.db", query}
+			if strings.Join(*argv, " ") != strings.Join(wantArgv, " ") {
+				t.Errorf("probe argv = %q, want %q", *argv, wantArgv)
 			}
 		})
-	}
-}
-
-// The probe runs as the session user so sqlite3's -shm side file is owned by
-// omp, not root: in a root-home session that user is root itself.
-func TestWarnSealedCredentials_RootHome(t *testing.T) {
-	m := &fakeOpsManager{captureOut: "1\n"}
-	var lines []string
-	warnSealedCredentials(m, mustTool(t, "omp"), "/root", ompCopiedDB("/root"), func(s string) { lines = append(lines, s) })
-	if len(lines) != 1 {
-		t.Fatalf("log = %q, want the one warning", lines)
-	}
-	if m.captureOpts.User == nil || *m.captureOpts.User != 0 {
-		t.Errorf("probe user = %v, want 0", m.captureOpts.User)
 	}
 }
 
@@ -153,12 +142,13 @@ func countSealedWarnings(lines []string) int {
 	return n
 }
 
-// A fresh `coi shell` seeds the omp config and warns once when the copied
-// agent.db holds sealed credentials.
+// A fresh `coi shell` seeds the omp config and warns once when the store it
+// copied holds sealed credentials.
 func TestPhaseSetupCLIConfig_Omp_WarnsOnSealedStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent"), captureOut: "1\n"}
+	stubSealedProbe(t, "1\n", nil)
+	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent")}
 	var lines []string
 	st := &setupState{result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
 	st.opts.Tool = mustTool(t, "omp")
@@ -178,7 +168,8 @@ func TestPhaseSetupCLIConfig_Omp_WarnsOnSealedStore(t *testing.T) {
 func TestPhaseResumeRestore_Omp_WarnsOnceOnSealedStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp"), captureOut: "1\n"}
+	stubSealedProbe(t, "1\n", nil)
+	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp")}
 	var lines []string
 	st := &setupState{skipLaunch: true, result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
 	st.opts.Tool = mustTool(t, "omp")
@@ -198,6 +189,7 @@ func TestPhaseResumeRestore_Omp_WarnsOnceOnSealedStore(t *testing.T) {
 func TestPhaseResumeRestore_Omp_SilentOnPlaintextStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
+	stubSealedProbe(t, "", nil)
 	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp")}
 	var lines []string
 	st := &setupState{skipLaunch: true, result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
@@ -218,7 +210,8 @@ func TestPhaseResumeRestore_Omp_SilentOnPlaintextStore(t *testing.T) {
 func TestSeedToolConfigForRun_Omp_WarnsOnSealedStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent"), captureOut: "1\n"}
+	stubSealedProbe(t, "1\n", nil)
+	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent")}
 	var lines []string
 	opts := SetupOptions{Tool: mustTool(t, "omp"), CLIConfigPath: hostDir, Logger: collectLogger(&lines)}
 	err := SeedToolConfigForRun(context.Background(), &SetupResult{Manager: m, HomeDir: "/home/code", ContainerName: "c"}, opts)

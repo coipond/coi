@@ -461,8 +461,8 @@ type ToolWithKeychainCredential interface {
 // credential store can hold entries encrypted with a key that stays on the
 // host (e.g. omp's agent.db, sealed with a master key held in the host's OS
 // credential vault). The container has no vault, so those entries are
-// unusable there; coi probes the freshly copied store at session setup and
-// warns with the host-side fix.
+// unusable there; coi probes the store it copies at session setup and warns
+// with the host-side fix.
 type ToolWithSealedCredentials interface {
 	Tool
 	// SealedCredentialsProbe returns the store's path relative to the tool's
