@@ -3,6 +3,11 @@
   "additionalProperties": false,
   "description": "Container image and build configuration",
   "properties": {
+    "backend": {
+      "type": "string",
+      "enum": ["container", "vm"],
+      "description": "Kind of Incus instance the session runs in: container (LXC system container) or vm (Incus VM). A project config may choose vm but cannot downgrade a vm chosen in a trusted scope."
+    },
     "image": {
       "type": "string",
       "description": "Container image name to use"

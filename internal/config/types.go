@@ -5,6 +5,8 @@ import (
 	"net"
 	"path/filepath"
 	"time"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // ValidateNetworkHosts checks that [[network.hosts]] entries are structurally
@@ -70,6 +72,17 @@ type DetectionConfig struct {
 	SigmaDir       string `toml:"sigma_dir"`       // Local clone directory (~/.coi/sigma)
 }
 
+// InstanceType resolves [container] backend to the instance.Type a session or
+// an image build creates its instance with. An unset or unknown value is an
+// error, before any Incus call.
+func (c *Config) InstanceType() (instance.Type, error) {
+	k, err := instance.ParseKind(c.Container.Backend)
+	if err != nil {
+		return nil, err
+	}
+	return instance.FromKind(k)
+}
+
 // Config represents the complete configuration
 type Config struct {
 	Container   ContainerConfig   `toml:"container"`
@@ -99,6 +112,12 @@ type Config struct {
 	ProfileContextFile string                   `toml:"-"` // Set by ApplyProfile, read by session setup
 
 	pendingProfiles map[string]pendingProfile // Listed by LoadOnDemand, not read yet
+
+	// fileSetLimits are the container-only limit keys (see
+	// containerOnlyLimitKeys) a loaded config file set explicitly, even to the
+	// shipped default's value: the built-in vm profile unsets only what the
+	// shipped defaults carry, never what a file set.
+	fileSetLimits map[string]bool
 
 	// addsToolAPIDomains is set once a profile that adds the tool's
 	// api_domains is applied; addedAPIDomains are the hosts it added for the
@@ -197,6 +216,13 @@ func (b *BuildConfig) HasBuildConfig() bool {
 // and top-level [build]. The same struct is embedded in both Config and
 // ProfileConfig so global and profile configs are symmetric.
 type ContainerConfig struct {
+	// Backend is the kind of Incus instance a session runs in: "container"
+	// (LXC system container, shared host kernel) or "vm" (Incus VM). Required:
+	// the embedded default config sets it and there is no code default; the
+	// loader fails on an empty or unknown value. A project config may choose
+	// "vm" but cannot downgrade a "vm" chosen in a trusted scope
+	// (sanitizeUntrustedBackend).
+	Backend         string      `toml:"backend"`
 	Image           string      `toml:"image"`
 	Persistent      *bool       `toml:"persistent"`
 	ShutdownTimeout int         `toml:"shutdown_timeout"` // Seconds to wait for graceful shutdown before force-killing (default: 60)
@@ -303,14 +329,15 @@ func (c *ContainerConfig) ShutdownTimeoutSeconds() int {
 	return c.ShutdownTimeout
 }
 
-// ReadyTimeoutSeconds returns the container-readiness window in seconds,
-// defaulting to 30 when unset. Like the shutdown window, how long to wait
-// for a boot is policy, not a per-invocation whim — slow hosts (nested
-// virtualization, cold storage pools, loaded CI runners) occasionally need
-// more than the default.
-func (c *ContainerConfig) ReadyTimeoutSeconds() int {
+// ReadyTimeoutFor returns the instance-readiness window in seconds: the
+// configured ready_timeout, else the default of the instance kind
+// (instance.Type.ReadyTimeoutSeconds: 30 for a container, 300 for a VM). Like
+// the shutdown window, how long to wait for a boot is policy, not a
+// per-invocation whim — slow hosts (nested virtualization, cold storage pools,
+// loaded CI runners) occasionally need more than the default.
+func (c *ContainerConfig) ReadyTimeoutFor(t instance.Type) int {
 	if c.ReadyTimeout <= 0 {
-		return 30
+		return t.ReadyTimeoutSeconds()
 	}
 	return c.ReadyTimeout
 }
@@ -823,7 +850,6 @@ type ProfileConfig struct {
 	// api_domains to allowed_domains (the built-in "hardened" profile and the
 	// profiles inheriting it).
 	addsToolAPIDomains bool
-
 	// Extended fields — previously Config-only, now available in profiles
 	Paths      *PathsConfig      `toml:"paths"`
 	Incus      *IncusConfig      `toml:"incus"`

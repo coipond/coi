@@ -1,6 +1,10 @@
 package image
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/coipond/coi/internal/instance"
+)
 
 func TestAgentEnv(t *testing.T) {
 	if env := agentEnv(nil); env != nil {
@@ -43,24 +47,24 @@ func TestBuildScriptExecOpts(t *testing.T) {
 // the stock mirrors), independent of the agent selection.
 func TestBuildScriptEnv_AptMirror(t *testing.T) {
 	t.Setenv("COI_APT_MIRROR", "http://azure.archive.ubuntu.com/ubuntu")
-	env := buildScriptEnv(nil, false)
+	env := buildScriptEnv(nil, false, instance.KindContainer)
 	if env["COI_APT_MIRROR"] != "http://azure.archive.ubuntu.com/ubuntu" {
 		t.Errorf("COI_APT_MIRROR not forwarded, got %v", env)
 	}
 	// Forwarded alongside an agent selection, not instead of it.
-	env = buildScriptEnv([]string{"claude"}, false)
+	env = buildScriptEnv([]string{"claude"}, false, instance.KindContainer)
 	if env["COI_AGENTS"] != "claude" || env["COI_APT_MIRROR"] == "" {
 		t.Errorf("expected both COI_AGENTS and COI_APT_MIRROR, got %v", env)
 	}
 
 	// The mirror time limit rides along with the mirror, and only with it.
 	t.Setenv("COI_APT_MIRROR_TIMEOUT", "120")
-	if env := buildScriptEnv(nil, false); env["COI_APT_MIRROR_TIMEOUT"] != "120" {
+	if env := buildScriptEnv(nil, false, instance.KindContainer); env["COI_APT_MIRROR_TIMEOUT"] != "120" {
 		t.Errorf("COI_APT_MIRROR_TIMEOUT not forwarded, got %v", env)
 	}
 
 	t.Setenv("COI_APT_MIRROR", "")
-	if env := buildScriptEnv(nil, false); env != nil {
+	if env := buildScriptEnv(nil, false, instance.KindContainer); env != nil {
 		t.Errorf("unset mirror + no agents should yield nil env, got %v", env)
 	}
 }
@@ -69,10 +73,10 @@ func TestBuildScriptEnv_AptMirror(t *testing.T) {
 // the default passes nothing (build.sh then disables cloud-init).
 func TestBuildScriptEnv_CloudInit(t *testing.T) {
 	t.Setenv("COI_APT_MIRROR", "")
-	if env := buildScriptEnv(nil, true); env["COI_CLOUD_INIT"] != "1" {
+	if env := buildScriptEnv(nil, true, instance.KindContainer); env["COI_CLOUD_INIT"] != "1" {
 		t.Errorf("cloud_init=true must set COI_CLOUD_INIT=1, got %v", env)
 	}
-	if env := buildScriptEnv(nil, false); env != nil {
+	if env := buildScriptEnv(nil, false, instance.KindContainer); env != nil {
 		t.Errorf("default must pass no env, got %v", env)
 	}
 }

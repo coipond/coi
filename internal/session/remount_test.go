@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // fakeRemounter records the device operations RemountMovedWorkspace performs.
@@ -197,9 +199,11 @@ func TestNamedIdentityKeysPorts(t *testing.T) {
 // to a running persistent container that has another workspace mounted, and
 // that its remedy keeps the container (coi shutdown deletes it).
 func TestPhaseReconcileExisting_RunningOtherWorkspace(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	other := t.TempDir()
 	st := &setupState{
 		opts: SetupOptions{
+			Instance:      instance.Container(),
 			Persistent:    true,
 			WorkspacePath: t.TempDir(),
 			Logger:        func(string) {},

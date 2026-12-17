@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // TestIncusOutputContext_Cancellation verifies that IncusOutputContext returns
@@ -26,6 +28,7 @@ func TestIncusOutputContext_Cancellation(t *testing.T) {
 
 	containerName := "coi-test-ctx-output"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -75,6 +78,7 @@ func TestIncusExecContext_Cancellation(t *testing.T) {
 
 	containerName := "coi-test-ctx-exec"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -122,6 +126,7 @@ func TestIncusOutputContext_Success(t *testing.T) {
 
 	containerName := "coi-test-ctx-success"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -100,8 +101,9 @@ type SetupOptions struct {
 	PreserveWorkspacePath bool                      // Mount workspace at same path as host instead of /workspace
 	Timezone              string                    // Resolved IANA timezone name (e.g., "America/New_York"), empty for UTC
 	Alias                 string                    // Human-friendly alias for this container (set user.coi.alias)
-	ReadyTimeout          int                       // Seconds to wait for the container to become ready (<=0 = default 30)
+	ReadyTimeout          int                       // Seconds to wait for the container to become ready (<=0 = the instance kind's default)
 	ContainerName         string                    // Use existing container (for testing) - skips container creation
+	Instance              instance.Type             // Kind of instance to create and reuse (from [container] backend); required
 	Logger                func(string)
 	// OnContainerUp, when set, is called once the session's container exists
 	// and is running (created, restarted or reused) — the caller releases the
@@ -185,6 +187,9 @@ func startSetupNestedGitScan(opts SetupOptions) NestedGitScan {
 // a later step fails or ctx is cancelled (SIGINT/SIGTERM); see
 // runSetupPipeline.
 func Setup(ctx context.Context, opts SetupOptions) (*SetupResult, error) {
+	if opts.Instance == nil {
+		return nil, errors.New("session setup has no instance type ([container] backend)")
+	}
 	// Default logger
 	if opts.Logger == nil {
 		opts.Logger = func(msg string) {
@@ -542,7 +547,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	// instance config is never clobbered. Fail-closed: abort rather than boot a
 	// container whose hardening could not be brought to the desired state.
 	if opts.ContainerName == "" {
-		changed, err := container.ReconcileKernelSurfacePolicy(result.ContainerName, hardeningPolicyFrom(opts))
+		changed, err := ReconcileKernelSurfaceFor(opts.Instance, result.ContainerName, hardeningPolicyFrom(opts))
 		if err != nil {
 			return fmt.Errorf("could not reconcile docker/kernel-hardening settings: %w", err)
 		}
@@ -554,7 +559,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 		if err := ReconcileLimits(result.ContainerName, opts.IncusProject, opts.LimitsConfig, opts.Logger); err != nil {
 			return err
 		}
-		if err := ReconcileNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
+		if err := ReconcileNICSecurityFor(opts.Instance, result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
 			return err
 		}
 	}
@@ -582,7 +587,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	// derives from host/code UIDs, never from the path — so an
 	// untrusted entry cannot inject anything.
 	reuseSources := MountSources(opts.WorkspacePath, opts.MountConfig, WorktreeSources(reuseLayout)...)
-	reuseUseShift := ResolveReuseUIDMapping(containerName, reuseSources, opts.DisableShift, opts.Logger)
+	reuseUseShift := ReuseUIDMappingFor(opts.Instance, containerName, reuseSources, opts.DisableShift, opts.Logger)
 	// A named session (session_name) can be reused from a different
 	// workspace location than the container was created with — the
 	// persisted workspace device then points at the old source and
@@ -636,31 +641,21 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	// planted startup scripts (systemd units, cron jobs, shell hooks) that
 	// would otherwise phone home during the boot window before
 	// SetupForContainer installs proper isolation rules.
-	if opts.Network.Config != nil {
-		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
-			// Fail closed in restricted/allowlist mode: rather than let
-			// the container run unblocked during the boot window, stop it
-			// and abort. Open mode opts into unrestricted egress.
-			if !opts.Network.Config.Mode.IsOpen() {
-				_ = result.Manager.Stop(true)
-				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
-			}
-			opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
-		} else {
-			opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
-		}
-	}
-	return nil
+	return applyBootBlockAfterStart(*opts, result)
 }
+
+// vmHostPreflight is container.VMHostPreflight, replaceable in tests.
+var vmHostPreflight = container.VMHostPreflight
 
 // containerInitArgs is the `incus init` argv for a fresh container. The
 // workspace, persistence and mount-source keys ride on init, so a launch pays
 // no extra Incus call for them.
-func containerInitArgs(image, containerName string, opts *SetupOptions) []string {
+func containerInitArgs(t instance.Type, image, containerName string, opts *SetupOptions) []string {
 	args := []string{"init", image, containerName}
 	if opts.StoragePool != "" {
 		args = append(args, "-s", opts.StoragePool)
 	}
+	args = append(args, t.InitFlags()...)
 	args = append(args, "-c", container.ManagedConfigKey+"=true",
 		"-c", container.ImageAliasConfigKey+"="+image,
 		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
@@ -693,12 +688,24 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	// disabled guest API (FLAWS Finding 3) are set at creation, before first
 	// boot.
 	policy := hardeningPolicyFrom(opts)
-	if policy.DockerEnabled() {
+	switch {
+	case !opts.Instance.UsesContainerKeys():
+		// A VM's guest always has Docker; nothing is enabled or hardened here.
+	case policy.DockerEnabled():
 		opts.Logger("Enabling Docker support...")
-	} else {
+	default:
 		opts.Logger("Docker support disabled; applying kernel-surface hardening...")
 	}
-	initArgs := append(containerInitArgs(image, result.ContainerName, opts), container.InitConfigArgs(policy)...)
+	initArgs := containerInitArgs(opts.Instance, image, result.ContainerName, opts)
+	if opts.Instance.UsesContainerKeys() {
+		initArgs = append(initArgs, container.InitConfigArgs(policy)...)
+	} else {
+		// A VM takes the VM key set + raw.idmap, none of the container-only keys.
+		if err := vmHostPreflight(); err != nil {
+			return err
+		}
+		initArgs = append(initArgs, container.VMInitConfigArgs()...)
+	}
 	var limitOpts limits.ApplyOptions
 	if opts.LimitsConfig.HasAny() {
 		limitOpts = LimitsApplyOptions(result.ContainerName, opts.IncusProject, opts.LimitsConfig)
@@ -714,11 +721,18 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	// ride on init. A refused key fails the whole init, so then create the
 	// container without them and set them one by one below, which reports the
 	// failure as it does for a container created without them.
-	preBootAtInit := NICSecurityRequired(networkMode(opts.Network.Config)) &&
+	preBootAtInit := opts.Instance.UsesContainerKeys() && NICSecurityRequired(networkMode(opts.Network.Config)) &&
 		container.IncusExecQuiet(append(initArgs, container.PreBootInitArgs()...)...) == nil
 	if !preBootAtInit {
 		if err := container.IncusExec(initArgs...); err != nil {
 			return fmt.Errorf("failed to create container: %w", err)
+		}
+	}
+	if !opts.Instance.UsesContainerKeys() {
+		// Fail closed before anything is mounted or started, in every network
+		// mode: the VM key set, raw.idmap and the eth0 anti-spoofing keys.
+		if err := container.SecureNewVM(result.ContainerName); err != nil {
+			return err
 		}
 	}
 
@@ -745,7 +759,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	// idmapApplied signal is not needed for the workspace mount itself — but it
 	// gates a per-mount shift=true override, which is mutually exclusive with
 	// raw.idmap (#604).
-	useShift, rawIdmapActive, err := ConfigureUIDMapping(result.ContainerName, MountSources(opts.WorkspacePath, opts.MountConfig, WorktreeSources(worktreeLayout)...), opts.DisableShift, opts.Logger)
+	useShift, rawIdmapActive, err := UIDMappingFor(opts.Instance, result.ContainerName, MountSources(opts.WorkspacePath, opts.MountConfig, WorktreeSources(worktreeLayout)...), opts.DisableShift, opts.Logger)
 	if err != nil {
 		// Fail fast (#838): the workspace can't be UID-mapped and would be
 		// unwritable — better a clear error than a silently broken session.
@@ -827,19 +841,14 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	// Kept out of `incus init` and its own call: Incus checks the subuid space
 	// when the key is written, and that failure must not abort the creation
 	// or take other keys with it.
-	idmapIsolated := false
-	if err := container.IsolateUIDNamespace(result.ContainerName); err != nil {
-		opts.Logger(fmt.Sprintf("Warning: UID namespace isolation unavailable: %v", err))
-	} else {
-		idmapIsolated = true
-	}
+	idmapIsolated := IsolateUIDNamespaceFor(opts.Instance, result.ContainerName, opts.Logger)
 
 	// Harden the bridge NIC against egress-isolation bypass: anti-spoof the
 	// source IP/MAC (so saddr-keyed nft rules can't be dodged) and isolate the
 	// bridge port (so the container can't reach sibling containers at L2).
 	// Fail closed in restricted/allowlist mode: without it a second source IP
 	// bypasses every egress rule. Open mode degrades to a warning.
-	if !preBootAtInit {
+	if opts.Instance.UsesContainerKeys() && !preBootAtInit {
 		if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
 			return err
 		}
@@ -848,21 +857,15 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first
 	// instant so there is no IPv6 egress window before the host-side ip6 drop
 	// is installed. Open mode opts into unrestricted egress, so skip it.
-	if opts.Network.Config != nil && !opts.Network.Config.Mode.IsOpen() {
-		if !preBootAtInit {
-			if err := container.DisableIPv6AtBoot(result.ContainerName); err != nil {
-				opts.Logger(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
-			}
-		}
-		// With IPv6 disabled, keep systemd-networkd from wedging on it (#548).
-		if err := container.ConfigureNetworkdIPv4Only(result.ContainerName); err != nil {
-			opts.Logger(fmt.Sprintf("Warning: networkd IPv4-only config not applied: %v", err))
-		}
+	if opts.Network.Config != nil {
+		PreBootIPv4Only(opts.Instance, opts.Network.Config.Mode, preBootAtInit, result.ContainerName, opts.Logger)
 	}
 
 	// Block privileged containers — they defeat all isolation
-	if err := container.CheckNotPrivileged(result.ContainerName); err != nil {
-		return err
+	if opts.Instance.UsesContainerKeys() {
+		if err := container.CheckNotPrivileged(result.ContainerName); err != nil {
+			return err
+		}
 	}
 
 	// Now start the container
@@ -881,21 +884,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	}
 	// Block network immediately after first boot as well: defence-in-depth
 	// against a malicious base image that runs something on init.
-	if opts.Network.Config != nil {
-		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
-			// Fail closed in restricted/allowlist mode: stop the just-started
-			// container and abort rather than leave an unprotected boot window.
-			// Open mode opts into unrestricted egress.
-			if !opts.Network.Config.Mode.IsOpen() {
-				_ = result.Manager.Stop(true)
-				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
-			}
-			opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
-		} else {
-			opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
-		}
-	}
-	return nil
+	return applyBootBlockAfterStart(*opts, result)
 }
 
 // injectSandboxContext builds the tool.ContextInfo from the resolved session
@@ -1057,6 +1046,13 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 // reused container keeps what it was created with, and an Incus profile can
 // set it), else the hardening policy config asks for.
 func dockerUnavailable(result *SetupResult, opts SetupOptions) bool {
+	if opts.Instance != nil && !opts.Instance.UsesContainerKeys() {
+		// A VM's Docker runs on the guest's own kernel and is always there
+		// ([container] docker = false is refused for a VM): `docker` maps to no
+		// Incus key, and the VM's security.nesting (false: nested
+		// virtualisation) says nothing about it.
+		return false
+	}
 	if result != nil && result.applied != nil {
 		// Docker needs nesting, and can't run under reduce_kernel_surface's
 		// syscall denies (which win over docker in coi's own policy).
@@ -1189,3 +1185,31 @@ func (st *setupState) phases() []Phase {
 		phase("inject-context", st.phaseInjectContext),
 	}
 }
+
+// applyBootBlockAfterStart blocks the network right after the container starts:
+// a previous session's agent may have planted startup scripts that would phone
+// home during the boot window before SetupForContainer installs the rules. It
+// fails closed (stops the container, returns an error) wherever
+// network.BootBlockRequired says so: restricted/allowlist mode, and every VM
+// launch including open mode, where the IP-keyed metadata block lands only once
+// the guest has a lease. A container in open mode opts into unrestricted egress
+// and only gets a warning.
+func applyBootBlockAfterStart(opts SetupOptions, result *SetupResult) error {
+	if opts.Network.Config == nil {
+		return nil
+	}
+	mode := opts.Network.Config.Mode
+	if err := applyBootIsolation(result.ContainerName, mode); err != nil {
+		if network.BootBlockRequired(mode, opts.Instance.Kind() == instance.KindVM) {
+			_ = result.Manager.Stop(true)
+			return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", mode, err)
+		}
+		opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
+		return nil
+	}
+	opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
+	return nil
+}
+
+// applyBootIsolation is network.ApplyBootIsolation, replaceable in tests.
+var applyBootIsolation = network.ApplyBootIsolation

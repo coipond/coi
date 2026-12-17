@@ -3,6 +3,8 @@ package container
 import (
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 func TestParseIncusVersion(t *testing.T) {
@@ -186,7 +188,7 @@ func TestCheckIncusVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeIncusScript(t, tt.script)
-			warning, err := CheckIncusVersion()
+			warning, err := CheckIncusVersion(instance.Container())
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -204,5 +206,43 @@ func TestFormatRecommendedVersionWarning(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("warning should contain %q, got %q", want, msg)
 		}
+	}
+}
+
+// A VM needs Incus >= 7.7; a container keeps 6.1. Below the VM minimum a VM
+// refuses naming both versions; an unreadable version refuses a VM (a
+// container passes as before).
+func TestCheckIncusVersion_VM(t *testing.T) {
+	tests := []struct {
+		name       string
+		script     string
+		vmErr      bool
+		contErr    bool
+		wantInText []string
+	}{
+		{"6.1: container ok, vm refused", "echo 'Server version: 6.1'", true, false, []string{"6.1", "7.7", "6.1"}},
+		{"7.6: container ok, vm refused", "echo 'Server version: 7.6.0'", true, false, []string{"7.6.0", "7.7", "6.1"}},
+		{"7.7: both ok", "echo 'Server version: 7.7'", false, false, nil},
+		{"8.0: both ok", "echo 'Server version: 8.0'", false, false, nil},
+		{"6.0: both refused", "echo 'Server version: 6.0.3'", true, true, nil},
+		{"incus fails: vm refused", "exit 1", true, false, nil},
+		{"unparseable: vm refused", "echo 'Server version: unknown-dev'", true, false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeIncusScript(t, tt.script)
+			_, err := CheckIncusVersion(instance.VM())
+			if (err != nil) != tt.vmErr {
+				t.Fatalf("vm: err = %v, want error %v", err, tt.vmErr)
+			}
+			for _, w := range tt.wantInText {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("vm error %q lacks %q", err, w)
+				}
+			}
+			if _, err := CheckIncusVersion(instance.Container()); (err != nil) != tt.contErr {
+				t.Fatalf("container: err = %v, want error %v", err, tt.contErr)
+			}
+		})
 	}
 }

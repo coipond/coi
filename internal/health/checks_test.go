@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 func TestParseDefaultGatewayFromProcRoute(t *testing.T) {
@@ -485,7 +487,7 @@ func TestCheckIncusStoragePools_UnknownPoolIsMissing(t *testing.T) {
 }
 
 func TestEvaluateIncusVersion_BelowRecommendedStaysOK(t *testing.T) {
-	result := evaluateIncusVersion("Client version: 7.5\nServer version: 7.5")
+	result := evaluateIncusVersion("Client version: 7.5\nServer version: 7.5", instance.Container())
 	if result.Status != StatusOK {
 		t.Fatalf("status = %s, want ok: %s", result.Status, result.Message)
 	}
@@ -496,7 +498,7 @@ func TestEvaluateIncusVersion_BelowRecommendedStaysOK(t *testing.T) {
 		t.Errorf("message should name the security fixes, got %q", result.Message)
 	}
 
-	result = evaluateIncusVersion("Server version: 7.6.0")
+	result = evaluateIncusVersion("Server version: 7.6.0", instance.Container())
 	if result.Status != StatusOK || strings.Contains(result.Message, "recommended") {
 		t.Errorf("7.6.0 should pass without a note, got %s: %s", result.Status, result.Message)
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
@@ -105,7 +107,7 @@ func TestRestartStoppedContainer_NICSecurityFailsClosed(t *testing.T) {
 	name := "nic-restart"
 	logPath := fakeLimitsIncusCases(t, name, nicMissingYAML, "", refuseNICCase)
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-	opts := &SetupOptions{Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), Logger: func(string) {}}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeAllowlist}
 	err := restartStoppedContainer(context.Background(), result, opts, name)
 	if err == nil || !strings.Contains(err.Error(), "allowlist mode") {
@@ -148,7 +150,7 @@ func TestPhaseReconcileExisting_NICSecurityRefusal(t *testing.T) {
 			ws := t.TempDir()
 			name := fmt.Sprintf("nic-refuse-%d", i)
 			logPath := fakeLimitsIncusStatus(t, name, nicReuseYAML(ws, tc.keys), tc.status)
-			opts := SetupOptions{Persistent: true, WorkspacePath: ws, Logger: func(string) {}}
+			opts := SetupOptions{Instance: instance.Container(), Persistent: true, WorkspacePath: ws, Logger: func(string) {}}
 			if tc.explicit {
 				opts.ContainerName = name
 			}
@@ -181,7 +183,7 @@ func TestPhaseReconcileExisting_NICSecurityReadError(t *testing.T) {
 		t.Run(fmt.Sprintf("explicit=%v", explicit), func(t *testing.T) {
 			name := fmt.Sprintf("nic-read-%v", explicit)
 			logPath := fakeLimitsIncusCases(t, name, "", "RUNNING", failShowCase)
-			opts := SetupOptions{Persistent: true, WorkspacePath: t.TempDir(), Logger: func(string) {}}
+			opts := SetupOptions{Instance: instance.Container(), Persistent: true, WorkspacePath: t.TempDir(), Logger: func(string) {}}
 			if explicit {
 				opts.ContainerName = name
 			}
@@ -208,7 +210,7 @@ func TestCreateAndStartContainer_NICSecurity(t *testing.T) {
 			logPath := fakeLimitsIncusCases(t, "nic-create", "", "", refuseNICCase)
 			var logs []string
 			result := &SetupResult{ContainerName: "nic-create", Manager: container.NewManager("nic-create")}
-			opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(s string) { logs = append(logs, s) }}
+			opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(s string) { logs = append(logs, s) }}
 			opts.Network.Config = &config.NetworkConfig{Mode: mode}
 			err := createAndStartContainer(context.Background(), result, opts, "img", "nic-create")
 			b, _ := os.ReadFile(logPath)
@@ -237,7 +239,7 @@ func TestCreateAndStartContainer_PreBootKeysAtInit(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			logPath := fakeLimitsIncusCases(t, "nic-init", "", "", "")
 			result := &SetupResult{ContainerName: "nic-init", Manager: container.NewManager("nic-init")}
-			opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+			opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}}
 			opts.Network.Config = &config.NetworkConfig{Mode: mode}
 			_ = createAndStartContainer(context.Background(), result, opts, "img", "nic-init")
 			b, _ := os.ReadFile(logPath)
@@ -275,7 +277,7 @@ func TestCreateAndStartContainer_PreBootKeysRefusedAtInit(t *testing.T) {
 `
 	logPath := fakeLimitsIncusCases(t, "nic-retry", "", "", refuseInitKeys)
 	result := &SetupResult{ContainerName: "nic-retry", Manager: container.NewManager("nic-retry")}
-	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeRestricted}
 	_ = createAndStartContainer(context.Background(), result, opts, "img", "nic-retry")
 	b, _ := os.ReadFile(logPath)

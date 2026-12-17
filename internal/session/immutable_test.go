@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1005,5 +1007,144 @@ func TestApplyImmutableSkipsSymlinkedParent(t *testing.T) {
 	want := "Warning: Skipping .git/info/attributes (symlink in parent path)"
 	if len(logs) != 1 || logs[0] != want {
 		t.Errorf("logs = %q; want only %q", logs, want)
+	}
+}
+
+// within runs fn in a goroutine and fails the test when it has not returned
+// after 5 s, so a call that blocks (a FIFO open) fails instead of hanging the
+// suite.
+func within(t *testing.T, fn func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call blocked: it opened a FIFO")
+		return nil
+	}
+}
+
+// A FIFO a guest planted in a protected tree fails the walk with its path and
+// type, and is never opened (an open without a writer blocks forever).
+func TestSetImmutableRecursive_FIFOIsAnErrorNotAHang(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(root, "hooks", "x")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := within(t, func() error { return setImmutableRecursive(root) })
+	if err == nil || !strings.Contains(err.Error(), fifo) || !strings.Contains(err.Error(), "FIFO") {
+		t.Fatalf("err = %v, want one naming %s and its type", err, fifo)
+	}
+}
+
+// setImmutable and clearImmutable refuse a FIFO without opening it blocking.
+func TestSetAndClearImmutable_FIFOIsAnError(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "x")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, fn := range map[string]func(string) error{"set": setImmutable, "clear": clearImmutable} {
+		err := within(t, func() error { return fn(fifo) })
+		if err == nil || !strings.Contains(err.Error(), "FIFO") {
+			t.Errorf("%s: err = %v, want a FIFO error", name, err)
+		}
+	}
+}
+
+// A symlink where a file was checked is not followed: the open fails before
+// any ioctl on the target.
+func TestSetAndClearImmutable_SymlinkIsNotFollowed(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, fn := range map[string]func(string) error{"set": setImmutable, "clear": clearImmutable} {
+		if err := fn(link); !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("%s: err = %v, want ELOOP (symlink not followed)", name, err)
+		}
+	}
+}
+
+// A protected path that is itself a FIFO is refused when the bit is set, and the
+// manifest saved first must not outlive it: no bit was or could be set on a
+// FIFO, so the clear has nothing to clear there and removes the manifest.
+func TestApplyImmutableStrict_FIFOProtectedPathLeavesNoManifest(t *testing.T) {
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifests := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifests, nil }
+
+	ws := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(ws, ".npmrc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "plain"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origFile := setImmutableFile
+	t.Cleanup(func() { setImmutableFile = origFile })
+	// the plain file needs no capability; the FIFO goes to the real code
+	setImmutableFile = func(p string) error {
+		if filepath.Base(p) == "plain" {
+			return nil
+		}
+		return origFile(p)
+	}
+
+	// the set stays an error
+	err := within(t, func() error {
+		_, e := applyImmutableStrict(ws, []string{"plain", ".npmrc"}, "fifo-session")
+		return e
+	})
+	if err == nil || !strings.Contains(err.Error(), ".npmrc") {
+		t.Fatalf("set err = %v, want a refusal naming .npmrc", err)
+	}
+	manifestPath := filepath.Join(manifests, "fifo-session.json")
+	if _, err := os.Stat(manifestPath); err != nil {
+		t.Fatalf("the manifest should exist after the failed set: %v", err)
+	}
+
+	var logs []string
+	_ = within(t, func() error { RemoveImmutable("fifo-session", func(m string) { logs = append(logs, m) }); return nil })
+	if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
+		t.Errorf("the manifest is still there after the clear (logs %q)", logs)
+	}
+	for _, l := range logs {
+		if strings.Contains(l, "Failed to clear") {
+			t.Errorf("clear warned about a path that cannot carry a bit: %q", l)
+		}
+	}
+}
+
+// A FIFO among the manifest paths does not hold the manifest back, and a path
+// that failed for another reason still does.
+func TestRemoveImmutable_FIFOPathIsNothingToClear(t *testing.T) {
+	origDir := immutableManifestDir
+	t.Cleanup(func() { immutableManifestDir = origDir })
+	manifests := t.TempDir()
+	immutableManifestDir = func() (string, error) { return manifests, nil }
+	ws := t.TempDir()
+	for _, n := range []string{"a", "b"} {
+		if err := syscall.Mkfifo(filepath.Join(ws, n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := saveImmutableManifest(&ImmutableManifest{ContainerName: "c", Workspace: ws, Paths: []string{"a", "b"}, AppliedAt: "2026-12-17T10:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = within(t, func() error { RemoveImmutable("c", func(string) {}); return nil })
+	if _, err := os.Stat(filepath.Join(manifests, "c.json")); !os.IsNotExist(err) {
+		t.Error("manifest naming only FIFOs should be removed")
 	}
 }

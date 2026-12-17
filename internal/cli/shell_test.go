@@ -319,7 +319,7 @@ func TestApplyNetworkIsolation_OpenClearsRuntimeHostPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{cfg: &config.Config{Network: config.NetworkConfig{Mode: config.NetworkModeOpen}}}
-	if _, err := a.applyNetworkIsolation(t.Context(), "c"); err != nil {
+	if _, err := a.applyNetworkIsolation(t.Context(), "c", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(record); !os.IsNotExist(err) {

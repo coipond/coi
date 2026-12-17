@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // hardeningPolicyFrom passes the raw flags through; the docker-vs-hardening
@@ -24,7 +25,7 @@ func TestHardeningPolicyFrom(t *testing.T) {
 		{false, true, false},
 	}
 	for _, tt := range tests {
-		opts := &SetupOptions{Security: SecurityOptions{Docker: tt.docker, ReduceKernelSurface: tt.reduce}}
+		opts := &SetupOptions{Instance: instance.Container(), Security: SecurityOptions{Docker: tt.docker, ReduceKernelSurface: tt.reduce}}
 		got := hardeningPolicyFrom(opts)
 		if got.Docker != tt.docker || got.ReduceKernelSurface != tt.reduce {
 			t.Errorf("docker=%v reduce=%v: got %+v, want raw flags copied", tt.docker, tt.reduce, got)
@@ -48,7 +49,7 @@ func TestCreateAndStartContainer_SettingsAtInit(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	result := &SetupResult{ContainerName: "c1"}
-	opts := &SetupOptions{StoragePool: "pool1", Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), StoragePool: "pool1", Logger: func(string) {}}
 	opts.Security.Docker = true
 	if err := createAndStartContainer(context.Background(), result, opts, "img", "c1"); err == nil {
 		t.Fatal("want the failed init to fail the create")

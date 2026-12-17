@@ -15,13 +15,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/timing"
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
 // incusBinary is the incus executable name, resolved from $PATH by exec.Command.
-const incusBinary = "incus"
+var incusBinary = "incus"
 
 // Package-level Incus settings, overridden from user config via Configure:
 // the in-container user's UID and name, and the Incus project to operate in.
@@ -30,6 +31,10 @@ var (
 	CodeUser     = "code"
 	IncusProject = "default"
 )
+
+// CodeGID is the code user's group id in the guest. The coi images create the
+// code user with a group of the same id, so it follows CodeUID.
+func CodeGID() int { return CodeUID }
 
 // Configure sets the package-level Incus configuration variables.
 // This should be called after loading the config file to apply user settings.
@@ -612,11 +617,26 @@ func ContainerUsesRawIdmap(containerName string) bool {
 
 // startSettleTimeout and startSettleInterval bound the poll that checks whether
 // a container came up despite an error from `incus start`. Variables so tests
-// can shorten them.
+// can shorten them. startSettleTimeout is the container's value
+// (instance.Type.StartSettleTimeout); a VM's is longer (settleTimeoutFor).
 var (
-	startSettleTimeout  = 5 * time.Second
+	startSettleTimeout  = instance.Container().StartSettleTimeout()
 	startSettleInterval = 500 * time.Millisecond
 )
+
+// settleTimeoutFor is the start-settle bound of the named instance: a VM's
+// when it is one, else startSettleTimeout. An instance whose kind cannot be
+// read has no bound: the error is returned, no kind is assumed.
+func settleTimeoutFor(containerName string) (time.Duration, error) {
+	vm, err := InstanceIsVM(containerName)
+	if err != nil {
+		return 0, fmt.Errorf("cannot read the kind of %s to bound its start wait: %w", containerName, err)
+	}
+	if vm {
+		return max(startSettleTimeout, instance.VM().StartSettleTimeout()), nil
+	}
+	return startSettleTimeout, nil
+}
 
 // cameUpAnyway reports whether a container whose `incus start` returned an
 // error is nevertheless up: RUNNING and able to run a command. The status alone
@@ -656,7 +676,11 @@ func startWithIdmapRecovery(containerName string) error {
 		return firstErr
 	}
 	// Poll: maybe it came up despite the forkstart error (soft error on some hosts).
-	deadline := time.Now().Add(startSettleTimeout)
+	settle, kindErr := settleTimeoutFor(containerName)
+	if kindErr != nil {
+		return fmt.Errorf("%w; start failed: %w", kindErr, firstErr)
+	}
+	deadline := time.Now().Add(settle)
 	for time.Now().Before(deadline) {
 		time.Sleep(startSettleInterval)
 		if cameUpAnyway(containerName) {
@@ -814,7 +838,7 @@ func LaunchContainerWithPreStart(imageAlias, containerName, pool string, ephemer
 // needs the workspace UID mapping set before first boot, and `incus launch`
 // would start too early. A nil preStart is a no-op.
 func LaunchContainerWithPreStartPolicy(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy) error {
-	return launchContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, initOptions{})
+	return launchContainer(instance.Container(), imageAlias, containerName, pool, ephemeral, preStart, policy, initOptions{})
 }
 
 // initOptions is what a launch sets at `incus init` besides the image, the
@@ -833,9 +857,13 @@ type initOptions struct {
 
 // launchContainer is LaunchContainerWithPreStartPolicy that also applies opts
 // at init.
-func launchContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
-	if err := initAndConfigureContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, opts); err != nil {
+func launchContainer(t instance.Type, imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	if err := initAndConfigureContainer(t, imageAlias, containerName, pool, ephemeral, preStart, policy, opts); err != nil {
 		return err
+	}
+	if !t.UsesContainerKeys() {
+		// No UID-namespace isolation to set or fall back from on a VM.
+		return IncusExec("start", containerName)
 	}
 	// Non-fatal: unset and retry at start time if the environment lacks subuid space.
 	// Its own call, not an `incus init -c`: Incus checks the subuid space when
@@ -868,7 +896,7 @@ func launchContainer(imageAlias, containerName, pool string, ephemeral bool, pre
 			// prove that, and an idmapped-mount failure (#678) is a different
 			// class entirely (#716).
 			fmt.Fprintf(os.Stderr, "Warning: container start failed; recreating without UID namespace isolation and retrying\n")
-			recreateErr := initConfigureAndStart(imageAlias, containerName, pool, true, preStart, policy, opts)
+			recreateErr := initConfigureAndStart(t, imageAlias, containerName, pool, true, preStart, policy, opts)
 			// The recreate's start (a plain `incus start`) can soft-fail —
 			// forkstart exits non-zero though the container came up — on the same
 			// nested/CI hosts the initial start does; treat a running container as
@@ -925,7 +953,13 @@ var OnContainerCreated func(containerName, imageAlias string)
 // (used for start-time-only settings like raw.idmap) before the caller starts
 // the container. The policy is applied once here, before first boot, so no
 // caller needs to patch it on afterward.
-func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+func initAndConfigureContainer(t instance.Type, imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	if !t.UsesContainerKeys() {
+		// Before any Incus call: a host that cannot run a VM stops here.
+		if err := VMHostPreflight(); err != nil {
+			return err
+		}
+	}
 	args := []string{"init", imageAlias, containerName}
 	if ephemeral {
 		args = append(args, "--ephemeral")
@@ -933,9 +967,31 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 	if pool != "" {
 		args = append(args, "-s", pool)
 	}
+	args = append(args, t.InitFlags()...)
 	args = append(args, "-c", ManagedConfigKey+"=true", "-c", ImageAliasConfigKey+"="+imageAlias)
 	for _, kv := range opts.config {
 		args = append(args, "-c", kv)
+	}
+	if !t.UsesContainerKeys() {
+		// A VM takes none of the LXC-only keys (kernel-surface policy, the
+		// privileged check): it gets the VM key set (vm_hardening.go), written
+		// at init and verified before first boot.
+		args = append(args, VMInitConfigArgs()...)
+		// opts.preBoot is not tried on a VM: it has no linux.sysctl.*, and its
+		// NIC keys ride on init (VMInitConfigArgs).
+		if opts.preBootApplied != nil {
+			*opts.preBootApplied = false
+		}
+		if err := IncusExec(args...); err != nil {
+			return err
+		}
+		if err := SecureNewVM(containerName); err != nil {
+			return err
+		}
+		if preStart != nil {
+			return preStart()
+		}
+		return nil
 	}
 	args = append(args, InitConfigArgs(policy)...)
 	// A refused preBoot key creates nothing: retry the plain creation, which
@@ -970,10 +1026,30 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 	return nil
 }
 
+// secureVMNIC sets the eth0 anti-spoofing keys on a new VM and verifies they
+// are in effect on the expanded device before its first boot, in EVERY network
+// mode: a guest root that adds a second source IP or changes its MAC would
+// otherwise miss every IP-keyed host rule (the egress rules, and the metadata
+// block of open mode) and fall through to the accept policy. The VM's bridge
+// port then drops frames whose source IP or MAC is not the lease's.
+func secureVMNIC(containerName string) error {
+	if err := EnableNICSecurity(containerName); err != nil {
+		return fmt.Errorf("VM NIC anti-spoofing could not be set: %w", err)
+	}
+	missing, err := MissingNICSecurityKeys(containerName)
+	if err != nil {
+		return fmt.Errorf("VM NIC anti-spoofing could not be verified: %w", err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("VM NIC anti-spoofing is not in effect on %s (%s not true); remove the key(s) from the instance's Incus profile(s) or NIC", nicSecurityDevice, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // initConfigureAndStart creates, configures, and starts a container without
 // security.idmap.isolated — used as the isolation-unsupported fallback path.
-func initConfigureAndStart(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
-	if err := initAndConfigureContainer(imageAlias, containerName, pool, ephemeral, preStart, policy, opts); err != nil {
+func initConfigureAndStart(t instance.Type, imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	if err := initAndConfigureContainer(t, imageAlias, containerName, pool, ephemeral, preStart, policy, opts); err != nil {
 		return err
 	}
 	return IncusExec("start", containerName)
@@ -1158,13 +1234,13 @@ func PreBootInitArgs() []string {
 // first-sorting match per link is applied).
 const networkdConfigFilename = "05-coi-ipv4-only.network"
 
-// networkdIPv4OnlyConfig manages eth0 as IPv4-only. Because networkd applies only
+// NetworkdIPv4OnlyConfig manages eth0 as IPv4-only. Because networkd applies only
 // the first-matching .network per link (no merge), this fully supersedes netplan's
 // generated eth0 config — so it re-requests the DHCP-supplied MTU (UseMTU) and
 // search domains (UseDomains), which networkd would otherwise default to off,
 // to avoid silently dropping them relative to netplan (PMTU black-holing / broken
 // short-name DNS on overlay bridges).
-const networkdIPv4OnlyConfig = `# Installed by coi in restricted/allowlist mode (issue #548).
+const NetworkdIPv4OnlyConfig = `# Installed by coi in restricted/allowlist mode (issue #548).
 # coi disables IPv6 in the container; without this, systemd-networkd keeps
 # failing to add the IPv6 link-local address, the link never leaves the
 # "configuring" state, and systemd-networkd-wait-online (hence
@@ -1198,7 +1274,7 @@ func ConfigureNetworkdIPv4Only(containerName string) error {
 		return fmt.Errorf("create temp networkd config: %w", err)
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(networkdIPv4OnlyConfig); err != nil {
+	if _, err := tmp.WriteString(NetworkdIPv4OnlyConfig); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write temp networkd config: %w", err)
 	}
@@ -1334,11 +1410,17 @@ func DeleteImageAlias(aliasName string) error {
 	return IncusExecQuiet("image", "alias", "delete", aliasName)
 }
 
+// imageEntry is what coi knows of a local image behind an alias.
+type imageEntry struct {
+	fingerprint string
+	imageType   string // Incus' image type: "container" or "virtual-machine"
+}
+
 // knownImages remembers aliases ImageExists has already found in this
-// process, with their fingerprints, so a launch that checks the same image
-// twice (the CLI's auto-build check, then session setup) and then compares a
-// reused container with it pays for one image list, not three. Only positive
-// answers are cached: a missing image may be built moments later.
+// process, with their fingerprints and types, so a launch that checks the same
+// image twice (the CLI's auto-build check, then session setup) and then
+// compares a reused container with it pays for one image list, not three. Only
+// positive answers are cached: a missing image may be built moments later.
 var knownImages sync.Map
 
 // ImageExists checks if an image with the given alias exists
@@ -1350,31 +1432,63 @@ func ImageExists(aliasName string) (bool, error) {
 // ImageFingerprint returns the fingerprint of the image with the given alias,
 // or "" when no image has that alias.
 func ImageFingerprint(aliasName string) (string, error) {
-	fingerprint, _, err := lookupImage(aliasName)
-	return fingerprint, err
+	entry, _, err := lookupImage(aliasName)
+	return entry.fingerprint, err
 }
 
-// lookupImage returns whether an image has the given alias, and its
-// fingerprint, from knownImages when it was found before.
-func lookupImage(aliasName string) (string, bool, error) {
-	if cached, ok := knownImages.Load(aliasName); ok {
-		fingerprint, _ := cached.(string)
-		return fingerprint, true, nil
-	}
-	fingerprints, err := ImageFingerprints()
+// CheckImageKind returns an error when the image behind aliasName exists but
+// is not an image of the given instance kind: a container image cannot be
+// launched as a VM, nor the reverse, whatever the alias is called. A missing
+// image is not an error here (callers report that themselves).
+func CheckImageKind(aliasName string, t instance.Type) error {
+	entry, exists, err := lookupImage(aliasName)
 	if err != nil {
-		return "", false, err
+		return fmt.Errorf("failed to check image: %w", err)
 	}
-	fingerprint, exists := fingerprints[aliasName]
+	if !exists {
+		return nil
+	}
+	if entry.imageType != t.IncusImageType() {
+		return fmt.Errorf("image %q is of type %q but [container] backend = %q needs a %q image",
+			aliasName, entry.imageType, t.Kind(), t.IncusImageType())
+	}
+	return nil
+}
+
+// lookupImage returns the image behind an alias and whether there is one, from
+// knownImages when it was found before.
+func lookupImage(aliasName string) (imageEntry, bool, error) {
+	if cached, ok := knownImages.Load(aliasName); ok {
+		entry, _ := cached.(imageEntry)
+		return entry, true, nil
+	}
+	entries, err := listImages()
+	if err != nil {
+		return imageEntry{}, false, err
+	}
+	entry, exists := entries[aliasName]
 	if exists {
-		knownImages.Store(aliasName, fingerprint)
+		knownImages.Store(aliasName, entry)
 	}
-	return fingerprint, exists, nil
+	return entry, exists, nil
 }
 
 // ImageFingerprints returns the fingerprint of every local image by alias,
 // from one image list.
 func ImageFingerprints() (map[string]string, error) {
+	entries, err := listImages()
+	if err != nil {
+		return nil, err
+	}
+	fingerprints := make(map[string]string, len(entries))
+	for alias, e := range entries {
+		fingerprints[alias] = e.fingerprint
+	}
+	return fingerprints, nil
+}
+
+// listImages lists every local image by alias, from one image list.
+func listImages() (map[string]imageEntry, error) {
 	output, err := IncusOutput("image", "list", "--format=json")
 	if err != nil {
 		return nil, err
@@ -1382,6 +1496,7 @@ func ImageFingerprints() (map[string]string, error) {
 
 	var images []struct {
 		Fingerprint string `json:"fingerprint"`
+		Type        string `json:"type"`
 		Aliases     []struct {
 			Name string `json:"name"`
 		} `json:"aliases"`
@@ -1391,13 +1506,13 @@ func ImageFingerprints() (map[string]string, error) {
 		return nil, err
 	}
 
-	fingerprints := map[string]string{}
+	entries := map[string]imageEntry{}
 	for _, img := range images {
 		for _, alias := range img.Aliases {
-			fingerprints[alias.Name] = img.Fingerprint
+			entries[alias.Name] = imageEntry{fingerprint: img.Fingerprint, imageType: img.Type}
 		}
 	}
-	return fingerprints, nil
+	return entries, nil
 }
 
 // OutdatedImageAlias returns the image alias containerName was created from
@@ -1562,6 +1677,37 @@ func ContainerFullJSON(containerName string) (string, error) {
 	query := fmt.Sprintf("/1.0/instances/%s?recursion=1&project=%s",
 		url.PathEscape(containerName), url.QueryEscape(IncusProject))
 	return incusQuery(query)
+}
+
+// IncusTypeVM is the `type` Incus reports for a virtual machine.
+const IncusTypeVM = "virtual-machine"
+
+// InstanceType returns the `type` Incus records for the named instance
+// ("container" or "virtual-machine"), from one small query: no state is
+// loaded, so it does not wait on an instance that is still starting.
+func InstanceType(containerName string) (string, error) {
+	query := fmt.Sprintf("/1.0/instances/%s?project=%s",
+		url.PathEscape(containerName), url.QueryEscape(IncusProject))
+	out, err := incusQuery(query)
+	if err != nil {
+		return "", err
+	}
+	var inst struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(out), &inst); err != nil {
+		return "", fmt.Errorf("parse the instance record of %s: %w", containerName, err)
+	}
+	if inst.Type == "" {
+		return "", fmt.Errorf("the instance record of %s has no type", containerName)
+	}
+	return inst.Type, nil
+}
+
+// InstanceIsVM reports whether the named instance is a virtual machine.
+func InstanceIsVM(containerName string) (bool, error) {
+	t, err := InstanceType(containerName)
+	return t == IncusTypeVM, err
 }
 
 // buildIncusCommand builds the incus argv (project flag first, then args). The
@@ -1761,4 +1907,23 @@ func SnapshotRestore(containerName, snapshotName string, stateful bool) error {
 // SnapshotDelete deletes a snapshot from a container
 func SnapshotDelete(containerName, snapshotName string) error {
 	return IncusExec("snapshot", "delete", containerName, snapshotName)
+}
+
+// CheckInstanceType refuses to reuse an existing instance whose Incus type
+// ("container" or "virtual-machine", Incus' own record, never one coi wrote)
+// is not the configured backend's, naming the instance, its type and the
+// backend. Called before anything starts it.
+func CheckInstanceType(containerName string, want instance.Type) error {
+	if want == nil {
+		return errors.New("no instance type to check the existing instance against")
+	}
+	have, err := InstanceType(containerName)
+	if err != nil {
+		return fmt.Errorf("could not read the Incus type of %s: %w", containerName, err)
+	}
+	if have != want.IncusImageType() {
+		return fmt.Errorf("%s is an Incus %q instance but the configured backend is %q (an Incus %q); delete it (coi kill %s) or change the backend to match",
+			containerName, have, string(want.Kind()), want.IncusImageType(), containerName)
+	}
+	return nil
 }

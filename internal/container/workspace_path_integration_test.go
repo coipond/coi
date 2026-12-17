@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // TestGetWorkspacePath_DefaultMount verifies that GetWorkspacePath returns the correct
@@ -24,6 +26,7 @@ func TestGetWorkspacePath_DefaultMount(t *testing.T) {
 
 	containerName := "coi-test-workspace-default"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -80,6 +83,7 @@ func TestGetWorkspacePath_CustomMount(t *testing.T) {
 
 	containerName := "coi-test-workspace-custom"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -143,6 +147,7 @@ func TestGetWorkspacePath_NoWorkspaceDevice(t *testing.T) {
 
 	containerName := "coi-test-workspace-no-device"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -183,6 +188,7 @@ func TestExecWithAutoDetectedWorkspace(t *testing.T) {
 
 	containerName := "coi-test-exec-autodetect"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

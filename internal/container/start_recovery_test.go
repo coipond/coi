@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 const (
@@ -28,6 +30,7 @@ case "$*" in
   *" start c1"*) echo '` + startErr + `' >&2; exit 1 ;;
   *" list ^c1"*) echo "c1,RUNNING" ;;
   *" exec c1 -- true"*) exit ` + execRC + ` ;;
+  *"query /1.0/instances/c1?project="*) echo '{"type":"container"}' ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
@@ -154,5 +157,55 @@ func TestStartWithIsolationFallback_AddressFailureKeepsIsolation(t *testing.T) {
 	}
 	if n := countCalls(t, logPath, "security.idmap.isolated"); n != 0 {
 		t.Errorf("isolation config touched %d times, want 0", n)
+	}
+}
+
+// A VM's start-settle poll waits the VM's bound, a container's the container's;
+// an unreadable kind is an error (no assumed bound).
+func TestSettleTimeoutFor(t *testing.T) {
+	for _, tc := range []struct {
+		name, typ string
+		want      time.Duration
+	}{
+		{"c-settle", "container", startSettleTimeout},
+		{"vm-settle", "virtual-machine", instance.VM().StartSettleTimeout()},
+	} {
+		fakeIncusScript(t, `case "$*" in *"query /1.0/instances/`+tc.name+`?project="*) echo '{"type":"`+tc.typ+`"}' ;; esac`)
+		if got, err := settleTimeoutFor(tc.name); err != nil || got != tc.want {
+			t.Errorf("%s (%s): %s, want %s", tc.name, tc.typ, got, tc.want)
+		}
+	}
+	fakeIncusScript(t, "exit 1")
+	if got, err := settleTimeoutFor("unknown"); err == nil || got != 0 || !strings.Contains(err.Error(), "unknown") {
+		t.Errorf("unreadable kind: %s, %v, want 0 and an error naming the instance", got, err)
+	}
+	if instance.VM().StartSettleTimeout() <= instance.Container().StartSettleTimeout() {
+		t.Error("a VM must settle longer than a container")
+	}
+}
+
+// A failed start whose instance kind cannot be read returns an error naming it
+// and the start failure: no bound is assumed, no poll runs, no retry is made.
+func TestStartWithIdmapRecovery_UnreadableKindIsAnError(t *testing.T) {
+	logPath := fakeStartIncus(t, "0", forklxcErr)
+	script := `#!/bin/sh
+echo "$*" >> ` + logPath + `
+case "$*" in
+  *" start c1"*) echo "Error: Failed to run: forklxc: exit status 1" >&2; exit 1 ;;
+  *"query /1.0/instances/c1?project="*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(logPath), "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := startWithIdmapRecovery("c1")
+	if err == nil || !strings.Contains(err.Error(), "kind of c1") || !strings.Contains(err.Error(), "forklxc") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := countCalls(t, logPath, " start c1"); n != 1 {
+		t.Errorf("start attempts = %d, want 1 (no assumed bound, no retry)", n)
+	}
+	if n := countCalls(t, logPath, "exec c1"); n != 0 {
+		t.Errorf("polled %d times with an assumed bound", n)
 	}
 }

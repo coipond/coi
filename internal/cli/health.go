@@ -158,6 +158,7 @@ func outputHealthText(result *health.HealthResult) error {
 	categories := map[string][]string{
 		"SYSTEM":        {"os", "kernel_version", "kernel_build_age", "kernel_mitigations", "distro_eol", "timezone"},
 		"CRITICAL":      {"incus", "permissions", "image", "image_age", "privileged_profile", "security_posture", "immutable_capability", "secret_masking", "host_credential_isolation"},
+		"VM":            {"vm_kvm", "vm_vhost_vsock", "vm_virtiofsd"},
 		"NETWORKING":    {"network_bridge", "ip_forwarding", "nft", "bridge_forward_rules", "iptables_sudo", "docker_forward_policy", "ufw_conflict", "container_connectivity", "network_restriction", "firewalld_veth_bloat"},
 		"MONITORING":    {"nftables", "systemd_journal", "libsystemd", "monitoring_configuration", "audit_log_directory", "cgroup_availability"},
 		"STORAGE":       {"coi_directory", "sessions_directory", "disk_space", "incus_storage_pools"},
@@ -167,7 +168,7 @@ func outputHealthText(result *health.HealthResult) error {
 	}
 
 	// Category order
-	categoryOrder := []string{"SYSTEM", "CRITICAL", "NETWORKING", "MONITORING", "STORAGE", "CONFIGURATION", "STATUS", "OPTIONAL"}
+	categoryOrder := []string{"SYSTEM", "CRITICAL", "VM", "NETWORKING", "MONITORING", "STORAGE", "CONFIGURATION", "STATUS", "OPTIONAL"}
 
 	for _, category := range categoryOrder {
 		checkNames := categories[category]
@@ -315,6 +316,9 @@ func formatCheckName(name string) string {
 		"audit_log_directory":       "Audit log dir",
 		"cgroup_availability":       "cgroup v2",
 		"process_monitoring":        "Process monitoring",
+		"vm_kvm":                    "VM KVM",
+		"vm_vhost_vsock":            "VM vhost-vsock",
+		"vm_virtiofsd":              "VM virtiofsd",
 	}
 
 	if displayName, ok := specialCases[name]; ok {

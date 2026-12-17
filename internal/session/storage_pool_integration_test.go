@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // secondStoragePoolForTest returns a storage pool other than "default" so the
@@ -49,6 +50,7 @@ func TestSetup_HonorsStoragePool(t *testing.T) {
 	t.Cleanup(func() { container.Configure(container.IncusProject, container.CodeUser, origUID) })
 
 	opts := SetupOptions{
+		Instance:      instance.Container(),
 		WorkspacePath: t.TempDir(),
 		Image:         "coi-default",
 		StoragePool:   pool,

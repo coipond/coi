@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 func TestContainerInitArgs_RecordsWorkspace(t *testing.T) {
-	got := containerInitArgs("coi-default", "coi-abc-1", &SetupOptions{StoragePool: "fast", WorkspacePath: "/home/u/my proj", Persistent: true})
+	got := containerInitArgs(instance.Container(), "coi-default", "coi-abc-1", &SetupOptions{StoragePool: "fast", WorkspacePath: "/home/u/my proj", Persistent: true})
 	want := []string{"init", "coi-default", "coi-abc-1", "-s", "fast", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default", "-c", "user.coi.persistent=true", "-c", "user.coi.workspace=/home/u/my proj"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("init args = %q, want %q", got, want)
@@ -34,7 +35,7 @@ func TestPhaseCreateContainer_ReuseSetsWorkspaceKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logPath := fakeLimitsIncus(t, tc.container, tc.configYAML)
-			opts := SetupOptions{WorkspacePath: "/home/u/proj", Logger: func(string) {}}
+			opts := SetupOptions{Instance: instance.Container(), WorkspacePath: "/home/u/proj", Logger: func(string) {}}
 			if tc.explicit {
 				opts.ContainerName = tc.container
 			}
@@ -54,7 +55,7 @@ func TestPhaseCreateContainer_ReuseSetsWorkspaceKey(t *testing.T) {
 }
 
 func TestContainerInitArgs_DeleteProtection(t *testing.T) {
-	got := containerInitArgs("coi-default", "coi-abc-1", &SetupOptions{Persistent: true, DeleteProtection: true})
+	got := containerInitArgs(instance.Container(), "coi-default", "coi-abc-1", &SetupOptions{Persistent: true, DeleteProtection: true})
 	want := []string{
 		"init", "coi-default", "coi-abc-1", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default",
 		"-c", "user.coi.persistent=true", "-c", "security.protection.delete=true", "-c", "user.coi.delete_protection=true",
@@ -98,7 +99,7 @@ func TestPhaseCreateContainer_ReuseReconcilesDeleteProtection(t *testing.T) {
 			logPath := fakeLimitsIncus(t, tc.container, tc.configYAML)
 			var logged []string
 			st := &setupState{
-				opts:       SetupOptions{Persistent: true, DeleteProtection: tc.protect, Logger: func(s string) { logged = append(logged, s) }},
+				opts:       SetupOptions{Instance: instance.Container(), Persistent: true, DeleteProtection: tc.protect, Logger: func(s string) { logged = append(logged, s) }},
 				result:     &SetupResult{ContainerName: tc.container},
 				skipLaunch: true,
 			}
@@ -126,7 +127,7 @@ func TestPhaseReconcileExisting_ProtectedLeftoverRefused(t *testing.T) {
 	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", `  *"config get --expanded `+name+` security.protection.delete"*) echo true ;;
 `)
 	st := &setupState{
-		opts:   SetupOptions{Slot: 1, Logger: func(string) {}},
+		opts:   SetupOptions{Instance: instance.Container(), Slot: 1, Logger: func(string) {}},
 		result: &SetupResult{ContainerName: name, Manager: container.NewManager(name)},
 	}
 	if _, err := st.phaseReconcileExisting(context.Background()); err == nil ||

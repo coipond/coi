@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/tool"
@@ -128,7 +130,7 @@ func writeSessionSavedAt(t *testing.T, sessions, id, containerName, savedAt stri
 // resuming resumeID over mgr
 func reconcileStoppedLeftover(sessions, resumeID string, mgr container.ContainerManager) error {
 	st := &setupState{
-		opts:   SetupOptions{ResumeFromID: resumeID, SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(string) {}},
+		opts:   SetupOptions{Instance: instance.Container(), ResumeFromID: resumeID, SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(string) {}},
 		result: &SetupResult{Manager: mgr, ContainerName: "coi-leftover-1"},
 	}
 	_, err := st.phaseReconcileExisting(context.Background())
@@ -136,6 +138,7 @@ func reconcileStoppedLeftover(sessions, resumeID string, mgr container.Container
 }
 
 func TestPhaseReconcileExisting_ResumeSavesStoppedLeftoverBeforeDelete(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
@@ -157,6 +160,7 @@ func TestPhaseReconcileExisting_ResumeSavesStoppedLeftoverBeforeDelete(t *testin
 }
 
 func TestPhaseReconcileExisting_ResumeSavesAnotherSessionsLeftoverIntoIt(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	// The newer session's id sorts first, so a last-listed-wins pick fails.
 	writeLeftoverSession(t, sessions, "zzz", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
@@ -174,6 +178,7 @@ func TestPhaseReconcileExisting_ResumeSavesAnotherSessionsLeftoverIntoIt(t *test
 }
 
 func TestPhaseReconcileExisting_ResumeSavesAnotherToolsLeftoverIntoIt(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	// Container names have no tool part; "abc" also covers the same id.
 	for _, id := range []string{"def", "abc"} {
 		t.Run("codex session "+id, func(t *testing.T) {
@@ -196,6 +201,7 @@ func TestPhaseReconcileExisting_ResumeSavesAnotherToolsLeftoverIntoIt(t *testing
 }
 
 func TestPhaseReconcileExisting_ResumeSkipsLeftoverNoSessionNames(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	// Resumed onto another slot (--slot): no metadata names coi-leftover-1.
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-2", "2026-11-22T10:00:00Z", "old")
@@ -211,6 +217,7 @@ func TestPhaseReconcileExisting_ResumeSkipsLeftoverNoSessionNames(t *testing.T) 
 }
 
 func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenSaveFails(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{pullErr: errors.New("permission denied")}
@@ -226,6 +233,7 @@ func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenSaveFails(t *testing.T) {
 }
 
 func TestPhaseReconcileExisting_NewSessionSavesStoppedLeftoverBeforeDelete(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
@@ -247,6 +255,7 @@ func TestPhaseReconcileExisting_NewSessionSavesStoppedLeftoverBeforeDelete(t *te
 }
 
 func TestPhaseReconcileExisting_NewSessionDeletesLeftoverNoSessionNames(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-2", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}}
@@ -261,13 +270,14 @@ func TestPhaseReconcileExisting_NewSessionDeletesLeftoverNoSessionNames(t *testi
 }
 
 func TestPhaseReconcileExisting_NewSessionLogsFailedLeftoverSave(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{pullErr: errors.New("permission denied")}
 	sl := logger.New("coi-leftover-1", t.TempDir())
 	var logged []string
 	st := &setupState{
-		opts:   SetupOptions{SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(msg string) { logged = append(logged, msg) }},
+		opts:   SetupOptions{Instance: instance.Container(), SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(msg string) { logged = append(logged, msg) }},
 		result: &SetupResult{Manager: mgr, ContainerName: "coi-leftover-1", Logger: sl},
 	}
 
@@ -302,6 +312,7 @@ func created(t *testing.T, value string) time.Time {
 }
 
 func TestPhaseReconcileExisting_LeftoverCreatedAfterNewestSaveIsNotSaved(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	// Its own session's setup failed (no metadata), or it was resumed on
 	// another slot: only an older session names the container.
 	for _, resumeID := range []string{"", "aaa"} {
@@ -311,7 +322,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedAfterNewestSaveIsNotSaved(t *test
 			mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "B-fresh"}, created: created(t, "2026-11-21T09:00:00Z")}
 			var logged []string
 			st := &setupState{
-				opts:   SetupOptions{ResumeFromID: resumeID, SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(msg string) { logged = append(logged, msg) }},
+				opts:   SetupOptions{Instance: instance.Container(), ResumeFromID: resumeID, SessionsDir: sessions, Tool: tool.NewClaude(), Logger: func(msg string) { logged = append(logged, msg) }},
 				result: &SetupResult{Manager: mgr, ContainerName: "coi-leftover-1"},
 			}
 
@@ -330,6 +341,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedAfterNewestSaveIsNotSaved(t *test
 }
 
 func TestPhaseReconcileExisting_LeftoverCreatedInAWholeSecondSaveIsSaved(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.9Z")}
@@ -344,6 +356,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedInAWholeSecondSaveIsSaved(t *test
 }
 
 func TestPhaseReconcileExisting_LeftoverCreatedAfterSubSecondSaveIsNotSaved(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00.3Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "fresh"}, created: created(t, "2026-11-22T10:00:00.9Z")}
@@ -358,6 +371,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedAfterSubSecondSaveIsNotSaved(t *t
 }
 
 func TestPhaseReconcileExisting_LeftoverCreatedBeforeSubSecondSaveIsSaved(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00.9Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, created: created(t, "2026-11-22T10:00:00.3Z")}
@@ -372,6 +386,7 @@ func TestPhaseReconcileExisting_LeftoverCreatedBeforeSubSecondSaveIsSaved(t *tes
 }
 
 func TestPhaseReconcileExisting_LeftoverCreationUnknownIsNotSaved(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}
@@ -386,6 +401,7 @@ func TestPhaseReconcileExisting_LeftoverCreationUnknownIsNotSaved(t *testing.T) 
 }
 
 func TestPhaseReconcileExisting_ResumeKeepsLeftoverWhenCreationUnknown(t *testing.T) {
+	stubInstanceTypeCheck(t)
 	sessions := filepath.Join(t.TempDir(), "sessions-claude")
 	writeLeftoverSession(t, sessions, "abc", "coi-leftover-1", "2026-11-22T10:00:00Z", "old")
 	mgr := &stoppedLeftoverFake{files: map[string]string{"history.jsonl": "latest"}, createdErr: errors.New("incus query failed")}

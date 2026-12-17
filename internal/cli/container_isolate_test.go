@@ -16,7 +16,7 @@ func TestContainerStartLaunch_OpenMetadataNotEnforcedStops(t *testing.T) {
 	} {
 		t.Run(args[1], func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
-			logPath := fakeIncusCases(t, "coi-abc12345-1", reasonConfig, "RUNNING", "")
+			logPath := fakeIncusCases(t, "coi-abc12345-1", reasonConfig, "RUNNING", containerImageCase)
 
 			err := executeArgs(t, args...)
 			if err == nil || !strings.Contains(err.Error(), "container stopped") || !strings.Contains(err.Error(), "nft is not usable") {
@@ -29,3 +29,9 @@ func TestContainerStartLaunch_OpenMetadataNotEnforcedStops(t *testing.T) {
 		})
 	}
 }
+
+// containerImageCase answers `incus image list` with a container image named
+// coi-default: `coi container launch` checks the image's type before it
+// launches.
+const containerImageCase = `  *"image list"*) echo '[{"fingerprint":"f","type":"container","aliases":[{"name":"coi-default"}]}]' ;;
+`

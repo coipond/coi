@@ -116,6 +116,13 @@ func runTop(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		only = resolved
+		isVM, err := container.InstanceIsVM(only)
+		if err != nil {
+			return fmt.Errorf("cannot tell whether %s is a VM: %w", only, err)
+		}
+		if isVM {
+			return errTopVM(only)
+		}
 	}
 
 	// One render pass (text output). Watch mode repeats it; one-shot runs it once
@@ -237,6 +244,7 @@ func sampleContainerRows(ctx context.Context, interval time.Duration) ([]contain
 			running = append(running, e)
 		}
 	}
+	running = withoutVMs(running)
 	if len(running) == 0 {
 		return nil, nil
 	}
@@ -409,10 +417,14 @@ func resolveProcNames(only string) ([]string, error) {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 	var names []string
+	var running []incusTopEntry
 	for _, e := range entries {
 		if container.StatusIsRunning(e.Status) {
-			names = append(names, e.Name)
+			running = append(running, e)
 		}
+	}
+	for _, e := range withoutVMs(running) {
+		names = append(names, e.Name)
 	}
 	return names, nil
 }
@@ -523,6 +535,7 @@ func printProcessTable(rows []procTopRow, showContainer bool) {
 // the container name/status, its alias, and per-interface network counters.
 type incusTopEntry struct {
 	Name   string            `json:"name"`
+	Type   string            `json:"type"`
 	Status string            `json:"status"`
 	Config map[string]string `json:"config"`
 	State  *struct {
@@ -533,6 +546,39 @@ type incusTopEntry struct {
 			} `json:"counters"`
 		} `json:"network"`
 	} `json:"state"`
+}
+
+// isVM reports whether the entry is an Incus VM.
+func (e incusTopEntry) isVM() bool { return e.Type == container.IncusTypeVM }
+
+// errTopVM is why `coi top` does not sample a VM: its collectors read the
+// container's cgroups and host /proc, which describe the QEMU process of a VM,
+// not the guest.
+func errTopVM(name string) error {
+	return fmt.Errorf("coi top does not support VMs: %s is an Incus VM ([container] backend = \"vm\"); its CPU, memory and process figures come from container cgroups that a VM does not have", name)
+}
+
+// lastTopVMNote is the list of VMs the last "not shown" line named.
+var lastTopVMNote string
+
+// withoutVMs drops the VMs from the running entries and says so on stderr: a
+// bare `coi top` must not show a VM's QEMU process as if it were the guest.
+func withoutVMs(running []incusTopEntry) []incusTopEntry {
+	kept := make([]incusTopEntry, 0, len(running))
+	var skipped []string
+	for _, e := range running {
+		if e.isVM() {
+			skipped = append(skipped, e.Name)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	// --watch samples again and again: say it once per set of skipped VMs.
+	if note := strings.Join(skipped, ", "); note != "" && note != lastTopVMNote {
+		fmt.Fprintf(os.Stderr, "coi top does not support VMs ([container] backend = \"vm\"); not shown: %s\n", note)
+		lastTopVMNote = note
+	}
+	return kept
 }
 
 func (e incusTopEntry) alias() string { return e.Config["user.coi.alias"] }

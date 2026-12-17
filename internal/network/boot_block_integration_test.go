@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -49,6 +51,7 @@ func TestApplyBootBlockRule_Integration(t *testing.T) {
 
 	containerName := "coi-boot-block-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -107,6 +110,7 @@ func TestBootBlockBlocksTraffic_Integration(t *testing.T) {
 
 	containerName := "coi-boot-block-traffic-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -174,6 +178,7 @@ func TestBootBlockRemovedBySetupForContainer_Integration(t *testing.T) {
 
 	containerName := "coi-boot-block-e2e-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -232,6 +237,7 @@ func TestSetupForContainer_SetupError_KeepsBootBlock_Integration(t *testing.T) {
 
 	containerName := "coi-boot-block-failclosed-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)

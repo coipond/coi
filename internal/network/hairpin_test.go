@@ -3,6 +3,8 @@ package network
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -157,5 +159,74 @@ func TestOpenMetadataBlockTeardown_RemovesHairpinBlock(t *testing.T) {
 	_ = b.Teardown(context.Background(), c)
 	if calls := readCalls(t, logPath); !strings.Contains(calls, "delete chain bridge coi "+hairpinChain(c)) {
 		t.Errorf("teardown must remove the hairpin chain, got:\n%s", calls)
+	}
+}
+
+// fakeBootBlockNft puts a `sudo` on PATH that logs every nft call and fails
+// `delete chain netdev coi coi-boot-*` with a permission error when failDelete.
+func fakeBootBlockNft(t *testing.T, failDelete bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls.log")
+	fail := ""
+	if failDelete {
+		fail = `"delete chain netdev coi coi-boot-"*) echo "Error: Operation not permitted" >&2; exit 1 ;;`
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+shift 2
+echo "$*" >> %q
+case "$*" in
+"-f -") cat >> %q ;;
+%s
+"list chain bridge coi"*) echo "Error: No such file or directory" >&2; exit 1 ;;
+esac
+exit 0
+`, logPath, logPath, fail)
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prev := SudoEnabled()
+	SetSudoAllowed(true)
+	t.Cleanup(func() { SetSudoAllowed(prev) })
+	return logPath
+}
+
+// Open mode lifts the boot block by deleting its chain, and a failed removal is
+// an ERROR returned to the session: the block drops every IPv4 packet, so a
+// log-only warning left the guest with no network and a session that looked up.
+func TestSetupForContainer_OpenBootBlockRemoval(t *testing.T) {
+	if !hostInterfaceExists("lo") {
+		t.Skip("no /sys/class/net/lo")
+	}
+	for _, tc := range []struct {
+		name       string
+		failDelete bool
+	}{{"removed", false}, {"removal fails", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := "coi-bb-open-" + strings.ReplaceAll(tc.name, " ", "-")
+			instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", network: "incusbr0", at: time.Now()})
+			t.Cleanup(func() { instanceNetCache.Delete(c) })
+			logPath := fakeBootBlockNft(t, tc.failDelete)
+			fakeIncus(t)
+			off := false
+			m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &off}, logger.NewDiscard())
+			err := m.SetupForContainer(context.Background(), c)
+			if got := readCalls(t, logPath); !strings.Contains(got, "delete chain netdev coi coi-boot-"+c+"\n") {
+				t.Errorf("the boot block chain of %s was not deleted:\n%s", c, got)
+			}
+			if tc.failDelete {
+				if err == nil || !strings.Contains(err.Error(), "boot network block") || !strings.Contains(err.Error(), c) {
+					t.Fatalf("err = %v, want the boot block removal error naming %s", err, c)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -27,7 +27,9 @@ func (st *setupState) phaseResolveName(_ context.Context) (Teardown, error) {
 		st.opts.Logger(fmt.Sprintf("Container name: %s", containerName))
 	}
 	st.result.ContainerName = containerName
-	st.result.Manager = container.NewManager(containerName)
+	mgr := container.NewManager(containerName)
+	mgr.Instance = st.opts.Instance
+	st.result.Manager = mgr
 
 	hostHome, _ := os.UserHomeDir() // empty string on failure; logger.New handles it
 	st.result.Logger = logger.New(containerName, hostHome)
@@ -112,6 +114,11 @@ func (st *setupState) phaseResolveImage(_ context.Context) (Teardown, error) {
 	}
 	if !exists {
 		return nil, fmt.Errorf("image '%s' not found - run 'coi build' first", image)
+	}
+	if st.opts.Instance != nil {
+		if err := container.CheckImageKind(image, st.opts.Instance); err != nil {
+			return nil, err
+		}
 	}
 
 	// Provisional execution context — finalized at phaseDetectUser once the

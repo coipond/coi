@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 const (
@@ -113,6 +114,9 @@ func EnsureLocalUbuntuImage(version string, logger func(string)) (string, error)
 		return "", fmt.Errorf("failed to check image: %w", err)
 	}
 	if exists {
+		if err := container.CheckImageKind(localAlias, instance.Container()); err != nil {
+			return "", err
+		}
 		logger(fmt.Sprintf("Using cached Ubuntu %s image (%s)", version, localAlias))
 		return localAlias, nil
 	}

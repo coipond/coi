@@ -9,6 +9,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/tool"
 	"github.com/spf13/cobra"
 )
@@ -65,7 +66,11 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Check minimum Incus version
-	if err := checkIncusVersion(); err != nil {
+	kind, err := a.cfg.InstanceType()
+	if err != nil {
+		return err
+	}
+	if err := checkIncusVersion(kind); err != nil {
 		return err
 	}
 
@@ -74,8 +79,15 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "%s\n", warning)
 	}
 
+	// Before any Incus work: an unset or unknown [container] backend stops the
+	// build here. A vm type builds a VM image.
+	instType, err := a.cfg.InstanceType()
+	if err != nil {
+		return err
+	}
+
 	if buildAll {
-		return a.buildAllProfiles(cmd)
+		return a.buildAllProfiles(cmd, instType)
 	}
 
 	// A bare `coi build` builds coi-default. Apply the [defaults] profile only
@@ -129,7 +141,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
-		opts := coiImageBuildOptions(&ctr.Build, buildForce, ctr.StoragePool, func(msg string) {
+		opts := coiImageBuildOptions(&ctr.Build, buildForce, ctr.StoragePool, instType, func(msg string) {
 			fmt.Fprintf(os.Stderr, "%s\n", msg)
 		})
 		coiBaseImage := opts.BaseImage
@@ -142,14 +154,14 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		if result.Skipped {
-			fmt.Fprintf(os.Stderr, "\nImage '%s' already exists. Use --force to rebuild.\n", opts.AliasName)
+			fmt.Fprintf(os.Stderr, "\nImage '%s' already exists. Use --force to rebuild.\n", instType.ImageAlias(imageName))
 			return nil
 		}
 
-		fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", opts.AliasName)
+		fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", instType.ImageAlias(imageName))
 		fmt.Fprintf(os.Stderr, "  Version: %s\n", result.VersionAlias)
 		fmt.Fprintf(os.Stderr, "  Fingerprint: %s\n", result.Fingerprint)
-		recordBuildAndPrune(a.cfg, opts.AliasName, coiBaseImage)
+		recordBuildAndPrune(a.cfg, instType.ImageAlias(imageName), coiBaseImage)
 		return nil
 	}
 
@@ -182,6 +194,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		Force:       buildForce,
 		Compression: p.Container.Build.Compression,
 		StoragePool: ctr.StoragePool,
+		Instance:    instType,
 		Logger: func(msg string) {
 			fmt.Fprintf(os.Stderr, "%s\n", msg)
 		},
@@ -201,7 +214,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", imageName)
 	fmt.Fprintf(os.Stderr, "  Fingerprint: %s\n", result.Fingerprint)
-	recordBuildAndPrune(a.cfg, imageName, baseImage)
+	recordBuildAndPrune(a.cfg, instType.ImageAlias(imageName), baseImage)
 	return nil
 }
 
@@ -345,7 +358,7 @@ func buildDefaultSource(cfg *config.Config) (string, error) {
 // [defaults] profile when it maps to coi-default, else "default"); profiles
 // that share the coi-default alias are skipped. Custom-image profiles are built
 // from their own [container.build]. Errors are collected and reported together.
-func (a *App) buildAllProfiles(cmd *cobra.Command) error {
+func (a *App) buildAllProfiles(cmd *cobra.Command, instType instance.Type) error {
 	// `coi build --all` builds every profile and ignores --profile. If one was
 	// applied to a.cfg by the root hook, plan against a freshly loaded config so
 	// that profile's [container] does not leak into the profiles --all builds.
@@ -390,7 +403,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 				errored++
 				continue
 			}
-			opts := coiImageBuildOptions(&t.build, buildForce, t.pool, stderrLogFn)
+			opts := coiImageBuildOptions(&t.build, buildForce, t.pool, instType, stderrLogFn)
 			coiBaseImage := opts.BaseImage
 			result := buildImage(opts)
 			if result.Error != nil {
@@ -405,7 +418,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 			}
 			fmt.Fprintf(os.Stderr, "[%s] Image '%s' built successfully.\n", t.profile, t.image)
 			if dir, err := coiDataDir(); err == nil {
-				image.RecordBuild(dir, t.image, coiBaseImage)
+				image.RecordBuild(dir, instType.ImageAlias(t.image), coiBaseImage)
 			}
 			built++
 			continue
@@ -431,6 +444,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 			Force:       buildForce,
 			Compression: t.build.Compression,
 			StoragePool: t.pool,
+			Instance:    instType,
 			Logger:      stderrLogFn,
 		}
 		result := buildImage(opts)
@@ -448,7 +462,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 		}
 		fmt.Fprintf(os.Stderr, "[%s] Image '%s' built successfully.\n", t.profile, t.image)
 		if dir, err := coiDataDir(); err == nil {
-			image.RecordBuild(dir, t.image, baseImage)
+			image.RecordBuild(dir, instType.ImageAlias(t.image), baseImage)
 		}
 		built++
 	}
@@ -470,7 +484,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 // from a resolved [container.build]: the base image (base, else the stock
 // base), compression, agent selection and cloud-init, plus the target storage
 // pool. Shared by `coi build` and `coi build --all`.
-func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, logger func(string)) image.BuildOptions {
+func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, instType instance.Type, logger func(string)) image.BuildOptions {
 	base := image.BaseImage
 	if b.Base != "" {
 		base = b.Base
@@ -485,6 +499,7 @@ func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, logger
 		StoragePool: pool,
 		Agents:      b.Agents,
 		CloudInit:   b.IsCloudInitEnabled(),
+		Instance:    instType,
 		Logger:      logger,
 	}
 }

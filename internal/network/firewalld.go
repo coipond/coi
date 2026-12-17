@@ -7,9 +7,10 @@ import (
 	"strings"
 )
 
-// vethNameRe matches veth interface names as they appear in firewalld's
-// generated ruleset (iifname "veth3108f3f4" ...).
-var vethNameRe = regexp.MustCompile(`"(veth[0-9a-zA-Z_.-]+)"`)
+// vethNameRe matches the host-side NIC names of coi instances as they appear
+// in firewalld's generated ruleset (iifname "veth3108f3f4" ...): a container's
+// veth*, and a VM's tap<8 hex> (the name Incus gives a VM's host-side NIC).
+var vethNameRe = regexp.MustCompile(`"(veth[0-9a-zA-Z_.-]+|tap[0-9a-f]{8})"`)
 
 // FirewalldVethAudit reports on veth interfaces referenced by firewalld's
 // generated nft table. NetworkManager enrolls each container's host-side veth

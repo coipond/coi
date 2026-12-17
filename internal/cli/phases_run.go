@@ -10,6 +10,8 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/limits"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/monitor"
@@ -111,10 +113,24 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "validate-env",
 		RunFn: func(ctx context.Context) (_ session.Teardown, retErr error) {
+			// First, before any slot, lock or Incus call: an unset or unknown
+			// [container] backend, or a configuration a VM cannot honour, has no
+			// side effect to undo.
+			kind, err := a.cfg.InstanceType()
+			if err != nil {
+				return nil, err
+			}
+			launchImage, err := image.ResolveLaunchImage(a.cfg)
+			if err != nil {
+				return nil, err
+			}
+			if err := session.CheckVMSupported(a.cfg, s.absWorkspace, launchImage); err != nil {
+				return nil, err
+			}
 			if err := validateSlotFlag(a.slot); err != nil {
 				return nil, err
 			}
-			if err := checkIncus(); err != nil {
+			if err := checkIncus(kind); err != nil {
 				return nil, err
 			}
 			if warning := container.CheckKernelVersion(); warning != "" {
@@ -143,8 +159,11 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			s.containerName = session.ContainerName(s.absWorkspace, a.sessionName(), slotNum)
 			s.slot = slotNum
 
-			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, image.ResolveImageName(a.cfg)); err != nil {
+				return nil, err
+			}
+			img, err := image.ResolveLaunchImage(a.cfg)
+			if err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
@@ -172,10 +191,17 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "launch-container",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
+			// Before any host or Incus call: an unset or unknown
+			// [container] backend stops the run here.
+			instType, err := a.cfg.InstanceType()
+			if err != nil {
+				return nil, err
+			}
 			ensureBridgeTrustedZone()
 			fmt.Fprintf(os.Stderr, "Launching container %s from image %s...\n", s.containerName, s.img)
 
 			mgr := container.NewManager(s.containerName)
+			mgr.Instance = instType
 			mgr.InitConfig = []string{
 				session.WorkspaceConfigKey + "=" + s.absWorkspace,
 				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),
@@ -188,6 +214,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			containerExists, err := mgr.Exists()
 			if err != nil {
 				return nil, fmt.Errorf("failed to check if container exists: %w", err)
+			}
+			if containerExists {
+				if err := container.CheckInstanceType(s.containerName, instType); err != nil {
+					return nil, err
+				}
 			}
 			s.wasRestarted = containerExists && a.persistent
 			if s.wasRestarted {
@@ -245,7 +276,8 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// Restricted/allowlist: the eth0 anti-spoofing keys and the IPv6
 			// sysctls ride on init (shell parity). When Incus refuses them,
 			// the container is created without them and preStart sets them.
-			if session.NICSecurityRequired(a.cfg.Network.Mode) {
+			// A VM has no linux.sysctl.*, so its keys are set one by one.
+			if instType.UsesContainerKeys() && session.NICSecurityRequired(a.cfg.Network.Mode) {
 				mgr.PreBootArgs = container.PreBootInitArgs()
 			}
 
@@ -312,7 +344,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				s.gitWorktree = layout
 				var idmapErr error
-				s.useShift, s.rawIdmapActive, idmapErr = session.ConfigureUIDMapping(s.containerName, session.MountSources(s.absWorkspace, s.mountConfig, session.WorktreeSources(layout)...), a.cfg.Incus.DisableShift, logFn)
+				s.useShift, s.rawIdmapActive, idmapErr = session.UIDMappingFor(instType, s.containerName, session.MountSources(s.absWorkspace, s.mountConfig, session.WorktreeSources(layout)...), a.cfg.Incus.DisableShift, logFn)
 				if idmapErr != nil {
 					// Fail fast (#838): abort the launch rather than boot an agent
 					// against a workspace it cannot write.
@@ -325,7 +357,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 						return fmt.Errorf("failed to apply resource limits: %w", err)
 					}
 				}
-				if err := applyRunPreBootNetwork(s.containerName, a.cfg.Network.Mode, mgr.PreBootApplied, logFn); err != nil {
+				if err := applyRunPreBootNetwork(instType, s.containerName, a.cfg.Network.Mode, mgr.PreBootApplied, logFn); err != nil {
 					return err
 				}
 				if layout != nil && session.WorkspaceUnderSystemDir(s.absWorkspace) {
@@ -354,7 +386,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				// Fail-closed: abort the restart rather than boot a container
 				// whose hardening config could not be brought to the desired
 				// state. Skips the write when the config already matches.
-				changed, reconcileErr := container.ReconcileKernelSurfacePolicy(s.containerName, hardening)
+				changed, reconcileErr := session.ReconcileKernelSurfaceFor(instType, s.containerName, hardening)
 				if reconcileErr != nil {
 					return fmt.Errorf("could not reconcile docker/kernel-hardening settings: %w", reconcileErr)
 				}
@@ -366,7 +398,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				if err := session.ReconcileLimits(s.containerName, a.cfg.Incus.Project, &a.cfg.Limits, logFn); err != nil {
 					return err
 				}
-				if err := session.ReconcileNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
+				if err := session.ReconcileNICSecurityFor(instType, s.containerName, a.cfg.Network.Mode, logFn); err != nil {
 					return err
 				}
 				// A persistent container from an older coi lacks the keys.
@@ -408,7 +440,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				// the config (#685), and creation-time shift=true devices are
 				// converted when the decision is raw.idmap (#683 — the reactive
 				// #678 fallback never fires on OrbStack ≥2.2.2's silent breakage).
-				s.useShift = session.ResolveReuseUIDMapping(s.containerName, session.MountSources(s.absWorkspace, s.mountConfig, session.WorktreeSources(layout)...), a.cfg.Incus.DisableShift, logFn)
+				s.useShift = session.ReuseUIDMappingFor(instType, s.containerName, session.MountSources(s.absWorkspace, s.mountConfig, session.WorktreeSources(layout)...), a.cfg.Incus.DisableShift, logFn)
 				// On reuse, [[mounts]] devices persist from creation and are never
 				// re-added, so a changed per-mount `shift` is a silent no-op. Warn
 				// when an attached mount device's shift drifts from the current
@@ -474,12 +506,12 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// Block egress immediately after first boot, before the container's
 			// init can phone home, until the real isolation rules land in
 			// apply-network (which removes this temporary rule). Shell parity
-			// (#726 follow-up). Only for non-open modes: open opts into
-			// unrestricted egress, and no open-mode path removes a boot block
-			// (applyNetworkIsolation's open path, also ApplyOpenMetadataBlock),
-			// so installing one there would strand the container with no
-			// network. Fail closed.
-			if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
+			// (#726 follow-up). A container gets it in non-open modes only (open
+			// opts into unrestricted egress); a VM gets it in EVERY mode, open
+			// included, so the IP-keyed metadata block cannot be reached in the
+			// window before it lands (network.BootBlockRequired). Open mode setup
+			// lifts the block once its rules are in. Fail closed.
+			if m := a.cfg.Network.Mode; network.BootBlockRequired(m, instType.Kind() == instance.KindVM) {
 				if err := network.ApplyBootIsolation(s.containerName, m); err != nil {
 					return teardown, fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
 				}
@@ -509,7 +541,11 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// ctx is the pipeline's signal-cancelled context (run.go's
 			// NotifyContext), so Ctrl+C aborts the wait instead of polling
 			// out the window against a container teardown already deleted.
-			if err := session.WaitForReady(ctx, s.mgr, a.cfg.Container.ReadyTimeoutSeconds(), logFn); err != nil {
+			instType, err := a.cfg.InstanceType()
+			if err != nil {
+				return nil, err
+			}
+			if err := session.WaitForReady(ctx, s.mgr, a.cfg.Container.ReadyTimeoutFor(instType), logFn); err != nil {
 				return nil, session.AnnotateReadyTimeout(err, &a.cfg.Limits)
 			}
 
@@ -635,7 +671,11 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 				s.socketEnv[k] = v
 			}
 
-			nm, err := a.applyNetworkIsolation(ctx, s.containerName)
+			instType, err := a.cfg.InstanceType()
+			if err != nil {
+				return nil, err
+			}
+			nm, err := a.applyNetworkIsolation(ctx, s.containerName, instType.Kind() == instance.KindVM)
 			if err != nil {
 				return nil, err
 			}
@@ -971,9 +1011,11 @@ func (a *App) seedSecurityOptions() session.SecurityOptions {
 // IPv4-only networkd config so the link reaches "configured" and
 // systemd-networkd-wait-online does not hang (#548); both non-fatal. Open mode
 // opts into unrestricted egress. preBootApplied (the keys rode on `incus
-// init`, Manager.PreBootApplied) skips the NIC keys and the IPv6 sysctls.
-func applyRunPreBootNetwork(name string, mode config.NetworkMode, preBootApplied bool, logFn func(string)) error {
-	if !preBootApplied {
+// init`, Manager.PreBootApplied) skips the NIC keys and the IPv6 sysctls. A VM
+// gets neither IPv6 step (session.PreBootIPv4Only).
+func applyRunPreBootNetwork(t instance.Type, name string, mode config.NetworkMode, preBootApplied bool, logFn func(string)) error {
+	// A VM's NIC keys were set and verified at init (launchContainer).
+	if t.UsesContainerKeys() && !preBootApplied {
 		if err := session.EnableNICSecurity(name, mode, logFn); err != nil {
 			return err
 		}
@@ -981,13 +1023,6 @@ func applyRunPreBootNetwork(name string, mode config.NetworkMode, preBootApplied
 	if mode == "" || mode.IsOpen() {
 		return nil
 	}
-	if !preBootApplied {
-		if err := container.DisableIPv6AtBoot(name); err != nil {
-			logFn(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
-		}
-	}
-	if err := container.ConfigureNetworkdIPv4Only(name); err != nil {
-		logFn(fmt.Sprintf("Warning: networkd IPv4-only config not applied: %v", err))
-	}
+	session.PreBootIPv4Only(t, mode, preBootApplied, name, logFn)
 	return nil
 }

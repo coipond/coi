@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/coipond/coi/internal/instance"
 	coischema "github.com/coipond/coi/schema"
 )
 
@@ -139,6 +140,11 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		}
 	}
 
+	// All-profiles mode read the profiles before the config files above, so a
+	// project profile was sanitized against the shipped backend, not the final
+	// one: apply the downgrade rule again now that it is known.
+	sanitizeUntrustedProfileBackends(cfg)
+
 	// Inject the built-in profiles; a trusted profile of the same name overrides
 	// one.
 	for name, synthesize := range builtinProfiles {
@@ -179,6 +185,13 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 			return nil, fmt.Errorf("profile %q: %w", name, err)
 		}
 	}
+	// [container] backend is required and has no code default: the embedded
+	// default config sets it, so an empty value means a config layer cleared
+	// it, and an unknown one is a typo.
+	if _, err := instance.ParseKind(cfg.Container.Backend); err != nil {
+		return nil, err
+	}
+	cfg.resetShippedLimitsForVM()
 	if err := validateToolMemory(cfg.Tool.Memory); err != nil {
 		return nil, err
 	}
@@ -262,6 +275,7 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	if err := validatePorts(&fileCfg.Ports); err != nil {
 		return err
 	}
+	cfg.recordFileSetLimits(md)
 
 	if !trusted {
 		sanitizeUntrustedConfig(&fileCfg, untrustedSource{path: path, cfg: cfg})
@@ -307,6 +321,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedBackend(&fileCfg.Container, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user
@@ -636,6 +651,43 @@ func sanitizeUntrustedDefaultProfile(d *DefaultsConfig, src untrustedSource) {
 			"profile selects the whole session environment. Move it to "+
 			"~/.coi/config.toml or set COI_CONFIG to apply it.\n", src.path)
 	d.Profile = ""
+}
+
+// sanitizeUntrustedBackend keeps a project-scoped (untrusted) config from
+// downgrading the backend: a "container" there while the trusted layers chose
+// "vm" would move the session out of its VM, so it is stripped with a warning.
+// "vm" from a project is honoured: it only adds isolation. A "container" that
+// downgrades nothing (the trusted backend is already "container") is the same
+// value and is left alone.
+func sanitizeUntrustedBackend(c *ContainerConfig, src untrustedSource) {
+	if c == nil || c.Backend != string(instance.KindContainer) {
+		return
+	}
+	if src.cfg == nil || src.cfg.Container.Backend != string(instance.KindVM) {
+		return
+	}
+	src.refuse("container.backend", "a project config cannot move a VM session back to a container")
+	fmt.Fprintf(os.Stderr,
+		"WARNING: '[container] backend = \"container\"' ignored from project scope (%s); "+
+			"the trusted config chose \"vm\" and a project config cannot downgrade it. "+
+			"Change it in ~/.coi/config.toml or COI_CONFIG.\n", src.path)
+	c.Backend = ""
+}
+
+// sanitizeUntrustedProfileBackends applies sanitizeUntrustedBackend to every
+// loaded project-scoped profile against cfg's backend. It runs once the config
+// files are merged (the profiles read earlier saw only the default backend) and
+// before inheritance, so it sees what each profile declares itself; a profile
+// read later, on demand, goes through the same function at read time.
+// Synthesized profiles have no Source and trusted ones are not stripped.
+func sanitizeUntrustedProfileBackends(cfg *Config) {
+	for name, p := range cfg.Profiles {
+		if p.Source == "" || p.Trusted {
+			continue
+		}
+		sanitizeUntrustedBackend(&p.Container, untrustedSource{path: p.Source, cfg: cfg})
+		cfg.Profiles[name] = p
+	}
 }
 
 // stripUntrustedInheritedSessionNames re-strips session_name from untrusted
@@ -1272,6 +1324,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedSecurity(profileCfg.Security, src)
 		sanitizeUntrustedGit(profileCfg.Git, src)
 		sanitizeUntrustedTool(profileCfg.Tool, src)
+		sanitizeUntrustedBackend(&profileCfg.Container, src)
 		if profileCfg.Context != "" {
 			src.refuse("context", "reading a host file into the container needs trusted config")
 			fmt.Fprintf(os.Stderr,

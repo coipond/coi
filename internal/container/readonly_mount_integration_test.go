@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // TestReadonlyMount_CanReadFile verifies that a read-only mounted directory
@@ -26,6 +28,7 @@ func TestReadonlyMount_CanReadFile(t *testing.T) {
 
 	containerName := "coi-test-readonly-mount-read"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -84,6 +87,7 @@ func TestReadonlyMount_CannotWrite(t *testing.T) {
 
 	containerName := "coi-test-readonly-mount-write"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -132,6 +136,7 @@ func TestReadonlyMount_VsWritableMount(t *testing.T) {
 
 	containerName := "coi-test-readonly-vs-writable"
 	mgr := NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

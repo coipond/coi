@@ -73,7 +73,22 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	if !auditFollow {
 		return runAuditDump(ctx, containerName)
 	}
+	isVM, err := container.InstanceIsVM(containerName)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether %s is a VM: %w", containerName, err)
+	}
+	if isVM {
+		return errAuditFollowVM(containerName)
+	}
 	return runAuditFollow(ctx, containerName)
+}
+
+// errAuditFollowVM is why --follow refuses a VM: the collector is a script
+// run inside the instance that reads the container's /proc and cgroup view,
+// and monitoring is not supported with the VM backend in phase 1. The host-side
+// policy log (`coi audit <name>` without --follow) works for a VM.
+func errAuditFollowVM(name string) error {
+	return fmt.Errorf("coi audit --follow does not support VMs: %s is an Incus VM ([container] backend = \"vm\"), and its in-instance collector and monitoring are not available there; `coi audit %s` shows the policy records coi wrote for it", name, name)
 }
 
 // runAuditDump prints the existing host-side audit log for a container.

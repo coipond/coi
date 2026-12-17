@@ -11,6 +11,10 @@ import (
 	"github.com/coipond/coi/internal/tool"
 )
 
+// checkInstanceType is the reuse-time instance kind check; a var so unit tests
+// that drive the phase without an Incus can stub it.
+var checkInstanceType = container.CheckInstanceType
+
 // 4. Check if the container already exists and decide whether to reuse,
 // restart, or delete-and-recreate it; sets skipLaunch accordingly.
 func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, error) {
@@ -34,6 +38,9 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 	}
 
 	if exists {
+		if err := checkInstanceType(st.result.ContainerName, st.opts.Instance); err != nil {
+			return nil, err
+		}
 		// Check if container is currently running
 		running, err := st.result.Manager.Running()
 		if err != nil {
@@ -72,14 +79,14 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				}
 				// Also for an explicit --container: without sudo, Docker on
 				// a running container would still hand out root.
-				if err := refuseDockerWithoutSudo(st.result.ContainerName, hardeningPolicyFrom(&st.opts),
+				if err := refuseDockerWithoutSudoFor(st.opts.Instance, st.result.ContainerName, hardeningPolicyFrom(&st.opts),
 					dockerSudoRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
 				// Also for an explicit --container: the egress rules rely on
 				// the keys, and coi does not change a running container's NIC
 				// (applying port_isolation re-plugs eth0 mid-session).
-				if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+				if err := RefuseMissingNICSecurityFor(st.opts.Instance, st.result.ContainerName, networkMode(st.opts.Network.Config),
 					nicSecurityRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
@@ -94,7 +101,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				// is", and its config may legitimately come from an Incus
 				// profile we neither manage nor should second-guess.
 				if st.opts.ContainerName == "" {
-					warnHardeningMismatch(st.result.ContainerName, hardeningPolicyFrom(&st.opts), st.opts.Logger)
+					warnHardeningMismatchFor(st.opts.Instance, st.result.ContainerName, hardeningPolicyFrom(&st.opts), st.opts.Logger)
 					warnLimitsDrift(st.result.ContainerName, st.opts.IncusProject, st.opts.LimitsConfig, st.opts.Logger)
 				}
 				// Strip the previous session's port devices NOW, before the
@@ -125,11 +132,11 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				// An explicit --container skips the kernel-surface reconcile,
 				// so without sudo its Docker settings are checked here.
 				if st.opts.ContainerName != "" {
-					if err := refuseDockerWithoutSudo(st.result.ContainerName, hardeningPolicyFrom(&st.opts),
+					if err := refuseDockerWithoutSudoFor(st.opts.Instance, st.result.ContainerName, hardeningPolicyFrom(&st.opts),
 						stoppedDockerSudoRemedy(st.result.ContainerName)); err != nil {
 						return nil, err
 					}
-					if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
+					if err := RefuseMissingNICSecurityFor(st.opts.Instance, st.result.ContainerName, networkMode(st.opts.Network.Config),
 						nicSecurityRemedy(st.result.ContainerName, true)); err != nil {
 						return nil, err
 					}

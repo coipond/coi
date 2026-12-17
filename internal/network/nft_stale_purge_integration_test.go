@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -52,6 +54,7 @@ func TestSetupPurgesStaleRulesForReusedIP(t *testing.T) {
 
 	containerName := "coi-stale-purge-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() { cleanupTestContainer(t, containerName) })
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/nftmonitor"
 )
@@ -26,7 +27,7 @@ func TestCheckIncus_VersionCheck(t *testing.T) {
 		t.Skip("incus daemon not running, skipping integration test")
 	}
 
-	result := CheckIncus()
+	result := CheckIncus(instance.Container())
 
 	if result.Name != "incus" {
 		t.Errorf("Expected check name 'incus', got '%s'", result.Name)
@@ -144,7 +145,7 @@ func TestEvaluateIncusVersion_OldVersion(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := evaluateIncusVersion(tt.versionOutput)
+			result := evaluateIncusVersion(tt.versionOutput, instance.Container())
 
 			if result.Name != "incus" {
 				t.Errorf("Expected check name 'incus', got %q", result.Name)

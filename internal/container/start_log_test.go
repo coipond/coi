@@ -46,3 +46,25 @@ func TestParseStartLogErrors_NoLog(t *testing.T) {
 		t.Errorf("no log section must yield nil, got %q", got)
 	}
 }
+
+// A VM's log is qemu.log: its errors (QEMU names its binary) are quoted, the
+// Spice teardown warning every VM prints is not.
+func TestParseStartLogErrors_VM(t *testing.T) {
+	const vmLog = `Name: coi-1
+Status: STOPPED
+Type: virtual-machine
+
+Log (qemu.log):
+
+qemu-system-x86_64: warning: Spice: ../server/reds.cpp:3409:spice_server_remove_interface: VD_INTERFACE_REMOVING unsupported
+qemu-system-x86_64: -chardev socket,id=vhost-user-0,path=/run/virtiofs.sock: Failed to connect to '/run/virtiofs.sock': No such file or directory
+qemu-system-x86_64: -device vhost-user-fs-pci: Failed to read msg header. Read 0 instead of 12.
+`
+	got := parseStartLogErrors(vmLog, 0)
+	if len(got) != 2 || !strings.Contains(got[0], "Failed to connect") || strings.Contains(strings.Join(got, ""), "Spice") {
+		t.Fatalf("got %q", got)
+	}
+	if got := parseStartLogErrors("Log (qemu.log):\n\nqemu-system-x86_64: warning: Spice: x\n", 0); len(got) != 0 {
+		t.Errorf("a warning-only log has no errors: %q", got)
+	}
+}

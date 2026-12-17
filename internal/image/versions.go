@@ -19,8 +19,10 @@ type ImageInfo struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// ListVersions returns all images matching a prefix, sorted by timestamp
-// Assumes aliases follow format: prefix-YYYYMMDD-HHMMSS
+// ListVersions returns all images matching a prefix, sorted by timestamp.
+// Only aliases of the format prefix-YYYYMMDD-HHMMSS are versions: an alias that
+// merely starts with the prefix (a VM image "coi-default-vm" under the prefix
+// "coi-default-") is not one, so Cleanup never deletes it.
 func ListVersions(prefix string) ([]ImageInfo, error) {
 	// Get all images
 	output, err := container.IncusOutput("image", "list", "--format=json")
@@ -43,11 +45,11 @@ func ListVersions(prefix string) ([]ImageInfo, error) {
 	var images []ImageInfo
 	for _, img := range rawImages {
 		for _, alias := range img.Aliases {
-			if strings.HasPrefix(alias.Name, prefix) {
+			if isVersionAlias(alias.Name, prefix) {
 				// Extract all matching aliases for this image
 				var matchingAliases []string
 				for _, a := range img.Aliases {
-					if strings.HasPrefix(a.Name, prefix) {
+					if isVersionAlias(a.Name, prefix) {
 						matchingAliases = append(matchingAliases, a.Name)
 					}
 				}
@@ -77,6 +79,16 @@ func ListVersions(prefix string) ([]ImageInfo, error) {
 	})
 
 	return images, nil
+}
+
+// isVersionAlias reports whether name starts with prefix and ends in a
+// -YYYYMMDD-HHMMSS timestamp.
+func isVersionAlias(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	_, err := ExtractTimestamp(name)
+	return err == nil
 }
 
 // ExtractTimestamp parses timestamp from alias like "prefix-20260108-103000"

@@ -2,6 +2,7 @@ package network
 
 import (
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
 )
@@ -36,6 +37,8 @@ func TestSudoGate_DisablesNftEntryPoints(t *testing.T) {
 	if ForwardPolicyIsDrop() {
 		t.Error("ForwardPolicyIsDrop() must return false (no sudo probe) when sudo disabled")
 	}
+	instanceNetCache.Store("coi-test", instanceNet{ip: "10.0.0.2", veth: "lo", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete("coi-test") })
 	if err := ApplyBootBlockRule("coi-test"); err != nil {
 		t.Errorf("ApplyBootBlockRule should no-op (nil) when sudo disabled, got %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 )
 
 // recordingPhase returns a phase whose teardown appends name to *ran, after
@@ -171,7 +172,7 @@ func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testi
 				t.Fatal(err)
 			}
 			var logs []string
-			opts := SetupOptions{WorkspacePath: ws, Persistent: tc.persistent, Logger: func(s string) { logs = append(logs, s) }}
+			opts := SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Persistent: tc.persistent, Logger: func(s string) { logs = append(logs, s) }}
 			opts.Security.ProtectedPaths = []string{".vscode"}
 			opts.Security.HostImmutable = true
 			st := &setupState{
@@ -237,7 +238,7 @@ func TestLaunchTeardown(t *testing.T) {
 			logPath := fakeLimitsIncusStatus(t, "lt-1", "config: {}\ndevices: {}\n", tc.status)
 			net := &fakeNetworkManager{}
 			st := &setupState{
-				opts:   SetupOptions{Persistent: tc.persistent, DeleteProtection: tc.protect, Logger: func(string) {}},
+				opts:   SetupOptions{Instance: instance.Container(), Persistent: tc.persistent, DeleteProtection: tc.protect, Logger: func(string) {}},
 				result: &SetupResult{ContainerName: "lt-1", Manager: container.NewManager("lt-1"), NetworkManager: net},
 			}
 			st.launchTeardown(context.Background(), tc.created)()
@@ -269,7 +270,7 @@ func TestLaunchTeardown_NamesTheCause(t *testing.T) {
 			fakeLimitsIncusStatus(t, "lt-3", "config: {}\ndevices: {}\n", "RUNNING")
 			var logs []string
 			st := &setupState{
-				opts:   SetupOptions{Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(s string) { logs = append(logs, s) }},
+				opts:   SetupOptions{Instance: instance.Container(), Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(s string) { logs = append(logs, s) }},
 				result: &SetupResult{ContainerName: "lt-3", Manager: container.NewManager("lt-3")},
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -306,7 +307,7 @@ func TestPhaseWaitReady_StoppedDuringBootHint(t *testing.T) {
 				`  *" exec "*) echo "Error: Instance is not running" >&2; exit 1 ;;
 `)
 			st := &setupState{
-				opts:       SetupOptions{Persistent: tc.persistent, DeleteProtection: tc.protect, ReadyTimeout: 5, Logger: func(string) {}},
+				opts:       SetupOptions{Instance: instance.Container(), Persistent: tc.persistent, DeleteProtection: tc.protect, ReadyTimeout: 5, Logger: func(string) {}},
 				result:     &SetupResult{ContainerName: "sdb-1", Manager: container.NewManager("sdb-1")},
 				skipLaunch: tc.skipLaunch,
 			}
@@ -326,7 +327,7 @@ func TestPhaseWaitReady_StoppedDuringBootHint(t *testing.T) {
 func TestPhaseCreateContainer_FailedCreateReturnsTeardown(t *testing.T) {
 	fakeUnreachableIncus(t)
 	st := &setupState{
-		opts:   SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}},
+		opts:   SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}},
 		result: &SetupResult{ContainerName: "pcc-fail", Manager: container.NewManager("pcc-fail")},
 	}
 	td, err := st.phaseCreateContainer(context.Background())
@@ -357,7 +358,7 @@ func TestLaunchTeardown_RetriesAKilledCall(t *testing.T) {
 				"  "+tc.killed+`) [ -f "$d/killed" ] || { touch "$d/killed"; exit 130; }; echo "`+tc.retryOut+`" ;;
 `)
 			st := &setupState{
-				opts:   SetupOptions{Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(string) {}},
+				opts:   SetupOptions{Instance: instance.Container(), Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(string) {}},
 				result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
 			}
 			st.launchTeardown(context.Background(), true)()
@@ -376,7 +377,7 @@ func TestPhaseReconcileExisting_FailedRestartReturnsTeardown(t *testing.T) {
 		`  *" start "*) echo "Error: start failed" >&2; exit 1 ;;
 `)
 	st := &setupState{
-		opts:   SetupOptions{WorkspacePath: t.TempDir(), Persistent: true, Logger: func(string) {}},
+		opts:   SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Persistent: true, Logger: func(string) {}},
 		result: &SetupResult{ContainerName: "pre-fail", Manager: container.NewManager("pre-fail")},
 	}
 	td, err := st.phaseReconcileExisting(context.Background())

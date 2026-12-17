@@ -25,7 +25,7 @@ func TestApplyNetworkIsolation_OpenModeClearsUserHosts(t *testing.T) {
 	off := false
 	cfg.Network.BlockMetadataEndpoint = &off
 
-	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1")
+	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1", false)
 	if err != nil || td != nil {
 		t.Fatalf("applyNetworkIsolation = (%v, %v), want (nil, nil)", td, err)
 	}
@@ -50,7 +50,7 @@ func TestApplyNetworkIsolation_OpenModeKnownCleanNoExec(t *testing.T) {
 	off := false
 	cfg.Network.BlockMetadataEndpoint = &off
 
-	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1")
+	td, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "c1", false)
 	if err != nil || td != nil {
 		t.Fatalf("applyNetworkIsolation = (%v, %v), want (nil, nil)", td, err)
 	}

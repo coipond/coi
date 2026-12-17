@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -37,6 +39,7 @@ func TestAllowlistModeAllowedPorts_Integration(t *testing.T) {
 
 	containerName := "coi-allowlist-ports-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() { cleanupTestContainer(t, containerName) })
 
@@ -106,6 +109,7 @@ func TestRestrictedModeDNSPinAndPortCap_Integration(t *testing.T) {
 
 	containerName := "coi-restricted-dns-ports-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() { cleanupTestContainer(t, containerName) })
 
@@ -194,6 +198,7 @@ func TestRestrictedModeDNSPinAndPortCap_Integration(t *testing.T) {
 func setupNetForContainer(t *testing.T, containerName string, cfg *config.NetworkConfig) (string, string) {
 	t.Helper()
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 	t.Cleanup(func() { cleanupTestContainer(t, containerName) })
 
 	if exists, _ := mgr.Exists(); exists {

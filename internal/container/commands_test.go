@@ -54,8 +54,8 @@ func TestNetworkdIPv4OnlyConfig_HasKeyDirectives(t *testing.T) {
 		"UseMTU=true",    // don't drop the DHCP-supplied MTU (netplan would keep it)
 		"UseDomains=yes", // don't drop DHCP search domains
 	} {
-		if !strings.Contains(networkdIPv4OnlyConfig, want) {
-			t.Errorf("networkdIPv4OnlyConfig missing %q", want)
+		if !strings.Contains(NetworkdIPv4OnlyConfig, want) {
+			t.Errorf("NetworkdIPv4OnlyConfig missing %q", want)
 		}
 	}
 }

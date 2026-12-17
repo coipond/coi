@@ -3,6 +3,11 @@
 # All values here define the system defaults.
 
 [container]
+# backend is "container" (LXC system container, shared host kernel) or "vm"
+# (Incus VM, QEMU/KVM; see "Running in a VM" in the README). Required, set here and nowhere in code. A
+# project .coi/config.toml may choose "vm" but cannot downgrade a "vm" chosen
+# in ~/.coi/config.toml or COI_CONFIG.
+backend = "container"
 image = "coi-default"
 # persistent is deliberately UNSET (nil pointer, defaults to false via
 # BoolVal): "not configured" is distinguishable from an explicit choice, so

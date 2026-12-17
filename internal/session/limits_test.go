@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/limits"
@@ -52,6 +54,7 @@ case "$*" in
   *"list "*"--columns=ns"*) [ -n "` + status + `" ] && echo "` + name + `,` + status + `" ;;
   *"list "*"--columns=n"*) [ -n "` + status + `" ] && echo "` + name + `" ;;
   *"query -X GET /1.0/instances/"*) echo '{"description":""}' ;;
+  *"query /1.0/instances/"*"?project="*) echo '{"type":"'${FAKE_INSTANCE_TYPE:-container}'"}' ;;
 esac
 exit 0
 `
@@ -299,7 +302,7 @@ func TestPhaseSizeTmpfs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &tmpfsRecorder{}
 			st := &setupState{
-				opts:       SetupOptions{LimitsConfig: tc.cfg, Logger: func(string) {}},
+				opts:       SetupOptions{Instance: instance.Container(), LimitsConfig: tc.cfg, Logger: func(string) {}},
 				result:     &SetupResult{Manager: mgr},
 				skipLaunch: tc.skipLaunch,
 				restarted:  tc.restarted,
@@ -327,7 +330,7 @@ func TestPhaseReconcileExisting_RestartAppliesLimitsBeforeStart(t *testing.T) {
 	cfg.CPU.Count = "4"
 	cfg.Runtime.MaxProcesses = intPtr(0)
 	st := &setupState{
-		opts:   SetupOptions{Persistent: true, WorkspacePath: ws, LimitsConfig: cfg, Logger: func(string) {}},
+		opts:   SetupOptions{Instance: instance.Container(), Persistent: true, WorkspacePath: ws, LimitsConfig: cfg, Logger: func(string) {}},
 		result: &SetupResult{Manager: container.NewManager("rl-restart"), ContainerName: "rl-restart"},
 	}
 	if _, err := st.phaseReconcileExisting(context.Background()); err != nil {
@@ -353,7 +356,7 @@ func TestPhaseReconcileExisting_RunningReuseWarnsOnLimitDrift(t *testing.T) {
 	cfg.Runtime.MaxProcesses = intPtr(0)
 	var logged []string
 	st := &setupState{
-		opts:   SetupOptions{Persistent: true, WorkspacePath: ws, LimitsConfig: cfg, Logger: func(s string) { logged = append(logged, s) }},
+		opts:   SetupOptions{Instance: instance.Container(), Persistent: true, WorkspacePath: ws, LimitsConfig: cfg, Logger: func(s string) { logged = append(logged, s) }},
 		result: &SetupResult{Manager: container.NewManager("rl-reuse"), ContainerName: "rl-reuse"},
 	}
 	if _, err := st.phaseReconcileExisting(context.Background()); err != nil {
@@ -382,5 +385,87 @@ func TestLimitsApplyOptions_DefaultConfigSetsLimits(t *testing.T) {
 		if desired[k] != want {
 			t.Errorf("%s = %q, want %q", k, desired[k], want)
 		}
+	}
+}
+
+// A VM refuses the container-only limits, and the shipped default [limits] sets
+// some (cpu allowance, memory enforce/swap, max processes), so a default
+// container config checked as a VM is refused; vCPU/RAM limits pass.
+func TestVMLimits_DefaultsAreContainerOnly(t *testing.T) {
+	cfg := config.GetDefaultConfig()
+	got := vmLimitRefusals(cfg)
+	if len(got) == 0 || !strings.HasPrefix(got[0], `limits.cpu.allowance is not supported with [container] backend = "vm": `) {
+		t.Fatalf("default limits on a vm: %v", got)
+	}
+	vmOnly := &config.Config{Limits: config.LimitsConfig{CPU: config.CPULimits{Count: "2"}, Memory: config.MemoryLimits{Limit: "4GiB"}}}
+	if got := vmLimitRefusals(vmOnly); len(got) != 0 {
+		t.Errorf("vm limits: %v", got)
+	}
+}
+
+// vmLimitRefusals is the limit entries of vmUnsupported.
+func vmLimitRefusals(cfg *config.Config) []string {
+	var out []string
+	for _, e := range vmUnsupported(cfg, "") {
+		if strings.HasPrefix(e, "limits.") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// backend = "vm" on the default config passes the VM limits check and resolves
+// the VM kind: the shipped container-only limit defaults are not the user's.
+func TestVMBackend_PassesLimitsCheck(t *testing.T) {
+	cfg := loadVMConfig(t, "")
+	typ, err := cfg.InstanceType()
+	if err != nil || typ.Kind() != instance.KindVM {
+		t.Fatalf("type = %v, %v", typ, err)
+	}
+	if got := vmLimitRefusals(cfg); len(got) != 0 {
+		t.Errorf("vm backend limits refused: %v", got)
+	}
+}
+
+// loadVMConfig loads a config whose user file selects backend = "vm" plus extra.
+func loadVMConfig(t *testing.T, extra string) *config.Config {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(home, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".coi", "config.toml"), []byte("[container]\nbackend = \"vm\"\n"+extra), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// Each container-only limit set in the user's own config survives backend = "vm"
+// and is refused naming that key; the shipped defaults are reset.
+func TestVMBackend_UserSetLimitIsRefused(t *testing.T) {
+	for _, tc := range []struct{ key, toml string }{
+		{"limits.cpu.allowance", "[limits.cpu]\nallowance = \"30%\"\n"},
+		{"limits.cpu.priority", "[limits.cpu]\npriority = 3\n"},
+		{"limits.memory.enforce", "[limits.memory]\nenforce = \"hard\"\n"},
+		{"limits.memory.swap", "[limits.memory]\nswap = \"false\"\n"},
+		{"limits.processes", "[limits.runtime]\nmax_processes = 500\n"},
+		// An explicit value equal to the shipped default is still the user's.
+		{"limits.cpu.allowance", "[limits.cpu]\nallowance = \"50%\"\n"},
+	} {
+		t.Run(tc.key+"/"+strings.TrimSpace(strings.ReplaceAll(tc.toml, "\n", " ")), func(t *testing.T) {
+			cfg := loadVMConfig(t, tc.toml)
+			want := tc.key + ` is not supported with [container] backend = "vm": `
+			got := vmLimitRefusals(cfg)
+			if len(got) != 1 || !strings.HasPrefix(got[0], want) {
+				t.Fatalf("refusals = %v, want exactly one with prefix %q", got, want)
+			}
+		})
 	}
 }

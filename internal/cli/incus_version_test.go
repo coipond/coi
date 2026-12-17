@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -69,7 +70,7 @@ func TestStartupPrintsIncusVersionWarning(t *testing.T) {
 func TestStartupRefusesIncusBelowMinimum(t *testing.T) {
 	fakeVersionIncus(t, "6.0.3")
 	var err error
-	got := captureOutput(t, &os.Stderr, func() { err = checkIncusVersion() })
+	got := captureOutput(t, &os.Stderr, func() { err = checkIncusVersion(instance.Container()) })
 	if err == nil || !strings.Contains(err.Error(), "below the minimum required 6.1") {
 		t.Errorf("err = %v, want the minimum version error", err)
 	}

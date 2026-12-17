@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 const (
@@ -12,6 +14,13 @@ const (
 	MinIncusVersionMajor = 6
 	// MinIncusVersionMinor is the minimum required Incus minor version
 	MinIncusVersionMinor = 1
+
+	// MinIncusVersionVMMajor and MinIncusVersionVMMinor are the minimum Incus
+	// for a VM session (7.7: the version the VM backend was built and tested
+	// on, with io.bus=virtiofs shares). A container keeps MinIncusVersion*.
+	MinIncusVersionVMMajor = 7
+	// MinIncusVersionVMMinor is the minimum Incus minor version for a VM.
+	MinIncusVersionVMMinor = 7
 
 	// RecommendedIncusVersionMajor and RecommendedIncusVersionMinor give the
 	// version below which `coi shell`, `coi run` and `coi build` print a
@@ -95,6 +104,18 @@ func MeetsMinimumVersion(v *IncusVersion) bool {
 	return false
 }
 
+// MeetsMinimumVersionFor checks v against the minimum of the instance kind:
+// MinIncusVersionVM* for a VM, MinIncusVersion* for a container.
+func MeetsMinimumVersionFor(v *IncusVersion, t instance.Type) bool {
+	if t.Kind() != instance.KindVM {
+		return MeetsMinimumVersion(v)
+	}
+	if v.Major != MinIncusVersionVMMajor {
+		return v.Major > MinIncusVersionVMMajor
+	}
+	return v.Minor >= MinIncusVersionVMMinor
+}
+
 // MeetsRecommendedVersion checks if the given version meets the recommended
 // version (see RecommendedIncusVersionMajor/Minor).
 func MeetsRecommendedVersion(v *IncusVersion) bool {
@@ -109,25 +130,40 @@ func MeetsRecommendedVersion(v *IncusVersion) bool {
 
 // CheckIncusVersion checks the running Incus server version. It returns an
 // error if the version is below the minimum required version, and a warning
-// (empty when none) if it is below the recommended version. A version that
-// cannot be determined passes with no warning (graceful degradation).
-func CheckIncusVersion() (warning string, err error) {
+// (empty when none) if it is below the recommended version. The minimum is the
+// instance kind's: a VM needs MinIncusVersionVM*, a container MinIncusVersion*.
+// A container run whose version cannot be determined passes with no warning
+// (as before); a VM run does not: it is refused, since the VM minimum is what
+// the backend was built on and an unreadable version proves nothing.
+func CheckIncusVersion(t instance.Type) (warning string, err error) {
+	vm := t.Kind() == instance.KindVM
+	unreadable := func(why error) (string, error) {
+		if vm {
+			return "", fmt.Errorf("cannot read the Incus server version (%w); a VM needs Incus >= %d.%d",
+				why, MinIncusVersionVMMajor, MinIncusVersionVMMinor)
+		}
+		return "", nil // Can't get version, don't block
+	}
+
 	output, err := IncusOutput("version")
 	if err != nil {
-		return "", nil // Can't get version, don't block
+		return unreadable(err)
 	}
 
 	versionStr, err := ExtractServerVersion(output)
 	if err != nil {
-		return "", nil
+		return unreadable(err)
 	}
 
 	v, err := ParseIncusVersion(versionStr)
 	if err != nil {
-		return "", nil
+		return unreadable(err)
 	}
 
-	if !MeetsMinimumVersion(v) {
+	if !MeetsMinimumVersionFor(v, t) {
+		if vm {
+			return "", fmt.Errorf("%s", FormatMinVersionErrorVM(v))
+		}
 		return "", fmt.Errorf("%s", FormatMinVersionError(v))
 	}
 
@@ -148,6 +184,21 @@ func FormatRecommendedVersionWarning(v *IncusVersion) string {
 			"Zabbly repository: https://github.com/zabbly/incus",
 		v.Raw, RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,
 		RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,
+	)
+}
+
+// FormatMinVersionErrorVM is the refusal of a VM on an Incus below the VM
+// minimum. It names both minimums: the VM's and the container's, so the user
+// sees that containers still run on this Incus.
+func FormatMinVersionErrorVM(v *IncusVersion) string {
+	return fmt.Sprintf(
+		"Incus version %s is below the minimum %d.%d for VMs ([container] backend = \"vm\"); "+
+			"containers need Incus >= %d.%d. "+
+			"Please install Incus >= %d.%d from the Zabbly repository: "+
+			"https://github.com/zabbly/incus",
+		v.Raw, MinIncusVersionVMMajor, MinIncusVersionVMMinor,
+		MinIncusVersionMajor, MinIncusVersionMinor,
+		MinIncusVersionVMMajor, MinIncusVersionVMMinor,
 	)
 }
 

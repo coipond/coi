@@ -43,3 +43,32 @@ func TestClassifyFirewalldVethsEmpty(t *testing.T) {
 		t.Errorf("empty table should be present and clean, got %+v", audit)
 	}
 }
+
+// A VM's host-side NIC is a tap<8 hex>: firewalld's cross product counts it
+// like a veth and dead ones are reported; other names that merely start with
+// "tap", and a bridge, are not mistaken for one.
+func TestClassifyFirewalldVeths_CoversVMTaps(t *testing.T) {
+	table := `table inet firewalld {
+	chain filter_FORWARD {
+		iifname "tap0a1b2c3d" oifname "veth22222222" jump filter_FWD_public
+		iifname "tap5e5e5e01" oifname "tapdead0021" return
+		iifname "incusbr0" oifname "tapdead0021" accept
+		iifname "tapped" accept
+		iifname "tap0" accept
+	}
+}
+`
+	audit := classifyFirewalldVeths(table, func(name string) bool { return name == "tap5e5e5e01" })
+	want := []string{"tap0a1b2c3d", "tapdead0021", "veth22222222"}
+	if len(audit.DeadVeths) != len(want) {
+		t.Fatalf("dead = %v, want %v", audit.DeadVeths, want)
+	}
+	for i, w := range want {
+		if audit.DeadVeths[i] != w {
+			t.Errorf("dead[%d] = %q, want %q", i, audit.DeadVeths[i], w)
+		}
+	}
+	if audit.LiveVeths != 1 {
+		t.Errorf("live = %d, want 1 (tap5e5e5e01)", audit.LiveVeths)
+	}
+}

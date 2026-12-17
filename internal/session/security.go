@@ -274,6 +274,12 @@ func StripSecurityDevices(mgr securityDeviceStripper, logger func(string)) {
 // devices (deviceBatch) is flushed after the mounts and before any log, audit
 // record or immutable flag; a failed flush is returned.
 func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, containerWorkspacePath string, useShift bool, worktreeLayout *GitWorktreeLayout, worktreeWritableHooks bool, containerName string, nestedScan NestedGitScan) (effectivePaths []string, hasImmutable bool, err error) {
+	if opts.Instance != nil && !opts.Instance.UsesContainerKeys() {
+		// A VM: no protect devices, the host immutable bit alone (VMHostProtection).
+		// Secret paths and worktree layouts are refused before launch.
+		effective, applied, vmErr := VMHostProtection(opts.WorkspacePath, opts.Security.ProtectedPaths, opts.Security.Config, nestedScan, worktreeWritableHooks, opts.Security.HostImmutable, containerName, opts.Logger)
+		return effective, len(applied) > 0, vmErr
+	}
 	securityPaths := opts.Security.ProtectedPaths
 	if worktreeLayout != nil {
 		// Workspace .git is a file; its .git/* defaults can't be protected here

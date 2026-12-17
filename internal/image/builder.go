@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/network"
 )
 
@@ -33,7 +34,11 @@ type BuildOptions struct {
 	StoragePool string   // Storage pool for the build container ("" = Incus default)
 	Agents      []string // AI agents to install (empty = default set; opt-in agents like codex excluded, #698); passed as COI_AGENTS (#454)
 	CloudInit   bool     // Keep cloud-init enabled in the image (default: disabled); passed as COI_CLOUD_INIT=1
-	Logger      func(string)
+	// Instance is the kind of image to build ([container] backend). Required:
+	// NewBuilder maps AliasName into the kind's alias namespace, and a VM
+	// build runs build.sh with COI_INSTANCE_TYPE=vm.
+	Instance instance.Type
+	Logger   func(string)
 }
 
 // BuildResult contains the result of an image build
@@ -60,15 +65,58 @@ func NewBuilder(opts BuildOptions) *Builder {
 		}
 	}
 
-	return &Builder{
-		opts: opts,
-		mgr:  container.NewManager(BuildContainer),
+	mgr := container.NewManager(BuildContainer)
+	if opts.Instance != nil {
+		opts.AliasName = opts.Instance.ImageAlias(opts.AliasName)
 	}
+	mgr.Instance = opts.Instance
+	return &Builder{opts: opts, mgr: mgr}
+}
+
+// Alias is the alias the built image is stored under: the configured alias
+// in the instance kind's namespace.
+func (b *Builder) Alias() string { return b.opts.AliasName }
+
+// kind is the build's instance kind; a Builder with no instance type (only
+// unit tests build one: Build refuses it) reports the container kind.
+func (b *Builder) kind() instance.Kind {
+	if b.isVM() {
+		return instance.KindVM
+	}
+	return instance.KindContainer
+}
+
+// isVM reports whether this build produces a VM image.
+func (b *Builder) isVM() bool {
+	return b.opts.Instance != nil && b.opts.Instance.Kind() == instance.KindVM
+}
+
+// checkInstanceSupport refuses a build the instance kind cannot do, before any
+// Incus call.
+func (b *Builder) checkInstanceSupport() error {
+	if b.opts.Instance == nil {
+		return fmt.Errorf("image build has no instance type ([container] backend)")
+	}
+	if !b.isVM() {
+		return nil
+	}
+	if b.opts.ImageType != "coi" {
+		return fmt.Errorf("image type %q is not supported with [container] backend = \"vm\": only the coi image is built as a VM image", b.opts.ImageType)
+	}
+	if !strings.HasPrefix(b.opts.BaseImage, "ubuntu:") {
+		return fmt.Errorf("[container.build] base %q is not supported with [container] backend = \"vm\": only ubuntu:<version> has a VM image", b.opts.BaseImage)
+	}
+	return nil
 }
 
 // Build executes the image build process
 func (b *Builder) Build() *BuildResult {
 	result := &BuildResult{}
+
+	if err := b.checkInstanceSupport(); err != nil {
+		result.Error = err
+		return result
+	}
 
 	// Check if image already exists
 	if !b.opts.Force {
@@ -78,6 +126,12 @@ func (b *Builder) Build() *BuildResult {
 			return result
 		}
 		if exists {
+			if b.opts.Instance != nil {
+				if err := container.CheckImageKind(b.opts.AliasName, b.opts.Instance); err != nil {
+					result.Error = err
+					return result
+				}
+			}
 			b.opts.Logger(fmt.Sprintf("Image '%s' already exists. Use --force to rebuild.", b.opts.AliasName))
 			result.Skipped = true
 			return result
@@ -99,7 +153,9 @@ func (b *Builder) Build() *BuildResult {
 	// which does not run reliably inside Incus containers. If no IPv4 appears
 	// within 10 seconds, inject a static netplan DHCP config and apply it so
 	// the build can proceed.
-	b.ensureContainerNetworking()
+	if !b.isVM() {
+		b.ensureContainerNetworking()
+	}
 
 	if err := b.waitForNetwork(); err != nil {
 		result.Error = err
@@ -152,7 +208,11 @@ func (b *Builder) launchBuildContainer() error {
 	baseImage := b.opts.BaseImage
 	if strings.HasPrefix(baseImage, "ubuntu:") {
 		version := strings.TrimPrefix(baseImage, "ubuntu:")
-		localAlias, err := EnsureLocalUbuntuImage(version, b.opts.Logger)
+		ensure := EnsureLocalUbuntuImage
+		if b.isVM() {
+			ensure = EnsureLocalUbuntuVMImage
+		}
+		localAlias, err := ensure(version, b.opts.Logger)
 		if err != nil {
 			return fmt.Errorf("failed to obtain Ubuntu base image: %w", err)
 		}
@@ -176,10 +236,18 @@ func (b *Builder) launchBuildContainer() error {
 	// Wait for container to start
 	time.Sleep(3 * time.Second)
 
+	if b.isVM() {
+		// exec and file push need the incus-agent, which comes up some time
+		// after the VM boots.
+		if err := b.waitForAgent(); err != nil {
+			return err
+		}
+	}
+
 	// Setup open mode nft rules for build container
 	// This is needed when FORWARD chain policy is DROP (common with Docker)
 	if network.NftAvailable() {
-		containerIP, err := network.GetContainerIP(b.mgr.ContainerName)
+		containerIP, err := b.buildInstanceIP()
 		if err != nil {
 			b.opts.Logger(fmt.Sprintf("Warning: could not get container IP for nft rules: %v", err))
 		} else {
@@ -594,6 +662,10 @@ func (b *Builder) buildCustom() error {
 	return nil
 }
 
+// vmStopTimeout bounds the graceful shutdown of the build VM before it is
+// imaged.
+const vmStopTimeout = 120 * time.Second
+
 // createImage publishes the container as an image. It also reports whether
 // the built image may carry a user-hosts block, so Build can act on it after
 // updateAlias (see deleteLaunchAliasMark).
@@ -628,7 +700,18 @@ func (b *Builder) createImage(versionAlias string) (string, bool, error) {
 	}
 
 	b.opts.Logger("Stopping container for imaging...")
-	if err := b.mgr.Stop(true); err != nil {
+	if b.isVM() {
+		// A VM is stopped gracefully: a forced stop powers it off without
+		// syncing, and dockerd's bbolt files (buildkit, started
+		// during the build) landed in the image corrupt, so dockerd crashed on
+		// every boot of a VM made from it. The wait is bounded so a guest that
+		// never shuts down fails the build; there is no --force retry, that is
+		// the corruption path.
+		if err := container.IncusExec("stop", BuildContainer, "--timeout", fmt.Sprintf("%d", int(vmStopTimeout.Seconds()))); err != nil {
+			return "", false, fmt.Errorf("VM %s did not shut down within %s (no forced stop: it would corrupt the image): %w", BuildContainer, vmStopTimeout, err)
+		}
+	} else if err := b.mgr.Stop(true); err != nil {
+		// A container has no guest disk cache to lose.
 		return "", false, fmt.Errorf("failed to stop container: %w", err)
 	}
 
@@ -790,7 +873,7 @@ func agentEnv(agents []string) map[string]string {
 // COI_APT_MIRROR_TIMEOUT (seconds) caps how long that mirror may take before
 // the build falls back to the stock archive. Kept
 // separate from agentEnv so the forwarding is unit-testable.
-func buildScriptEnv(agents []string, cloudInit bool) map[string]string {
+func buildScriptEnv(agents []string, cloudInit bool, kind instance.Kind) map[string]string {
 	env := agentEnv(agents)
 	set := func(k, v string) {
 		if env == nil {
@@ -807,6 +890,10 @@ func buildScriptEnv(agents []string, cloudInit bool) map[string]string {
 	if cloudInit {
 		set("COI_CLOUD_INIT", "1")
 	}
+	if kind == instance.KindVM {
+		// build.sh builds the container image when this is unset.
+		set("COI_INSTANCE_TYPE", string(kind))
+	}
 	return env
 }
 
@@ -814,5 +901,51 @@ func buildScriptEnv(agents []string, cloudInit bool) map[string]string {
 // container. It threads the agent selection through COI_AGENTS (#454); kept as a
 // method so the wiring is unit-testable without launching a container.
 func (b *Builder) buildScriptExecOpts() container.ExecCommandOptions {
-	return container.ExecCommandOptions{Capture: false, Env: buildScriptEnv(b.opts.Agents, b.opts.CloudInit)}
+	return container.ExecCommandOptions{Capture: false, Env: buildScriptEnv(b.opts.Agents, b.opts.CloudInit, b.kind())}
+}
+
+// vmAgentTimeout bounds how long a VM build waits for the incus-agent; a var
+// so tests can shorten it.
+var (
+	vmAgentTimeout      = 3 * time.Minute
+	vmAgentPollInterval = 2 * time.Second
+)
+
+// waitForAgent polls `incus exec <vm> -- true` until the incus-agent answers.
+// A timeout is an error naming the agent: there is no other way to run the
+// build in the VM.
+func (b *Builder) waitForAgent() error {
+	b.opts.Logger("Waiting for the incus-agent in the build VM...")
+	deadline := time.Now().Add(vmAgentTimeout)
+	var lastErr error
+	for {
+		_, err := b.mgr.ExecCommand("true", container.ExecCommandOptions{Capture: true})
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !time.Now().Add(vmAgentPollInterval).Before(deadline) {
+			return fmt.Errorf("incus-agent in VM %s not ready after %s: %w", b.mgr.ContainerName, vmAgentTimeout, lastErr)
+		}
+		time.Sleep(vmAgentPollInterval)
+	}
+}
+
+// buildInstanceIP returns the build instance's IPv4 address. A container's is
+// read from the instance state (its NIC is eth0); a VM's is the host-side lease
+// of its NIC (the helper sessions use, matched by MAC, the guest only vetoing a
+// stale one), validated as an IPv4 unicast address inside the bridge subnet
+// before it reaches an nft rule. Nothing the guest prints is used.
+func (b *Builder) buildInstanceIP() (string, error) {
+	if !b.isVM() {
+		return network.GetContainerIP(b.mgr.ContainerName)
+	}
+	ip, err := network.GetContainerIP(b.mgr.ContainerName)
+	if err != nil {
+		return "", err
+	}
+	if err := network.ValidateInstanceIPv4(b.mgr.ContainerName, ip); err != nil {
+		return "", fmt.Errorf("build VM %s: %w", b.mgr.ContainerName, err)
+	}
+	return ip, nil
 }

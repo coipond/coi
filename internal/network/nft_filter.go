@@ -476,53 +476,98 @@ func RemoveOpenModeRules(containerIP string) error {
 }
 
 // ApplyBootBlockRule installs a temporary drop of all IPv4 except DHCP, and of
-// all IPv6, at the ingress of the container's host veth (see
-// installVethIngressChain) immediately after a container starts, before any
-// startup scripts can run.
-// This closes the network gap between container boot and SetupForContainer
+// all IPv6, at the ingress of the instance's host NIC (a container's veth, a
+// VM's tap; see installVethIngressChain) immediately after it starts, before
+// any startup scripts can run.
+// This closes the network gap between boot and SetupForContainer
 // installing proper IP-based isolation rules.
 //
 // The chain is named "coi-boot-<containerName>" and must be lifted
 // by RemoveBootBlockRule once proper isolation rules are in place. It is
 // idempotent: calling it twice for the same container is safe.
 //
-// The veth interface is created by the kernel the moment Incus starts the
-// container, before DHCP assigns an IP. We poll for it here so callers do
-// not need to know the timing. Non-fatal path: if the veth does not appear
-// within 5 s (e.g. nft unavailable, unusual networking) the error is returned
-// and the caller should log a warning and continue.
+// The host NIC is created by the kernel the moment Incus starts the instance,
+// before DHCP assigns an IP. We poll for it here so callers do not need to
+// know the timing. For a container, if it does not appear within 2 s, or nft
+// or sudo is unavailable, the error is returned and the caller decides (open
+// mode warns and continues, the others stop the container).
+//
+// A VM's tap does not exist before `incus start` (volatile.eth0.host_name is
+// empty while it is stopped) and Incus offers no earlier hook, so the block
+// goes in right after start; measured, the tap appears 0.8 s after the start
+// command and the guest needs about 12 s more to boot to an address, with
+// firmware only running meanwhile. For a VM nothing is skipped: use_sudo =
+// false is an error here, as is a missing nft or a tap that does not appear
+// within bootBlockTapWaitVM.
 func ApplyBootBlockRule(containerName string) error {
+	vm, err := instanceIsVM(containerName)
+	if err != nil {
+		return err
+	}
 	if !SudoEnabled() {
+		if vm {
+			return fmt.Errorf("the boot network block of VM %s needs sudo for nft, and use_sudo = false", containerName)
+		}
 		return nil // use_sudo=false: best-effort boot block skipped (no sudo)
 	}
 	if !NftInstalled() {
 		return fmt.Errorf("nft not installed, boot block skipped")
 	}
 
-	// Poll for the host-side veth — it is created when Incus sets up the
-	// container's network namespace, typically within a few hundred ms.
-	const (
-		pollInterval = 100 * time.Millisecond
-		pollMax      = 20 // 2 s total
-	)
+	// Poll for the host-side NIC — it is created when Incus sets up the
+	// instance's network, typically within a few hundred ms.
+	wait := bootBlockWait
+	if vm {
+		wait = bootBlockTapWaitVM
+	}
+	const pollInterval = 100 * time.Millisecond
 	var vethName string
-	for i := 0; i < pollMax; i++ {
+	for deadline := time.Now().Add(wait); ; {
 		name, err := GetContainerVethName(containerName)
 		if err == nil && name != "" {
 			vethName = name
 			break
 		}
+		if !time.Now().Add(pollInterval).Before(deadline) {
+			break
+		}
 		time.Sleep(pollInterval)
 	}
 	if vethName == "" {
-		return fmt.Errorf("veth for container %s did not appear within 2s", containerName)
+		return fmt.Errorf("host network interface for %s did not appear within %s", containerName, wait)
 	}
 
 	if err := installVethIngressChain(bootBlockComment(containerName), vethName, bootBlockRules); err != nil {
-		return fmt.Errorf("failed to add boot block rule for %s (veth %s): %w", containerName, vethName, err)
+		return fmt.Errorf("failed to add boot block rule for %s (interface %s): %w", containerName, vethName, err)
 	}
 	return nil
 }
+
+// instanceIsVM reports whether the instance is a VM: from the instance-net
+// cache when it holds a complete answer, else from Incus' record of its type.
+// An instance Incus does not know is not a VM; any other failure is an error.
+func instanceIsVM(containerName string) (bool, error) {
+	if v, ok := instanceNetCache.Load(containerName); ok {
+		if n, ok := v.(instanceNet); ok && time.Since(n.at) < instanceNetTTL {
+			return n.vm, nil
+		}
+	}
+	vm, err := container.InstanceIsVM(containerName)
+	if errors.Is(err, container.ErrContainerNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("could not tell whether %s is a VM: %w", containerName, err)
+	}
+	return vm, nil
+}
+
+// How long ApplyBootBlockRule waits for the host-side NIC to appear (variables
+// so tests can shorten them).
+var (
+	bootBlockWait      = 2 * time.Second
+	bootBlockTapWaitVM = 10 * time.Second
+)
 
 // RemoveBootBlockRule removes the temporary boot-block rule installed by
 // ApplyBootBlockRule. Safe to call even if no rule was ever installed.
@@ -977,15 +1022,26 @@ func DeleteCOIFilterRulesForIP(ip string) error {
 	return removeAllowlistSetsForIP(ip)
 }
 
-// GetContainerIP retrieves the IPv4 address of a container from Incus
-// It retries for up to 30 seconds waiting for DHCP to assign an IP
+// GetContainerIP retrieves the IPv4 address of an instance from Incus. It
+// retries for up to 30 seconds waiting for DHCP to assign an IP to a container,
+// vmIPWaitSeconds for a VM (see getContainerIPWait).
 func GetContainerIP(containerName string) (string, error) {
-	return GetContainerIPWithRetries(containerName, 30)
+	return getContainerIPWait(containerName, 30, vmIPWaitSeconds, true)
 }
 
-// GetContainerIPFast retrieves the container IP with minimal retries
+// vmIPWaitSeconds is how long GetContainerIP waits for a VM's address. A VM
+// has none until its guest has booted, run incus-agent and taken a DHCP lease:
+// measured about 12 s after `incus start`, and slower on a loaded host. Until
+// it appears the boot block stays in place, so waiting costs no exposure.
+const vmIPWaitSeconds = 120
+
+// GetContainerIPFast retrieves the instance IP with minimal retries, for
+// teardown and cleanup: it removes rules keyed by that IP, so it must never
+// wait on the guest. For a VM it is the host-side lease (state.network.eth0 by
+// MAC) with NO guest confirmation: a hung or hostile guest cannot make its
+// IP-keyed ACCEPT rules outlive it.
 func GetContainerIPFast(containerName string) (string, error) {
-	return GetContainerIPWithRetries(containerName, 3)
+	return getContainerIPWait(containerName, 3, 3, false)
 }
 
 // GetContainerIPWithRetries retrieves the IPv4 address, waiting up to
@@ -994,40 +1050,66 @@ func GetContainerIPFast(containerName string) (string, error) {
 // hundred ms after start, and a 1 s step turned that into a full extra second
 // of every launch.
 func GetContainerIPWithRetries(containerName string, maxRetries int) (string, error) {
-	deadline := time.Now().Add(time.Duration(maxRetries) * time.Second)
+	return getContainerIPWait(containerName, maxRetries, maxRetries, true)
+}
+
+// getContainerIPWait polls for the instance's IPv4 address for containerSecs
+// seconds, or vmSecs when it is a VM. The wait ends in an error naming the
+// instance and the wait: never an empty address. confirm is whether a VM's
+// lease must also be confirmed by its guest (confirmVMGuestIPv4): true when the
+// address is about to get rules, false for teardown and cleanup.
+func getContainerIPWait(containerName string, containerSecs, vmSecs int, confirm bool) (string, error) {
+	start := time.Now()
+	secs := containerSecs
 	var lastErr error
 	for {
-		ip, err := getContainerIPOnce(containerName)
+		n, err := lookupInstanceNet(containerName)
 		if err == nil {
-			return ip, nil
+			if n.vm {
+				secs = vmSecs
+			}
+			switch {
+			case n.ip != "" && (!n.vm || !confirm):
+				return n.ip, nil
+			case n.ip != "" && confirmVMGuestIPv4(containerName, n.hwaddr, n.ip):
+				return n.ip, nil
+			case n.vm:
+				err = fmt.Errorf("VM %s has no confirmed IPv4 address (lease %q; the guest must report it on its NIC %s)", containerName, n.ip, n.hwaddr)
+			default:
+				err = fmt.Errorf("no IPv4 address found for %s", containerName)
+			}
 		}
 		lastErr = err
-		if maxRetries <= 1 || !time.Now().Add(ipPollInterval).Before(deadline) {
+		deadline := start.Add(time.Duration(secs) * ipWaitUnit)
+		interval := ipPollInterval
+		if n.vm && confirm {
+			interval = vmConfirmInterval
+		}
+		if secs <= 1 || !time.Now().Add(interval).Before(deadline) {
 			break
 		}
-		time.Sleep(ipPollInterval)
+		time.Sleep(interval)
 	}
-	return "", fmt.Errorf("timeout waiting for container IP after %d seconds: %w", maxRetries, lastErr)
+	return "", fmt.Errorf("timeout waiting for the IP of %s after %d seconds: %w", containerName, secs, lastErr)
 }
+
+// ipWaitUnit is the length of one "second" of the wait arguments of
+// getContainerIPWait; tests shorten it, nothing else changes it.
+var ipWaitUnit = time.Second
 
 // ipPollInterval is how often GetContainerIPWithRetries re-checks for a lease.
 const ipPollInterval = 200 * time.Millisecond
 
-func getContainerIPOnce(containerName string) (string, error) {
-	n, err := lookupInstanceNet(containerName)
-	if err != nil {
-		return "", err
-	}
-	if n.ip == "" {
-		return "", fmt.Errorf("no IPv4 address found for container %s", containerName)
-	}
-	return n.ip, nil
-}
+// vmConfirmInterval is how often a VM's lease is re-confirmed with the guest
+// (an incus exec per attempt), instead of ipPollInterval.
+var vmConfirmInterval = 1 * time.Second
 
-// instanceNet is a container's eth0 IPv4 address, host-side veth name and
-// the Incus network eth0 is attached to.
+// instanceNet is an instance's eth0 IPv4 address, host-side NIC name (a
+// container's veth or a VM's tap) and the Incus network eth0 is attached to.
 type instanceNet struct {
 	ip, veth, network string
+	vm                bool
+	hwaddr            string // a VM's eth0 MAC (volatile.eth0.hwaddr)
 	at                time.Time
 }
 
@@ -1086,11 +1168,19 @@ func hostInterfaceExists(name string) bool {
 // device's `network`, or its `parent` for a bridged NIC without one. Other
 // NICs (macvlan, ipvlan, routed, physical) name a host NIC as `parent`, not a
 // bridge: no network.
+//
+// A container's state.network is keyed by the device name (eth0). A VM's is
+// keyed by the GUEST interface name (enp5s0), reported by incus-agent, so the
+// VM's interface is the one whose hwaddr is the device's volatile.eth0.hwaddr
+// (see parseVMNet), never "the first inet".
 func parseInstanceNet(output string) (instanceNet, error) {
 	var c struct {
+		Type            string                       `json:"type"`
+		ExpandedConfig  map[string]string            `json:"expanded_config"`
 		ExpandedDevices map[string]map[string]string `json:"expanded_devices"`
 		State           struct {
 			Network map[string]struct {
+				Hwaddr    string `json:"hwaddr"`
 				HostName  string `json:"host_name"`
 				Addresses []struct {
 					Family  string `json:"family"`
@@ -1108,6 +1198,27 @@ func parseInstanceNet(output string) (instanceNet, error) {
 	} else if dev["nictype"] == "bridged" {
 		n.network = dev["parent"]
 	}
+	if c.Type == container.IncusTypeVM {
+		n.vm = true
+		n.veth = c.ExpandedConfig["volatile.eth0.host_name"]
+		var nics []guestNIC
+		for name, nic := range c.State.Network {
+			g := guestNIC{name: name, hwaddr: nic.Hwaddr}
+			for _, a := range nic.Addresses {
+				if a.Family == "inet" {
+					g.v4 = append(g.v4, a.Address)
+				}
+			}
+			nics = append(nics, g)
+		}
+		n.hwaddr = c.ExpandedConfig["volatile.eth0.hwaddr"]
+		ip, err := vmNICIPv4(n.hwaddr, nics)
+		if err != nil {
+			return instanceNet{}, err
+		}
+		n.ip = ip
+		return n, nil
+	}
 	if eth0, ok := c.State.Network["eth0"]; ok {
 		n.veth = eth0.HostName
 		for _, addr := range eth0.Addresses {
@@ -1118,6 +1229,99 @@ func parseInstanceNet(output string) (instanceNet, error) {
 		}
 	}
 	return n, nil
+}
+
+// guestNIC is one interface a VM's incus-agent reports.
+type guestNIC struct {
+	name, hwaddr string
+	v4           []string
+}
+
+// vmNICIPv4 returns the IPv4 address Incus reports on the NIC with the VM's
+// eth0 MAC, or "" when there is none.
+//
+// Where it comes from depends on the VM. With incus-agent queried for state,
+// state.network lists the GUEST's interfaces (enp5s0). A coi VM is created with
+// security.agent.metrics=false, so the agent is not queried: state.network is
+// a single synthesized "eth0" (the device name) holding the DHCP lease of the
+// MAC. Either way the match is by MAC, never by name and never "the first
+// inet". The address is only a candidate: a lease can be a previous boot's, so
+// it is used only once the guest confirms it (confirmVMGuestIPv4).
+func vmNICIPv4(hwaddr string, nics []guestNIC) (string, error) {
+	if hwaddr == "" {
+		return "", nil
+	}
+	found := ""
+	for _, nic := range nics {
+		if nic.name == "lo" || !strings.EqualFold(nic.hwaddr, hwaddr) {
+			continue
+		}
+		for _, a := range nic.v4 {
+			if found != "" && found != a {
+				return "", fmt.Errorf("the instance record has two IPv4 addresses (%s, %s) on the NIC with MAC %s", found, a, hwaddr)
+			}
+			found = a
+		}
+	}
+	return found, nil
+}
+
+// guestIPAddrJSON lists the guest's interfaces; vmGuestAddrs runs it in the
+// guest (variable so tests can fake the exec).
+// (Not -4: iproute2 leaves the MAC out of a family-filtered listing.)
+const guestIPAddrJSON = "ip -j addr show"
+
+// The guest is untrusted: each attempt is cut off after vmGuestExecTimeout, and
+// output over vmGuestExecMaxBytes is an error. Either means "not confirmed" (the
+// address is not used), so a hung or chatty guest costs its own start, never a
+// hang or an unbounded buffer on the host.
+var vmGuestAddrs = func(containerName string) (string, error) {
+	return container.IncusOutputBounded(vmGuestExecTimeout, vmGuestExecMaxBytes,
+		"exec", containerName, "--", "bash", "-c", guestIPAddrJSON)
+}
+
+// Bounds of one guest address query; variables so tests can shrink them.
+var (
+	vmGuestExecTimeout  = 5 * time.Second
+	vmGuestExecMaxBytes = 1 << 20
+)
+
+// confirmVMGuestIPv4 reports whether the guest itself has ip on the interface
+// with the MAC hwaddr. It is a VETO ONLY, never a source: the address comes
+// from the host side (the lease Incus reports for the NIC's MAC), and the guest
+// can only agree that it holds that address now, which filters out the previous
+// boot's stale lease. Whatever the guest reports, no address it names is ever
+// returned or used: a guest that lies, or names another address, merely fails
+// its own start (the wait times out with no IP and no rules for it). It asks
+// through incus-agent (exec works with security.agent.metrics=false); an agent
+// that is not up yet is "not confirmed" and the caller keeps waiting. Teardown
+// and cleanup never call it (GetContainerIPFast).
+func confirmVMGuestIPv4(containerName, hwaddr, ip string) bool {
+	out, err := vmGuestAddrs(containerName)
+	if err != nil {
+		return false
+	}
+	var ifs []struct {
+		Address  string `json:"address"`
+		AddrInfo []struct {
+			Family string `json:"family"`
+			Local  string `json:"local"`
+		} `json:"addr_info"`
+	}
+	if json.Unmarshal([]byte(out), &ifs) != nil {
+		return false
+	}
+	for _, i := range ifs {
+		if !strings.EqualFold(i.Address, hwaddr) {
+			continue
+		}
+		for _, a := range i.AddrInfo {
+			if a.Family == "inet" && a.Local == ip {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // NftInstalled checks if the nft binary is installed

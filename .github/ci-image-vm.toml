@@ -1,0 +1,8 @@
+# The VM image of the CI VM lane (`coi build` with COI_CONFIG pointing here
+# builds coi-default-vm). Same agents as .github/ci-image.toml. Part of the VM
+# image cache key.
+[container]
+backend = "vm"
+
+[container.build]
+agents = ["claude", "opencode", "opencode2", "pi"]

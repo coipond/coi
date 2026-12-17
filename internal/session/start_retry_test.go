@@ -13,6 +13,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/flock"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -512,7 +513,7 @@ func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
 	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-	opts := &SetupOptions{Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), Logger: func(string) {}}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
 	if err := restartStoppedContainer(context.Background(), result, opts, name); err != nil {
 		t.Fatalf("the retried start must succeed: %v", err)
@@ -535,7 +536,7 @@ func TestRestartStoppedContainer_AddressPoolExhausted(t *testing.T) {
 	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-	opts := &SetupOptions{Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), Logger: func(string) {}}
 	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
 	err := restartStoppedContainer(context.Background(), result, opts, name)
 	if !errors.Is(err, container.ErrAddressPoolExhausted) {
@@ -560,7 +561,7 @@ func TestCreateAndStartContainer_AddressPoolExhausted(t *testing.T) {
 		stubPrefixInstances(t, nil, nil)
 		stubAddressRetry(t)
 		result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-		opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+		opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}}
 		opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
 		err := createAndStartContainer(context.Background(), result, opts, "img", name)
 		if !errors.Is(err, container.ErrAddressPoolExhausted) {
@@ -586,7 +587,7 @@ func TestCreateAndStartContainer_AddressRetry(t *testing.T) {
 		stubPrefixInstances(t, nil, nil)
 		stubAddressRetry(t)
 		result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
-		opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+		opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: t.TempDir(), Logger: func(string) {}}
 		opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
 		if err := createAndStartContainer(context.Background(), result, opts, "img", name); err != nil {
 			t.Fatalf("isolateFails=%v: the retried start must succeed: %v", isolateFails, err)

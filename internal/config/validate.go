@@ -5,11 +5,19 @@ import (
 	"net"
 	"os"
 	"strconv"
+
+	"github.com/coipond/coi/internal/instance"
 )
 
 // Validate checks that a profile's configuration is valid.
 // Called when the profile is actually used (--profile flag), not at load time.
 func (p *ProfileConfig) Validate(name string) error {
+	if p.Container.Backend != "" {
+		if _, err := instance.ParseKind(p.Container.Backend); err != nil {
+			return fmt.Errorf("profile '%s': %w", name, err)
+		}
+	}
+
 	// Validate context file exists if specified
 	if p.Context != "" {
 		if _, err := os.Stat(p.Context); err != nil {

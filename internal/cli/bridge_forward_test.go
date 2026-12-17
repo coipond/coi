@@ -31,7 +31,7 @@ func fakeBridgeHostNft(t *testing.T, c, net string, scriptExit int) string {
 	scripts := map[string]string{
 		"incus": fmt.Sprintf(`#!/bin/sh
 case "$*" in
-  *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","expanded_devices":{"eth0":{"type":"nic","network":"%[2]s"}},"state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
+  *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","type":"container","expanded_devices":{"eth0":{"type":"nic","network":"%[2]s"}},"state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
   *"profile device show default"*) printf 'eth0:\n  network: incusbr0\n' ;;
   *"--columns=ns"*) echo '%[1]s,RUNNING' ;;
 esac
@@ -86,7 +86,7 @@ func restrictedApp() *App {
 // coi run adds the FORWARD rules for the network the container is on.
 func TestApplyNetworkIsolation_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-3", "coinetrun")
-	_, _ = restrictedApp().applyNetworkIsolation(t.Context(), "coi-br-3")
+	_, _ = restrictedApp().applyNetworkIsolation(t.Context(), "coi-br-3", false)
 	assertBridgeRules(t, sudoLog, "coinetrun")
 }
 
@@ -95,7 +95,7 @@ func TestIsolateStartedContainer_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-4", "coinetstart")
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	_ = restrictedApp().isolateStartedContainer(cmd, "coi-br-4")
+	_ = restrictedApp().isolateStartedContainer(cmd, "coi-br-4", false)
 	assertBridgeRules(t, sudoLog, "coinetstart")
 }
 
@@ -132,7 +132,7 @@ func TestApplyNetworkIsolation_OpenMetadataBlock(t *testing.T) {
 			cfg.Network.Mode = config.NetworkModeOpen
 			cfg.Network.BlockMetadataEndpoint = &tc.block
 			cfg.Network.UseSudo = tc.useSudo
-			nm, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "coi-open-run")
+			nm, err := (&App{cfg: cfg}).applyNetworkIsolation(t.Context(), "coi-open-run", false)
 			if tc.fail != "" {
 				if err == nil || nm != nil {
 					t.Fatalf("err = %v, teardown = %v; want an error and no teardown", err, nm != nil)
@@ -153,5 +153,28 @@ func TestApplyNetworkIsolation_OpenMetadataBlock(t *testing.T) {
 				t.Errorf("metadata reject = %v, teardown = %v, want %v; sudo calls:\n%s", reject, nm != nil, tc.reject, data)
 			}
 		})
+	}
+}
+
+// Only a container in open mode short-circuits the network setup: a VM always
+// goes through the network manager, whose open-mode setup lifts the boot block
+// every VM launch installs (without it the guest has no network at all).
+func TestOpenSkipsNetworkManager(t *testing.T) {
+	for _, tc := range []struct {
+		mode config.NetworkMode
+		vm   bool
+		want bool
+	}{
+		{config.NetworkModeOpen, false, true},
+		{"", false, true},
+		{config.NetworkModeOpen, true, false},
+		{"", true, false},
+		{config.NetworkModeRestricted, false, false},
+		{config.NetworkModeRestricted, true, false},
+		{config.NetworkModeAllowlist, false, false},
+	} {
+		if got := openSkipsNetworkManager(tc.mode, tc.vm); got != tc.want {
+			t.Errorf("openSkipsNetworkManager(%q, vm=%v) = %v, want %v", tc.mode, tc.vm, got, tc.want)
+		}
 	}
 }

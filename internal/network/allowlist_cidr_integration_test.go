@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -66,6 +68,7 @@ func TestAllowlistModeCIDRRule_Integration(t *testing.T) {
 
 	containerName := "coi-allowlist-cidr-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -131,6 +134,7 @@ func TestAllowlistModeWildcardDomain_Integration(t *testing.T) {
 
 	containerName := "coi-allowlist-wildcard-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -200,6 +204,7 @@ func TestAllowlistModeIPv4MappedIPv6CIDRRejected_Integration(t *testing.T) {
 
 	containerName := "coi-allowlist-ipv6mapped-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)
@@ -258,6 +263,7 @@ func TestAllowlistModeL4Filtering_Integration(t *testing.T) {
 
 	containerName := "coi-allowlist-l4-test"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		cleanupTestContainer(t, containerName)

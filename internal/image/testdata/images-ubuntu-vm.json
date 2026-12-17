@@ -1,0 +1,456 @@
+{
+ "content_id": "images",
+ "datatype": "image-downloads",
+ "format": "products:1.0",
+ "products": {
+  "ubuntu:noble:amd64:default": {
+   "aliases": "ubuntu/noble/default,ubuntu/24.04/default,ubuntu/noble,ubuntu/24.04",
+   "arch": "amd64",
+   "os": "Ubuntu",
+   "release": "noble",
+   "release_title": "noble",
+   "requirements": {
+    "cgroup": "v2"
+   },
+   "variant": "default",
+   "versions": {
+    "20261210_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/noble/amd64/default/20261210_07:42/disk.qcow2",
+       "sha256": "fb4413cb45416b6101cb89fb9630f3d91b9ef79c7b262bc41b1e6c6957dc0a87",
+       "size": 308592128
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "9e222fbb4ca60af75efbbc5ff53e2e596614f2c614efbffcc0df35d0e268620d",
+       "combined_rootxz_sha256": "eaf1faf1414f27eb2936d99357738283d28bbff3d85355ccd52a94970f88427d",
+       "combined_sha256": "eaf1faf1414f27eb2936d99357738283d28bbff3d85355ccd52a94970f88427d",
+       "combined_squashfs_sha256": "1af8483e37d718f871d137bdebf17830b18f774f92a4601f9a43226318e7624d",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/noble/amd64/default/20261210_07:42/incus.tar.xz",
+       "sha256": "14e3ac265eaa6ada9528f01af732b7490b09a7bf320dfba0ead9fd3d950549ac",
+       "size": 668
+      },
+      "root.20261209_07:42.vcdiff": {
+       "delta_base": "20261209_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/noble/amd64/default/20261210_07:42/delta-20261209_07:42.vcdiff",
+       "sha256": "c79f6748a68f883f645942ed5423c11b91c274aa4efb0fa9d941e1693a185637",
+       "size": 7942654
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/noble/amd64/default/20261210_07:42/rootfs.squashfs",
+       "sha256": "7d9785dc3753b5863928da15003e612f38059bda1db706d9a20f550ff478e591",
+       "size": 142680064
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/noble/amd64/default/20261210_07:42/rootfs.tar.xz",
+       "sha256": "92362e6392cafad9374fafed060b48cd5a13e8147003da5e12588e1c398f41d7",
+       "size": 131054420
+      }
+     }
+    },
+    "20261211_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/noble/amd64/default/20261211_07:42/disk.qcow2",
+       "sha256": "21775fb4bf8062dba88f1101fed4f1cdb2049e59b5a3a5ede6600f307b19d074",
+       "size": 308531712
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "f0ee6b9091a8c0a60626ece018e42a55da48c6ee928ec5cdd8bbb305a00b1061",
+       "combined_rootxz_sha256": "59637ac63a668a30c79bc80495370b3e5b4c06fc8812038f4f85b7fc9924cee6",
+       "combined_sha256": "59637ac63a668a30c79bc80495370b3e5b4c06fc8812038f4f85b7fc9924cee6",
+       "combined_squashfs_sha256": "849b7086c47006ace583dbcaae4b05969662bede62e0964fdbdc1ea0ac204752",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/noble/amd64/default/20261211_07:42/incus.tar.xz",
+       "sha256": "83549d62bbf250682ee909fadbb13c7ff37284b0b74e436d8e60d56d077dc762",
+       "size": 676
+      },
+      "root.20261210_07:42.vcdiff": {
+       "delta_base": "20261210_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/noble/amd64/default/20261211_07:42/delta-20261210_07:42.vcdiff",
+       "sha256": "6539dd9bb74f7b2653219b85df932ed6a9dd132290f1bbe05a8c15a4cacd272d",
+       "size": 6592940
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/noble/amd64/default/20261211_07:42/rootfs.squashfs",
+       "sha256": "a64316d84da97649404f9cf9ca9f3d4f981aec5bfe433f456a57cc03075a8115",
+       "size": 142680064
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/noble/amd64/default/20261211_07:42/rootfs.tar.xz",
+       "sha256": "f482ecba276a989da602708948966a8b4b0be394bc9d74c33153dfdc6f9dfe1c",
+       "size": 131080232
+      }
+     }
+    }
+   }
+  },
+  "ubuntu:noble:arm64:default": {
+   "aliases": "ubuntu/noble/default,ubuntu/24.04/default,ubuntu/noble,ubuntu/24.04",
+   "arch": "arm64",
+   "os": "Ubuntu",
+   "release": "noble",
+   "release_title": "noble",
+   "requirements": {
+    "cgroup": "v2"
+   },
+   "variant": "default",
+   "versions": {
+    "20261210_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/noble/arm64/default/20261210_07:42/disk.qcow2",
+       "sha256": "e7411680963f9e9a35e7c639f88b53d32778527cf577375ad3df5835ae99d55d",
+       "size": 320438272
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "5f4897971ba107c75b7d9c0d70ba3d1aa5af5280404ca2404f511568cfe3feb6",
+       "combined_rootxz_sha256": "116919d50ca2c05baca997c6ef114648be0982172e03c41ba1950b22fa54aaf8",
+       "combined_sha256": "116919d50ca2c05baca997c6ef114648be0982172e03c41ba1950b22fa54aaf8",
+       "combined_squashfs_sha256": "c6017b7b9eea75dccb53e3a4a058da8dcfbb52f8fc9645fcf323488116550006",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/noble/arm64/default/20261210_07:42/incus.tar.xz",
+       "sha256": "b05d4c02ee7f1fc1aeb00db418367253078de88809e0dd918a9ff0103edf87f6",
+       "size": 696
+      },
+      "root.20261209_07:42.vcdiff": {
+       "delta_base": "20261209_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/noble/arm64/default/20261210_07:42/delta-20261209_07:42.vcdiff",
+       "sha256": "fe5540c0b35ed10329d2713b972980a2716f3bd15fa269a04b62371537672036",
+       "size": 8130319
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/noble/arm64/default/20261210_07:42/rootfs.squashfs",
+       "sha256": "5a8c8da95c1e3c05efeb777e0c8ef35e3b735a91949bd797ddac9ef2949984c2",
+       "size": 140328960
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/noble/arm64/default/20261210_07:42/rootfs.tar.xz",
+       "sha256": "e0b68462d592b59f29b09e87ad3a480da8051716eeb2367e2c975e244ff2a879",
+       "size": 129332376
+      }
+     }
+    },
+    "20261211_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/noble/arm64/default/20261211_07:42/disk.qcow2",
+       "sha256": "c1e40448324ade5c4ebd83ae99765f13ac463e1dbb45cf574143e63d3447072c",
+       "size": 320484864
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "0fafdaee74741d2c0b0842f7e1a73d47274cfad12a9bc3d7ad31acfcd6952496",
+       "combined_rootxz_sha256": "30e404141050b42e2a76abf0fa7f263b77de075f0482f74f314f47d759d7f007",
+       "combined_sha256": "30e404141050b42e2a76abf0fa7f263b77de075f0482f74f314f47d759d7f007",
+       "combined_squashfs_sha256": "d47e572d5ab661be77d8bb9f1be8aa2a4340e0a5873fe8c4987316abf5034e38",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/noble/arm64/default/20261211_07:42/incus.tar.xz",
+       "sha256": "b9dd2b40b8e51d2980750d1a5cd9c71c5927af45eb502cd53d0e5feca3d09889",
+       "size": 684
+      },
+      "root.20261210_07:42.vcdiff": {
+       "delta_base": "20261210_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/noble/arm64/default/20261211_07:42/delta-20261210_07:42.vcdiff",
+       "sha256": "02dcc2399254f1dfacdd552369c636e1bfa2218711525499a50bf13d04381e39",
+       "size": 7015316
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/noble/arm64/default/20261211_07:42/rootfs.squashfs",
+       "sha256": "278747754c79e2d70cd92f0e55bece201c533bde6cdbaaf438d7935d7708acf5",
+       "size": 140333056
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/noble/arm64/default/20261211_07:42/rootfs.tar.xz",
+       "sha256": "974c540559004f2c8e6252a2b61aaa2aef31bb01882d82bb06db2652306a3c3c",
+       "size": 129161468
+      }
+     }
+    }
+   }
+  },
+  "ubuntu:resolute:amd64:cloud": {
+   "aliases": "ubuntu/resolute/cloud,ubuntu/26.04/cloud",
+   "arch": "amd64",
+   "os": "Ubuntu",
+   "release": "resolute",
+   "release_title": "resolute",
+   "requirements": {},
+   "variant": "cloud",
+   "versions": {
+    "20261210_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261210_07:42/disk.qcow2",
+       "sha256": "4f5381c9b910e118498b77e5a0d71a039751e0c3f0c6e9150545002635b1b5e6",
+       "size": 496983552
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "b56dfe80947b8e04389551ed9b9df0317733560f55573fdb7bc36939ff656360",
+       "combined_rootxz_sha256": "83f105f024967ea45a86b0f0b6afdd617b4684eaf6db2bf141784b89e9a0b22d",
+       "combined_sha256": "83f105f024967ea45a86b0f0b6afdd617b4684eaf6db2bf141784b89e9a0b22d",
+       "combined_squashfs_sha256": "7e0376ee00411f244afcb74e921af7c6292bbc871edd1b944723905513b658a8",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261210_07:42/incus.tar.xz",
+       "sha256": "29325638cf40b6f2e9083f79049480e2b2951a3a1be77a15518b161a92a8ab96",
+       "size": 1176
+      },
+      "root.20261209_07:42.vcdiff": {
+       "delta_base": "20261209_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261210_07:42/delta-20261209_07:42.vcdiff",
+       "sha256": "1d5fdded51b909c72f6641d374ce63ec24575d353ad17b2077bba97f64a1d9b9",
+       "size": 12815430
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261210_07:42/rootfs.squashfs",
+       "sha256": "9aeb7e865a5dbbf121f65131cba1ad76413df52e6bf5077660c6fd708c4214e6",
+       "size": 175742976
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261210_07:42/rootfs.tar.xz",
+       "sha256": "879ee3aa0e25ee1baff62a99ec655bd29e702c10973138cfbef32c3b214b3dee",
+       "size": 161842260
+      }
+     }
+    },
+    "20261211_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261211_07:42/disk.qcow2",
+       "sha256": "8cd8e2aaef236a6d61e032bc504f0f19f022e2dfd15802e67c12567e0f399b63",
+       "size": 497281024
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "0c35d0b8401193ccfe630f2605d216c423783b3e60e71be36fb22702073a6cff",
+       "combined_rootxz_sha256": "e3e4145c3187f6bfbb9dfee40aee589ce3b80e7b4a82f0113df825220980ae38",
+       "combined_sha256": "e3e4145c3187f6bfbb9dfee40aee589ce3b80e7b4a82f0113df825220980ae38",
+       "combined_squashfs_sha256": "0160f872fca68d4c5ffa8aaedbdd9234c74d38d294e4c0a5e06ef337e9043c78",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261211_07:42/incus.tar.xz",
+       "sha256": "1d2dd04b2304f1a0a5e27bb73f579cbcce3e55bbbaae2ebc72790ef1cc6a966d",
+       "size": 1192
+      },
+      "root.20261210_07:42.vcdiff": {
+       "delta_base": "20261210_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261211_07:42/delta-20261210_07:42.vcdiff",
+       "sha256": "d89cfa1f4a5d2fe5c5976ce91601d238e78f9e261e2772d7d9809a8c3e0ea139",
+       "size": 11306103
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261211_07:42/rootfs.squashfs",
+       "sha256": "b611f8619b04b04efea69cfdb1a2791f318d3cfc1af7038319e1a262264189b3",
+       "size": 175751168
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/cloud/20261211_07:42/rootfs.tar.xz",
+       "sha256": "ff66fd0712fd66d66f0d6767997749a9e602ba56b75dc7031c612bd252046797",
+       "size": 161835440
+      }
+     }
+    }
+   }
+  },
+  "ubuntu:resolute:amd64:default": {
+   "aliases": "ubuntu/resolute/default,ubuntu/26.04/default,ubuntu/resolute,ubuntu/26.04",
+   "arch": "amd64",
+   "os": "Ubuntu",
+   "release": "resolute",
+   "release_title": "resolute",
+   "requirements": {},
+   "variant": "default",
+   "versions": {
+    "20261210_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/resolute/amd64/default/20261210_07:42/disk.qcow2",
+       "sha256": "30228817379608818edfcb172c87aaee994129435e5199f0fc5114f2cdee710c",
+       "size": 451193856
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "335caf5b75fa083fcc96d65aa8def1a5b2ff1fcf4297047fdcfe3d6ed8812115",
+       "combined_rootxz_sha256": "d2646863c84c51a4dec207f39ec77d2ac209a15e79983b13670cbc9823e10ed9",
+       "combined_sha256": "d2646863c84c51a4dec207f39ec77d2ac209a15e79983b13670cbc9823e10ed9",
+       "combined_squashfs_sha256": "f1d4f1f204c7dccaccbb7524a09eac5c695b1940932278d3890b5e8dfad5b4c1",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/default/20261210_07:42/incus.tar.xz",
+       "sha256": "2818ae64b71b8754c70a52e7aeff310965c73f32957a852ebdc1cad502c7fbf6",
+       "size": 684
+      },
+      "root.20261209_07:42.vcdiff": {
+       "delta_base": "20261209_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/resolute/amd64/default/20261210_07:42/delta-20261209_07:42.vcdiff",
+       "sha256": "a12eea551291058b7acb9a708dc71748edc58876e22fe845857357fc075e6e85",
+       "size": 7668459
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/resolute/amd64/default/20261210_07:42/rootfs.squashfs",
+       "sha256": "1c4fe8a174e5b915d7ef650597c58f4b36a8e350e79ed3f5ecde30ecc3a72d60",
+       "size": 140861440
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/default/20261210_07:42/rootfs.tar.xz",
+       "sha256": "548633058fabd5f3ae1a1f683d2f9561d41938afb9199a6354e77bd71bec62be",
+       "size": 129664228
+      }
+     }
+    },
+    "20261211_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/resolute/amd64/default/20261211_07:42/disk.qcow2",
+       "sha256": "21751b648af03a3591be6d7a8e75e607a72bdd85ce98b1a307df7c3c16ef8dca",
+       "size": 451050496
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "bd081e5133942247f6345b6bfb6a5961c090b9b31ca9da09926ef44caf94b93f",
+       "combined_rootxz_sha256": "c5574b7f20bef0355832703e3646947b1cd35bc3eb7c9663afda7179bc5d71e0",
+       "combined_sha256": "c5574b7f20bef0355832703e3646947b1cd35bc3eb7c9663afda7179bc5d71e0",
+       "combined_squashfs_sha256": "a9a22d3eb351167e47e332779bb6108dce26eb77fd58fd2239790fc2fce21b4d",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/default/20261211_07:42/incus.tar.xz",
+       "sha256": "970e09bb2b00b1fb1b7895fff818bb81cd3a22dd8a5c4e94a813c7a4b6dec1a0",
+       "size": 680
+      },
+      "root.20261210_07:42.vcdiff": {
+       "delta_base": "20261210_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/resolute/amd64/default/20261211_07:42/delta-20261210_07:42.vcdiff",
+       "sha256": "1f2d05816b32efd0a2df00ac95e120cffde15a3702892cbd5e87e1bb6aff260a",
+       "size": 5334206
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/resolute/amd64/default/20261211_07:42/rootfs.squashfs",
+       "sha256": "ab17859de9a30b2ffa9bcaa4b0e23cb4fae009731aea564ca534bc8d56ed89fa",
+       "size": 140865536
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/resolute/amd64/default/20261211_07:42/rootfs.tar.xz",
+       "sha256": "a3cb3de094d1455ea9302fcd52403914caa5acd2faeb8733e802007b53dbda21",
+       "size": 129656652
+      }
+     }
+    }
+   }
+  },
+  "ubuntu:resolute:arm64:default": {
+   "aliases": "ubuntu/resolute/default,ubuntu/26.04/default,ubuntu/resolute,ubuntu/26.04",
+   "arch": "arm64",
+   "os": "Ubuntu",
+   "release": "resolute",
+   "release_title": "resolute",
+   "requirements": {},
+   "variant": "default",
+   "versions": {
+    "20261210_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/resolute/arm64/default/20261210_07:42/disk.qcow2",
+       "sha256": "f91bdb8a4d5dd40f8054f52e12c899f39ad9ef77e7ee5eadc6cdb5558bc68ea1",
+       "size": 501642240
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "cad87000b459a720eee339dca6104c898b8aced17ebbf73a6292a0bf6fa017be",
+       "combined_rootxz_sha256": "7811dd2054f0a863f2e2596982c07719f0616ac77022f68dc60ebf23d6e6678b",
+       "combined_sha256": "7811dd2054f0a863f2e2596982c07719f0616ac77022f68dc60ebf23d6e6678b",
+       "combined_squashfs_sha256": "41df08e45042f3dd474a9d2192eb236251da4f0a47cd916d5ead752b373f0ed7",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/resolute/arm64/default/20261210_07:42/incus.tar.xz",
+       "sha256": "5a3344476e14f86d939234396c9687cd4fc095e26055d929ce99674d0165c23c",
+       "size": 676
+      },
+      "root.20261209_07:53.vcdiff": {
+       "delta_base": "20261209_07:53",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/resolute/arm64/default/20261210_07:42/delta-20261209_07:53.vcdiff",
+       "sha256": "3813a03e90e44dc9b957f6e56453dd951337c074a8a6faed5a621f6450717aed",
+       "size": 7495375
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/resolute/arm64/default/20261210_07:42/rootfs.squashfs",
+       "sha256": "94fc30c9da434f0360ba74e0e3945d4c4896e139cc1024ad26de420565db6652",
+       "size": 136556544
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/resolute/arm64/default/20261210_07:42/rootfs.tar.xz",
+       "sha256": "8d05a19b746cf20e73d30fdff56d027cc0f4cdcaf410c6aecb79e02d3c8ff3aa",
+       "size": 125698596
+      }
+     }
+    },
+    "20261211_07:42": {
+     "items": {
+      "disk.qcow2": {
+       "ftype": "disk-kvm.img",
+       "path": "images/ubuntu/resolute/arm64/default/20261211_07:42/disk.qcow2",
+       "sha256": "9cd101620489bcecfadca9d830ca7270815b8777cbe8a36497abd5bdcc4b8247",
+       "size": 501371392
+      },
+      "incus.tar.xz": {
+       "combined_disk-kvm-img_sha256": "4de712198fcc3fed686d982a2eef153d90607ff7809f41bd64c4a4f00bc0fc92",
+       "combined_rootxz_sha256": "d04d7caa17791df4847aa308db972334336284e66120e76b2f99d239f28d8fab",
+       "combined_sha256": "d04d7caa17791df4847aa308db972334336284e66120e76b2f99d239f28d8fab",
+       "combined_squashfs_sha256": "75a2ae85b49508be56678039920d920ac0fc37f9226d63eb4375a62eafdd383d",
+       "ftype": "incus.tar.xz",
+       "path": "images/ubuntu/resolute/arm64/default/20261211_07:42/incus.tar.xz",
+       "sha256": "dad9f90316292975db53b63204f664e1e196cafe325a416011425a36cfb7b790",
+       "size": 672
+      },
+      "root.20261210_07:42.vcdiff": {
+       "delta_base": "20261210_07:42",
+       "ftype": "squashfs.vcdiff",
+       "path": "images/ubuntu/resolute/arm64/default/20261211_07:42/delta-20261210_07:42.vcdiff",
+       "sha256": "a426dfb109bf5187d60c8c734e52236e07ab5888ea312d3fddc48eee76329258",
+       "size": 5366725
+      },
+      "root.squashfs": {
+       "ftype": "squashfs",
+       "path": "images/ubuntu/resolute/arm64/default/20261211_07:42/rootfs.squashfs",
+       "sha256": "a4e61412e4062440e7b2d7657c5b95066c89a60925abfbf30d07b30608b6b7ea",
+       "size": 136560640
+      },
+      "root.tar.xz": {
+       "ftype": "root.tar.xz",
+       "path": "images/ubuntu/resolute/arm64/default/20261211_07:42/rootfs.tar.xz",
+       "sha256": "9fc8b0d3b5d3b01a019ae5954d38032cab2f956a7ab8e6f2f04a07ac5aa0d440",
+       "size": 125568808
+      }
+     }
+    }
+   }
+  }
+ }
+}

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
 )
@@ -35,6 +37,7 @@ func skipUnlessContextFileTestable(t *testing.T) {
 func launchContextTestContainer(t *testing.T, name string) *container.Manager {
 	t.Helper()
 	mgr := container.NewManager(name)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

@@ -20,7 +20,7 @@ func stateAndFirewallIP(mgr *container.Manager) (container.InstanceState, string
 	if !state.Running || state.IPv4 != "" {
 		return state, state.IPv4, nil
 	}
-	ip, _ := network.GetContainerIPFast(mgr.ContainerName)
+	ip, _ := containerIPFast(mgr.ContainerName)
 	return state, ip, nil
 }
 

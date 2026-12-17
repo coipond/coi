@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -196,7 +198,7 @@ func TestCreateAndStartContainer_FreshDevicesAreOnePatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	opts := &SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(string) {}}
 	opts.Security.ProtectedPaths = []string{".git/hooks", ".husky", ".vscode"}
 	result := &SetupResult{ContainerName: "cas-fresh", Manager: container.NewManager("cas-fresh")}
 
@@ -234,7 +236,7 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 		}
 	}
 	var logs []string
-	opts := &SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+	opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
 	opts.Security.ProtectedPaths = []string{".husky", ".vscode"}
 	opts.Security.HostImmutable = true
 	result := &SetupResult{ContainerName: "cas-refused", Manager: container.NewManager("cas-refused")}
@@ -278,7 +280,7 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 			}
 			logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n", "", cases)
 			var logs []string
-			opts := &SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+			opts := &SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
 			if tc.explicit {
 				opts.ContainerName = name
 			}
@@ -333,7 +335,7 @@ func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 	logPath := fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n"+
 		"  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n"+
 		"  protect-dropped:\n    path: /workspace/.x\n    readonly: \"true\"\n    source: "+ws+"/.x\n    type: disk\n", "", "")
-	opts := &SetupOptions{ContainerName: name, WorkspacePath: ws, Logger: func(string) {}}
+	opts := &SetupOptions{Instance: instance.Container(), ContainerName: name, WorkspacePath: ws, Logger: func(string) {}}
 	opts.Security.ProtectedPaths = []string{".husky"}
 	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 

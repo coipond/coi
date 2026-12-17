@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -125,6 +127,7 @@ func TestBuildGrants_FromDevices(t *testing.T) {
 	}
 	st := &setupState{
 		opts: SetupOptions{
+			Instance:      instance.Container(),
 			WorkspacePath: "/home/u/proj",
 			MountConfig:   &MountConfig{Mounts: []MountEntry{{HostPath: "/new", ContainerPath: "/new"}}},
 			Security:      SecurityOptions{ProtectedPaths: []string{".git/hooks", ".git/config"}, Docker: true},
@@ -187,6 +190,7 @@ func TestBuildGrants_DevicesUnreadable(t *testing.T) {
 	mgr := &fakeGrantsManager{disksErr: errors.New("incus down")}
 	st := &setupState{
 		opts: SetupOptions{
+			Instance:      instance.Container(),
 			WorkspacePath: ws,
 			MountConfig:   &MountConfig{Mounts: []MountEntry{{HostPath: "/data", ContainerPath: "/data", Readonly: true}}},
 			Security: SecurityOptions{
@@ -237,7 +241,7 @@ func TestBuildGrants_FallbackListsPlaceholders(t *testing.T) {
 		t.Fatalf("setup mounted %v, err %v", m.mounted, err)
 	}
 	st := &setupState{
-		opts:        SetupOptions{WorkspacePath: ws, Security: SecurityOptions{ProtectedPaths: paths}},
+		opts:        SetupOptions{Instance: instance.Container(), WorkspacePath: ws, Security: SecurityOptions{ProtectedPaths: paths}},
 		result:      &SetupResult{Manager: &fakeGrantsManager{disksErr: errors.New("incus down")}},
 		contextInfo: tool.ContextInfo{WorkspacePath: "/workspace"},
 	}
@@ -257,7 +261,7 @@ func TestBuildGrants_CopiedFiles(t *testing.T) {
 	}
 	base := func() *setupState {
 		return &setupState{
-			opts:              SetupOptions{Tool: claude},
+			opts:              SetupOptions{Instance: instance.Container(), Tool: claude},
 			result:            &SetupResult{Manager: &fakeGrantsManager{disks: map[string]container.DiskDevice{}}, HomeDir: "/home/code"},
 			copiedCredentials: []CredentialEntry{{HostPath: "/h/a", ContainerPath: "/home/code/.a"}},
 			toolFiles:         []CredentialEntry{{HostPath: "/home/u/.claude.json", ContainerPath: "/home/code/.claude.json"}},
@@ -872,11 +876,11 @@ func TestBuildGrants_AppliedLimitsAndDocker(t *testing.T) {
 	// A profile disabling nesting is overridden by the restart reconcile,
 	// which sets the container's own nesting when config enables Docker.
 	mgr.nesting = false
-	if out := fresh(mgr, SetupOptions{Security: SecurityOptions{Docker: true}}); !strings.Contains(out, "Docker unavailable (config enables it; restart the container to apply)\n") {
+	if out := fresh(mgr, SetupOptions{Instance: instance.Container(), Security: SecurityOptions{Docker: true}}); !strings.Contains(out, "Docker unavailable (config enables it; restart the container to apply)\n") {
 		t.Errorf("profile-disabled nesting should be fixable by restart:\n%s", out)
 	}
 	// An explicit --container attach is never reconciled.
-	if out := fresh(mgr, SetupOptions{ContainerName: "mine", Security: SecurityOptions{Docker: true}}); !strings.Contains(out, "Docker unavailable (config enables it; not applied to a container named with --container)\n") {
+	if out := fresh(mgr, SetupOptions{Instance: instance.Container(), ContainerName: "mine", Security: SecurityOptions{Docker: true}}); !strings.Contains(out, "Docker unavailable (config enables it; not applied to a container named with --container)\n") {
 		t.Errorf("--container note missing:\n%s", out)
 	}
 	mgr.nesting = true
@@ -885,7 +889,7 @@ func TestBuildGrants_AppliedLimitsAndDocker(t *testing.T) {
 		t.Errorf("unknown source should carry no restart advice:\n%s", out)
 	}
 	mgr.nesting, mgr.sourceUnknown = false, false
-	if out := fresh(mgr, SetupOptions{Security: SecurityOptions{Docker: true}}); !strings.Contains(out, "Docker unavailable (config enables it; restart the container to apply)\n") {
+	if out := fresh(mgr, SetupOptions{Instance: instance.Container(), Security: SecurityOptions{Docker: true}}); !strings.Contains(out, "Docker unavailable (config enables it; restart the container to apply)\n") {
 		t.Errorf("enable mismatch not flagged:\n%s", out)
 	}
 	if out := fresh(mgr, SetupOptions{}); !strings.Contains(out, "Docker unavailable\n") {
@@ -940,7 +944,7 @@ func TestLimitLines_RootSizeEnforcement(t *testing.T) {
 }
 
 func TestContextInfo_DockerFollowsContainer(t *testing.T) {
-	opts := SetupOptions{Security: SecurityOptions{Docker: true}}
+	opts := SetupOptions{Instance: instance.Container(), Security: SecurityOptions{Docker: true}}
 	if contextInfoFor(&SetupResult{}, opts).DockerUnavailable {
 		t.Error("without a read, config decides")
 	}
@@ -960,7 +964,7 @@ func TestContextInfo_DockerFollowsContainer(t *testing.T) {
 // the fallback uses /workspace like the rest of coi, not an empty path.
 func TestBuildGrants_FallbackDefaultWorkspace(t *testing.T) {
 	st := &setupState{
-		opts:   SetupOptions{WorkspacePath: "/home/u/p"},
+		opts:   SetupOptions{Instance: instance.Container(), WorkspacePath: "/home/u/p"},
 		result: &SetupResult{Manager: &fakeGrantsManager{disksErr: errors.New("incus down")}},
 	}
 	if out := buildGrants(st).Render(); !strings.Contains(out, "Workspace  /home/u/p -> /workspace (read-write)\n") {
@@ -1082,7 +1086,7 @@ func TestBuildGrants_FallbackWorktreeProtections(t *testing.T) {
 	}
 
 	st := &setupState{
-		opts:   SetupOptions{WorkspacePath: wt},
+		opts:   SetupOptions{Instance: instance.Container(), WorkspacePath: wt},
 		result: &SetupResult{Manager: &fakeGrantsManager{disksErr: errors.New("incus down")}},
 	}
 	g := buildGrants(st)

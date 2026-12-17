@@ -73,11 +73,41 @@ Options, disk and memory use, troubleshooting, and Colima or OrbStack instead: [
 - **Credentials stay home** — SSH keys, tokens, `.env`, and host environment variables never enter the container unless you mount or forward them, and `coi shell` lists every grant at startup.
 - **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL (a persistent container is paused, not deleted). `coi shell` and `coi run` say so when a `restricted`, `allowlist` or `none` session runs without it.
 - **Network isolation** — nftables egress control in five modes (open, learn, restricted, allowlist, none), DNS pinning, and per-host port scoping.
+- **Container or VM** — `[container] backend = "vm"` runs the session in an Incus VM with its own kernel instead of a container; see [Running in a VM](#running-in-a-vm).
 - **Parallel agents** — several slots per project, each with its own home directory, isolated from one another.
 - **Persistent or ephemeral** — keep a box with its installed packages, or discard it on exit; workspace files and session history are always saved, and any session resumes with full history.
 - **Profiles** — reusable named setups (image, tool, limits, network, build scripts, agent instructions) applied with a single flag, with inheritance.
 - **Supply-chain guards** — git hooks and IDE configs mounted read-only, protected paths, and a branch guard that blocks direct commits and pushes to `main`.
 - **Headless and auditable** — run prompts to completion for cron and CI (exit codes propagate; 124 when `max_duration` stops the run), stream a JSONL threat log to your SIEM (with monitoring on), and diagnose the setup with `coi health`.
+
+## Running in a VM
+
+By default a session runs in an Incus system container (shared host kernel). Set the backend to `vm` to run it in an Incus VM (QEMU/KVM) with its own guest kernel:
+
+```toml
+# ~/.coi/config.toml (a project .coi/config.toml may choose "vm" but cannot undo it)
+[container]
+backend = "vm"
+```
+
+```bash
+coi build            # builds the VM image coi-default-vm
+coi shell            # the session runs in a VM
+```
+
+**Linux setup:** `/dev/kvm` usable by your user, the `vhost_vsock` module (`sudo modprobe vhost_vsock`), `virtiofsd`, Incus 7.7 or newer (the only version verified; older, or one whose version cannot be read, is refused by `coi shell`, `coi run`, `coi build` and `coi container launch`, and fails the `coi health` Incus check), and for protected paths `sudo setcap cap_linux_immutable=ep $(which coi)`. `coi health` checks each requirement (`VM KVM`, `VM vhost-vsock`, `VM virtiofsd`); with `backend = "vm"` its image checks look at `coi-default-vm`, and the four container probes (connectivity, network restriction, secret masking, host credential isolation) are reported as warnings `Not run: backend = vm (container probe)`, never as OK. A missing one fails the session with the reason; coi never falls back to a container or to emulation. macOS and nested virtualization are not supported: when `/dev/kvm` is missing on a Colima, Lima or OrbStack guest, the error adds that nested virtualization must be enabled for that guest, which is advice for the error, not support.
+
+**What the VM adds:** a hypervisor boundary and a separate kernel, so kernel-level escapes of a shared-kernel container do not apply, with the same network modes, workspace ownership and eth0 anti-spoofing. The guest has IPv6 disabled.
+
+**What phase 1 does not have:** protected paths are enforced by the host-side immutable bit only (the workspace share is read-write in the guest; absent protected paths are created first so they are protected too). Everything below is refused with the key named, all offenders listed at once, before anything is created (the one exception is the capability probe for protected paths: it creates, then removes, a `.coi-immutable-probe-*` file in the workspace, because the bit must be tested on the workspace's own filesystem): `[ports]`, `[[sockets]]`, `[ssh] forward_agent`, `[monitoring] enabled`, `[git] readonly`, `[security] secret_paths`, `reduce_kernel_surface` and `reduce_kernel_surface_strict`, `protected_paths` without `host_immutable = true`, a container-only `[limits]` key you set (`limits.cpu.allowance`, `limits.cpu.priority`, `limits.memory.enforce`, `limits.memory.swap`, `limits.processes`; the shipped defaults are unset for a VM), a git worktree workspace, a file in `[[mounts]]` (only directories are shared), `shift` in `[[mounts]]`, and an explicit `[container] docker = false` or `[security] passwordless_sudo = false` (the guest always has Docker, whose socket gives root). The built-in `hardened` profile sets four of the refused keys, `[security] secret_paths`, `reduce_kernel_surface`, `passwordless_sudo = false` and `[monitoring] enabled = true`, so `backend = "vm"` with `--profile hardened` is refused in phase 1, listing all four.
+
+**Docker:** the guest always has Docker (the code user is in its docker socket group), so `docker = false` cannot be honoured and is refused.
+
+**Other commands:** `coi top` leaves VMs out and refuses a named VM; `coi audit --follow` refuses a VM (`coi audit <name>` shows the host-side policy records); `coi container launch` and `coi container start` apply the same boot block and hardening to a VM as `coi shell`.
+
+**Persistent VMs:** stopping a persistent VM and resuming it on the same slot works; it was checked by hand on a live VM, there is no automated test of it. Creating, listing, restoring and deleting a snapshot (`coi snapshot`) was checked the same way. `--stateful` is not verified in phase 1: coi adds no VM check and passes it to `incus snapshot create` unchanged, so Incus decides.
+
+**Images:** the VM image is `<image>-vm` (`coi-default-vm`), built by `coi build` under `backend = "vm"`; a container image and a VM image are never swapped for each other. A missing VM image is reported as `coi-default-vm` (`run 'coi build' first`); coi cannot build a custom image for a VM, so it says so instead of offering a build.
 
 ## Profiles: Your Setups, One Flag
 

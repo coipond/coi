@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/policyaudit"
@@ -39,6 +40,16 @@ var containerLaunchCmd = &cobra.Command{
 			return err
 		}
 
+		// Before anything else: the instance kind's Incus minimum (6.1 for a
+		// container, 7.7 for a VM), the same refusal coi shell and coi run make.
+		instType, err := app.cfg.InstanceType()
+		if err != nil {
+			return err
+		}
+		if err := checkIncus(instType); err != nil {
+			return err
+		}
+
 		ephemeral, _ := cmd.Flags().GetBool("ephemeral")
 		pool, _ := cmd.Flags().GetString("storage")
 
@@ -52,7 +63,14 @@ var containerLaunchCmd = &cobra.Command{
 		// Docker/nesting surface.
 		policy := app.hardeningPolicy()
 		warnDockerHardeningConflict(app.cfg)
+		if err := session.CheckVMSupported(app.cfg, "", image); err != nil {
+			return err
+		}
+		if err := container.CheckImageKind(image, instType); err != nil {
+			return err
+		}
 		mgr := container.NewManager(name)
+		mgr.Instance = instType
 		preStart := func() error { return app.enableNICSecurityBeforeBoot(name) }
 		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
 			return fmt.Errorf("failed to launch container: %v", err)
@@ -61,7 +79,7 @@ var containerLaunchCmd = &cobra.Command{
 		// Launch starts the container, so it gets the same isolation as a start
 		// (see isolateStartedContainer); without it the container ran with no
 		// firewall at all, whatever network.mode said.
-		if err := app.isolateStartedContainer(cmd, name); err != nil {
+		if err := app.isolateStartedContainer(cmd, name, !instType.UsesContainerKeys()); err != nil {
 			return stopUnisolated(name, err)
 		}
 
@@ -124,7 +142,7 @@ var containerStartCmd = &cobra.Command{
 		// and a veth that the next start replaces), so a bare start must put them
 		// back, as `coi shell` and `coi run` do. Fail closed: a coi container that
 		// cannot be isolated is stopped rather than left running unfiltered.
-		if err := app.isolateStartedContainer(cmd, name); err != nil {
+		if err := app.isolateStartedContainer(cmd, name, false); err != nil {
 			return stopUnisolated(name, err)
 		}
 		if isCoiContainerName(name) {
@@ -146,8 +164,12 @@ var containerStartCmd = &cobra.Command{
 // block and, in open mode, re-adds the accept rule a stop removed.
 // Containers outside coi's naming scheme are left alone: these commands can
 // start any Incus container, and firewalling someone else's would be a surprise.
-func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
-	if a.cfg == nil || !isCoiContainerName(name) {
+//
+// A VM that `coi container launch` just created (createdVM) is isolated
+// whatever its name: coi made it, so no coi VM runs without the boot block and
+// the mode's rules.
+func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, createdVM bool) error {
+	if a.cfg == nil || (!isCoiContainerName(name) && !createdVM) {
 		return nil
 	}
 	ctx := cmd.Context()
@@ -158,17 +180,26 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	unapprovedDomains := a.gateNetworkDomains()
 	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
 	netCfg := a.cfg.Network
-	if m := netCfg.Mode; m != "" && !m.IsOpen() {
+	// The kind comes from Incus (the instance may predate this config); an
+	// unreadable kind fails the start rather than being guessed.
+	isVM, err := container.InstanceIsVM(name)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether %s is a VM: %w", name, err)
+	}
+	m := netCfg.Mode
+	if network.BootBlockRequired(m, isVM) {
 		if err := network.ApplyBootIsolation(name, m); err != nil {
 			return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
 		}
+	}
+	if m != "" && !m.IsOpen() {
 		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
 		} else if changed {
 			fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
 		}
 	}
-	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
+	if err := session.WaitForReady(ctx, container.NewManager(name), a.readyWaitFor(isVM), func(string) {}); err != nil {
 		return err
 	}
 	nm := network.NewManager(&netCfg, logger.NewDiscard())
@@ -180,6 +211,17 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nil
+}
+
+// readyWaitFor is how many seconds a started instance gets to become ready:
+// [container] ready_timeout, else the default of its kind (a VM boots a guest
+// kernel, so 300 s, not a container's 30).
+func (a *App) readyWaitFor(isVM bool) int {
+	t := instance.Container()
+	if isVM {
+		t = instance.VM()
+	}
+	return a.cfg.Container.ReadyTimeoutFor(t)
 }
 
 // enableNICSecurityBeforeBoot sets the eth0 anti-spoofing keys on a coi
@@ -202,7 +244,15 @@ func (a *App) enableNICSecurityBeforeBoot(name string) error {
 // into an unfreeze) is refused when it lacks the keys. listed, stopped and
 // statusErr are the caller's read of the container's state.
 func (a *App) reconcileNICSecurityBeforeStart(name string, listed, stopped bool, statusErr error) error {
-	if a.cfg == nil || !isCoiContainerName(name) || !session.NICSecurityRequired(a.cfg.Network.Mode) {
+	if a.cfg == nil || !isCoiContainerName(name) {
+		return nil
+	}
+	instType, err := a.cfg.InstanceType()
+	if err != nil {
+		return err
+	}
+	isVM := !instType.UsesContainerKeys() // a VM is reconciled in every network mode
+	if !isVM && !session.NICSecurityRequired(a.cfg.Network.Mode) {
 		return nil
 	}
 	if statusErr != nil {
@@ -212,9 +262,9 @@ func (a *App) reconcileNICSecurityBeforeStart(name string, listed, stopped bool,
 		return nil
 	}
 	if !stopped {
-		return session.RefuseMissingNICSecurity(name, a.cfg.Network.Mode, session.ContainerStartNICSecurityRemedy(name))
+		return session.RefuseMissingNICSecurityFor(instType, name, a.cfg.Network.Mode, session.ContainerStartNICSecurityRemedy(name))
 	}
-	return session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+	return session.ReconcileNICSecurityFor(instType, name, a.cfg.Network.Mode, func(msg string) {
 		fmt.Fprintln(os.Stderr, msg)
 	})
 }
@@ -228,14 +278,35 @@ func isCoiContainerName(name string) bool {
 // applied, so it never keeps running unfiltered, removes whatever part of the
 // isolation did get installed (it is keyed by an IP the stopped container no
 // longer reports), and returns the error to report.
+//
+// An ephemeral instance is deleted by Incus when it stops, so an instance that
+// died during boot is already gone and its stop fails: that is "already
+// stopped", and the boot block and the other rules are still removed (they are
+// keyed by name and would stay forever). A stop that fails with the instance
+// still present leaves the boot block in place: it is what keeps the instance
+// from the network.
 func stopUnisolated(name string, isolateErr error) error {
-	containerIP, _ := network.GetContainerIPFast(name)
-	if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
-		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %v", isolateErr, stopErr)
+	containerIP, _ := containerIPFast(name)
+	if stopErr := stopInstance(name); stopErr != nil {
+		exists, existsErr := instanceExists(name)
+		if existsErr != nil || exists {
+			return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %v", isolateErr, stopErr)
+		}
 	}
-	cleanupContainerFirewall(name, containerIP)
+	cleanupFirewall(name, containerIP)
 	return fmt.Errorf("failed to apply network isolation, container stopped: %v", isolateErr)
 }
+
+// stopInstance, instanceExists, cleanupFirewall and containerIPFast are package vars so tests can run
+// stopUnisolated without Incus.
+var (
+	stopInstance    = func(name string) error { return container.NewManager(name).Stop(true) }
+	instanceExists  = func(name string) (bool, error) { return container.NewManager(name).Exists() }
+	cleanupFirewall = cleanupContainerFirewall
+	// containerIPFast reads the host-side lease; it polls up to 3 s and, for
+	// a VM, runs incus, so a test that does not mean to reach it stubs it.
+	containerIPFast = network.GetContainerIPFast
+)
 
 // containerStopCmd stops a running container
 var containerStopCmd = &cobra.Command{
@@ -259,7 +330,7 @@ var containerStopCmd = &cobra.Command{
 		coiContainer := isCoiContainerName(name)
 		var containerIP string
 		if coiContainer && network.NftAvailable() {
-			containerIP, _ = network.GetContainerIPFast(name)
+			containerIP, _ = containerIPFast(name)
 		}
 
 		if err := mgr.Stop(force); err != nil {

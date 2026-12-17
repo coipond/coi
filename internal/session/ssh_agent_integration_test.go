@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/instance"
+
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -76,6 +78,7 @@ func startTestAgent(t *testing.T, keyComment string) string {
 func launchTestContainer(t *testing.T, name string) *container.Manager {
 	t.Helper()
 	mgr := container.NewManager(name)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -183,6 +186,7 @@ func TestSSHAgentForwarding_NoSocket(t *testing.T) {
 
 	containerName := "coi-test-ssh-agent-nosock"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)
@@ -234,6 +238,7 @@ func TestSSHAgentForwarding_InvalidSocket(t *testing.T) {
 
 	containerName := "coi-test-ssh-agent-badsock"
 	mgr := container.NewManager(containerName)
+	mgr.Instance = instance.Container()
 
 	t.Cleanup(func() {
 		_ = mgr.Stop(true)

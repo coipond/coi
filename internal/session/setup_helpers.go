@@ -10,6 +10,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/instance"
 	"github.com/coipond/coi/internal/tool"
 	"github.com/coipond/coi/internal/vmhost"
 )
@@ -784,4 +785,41 @@ func SetupClaudeManagedSettings(mgr container.ContainerManager, suppressAutoMode
 	if err := runGuestOps(mgr, ops, container.ExecCommandOptions{}); err != nil {
 		logger(fmt.Sprintf("Warning: Failed to write Claude managed settings: %v", err))
 	}
+}
+
+// PreBootIPv4Only is the restricted/allowlist pre-boot network setup of a
+// container: IPv6 off from the kernel's first instant (so there is no IPv6
+// egress window before the host-side ip6 drop lands) and an IPv4-only networkd
+// config (so the link reaches "configured", #548). Open mode opts into
+// unrestricted egress and gets neither. ipv6AtInit (the sysctls rode on
+// `incus init`) skips the sysctls only. Both are non-fatal warnings, as before.
+//
+// A VM gets neither call: it has no linux.sysctl.*, and its image bakes the
+// IPv4-only networkd config, IPv6 off and the eth0 name in (build.sh).
+func PreBootIPv4Only(t instance.Type, mode config.NetworkMode, ipv6AtInit bool, containerName string, logf func(string)) {
+	if !t.UsesContainerKeys() || mode.IsOpen() {
+		return
+	}
+	if !ipv6AtInit {
+		if err := container.DisableIPv6AtBoot(containerName); err != nil {
+			logf(fmt.Sprintf("Warning: pre-boot IPv6 disable not applied: %v", err))
+		}
+	}
+	if err := container.ConfigureNetworkdIPv4Only(containerName); err != nil {
+		logf(fmt.Sprintf("Warning: networkd IPv4-only config not applied: %v", err))
+	}
+}
+
+// IsolateUIDNamespaceFor enables UID/GID namespace isolation for a container
+// and reports whether it took. A VM has no UID namespace to isolate (its guest
+// has its own), so it never runs there. Failure is a warning, not an error.
+func IsolateUIDNamespaceFor(t instance.Type, containerName string, logf func(string)) bool {
+	if !t.UsesContainerKeys() {
+		return false
+	}
+	if err := container.IsolateUIDNamespace(containerName); err != nil {
+		logf(fmt.Sprintf("Warning: UID namespace isolation unavailable: %v", err))
+		return false
+	}
+	return true
 }

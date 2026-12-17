@@ -751,6 +751,181 @@ jobs:
           COI_E2E_BTRFS_PRESENT: "1"
         run: bash tests/installer/zfs_gate_arch_e2e.sh
 
+  # The VM backend ([container] backend = "vm"): Coi launches
+  # a QEMU/KVM guest per session through Incus, with the workspace on virtiofs.
+  # This lane FAILS when /dev/kvm is not usable and never skips or falls back to
+  # TCG emulation: a skipped VM lane would report green without testing any VM.
+  # It builds (and caches) the VM image coi-default-vm, then runs tests/vm.
+  vm-integration:
+    if: github.event.pull_request.draft != true
+    name: Integration Tests (${{ matrix.test_group.name }})
+    runs-on: ubuntu-24.04
+    needs: build
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        test_group:
+          - name: vm
+            path: tests/vm
+            description: "VM backend: boot, workspace owner, network rules, refusals, protected paths, health"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # qemu-system-x86 + virtiofsd: what Incus runs a VM with and shares the
+      # workspace through (a VM needs virtiofsd on the host).
+      - name: Set up Go build
+        uses: ./.github/actions/setup-go-build
+        with:
+          packages: nftables qemu-system-x86 qemu-utils virtiofsd
+
+      - name: Enable KVM and vhost-vsock (fail fast if unavailable)
+        run: |
+          # Standard GitHub pattern for /dev/kvm access on Linux runners (see the
+          # lima-smoke lane): udev applies the rule asynchronously, so settle
+          # and retry before checking the permissions.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # The real condition is "/dev/kvm usable": wait for it (udev is
+          # asynchronous) and fail below when it never is.
+          for i in $(seq 1 15); do
+            if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then break; fi
+            sleep 2
+          done
+          if [ -e /dev/kvm ] && { [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; }; then
+            sudo chmod 666 /dev/kvm
+          fi
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "FATAL: /dev/kvm not usable: the VM lane must not run without KVM, and must not skip"
+            ls -l /dev/kvm 2>&1 || echo "(no /dev/kvm node at all)"
+            lsmod | grep -i kvm || echo "(no kvm modules loaded)"
+            exit 1
+          fi
+          sudo modprobe vhost_vsock
+          if [ ! -e /dev/vhost-vsock ]; then
+            echo "FATAL: /dev/vhost-vsock missing after modprobe vhost_vsock"
+            exit 1
+          fi
+          # Rust virtiofsd sandboxes itself via unprivileged user namespaces.
+          # The knob exists on kernels that restrict them (Ubuntu 24.04); test for
+          # it, and let a write that fails fail the step.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          ls -l /dev/kvm /dev/vhost-vsock
+
+      - name: Configure nft and journal access
+        run: |
+          sudo usermod -aG systemd-journal $USER
+          bash scripts/install-sudoers-dropin.sh "#$(id -u) ALL=(ALL) NOPASSWD: /usr/sbin/nft *" /etc/sudoers.d/coi-nft
+          sudo -n nft list ruleset || echo "NFT access configured"
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tests/support/requirements.txt
+
+      - name: Lint Python code with ruff
+        run: |
+          ruff check tests/
+          ruff format --check tests/
+
+      - name: Set up Incus
+        uses: ./.github/actions/setup-incus
+
+      - name: Check Incus is 7.7 or newer
+        run: |
+          incus version
+          v="$(incus version | sed -n 's/^Server version: //p')"
+          if ! printf '7.7\n%s\n' "$v" | sort -V -C; then
+            echo "ERROR: Incus $v is older than 7.7, the only version the VM backend is verified on"
+            exit 1
+          fi
+
+      - name: Build Coi binary
+        run: |
+          go build -o coi ./cmd/coi
+          # CAP_LINUX_IMMUTABLE: a VM's protected paths are enforced by the host
+          # immutable bit alone, and a VM session refuses to start without it.
+          sudo setcap "cap_linux_immutable=ep" ./coi
+          getcap ./coi
+          ./coi version
+
+      - name: Configure Coi for CI (open network mode for the image build)
+        run: |
+          mkdir -p ~/.coi
+          cat > ~/.coi/config.toml << 'EOF'
+          [network]
+          mode = "open"
+          EOF
+
+      - name: Restore Coi VM image from cache
+        id: cache-coi-vm-image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/coi-vm-image.tar
+          key: ${{ runner.os }}-coi-image-vm-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image-vm.toml') }}
+
+      - name: Import Coi VM image from cache
+        if: steps.cache-coi-vm-image.outputs.cache-hit == 'true'
+        run: |
+          incus image import /tmp/coi-vm-image.tar --alias coi-default-vm
+          incus image list
+
+      - name: Build Coi VM image
+        if: steps.cache-coi-vm-image.outputs.cache-hit != 'true'
+        run: |
+          max_attempts=5
+          for attempt in $(seq 1 "$max_attempts"); do
+            echo "Attempt $attempt of $max_attempts..."
+            if COI_CONFIG=.github/ci-image-vm.toml ./coi build; then
+              break
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "Failed to build the Coi VM image after $max_attempts attempts"
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+          incus image list
+          incus image export coi-default-vm /tmp/coi-vm-image
+
+      - name: Save Coi VM image to cache
+        if: steps.cache-coi-vm-image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/coi-vm-image.tar
+          key: ${{ runner.os }}-coi-image-vm-${{ hashFiles('internal/image/**', 'testdata/dummy/**', 'profiles/default/**', '.github/ci-image-vm.toml') }}
+
+      # Incus unpacks an image into the storage pool when the first instance is
+      # created from it: minutes for a VM image on a slow disk, which would
+      # count against the time limit of whichever test runs first.
+      - name: Unpack the Coi VM image into the storage pool
+        run: |
+          incus init coi-default-vm coi-unpack --vm
+          incus delete coi-unpack
+
+      # No --reruns here: a VM that stops during boot is a failure of the lane,
+      # not something a retry may turn green.
+      - name: Run ${{ matrix.test_group.name }} tests
+        run: |
+          echo "Running: ${{ matrix.test_group.description }}"
+          python -m pytest ${{ matrix.test_group.path }} -v -rs --tb=short --durations=0
+        env:
+          COI_BINARY: ./coi
+
+      - name: Cleanup
+        if: always()
+        run: |
+          ./coi kill --all --force || true
+          ./coi clean --force || true
+
   ci-success:
     name: CI Success
     runs-on: ubuntu-24.04
@@ -761,6 +936,7 @@ jobs:
       - unit-tests
       - macos-unit-tests
       - integration
+      - vm-integration
       - lima-smoke
       - installer-storage-arch
     steps:
