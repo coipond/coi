@@ -205,8 +205,7 @@ const cleanForensicCopyListJSON = `[` +
 	`]`
 
 func TestCleanCommand_DeletesForensicCopyOfPersistent(t *testing.T) {
-	// A forensic copy is not persistent even when its original is: clean
-	// deletes it without --include-persistent and keeps the original.
+	// A forensic copy is not persistent even when its original is.
 	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanForensicCopyListJSON+`' ;;
 `)
 	setupProfilesHome(t, nil, noSudoConfig)
