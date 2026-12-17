@@ -226,21 +226,41 @@ func TestResponder_KilledNoticeSentBeforeTheDelete(t *testing.T) {
 	}
 }
 
-func TestResponder_ForensicCopyClearsProtectionKeys(t *testing.T) {
-	logPath := fakePauseIncus(t, persistListing("echo c1,RUNNING,false"))
-	r := NewResponder("c1", true, true, nil, nil)
-	r.SetForensicsOnKill(true)
+// A persistent original still reaches the kill when the persistence lookup
+// races (says false) or fails; the copy must then be created with the keys
+// the original carries cleared, so prune and `coi clean` can delete it.
+func TestResponder_ForensicCopyClearsInheritedKeys(t *testing.T) {
+	for _, tc := range []struct{ name, listCmd string }{
+		{"lookup says false", "echo c1,RUNNING,false"},
+		{"lookup fails", "exit 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := fakePauseIncus(t, persistListing(tc.listCmd))
+			r := NewResponder("c1", true, true, nil, nil)
+			r.SetForensicsOnKill(true)
 
-	handle(t, r, ThreatLevelCritical, "Reverse shell detected")
+			handle(t, r, ThreatLevelCritical, "Reverse shell detected")
 
-	got := incusCallsMatching(t, logPath, "copy c1")
-	if len(got) != 1 {
-		t.Fatalf("copy calls = %q, want one", got)
-	}
-	for _, want := range []string{"-c security.protection.delete=false", "-c user.coi.delete_protection=false"} {
-		if !strings.Contains(got[0], want) {
-			t.Errorf("copy call %q lacks %q", got[0], want)
-		}
+			got := incusCallsMatching(t, logPath, "copy c1")
+			if len(got) != 1 {
+				t.Fatalf("copy calls = %q, want one", got)
+			}
+			for _, want := range []string{
+				"-c security.protection.delete=false",
+				"-c user.coi.delete_protection=false",
+				"-c user.coi.persistent=false",
+			} {
+				if !strings.Contains(got[0], want) {
+					t.Errorf("copy call %q lacks %q", got[0], want)
+				}
+			}
+			// Only the copy call touches these keys: the original keeps its own.
+			for _, sub := range []string{"config set", "config unset"} {
+				if calls := incusCallsMatching(t, logPath, sub); len(calls) != 0 {
+					t.Errorf("%q calls = %q, want none: the original keeps its keys", sub, calls)
+				}
+			}
+		})
 	}
 }
 
