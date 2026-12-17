@@ -236,6 +236,11 @@ func (f *NftManager) ApplyAllowlist(cfg *config.NetworkConfig, _ []string) error
 	if err := f.ensureAllowlistSets(); err != nil {
 		return err
 	}
+	// Fail closed: without the marker `coi hosts add` would read a none
+	// container as an allowlist and open a host in it.
+	if err := f.setNoneMarker(cfg.Mode == config.NetworkModeNone); err != nil {
+		return err
+	}
 	if err := f.AddStaticIPs(policy.StaticCIDRs()); err != nil {
 		return err
 	}
