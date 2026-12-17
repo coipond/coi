@@ -648,11 +648,46 @@ type IncusConfig struct {
 // NetworkMode represents the network isolation mode
 type NetworkMode string
 
+// PendingDomains is the allowed_domains list of one untrusted source file,
+// not yet approved with `coi trust`.
+type PendingDomains struct {
+	Source  string   // absolute path of the config or profile file
+	Domains []string // as the file declares them
+}
+
+// ApplyModeNone makes a none-mode config an allowlist that opens nothing: an
+// empty allowed_domains, no pending (project) domains, no [[network.hosts]],
+// no allowed_ports or dns_servers, and no LAN or host access. Outside none
+// mode it does nothing. It is idempotent; GateAllowedDomains and the network
+// manager both call it, so no destination reaches the firewall in none mode
+// whatever the merged config holds.
+func (n *NetworkConfig) ApplyModeNone() {
+	if n == nil || n.Mode != NetworkModeNone {
+		return
+	}
+	n.AllowedDomains = []string{}
+	n.PendingDomains = nil
+	n.Hosts = nil
+	n.AllowedPorts = nil
+	n.DNSServers = nil
+	off := false
+	n.AllowLocalNetworkAccess = &off
+	n.AllowHostAccess = &off
+}
+
 // NetworkConfig contains network isolation settings
 type NetworkConfig struct {
-	Mode                  NetworkMode `toml:"mode"`
-	BlockPrivateNetworks  *bool       `toml:"block_private_networks"`
-	BlockMetadataEndpoint *bool       `toml:"block_metadata_endpoint"`
+	// Mode is the network isolation mode. A mode from an untrusted (project)
+	// source is ignored when it is weaker than the effective mode:
+	// "restricted" over "allowlist" (open public egress), and "allowlist" or
+	// "restricted" over "none". It applies when as strong or stronger.
+	Mode NetworkMode `toml:"mode"`
+	// modeUntrusted marks Mode as set by an untrusted project profile, so it
+	// is refused wherever the profile is merged (see refusesUntrustedMode).
+	// It is copied together with Mode.
+	modeUntrusted         bool
+	BlockPrivateNetworks  *bool `toml:"block_private_networks"`
+	BlockMetadataEndpoint *bool `toml:"block_metadata_endpoint"`
 	// AllowedDomains is the allowlist-mode reachable-destination list: hostnames,
 	// IPv4 addresses, and IPv4 CIDRs. Each entry may carry a per-destination port
 	// scope as ":ports" — a comma list of single ports and/or lo-hi ranges, e.g.
@@ -666,10 +701,19 @@ type NetworkConfig struct {
 	// [[network.hosts]] entry with ports. Exception: an address of the coi host
 	// itself is reachable on the entry's ports only (host input rules), else
 	// allowed_ports, else not at all, unless allow_host_access. IPv4 only;
-	// wildcards rejected.
-	AllowedDomains          []string `toml:"allowed_domains"`
-	RefreshIntervalMinutes  *int     `toml:"refresh_interval_minutes"`   // 0 = no refresh; a pointer so an explicit 0 overrides the default
-	AllowLocalNetworkAccess *bool    `toml:"allow_local_network_access"` // Allow established connections from entire local network (not just gateway)
+	// wildcards rejected. A list from an untrusted (project) source is never
+	// put here by the loader or a merge: it would replace the user's allowlist
+	// (or open a host port). It is held in PendingDomains, and a launch ADDS
+	// it to this list only after `coi trust` approved it (see
+	// sanitizeUntrustedNetwork). nil (not set) and an explicit empty list
+	// differ: allowlist mode refuses nil, while [] is an allowlist that opens
+	// no destination.
+	AllowedDomains []string `toml:"allowed_domains"`
+	// PendingDomains are the allowed_domains lists untrusted sources declared,
+	// one per source file, waiting for approval. Programmatic only.
+	PendingDomains          []PendingDomains `toml:"-" json:"-"`
+	RefreshIntervalMinutes  *int             `toml:"refresh_interval_minutes"`   // 0 = no refresh; a pointer so an explicit 0 overrides the default. Trusted-scope only
+	AllowLocalNetworkAccess *bool            `toml:"allow_local_network_access"` // Allow established connections from entire local network (not just gateway)
 	// AllowHostAccess lets a restricted or allowlist container reach every
 	// service on the host itself (the bridge gateway and the host's other
 	// addresses). Off by default: the host takes only DHCP, ping to the
@@ -683,6 +727,8 @@ type NetworkConfig struct {
 	// behaves as if passwordless sudo were unavailable, so `restricted`/`allowlist`
 	// modes error out (no silent downgrade) and `open` mode runs without privileged
 	// rules. For users who decline the installer's /etc/sudoers.d/coi-nft rule.
+	// Honored ONLY from trusted-scope config: a project value would override
+	// the user's choice either way.
 	UseSudo *bool `toml:"use_sudo"`
 	// Hosts are static name→address entries written into the container's
 	// /etc/hosts, with firewall reachability applied to match the active mode

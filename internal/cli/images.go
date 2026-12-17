@@ -120,7 +120,7 @@ var imageExistsCmd = &cobra.Command{
 
 		exists, err := container.ImageExists(aliasName)
 		if err != nil {
-			return fmt.Errorf("failed to check image: %v", err)
+			return incusCheckError("image", err)
 		}
 
 		if !exists {

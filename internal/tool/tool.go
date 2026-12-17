@@ -759,7 +759,7 @@ type ContextInfo struct {
 	HomeDir            string      // Home directory inside container (e.g., "/home/code")
 	Persistent         bool        // Whether the container persists between sessions
 	MemoryCleared      bool        // [tool] memory = "fresh" removed the tool's memory in this reused container
-	NetworkMode        string      // "restricted", "open", "allowlist", "learn", or ""
+	NetworkMode        string      // "restricted", "open", "allowlist", "learn", "none", or ""
 	AllowedPorts       []int       // Egress destination-port allowlist (empty = all ports)
 	DNSServers         []string    // Pinned DNS resolvers, :53 restricted to these (empty = unrestricted)
 	AllowedDomains     []string    // Allowlist-mode reachable destinations (hostnames/IPs/CIDRs)
@@ -815,7 +815,7 @@ func (info ContextInfo) withDefaults() ContextInfo {
 // the .json gate on these so they never announce a cap the firewall never
 // installed (which would read as "egress is filtered" when it is wide open).
 func (info ContextInfo) portsEnforced() bool {
-	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist"
+	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist" || info.NetworkMode == "none"
 }
 
 func (info ContextInfo) dnsEnforced() bool {
@@ -911,6 +911,9 @@ func RenderContextFileContent(info ContextInfo) string {
 	case "allowlist":
 		data.NetworkDesc = "Allowlist (only pre-approved domains allowed)"
 		data.NetworkLimitation = "Only pre-approved domains are reachable; all other outbound connections and private networks are blocked"
+	case "none":
+		data.NetworkDesc = "None (no outbound network)"
+		data.NetworkLimitation = "No outbound connections are allowed: the internet, private networks, the host and DNS are all blocked"
 	case "":
 		data.NetworkDesc = "Default (no explicit network policy)"
 	}
@@ -1133,11 +1136,11 @@ type SandboxContextJSON struct {
 // SandboxNetworkJSON carries the EFFECTIVE egress posture, matching what the .md
 // tells the agent. A field is populated only in the mode that actually enforces
 // it — allowed_ports in restricted/allowlist, dns_servers in restricted,
-// allowed_domains in allowlist — so an empty array means "not enforced" (e.g. in
+// allowed_domains in allowlist (none mode clears both lists) — so an empty array means "not enforced" (e.g. in
 // open mode all ports are reachable regardless of a configured allowed_ports).
 // This avoids a consumer misreading an inert config value as an installed cap.
 type SandboxNetworkJSON struct {
-	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | ""
+	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | none | ""
 	AllowedPorts   []int    `json:"allowed_ports"`
 	DNSServers     []string `json:"dns_servers"`
 	AllowedDomains []string `json:"allowed_domains"`

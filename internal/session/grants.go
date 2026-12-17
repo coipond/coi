@@ -1023,12 +1023,16 @@ func (g *Grants) networkLines() []string {
 		} else {
 			lines = append(lines, "open (no egress filtering)")
 		}
-	case config.NetworkModeAllowlist:
+	case config.NetworkModeAllowlist, config.NetworkModeNone:
 		dests := "nothing"
 		if len(n.AllowedDomains) > 0 {
 			dests = strings.Join(n.AllowedDomains, ", ")
 		}
-		lines = append(lines, "allowlist: "+dests)
+		if config.NetworkMode(n.Mode) == config.NetworkModeNone {
+			lines = append(lines, "none: no outbound network")
+		} else {
+			lines = append(lines, "allowlist: "+dests)
+		}
 		switch {
 		case *n.LAN == netAllowed && *n.MetadataEndpoint == netBlocked:
 			lines = append(lines, "LAN allowed (metadata endpoint blocked)")

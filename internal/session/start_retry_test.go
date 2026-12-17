@@ -523,6 +523,52 @@ func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
 	}
 }
 
+// A start that never gets an address ends the reuse phase carrying the
+// exhausted sentinel through its "failed to start container" wrapper, so the
+// CLI can map it to its own exit code.
+func TestRestartStoppedContainer_AddressPoolExhausted(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "addr-exhaust"
+	cases := `  *" start ` + name + `") echo '` + addressErr + `' >&2; exit 1 ;;
+`
+	fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "STOPPED", cases)
+	stubPrefixInstances(t, nil, nil)
+	stubAddressRetry(t)
+	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+	opts := &SetupOptions{Logger: func(string) {}}
+	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+	err := restartStoppedContainer(context.Background(), result, opts, name)
+	if !errors.Is(err, container.ErrAddressPoolExhausted) {
+		t.Fatalf("the phase error must carry the exhausted sentinel for the exit code: %v", err)
+	}
+}
+
+// A fresh launch whose start never gets an address ends the phase carrying
+// the exhausted sentinel through its wrapper — on the isolated branch and on
+// the branch where isolation was never set.
+func TestCreateAndStartContainer_AddressPoolExhausted(t *testing.T) {
+	useTempLaunchLocks(t)
+	for _, isolateFails := range []bool{false, true} {
+		name := fmt.Sprintf("addr-exhaust-create-%v", isolateFails)
+		cases := `  *" start ` + name + `") echo '` + addressErr + `' >&2; exit 1 ;;
+`
+		if isolateFails {
+			cases = `  *"config set "*` + name + `" security.idmap.isolated"*) exit 1 ;;
+` + cases
+		}
+		fakeLimitsIncusCases(t, name, "", "", cases)
+		stubPrefixInstances(t, nil, nil)
+		stubAddressRetry(t)
+		result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+		opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+		opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+		err := createAndStartContainer(context.Background(), result, opts, "img", name)
+		if !errors.Is(err, container.ErrAddressPoolExhausted) {
+			t.Fatalf("isolateFails=%v: the phase error must carry the exhausted sentinel for the exit code: %v", isolateFails, err)
+		}
+	}
+}
+
 // A fresh container whose first start hits the address error is retried and
 // the session comes up — on the isolated branch and on the branch where
 // isolation was never set.

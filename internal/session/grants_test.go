@@ -691,6 +691,12 @@ func TestGrantsRender_Network(t *testing.T) {
 			notWant: []string{"DNS pinned"},
 		},
 		{
+			name:    "none says there is no outbound network",
+			n:       NetworkGrants{Mode: "none"},
+			want:    []string{"none: no outbound network", "LAN and metadata endpoint blocked"},
+			notWant: []string{"allowlist:"},
+		},
+		{
 			name: "restricted with allow_host_access says the host is open",
 			n:    NetworkGrants{Mode: "restricted", LANBlocked: true, HostAccess: true},
 			want: []string{"restricted: internet (LAN blocked, metadata endpoint not blocked)", "host services allowed (allow_host_access)"},
