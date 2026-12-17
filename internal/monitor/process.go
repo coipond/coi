@@ -16,6 +16,12 @@ import (
 // the container, an attacker inside cannot hide processes by manipulating their
 // own /proc, replacing ps, or pausing incus exec.
 func CollectProcessStats(ctx context.Context, containerName string) (ProcessStats, error) {
+	return collectProcessStats(ctx, containerName, newContainerScan(containerName))
+}
+
+// collectProcessStats collects the processes with scan as the poll's shared
+// container scan.
+func collectProcessStats(ctx context.Context, containerName string, scan *containerScan) (ProcessStats, error) {
 	processes, err := collectProcessesViaHostProc(ctx, containerName)
 	if err != nil {
 		return ProcessStats{Available: false}, fmt.Errorf("process monitoring unavailable: %w", err)
@@ -24,7 +30,7 @@ func CollectProcessStats(ctx context.Context, containerName string) (ProcessStat
 	for i := range processes {
 		processes[i].EnvAccess = checkEnvAccess(processes[i].Command)
 	}
-	markSocketShells(ctx, containerName, processes)
+	markSocketShells(ctx, scan, processes)
 	return ProcessStats{
 		Available:  true,
 		TotalCount: len(processes),

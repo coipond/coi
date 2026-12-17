@@ -76,7 +76,7 @@ func TestParseConnections_FallbackEmptyContainerIP(t *testing.T) {
 	ctx := context.Background()
 	// Use a syntactically invalid container name so Incus always errors out,
 	// guaranteeing the fallback path is exercised regardless of the environment.
-	conns, _, err := parseConnections(ctx, "INVALID/CONTAINER/NAME", "")
+	conns, _, err := parseConnections(ctx, "INVALID/CONTAINER/NAME", "", newContainerScan("INVALID/CONTAINER/NAME"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -553,7 +553,7 @@ func TestParseConnectionsReadsNestedNetnsFromCgroupWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -585,7 +585,7 @@ func TestParseConnectionsReadsNetnsOfNonLeaderThread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -614,7 +614,7 @@ func TestParseConnectionsReadsNetnsJoinedBySetns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, _, err := parseConnections(t.Context(), "c1", "")
+	conns, _, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -644,7 +644,7 @@ func TestParseConnectionsReadsNestedNetnsOnIncusFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -677,9 +677,9 @@ func fakeHiddenNetnsCgroup(t *testing.T) {
 
 func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
-	logPath := fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -693,7 +693,7 @@ func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
 		t.Error("hidden C2-port socket not flagged")
 	}
 	calls, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
+	if n := strings.Count(string(calls), "exec c1 -- sh -c"); n != 1 {
 		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
 	}
 }
@@ -704,9 +704,9 @@ func TestParseConnectionsCountsHiddenNetnsSocketSeenHostSideOnce(t *testing.T) {
 	// in the container's.
 	hostLine := strings.Replace(hiddenC2Line, "00000000     0        0 888", "00000000 1000000        0 888", 1)
 	fakeNetTablesIn(t, procRoot, 40, []string{"udp"}, hostLine)
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
 
-	conns, _, err := parseConnections(t.Context(), "c1", "")
+	conns, _, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -719,13 +719,13 @@ func TestParseConnectionsKeepsThreadNetnsWhenContainerExecFails(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
 	fakeNetTables(t, procRoot, 40, nestedC2Line)
 	for name, arm := range map[string]string{
-		"exec error":     `*"exec c1 -- python3 -"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
-		"container gone": `*"exec c1 -- python3 -"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
-		"exec killed":    `*"exec c1 -- python3 -"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
+		"exec error":     `*"exec c1 -- sh -c"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
+		"container gone": `*"exec c1 -- sh -c"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
+		"exec killed":    `*"exec c1 -- sh -c"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakePauseIncus(t, arm)
-			conns, pid, err := parseConnections(t.Context(), "c1", "")
+			conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 			if err != nil || pid != 40 {
 				t.Fatalf("got pid %d, err %v, want 40 and no error", pid, err)
 			}
@@ -736,24 +736,9 @@ func TestParseConnectionsKeepsThreadNetnsWhenContainerExecFails(t *testing.T) {
 	}
 }
 
-func TestReadHiddenNetnsConnectionsBoundsHungExec(t *testing.T) {
-	old := fdScanTimeout
-	t.Cleanup(func() { fdScanTimeout = old })
-	fdScanTimeout = 200 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec sleep 30 ;;`)
-
-	start := time.Now()
-	conns := readHiddenNetnsConnections(t.Context(), "c1")
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
-	}
-	if conns != nil {
-		t.Errorf("got %+v, want none from a timed-out exec", conns)
-	}
-}
-
 func TestParseNetTableSections(t *testing.T) {
 	output := hiddenC2Line + // before any section
+		"== fds\n/proc/7/fd/0 TCP\n" +
 		"== tcp\n" + tcpTableHeader + nestedC2Line +
 		"== unix\n" + hiddenC2Line +
 		"== udp\n" + tcpTableHeader + "garbage line\n" + hiddenC2Line
@@ -763,19 +748,6 @@ func TestParseNetTableSections(t *testing.T) {
 	}
 	if conns[0].Protocol != "tcp" || conns[0].Inode != 777 || conns[1].Protocol != "udp" || conns[1].Inode != 888 {
 		t.Errorf("got %+v, want tcp inode 777 then udp inode 888", conns)
-	}
-}
-
-func TestReadHiddenNetnsConnectionsSendsScriptOnStdin(t *testing.T) {
-	stdin := filepath.Join(t.TempDir(), "stdin")
-	fakePauseIncus(t, `*"exec c1 -- python3 -") cat > `+stdin+`; printf '== udp\n`+hiddenC2Line+`' ;;`)
-
-	conns := readHiddenNetnsConnections(t.Context(), "c1")
-	if len(conns) != 1 || conns[0].Inode != 888 {
-		t.Errorf("got %+v, want the socket the script printed", conns)
-	}
-	if got, _ := os.ReadFile(stdin); string(got) != hiddenNetnsScript {
-		t.Errorf("python3 got stdin %q, want hiddenNetnsScript", got)
 	}
 }
 
@@ -872,7 +844,7 @@ func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
 	for range 10 {
 		scanArgs := append(slices.Clone(scanVia), "python3", "-")
 		scan := exec.Command(scanArgs[0], scanArgs[1:]...)
-		scan.Stdin = strings.NewReader(hiddenNetnsScript)
+		scan.Stdin = strings.NewReader(containerScanScript)
 		start := time.Now()
 		output, err := scan.Output()
 		if err != nil {

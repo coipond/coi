@@ -1,0 +1,247 @@
+package monitor
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// containerScanArm is the fake incus arm that runs the scan's container
+// command for real: incus's own flags come before the exec, so the arm shifts
+// to -c to find it, then runs it with the script still on stdin. at is what
+// runs the command, plain `sh` or `env PATH=<dir> sh` to take python3 off
+// PATH.
+func containerScanArm(at string) string {
+	return `*"exec c1 -- sh -c"*) while [ "$1" != -c ]; do shift; done; shift; cmd=$1; shift; exec ` +
+		at + ` -c "$cmd" "$@" ;;`
+}
+
+func TestContainerScanSendsScriptOnStdin(t *testing.T) {
+	stdin := filepath.Join(t.TempDir(), "stdin")
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) cat > `+stdin+`; printf '== fds\n/proc/7/fd/0 TCP\n== udp\n`+hiddenC2Line+`' ;;`)
+
+	output, err := newContainerScan("c1").result(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(stdin); string(got) != containerScanScript {
+		t.Errorf("python3 got stdin %q, want containerScanScript", got)
+	}
+	if values := parseFDValues(output); values["/proc/7/fd/0"] != "TCP" {
+		t.Errorf("values = %v, want the TCP the script printed", values)
+	}
+	if conns := parseNetTableSections(output); len(conns) != 1 || conns[0].Inode != 888 {
+		t.Errorf("got %+v, want the socket the script printed", conns)
+	}
+}
+
+// tcpStdioChild starts a sleep whose fd 0 is a TCP socket, so the scan finds
+// /proc/<pid>/fd/0 as a socket, and returns its PID and the socket's inode.
+func tcpStdioChild(t *testing.T) (int, uint64) {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		t.Fatal(err)
+	}
+	sock := os.NewFile(uintptr(fd), "tcp-socket")
+	child := exec.Command("sleep", "30")
+	child.Stdin = sock
+	if err := child.Start(); err != nil {
+		sock.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sock.Close()
+		_ = child.Process.Kill()
+		_, _ = child.Process.Wait()
+	})
+	return child.Process.Pid, st.Ino
+}
+
+// TestContainerScanRunsTheScript hands containerScanScript to python3 for
+// real (the fake incus keeps it on stdin), so a script that asks for the
+// wrong xattr or prints the wrong format fails here.
+func TestContainerScanRunsTheScript(t *testing.T) {
+	pid, _ := tcpStdioChild(t)
+	fakePauseIncus(t, containerScanArm("sh"))
+
+	output, err := newContainerScan("c1").result(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := parseFDValues(output)
+	path := fmt.Sprintf("/proc/%d/fd/0", pid)
+	if values[path] != "TCP" {
+		t.Errorf("values[%s] = %q, want TCP", path, values[path])
+	}
+}
+
+// TestContainerScanWithoutPython3RunsFind runs the container side with python3
+// off PATH, as an image without it (images:debian/*) is: the same exec answers
+// each socket fd with its link target.
+func TestContainerScanWithoutPython3RunsFind(t *testing.T) {
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "find"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pid, ino := tcpStdioChild(t)
+	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
+
+	output, err := newContainerScan("c1").result(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := parseFDValues(output)
+	path := fmt.Sprintf("/proc/%d/fd/0", pid)
+	if want := fmt.Sprintf("socket:[%d]", ino); values[path] != want {
+		t.Errorf("values[%s] = %q, want %s", path, values[path], want)
+	}
+}
+
+// TestContainerScanOldPythonKeepsFdsSection runs the real script under a
+// python3 without os.setns and os.pidfd_open — what an image whose python3 is
+// too old for the netns part (os.setns needs 3.12, os.pidfd_open needs 3.9)
+// looks like: the script crashes there, after the "== fds" section it already
+// printed, and its protocol wins over the find fallback the shell adds.
+func TestContainerScanOldPythonKeepsFdsSection(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3: %v", err)
+	}
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "find"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapper := filepath.Join(bin, "scan_wrapper.py")
+	py := "import os, sys\n" +
+		"for name in (\"setns\", \"pidfd_open\"):\n" +
+		"    try:\n" +
+		"        delattr(os, name)\n" +
+		"    except AttributeError:\n" +
+		"        pass\n" +
+		"exec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
+	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	python3 := "#!/bin/sh\nexec " + python + " " + wrapper + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(python3), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := tcpStdioChild(t)
+	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
+
+	output, err := newContainerScan("c1").result(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := parseFDValues(output)
+	path := fmt.Sprintf("/proc/%d/fd/0", pid)
+	if values[path] != "TCP" {
+		t.Errorf("values[%s] = %q, want the TCP python printed before it died", path, values[path])
+	}
+}
+
+func TestContainerScanBoundsHungExec(t *testing.T) {
+	old := fdScanTimeout
+	t.Cleanup(func() { fdScanTimeout = old })
+	fdScanTimeout = 200 * time.Millisecond
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+
+	start := time.Now()
+	output, err := newContainerScan("c1").result(t.Context())
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
+	}
+	if output != "" || err == nil {
+		t.Errorf("got %q, %v, want none from a timed-out exec", output, err)
+	}
+}
+
+func TestContainerScanRunsOncePerPoll(t *testing.T) {
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== fds\n/proc/7/fd/0 TCP\n' ;;`)
+
+	scan := newContainerScan("c1")
+	outputs := make([]string, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range outputs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			outputs[i], errs[i] = scan.result(t.Context())
+		}()
+	}
+	wg.Wait()
+	for i := range outputs {
+		if errs[i] != nil || !strings.Contains(outputs[i], "/proc/7/fd/0 TCP") {
+			t.Errorf("caller %d got %q, %v, want the scan output", i, outputs[i], errs[i])
+		}
+	}
+	calls, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(calls), "exec c1"); n != 1 {
+		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
+	}
+}
+
+// TestContainerScanSharedByBothChecks runs the network and the socket check
+// with one scan: the poll execs once and both get their result.
+func TestContainerScanSharedByBothChecks(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	fakeHiddenNetnsCgroup(t)
+	fakeDeniedFDs(t, procRoot, 40, 7)
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== fds\n/proc/7/fd/0 TCP\n== udp\n`+hiddenC2Line+`' ;;`)
+
+	scan := newContainerScan("c1")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", scan)
+	if err != nil || pid != 40 {
+		t.Fatalf("got pid %d, err %v, want 40 and no error", pid, err)
+	}
+	if len(conns) != 1 || conns[0].Inode != 888 {
+		t.Errorf("got %+v, want the hidden namespace's socket", conns)
+	}
+	procs := []Process{{PID: 40, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), scan, procs)
+	if !procs[0].StdioTCPSocket {
+		t.Error("shell on the TCP socket the scan answered not marked")
+	}
+	calls, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(calls), "exec c1"); n != 1 {
+		t.Errorf("got %d incus execs, want one for both checks: %q", n, calls)
+	}
+}
+
+// TestDetectReverseShellsDoesNotFlagTheScan: the scan command runs on every
+// host every poll; its own command line must not read as a reverse shell.
+func TestDetectReverseShellsDoesNotFlagTheScan(t *testing.T) {
+	argv := []string{"sh", "-c", containerScanCommand, "coi-scan"}
+	procs := []Process{{PID: 1, Name: "sh", Command: strings.Join(argv, " "), Argv: argv}}
+	if threats := DetectReverseShells(procs); len(threats) != 0 {
+		t.Errorf("threats = %+v, want none for the monitor's own scan", threats)
+	}
+}

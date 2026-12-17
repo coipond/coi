@@ -8,40 +8,24 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/coipond/coi/internal/container"
 )
 
 // procRoot is the /proc the monitor reads host-side (sockets, network tables,
 // cgroups of host PIDs); tests point it at a fake tree.
 var procRoot = "/proc"
 
-// fdScanTimeout bounds the incus execs that read fds from inside the
-// container (the socket check's fallback, hidden network namespaces): the
-// collector waits for every source, so a hung exec would stall detection.
-var fdScanTimeout = 5 * time.Second
-
-// readContainerFDs resolves container-side fd paths when the host may not read
-// them (no CAP_SYS_PTRACE over the container's uids): one incus exec prints the
-// socket protocol of each path with the container's python3, or the fd link
-// targets where the image has no python3 (images:debian/*). It runs the
-// container's own python3, so root in the container can blind it; the host-side
-// argv patterns do not depend on it.
-var readContainerFDs = readContainerFDsViaIncus
-
 // markSocketShells sets StdioTCPSocket on every shell in processes whose fd 0
 // or fd 1 is a TCP socket, in any network namespace: the protocol comes from
 // the socket itself (the system.sockprotoname xattr of the fd), so no network
 // table is read and a socket kept alive in a namespace no thread is in counts
 // the same. Host /proc is read first; fds the host may not read are resolved
-// with one incus exec. Where the image has no python3 that exec answers a
-// socket inode instead of a protocol, and the tables of the shell's own
-// namespace say whether it is TCP. Errors leave the processes unmarked: argv
-// matching still runs.
-func markSocketShells(ctx context.Context, containerName string, processes []Process) {
+// through the poll's container scan. Where the image has no python3 that scan
+// answers a socket inode instead of a protocol, and the tables of the shell's
+// own namespace say whether it is TCP. Errors leave the processes unmarked:
+// argv matching still runs.
+func markSocketShells(ctx context.Context, scan *containerScan, processes []Process) {
 	denied := map[string]*Process{} // container-side fd path -> process
 	for i := range processes {
 		process := &processes[i]
@@ -68,15 +52,11 @@ func markSocketShells(ctx context.Context, containerName string, processes []Pro
 	if len(denied) == 0 {
 		return
 	}
-	paths := make([]string, 0, len(denied))
-	for p := range denied {
-		paths = append(paths, p)
-	}
-	values, err := readContainerFDs(ctx, containerName, paths)
+	output, err := scan.result(ctx)
 	if err != nil {
 		return
 	}
-	markContainerFDShells(denied, values)
+	markContainerFDShells(denied, parseFDValues(output))
 }
 
 // markContainerFDShells marks the shells the container answered for. A value is
@@ -174,48 +154,29 @@ func containerPID(pid int) int {
 	return nsPID
 }
 
-// fdProtocolScript prints "<path> <protocol>" for each argv path whose fd is a
-// socket (the system.sockprotoname xattr). Like hiddenNetnsScript it goes on
-// the container's python3 stdin.
-const fdProtocolScript = `import os
-import sys
-
-for path in sys.argv[1:]:
-    try:
-        proto = os.getxattr(path, "system.sockprotoname").decode()
-    except OSError:
-        continue
-    sys.stdout.write(path + " " + proto.rstrip("\x00") + "\n")
-`
-
-// fdScanCommand is the container side of the socket check: python3 prints the
-// protocol of each path when the image has it, find prints the fd link targets
-// when it does not, so one exec answers every image. The script goes in on
-// stdin, hence `python3 -`.
-const fdScanCommand = `command -v python3 >/dev/null 2>&1 && python3 - "$@" && exit 0; ` +
-	`find "$@" -maxdepth 0 -lname 'socket:*' -printf '%p %l\n' 2>/dev/null; exit 0`
-
-// readContainerFDsViaIncus reads the paths with one exec in the container.
-// Paths that vanished or are not sockets are left out.
-func readContainerFDsViaIncus(ctx context.Context, containerName string, paths []string) (map[string]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
-	defer cancel()
-	args := append([]string{"exec", containerName, "--", "sh", "-c", fdScanCommand, "coi-fdscan"}, paths...)
-	output, err := container.IncusOutputInputContext(ctx, strings.NewReader(fdProtocolScript), args...)
-	if err != nil {
-		return nil, err
-	}
-	return parseFDValues(output), nil
-}
-
-// parseFDValues parses "<path> <value>" lines, a value being a socket protocol
-// or an fd link target.
+// parseFDValues parses the "== fds" section of the container scan output:
+// "<path> <value>" lines, a value being a socket protocol or an fd link
+// target. The first value for a path wins: when python3 died partway the
+// find fallback repeats the paths, and python's protocol is the stronger
+// answer.
 func parseFDValues(output string) map[string]string {
 	values := map[string]string{}
+	inFds := false
 	for _, line := range strings.Split(output, "\n") {
-		path, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		line = strings.TrimSpace(line)
+		name, isSection := strings.CutPrefix(line, "== ")
+		if isSection {
+			inFds = name == "fds"
+			continue
+		}
+		if !inFds {
+			continue
+		}
+		path, value, ok := strings.Cut(line, " ")
 		if ok {
-			values[path] = value
+			if _, seen := values[path]; !seen {
+				values[path] = value
+			}
 		}
 	}
 	return values
