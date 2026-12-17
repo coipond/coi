@@ -63,8 +63,11 @@
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode; needs nft
 # allow_local_network_access = false
 # allow_host_access = false     # let the container reach services on the host itself
-# refresh_interval_minutes = 30  # re-resolve allowlist domains (allowlist mode)
-# allowlist mode only — domains/IPs the container may reach:
+# use_sudo = true                # false: never call sudo for nft/iptables; trusted-scope only
+# refresh_interval_minutes = 30  # re-resolve allowlist domains (allowlist mode); trusted-scope only
+# allowlist mode only — domains/IPs the container may reach. From a project
+# ./.coi/config.toml or project profile this list is NOT applied until you run
+# `coi trust`; an approved list is ADDED to yours, never replacing it:
 # allowed_domains = ["registry.npmjs.org", "api.anthropic.com"]
 # Each entry may carry a per-destination port scope as ":ports" (single ports,
 # comma lists, and lo-hi ranges); an entry with no port inherits allowed_ports
