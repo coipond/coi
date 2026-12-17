@@ -37,6 +37,9 @@ type App struct {
 	// profile; such a profile is not saved into the alias registry.
 	profileFromDefault bool
 	cfg                *config.Config
+	// warnedDomains holds the sources whose unapproved allowed_domains
+	// warning was printed, so a command that gates twice warns once.
+	warnedDomains map[string]bool
 }
 
 // sessionName returns the resolved [container] session_name — the identity-key

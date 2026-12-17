@@ -14,12 +14,13 @@ import (
 // CLI map typed errors to a deliberate, documented status instead of collapsing
 // every failure to 1.
 const (
-	ExitGeneric           = 1   // unclassified failure
-	ExitUsage             = 2   // bad flags/arguments/format
-	ExitIncusUnavailable  = 3   // incus not installed or daemon unreachable
-	ExitContainerNotFound = 4   // targeted container does not exist
-	ExitConfig            = 5   // configuration could not be loaded/parsed/validated
-	ExitMaxDuration       = 124 // coi run stopped at max_duration, as timeout(1)
+	ExitGeneric              = 1   // unclassified failure
+	ExitUsage                = 2   // bad flags/arguments/format
+	ExitIncusUnavailable     = 3   // incus not installed or daemon unreachable
+	ExitContainerNotFound    = 4   // targeted container does not exist
+	ExitConfig               = 5   // configuration could not be loaded/parsed/validated
+	ExitAddressPoolExhausted = 6   // incus network had no free address for the container
+	ExitMaxDuration          = 124 // coi run stopped at max_duration, as timeout(1)
 )
 
 // ExitCodeError is returned by commands that need to exit with a specific
@@ -102,6 +103,8 @@ func ExitCodeFor(err error) int {
 		return ExitIncusUnavailable
 	case errors.Is(err, container.ErrContainerNotFound):
 		return ExitContainerNotFound
+	case errors.Is(err, container.ErrAddressPoolExhausted):
+		return ExitAddressPoolExhausted
 	}
 	// cobra and pflag report an unknown command or an unknown flag as a plain
 	// formatted error with no typed sentinel to match on, so recognise them by

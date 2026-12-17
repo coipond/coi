@@ -295,12 +295,14 @@ func (r *Responder) killContainer(ctx context.Context) error {
 	if r.forensicsOnKill {
 		r.pruneForensicCopies(ctx)
 		name := forensicCopyName(r.containerName, time.Now())
-		// Clear both protection keys on the copy: a protected original would
-		// otherwise carry its keys over (incus copy keeps instance config) and
-		// pruneForensicCopies could never delete the copy.
+		// Clear the protection and persistence keys on the copy: incus copy
+		// keeps instance config, so a protected original would carry its
+		// keys over and pruneForensicCopies could never delete the copy,
+		// and a persistent one would make `coi clean` keep the copy too.
 		if _, err := container.IncusOutputContext(ctx, "copy", r.containerName, name,
 			"-c", container.IncusDeleteProtectionConfigKey+"=false",
-			"-c", session.DeleteProtectionConfigKey+"=false"); err != nil {
+			"-c", session.DeleteProtectionConfigKey+"=false",
+			"-c", session.PersistentConfigKey+"=false"); err != nil {
 			r.reportError(fmt.Errorf("failed to create forensic copy (continuing with kill): %w", err))
 		} else {
 			forensicName = name
