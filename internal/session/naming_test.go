@@ -190,6 +190,11 @@ func TestParseContainerName(t *testing.T) {
 			wantErr:       true,
 		},
 		{
+			name:          "invalid format - bare hash and slot",
+			containerName: "abcdef12-1",
+			wantErr:       true,
+		},
+		{
 			name:          "invalid format - short hash",
 			containerName: "claude-abc123-1",
 			wantErr:       true,
@@ -271,6 +276,7 @@ func TestIsContainerName(t *testing.T) {
 		{"coi-abc123456-1", false},
 		{"coi-abc12345", false},
 		{"container-abc12345-1", false},
+		{"abcdef12-1", false},
 	}
 
 	for _, tt := range tests {

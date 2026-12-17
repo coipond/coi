@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/coipond/coi/internal/container"
 )
@@ -217,12 +218,20 @@ func IsSlotAvailable(workspacePath, sessionName string, slot int) (bool, error) 
 	return !running, nil
 }
 
+// containerNameRe matches the part of a container name after the prefix:
+// <hex8>-<slot>. The prefix is checked separately: COI_CONTAINER_PREFIX can
+// change per call, and compiling it into the pattern would mean recompiling
+// the pattern per call.
+var containerNameRe = regexp.MustCompile(`^([a-f0-9]{8})-(\d+)$`)
+
 // ParseContainerName extracts workspace hash and slot from container name
 // Returns (hash, slot, error)
 func ParseContainerName(containerName string) (string, int, error) {
-	prefix := regexp.QuoteMeta(GetContainerPrefix())
-	re := regexp.MustCompile(fmt.Sprintf(`^%s([a-f0-9]{8})-(\d+)$`, prefix))
-	matches := re.FindStringSubmatch(containerName)
+	rest, ok := strings.CutPrefix(containerName, GetContainerPrefix())
+	if !ok {
+		return "", 0, fmt.Errorf("invalid container name format: %s", containerName)
+	}
+	matches := containerNameRe.FindStringSubmatch(rest)
 	if len(matches) != 3 {
 		return "", 0, fmt.Errorf("invalid container name format: %s", containerName)
 	}
@@ -239,8 +248,8 @@ func ParseContainerName(containerName string) (string, int, error) {
 // IsContainerName reports whether name has the deterministic container name
 // format, the one ParseContainerName parses: <prefix><hex8>-<slot>.
 func IsContainerName(name string) bool {
-	_, _, err := ParseContainerName(name)
-	return err == nil
+	rest, ok := strings.CutPrefix(name, GetContainerPrefix())
+	return ok && containerNameRe.MatchString(rest)
 }
 
 // ListWorkspaceSessions lists all sessions for a session identity — the
