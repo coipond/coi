@@ -83,3 +83,18 @@ func TestValidateProfileMap_AcceptsPortBoundaries(t *testing.T) {
 		t.Fatalf("boundary ports 1 and 65535 should validate, got: %v", err)
 	}
 }
+
+// mode = "none" and an explicit empty allowed_domains are valid.
+func TestValidateProfileMap_AcceptsModeNoneAndEmptyAllowlist(t *testing.T) {
+	for _, network := range []map[string]any{
+		{"mode": "none"},
+		{"mode": "allowlist", "allowed_domains": []any{}},
+	} {
+		if err := schema.ValidateProfileMap(map[string]any{"network": network}); err != nil {
+			t.Errorf("network %v should validate, got: %v", network, err)
+		}
+	}
+	if err := schema.ValidateProfileMap(map[string]any{"network": map[string]any{"mode": "offline"}}); err == nil {
+		t.Error(`mode "offline" should not validate`)
+	}
+}
