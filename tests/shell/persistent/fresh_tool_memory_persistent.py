@@ -23,7 +23,7 @@ Flow:
      memory and a config file; power off
   2. coi shell (no --resume): install and credentials there, memory gone;
      change the config file, plant new memory; leave (exit or poweroff)
-  3. coi shell --resume <session 1>: its memory restored, the new memory
+  3. coi shell --resume=<session 1>: its memory restored, the new memory
      gone, config file unchanged
 """
 
