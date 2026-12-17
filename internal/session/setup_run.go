@@ -67,7 +67,6 @@ func SeedToolConfigForRun(ctx context.Context, result *SetupResult, opts SetupOp
 	} else if opts.Tool.ConfigDirName() == "" {
 		opts.Logger(fmt.Sprintf("Tool %s uses ENV-based auth, skipping config setup", opts.Tool.Name()))
 	}
-	warnSealedCredentials(opts.Tool, result.HomeDir, copied, opts.Logger)
 
 	installSkills(result.Manager, result.HomeDir, opts.Tool, opts.Skills, opts.Logger)
 
@@ -81,7 +80,11 @@ func SeedToolConfigForRun(ctx context.Context, result *SetupResult, opts SetupOp
 	if op, ok := recordCopiesOp(copyRecords(copyKindTool, copied)); ok {
 		ops = append(ops, op)
 	}
-	injectSandboxContextFiles(result, opts, ops...)
+	if op, ok := sealedCredentialsOp(opts.Tool, result.HomeDir, copied); ok {
+		ops = append(ops, op)
+	}
+	out, _ := injectSandboxContextFiles(result, opts, ops...)
+	reportSealedCredentials(out, opts.Tool, opts.Logger)
 
 	return nil
 }

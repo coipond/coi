@@ -2,9 +2,11 @@ package session
 
 import (
 	"context"
-	"errors"
+	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/tool"
 )
 
 // ompCopiedDB is the copy record of a host agent.db pushed into the container.
@@ -15,84 +17,73 @@ func ompCopiedDB(home string) []CredentialEntry {
 	}}
 }
 
-// stubSealedProbe stands in for the host sqlite3 probe for one test: it
-// records the argv and answers with out and err.
-func stubSealedProbe(t *testing.T, out string, err error) *[]string {
-	t.Helper()
-	var argv []string
-	orig := sealedProbeExec
-	t.Cleanup(func() { sealedProbeExec = orig })
-	sealedProbeExec = func(a []string) (string, error) {
-		argv = a
-		return out, err
-	}
-	return &argv
-}
-
-// TestWarnSealedCredentials covers the probe: it warns once only on the exact
-// sentinel output of the store that was copied in, and stays silent on a
-// plaintext store, any probe failure, and a store that was never copied.
-func TestWarnSealedCredentials(t *testing.T) {
+// TestSealedCredentialsOp covers when the probe op is planned and the command
+// it runs: as the session user, with the flags that pin the bare `1` output,
+// echoing the marker only on that sentinel.
+func TestSealedCredentialsOp(t *testing.T) {
 	const query = "SELECT 1 FROM auth_credentials WHERE salt IS NOT NULL LIMIT 1"
-	notFound := errors.New(`exec: "sqlite3": executable file not found in $PATH`)
 	cases := []struct {
-		name      string
-		toolName  string
-		homeDir   string
-		copied    []CredentialEntry
-		out       string
-		execErr   error
-		wantProbe bool
-		wantWarn  bool
+		name     string
+		toolName string
+		homeDir  string
+		copied   []CredentialEntry
+		wantOK   bool
+		wantCmd  string
 	}{
 		{
-			name: "sealed store", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
-			out: "1\n", wantProbe: true, wantWarn: true,
+			name: "omp with a copied agent.db", toolName: "omp", homeDir: "/home/code",
+			copied: ompCopiedDB("/home/code"), wantOK: true,
+			wantCmd: `runuser -u 'code' -- sqlite3 -readonly -init /dev/null '/home/code/.omp/agent/agent.db' '` + query + `'`,
 		},
 		{
-			name: "plaintext store", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
-			out: "", wantProbe: true,
+			name: "root-home session", toolName: "omp", homeDir: "/root",
+			copied: ompCopiedDB("/root"), wantOK: true,
+			wantCmd: `sqlite3 -readonly -init /dev/null '/root/.omp/agent/agent.db' '` + query + `'`,
 		},
-		{
-			name: "no sqlite3 on the host", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
-			execErr: notFound, wantProbe: true,
-		},
-		{
-			name: "store predating the salt column", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
-			execErr: errors.New("Error: no such column: salt"), wantProbe: true,
-		},
-		{
-			name: "corrupt db", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
-			execErr: errors.New("file is not a database"), wantProbe: true,
-		},
-		{
-			name: "probe output is not the sentinel", toolName: "omp", homeDir: "/home/code", copied: ompCopiedDB("/home/code"),
-			out: "0\n", wantProbe: true,
-		},
-		{name: "host had no agent.db", toolName: "omp", homeDir: "/home/code", wantProbe: false},
-		{
-			name: "root-home session", toolName: "omp", homeDir: "/root", copied: ompCopiedDB("/root"),
-			out: "1\n", wantProbe: true, wantWarn: true,
-		},
+		{name: "host had no agent.db", toolName: "omp", homeDir: "/home/code"},
 		{
 			name: "tool without the probe", toolName: "claude", homeDir: "/home/code",
 			copied: []CredentialEntry{{ContainerPath: "/home/code/.claude/.credentials.json"}},
-			out:    "1\n", wantProbe: false,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			argv := stubSealedProbe(t, c.out, c.execErr)
-			var lines []string
-			warnSealedCredentials(mustTool(t, c.toolName), c.homeDir, c.copied,
-				func(s string) { lines = append(lines, s) })
-			probed := *argv != nil
-			if probed != c.wantProbe {
-				t.Errorf("probe ran = %v, want %v", probed, c.wantProbe)
+			op, ok := sealedCredentialsOp(mustTool(t, c.toolName), c.homeDir, c.copied)
+			if ok != c.wantOK {
+				t.Fatalf("planned = %v, want %v", ok, c.wantOK)
 			}
-			warnings := countSealedWarnings(lines)
-			if warnings != boolInt(c.wantWarn) {
-				t.Fatalf("warnings = %d, want %d; log: %q", warnings, boolInt(c.wantWarn), lines)
+			if !c.wantOK {
+				return
+			}
+			if !strings.Contains(op.cmd, c.wantCmd) {
+				t.Errorf("cmd = %q, want it to run %q", op.cmd, c.wantCmd)
+			}
+			if want := "= 1 ] && echo coi:sealed-credentials; } 2>/dev/null || true"; !strings.HasSuffix(op.cmd, want) {
+				t.Errorf("cmd = %q, want it to end in %q", op.cmd, want)
+			}
+		})
+	}
+}
+
+// TestReportSealedCredentials covers the marker report: exactly the one
+// warning naming the host-side fix, and nothing else.
+func TestReportSealedCredentials(t *testing.T) {
+	cases := []struct {
+		name     string
+		toolName string
+		out      string
+		wantWarn bool
+	}{
+		{name: "marker present", toolName: "omp", out: "set -e\ncoi:sealed-credentials\n", wantWarn: true},
+		{name: "no marker", toolName: "omp", out: "set -e\n"},
+		{name: "tool without the probe", toolName: "claude", out: "coi:sealed-credentials\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var lines []string
+			reportSealedCredentials(c.out, mustTool(t, c.toolName), func(s string) { lines = append(lines, s) })
+			if n := countSealedWarnings(lines); n != boolInt(c.wantWarn) {
+				t.Fatalf("warnings = %d, want %d; log: %q", n, boolInt(c.wantWarn), lines)
 			}
 			if !c.wantWarn {
 				return
@@ -109,11 +100,89 @@ func TestWarnSealedCredentials(t *testing.T) {
 			if strings.Contains(w, "auth key") {
 				t.Errorf("warning %q must not suggest the key export", w)
 			}
-			wantArgv := []string{"sqlite3", "-readonly", "/host/.omp/agent/agent.db", query}
-			if strings.Join(*argv, " ") != strings.Join(wantArgv, " ") {
-				t.Errorf("probe argv = %q, want %q", *argv, wantArgv)
+		})
+	}
+}
+
+// The probe query and its flags must hold against the real sqlite3: sealed ->
+// the bare sentinel, plaintext -> no output, a store predating the salt
+// column -> an error. Skips when sqlite3 is not installed.
+func TestSealedProbeQueryRealSqlite3(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 not installed")
+	}
+	db, query := tool.NewOmp().(tool.ToolWithSealedCredentials).SealedCredentialsProbe()
+	if db != "agent/agent.db" {
+		t.Fatalf("probe db = %q, want agent/agent.db", db)
+	}
+	cases := []struct {
+		name    string
+		schema  string
+		inserts []string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "sealed store",
+			schema: "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, data TEXT, salt TEXT);" +
+				"INSERT INTO auth_credentials(data,salt) VALUES('d','salt-value');",
+			want: "1\n",
+		},
+		{
+			name: "plaintext store",
+			schema: "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, data TEXT, salt TEXT);" +
+				"INSERT INTO auth_credentials(data,salt) VALUES('d',NULL);",
+			want: "",
+		},
+		{
+			name:    "store predating the salt column",
+			schema:  "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, data TEXT);",
+			wantErr: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := t.TempDir() + "/agent.db"
+			if out, err := exec.Command("sqlite3", path, c.schema).CombinedOutput(); err != nil {
+				t.Fatalf("seed failed: %v\n%s", err, out)
+			}
+			out, err := exec.Command("sqlite3", "-readonly", "-init", "/dev/null", path, query).Output()
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("query on a salt-less store succeeded: %q", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("query failed: %v", err)
+			}
+			if string(out) != c.want {
+				t.Errorf("query output = %q, want %q", out, c.want)
 			}
 		})
+	}
+}
+
+// The op must never stop the batch it rides in: a failing or silent probe
+// leaves the rendered script running to its end.
+func TestSealedCredentialsOpNonFatal(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed")
+	}
+	op, ok := sealedCredentialsOp(mustTool(t, "omp"), "/home/code", ompCopiedDB("/home/code"))
+	if !ok {
+		t.Fatal("op must be planned for omp with a copied agent.db")
+	}
+	script := renderGuestScript([]guestOp{op}) + "echo batch-survived\n"
+	out, err := exec.Command("bash", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("the probe stopped the batch: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), sealedStoreMarker) {
+		t.Errorf("a store the host cannot read must print no marker; got %q", out)
+	}
+	if !strings.Contains(string(out), "batch-survived") {
+		t.Errorf("the batch must run to its end; got %q", out)
 	}
 }
 
@@ -142,15 +211,17 @@ func countSealedWarnings(lines []string) int {
 	return n
 }
 
-// A fresh `coi shell` seeds the omp config and warns once when the store it
-// copied holds sealed credentials.
-func TestPhaseSetupCLIConfig_Omp_WarnsOnSealedStore(t *testing.T) {
+// A fresh `coi shell` plans the probe into the context-files exec and warns
+// once when the batch reports the marker.
+func TestPhaseInjectContext_Omp_WarnsOnSealedStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	stubSealedProbe(t, "1\n", nil)
-	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent")}
+	m := &fakeOpsManager{
+		fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent"),
+		scriptOut:       sealedStoreMarker + "\n",
+	}
 	var lines []string
-	st := &setupState{result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
+	st := &setupState{result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code", ContainerWorkspacePath: "/workspace"}}
 	st.opts.Tool = mustTool(t, "omp")
 	st.opts.CLIConfigPath = hostDir
 	st.opts.Logger = collectLogger(&lines)
@@ -158,8 +229,14 @@ func TestPhaseSetupCLIConfig_Omp_WarnsOnSealedStore(t *testing.T) {
 	if _, err := st.phaseSetupCLIConfig(t.Context()); err != nil {
 		t.Fatalf("phaseSetupCLIConfig: %v", err)
 	}
+	if _, err := st.phaseInjectContext(t.Context()); err != nil {
+		t.Fatalf("phaseInjectContext: %v", err)
+	}
 	if n := countSealedWarnings(lines); n != 1 {
 		t.Errorf("warnings = %d, want exactly one; log: %q", n, lines)
+	}
+	if !strings.Contains(strings.Join(m.scripts, ""), "sqlite3 -readonly -init /dev/null '/home/code/.omp/agent/agent.db'") {
+		t.Errorf("the context-files exec must carry the probe; scripts: %q", m.scripts)
 	}
 }
 
@@ -168,10 +245,12 @@ func TestPhaseSetupCLIConfig_Omp_WarnsOnSealedStore(t *testing.T) {
 func TestPhaseResumeRestore_Omp_WarnsOnceOnSealedStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	stubSealedProbe(t, "1\n", nil)
-	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp")}
+	m := &fakeOpsManager{
+		fakeDirsManager: newFakeDirsManager("/home/code/.omp"),
+		scriptOut:       sealedStoreMarker + "\n",
+	}
 	var lines []string
-	st := &setupState{skipLaunch: true, result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
+	st := &setupState{skipLaunch: true, result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code", ContainerWorkspacePath: "/workspace"}}
 	st.opts.Tool = mustTool(t, "omp")
 	st.opts.ResumeFromID = "s1"
 	st.opts.CLIConfigPath = hostDir
@@ -179,20 +258,25 @@ func TestPhaseResumeRestore_Omp_WarnsOnceOnSealedStore(t *testing.T) {
 
 	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
 		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	if _, err := st.phaseInjectContext(t.Context()); err != nil {
+		t.Fatalf("phaseInjectContext: %v", err)
 	}
 	if n := countSealedWarnings(lines); n != 1 {
 		t.Errorf("warnings = %d, want exactly one; log: %q", n, lines)
 	}
+	if !strings.Contains(strings.Join(m.scripts, ""), "sqlite3 -readonly -init /dev/null '/home/code/.omp/agent/agent.db'") {
+		t.Errorf("the context-files exec must carry the probe; scripts: %q", m.scripts)
+	}
 }
 
-// A plaintext store on resume stays silent.
-func TestPhaseResumeRestore_Omp_SilentOnPlaintextStore(t *testing.T) {
+// A batch without the marker stays silent.
+func TestPhaseResumeRestore_Omp_SilentWithoutMarker(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	stubSealedProbe(t, "", nil)
 	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp")}
 	var lines []string
-	st := &setupState{skipLaunch: true, result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
+	st := &setupState{skipLaunch: true, result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code", ContainerWorkspacePath: "/workspace"}}
 	st.opts.Tool = mustTool(t, "omp")
 	st.opts.ResumeFromID = "s1"
 	st.opts.CLIConfigPath = hostDir
@@ -200,6 +284,9 @@ func TestPhaseResumeRestore_Omp_SilentOnPlaintextStore(t *testing.T) {
 
 	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
 		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	if _, err := st.phaseInjectContext(t.Context()); err != nil {
+		t.Fatalf("phaseInjectContext: %v", err)
 	}
 	if n := countSealedWarnings(lines); n != 0 {
 		t.Errorf("warnings = %d, want none; log: %q", n, lines)
@@ -210,15 +297,20 @@ func TestPhaseResumeRestore_Omp_SilentOnPlaintextStore(t *testing.T) {
 func TestSeedToolConfigForRun_Omp_WarnsOnSealedStore(t *testing.T) {
 	hostDir := t.TempDir()
 	writeOmpHostFiles(t, hostDir, "agent.db")
-	stubSealedProbe(t, "1\n", nil)
-	m := &fakeOpsManager{fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent")}
+	m := &fakeOpsManager{
+		fakeDirsManager: newFakeDirsManager("/home/code/.omp", "/home/code/.omp/agent"),
+		scriptOut:       sealedStoreMarker + "\n",
+	}
 	var lines []string
 	opts := SetupOptions{Tool: mustTool(t, "omp"), CLIConfigPath: hostDir, Logger: collectLogger(&lines)}
-	err := SeedToolConfigForRun(context.Background(), &SetupResult{Manager: m, HomeDir: "/home/code", ContainerName: "c"}, opts)
+	err := SeedToolConfigForRun(context.Background(), &SetupResult{Manager: m, HomeDir: "/home/code", ContainerName: "c", ContainerWorkspacePath: "/workspace"}, opts)
 	if err != nil {
 		t.Fatalf("SeedToolConfigForRun: %v", err)
 	}
 	if n := countSealedWarnings(lines); n != 1 {
 		t.Errorf("warnings = %d, want exactly one; log: %q", n, lines)
+	}
+	if !strings.Contains(strings.Join(m.scripts, ""), "sqlite3 -readonly -init /dev/null '/home/code/.omp/agent/agent.db'") {
+		t.Errorf("the context-files exec must carry the probe; scripts: %q", m.scripts)
 	}
 }
