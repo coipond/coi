@@ -314,7 +314,7 @@ func TestLoadUserConfigWithoutHome(t *testing.T) {
 	}
 }
 
-// A project .coi owned by the current user loads as before.
+// A project .coi owned by the current user loads.
 func TestLoadProjectConfigOwnedByCurrentUser(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("COI_CONFIG", "")

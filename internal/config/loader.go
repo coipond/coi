@@ -92,9 +92,9 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	}
 	projectDir := projectCoiDir()
 	if owner, foreign := foreignProjectDir(projectDir); foreign {
-		// GetConfigPaths and GetProfileParentDirs skip the directory
-		// silently (internal/health calls them); this is the one place
-		// that tells the user why their project config did not load.
+		// The Get* functions skip the directory silently: internal/health
+		// calls GetConfigPaths and must not warn, and load calls both, so
+		// printing in either would emit this line twice per load.
 		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
 			projectDir, owner)
 	}
