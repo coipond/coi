@@ -22,6 +22,8 @@ func TestInfoCommand_PrintsSavedAtAtWholeSeconds(t *testing.T) {
 	}
 }
 
+// The printed resume command must carry --resume=<id>: --resume takes a
+// session ID only with "=", the space form resumes the latest session.
 func TestInfoCommand_PrintsResumeCommandWithEquals(t *testing.T) {
 	sessionsDir := useTopHome(t)
 	writeSessionMetadata(t, sessionsDir, session.SessionMetadata{SessionID: "s1"})
