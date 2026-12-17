@@ -295,7 +295,7 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 // Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
-	sanitizeUntrustedRestrictedMode(&fileCfg.Network, src)
+	sanitizeUntrustedMode(&fileCfg.Network, src)
 	sanitizeUntrustedEnvCommands(&fileCfg.Defaults, src)
 	sanitizeUntrustedForwardEnv(&fileCfg.Defaults.ForwardEnv, src)
 	sanitizeUntrustedSSH(&fileCfg.SSH, src)
@@ -827,32 +827,52 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 	}
 }
 
-// refusesUntrustedRestricted reports whether merging src into dst would let an
-// untrusted source turn an effective allowlist into restricted, which opens
-// all public hosts. Restricted from an untrusted source still applies over
-// open, learn and restricted (it only strengthens there).
-func refusesUntrustedRestricted(dst, src *NetworkConfig) bool {
-	return src != nil && dst != nil && src.modeUntrusted &&
-		src.Mode == NetworkModeRestricted && dst.Mode == NetworkModeAllowlist
+// modeStrength ranks the modes an untrusted source may not weaken: none opens
+// nothing, allowlist opens its list, restricted opens all public hosts. Open
+// and learn rank lowest (an untrusted source cannot set them at all).
+func modeStrength(m NetworkMode) int {
+	switch m {
+	case NetworkModeNone:
+		return 3
+	case NetworkModeAllowlist:
+		return 2
+	case NetworkModeRestricted:
+		return 1
+	}
+	return 0
 }
 
-// warnUntrustedRestricted records and prints that an untrusted source's
-// network.mode=restricted was ignored because it would replace an allowlist.
-func warnUntrustedRestricted(src untrustedSource) {
-	src.refuse("network.mode=restricted", "it would replace an allowlist with open public egress")
+// refusesUntrustedMode reports whether merging src into dst would let an
+// untrusted source weaken the effective mode: restricted over an allowlist
+// (which opens all public hosts), or allowlist or restricted over none. An
+// untrusted mode still applies when it is as strong or stronger.
+func refusesUntrustedMode(dst, src *NetworkConfig) bool {
+	return src != nil && dst != nil && src.modeUntrusted && src.Mode != "" &&
+		modeStrength(src.Mode) < modeStrength(dst.Mode)
+}
+
+// warnUntrustedMode records and prints that an untrusted source's
+// network.mode was ignored because it would weaken the mode over.
+func warnUntrustedMode(src untrustedSource, mode, over NetworkMode) {
+	setting := "network.mode=" + string(mode)
+	reason := "it would replace an allowlist with open public egress"
+	if over == NetworkModeNone {
+		reason = "it would open network egress that mode \"none\" blocks"
+	}
+	src.refuse(setting, reason)
 	fmt.Fprintf(os.Stderr,
-		"WARNING: ignoring 'network.mode=restricted' in project config %s; it would "+
-			"replace an allowlist with open public egress. Move it to ~/.coi/config.toml "+
-			"or a profile under ~/.coi/profiles to apply it.\n", src.path)
+		"WARNING: ignoring '%s' in project config %s; %s. Move it to ~/.coi/config.toml "+
+			"or a profile under ~/.coi/profiles to apply it.\n", setting, src.path, reason)
 }
 
-// sanitizeUntrustedRestrictedMode drops an untrusted project config's
-// network.mode=restricted when the config merged so far is an allowlist.
-func sanitizeUntrustedRestrictedMode(n *NetworkConfig, src untrustedSource) {
-	if n == nil || src.cfg == nil || n.Mode != NetworkModeRestricted || src.cfg.Network.Mode != NetworkModeAllowlist {
+// sanitizeUntrustedMode drops an untrusted project config's network.mode when
+// it would weaken the mode of the config merged so far.
+func sanitizeUntrustedMode(n *NetworkConfig, src untrustedSource) {
+	if n == nil || src.cfg == nil || n.Mode == "" ||
+		modeStrength(n.Mode) >= modeStrength(src.cfg.Network.Mode) {
 		return
 	}
-	warnUntrustedRestricted(src)
+	warnUntrustedMode(src, n.Mode, src.cfg.Network.Mode)
 	n.Mode = ""
 }
 

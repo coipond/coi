@@ -347,8 +347,8 @@ func (c *Config) ApplyProfile(name string) error {
 		mergeShellInto(&c.Shell, profile.Shell)
 	}
 	if profile.Network != nil {
-		if refusesUntrustedRestricted(&c.Network, profile.Network) {
-			warnUntrustedRestricted(untrustedSource{path: profile.Source, cfg: c})
+		if refusesUntrustedMode(&c.Network, profile.Network) {
+			warnUntrustedMode(untrustedSource{path: profile.Source, cfg: c}, profile.Network.Mode, c.Network.Mode)
 		}
 		before := c.Network.PendingDomains
 		mergeNetworkInto(&c.Network, profile.Network)
@@ -433,6 +433,11 @@ func (c *Config) syncToolAPIDomains() {
 			domains = append(domains, d)
 			c.addedAPIDomains = append(c.addedAPIDomains, d)
 		}
+	}
+	if len(domains) == 0 && c.Network.AllowedDomains == nil {
+		// Keep a missing list missing: allowlist mode tells it apart from
+		// an explicit allowed_domains = [].
+		domains = nil
 	}
 	c.Network.AllowedDomains = domains
 }
@@ -793,7 +798,7 @@ func mergePendingDomains(dst, add []PendingDomains) []PendingDomains {
 func mergeNetworkInto(dst *NetworkConfig, src *NetworkConfig) {
 	// The mode and its untrusted marker travel together; an untrusted
 	// restricted never replaces an allowlist.
-	if src.Mode != "" && !refusesUntrustedRestricted(dst, src) {
+	if src.Mode != "" && !refusesUntrustedMode(dst, src) {
 		dst.Mode = src.Mode
 		dst.modeUntrusted = src.modeUntrusted
 	}
@@ -968,8 +973,8 @@ func (c *Config) resolveProfileInheritance(names []string, resolved map[string]b
 
 		// Parent is now resolved — merge
 		parent := c.Profiles[parentName]
-		if refusesUntrustedRestricted(parent.Network, profile.Network) {
-			warnUntrustedRestricted(untrustedSource{path: profile.Source, cfg: c})
+		if refusesUntrustedMode(parent.Network, profile.Network) {
+			warnUntrustedMode(untrustedSource{path: profile.Source, cfg: c}, profile.Network.Mode, parent.Network.Mode)
 		}
 		merged := mergeProfiles(parent, profile)
 

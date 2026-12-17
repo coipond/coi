@@ -92,7 +92,7 @@ func TestGetProfileSchema_NetworkModeEnum(t *testing.T) {
 	if len(modes) == 0 {
 		t.Fatal("network mode enum is empty in bundled schema")
 	}
-	want := map[string]bool{"open": false, "restricted": false, "allowlist": false}
+	want := map[string]bool{"open": false, "restricted": false, "allowlist": false, "learn": false, "none": false}
 	for _, v := range modes {
 		if s, ok := v.(string); ok {
 			want[s] = true

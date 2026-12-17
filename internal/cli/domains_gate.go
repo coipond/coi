@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -17,7 +16,7 @@ import (
 // It returns the unapproved sources, for the audit log.
 func (a *App) gateNetworkDomains() []session.UnapprovedDomains {
 	unapproved := session.GateAllowedDomains(&a.cfg.Network)
-	if a.cfg.Network.Mode != config.NetworkModeAllowlist {
+	if !a.cfg.Network.Mode.IsAllowlist() {
 		return unapproved
 	}
 	for _, p := range unapproved {

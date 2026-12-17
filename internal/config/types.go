@@ -655,15 +655,35 @@ type PendingDomains struct {
 	Domains []string // as the file declares them
 }
 
+// ApplyModeNone makes a none-mode config an allowlist that opens nothing: an
+// empty allowed_domains, no pending (project) domains, no [[network.hosts]],
+// no allowed_ports or dns_servers, and no LAN or host access. Outside none
+// mode it does nothing. It is idempotent; GateAllowedDomains and the network
+// manager both call it, so no destination reaches the firewall in none mode
+// whatever the merged config holds.
+func (n *NetworkConfig) ApplyModeNone() {
+	if n == nil || n.Mode != NetworkModeNone {
+		return
+	}
+	n.AllowedDomains = []string{}
+	n.PendingDomains = nil
+	n.Hosts = nil
+	n.AllowedPorts = nil
+	n.DNSServers = nil
+	off := false
+	n.AllowLocalNetworkAccess = &off
+	n.AllowHostAccess = &off
+}
+
 // NetworkConfig contains network isolation settings
 type NetworkConfig struct {
-	// Mode is the network isolation mode. "restricted" from an untrusted
-	// (project) source is ignored when the effective mode is "allowlist": it
-	// would replace the allowlist with open public egress. It still applies
-	// over open, learn and restricted, and a project's "allowlist" applies.
+	// Mode is the network isolation mode. A mode from an untrusted (project)
+	// source is ignored when it is weaker than the effective mode:
+	// "restricted" over "allowlist" (open public egress), and "allowlist" or
+	// "restricted" over "none". It applies when as strong or stronger.
 	Mode NetworkMode `toml:"mode"`
 	// modeUntrusted marks Mode as set by an untrusted project profile, so it
-	// is refused wherever the profile is merged (see refusesUntrustedRestricted).
+	// is refused wherever the profile is merged (see refusesUntrustedMode).
 	// It is copied together with Mode.
 	modeUntrusted         bool
 	BlockPrivateNetworks  *bool `toml:"block_private_networks"`
@@ -685,7 +705,9 @@ type NetworkConfig struct {
 	// put here by the loader or a merge: it would replace the user's allowlist
 	// (or open a host port). It is held in PendingDomains, and a launch ADDS
 	// it to this list only after `coi trust` approved it (see
-	// sanitizeUntrustedNetwork).
+	// sanitizeUntrustedNetwork). nil (not set) and an explicit empty list
+	// differ: allowlist mode refuses nil, while [] is an allowlist that opens
+	// no destination.
 	AllowedDomains []string `toml:"allowed_domains"`
 	// PendingDomains are the allowed_domains lists untrusted sources declared,
 	// one per source file, waiting for approval. Programmatic only.
