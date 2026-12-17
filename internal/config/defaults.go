@@ -305,18 +305,14 @@ func GetProfileParentDirs() []string {
 }
 
 // foreignProjectDir reports whether dir, a project's .coi location, belongs
-// to a user other than the current one or root, and returns a description of
-// that owner for the warning. A missing dir is not foreign. When dir is a
-// symlink the target's owner counts too; a dangling symlink is not foreign.
-// The directory $COI_CONFIG points into is never foreign: the user named it,
-// so it loads as trusted (isTrustedProfileDir).
-func foreignProjectDir(dir string) (string, bool) {
-	if env := envConfigPath(); env != "" && filepath.Dir(env) == filepath.Clean(dir) {
-		return "", false
-	}
+// to a user other than the current one or root, and returns that owner's uid
+// for the warning. A missing dir is not foreign. When dir is a symlink the
+// owners of the entry and of the target both count; a dangling symlink is not
+// foreign.
+func foreignProjectDir(dir string) (int, bool) {
 	info, err := os.Lstat(dir) //nolint:gosec // G703: cwd + fixed ".coi" suffix
 	if err != nil {
-		return "", false
+		return 0, false
 	}
 	infos := []os.FileInfo{info}
 	if info.Mode()&os.ModeSymlink != 0 {
@@ -330,10 +326,23 @@ func foreignProjectDir(dir string) (string, bool) {
 			continue
 		}
 		if uid != currentUID() && uid != 0 {
-			return describeUID(uid), true
+			return uid, true
 		}
 	}
-	return "", false
+	return 0, false
+}
+
+// IsForeignProjectDir reports whether dir, a project's .coi location, is
+// owned by neither the current user nor root and must not be read.
+func IsForeignProjectDir(dir string) bool {
+	_, foreign := foreignProjectDir(dir)
+	return foreign
+}
+
+// envConfigInDir reports whether $COI_CONFIG points at a file inside dir.
+func envConfigInDir(dir string) bool {
+	env := envConfigPath()
+	return env != "" && filepath.Dir(env) == filepath.Clean(dir)
 }
 
 // describeUID names a uid for the user: "<name> (uid N)", or "uid N" when no

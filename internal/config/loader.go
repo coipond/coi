@@ -91,12 +91,14 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
 	}
 	projectDir := projectCoiDir()
-	if owner, foreign := foreignProjectDir(projectDir); foreign {
+	// No warning when $COI_CONFIG names a file inside the directory: the
+	// user pointed coi at that config, so the skip is no surprise.
+	if uid, foreign := foreignProjectDir(projectDir); foreign && !envConfigInDir(projectDir) {
 		// The Get* functions skip the directory silently: internal/health
 		// calls GetConfigPaths and must not warn, and load calls both, so
 		// printing in either would emit this line twice per load.
 		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
-			projectDir, owner)
+			projectDir, describeUID(uid))
 	}
 
 	// Start with defaults

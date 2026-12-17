@@ -152,7 +152,7 @@ coi shutdown / coi kill   # stop or force-kill containers
 coi clean                 # remove stopped containers, not persistent ones (add --orphans for orphaned resources)
 ```
 
-Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. A `.coi` owned by neither the current user nor root is skipped with a warning, so a shared directory cannot load another user's config. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
+Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. A `.coi` in the current directory owned by neither the current user nor root is skipped with a warning. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
 
 ## Documentation
 

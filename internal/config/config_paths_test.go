@@ -3,6 +3,7 @@ package config
 import (
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -533,6 +534,97 @@ func TestLoadCOIConfigInsideForeignProjectDirStillLoaded(t *testing.T) {
 	cfg, out := loadCapturing(t, Load)
 	if len(cfg.Mounts.Default) != 1 {
 		t.Errorf("mounts = %+v, want the one mount of $COI_CONFIG", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// A project .coi symlink owned by another user is skipped even when its
+// target belongs to the current user: the entry's owner counts too.
+func TestLoadProjectCoiSymlinkOwnedByOtherUserSkipped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, "config.toml"), []byte(trustTestMountConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(ws, ".coi")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	uid := os.Getuid()
+	fakeFileOwner(t, func(info os.FileInfo) (int, bool) {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return uid + 1, true
+		}
+		return uid, true
+	})
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none behind a symlink another user owns", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid+1)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid+1)
+	}
+}
+
+// The warning names the owner as "<name> (uid N)" when a name resolves.
+func TestLoadProjectConfigWarningNamesTheOwner(t *testing.T) {
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skipf("no nobody user: %v", err)
+	}
+	uid, err := strconv.Atoi(nobody.Uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	fakeFileOwner(t, func(os.FileInfo) (int, bool) { return uid, true })
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "it belongs to nobody (uid " + nobody.Uid + ")"
+	if !strings.Contains(out, want) {
+		t.Errorf("stderr = %q, want %q", out, want)
+	}
+}
+
+// $COI_CONFIG naming another file inside a foreign project .coi loads only
+// that file: the foreign config.toml stays skipped and no warning prints.
+func TestLoadCOIConfigOtherFileSkipsForeignProjectConfig(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	coiDir := filepath.Join(ws, ".coi")
+	if err := os.MkdirAll(coiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coiDir, "config.toml"), []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(coiDir, "other.toml")
+	if err := os.WriteFile(named, []byte("# named by COI_CONFIG\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", named)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image == "foreign-image" {
+		t.Error("the foreign config.toml loaded although $COI_CONFIG named another file")
 	}
 	if strings.Contains(out, "not loaded") {
 		t.Errorf("stderr = %q, want no warning", out)
