@@ -129,8 +129,10 @@ func readProcessFromProc(pid int) (Process, error) {
 	name, ppid, uid, _ := parseStatusFields(string(statusData))
 
 	command := name
+	var argv []string
 	if cmdlineData, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(cmdlineData) > 0 {
-		command = parseCmdline(cmdlineData)
+		argv = splitCmdline(cmdlineData)
+		command = strings.Join(argv, " ")
 	}
 
 	return Process{
@@ -140,6 +142,7 @@ func readProcessFromProc(pid int) (Process, error) {
 		// old incus exec ps aux path, this is numeric rather than a username.
 		User:    strconv.Itoa(uid),
 		Command: command,
+		Argv:    argv,
 		Name:    name,
 	}, nil
 }
@@ -169,14 +172,15 @@ func parseStatusFields(status string) (name string, ppid, uid, nsPID int) {
 	return
 }
 
-// parseCmdline converts null-delimited /proc/<pid>/cmdline bytes to a
-// space-joined command string. Kept separate so it can be unit-tested.
-func parseCmdline(data []byte) string {
+// splitCmdline splits the null-delimited bytes of /proc/<pid>/cmdline into
+// its argv words, keeping each word's own spaces. Kept separate so it can be
+// unit-tested.
+func splitCmdline(data []byte) []string {
 	trimmed := strings.TrimRight(string(data), "\x00")
 	if trimmed == "" {
-		return ""
+		return nil
 	}
-	return strings.Join(strings.Split(trimmed, "\x00"), " ")
+	return strings.Split(trimmed, "\x00")
 }
 
 // checkEnvAccess checks if a command is likely accessing environment variables

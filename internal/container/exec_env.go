@@ -37,6 +37,23 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// ShellQuoteArgs renders argv as shell words that a POSIX shell parses back to
+// the same argv: arguments made only of safe characters are left bare, anything
+// else is single-quoted (a multi-line sh -c script would otherwise read as
+// several words, and a plain space-join mangles it).
+func ShellQuoteArgs(argv []string) string {
+	quoted := make([]string, len(argv))
+	for i, a := range argv {
+		// A leading '=' stays quoted: zsh expands =cmd to the path of cmd.
+		if a != "" && a[0] != '=' && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-") == "" {
+			quoted[i] = a
+			continue
+		}
+		quoted[i] = ShellQuote(a)
+	}
+	return strings.Join(quoted, " ")
+}
+
 // EnvScript returns a shell script that exports env, in sorted key order.
 func EnvScript(env map[string]string) (string, error) {
 	keys := make([]string, 0, len(env))

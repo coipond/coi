@@ -216,7 +216,7 @@ func TestReapplyProfileNetwork_UndoesWeakeningOverlay(t *testing.T) {
 
 // The built-in "default" profile, and a profile inheriting it, copy the
 // config's network: re-applying it after a workspace overlay keeps the
-// workspace's network, as when coi starts inside the workspace.
+// workspace's network (here its mode), as when coi starts inside the workspace.
 func TestReapplyProfileNetwork_KeepsOverlayForDefaultProfile(t *testing.T) {
 	for _, name := range []string{"default", "default-child"} {
 		t.Run(name, func(t *testing.T) {
@@ -226,6 +226,7 @@ func TestReapplyProfileNetwork_KeepsOverlayForDefaultProfile(t *testing.T) {
 			if err := cfg.ApplyProfile(name); err != nil {
 				t.Fatalf("ApplyProfile(%s): %v", name, err)
 			}
+			before := cloneSlice(cfg.Network.AllowedDomains)
 			workspace := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(workspace, ".coi"), 0o755); err != nil {
 				t.Fatal(err)
@@ -243,8 +244,14 @@ func TestReapplyProfileNetwork_KeepsOverlayForDefaultProfile(t *testing.T) {
 			if cfg.Network.Mode != NetworkModeAllowlist {
 				t.Errorf("network mode = %q, want %q", cfg.Network.Mode, NetworkModeAllowlist)
 			}
-			if want := []string{"example.com"}; !slices.Equal(cfg.Network.AllowedDomains, want) {
-				t.Errorf("allowed_domains = %v, want %v", cfg.Network.AllowedDomains, want)
+			// The project's mode applies (the workspace overlay survives the
+			// re-apply) but its allowed_domains is trusted-scope only: the
+			// domains stay the ones the config had before the overlay.
+			if !slices.Equal(cfg.Network.AllowedDomains, before) {
+				t.Errorf("allowed_domains = %v, want %v", cfg.Network.AllowedDomains, before)
+			}
+			if slices.Contains(cfg.Network.AllowedDomains, "example.com") {
+				t.Errorf("allowed_domains %v hold the project's example.com", cfg.Network.AllowedDomains)
 			}
 		})
 	}

@@ -163,12 +163,18 @@ type ProcessStats struct {
 
 // Process represents a running process
 type Process struct {
-	PID       int    `json:"pid"`
-	PPID      int    `json:"ppid"`
-	User      string `json:"user"`
-	Command   string `json:"command"`        // Full command line
-	Name      string `json:"name,omitempty"` // Kernel process name (/proc/<pid>/status Name, i.e. comm): set from the executable, unaffected by argv[0]
-	EnvAccess bool   `json:"env_access"`     // Has accessed /proc/*/environ
+	PID  int    `json:"pid"`
+	PPID int    `json:"ppid"`
+	User string `json:"user"`
+	// Command is the full command line: Argv joined by spaces, or the kernel
+	// process name when argv is unreadable or empty.
+	Command string `json:"command"`
+	// Argv is the command line split at its NUL bytes, so a word that carries
+	// spaces keeps its boundaries; nil when argv is unreadable or empty. Not
+	// serialized: snapshots and audit records carry Command.
+	Argv      []string `json:"-"`
+	Name      string   `json:"name,omitempty"` // Kernel process name (/proc/<pid>/status Name, i.e. comm): set from the executable, unaffected by argv[0]
+	EnvAccess bool     `json:"env_access"`     // Has accessed /proc/*/environ
 	// StdioTCPSocket is set on a shell whose stdin or stdout is a TCP socket
 	// (see markSocketShells).
 	StdioTCPSocket bool `json:"stdio_tcp_socket,omitempty"`
