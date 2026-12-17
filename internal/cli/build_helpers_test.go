@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -189,6 +190,91 @@ func TestAutoBuildMatchesCoiBuildForTopLevelImage(t *testing.T) {
 		t.Errorf("auto-build base=%q compression=%q script=%q, but `coi build` gives base=%q compression=%q script=%q",
 			auto.BaseImage, auto.Compression, autoScript,
 			builds[0].BaseImage, builds[0].Compression, buildScripts[0])
+	}
+}
+
+// projectWorkspace creates a temp dir holding .coi/config.toml, for
+// OverlayProjectConfig tests.
+func projectWorkspace(t *testing.T, content string) string {
+	t.Helper()
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".coi", "config.toml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+// A no-profile launch builds a project custom image from the project's own
+// [container.build] even when the project config was overlaid after load —
+// the `-w <dir>` / alias case, where config.Load never saw the workspace file.
+func TestAutoBuildNoProfileProjectOverlay(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t, "", nil)
+	ws := projectWorkspace(t, "[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo proj\"]\n")
+	if err := cfg.OverlayProjectConfig(ws); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg}
+
+	if got := a.autoBuildProfile(); got != "" {
+		t.Errorf("autoBuildProfile = %q, want \"\"", got)
+	}
+	opts, script, err := captureInlineBuild(t, cfg, a.autoBuildProfile(), "proj-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil || opts.BaseImage != image.CoiAlias || !strings.Contains(script, "echo proj") {
+		t.Errorf("opts = %+v script = %q, want a build from the project's commands", opts, script)
+	}
+}
+
+// The same overlay applied after the [defaults] fallback was applied (the
+// launch order): the fallback profile authors no image, so the project's
+// [container.build] still builds the custom image.
+func TestAutoBuildDefaultsProfileWithProjectOverlay(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[defaults]\nprofile = \"work\"\n",
+		map[string]string{"work": "[container]\npersistent = false\n"})
+	if err := cfg.ApplyProfile("work"); err != nil {
+		t.Fatal(err)
+	}
+	ws := projectWorkspace(t, "[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo proj\"]\n")
+	if err := cfg.OverlayProjectConfig(ws); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg, profile: "work", profileFromDefault: true}
+
+	if got := a.autoBuildProfile(); got != "" {
+		t.Errorf("autoBuildProfile = %q, want \"\"", got)
+	}
+	opts, script, err := captureInlineBuild(t, cfg, a.autoBuildProfile(), "proj-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil || !strings.Contains(script, "echo proj") {
+		t.Errorf("opts = %+v script = %q, want a build from the project's commands", opts, script)
+	}
+}
+
+// A trusted ~/.coi/profiles/default without a build does not replace the
+// top-level [container.build] as the source of the top-level custom image.
+func TestAutoBuildTrustedDefaultProfileNoBuild(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n",
+		map[string]string{"default": "[container]\npersistent = false\n"})
+	a := &App{cfg: cfg}
+
+	if got := a.autoBuildProfile(); got != "" {
+		t.Errorf("autoBuildProfile = %q, want \"\"", got)
+	}
+	opts, script, err := captureInlineBuild(t, cfg, a.autoBuildProfile(), "proj-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil || !strings.Contains(script, "echo top") {
+		t.Errorf("opts = %+v script = %q, want a build from the top-level commands", opts, script)
 	}
 }
 

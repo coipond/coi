@@ -226,12 +226,14 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 // for a custom image: the authoring profile's own raw section, never merged
 // with the resolved config — a top-level [container.build] is meant for
 // coi-default, and a [defaults] profile applied at launch must not leak into
-// a custom image either. With no authoring profile the source is the built-in
-// "default" profile, synthesized from the top-level config at load time: the
-// same source a bare `coi build` uses for that image.
+// a custom image either. With no authoring profile the source is the raw
+// top-level + project [container.build] with no profile applied
+// (Config.PreProfileBuild): the same source a bare `coi build` uses for that
+// image. It is not the load-time "default" profile — that one misses a
+// project overlay applied later and can be replaced by a trusted profile.
 func customBuildSource(cfg *config.Config, profileName string) (*config.BuildConfig, error) {
 	if profileName == "" {
-		profileName = "default"
+		return cfg.PreProfileBuild(), nil
 	}
 	p, err := cfg.LookupProfile(profileName)
 	if err != nil {

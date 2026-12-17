@@ -271,6 +271,11 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 
 	// Merge into main config
 	cfg.Merge(&fileCfg)
+	// A project overlay merged after a profile was applied (OverlayProjectConfig
+	// runs after the [defaults] fallback) also belongs to the pre-profile build.
+	if cfg.preProfileBuild != nil {
+		mergeBuildInto(cfg.preProfileBuild, &fileCfg.Container.Build)
+	}
 
 	return nil
 }
