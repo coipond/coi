@@ -236,6 +236,13 @@ func ParseContainerName(containerName string) (string, int, error) {
 	return hash, slot, nil
 }
 
+// IsContainerName reports whether name has the deterministic container name
+// format, the one ParseContainerName parses: <prefix><hex8>-<slot>.
+func IsContainerName(name string) bool {
+	_, _, err := ParseContainerName(name)
+	return err == nil
+}
+
 // ListWorkspaceSessions lists all sessions for a session identity — the
 // workspace path, or session_name when set (a named session's containers are
 // found from ANY workspace location)

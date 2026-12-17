@@ -259,6 +259,27 @@ func TestParseContainerName(t *testing.T) {
 	}
 }
 
+func TestIsContainerName(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	tests := []struct {
+		containerName string
+		want          bool
+	}{
+		{"coi-abc12345-1", true},
+		{"coi-abcdef12-10", true},
+		{"coi-abc1234-1", false},
+		{"coi-abc123456-1", false},
+		{"coi-abc12345", false},
+		{"container-abc12345-1", false},
+	}
+
+	for _, tt := range tests {
+		if got := IsContainerName(tt.containerName); got != tt.want {
+			t.Errorf("IsContainerName(%q) = %v, want %v", tt.containerName, got, tt.want)
+		}
+	}
+}
+
 // stubSlotInstances makes listSlotInstances return list and err for the
 // rest of the test.
 func stubSlotInstances(t *testing.T, list []container.ContainerStatus, err error) {
