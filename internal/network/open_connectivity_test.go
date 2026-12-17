@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/logger"
 )
 
@@ -36,6 +37,24 @@ func TestEnsureOpenConnectivity_IptablesFallbackUsesContainerNetwork(t *testing.
 	}
 	if b, _ := os.ReadFile(incusLog); strings.Contains(string(b), "profile") {
 		t.Errorf("must not read the default profile:\n%s", b)
+	}
+}
+
+// The fallback also sits behind the config's own sudo gate: a config with
+// use_sudo=false adds no rules even when the host would allow them.
+func TestSetupForContainer_OpenUseSudoFalseRunsNoFallback(t *testing.T) {
+	sudoLog := fakeForwardHost(t, nftIptables, openFallbackHost)
+	containerNetIncus(t, "cb5", "coinet1")
+	off := false
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &off}, logger.NewDiscard())
+
+	if err := m.SetupForContainer(t.Context(), "cb5"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range sudoCalls(t, sudoLog) {
+		if strings.HasPrefix(c, "iptables -I") {
+			t.Errorf("use_sudo=false must add no fallback rules, ran %q", c)
+		}
 	}
 }
 
