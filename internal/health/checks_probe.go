@@ -110,7 +110,7 @@ func probeGatewayFailure(gatewayIP string, err error) (HealthCheck, bool) {
 
 // ensureOpenConnectivity opens a container's open-mode network path.
 // Indirected so a unit test can drive the warning mapping without a
-// container. Production value: the real entry point.
+// container.
 var ensureOpenConnectivity = network.EnsureOpenConnectivity
 
 // applyProbeFirewall opens the probe's network path and maps the Manager's

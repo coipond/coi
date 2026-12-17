@@ -18,6 +18,9 @@ import (
 func EnsureOpenConnectivity(containerName string, log *logger.SessionLogger) (cleanup func()) {
 	useSudo := SudoEnabled()
 	cfg := &config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &useSudo}
+	// Not NewManager: it calls SetLogger, which would redirect the package's
+	// own diagnostics process-wide into this caller's log — the build log or
+	// the probe's warning collector must not become the package sink.
 	m := &Manager{config: cfg, cacheManager: defaultCacheManager(), logger: log}
 	// BlockMetadataEndpoint is nil, so applyOpenConnectivity has no error
 	// path here: every failure is logged as a warning and tolerated.

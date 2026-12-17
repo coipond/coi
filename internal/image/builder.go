@@ -177,9 +177,7 @@ func (b *Builder) launchBuildContainer() error {
 	// Wait for container to start
 	time.Sleep(3 * time.Second)
 
-	// Open the container's network path the way a session's open mode does:
-	// nft rules, or the iptables bridge fallback when nft is unusable. Needed
-	// when the FORWARD chain policy is DROP (common with Docker).
+	// Needed when the FORWARD chain policy is DROP (common with Docker).
 	b.networkCleanup = network.EnsureOpenConnectivity(b.mgr.ContainerName,
 		logger.NewFunc(b.opts.Logger, b.opts.Logger))
 
