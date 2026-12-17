@@ -4,6 +4,7 @@
 
 ### Features
 
+- [Feature] **`coi list --json` gives each container's Incus instance UUID (#1277)** — each `active_containers` row has a `uuid` field with the instance's `volatile.uuid`, so a caller can tell apart instances of the same name in different Incus projects, or one recreated under the same name. The field is left out when Incus reports no UUID. Text output is unchanged.
 - [Feature] **A tool declared in `tool.toml` can take a prompt with `coi run --prompt` and `coi tool spec --prompt-file`** — its `[prompt]` table says how: `stdin = true` sends the prompt file to the tool's stdin, and `args` are added to the command, with `{prompt_file}` set to the prompt file's path. `coi run --prompt` also needs `headless_args`, the arguments that make the tool run the prompt and exit. A declared tool without `[prompt]` works as before: `coi tool spec` returns the prompt file for the caller to deliver, and `coi run --prompt` refuses the tool.
 
 ### Breaking
@@ -16,6 +17,7 @@
 
 ### Bug Fixes
 
+- [Bug Fix] **`coi clean` no longer deletes a container that a session took back while it was asking** — `coi clean` listed the stopped containers, asked `Delete these containers? [y/N]`, then force-deleted each one by name. A `coi shell` or `coi run` that restarted or recreated one of them while the question was open lost its running container. Before each delete, `coi clean` now takes the container's launch and cleanup locks and asks Incus again. It skips a container, and says why, when a coi launch or session cleanup holds a lock, when the container is gone or no longer stopped, or when its instance UUID differs from the one it listed (the container was recreated).
 - [Bug Fix] **`coi clean` keeps the audit log of a container whose session supervisor still runs** — a session started by coi 0.19.0 keeps its monitors running without locking the audit log, and its nft monitor writes only when it sees a threat: after a week without one, `coi clean` pruned the live log and the next threat event was lost. `coi clean` now also skips a log whose container's session supervisor lock (`~/.coi/run/<c>.supervisor.lock`) is held, which covers such a session even when the container is outside the current `[incus] project` or prefix.
 - [Bug Fix] **The security monitor flags a shell whose stdin or stdout is a TCP socket of another network namespace** — e.g. a socket opened before `unshare -n`, or kept alive in a namespace no thread is in; before, only sockets of the shell's own namespace counted. In an image without python3 (`images:debian/*`) a socket of another namespace is still missed unless coi reads the shell's file descriptors from the host, which it does when it runs as root.
 - [Bug Fix] **Restricted mode fails when it cannot find the gateway** — setup logged "Could not auto-detect gateway IP" and built the rules without it, which opened ports 53 and 67 on every address of the host. It now stops with the detection error, the boot block left in place, as allowlist mode already did. The `coi health` network check fails too when it cannot read the gateway.
