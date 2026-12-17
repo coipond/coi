@@ -4,6 +4,7 @@
 
 ### Features
 
+- [Feature] **coi warns when omp's copied credentials are encrypted** — omp 19.4.1 and later encrypt `agent.db` on hosts with a credential vault (macOS Keychain, a desktop Linux keyring); the key stays on the host, so omp in the container has no usable login. `coi shell` and `coi run` now print a warning when the copied store holds such credentials, with the host-side fix: set `auth.encrypt: false` in `~/.omp/agent/config.yml` (or run omp once with `OMP_AUTH_ENCRYPT=0`), which decrypts the store on the next host start. The session still starts.
 - [Feature] **A tool declared in `tool.toml` can take a prompt with `coi run --prompt` and `coi tool spec --prompt-file`** — its `[prompt]` table says how: `stdin = true` sends the prompt file to the tool's stdin, and `args` are added to the command, with `{prompt_file}` set to the prompt file's path. `coi run --prompt` also needs `headless_args`, the arguments that make the tool run the prompt and exit. A declared tool without `[prompt]` works as before: `coi tool spec` returns the prompt file for the caller to deliver, and `coi run --prompt` refuses the tool.
 
 ### Breaking

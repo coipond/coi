@@ -457,6 +457,23 @@ type ToolWithKeychainCredential interface {
 	KeychainCredential() (service, filename string)
 }
 
+// ToolWithSealedCredentials is an optional interface for tools whose copied
+// credential store can hold entries encrypted with a key that stays on the
+// host (e.g. omp's agent.db, sealed with a master key held in the host's OS
+// credential vault). The container has no vault, so those entries are
+// unusable there; coi probes the freshly copied store at session setup and
+// warns with the host-side fix.
+type ToolWithSealedCredentials interface {
+	Tool
+	// SealedCredentialsProbe returns the store's path relative to the tool's
+	// config dir and a read-only SQL query that returns a row when the store
+	// holds sealed entries. Empty strings disable the probe.
+	SealedCredentialsProbe() (db, query string)
+	// SealedCredentialsWarning is the one-line warning naming the host-side
+	// fix. It must never suggest moving the key into the container.
+	SealedCredentialsWarning() string
+}
+
 // SetModel sets the model for Claude Code.
 // The value is passed through verbatim as ANTHROPIC_MODEL (e.g. "opus",
 // "claude-opus-4-8"). When empty (default), no model is injected and Claude

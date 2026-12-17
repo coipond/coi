@@ -95,6 +95,23 @@ func (o *OmpTool) EssentialConfigFiles() []string {
 // SQLiteWALFiles implements ToolWithSQLiteWALFiles.
 func (o *OmpTool) SQLiteWALFiles() []string { return mustBuiltin("omp").SQLiteWALFiles }
 
+// ompSealedStoreQuery detects sealed credential rows: omp marks a
+// credential encrypted at rest by setting its salt column
+// (oh-my-pi v19.6.0 packages/ai/src/auth/sqlite-credential-store.ts:749).
+const ompSealedStoreQuery = "SELECT 1 FROM auth_credentials WHERE salt IS NOT NULL LIMIT 1"
+
+// SealedCredentialsProbe implements ToolWithSealedCredentials.
+func (o *OmpTool) SealedCredentialsProbe() (db, query string) {
+	return "agent/agent.db", ompSealedStoreQuery
+}
+
+// SealedCredentialsWarning implements ToolWithSealedCredentials. The master
+// key lives only in the host's credential vault, so the fix is host-side:
+// decrypt the store there, never move the key into the container.
+func (o *OmpTool) SealedCredentialsWarning() string {
+	return "Warning: omp's credentials in ~/.omp/agent/agent.db are encrypted with a key held only in the host's credential vault, so omp cannot use them in this container. On the host, set auth.encrypt: false in ~/.omp/agent/config.yml (or run omp once with OMP_AUTH_ENCRYPT=0); that start decrypts the store. Then start coi again."
+}
+
 // SandboxSettingsFileName implements ToolWithConfigDirFiles.
 func (o *OmpTool) SandboxSettingsFileName() string { return mustBuiltin("omp").SandboxSettingsFile }
 

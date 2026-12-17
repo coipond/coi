@@ -46,6 +46,7 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 					st.opts.Logger(fmt.Sprintf("Warning: Could not inject credentials: %v", err))
 				}
 				st.toolFiles = copied
+				warnSealedCredentials(st.result.Manager, st.opts.Tool, st.result.HomeDir, copied, st.opts.Logger)
 			}
 		}
 	}
@@ -97,6 +98,7 @@ func (st *setupState) seedToolConfig(tcf tool.ToolWithConfigDirFiles) {
 		st.opts.Logger(fmt.Sprintf("Warning: Failed to setup %s config: %v", st.opts.Tool.Name(), err))
 	}
 	st.toolFiles = copied
+	warnSealedCredentials(st.result.Manager, st.opts.Tool, st.result.HomeDir, copied, st.opts.Logger)
 }
 
 // freshMemory reports whether this launch reuses a persistent container with

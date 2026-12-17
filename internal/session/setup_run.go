@@ -67,6 +67,7 @@ func SeedToolConfigForRun(ctx context.Context, result *SetupResult, opts SetupOp
 	} else if opts.Tool.ConfigDirName() == "" {
 		opts.Logger(fmt.Sprintf("Tool %s uses ENV-based auth, skipping config setup", opts.Tool.Name()))
 	}
+	warnSealedCredentials(result.Manager, opts.Tool, result.HomeDir, copied, opts.Logger)
 
 	installSkills(result.Manager, result.HomeDir, opts.Tool, opts.Skills, opts.Logger)
 
