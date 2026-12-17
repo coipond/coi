@@ -9,10 +9,9 @@ import (
 	"github.com/coipond/coi/internal/container"
 )
 
-// fdScanTimeout bounds the incus exec that reads from inside the container
-// (the socket check's fallback, hidden network namespaces): the collector
+// containerScanTimeout bounds the per-poll container scan exec: the collector
 // waits for every source, so a hung exec would stall detection.
-var fdScanTimeout = 5 * time.Second
+var containerScanTimeout = 5 * time.Second
 
 // containerScanScript is a python3 script that prints two result sets, each
 // after a "== <name>" line. After "== fds" it prints "<path> <protocol>" for
@@ -144,7 +143,7 @@ var readContainerScan = readContainerScanViaIncus
 
 // readContainerScanViaIncus runs the scan with one exec in the container.
 func readContainerScanViaIncus(ctx context.Context, containerName string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
+	ctx, cancel := context.WithTimeout(ctx, containerScanTimeout)
 	defer cancel()
 	return container.IncusOutputInputContext(ctx, strings.NewReader(containerScanScript),
 		"exec", containerName, "--", "sh", "-c", containerScanCommand, "coi-scan")

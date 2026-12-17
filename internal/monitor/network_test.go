@@ -850,8 +850,8 @@ func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
 		if err != nil {
 			t.Fatalf("script: %v", err)
 		}
-		if elapsed := time.Since(start); elapsed > fdScanTimeout/2 {
-			t.Errorf("took %v past the unbound sockets, want well under fdScanTimeout", elapsed)
+		if elapsed := time.Since(start); elapsed > containerScanTimeout/2 {
+			t.Errorf("took %v past the unbound sockets, want well under containerScanTimeout", elapsed)
 		}
 		var inodes []uint64
 		for _, c := range parseNetTableSections(string(output)) {

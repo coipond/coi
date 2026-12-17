@@ -166,15 +166,15 @@ func TestContainerScanOldPythonKeepsFdsSection(t *testing.T) {
 }
 
 func TestContainerScanBoundsHungExec(t *testing.T) {
-	old := fdScanTimeout
-	t.Cleanup(func() { fdScanTimeout = old })
-	fdScanTimeout = 200 * time.Millisecond
+	old := containerScanTimeout
+	t.Cleanup(func() { containerScanTimeout = old })
+	containerScanTimeout = 200 * time.Millisecond
 	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
 
 	start := time.Now()
 	output, err := newContainerScan("c1").result(t.Context())
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
+		t.Errorf("took %v, want the exec stopped near containerScanTimeout", elapsed)
 	}
 	if output != "" || err == nil {
 		t.Errorf("got %q, %v, want none from a timed-out exec", output, err)
