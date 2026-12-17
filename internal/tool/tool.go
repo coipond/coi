@@ -741,7 +741,7 @@ type ContextInfo struct {
 	HomeDir            string      // Home directory inside container (e.g., "/home/code")
 	Persistent         bool        // Whether the container persists between sessions
 	MemoryCleared      bool        // [tool] memory = "fresh" removed the tool's memory in this reused container
-	NetworkMode        string      // "restricted", "open", "allowlist", "learn", or ""
+	NetworkMode        string      // "restricted", "open", "allowlist", "learn", "none", or ""
 	AllowedPorts       []int       // Egress destination-port allowlist (empty = all ports)
 	DNSServers         []string    // Pinned DNS resolvers, :53 restricted to these (empty = unrestricted)
 	AllowedDomains     []string    // Allowlist-mode reachable destinations (hostnames/IPs/CIDRs)
@@ -797,7 +797,7 @@ func (info ContextInfo) withDefaults() ContextInfo {
 // the .json gate on these so they never announce a cap the firewall never
 // installed (which would read as "egress is filtered" when it is wide open).
 func (info ContextInfo) portsEnforced() bool {
-	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist"
+	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist" || info.NetworkMode == "none"
 }
 
 func (info ContextInfo) dnsEnforced() bool {
@@ -893,6 +893,9 @@ func RenderContextFileContent(info ContextInfo) string {
 	case "allowlist":
 		data.NetworkDesc = "Allowlist (only pre-approved domains allowed)"
 		data.NetworkLimitation = "Only pre-approved domains are reachable; all other outbound connections and private networks are blocked"
+	case "none":
+		data.NetworkDesc = "None (no outbound network)"
+		data.NetworkLimitation = "No outbound connections are allowed: the internet, private networks, the host and DNS are all blocked"
 	case "":
 		data.NetworkDesc = "Default (no explicit network policy)"
 	}

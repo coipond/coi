@@ -16,7 +16,7 @@ func monitoringOffHint(cfg *config.Config) string {
 	if config.BoolVal(cfg.Monitoring.Enabled) {
 		return ""
 	}
-	if cfg.Network.Mode != config.NetworkModeRestricted && cfg.Network.Mode != config.NetworkModeAllowlist {
+	if cfg.Network.Mode != config.NetworkModeRestricted && !cfg.Network.Mode.IsAllowlist() {
 		return ""
 	}
 	return "Note: security monitoring is off; set [monitoring] enabled = true in your config to detect reverse shells, exfiltration and C2 traffic"

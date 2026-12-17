@@ -5,8 +5,8 @@
   "properties": {
     "mode": {
       "type": "string",
-      "enum": ["open", "restricted", "allowlist", "learn", ""],
-      "description": "Network isolation mode: \"open\" (unrestricted), \"restricted\" (internet only, no LAN), \"allowlist\" (explicit domain list only), or \"learn\" (open, and suggests an allowed_domains list from the destinations the session reached). From a project config or project profile, \"restricted\" is ignored when the effective mode is \"allowlist\"."
+      "enum": ["open", "restricted", "allowlist", "learn", "none", ""],
+      "description": "Network isolation mode: \"open\" (unrestricted), \"restricted\" (internet only, no LAN), \"allowlist\" (explicit domain list only), \"learn\" (open, and suggests an allowed_domains list from the destinations the session reached), or \"none\" (no outbound network: allowlist mode with allowed_domains, hosts, allowed_ports, dns_servers, allow_local_network_access and allow_host_access ignored). From a project config or project profile, \"restricted\" is ignored when the effective mode is \"allowlist\"."
     },
     "block_private_networks": {
       "type": "boolean",

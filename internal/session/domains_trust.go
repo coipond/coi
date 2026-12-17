@@ -52,6 +52,7 @@ type UnapprovedDomains struct {
 // command calls it after its last config merge and before it reads
 // n.AllowedDomains; a command that never calls it applies no pending entry.
 func GateAllowedDomains(n *config.NetworkConfig) []UnapprovedDomains {
+	n.ApplyModeNone() // none mode opens nothing, approved or not
 	if len(n.PendingDomains) == 0 {
 		return nil
 	}

@@ -110,6 +110,7 @@ func NewManager(cfg *config.NetworkConfig, log *logger.SessionLogger) *Manager {
 	// earlier to cover the pre-Manager boot rules; that is the same logger, so
 	// the two stay consistent.
 	SetLogger(log)
+	cfg.ApplyModeNone()
 
 	return &Manager{
 		config:       cfg,
@@ -213,7 +214,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 			return err // boot block stays: container remains isolated on error
 		}
 
-	case config.NetworkModeAllowlist:
+	case config.NetworkModeAllowlist, config.NetworkModeNone:
 		if err := m.setupAllowlist(ctx, containerName); err != nil {
 			return err // boot block stays: container remains isolated on error
 		}
@@ -247,7 +248,7 @@ func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit
 	case config.NetworkModeRestricted:
 		n.BlockPrivateNetworks = !localAccess && config.BoolVal(cfg.BlockPrivateNetworks)
 		reason = "restricted mode: public internet allowed, blocked ranges rejected"
-	case config.NetworkModeAllowlist:
+	case config.NetworkModeAllowlist, config.NetworkModeNone:
 		// allowlistPrivateCIDRs: the private ranges and metadataCIDR are
 		// rejected unless allow_local_network_access, metadataCIDR also under
 		// block_metadata_endpoint.
@@ -255,6 +256,9 @@ func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit
 		n.BlockPrivateNetworks = !localAccess
 		n.BlockMetadataEndpoint = n.BlockMetadataEndpoint || !localAccess
 		reason = "allowlist mode: only allowed_domains reachable"
+		if cfg.Mode == config.NetworkModeNone {
+			reason = "none mode: no outbound network"
+		}
 	default:
 		// Open mode (or none) blocks no range and no host service, and
 		// metadata only when its nft rule went in.
@@ -656,16 +660,24 @@ func (m *Manager) logRestrictedPrivateAccess() {
 // Literal IP/CIDR entries in allowed_domains skip DNS entirely and go straight
 // into the static set.
 func (m *Manager) setupAllowlist(ctx context.Context, containerName string) error {
-	m.logger.Println("Network mode: allowlist (deterministic name resolution, DNS blocked)")
+	if m.config.Mode == config.NetworkModeNone {
+		m.logger.Println("Network mode: none (no outbound network, DNS blocked)")
+	} else {
+		m.logger.Println("Network mode: allowlist (deterministic name resolution, DNS blocked)")
+	}
 
 	// Check if nft is available (and that sudo is permitted by config)
 	if !NftUsable(m.config) {
 		return fmt.Errorf("%s", errNftNotAvailable)
 	}
 
-	// Validate configuration
-	if len(m.config.AllowedDomains) == 0 {
-		return fmt.Errorf("allowlist mode requires at least one allowed domain")
+	// Validate configuration. An explicit allowed_domains = [] is a valid
+	// allowlist that opens no destination: the container reaches only what
+	// [[network.hosts]] and the host rules open, or nothing. A missing list is
+	// still an error, so forgetting to set it does not go unnoticed.
+	if m.config.AllowedDomains == nil {
+		return fmt.Errorf("allowlist mode requires network.allowed_domains; " +
+			"set allowed_domains = [] to allow no outbound destination")
 	}
 
 	// dns_servers is meaningless — and actively harmful — in allowlist mode, which

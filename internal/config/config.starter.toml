@@ -58,7 +58,9 @@
 # code_user = "code"
 
 [network]
-# mode = "restricted"            # restricted | open | allowlist | learn
+# mode = "restricted"            # restricted | open | allowlist | learn | none
+# none: no outbound network at all (allowlist mode that ignores allowed_domains,
+# [[network.hosts]], allowed_ports, allow_local_network_access, allow_host_access)
 # block_private_networks = true  # block RFC1918 / 100.64.0.0/10 from the container
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode; needs nft
 # allow_local_network_access = false
@@ -73,6 +75,9 @@
 # comma lists, and lo-hi ranges); an entry with no port inherits allowed_ports
 # (else all ports). So a public name/IP is reachable ONLY on the ports you name:
 # allowed_domains = ["github.com:443", "203.0.113.10:8080", "198.51.100.0/24:22", "svc:8000-8100"]
+# An empty list allows no outbound destination: only [[network.hosts]] entries
+# with ports (and the host rules) stay reachable, or nothing at all:
+# allowed_domains = []
 # Private (RFC1918, 100.64.0.0/10, 169.254.0.0/16) entries are blocked unless
 # allow_local_network_access = true; 169.254.0.0/16 also needs
 # block_metadata_endpoint = false. That opens the whole private LAN on every
