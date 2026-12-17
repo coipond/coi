@@ -66,7 +66,7 @@ func blockedPrivateEntries(tuples []staticTuple, skip map[string]bool) []blocked
 // session log file or discarded.
 func AllowlistPrivateWarnings(cfg *config.NetworkConfig) []string {
 	local := config.BoolVal(cfg.AllowLocalNetworkAccess)
-	if cfg.Mode != config.NetworkModeAllowlist || (local && !config.BoolVal(cfg.BlockMetadataEndpoint)) {
+	if !cfg.Mode.IsAllowlist() || (local && !config.BoolVal(cfg.BlockMetadataEndpoint)) {
 		return nil
 	}
 	policy, err := NewAllowPolicy(cfg.AllowedDomains)

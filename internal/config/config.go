@@ -31,7 +31,18 @@ const (
 	// container reaches and, when the session ends, suggests an
 	// allowed_domains list for allowlist mode
 	NetworkModeLearn NetworkMode = "learn"
+	// NetworkModeNone is allowlist mode that opens nothing: allowed_domains,
+	// [[network.hosts]], allowed_ports, allow_local_network_access and
+	// allow_host_access are ignored (see NetworkConfig.ApplyModeNone), so the
+	// container has no outbound network at all
+	NetworkModeNone NetworkMode = "none"
 )
+
+// IsAllowlist reports whether mode is enforced by the allowlist firewall:
+// allowlist mode and none mode, an allowlist with nothing on it.
+func (m NetworkMode) IsAllowlist() bool {
+	return m == NetworkModeAllowlist || m == NetworkModeNone
+}
 
 // IsOpen reports whether mode allows all egress as open mode does: open mode
 // and learn mode.

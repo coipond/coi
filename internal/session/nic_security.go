@@ -12,7 +12,7 @@ import (
 // restricted and allowlist enforce egress with saddr-keyed nft rules that a
 // second source IP bypasses. Open mode and no network config do not.
 func NICSecurityRequired(mode config.NetworkMode) bool {
-	return mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist
+	return mode == config.NetworkModeRestricted || mode.IsAllowlist()
 }
 
 // networkMode is the mode of cfg, "" when there is no network config.
