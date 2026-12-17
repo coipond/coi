@@ -599,8 +599,9 @@ func TestLoadProjectConfigWarningNamesTheOwner(t *testing.T) {
 	}
 }
 
-// $COI_CONFIG naming another file inside a foreign project .coi loads only
-// that file: the foreign config.toml stays skipped and no warning prints.
+// $COI_CONFIG naming a file inside a foreign project .coi keeps the existing
+// $COI_CONFIG contract: the named file and the profiles next to it load as
+// trusted. The foreign config.toml stays skipped and no warning prints.
 func TestLoadCOIConfigOtherFileSkipsForeignProjectConfig(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("the test's own files are root-owned, a trusted owner")
@@ -608,10 +609,13 @@ func TestLoadCOIConfigOtherFileSkipsForeignProjectConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ws := t.TempDir()
 	coiDir := filepath.Join(ws, ".coi")
-	if err := os.MkdirAll(coiDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(coiDir, "profiles", "p"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(coiDir, "config.toml"), []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coiDir, "profiles", "p", "config.toml"), []byte("forward_env = [\"TOKEN\"]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	named := filepath.Join(coiDir, "other.toml")
@@ -625,6 +629,10 @@ func TestLoadCOIConfigOtherFileSkipsForeignProjectConfig(t *testing.T) {
 	cfg, out := loadCapturing(t, Load)
 	if cfg.Container.Image == "foreign-image" {
 		t.Error("the foreign config.toml loaded although $COI_CONFIG named another file")
+	}
+	p := cfg.GetProfile("p")
+	if p == nil || len(p.ForwardEnv) != 1 {
+		t.Errorf("profile p = %+v, want it loaded as trusted next to $COI_CONFIG", p)
 	}
 	if strings.Contains(out, "not loaded") {
 		t.Errorf("stderr = %q, want no warning", out)
