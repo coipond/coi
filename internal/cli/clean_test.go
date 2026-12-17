@@ -195,6 +195,36 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 	}
 }
 
+// cleanForensicCopyListJSON holds a stopped persistent container and the
+// stopped forensic copy of it: the copy carries the original's user.* keys
+// with the persistence and protection ones cleared to false, as the
+// monitor's copy call sets them.
+const cleanForensicCopyListJSON = `[` +
+	`{"name":"coi-pers-1","status":"Stopped","config":{"user.coi.persistent":"true","user.coi.workspace":"/home/u/proj"}},` +
+	`{"name":"coi-pers-1-forensics-1781092800","status":"Stopped","config":{"user.coi.persistent":"false","user.coi.workspace":"/home/u/proj","user.coi.delete_protection":"false"},"expanded_config":{"security.protection.delete":"false"}}` +
+	`]`
+
+func TestCleanCommand_DeletesForensicCopyOfPersistent(t *testing.T) {
+	// A forensic copy is not persistent even when its original is.
+	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanForensicCopyListJSON+`' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-pers-1", "/home/u/proj", true)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	calls, _ := os.ReadFile(logPath)
+	deleted := deletedContainers(string(calls))
+	if !slices.Equal(deleted, []string{"coi-pers-1-forensics-1781092800"}) {
+		t.Errorf("deleted %v, want only the forensic copy; calls:\n%s", deleted, calls)
+	}
+	if !strings.Contains(out, "Kept 1 stopped persistent container(s)") {
+		t.Errorf("output lacks the kept-persistent note:\n%s", out)
+	}
+}
+
 // cleanProtectedListJSON holds a stopped ephemeral container and a stopped
 // delete-protected one (expanded security.protection.delete).
 const cleanProtectedListJSON = `[` +

@@ -3,8 +3,10 @@ package config
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/BurntSushi/toml"
 
@@ -232,6 +234,15 @@ func ToolAPIDomains(toolName string) []string {
 	return nil
 }
 
+// projectCoiDir returns the project config location: <cwd>/.coi.
+func projectCoiDir() string {
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "."
+	}
+	return filepath.Join(workDir, ".coi")
+}
+
 // GetConfigPaths returns the list of config file paths to check (in order).
 // Coi looks for configuration in two places:
 //  1. ~/.coi/config.toml        (user, co-located with sessions/storage/logs)
@@ -241,17 +252,17 @@ func ToolAPIDomains(toolName string) []string {
 // directory (UserDir); it is left out when that directory is unusable.
 // If COI_CONFIG environment variable is set, it is added as highest priority.
 // A file named twice is listed once, at its highest-priority position.
+// A project .coi owned by neither the current user nor root is left out
+// (foreignProjectDir); this function prints nothing.
 func GetConfigPaths() []string {
-	workDir, err := os.Getwd()
-	if err != nil {
-		workDir = "."
-	}
-
 	var paths []string
 	if userDir, err := UserDir(); err == nil {
 		paths = append(paths, filepath.Join(userDir, "config.toml")) // User config
 	}
-	paths = append(paths, filepath.Join(workDir, ".coi", "config.toml")) // Project config
+	projectDir := projectCoiDir()
+	if _, foreign := foreignProjectDir(projectDir); !foreign {
+		paths = append(paths, filepath.Join(projectDir, "config.toml")) // Project config
+	}
 
 	// COI_CONFIG environment variable has highest priority
 	if envConfig := envConfigPath(); envConfig != "" {
@@ -274,17 +285,17 @@ func GetConfigPaths() []string {
 // Without $HOME the first is the per-user runtime directory (UserDir); it is
 // left out when that directory is unusable.
 // A directory named twice is listed once, at its last position.
+// A project .coi owned by neither the current user nor root is left out
+// (foreignProjectDir); this function prints nothing.
 func GetProfileParentDirs() []string {
-	workDir, err := os.Getwd()
-	if err != nil {
-		workDir = "."
-	}
-
 	var dirs []string
 	if userDir, err := UserDir(); err == nil {
 		dirs = append(dirs, userDir) // 1. User home
 	}
-	dirs = append(dirs, filepath.Join(workDir, ".coi")) // 2. Project
+	projectDir := projectCoiDir()
+	if _, foreign := foreignProjectDir(projectDir); !foreign {
+		dirs = append(dirs, projectDir) // 2. Project
+	}
 
 	// COI_CONFIG environment variable: scan its parent dir for profiles too
 	if envConfig := envConfigPath(); envConfig != "" {
@@ -292,6 +303,57 @@ func GetProfileParentDirs() []string {
 	}
 
 	return uniquePaths(dirs)
+}
+
+// foreignProjectDir reports whether dir, a project's .coi location, belongs
+// to a user other than the current one or root, and returns that owner's uid
+// for the warning. A missing dir is not foreign. When dir is a symlink the
+// owners of the entry and of the target both count; a dangling symlink is not
+// foreign.
+func foreignProjectDir(dir string) (int, bool) {
+	info, err := os.Lstat(dir) //nolint:gosec // G703: cwd + fixed ".coi" suffix
+	if err != nil {
+		return 0, false
+	}
+	infos := []os.FileInfo{info}
+	if info.Mode()&os.ModeSymlink != 0 {
+		if target, err := os.Stat(dir); err == nil { //nolint:gosec // G703: same path
+			infos = append(infos, target)
+		}
+	}
+	for _, fi := range infos {
+		uid, ok := fileOwnerUID(fi)
+		if !ok {
+			continue
+		}
+		if uid != currentUID() && uid != 0 {
+			return uid, true
+		}
+	}
+	return 0, false
+}
+
+// IsForeignProjectDir reports whether dir, a project's .coi location, is
+// owned by neither the current user nor root and must not be read.
+func IsForeignProjectDir(dir string) bool {
+	_, foreign := foreignProjectDir(dir)
+	return foreign
+}
+
+// envConfigInDir reports whether $COI_CONFIG points at a file inside dir.
+func envConfigInDir(dir string) bool {
+	env := envConfigPath()
+	return env != "" && filepath.Dir(env) == filepath.Clean(dir)
+}
+
+// describeUID names a uid for the user: "<name> (uid N)", or "uid N" when no
+// name resolves for it.
+func describeUID(uid int) string {
+	s := strconv.Itoa(uid)
+	if u, err := user.LookupId(s); err == nil {
+		return u.Username + " (uid " + s + ")"
+	}
+	return "uid " + s
 }
 
 // envConfigPath returns $COI_CONFIG as a clean absolute path (relative to the
