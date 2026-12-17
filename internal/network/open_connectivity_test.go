@@ -96,6 +96,29 @@ func TestEnsureOpenConnectivity_CleanupRemovesRules(t *testing.T) {
 	})
 }
 
+// Teardown removes the iptables fallback rules when no other coi container
+// runs. The cached IP keeps it off the lease lookup.
+func TestTeardown_RemovesIptablesFallbackRules(t *testing.T) {
+	sudoLog := fakeForwardHost(t, nftIptables, openFallbackRulesPresent)
+	containerNetIncus(t, "oc-td", "coinet1")
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen}, logger.NewDiscard())
+	m.iptablesBridgeName = "coinet1"
+	m.containerIP = "10.9.9.9"
+
+	if err := m.Teardown(t.Context(), "oc-td"); err != nil {
+		t.Fatal(err)
+	}
+	var removed int
+	for _, c := range sudoCalls(t, sudoLog) {
+		if strings.HasPrefix(c, "iptables -D FORWARD") && strings.Contains(c, " coinet1 ") {
+			removed++
+		}
+	}
+	if removed != 2 {
+		t.Errorf("Teardown must remove both rules, got %d:\n%q", removed, sudoCalls(t, sudoLog))
+	}
+}
+
 // The entry point installs the hairpin block and its cleanup removes it.
 func TestEnsureOpenConnectivity_InstallsAndRemovesHairpinBlock(t *testing.T) {
 	if !hostInterfaceExists("lo") {
