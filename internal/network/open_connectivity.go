@@ -21,8 +21,16 @@ func EnsureOpenConnectivity(containerName string, log *logger.SessionLogger) (cl
 	m := &Manager{config: cfg, cacheManager: defaultCacheManager(), logger: log}
 	// BlockMetadataEndpoint is nil, so applyOpenConnectivity has no error
 	// path here: every failure is logged as a warning and tolerated.
-	_, _ = m.applyOpenConnectivity(containerName)
-	return func() { _ = m.Teardown(context.Background(), containerName) }
+	nftUsable, _ := m.applyOpenConnectivity(containerName)
+	return func() {
+		if !nftUsable {
+			// No nft state exists to remove and the container may already be
+			// gone: Teardown's IP lookup would poll for its lease for 30 s.
+			m.removeIptablesFallbackRules(containerName)
+			return
+		}
+		_ = m.Teardown(context.Background(), containerName)
+	}
 }
 
 // applyOpenConnectivity applies the open-mode rules of setupForContainer to

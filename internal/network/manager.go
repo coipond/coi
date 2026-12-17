@@ -1003,30 +1003,36 @@ func (m *Manager) refreshAllowedIPs() (uint32, error) {
 	return m.resolver.GetMinTTL(), nil
 }
 
+// removeIptablesFallbackRules removes the iptables bridge rules this Manager
+// added, unless other coi containers are still running and need them.
+func (m *Manager) removeIptablesFallbackRules(containerName string) {
+	if m.iptablesBridgeName == "" {
+		return
+	}
+	// Check if other coi containers are still running before removing
+	output, err := container.IncusOutput("list", "--format=json")
+	hasOtherContainers := true // conservative default
+	if err == nil {
+		hasOtherContainers = otherContainersRunning(output, containerName)
+	}
+
+	if !hasOtherContainers {
+		if err := RemoveIptablesBridgeRules(m.iptablesBridgeName); err != nil {
+			m.logger.Errorf("Warning: failed to remove iptables bridge rules: %v", err)
+		} else {
+			m.logger.Printf("iptables fallback: removed FORWARD ACCEPT rules for bridge %s", m.iptablesBridgeName)
+		}
+	} else {
+		m.logger.Printf("iptables fallback: skipping rule removal, other containers still running")
+	}
+}
+
 // Teardown removes network isolation for a container
 func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 	// Stop background refresher if running (for allowlist mode)
 	m.stopRefresher()
 
-	// Clean up iptables bridge rules if we added them
-	if m.iptablesBridgeName != "" {
-		// Check if other coi containers are still running before removing
-		output, err := container.IncusOutput("list", "--format=json")
-		hasOtherContainers := true // conservative default
-		if err == nil {
-			hasOtherContainers = otherContainersRunning(output, containerName)
-		}
-
-		if !hasOtherContainers {
-			if err := RemoveIptablesBridgeRules(m.iptablesBridgeName); err != nil {
-				m.logger.Errorf("Warning: failed to remove iptables bridge rules: %v", err)
-			} else {
-				m.logger.Printf("iptables fallback: removed FORWARD ACCEPT rules for bridge %s", m.iptablesBridgeName)
-			}
-		} else {
-			m.logger.Printf("iptables fallback: skipping rule removal, other containers still running")
-		}
-	}
+	m.removeIptablesFallbackRules(containerName)
 
 	// For open mode, also clean up the rules applyOpenRules created
 	if m.config.Mode.IsOpen() {
