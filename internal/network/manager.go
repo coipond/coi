@@ -260,7 +260,7 @@ func policyDecision(cfg *config.NetworkConfig, metadataBlocked bool) policyaudit
 			reason = "none mode: no outbound network"
 		}
 	default:
-		// Open mode (or none) blocks no range and no host service, and
+		// Open mode (or no mode set) blocks no range and no host service, and
 		// metadata only when its nft rule went in.
 		n.AllowedPorts = nil
 		n.AllowLocalNetworkAccess = true

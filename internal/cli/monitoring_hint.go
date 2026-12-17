@@ -8,7 +8,7 @@ import (
 )
 
 // monitoringOffHint returns a one-line note (or "") that security monitoring
-// is off while the network mode is restricted or allowlist. Monitoring is
+// is off while the network mode is restricted, allowlist or none. Monitoring is
 // opt-in, so a user who chose an enforcing mode may believe a reverse shell or
 // exfiltration attempt would be caught. Not shown in open mode, where coi
 // makes no isolation claim.

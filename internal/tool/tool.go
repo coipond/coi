@@ -1118,11 +1118,11 @@ type SandboxContextJSON struct {
 // SandboxNetworkJSON carries the EFFECTIVE egress posture, matching what the .md
 // tells the agent. A field is populated only in the mode that actually enforces
 // it — allowed_ports in restricted/allowlist, dns_servers in restricted,
-// allowed_domains in allowlist — so an empty array means "not enforced" (e.g. in
+// allowed_domains in allowlist (none mode clears both lists) — so an empty array means "not enforced" (e.g. in
 // open mode all ports are reachable regardless of a configured allowed_ports).
 // This avoids a consumer misreading an inert config value as an installed cap.
 type SandboxNetworkJSON struct {
-	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | ""
+	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | none | ""
 	AllowedPorts   []int    `json:"allowed_ports"`
 	DNSServers     []string `json:"dns_servers"`
 	AllowedDomains []string `json:"allowed_domains"`
