@@ -88,6 +88,7 @@ type SetupOptions struct {
 	Slot                  int
 	MountConfig           *MountConfig              // Multi-mount support
 	UntrustedRefusals     []config.UntrustedRefusal // Settings refused from untrusted config, recorded in the audit log
+	UnapprovedDomains     []UnapprovedDomains       // allowed_domains lists of untrusted sources not approved, recorded in the audit log
 	CredentialConfig      *CredentialConfig         // Configured [[credentials]] entries (catalog + ad-hoc)
 	SessionsDir           string                    // e.g., ~/.coi/sessions-claude
 	CLIConfigPath         string                    // e.g., ~/.claude (host CLI config to copy credentials from)

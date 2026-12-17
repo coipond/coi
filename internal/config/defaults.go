@@ -103,6 +103,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 	network.AllowedDomains = cloneSlice(cfg.Network.AllowedDomains)
 	network.DNSServers = cloneSlice(cfg.Network.DNSServers)
 	network.AllowedPorts = cloneSlice(cfg.Network.AllowedPorts)
+	network.PendingDomains = mergePendingDomains(nil, cfg.Network.PendingDomains)
 	paths := cfg.Paths
 	incus := cfg.Incus
 	git := cfg.Git

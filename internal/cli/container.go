@@ -11,6 +11,7 @@ import (
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/policyaudit"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -151,6 +152,8 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	if err := a.applyDefaultProfileForOps(cmd); err != nil {
 		return err
 	}
+	unapprovedDomains := a.gateNetworkDomains()
+	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
 	netCfg := a.cfg.Network
 	if m := netCfg.Mode; m != "" && !m.IsOpen() {
 		if err := network.ApplyBootIsolation(name, m); err != nil {

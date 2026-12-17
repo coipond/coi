@@ -150,11 +150,10 @@ def test_restricted_refuses_host_listener(coi_binary, workspace_dir, cleanup_con
 
 def test_allowlist_refuses_host_listener(coi_binary, workspace_dir, cleanup_containers):
     """allowlist mode: the gateway listener is refused; DHCP still renews."""
-    name = _launch(
-        coi_binary,
-        workspace_dir,
-        '[network]\nmode = "allowlist"\nallowed_domains = ["1.1.1.1:443"]\n',
+    env = write_trusted_coi_config(
+        '[network]\nmode = "allowlist"\nallowed_domains = ["1.1.1.1:443"]\n'
     )
+    name = _launch(coi_binary, workspace_dir, env=env)
     gw = _gateway(coi_binary, name)
     port = _free_port(gw)
     with _listener(gw, port):
@@ -189,11 +188,10 @@ def test_allowlist_host_address_entry_opens_its_port(coi_binary, workspace_dir, 
     other = _free_port(gw)
     while other == allowed:
         other = _free_port(gw)
-    name = _launch(
-        coi_binary,
-        workspace_dir,
-        f'[network]\nmode = "allowlist"\nallowed_domains = ["{gw}:{allowed}"]\n',
+    env = write_trusted_coi_config(
+        f'[network]\nmode = "allowlist"\nallowed_domains = ["{gw}:{allowed}"]\n'
     )
+    name = _launch(coi_binary, workspace_dir, env=env)
     assert _gateway(coi_binary, name) == gw
     with _listener(gw, allowed), _listener(gw, other):
         assert _reaches(coi_binary, name, gw, allowed), f"{gw}:{allowed} is allowlisted"

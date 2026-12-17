@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+### Security
+
+- [Security] **A repo can no longer replace your network allowlist, switch it off or open a port on your host** — `.coi/config.toml` or a profile under `.coi/profiles/` could replace your `allowed_domains` with its own list, name an address and port of the host in it, or turn `allowlist` into `restricted` and reach every public host, all without a warning. Its `allowed_domains` is now ignored, with a warning, until you approve it with `coi trust`; its `mode = "restricted"` no longer applies over an allowlist, and its `refresh_interval_minutes` and `use_sudo` are ignored, as `allowed_ports` and `dns_servers` already were.
+
 ### Features
 
 - [Feature] **A tool declared in `tool.toml` can take a prompt with `coi run --prompt` and `coi tool spec --prompt-file`** — its `[prompt]` table says how: `stdin = true` sends the prompt file to the tool's stdin, and `args` are added to the command, with `{prompt_file}` set to the prompt file's path. `coi run --prompt` also needs `headless_args`, the arguments that make the tool run the prompt and exit. A declared tool without `[prompt]` works as before: `coi tool spec` returns the prompt file for the caller to deliver, and `coi run --prompt` refuses the tool.
 
 ### Breaking
 
+- [Breaking] **A repo's `allowed_domains` needs `coi trust`** — `coi trust` prints every entry, marks an address of this host, a private range and a range wider than a /16, and saves the approval; the approved list is added to yours, never replacing it. Adding, removing or changing an entry needs approval again, reordering does not. `coi untrust` revokes it, `coi trust --list` shows it, and `COI_TRUST_ALL=1` approves every repo's list. A list in the file `COI_CONFIG` points at, or in a profile of your own such as `hardened`, still replaces the repo's. Put `refresh_interval_minutes`, `use_sudo` and `mode = "restricted"` in `~/.coi/config.toml` or a profile under `~/.coi/profiles/`.
 - [Breaking] **A forensic copy of a persistent container is not persistent** — a forensic copy (`[monitoring] forensics_on_kill`) of a container marked persistent used to inherit `user.coi.persistent=true`, so `coi clean` kept it unless `--include-persistent`; the copy is now created with `user.coi.persistent=false`, so `coi clean` deletes it like any other stopped container (`[clean] stopped_older_than` still applies). The original container stays persistent.
 - [Breaking] **coi skips a project `.coi` that belongs to another user** — before, coi loaded `<cwd>/.coi/config.toml` and `<cwd>/.coi/profiles` whoever owned them (sanitized as untrusted), so running coi in a shared directory such as /tmp loaded another user's config. Now coi skips a `.coi` (directory, file or symlink) owned by neither the current user nor root and prints one warning naming its path and owner.
 - [Breaking] **A failed check for the `code` user stops `coi shell` and `coi run`** — when coi could not check whether the container has the `code` user (an Incus error, or `id` not working in the container), `coi shell` logged a warning and ran the session as root, and `coi run` skipped the UID/GID remap of a new container whose `code_uid` is not 1000. Both now stop with the error. In `coi shell`, an image without a `code` user still runs as root.

@@ -2,11 +2,16 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -15,9 +20,10 @@ var trustListFlag bool
 
 var trustCmd = &cobra.Command{
 	Use:   "trust",
-	Short: "Approve out-of-workspace mounts declared by a project .coi/config.toml",
-	Long: `Approve the out-of-workspace host mounts declared by the workspace's
-(untrusted) .coi/config.toml.
+	Short: "Approve the mounts, sockets and allowed_domains declared by a project .coi/config.toml",
+	Long: `Approve the out-of-workspace host mounts, forwarded sockets, credential and
+port entries, and the network allowed_domains declared by the workspace's
+(untrusted) .coi/config.toml or a profile under its .coi/profiles.
 
 A project .coi/config.toml is untrusted — it can be supplied by a cloned repo.
 Mounts it declares whose host path resolves outside the workspace are ignored at
@@ -29,7 +35,21 @@ The approval is pinned to a fingerprint of the approved mounts. If those mounts
 later change (host path, container path, or read-only flag), approval is required
 again. Changing unrelated settings (base image, network mode, ...) does not.
 
-For CI/automation, set ` + session.TrustEnvVar + `=1 to bypass the gate. A config
+allowed_domains from a project is not applied until you approve it here. An
+approved list is ADDED to your own allowed_domains (it never replaces them), and
+only in allowlist mode. coi prints every entry before it saves the approval and
+marks the literal ones that are an address of this host or in a private or
+link-local range (those open a port on your host or your LAN), and any range
+wider than a /16, with its number of addresses. A hostname is not
+marked, because where it points is not known from its text. The approval is
+pinned to the entries: adding, removing or changing one needs approval again;
+reordering does not. ` + "`coi untrust`" + ` revokes it. A project list is dropped,
+and not shown here, when a trusted source read after the project config sets
+allowed_domains itself: the file $COI_CONFIG points at, or a profile of yours
+(such as hardened) with its own allowed_domains.
+
+For CI/automation, set ` + session.TrustEnvVar + `=1 to bypass the gate; it also
+approves every project's allowed_domains, without showing them. A config
 referenced via $COI_CONFIG is trusted, so don't point $COI_CONFIG at an
 untrusted repo's own .coi/config.toml.`,
 	Args: usageArgs(cobra.NoArgs),
@@ -74,18 +94,76 @@ func (a *App) runTrust(_ *cobra.Command, _ []string) error {
 	}
 	pc := ParsePortConfig(a.cfg)
 
+	// Show every allowed_domains entry before anything is saved, and refuse a
+	// list the allowlist cannot take.
+	pending := a.cfg.Network.PendingDomains
+	if err := showPendingDomains(os.Stderr, pending); err != nil {
+		return err
+	}
+
 	sources, err := session.TrustSources(mc, sc, cc, pc, absWorkspace)
 	if err != nil {
 		return fmt.Errorf("failed to record trust: %w", err)
 	}
-	if len(sources) == 0 {
+	domainSources, err := session.TrustDomains(pending)
+	if err != nil {
+		return fmt.Errorf("failed to record trust: %w", err)
+	}
+	if len(sources) == 0 && len(domainSources) == 0 {
 		fmt.Fprintln(os.Stderr,
 			"Nothing to trust: no project-config mounts resolve outside the workspace, no sockets "+
-				"are forwarded, and no ad-hoc credential or port entries are configured.")
+				"are forwarded, no ad-hoc credential or port entries are configured, and no "+
+				"project allowed_domains is declared.")
 		return nil
 	}
 	for _, s := range sources {
 		fmt.Fprintf(os.Stderr, "Trusted out-of-workspace mounts, forwarded sockets, credential entries, and published ports from %s\n", s)
+	}
+	for _, s := range domainSources {
+		fmt.Fprintf(os.Stderr, "Trusted allowed_domains from %s\n", s)
+	}
+	return nil
+}
+
+// showPendingDomains prints every pending allowed_domains entry, %q-quoted
+// (a repo controls the text, so no raw escape sequence reaches the terminal),
+// marking the literal ones that open this host or a private range. It returns
+// an error, with nothing to save, for a list the allowlist rejects.
+func showPendingDomains(w io.Writer, pending []config.PendingDomains) error {
+	if err := session.CheckPendingDomains(pending); err != nil {
+		return fmt.Errorf("allowed_domains not trusted: %w", err)
+	}
+	hostnames := false
+	for _, p := range pending {
+		notes, err := network.DescribeAllowedEntries(p.Domains)
+		if err != nil {
+			return fmt.Errorf("allowed_domains not trusted: %w", err)
+		}
+		fmt.Fprintf(w, "allowed_domains from %q, added to yours once approved:\n", p.Source)
+		for _, n := range notes {
+			var marks []string
+			if n.HostAddress {
+				marks = append(marks, "an address of this host")
+			}
+			if n.Private {
+				marks = append(marks, "private range")
+			}
+			if n.LinkLocal {
+				marks = append(marks, "link-local range")
+			}
+			if n.WideAddresses > 0 {
+				marks = append(marks, fmt.Sprintf("wide range, %s addresses", groupDigits(n.WideAddresses)))
+			}
+			hostnames = hostnames || n.Hostname
+			if len(marks) > 0 {
+				fmt.Fprintf(w, "  %q  <- %s\n", n.Entry, strings.Join(marks, ", "))
+			} else {
+				fmt.Fprintf(w, "  %q\n", n.Entry)
+			}
+		}
+	}
+	if hostnames {
+		fmt.Fprintln(w, "Hostnames are not marked: where a name points is not known from its text.")
 	}
 	return nil
 }
@@ -95,23 +173,33 @@ func listTrusted() error {
 	if err != nil {
 		return err
 	}
-	if len(store) == 0 {
+	domains, err := session.ListTrustedDomains()
+	if err != nil {
+		return err
+	}
+	if len(store) == 0 && len(domains) == 0 {
 		fmt.Fprintln(os.Stderr, "No trusted project configs.")
 		return nil
 	}
-	paths := make([]string, 0, len(store))
-	for p := range store {
+	printTrusted(store, "")
+	printTrusted(domains, "  (allowed_domains)")
+	return nil
+}
+
+// printTrusted prints a trust table, one "fingerprint  path" line per source.
+func printTrusted(table map[string]string, suffix string) {
+	paths := make([]string, 0, len(table))
+	for p := range table {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		fp := store[p]
+		fp := table[p]
 		if len(fp) > 12 {
 			fp = fp[:12]
 		}
-		fmt.Printf("%s  %s\n", fp, p)
+		fmt.Printf("%s  %s%s\n", fp, p, suffix)
 	}
-	return nil
 }
 
 func (a *App) runUntrust(_ *cobra.Command, _ []string) error {
@@ -141,6 +229,11 @@ func (a *App) runUntrust(_ *cobra.Command, _ []string) error {
 	// credential entries.
 	pc := ParsePortConfig(a.cfg)
 	sources := session.UntrustedSourcePaths(mc, sc, cc, pc)
+	for _, p := range a.cfg.Network.PendingDomains {
+		if !slices.Contains(sources, p.Source) {
+			sources = append(sources, p.Source)
+		}
+	}
 	conventional := filepath.Join(absWorkspace, ".coi", "config.toml")
 	if abs, e := filepath.Abs(conventional); e == nil {
 		conventional = abs
@@ -166,4 +259,13 @@ func plural(n int) string {
 		return "y"
 	}
 	return "ies"
+}
+
+// groupDigits writes n with a comma between thousands.
+func groupDigits(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
