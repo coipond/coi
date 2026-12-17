@@ -212,8 +212,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// One combined trust gate over mounts + sockets + credentials + ports,
 			// so the per-source fingerprint matches what `coi trust` recorded.
 			pc := ParsePortConfig(a.cfg)
+			// The last config merge is done: add the approved allowed_domains of
+			// project sources before applyNetworkIsolation reads the list.
+			unapprovedDomains := a.gateNetworkDomains()
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
-				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), s.wasRestarted, stderrLogFn)
+				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
 			// Tool data (opencode's session DB/snapshots) persists on the host
 			// outside the workspace (#929). coi-generated, so added past the

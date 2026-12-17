@@ -398,7 +398,7 @@ func isAuthHelper(pid int) bool {
 	if err != nil {
 		return false
 	}
-	return !sudoEdits(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"))
+	return !sudoEdits(splitCmdline(cmdline))
 }
 
 // sudo's option tables (sudo_short_opts and sudo_long_opts in sudo 1.9's

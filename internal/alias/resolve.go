@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 )
@@ -172,9 +173,17 @@ func ResolveAliasForLaunch(arg string) (*ResolvedAlias, error) {
 	}, nil
 }
 
+// foreignProjectDir is the seam for the project .coi owner check; tests
+// replace it to fake a foreign owner.
+var foreignProjectDir = config.IsForeignProjectDir
+
 // loadProjectAlias reads only the [container] alias field from a project's
-// .coi/config.toml.  Returns "" if the file doesn't exist or has no alias.
+// .coi/config.toml.  Returns "" if the file doesn't exist, has no alias, or
+// the .coi belongs to another user.
 func loadProjectAlias(dir string) string {
+	if foreignProjectDir(filepath.Join(dir, ".coi")) {
+		return ""
+	}
 	var cfg struct {
 		Container struct {
 			Alias string `toml:"alias"`
