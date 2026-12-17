@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 // coi container start retries a start that fails with the address error and
@@ -24,5 +29,25 @@ func TestContainerStart_AddressRetry(t *testing.T) {
 	b, _ := os.ReadFile(logPath)
 	if n := strings.Count(string(b), "start coi-abc12345-9"); n != 2 {
 		t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+	}
+}
+
+// A start that never gets an address exits 6: the command's wrap must keep the
+// exhausted sentinel for the exit-code mapping. The seam stands in for the
+// real attempts — their waits are real seconds and the wait seam is
+// package-private to the session package.
+func TestContainerStart_AddressPoolExhausted(t *testing.T) {
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+	fakeIncusCases(t, "coi-abc12345-9", "config: {}\ndevices: {}\n", "STOPPED", "")
+	orig := startWithAddressRetry
+	startWithAddressRetry = func(context.Context, string, func(string) error, func(string)) error {
+		return fmt.Errorf("%w after 5 start attempts: %w", container.ErrAddressPoolExhausted,
+			errors.New(`Error: Failed to start device "eth0": No available IP could not be found`))
+	}
+	t.Cleanup(func() { startWithAddressRetry = orig })
+	var err error
+	captureOutput(t, &os.Stderr, func() { err = executeArgs(t, "container", "start", "coi-abc12345-9") })
+	if err == nil || ExitCodeFor(err) != 6 {
+		t.Fatalf("coi container start with an exhausted pool = %v, want exit code 6", err)
 	}
 }

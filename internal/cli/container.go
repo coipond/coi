@@ -70,6 +70,9 @@ var containerLaunchCmd = &cobra.Command{
 	},
 }
 
+// startWithAddressRetry is session.StartWithAddressRetry; tests replace it.
+var startWithAddressRetry = session.StartWithAddressRetry
+
 // containerStartCmd starts a stopped container
 var containerStartCmd = &cobra.Command{
 	Use:   "start <name>",
@@ -113,8 +116,8 @@ var containerStartCmd = &cobra.Command{
 		// isolation fallback is deliberately not used: this command runs against
 		// an arbitrary container, and it must not unset security.idmap.isolated
 		// on someone's container as a side effect of a failed start.
-		if err := session.StartWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
-			return fmt.Errorf("failed to start container: %v", err)
+		if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
+			return fmt.Errorf("failed to start container: %w", err)
 		}
 
 		// A stop removes the container's firewall rules (they are keyed by an IP

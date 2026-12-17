@@ -48,6 +48,18 @@ func TestExitCodeFor_ExitCodeErrorBeatsSentinel(t *testing.T) {
 	}
 }
 
+// Pool exhaustion exits its own code (6) through the wrapping the start paths
+// really produce: StartWithAddressRetry joins the sentinel to the last start
+// error, and the start phase wraps that as "failed to start container: %w".
+func TestExitCodeFor_AddressPoolExhausted(t *testing.T) {
+	startErr := errors.New(`Error: Failed to start device "eth0": No available IP could not be found`)
+	err := fmt.Errorf("failed to start container: %w",
+		fmt.Errorf("%w after 5 start attempts: %w", container.ErrAddressPoolExhausted, startErr))
+	if got := ExitCodeFor(err); got != 6 {
+		t.Errorf("ExitCodeFor(%v) = %d, want 6", err, got)
+	}
+}
+
 func TestCommandArgsErrorsExitUsage(t *testing.T) {
 	cases := [][]string{
 		{"attach", "a", "b"},
