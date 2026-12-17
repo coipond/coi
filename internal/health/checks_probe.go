@@ -113,28 +113,46 @@ func probeGatewayFailure(gatewayIP string, err error) (HealthCheck, bool) {
 // container.
 var ensureOpenConnectivity = network.EnsureOpenConnectivity
 
-// applyProbeFirewall opens the probe's network path and maps the Manager's
-// warning lines to a container_connectivity warning: with firewall rules
-// missing the connectivity verdict would test through a broken path, so the
-// probe reports the problem instead. The returned cleanup is never nil.
-func applyProbeFirewall(containerName string) (cleanup func(), warn *HealthCheck) {
+// applyProbeFirewall opens the probe's network path. A failure that left the
+// path closed (no forward rule added) makes the connectivity verdict
+// meaningless: the probe reports it instead of testing through a broken
+// path. Warnings that left the path open (hairpin block, base rules) come
+// back as notes for the final result. The returned cleanup is never nil.
+func applyProbeFirewall(containerName string) (cleanup func(), fail *HealthCheck, notes []string) {
 	var warns []string
-	log := logger.NewFunc(func(string) {}, func(s string) { warns = append(warns, s) })
-	cleanup = ensureOpenConnectivity(containerName, log)
-	if len(warns) > 0 {
-		warn = &HealthCheck{
+	collect := func(s string) {
+		s = strings.TrimPrefix(s, "Warning: ")
+		warns = append(warns, strings.ReplaceAll(s, "\n", " "))
+	}
+	log := logger.NewFunc(func(string) {}, collect)
+	cleanup, pathOpen := ensureOpenConnectivity(containerName, log)
+	if !pathOpen {
+		fail = &HealthCheck{
 			Name:    "container_connectivity",
 			Status:  StatusWarning,
 			Message: "Failed to apply firewall rules: " + strings.Join(warns, "; "),
 		}
+		return cleanup, fail, nil
 	}
-	return cleanup, warn
+	return cleanup, nil, warns
+}
+
+// appendNotes adds the firewall notes that did not stop the probe to the
+// result it reports, so a warning about the path shows up next to what the
+// tests found.
+func appendNotes(result HealthCheck, notes []string) HealthCheck {
+	for _, n := range notes {
+		result.Message += "; " + n
+	}
+	return result
 }
 
 // CheckContainerConnectivity launches a throwaway container from imageName
 // (default coi-default) under the given hardening policy and verifies it gets
-// a DHCP address and can resolve DNS and reach HTTPS endpoints.
-func CheckContainerConnectivity(imageName string, policy container.HardeningPolicy) HealthCheck {
+// a DHCP address and can resolve DNS and reach HTTPS endpoints. A firewall
+// problem that left the probe's path closed is the result on its own; one that
+// left it open is appended to whatever the tests found.
+func CheckContainerConnectivity(imageName string, policy container.HardeningPolicy) (result HealthCheck) {
 	// Skip if no image available
 	if imageName == "" {
 		imageName = "coi-default"
@@ -199,11 +217,14 @@ func CheckContainerConnectivity(imageName string, policy container.HardeningPoli
 
 	// Apply firewall rules to allow container traffic
 	// (FORWARD chain policy may be DROP with Docker)
-	cleanup, warn := applyProbeFirewall(containerName)
+	cleanup, fail, notes := applyProbeFirewall(containerName)
 	defer cleanup()
-	if warn != nil {
-		return *warn
+	if fail != nil {
+		return *fail
 	}
+	defer func() {
+		result = appendNotes(result, notes)
+	}()
 
 	// Give networking additional time to fully stabilize after DHCP
 	time.Sleep(3 * time.Second)

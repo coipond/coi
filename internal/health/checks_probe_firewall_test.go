@@ -7,42 +7,122 @@ import (
 	"github.com/coipond/coi/internal/logger"
 )
 
-// A warning line from the connectivity entry point becomes the probe's
-// firewall warning, and the returned cleanup still runs.
-func TestApplyProbeFirewall_WarningAndCleanup(t *testing.T) {
+// applyProbeFirewall splits the entry point's warnings. One that left the path
+// closed (no forward rule added) aborts the probe: testing DNS and HTTPS
+// through a closed path would report the container, not the firewall. A
+// warning that left the path open (hairpin block, base rules) comes back as a
+// note — the old code ran the tests and reported the warning with the outcome.
+func TestApplyProbeFirewall_ClassifiesWarnings(t *testing.T) {
 	orig := ensureOpenConnectivity
 	t.Cleanup(func() { ensureOpenConnectivity = orig })
-	var cleaned bool
-	ensureOpenConnectivity = func(_ string, log *logger.SessionLogger) func() {
-		log.Errorf("Warning: could not add open mode rules: boom")
-		return func() { cleaned = true }
+	tests := []struct {
+		name     string
+		warns    []string
+		pathOpen bool
+		wantFail bool
+		wantMsg  string
+	}{
+		{
+			name:     "no problems",
+			pathOpen: true,
+		},
+		{
+			name:     "no forward rule added",
+			warns:    []string{"Warning: could not add open mode rules: nft failed\non retry"},
+			wantFail: true,
+			wantMsg:  "Failed to apply firewall rules: could not add open mode rules: nft failed on retry",
+		},
+		{
+			name:     "hairpin block failed",
+			warns:    []string{"Warning: failed to install the hairpin block for 10.0.0.5: sudo failed"},
+			pathOpen: true,
+			wantMsg:  "failed to install the hairpin block for 10.0.0.5: sudo failed",
+		},
+		{
+			name:     "base rules failed",
+			warns:    []string{"Warning: could not ensure the nft base rules: permission denied"},
+			pathOpen: true,
+			wantMsg:  "could not ensure the nft base rules: permission denied",
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cleaned bool
+			ensureOpenConnectivity = func(_ string, log *logger.SessionLogger) (func(), bool) {
+				for _, w := range tt.warns {
+					log.Errorf("%s", w)
+				}
+				return func() { cleaned = true }, tt.pathOpen
+			}
 
-	cleanup, warn := applyProbeFirewall("probe")
-	if warn == nil {
-		t.Fatal("want a firewall warning")
-	}
-	if warn.Name != "container_connectivity" || warn.Status != StatusWarning {
-		t.Errorf("got %+v", *warn)
-	}
-	if !strings.HasPrefix(warn.Message, "Failed to apply firewall rules: ") || !strings.Contains(warn.Message, "boom") {
-		t.Errorf("message = %q", warn.Message)
-	}
-	cleanup()
-	if !cleaned {
-		t.Error("cleanup must run even when a warning was raised")
+			cleanup, fail, notes := applyProbeFirewall("probe")
+			if cleanup == nil {
+				t.Fatal("cleanup must never be nil")
+			}
+			cleanup()
+			if !cleaned {
+				t.Error("cleanup must run on every path")
+			}
+			if tt.wantFail {
+				if fail == nil {
+					t.Fatalf("a closed path must abort the probe, got notes %v", notes)
+				}
+				if fail.Name != "container_connectivity" || fail.Status != StatusWarning {
+					t.Errorf("fail = %s/%s, want container_connectivity/warning", fail.Name, fail.Status)
+				}
+				if fail.Message != tt.wantMsg {
+					t.Errorf("message = %q, want %q", fail.Message, tt.wantMsg)
+				}
+				return
+			}
+			if fail != nil {
+				t.Fatalf("an open path must not abort the probe, got %q", fail.Message)
+			}
+			if got := strings.Join(notes, "; "); got != tt.wantMsg {
+				t.Errorf("notes = %q, want %q", got, tt.wantMsg)
+			}
+		})
 	}
 }
 
-// No warning lines: the probe proceeds without a warning.
-func TestApplyProbeFirewall_Clean(t *testing.T) {
+// A warning that did not stop the probe is appended to whatever the tests
+// found, so coi health shows both.
+func TestAppendNotes(t *testing.T) {
+	base := HealthCheck{
+		Name: "container_connectivity", Status: StatusOK,
+		Message: "Container connectivity working",
+	}
+	got := appendNotes(base, []string{
+		"failed to install the hairpin block for 10.0.0.5: sudo failed",
+		"could not ensure the nft base rules: permission denied",
+	}).Message
+	want := "Container connectivity working; failed to install the hairpin block for 10.0.0.5: sudo failed; " +
+		"could not ensure the nft base rules: permission denied"
+	if got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if m := appendNotes(base, nil).Message; m != "Container connectivity working" {
+		t.Errorf("no notes must leave the message alone, got %q", m)
+	}
+}
+
+// coi health prints the message on one line: the doubled "Warning: " prefix the
+// Manager adds is dropped and newlines inside a command's output are flattened.
+func TestApplyProbeFirewall_CleansWarningText(t *testing.T) {
 	orig := ensureOpenConnectivity
 	t.Cleanup(func() { ensureOpenConnectivity = orig })
-	ensureOpenConnectivity = func(string, *logger.SessionLogger) func() { return func() {} }
-
-	cleanup, warn := applyProbeFirewall("probe")
-	if warn != nil {
-		t.Errorf("warn = %+v, want none", *warn)
+	ensureOpenConnectivity = func(_ string, log *logger.SessionLogger) (func(), bool) {
+		log.Errorf("Warning: could not add open mode rules: nft failed\nsecond line")
+		return func() {}, false
 	}
-	cleanup()
+	_, fail, _ := applyProbeFirewall("probe")
+	if fail == nil {
+		t.Fatal("a closed path must produce a failing check")
+	}
+	if strings.Contains(fail.Message, "Warning: ") {
+		t.Errorf("message doubles the prefix: %q", fail.Message)
+	}
+	if strings.Contains(fail.Message, "\n") {
+		t.Errorf("message keeps a raw newline: %q", fail.Message)
+	}
 }

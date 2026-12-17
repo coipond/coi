@@ -178,11 +178,17 @@ func (b *Builder) launchBuildContainer() error {
 	time.Sleep(3 * time.Second)
 
 	// Needed when the FORWARD chain policy is DROP (common with Docker).
-	b.networkCleanup = network.EnsureOpenConnectivity(b.mgr.ContainerName,
+	cleanup, _ := ensureOpenConnectivity(b.mgr.ContainerName,
 		logger.NewFunc(b.opts.Logger, b.opts.Logger))
+	b.networkCleanup = cleanup
 
 	return nil
 }
+
+// ensureOpenConnectivity opens a container's open-mode network path.
+// Indirected so a unit test can assert the launch call site without nft or
+// iptables on the host.
+var ensureOpenConnectivity = network.EnsureOpenConnectivity
 
 // ensureContainerNetworking injects a static netplan DHCP config when the
 // container has no IPv4 address after 10 seconds. Canonical Ubuntu cloud images

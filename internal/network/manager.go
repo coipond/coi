@@ -149,7 +149,7 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 		} else {
 			m.logger.Println("Network mode: open (no restrictions)")
 		}
-		nftUsable, err := m.applyOpenConnectivity(containerName)
+		nftUsable, _, err := m.applyOpenConnectivity(containerName)
 		if err != nil {
 			return err
 		}
