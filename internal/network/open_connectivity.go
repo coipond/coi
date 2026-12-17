@@ -25,15 +25,19 @@ func EnsureOpenConnectivity(containerName string, log *logger.SessionLogger) (cl
 	// BlockMetadataEndpoint is nil, so applyOpenConnectivity has no error
 	// path here: every failure is logged as a warning and tolerated.
 	nftUsable, _ := m.applyOpenConnectivity(containerName)
-	return func() {
-		if !nftUsable {
-			// No nft state exists to remove and the container may already be
-			// gone: Teardown's IP lookup would poll for its lease for 30 s.
-			m.removeIptablesFallbackRules(containerName)
-			return
-		}
-		_ = m.Teardown(context.Background(), containerName)
+	return func() { m.teardownOpenContainer(containerName, nftUsable) }
+}
+
+// teardownOpenContainer removes what applyOpenConnectivity added. Without
+// usable nft or a cached IP no rule was added — the rules need the IP — and
+// the container may already be gone: Teardown's lease lookup would then poll
+// for 30 s before giving up.
+func (m *Manager) teardownOpenContainer(containerName string, nftUsable bool) {
+	if !nftUsable || m.containerIP == "" {
+		m.removeIptablesFallbackRules(containerName)
+		return
 	}
+	_ = m.Teardown(context.Background(), containerName)
 }
 
 // applyOpenConnectivity applies the open-mode rules of setupForContainer to

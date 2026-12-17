@@ -119,6 +119,21 @@ func TestTeardown_RemovesIptablesFallbackRules(t *testing.T) {
 	}
 }
 
+// With nft usable but no IP from setup, cleanup must not look the container
+// up again: no rule was added without an IP, and the container may be gone —
+// the lease poll would run to its 30 s deadline.
+func TestTeardownOpenContainer_NoIPSkipsLeaseLookup(t *testing.T) {
+	fakeForwardHost(t, nftIptables, `"nft list tables") exit 0 ;;`)
+	incusLog := containerNetIncus(t, "oc-noip", "coinet1")
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen}, logger.NewDiscard())
+
+	m.teardownOpenContainer("oc-noip", true)
+
+	if b, _ := os.ReadFile(incusLog); strings.Contains(string(b), "query") {
+		t.Errorf("cleanup must not look the container up again:\n%s", b)
+	}
+}
+
 // The entry point installs the hairpin block and its cleanup removes it.
 func TestEnsureOpenConnectivity_InstallsAndRemovesHairpinBlock(t *testing.T) {
 	if !hostInterfaceExists("lo") {
