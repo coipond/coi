@@ -601,11 +601,18 @@ func TestResolveAliasForLaunch_CWDFallback_ForeignProjectDirSkipped(t *testing.T
 	}
 	t.Chdir(workspace)
 	old := foreignProjectDir
-	foreignProjectDir = func(string) bool { return true }
+	var checked string
+	foreignProjectDir = func(dir string) bool {
+		checked = dir
+		return true
+	}
 	t.Cleanup(func() { foreignProjectDir = old })
 
 	if _, err := ResolveAliasForLaunch("foreignalias"); err == nil {
 		t.Error("alias resolved from another user's .coi, want not found")
+	}
+	if checked != filepath.Join(workspace, ".coi") {
+		t.Errorf("owner check ran on %q, want %q", checked, filepath.Join(workspace, ".coi"))
 	}
 	reg, err := LoadFrom(filepath.Join(tmpHome, ".coi", "aliases.json"))
 	if err != nil {

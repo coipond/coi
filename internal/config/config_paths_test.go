@@ -638,3 +638,49 @@ func TestLoadCOIConfigOtherFileSkipsForeignProjectConfig(t *testing.T) {
 		t.Errorf("stderr = %q, want no warning", out)
 	}
 }
+
+// IsForeignProjectDir reports the owner check for callers outside the
+// package: false for the current user's .coi, true for another user's.
+func TestIsForeignProjectDir(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	coiDir := filepath.Join(t.TempDir(), ".coi")
+	if err := os.MkdirAll(coiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if IsForeignProjectDir(coiDir) {
+		t.Error("the current user's .coi reported foreign")
+	}
+	fakeCurrentUID(t)
+	if !IsForeignProjectDir(coiDir) {
+		t.Error("another user's .coi not reported foreign")
+	}
+}
+
+// $COI_CONFIG outside the foreign .coi does not suppress the warning: the
+// skip is still reported once.
+func TestLoadCOIConfigOutsideForeignProjectDirStillWarns(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	named := filepath.Join(t.TempDir(), "my.toml")
+	if err := os.WriteFile(named, []byte("# user config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", named)
+	uid := fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
