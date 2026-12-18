@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/coipond/coi/internal/limits"
@@ -635,14 +636,23 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
 //   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
-//     nft.dns_query_threshold: raised over the effective value;
-//   - process_spawn_rate_threshold: disabled or raised;
-//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered;
-//   - audit_log_retention_days: shortened (0 = keep everything is strictest);
+//     nft.dns_query_threshold: raised over the effective value, or negative
+//     (a negative poll interval panics the monitor's ticker, a negative
+//     threshold switches a detector off);
+//   - process_spawn_rate_threshold: disabled, raised, or negative;
+//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
+//     negative;
+//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
+//     a negative value prunes nothing, like 0, and is kept);
 //   - nft.lima_host: any value, it points the nft monitor at a host of the
 //     project's choice;
 //   - limits.runtime.max_duration: longer than the effective one ("" =
 //     unlimited, so any set value tightens it);
+//   - limits.runtime.auto_stop: false over an effective true — the session
+//     limit only stops the container when auto_stop is on;
+//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
+//     longer than the effective wait or cap (unset = 0 and 15m), which
+//     would delay the session-limit stop;
 //   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
 //     loads its rule databases from them, so they are trusted-scope only.
 //
@@ -711,12 +721,11 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	dropLowered("monitoring.rejected_burst_window_sec", &m.RejectedBurstWindowSec, cur.RejectedBurstWindowSec)
 	dropLowered("monitoring.nft.rate_limit_per_second", &m.NFT.RateLimitPerSecond, cur.NFT.RateLimitPerSecond)
 
-	if p := m.ProcessSpawnRateThreshold; p != nil && cur.ProcessSpawnRateThreshold != nil {
-		c := *cur.ProcessSpawnRateThreshold
-		if (*p == 0 && c != 0) || (*p > 0 && c > 0 && *p > c) {
-			refuse("monitoring.process_spawn_rate_threshold", "it would weaken fork-bomb rate detection")
-			m.ProcessSpawnRateThreshold = nil
-		}
+	if p := m.ProcessSpawnRateThreshold; p != nil && (*p < 0 || (cur.ProcessSpawnRateThreshold != nil &&
+		((*p == 0 && *cur.ProcessSpawnRateThreshold != 0) ||
+			(*p > 0 && *cur.ProcessSpawnRateThreshold > 0 && *p > *cur.ProcessSpawnRateThreshold)))) {
+		refuse("monitoring.process_spawn_rate_threshold", "it would weaken fork-bomb rate detection")
+		m.ProcessSpawnRateThreshold = nil
 	}
 
 	if p := m.AuditLogRetentionDays; p != nil && *p > 0 {
@@ -739,6 +748,41 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 			}
 		}
 	}
+
+	// The session limit only stops the container when auto_stop is on, and
+	// an unset auto_stop is true (see the run timeout monitor).
+	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
+		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
+		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
+		fileCfg.Limits.Runtime.AutoStop = nil
+	}
+	// stop_idle_wait delays the max_duration stop until the session was idle
+	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
+	// value on either holds the stop longer than the user's config allows.
+	// Unparsable durations are left in place: session setup refuses them.
+	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
+		if *v == "" {
+			return
+		}
+		want, err := time.ParseDuration(*v)
+		if err != nil {
+			return
+		}
+		over := def
+		if under != "" {
+			if d, err := time.ParseDuration(under); err == nil {
+				over = d
+			}
+		}
+		if want > over {
+			refuse(setting+"="+*v, why)
+			*v = ""
+		}
+	}
+	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
+		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
+		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
 
 	if fileCfg.Detection.GTFOBinsDir != "" {
 		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
@@ -765,17 +809,20 @@ func oneLinerRank(mode string) int {
 }
 
 // raisedWeaker reports whether a project config's numeric monitoring value
-// delays an alert over the effective one. A 0 on either side is "unset":
-// merging never applies a project 0 over a set value.
+// delays an alert over the effective one. A negative value is invalid and
+// always weakens: it switches a detector off or panics the poll ticker.
+// A 0 on either side is "unset": merging never applies a project 0 over a
+// set value.
 func raisedWeaker[T int | float64](project, effective T) bool {
-	return effective != 0 && project > effective
+	return project < 0 || (effective != 0 && project > effective)
 }
 
 // loweredWeaker reports whether a project config's numeric monitoring value
 // shrinks what monitoring records: a burst window too short to catch a slow
-// scan, or a log rate that drops entries. A 0 on either side is "unset".
+// scan, or a log rate that drops entries. A negative value is invalid and
+// always weakens. A 0 on either side is "unset".
 func loweredWeaker(project, effective int) bool {
-	return project != 0 && effective != 0 && project < effective
+	return project < 0 || (project != 0 && effective != 0 && project < effective)
 }
 
 // sanitizeUntrustedDefaultProfile strips `[defaults] profile` from an untrusted

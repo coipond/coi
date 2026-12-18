@@ -461,3 +461,168 @@ func TestSanitizeUntrustedMonitoring_MaxDurationBasics(t *testing.T) {
 		t.Error("an unparsable max_duration is left for setup to refuse")
 	}
 }
+
+// A negative threshold is invalid and always weakens: it switches a detector
+// off (process count, spawn rate, burst, DNS flood, log rate) or panics the
+// monitor's poll ticker. Project configs get no schema check, so the
+// sanitizer drops every negative monitoring value.
+func TestSanitizeUntrustedMonitoring_DropsNegativeValues(t *testing.T) {
+	tr := true
+	ip := func(i int) *int { return &i }
+	cur := &Config{}
+	cur.Monitoring = MonitoringConfig{
+		Enabled: &tr, PollIntervalSec: 2, FileReadThresholdMB: 50,
+		FileReadRateMBPerSec: 10, ProcessCountThreshold: 500,
+		RejectedBurstThreshold: 5, RejectedBurstWindowSec: 60,
+		ProcessSpawnRateThreshold: ip(50),
+		NFT:                       NFTMonitoringConfig{Enabled: &tr, RateLimitPerSecond: 100, DNSQueryThreshold: 100},
+	}
+	fileCfg := &Config{}
+	fileCfg.Monitoring = MonitoringConfig{
+		PollIntervalSec: -1, FileReadThresholdMB: -1, FileReadRateMBPerSec: -1,
+		ProcessCountThreshold: -1, RejectedBurstThreshold: -1,
+		RejectedBurstWindowSec: -1, ProcessSpawnRateThreshold: ip(-1),
+		NFT: NFTMonitoringConfig{RateLimitPerSecond: -1, DNSQueryThreshold: -1},
+	}
+
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+	m := fileCfg.Monitoring
+	if m.PollIntervalSec != 0 || m.FileReadThresholdMB != 0 || m.FileReadRateMBPerSec != 0 ||
+		m.ProcessCountThreshold != 0 || m.RejectedBurstThreshold != 0 ||
+		m.RejectedBurstWindowSec != 0 || m.NFT.RateLimitPerSecond != 0 ||
+		m.NFT.DNSQueryThreshold != 0 || m.ProcessSpawnRateThreshold != nil {
+		t.Errorf("negative monitoring values must be dropped: %+v", m)
+	}
+	for _, setting := range []string{
+		"monitoring.poll_interval_sec", "monitoring.file_read_threshold_mb",
+		"monitoring.file_read_rate_mb_per_sec", "monitoring.process_count_threshold",
+		"monitoring.rejected_burst_threshold", "monitoring.rejected_burst_window_sec",
+		"monitoring.process_spawn_rate_threshold", "monitoring.nft.rate_limit_per_second",
+		"monitoring.nft.dns_query_threshold",
+	} {
+		wantRefusal(t, cur, setting)
+	}
+
+	// The same over an unset effective value: a negative is invalid, not
+	// "unset", and must not survive to the monitor.
+	fileCfg = &Config{}
+	fileCfg.Monitoring = MonitoringConfig{
+		PollIntervalSec: -1, ProcessCountThreshold: -1,
+		RejectedBurstWindowSec: -1, NFT: NFTMonitoringConfig{RateLimitPerSecond: -1},
+	}
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: &Config{}})
+	m = fileCfg.Monitoring
+	if m.PollIntervalSec != 0 || m.ProcessCountThreshold != 0 ||
+		m.RejectedBurstWindowSec != 0 || m.NFT.RateLimitPerSecond != 0 {
+		t.Errorf("negative values over unset effective values must be dropped: %+v", m)
+	}
+}
+
+// auto_stop = false over an effective true switches the session limit from
+// stopping the container to only logging; an unset auto_stop is true. A
+// longer stop_idle_wait or stop_idle_max_wait (unset = 0 and 15m) holds the
+// stop longer. All three are dropped.
+func TestSanitizeUntrustedMonitoring_DropsSessionLimitSwitches(t *testing.T) {
+	fa := false
+	cur := &Config{}
+	cur.Limits.Runtime.MaxDuration = "2h"
+	fileCfg := &Config{}
+	fileCfg.Limits.Runtime.AutoStop = &fa
+	fileCfg.Limits.Runtime.StopIdleWait = "999h"
+	fileCfg.Limits.Runtime.StopIdleMaxWait = "999h"
+
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+	r := fileCfg.Limits.Runtime
+	if r.AutoStop != nil {
+		t.Errorf("auto_stop = false over the effective true must be dropped, got %v", *r.AutoStop)
+	}
+	if r.StopIdleWait != "" || r.StopIdleMaxWait != "" {
+		t.Errorf("lengthened stop idle waits must be dropped: %q / %q", r.StopIdleWait, r.StopIdleMaxWait)
+	}
+	wantRefusal(t, cur, "limits.runtime.auto_stop")
+	wantRefusal(t, cur, "limits.runtime.stop_idle_wait=999h")
+	wantRefusal(t, cur, "limits.runtime.stop_idle_max_wait=999h")
+
+	// An unset stop_idle_max_wait means the 15m default: a shorter project
+	// cap is a tightening and survives.
+	fileCfg = &Config{}
+	fileCfg.Limits.Runtime.StopIdleMaxWait = "10m"
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: &Config{}})
+	if fileCfg.Limits.Runtime.StopIdleMaxWait != "10m" {
+		t.Error("stop_idle_max_wait=10m under the unset 15m default must survive")
+	}
+
+	// An explicit false stays false: the user switched the stop off, the
+	// project cannot weaken it further, and shorter waits only tighten.
+	tr := true
+	cur = &Config{}
+	cur.Limits.Runtime.AutoStop = &fa
+	cur.Limits.Runtime.StopIdleWait = "30s"
+	cur.Limits.Runtime.StopIdleMaxWait = "15m"
+	fileCfg = &Config{}
+	fileCfg.Limits.Runtime.AutoStop = &fa
+	fileCfg.Limits.Runtime.StopIdleWait = "10s"
+	fileCfg.Limits.Runtime.StopIdleMaxWait = "5m"
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Limits.Runtime.AutoStop == nil || *fileCfg.Limits.Runtime.AutoStop {
+		t.Error("auto_stop = false over an effective false must survive")
+	}
+	if fileCfg.Limits.Runtime.StopIdleWait != "10s" || fileCfg.Limits.Runtime.StopIdleMaxWait != "5m" {
+		t.Error("shorter stop idle waits must survive")
+	}
+
+	// auto_stop = true always tightens, whatever the effective value.
+	fileCfg = &Config{}
+	fileCfg.Limits.Runtime.AutoStop = &tr
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Limits.Runtime.AutoStop == nil || !*fileCfg.Limits.Runtime.AutoStop {
+		t.Error("auto_stop = true must survive")
+	}
+	cur = &Config{}
+	cur.Limits.Runtime.AutoStop = &tr
+	fileCfg = &Config{}
+	fileCfg.Limits.Runtime.AutoStop = &tr
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Limits.Runtime.AutoStop == nil || !*fileCfg.Limits.Runtime.AutoStop {
+		t.Error("auto_stop = true over an effective true must survive")
+	}
+}
+
+// Three sanitizer boundaries with no other coverage: a positive retention
+// over an unset one (unset keeps everything), a raised fork-bomb rate
+// threshold, and "warn" ranked below the effective "critical".
+func TestSanitizeUntrustedMonitoring_DropsUncoveredBoundaries(t *testing.T) {
+	ip := func(i int) *int { return &i }
+	sp := func(s string) *string { return &s }
+
+	cur := &Config{}
+	fileCfg := &Config{}
+	fileCfg.Monitoring.AuditLogRetentionDays = ip(7)
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Monitoring.AuditLogRetentionDays != nil {
+		t.Error("a positive retention over the keep-everything default must be dropped")
+	}
+	wantRefusal(t, cur, "monitoring.audit_log_retention_days")
+
+	cur = &Config{}
+	cur.Monitoring.ProcessSpawnRateThreshold = ip(50)
+	fileCfg = &Config{}
+	fileCfg.Monitoring.ProcessSpawnRateThreshold = ip(500)
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Monitoring.ProcessSpawnRateThreshold != nil {
+		t.Error("a raised spawn-rate threshold must be dropped")
+	}
+	wantRefusal(t, cur, "monitoring.process_spawn_rate_threshold")
+
+	cur = &Config{}
+	cur.Monitoring.ReverseShellOneLiners = sp("critical")
+	fileCfg = &Config{}
+	fileCfg.Monitoring.ReverseShellOneLiners = sp("warn")
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Monitoring.ReverseShellOneLiners != nil {
+		t.Error("warn over the effective critical must be dropped")
+	}
+	wantRefusal(t, cur, "monitoring.reverse_shell_one_liners=warn")
+}

@@ -308,7 +308,7 @@ func TestReapplyProfileOverWorkspace_KeepsHardenedMonitoring(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workspace, ".coi"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	project := "[monitoring]\nenabled = false\nauto_kill_on_critical = false\n[monitoring.nft]\nenabled = false\n[limits.runtime]\nmax_duration = \"2h\"\n"
+	project := "[monitoring]\nenabled = false\nauto_kill_on_critical = false\n[monitoring.nft]\nenabled = false\n[limits.runtime]\nmax_duration = \"2h\"\nauto_stop = false\nstop_idle_max_wait = \"999h\"\n"
 	if err := os.WriteFile(filepath.Join(workspace, ".coi", "config.toml"), []byte(project), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -323,6 +323,14 @@ func TestReapplyProfileOverWorkspace_KeepsHardenedMonitoring(t *testing.T) {
 	}
 	if cfg.Limits.Runtime.MaxDuration != "4h" {
 		t.Errorf("max_duration = %q, want the profile's 4h", cfg.Limits.Runtime.MaxDuration)
+	}
+	// hardened sets only max_duration: the sanitizer must be what keeps the
+	// session-limit stop on, as the profile re-apply restores no auto_stop.
+	if !BoolVal(cfg.Limits.Runtime.AutoStop) {
+		t.Error("project auto_stop=false must not switch off the session-limit stop under --profile hardened")
+	}
+	if cfg.Limits.Runtime.StopIdleMaxWait == "999h" {
+		t.Error("project stop_idle_max_wait=999h must not hold the session-limit stop under --profile hardened")
 	}
 	if err := cfg.ReapplyProfileOverWorkspace("missing"); err == nil {
 		t.Error("ReapplyProfileOverWorkspace(missing): want an error")
