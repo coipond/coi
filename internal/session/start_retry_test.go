@@ -145,8 +145,8 @@ func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
 // The retry holds the target's cleanup lock across its start whatever the
 // name: the sweep only handles slot names, but Cleanup can be pointed at any
 // name (coi shell --container X, coi container start X) and waits for this
-// lock, so a concurrent Cleanup must never save and delete the container
-// between attempts.
+// lock — up to cleanupLockTimeout, then it proceeds without it — so a
+// concurrent Cleanup does not save and delete the container between attempts.
 func TestStartWithAddressRetry_HoldsCleanupLockForAnyName(t *testing.T) {
 	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
