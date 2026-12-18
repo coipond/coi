@@ -10,15 +10,12 @@ import (
 	"time"
 )
 
-// useTempLaunchLocks redirects the launch and cleanup lock dir at a temp dir
-// for one test, returning it.
-func useTempLaunchLocks(t *testing.T) string {
+func useTempLaunchLocks(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	prevDir, prevTimeout := launchLocksDir, launchLockTimeout
 	launchLocksDir = func() (string, error) { return dir, nil }
 	t.Cleanup(func() { launchLocksDir, launchLockTimeout = prevDir, prevTimeout })
-	return dir
 }
 
 // A second launch of the same workspace waits until the first releases.

@@ -142,36 +142,33 @@ func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
 	}
 }
 
-// The cleanup lock is taken only for slot-named containers: the sweep and
-// Cleanup handle no other name, and a lock file for another name is never
-// removed.
-func TestStartWithAddressRetry_CleanupLockOnlyForSlotNames(t *testing.T) {
-	dir := useTempLaunchLocks(t)
+// The retry holds the target's cleanup lock across its start whatever the
+// name: the sweep only handles slot names, but Cleanup can be pointed at any
+// name (coi shell --container X, coi container start X) and waits for this
+// lock, so a concurrent Cleanup must never save and delete the container
+// between attempts.
+func TestStartWithAddressRetry_HoldsCleanupLockForAnyName(t *testing.T) {
+	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 
-	slotLocked := false
-	if err := StartWithAddressRetry(context.Background(), "coi-aaaaaaaa-1", func(string) error {
-		_, statErr := os.Stat(filepath.Join(dir, "coi-aaaaaaaa-1.cleanup.lock"))
-		slotLocked = statErr == nil
-		return nil
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !slotLocked {
-		t.Error("a slot-named target must hold its cleanup lock during the start")
-	}
-
-	otherLocked := false
-	if err := StartWithAddressRetry(context.Background(), "zz-eph1", func(string) error {
-		_, statErr := os.Stat(filepath.Join(dir, "zz-eph1.cleanup.lock"))
-		otherLocked = statErr == nil
-		return nil
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if otherLocked {
-		t.Error("a non-slot name must not get a cleanup lock file: nothing ever removes it")
+	for _, name := range []string{"coi-aaaaaaaa-1", "mybox"} {
+		t.Run(name, func(t *testing.T) {
+			held := false
+			if err := StartWithAddressRetry(context.Background(), name, func(string) error {
+				lock, err := tryCleanupLock(name)
+				if err == nil {
+					lock.Close()
+				}
+				held = err != nil
+				return nil
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !held {
+				t.Errorf("the retry of %s must hold its cleanup lock during the start", name)
+			}
+		})
 	}
 }
 
