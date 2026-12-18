@@ -30,7 +30,7 @@ func stubContainerScan(t *testing.T, output string, err error) *int {
 	old := readContainerScan
 	t.Cleanup(func() { readContainerScan = old })
 	calls := new(int)
-	readContainerScan = func(context.Context, string) (string, error) {
+	readContainerScan = func(context.Context, string, bool) (string, error) {
 		*calls++
 		return output, err
 	}

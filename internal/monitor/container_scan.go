@@ -22,15 +22,11 @@ var containerScanTimeout = 5 * time.Second
 // setns). It finds the namespace of each socket fd in-process (pidfd_getfd,
 // then the SIOCGSKNS ioctl), so its cost does not grow with a fork per
 // socket. The fds pass runs first: a python3 too old for the netns part
-// (os.setns needs 3.12) still leaves it complete.
-const containerScanScript = `import ctypes
-import fcntl
-import os
+// (os.setns needs 3.12) still leaves it complete. With the argv word "fds" it
+// stops there, so a caller that needs only the fd protocols does not pay for
+// the namespace walk.
+const containerScanScript = `import os
 import sys
-
-SIOCGSKNS = 0x894C
-SYS_PIDFD_GETFD = 438
-libc = ctypes.CDLL(None, use_errno=True)
 
 pids = [p for p in os.listdir("/proc") if p.isdigit()]
 
@@ -43,6 +39,16 @@ for pid in pids:
         except OSError:
             continue
         sys.stdout.write(path + " " + proto.rstrip("\x00") + "\n")
+
+if sys.argv[1:] == ["fds"]:
+    sys.exit(0)
+
+import ctypes
+import fcntl
+
+SIOCGSKNS = 0x894C
+SYS_PIDFD_GETFD = 438
+libc = ctypes.CDLL(None, use_errno=True)
 
 inside = set()
 for pid in pids:
@@ -105,11 +111,12 @@ for pid in pids:
 // containerScanCommand is the container side of the per-poll scan: python3
 // runs the script when the image has it, find prints the fd 0 and fd 1 link
 // targets when it does not, so one exec answers every image. The script goes
-// in on stdin, hence `python3 -`. A python3 that dies partway (an image whose
-// python3 is too old for the netns part) leaves the "== fds" section it
+// in on stdin, hence `python3 -`, and it gets the scan's argv words, so "fds"
+// reaches it as a stop-after-fds flag. A python3 that dies partway (an image
+// whose python3 is too old for the netns part) leaves the "== fds" section it
 // printed and lets find add its own, where the parser keeps the first value
 // per path.
-const containerScanCommand = `command -v python3 >/dev/null 2>&1 && python3 - && exit 0; ` +
+const containerScanCommand = `command -v python3 >/dev/null 2>&1 && python3 - "$@" && exit 0; ` +
 	`echo '== fds'; find /proc/[0-9]*/fd/0 /proc/[0-9]*/fd/1 -maxdepth 0 -lname 'socket:*' -printf '%p %l\n' 2>/dev/null; exit 0`
 
 // containerScan is the one incus exec a poll runs inside the container,
@@ -117,6 +124,7 @@ const containerScanCommand = `command -v python3 >/dev/null 2>&1 && python3 - &&
 // runs it, the others get the same output.
 type containerScan struct {
 	containerName string
+	fdsOnly       bool
 	once          sync.Once
 	output        string
 	err           error
@@ -127,24 +135,37 @@ func newContainerScan(containerName string) *containerScan {
 	return &containerScan{containerName: containerName}
 }
 
+// newFdsOnlyScan returns a scan whose script stops after the "== fds"
+// section: a caller that reads no network tables would walk the hidden
+// namespaces for nothing.
+func newFdsOnlyScan(containerName string) *containerScan {
+	return &containerScan{containerName: containerName, fdsOnly: true}
+}
+
 // result runs the scan on first use and gives every caller its output.
 func (s *containerScan) result(ctx context.Context) (string, error) {
-	s.once.Do(func() { s.output, s.err = readContainerScan(ctx, s.containerName) })
+	s.once.Do(func() {
+		s.output, s.err = readContainerScan(ctx, s.containerName, s.fdsOnly)
+	})
 	return s.output, s.err
 }
 
 // readContainerScan resolves what the host may not read of the container's
-// processes (no CAP_SYS_PTRACE over its uids): the stdio socket protocols and
-// the tables of the hidden network namespaces, in one incus exec with the
-// container's python3, or the fd link targets where the image has no python3
-// (images:debian/*). It runs the container's own python3, so root in the
-// container can blind it; the host-side argv patterns do not depend on it.
+// processes (no CAP_SYS_PTRACE over its uids): the stdio socket protocols and,
+// unless fdsOnly stops the script after them, the tables of the hidden network
+// namespaces, in one incus exec with the container's python3, or the fd link
+// targets where the image has no python3 (images:debian/*). It runs the
+// container's own python3, so root in the container can blind it; the host-side
+// argv patterns do not depend on it.
 var readContainerScan = readContainerScanViaIncus
 
 // readContainerScanViaIncus runs the scan with one exec in the container.
-func readContainerScanViaIncus(ctx context.Context, containerName string) (string, error) {
+func readContainerScanViaIncus(ctx context.Context, containerName string, fdsOnly bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, containerScanTimeout)
 	defer cancel()
-	return container.IncusOutputInputContext(ctx, strings.NewReader(containerScanScript),
-		"exec", containerName, "--", "sh", "-c", containerScanCommand, "coi-scan")
+	args := []string{"exec", containerName, "--", "sh", "-c", containerScanCommand, "coi-scan"}
+	if fdsOnly {
+		args = append(args, "fds")
+	}
+	return container.IncusOutputInputContext(ctx, strings.NewReader(containerScanScript), args...)
 }

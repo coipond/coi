@@ -165,6 +165,69 @@ func TestContainerScanOldPythonKeepsFdsSection(t *testing.T) {
 	}
 }
 
+// TestContainerScanFdsOnlyStopsAfterTheFdsSection runs the real script with the
+// fds flag under a python3 that fails once the netns part starts: a caller that
+// needs only the fd protocols must not walk the namespaces. The same fake
+// without the flag shows the sentinel does catch that part, so the first result
+// is the script stopping and not a test that measures nothing.
+func TestContainerScanFdsOnlyStopsAfterTheFdsSection(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3: %v", err)
+	}
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "find"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapper := filepath.Join(bin, "scan_wrapper.py")
+	py := "import os, sys\n" +
+		"listdir = os.listdir\n" +
+		"def checked(path):\n" +
+		"    if str(path).endswith(\"/task\"):\n" +
+		"        raise RuntimeError(\"the netns part ran\")\n" +
+		"    return listdir(path)\n" +
+		"os.listdir = checked\n" +
+		"exec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
+	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The scan calls `python3 - [fds]`: the shim drops the "-", keeps the flag.
+	python3 := "#!/bin/sh\nshift\nexec " + python + " " + wrapper + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(python3), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pid, ino := tcpStdioChild(t)
+	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
+	path := fmt.Sprintf("/proc/%d/fd/0", pid)
+
+	output, err := newFdsOnlyScan("c1").result(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseFDValues(output)[path]; got != "TCP" {
+		t.Errorf("fds-only values[%s] = %q, want TCP", path, got)
+	}
+	if n := strings.Count(output, "== fds"); n != 1 {
+		t.Errorf("fds-only output has %d fd sections, want one: the find fallback means python3 died\n%s", n, output)
+	}
+	output, err = newContainerScan("c1").result(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(output, "== fds"); n != 2 {
+		t.Errorf("full output has %d fd sections, want python3's and find's: the sentinel must die in the netns part\n%s", n, output)
+	}
+	if want := fmt.Sprintf("socket:[%d]", ino); !strings.Contains(output, want) {
+		t.Errorf("full output lacks %s, want find's answer for the socket fd", want)
+	}
+}
+
 func TestContainerScanBoundsHungExec(t *testing.T) {
 	old := containerScanTimeout
 	t.Cleanup(func() { containerScanTimeout = old })
@@ -237,11 +300,16 @@ func TestContainerScanSharedByBothChecks(t *testing.T) {
 }
 
 // TestDetectReverseShellsDoesNotFlagTheScan: the scan command runs on every
-// host every poll; its own command line must not read as a reverse shell.
+// host every poll, in both its shapes; its own command line must not read as a
+// reverse shell.
 func TestDetectReverseShellsDoesNotFlagTheScan(t *testing.T) {
-	argv := []string{"sh", "-c", containerScanCommand, "coi-scan"}
-	procs := []Process{{PID: 1, Name: "sh", Command: strings.Join(argv, " "), Argv: argv}}
-	if threats := DetectReverseShells(procs); len(threats) != 0 {
-		t.Errorf("threats = %+v, want none for the monitor's own scan", threats)
+	for _, argv := range [][]string{
+		{"sh", "-c", containerScanCommand, "coi-scan"},
+		{"sh", "-c", containerScanCommand, "coi-scan", "fds"},
+	} {
+		procs := []Process{{PID: 1, Name: "sh", Command: strings.Join(argv, " "), Argv: argv}}
+		if threats := DetectReverseShells(procs); len(threats) != 0 {
+			t.Errorf("threats = %+v, want none for the monitor's own scan", threats)
+		}
 	}
 }
