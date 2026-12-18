@@ -601,3 +601,60 @@ func TestLaunchContainerRunPhase_FreshLaunchPoolExhaustedExits6(t *testing.T) {
 		t.Fatalf("fresh launch with an exhausted pool = %v, want exit code 6", err)
 	}
 }
+
+// A fresh launch whose first start fails with a non-network error runs its
+// own fallback (isolation unset + retry) inside the first attempt: the real
+// address retry sees success, so no retry wait runs.
+func TestLaunchContainerRunPhase_FreshLaunchNonNetworkFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	cases := `  *" start run-addr3"*) [ -f ` + marker + ` ] || { touch ` + marker + `; echo 'Error: Failed to run: newuidmap: write to uid_map failed: Operation not permitted' >&2; exit 1; } ;;
+`
+	logPath := fakeIncusCases(t, "run-addr3", "config: {}\ndevices: {}\n", "STOPPED", cases)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr3", img: "coi-default", slot: 1}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+	if err != nil {
+		t.Fatalf("the fallback start must succeed: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start run-addr3"); n != 2 {
+		t.Errorf("start calls = %d, want 2 (failed start + fallback retry)", n)
+	}
+	if n := strings.Count(string(b), "config unset run-addr3 security.idmap.isolated"); n != 1 {
+		t.Errorf("isolation unset = %d, want 1 (the fallback ran inside the first attempt)", n)
+	}
+}
+
+// A cancelled launch context stops the address retry of a fresh launch in its
+// wait: the error is the context's, not the raw incus address error.
+func TestLaunchContainerRunPhase_FreshLaunchAddressRetryHonorsCtx(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	cases := `  *" start run-addr4"*) echo 'Error: Failed to start device "eth0": No available IP could not be found' >&2; exit 1 ;;
+`
+	logPath := fakeIncusCases(t, "run-addr4", "config: {}\ndevices: {}\n", "", cases)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr4", img: "coi-default", slot: 1}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(ctx) })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the address retry must honor the launch ctx, got %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start run-addr4"); n != 1 {
+		t.Errorf("start calls = %d, want 1", n)
+	}
+}

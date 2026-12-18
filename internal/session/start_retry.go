@@ -43,21 +43,27 @@ var sweptContainerManager = func(name string) container.ContainerManager {
 
 // StartWithAddressRetry runs start(containerName) and, while it fails with a
 // network-device error, retries up to len(addressRetryDelays)+1 times,
-// logging every attempt. It holds the target's cleanup lock across the
-// attempts and waits, so a sweep from another start — which skips containers
-// whose cleanup lock is held — never saves and deletes this container between
-// attempts; if the lock is already held, its holder is deciding the
-// container's fate and the attempts' own errors speak for the rest. Only the
-// "no free address" cause is transient: for it, before each wait the sweep
-// saves and deletes provably stale stopped coi containers so their addresses
-// go free. A lasting "no free address" failure ends with
+// logging every attempt. For a slot-named target it holds the cleanup lock
+// across the attempts and waits, so a sweep from another start — which skips
+// containers whose cleanup lock is held — never saves and deletes this
+// container between attempts; if the lock is already held, its holder is
+// deciding the container's fate and the attempts' own errors speak for the
+// rest. Only the "no free address" cause is transient: for it, before each
+// wait the sweep saves and deletes provably stale stopped coi containers so
+// their addresses go free. A lasting "no free address" failure ends with
 // container.ErrAddressPoolExhausted wrapping the last start error, after
 // logging the network's DHCP leases; any other network-device failure ends
 // with the last start error unchanged. Success and any other error are
 // returned unchanged, after the first attempt at most.
 func StartWithAddressRetry(ctx context.Context, containerName string, start func(string) error, logger func(string)) error {
-	if lock, err := tryCleanupLock(containerName); err == nil {
-		defer lock.Close()
+	// The cleanup lock guards the target against the sweep and Cleanup, and
+	// both only ever handle slot-named containers (the sweep skips a name
+	// ParseContainerName refuses). A lock file for any other name is never
+	// removed, so take it only where a holder could contend for it.
+	if _, _, err := ParseContainerName(containerName); err == nil {
+		if lock, err := tryCleanupLock(containerName); err == nil {
+			defer lock.Close()
+		}
 	}
 	attempts := len(addressRetryDelays) + 1
 	var lastErr error

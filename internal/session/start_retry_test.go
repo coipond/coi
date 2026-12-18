@@ -142,6 +142,39 @@ func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
 	}
 }
 
+// The cleanup lock is taken only for slot-named containers: the sweep and
+// Cleanup handle no other name, and a lock file for another name is never
+// removed.
+func TestStartWithAddressRetry_CleanupLockOnlyForSlotNames(t *testing.T) {
+	dir := useTempLaunchLocks(t)
+	stubPrefixInstances(t, nil, nil)
+	stubAddressRetry(t)
+
+	slotLocked := false
+	if err := StartWithAddressRetry(context.Background(), "coi-aaaaaaaa-1", func(string) error {
+		_, statErr := os.Stat(filepath.Join(dir, "coi-aaaaaaaa-1.cleanup.lock"))
+		slotLocked = statErr == nil
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slotLocked {
+		t.Error("a slot-named target must hold its cleanup lock during the start")
+	}
+
+	otherLocked := false
+	if err := StartWithAddressRetry(context.Background(), "zz-eph1", func(string) error {
+		_, statErr := os.Stat(filepath.Join(dir, "zz-eph1.cleanup.lock"))
+		otherLocked = statErr == nil
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if otherLocked {
+		t.Error("a non-slot name must not get a cleanup lock file: nothing ever removes it")
+	}
+}
+
 // stubPrefixInstancesCounted stubs the sweep's listing and counts how often
 // it runs, returning no rows.
 func stubPrefixInstancesCounted(t *testing.T, calls *int) {
