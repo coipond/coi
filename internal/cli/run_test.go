@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -532,5 +533,71 @@ func TestLaunchOrReuse_AddressRetryHonorsLaunchCtx(t *testing.T) {
 	b, _ := os.ReadFile(logPath)
 	if n := strings.Count(string(b), "start coi-addr1234-1"); n != 1 {
 		t.Errorf("start calls = %d, want 1", n)
+	}
+}
+
+// A fresh launch from the run pipeline runs its start through the address
+// retry: the first start fails with the address error, the retry boots the
+// container. The stub stands in for the seam so no real wait runs.
+func TestLaunchContainerRunPhase_FreshLaunchRetriesAddress(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	cases := `  *" start run-addr1"*) [ -f ` + marker + ` ] || { touch ` + marker + `; echo 'Error: Failed to start device "eth0": No available IP could not be found' >&2; exit 1; } ;;
+`
+	logPath := fakeIncusCases(t, "run-addr1", "config: {}\ndevices: {}\n", "", cases)
+	orig := startWithAddressRetry
+	retryCalls := 0
+	startWithAddressRetry = func(_ context.Context, name string, start func(string) error, _ func(string)) error {
+		retryCalls++
+		err := start(name)
+		if err != nil && container.IsNetworkDeviceStartFailure(err) {
+			err = start(name)
+		}
+		return err
+	}
+	t.Cleanup(func() { startWithAddressRetry = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr1", img: "coi-default", slot: 1}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+	if err != nil {
+		t.Fatalf("the retried launch must succeed: %v", err)
+	}
+	if retryCalls != 1 {
+		t.Errorf("address retry calls = %d, want 1", retryCalls)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start run-addr1"); n != 2 {
+		t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+	}
+}
+
+// A fresh launch whose address pool stays exhausted exits 6: the pipeline's
+// wrap must keep the sentinel for the exit-code mapping.
+func TestLaunchContainerRunPhase_FreshLaunchPoolExhaustedExits6(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	fakeIncusCases(t, "run-addr2", "config: {}\ndevices: {}\n", "", "")
+	orig := startWithAddressRetry
+	startWithAddressRetry = func(context.Context, string, func(string) error, func(string)) error {
+		return fmt.Errorf("%w after 5 start attempts: %w", container.ErrAddressPoolExhausted,
+			errors.New(`Error: Failed to start device "eth0": No available IP could not be found`))
+	}
+	t.Cleanup(func() { startWithAddressRetry = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr2", img: "coi-default", slot: 1}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+	if err == nil || ExitCodeFor(err) != 6 {
+		t.Fatalf("fresh launch with an exhausted pool = %v, want exit code 6", err)
 	}
 }
