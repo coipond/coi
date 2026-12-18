@@ -322,6 +322,45 @@ func TestBuildProfileCustomImageWithoutOwnBuildFails(t *testing.T) {
 	}
 }
 
+// A bare `coi build` builds a custom image set in the top-level config from
+// the top-level [container.build], as the launch auto-build does; a trusted
+// ~/.coi/profiles/default does not author it.
+func TestBuildNoProfileCustomImageUsesTopLevelBuild(t *testing.T) {
+	opts, scripts := captureBuildOptions(t,
+		map[string]string{
+			"default": "[container.build]\ncommands = [\"echo def\"]\n",
+		},
+		"[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n",
+		"build")
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if opts[0].AliasName != "proj-img" {
+		t.Errorf("built %q, want custom image proj-img", opts[0].AliasName)
+	}
+	if !strings.Contains(scripts[0], "echo top") || strings.Contains(scripts[0], "echo def") {
+		t.Errorf("build script = %q, want the top-level commands only", scripts[0])
+	}
+}
+
+// A trusted ~/.coi/profiles/default without a build does not stop a bare
+// `coi build` of a top-level custom image: the top-level [container.build]
+// builds it.
+func TestBuildNoProfileCustomImageTrustedDefaultWithoutBuild(t *testing.T) {
+	opts, scripts := captureBuildOptions(t,
+		map[string]string{
+			"default": "[container]\npersistent = false\n",
+		},
+		"[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n",
+		"build")
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if !strings.Contains(scripts[0], "echo top") {
+		t.Errorf("build script = %q, want the top-level commands", scripts[0])
+	}
+}
+
 // `coi build --all --profile X` must not let X's [container] leak into the
 // coi-default build: --all plans against a config without X applied. The source
 // is a [defaults] profile (plain) that maps to coi-default without its own
