@@ -25,6 +25,49 @@ func containerScanArm(at string) string {
 		at + ` -c "$cmd" "$@" ;;`
 }
 
+// fakeContainerShell points PATH at a dir with sh and find and arms the fake
+// incus to run the scan's container command for real in it. The caller adds a
+// python3 to the dir, or leaves it out for an image without one
+// (images:debian/*).
+func fakeContainerShell(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "find"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
+	return bin
+}
+
+// fakeContainerPython is fakeContainerShell with a python3 that runs the
+// caller's python body and then the scan script it reads from stdin: the image
+// whose python3 is too old, or a witness to what the script reaches. The scan
+// calls `python3 - [fds]`, so the body sees the argv words after the "-".
+func fakeContainerPython(t *testing.T, body string) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3: %v", err)
+	}
+	bin := fakeContainerShell(t)
+	wrapper := filepath.Join(bin, "scan_wrapper.py")
+	py := "import os, sys, time\n" + body +
+		"\nexec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
+	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/bin/sh\nshift\nexec " + python + " " + wrapper + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestContainerScanSendsScriptOnStdin(t *testing.T) {
 	stdin := filepath.Join(t.TempDir(), "stdin")
 	fakePauseIncus(t, `*"exec c1 -- sh -c"*) cat > `+stdin+`; printf '== fds\n/proc/7/fd/0 TCP\n== udp\n`+hiddenC2Line+`' ;;`)
@@ -94,18 +137,8 @@ func TestContainerScanRunsTheScript(t *testing.T) {
 // off PATH, as an image without it (images:debian/*) is: the same exec answers
 // each socket fd with its link target.
 func TestContainerScanWithoutPython3RunsFind(t *testing.T) {
-	bin := t.TempDir()
-	for _, tool := range []string{"sh", "find"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("%s: %v", tool, err)
-		}
-		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	fakeContainerShell(t)
 	pid, ino := tcpStdioChild(t)
-	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
 
 	output, err := newContainerScan("c1").result(t.Context())
 	if err != nil {
@@ -124,37 +157,12 @@ func TestContainerScanWithoutPython3RunsFind(t *testing.T) {
 // looks like: the script crashes there, after the "== fds" section it already
 // printed, and its protocol wins over the find fallback the shell adds.
 func TestContainerScanOldPythonKeepsFdsSection(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skipf("python3: %v", err)
-	}
-	bin := t.TempDir()
-	for _, tool := range []string{"sh", "find"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("%s: %v", tool, err)
-		}
-		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wrapper := filepath.Join(bin, "scan_wrapper.py")
-	py := "import os, sys\n" +
-		"for name in (\"setns\", \"pidfd_open\"):\n" +
-		"    try:\n" +
-		"        delattr(os, name)\n" +
-		"    except AttributeError:\n" +
-		"        pass\n" +
-		"exec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
-	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	python3 := "#!/bin/sh\nexec " + python + " " + wrapper + "\n"
-	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(python3), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeContainerPython(t, "for name in (\"setns\", \"pidfd_open\"):\n"+
+		"    try:\n"+
+		"        delattr(os, name)\n"+
+		"    except AttributeError:\n"+
+		"        pass\n")
 	pid, _ := tcpStdioChild(t)
-	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
 
 	output, err := newContainerScan("c1").result(t.Context())
 	if err != nil {
@@ -165,6 +173,10 @@ func TestContainerScanOldPythonKeepsFdsSection(t *testing.T) {
 	if values[path] != "TCP" {
 		t.Errorf("values[%s] = %q, want the TCP python printed before it died", path, values[path])
 	}
+	if n := strings.Count(output, "== fds"); n != 2 {
+		t.Errorf("output has %d fd sections, want python's and find's: the wrapper python3"+
+			" must die in the netns part\n%s", n, output)
+	}
 }
 
 // TestContainerScanFdsOnlyStopsAfterTheFdsSection runs the real script with the
@@ -173,39 +185,13 @@ func TestContainerScanOldPythonKeepsFdsSection(t *testing.T) {
 // without the flag shows the sentinel does catch that part, so the first result
 // is the script stopping and not a test that measures nothing.
 func TestContainerScanFdsOnlyStopsAfterTheFdsSection(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skipf("python3: %v", err)
-	}
-	bin := t.TempDir()
-	for _, tool := range []string{"sh", "find"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("%s: %v", tool, err)
-		}
-		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wrapper := filepath.Join(bin, "scan_wrapper.py")
-	py := "import os, sys\n" +
-		"listdir = os.listdir\n" +
-		"def checked(path):\n" +
-		"    if str(path).endswith(\"/task\"):\n" +
-		"        raise RuntimeError(\"the netns part ran\")\n" +
-		"    return listdir(path)\n" +
-		"os.listdir = checked\n" +
-		"exec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
-	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// The scan calls `python3 - [fds]`: the shim drops the "-", keeps the flag.
-	python3 := "#!/bin/sh\nshift\nexec " + python + " " + wrapper + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(python3), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeContainerPython(t, "listdir = os.listdir\n"+
+		"def checked(path):\n"+
+		"    if str(path).endswith(\"/task\"):\n"+
+		"        raise RuntimeError(\"the netns part ran\")\n"+
+		"    return listdir(path)\n"+
+		"os.listdir = checked\n")
 	pid, ino := tcpStdioChild(t)
-	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
 	path := fmt.Sprintf("/proc/%d/fd/0", pid)
 
 	output, err := newFdsOnlyScan("c1").result(t.Context())
@@ -370,41 +356,16 @@ func TestContainerScanTimeoutKeepsTheFdsAnswer(t *testing.T) {
 // beat past the timeout on purpose: the killed shell leaves python holding the
 // pipe until it finishes.
 func TestContainerScanFlushesTheFdsSection(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skipf("python3: %v", err)
-	}
 	old := containerScanTimeout
 	t.Cleanup(func() { containerScanTimeout = old })
 	containerScanTimeout = 500 * time.Millisecond
-	bin := t.TempDir()
-	for _, tool := range []string{"sh", "find"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("%s: %v", tool, err)
-		}
-		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wrapper := filepath.Join(bin, "scan_wrapper.py")
-	py := "import os, sys, time\n" +
-		"listdir = os.listdir\n" +
-		"def checked(path):\n" +
-		"    if str(path).endswith(\"/task\"):\n" +
-		"        time.sleep(2)\n" +
-		"    return listdir(path)\n" +
-		"os.listdir = checked\n" +
-		"exec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
-	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	python3 := "#!/bin/sh\nexec " + python + " " + wrapper + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(python3), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeContainerPython(t, "listdir = os.listdir\n"+
+		"def checked(path):\n"+
+		"    if str(path).endswith(\"/task\"):\n"+
+		"        time.sleep(2)\n"+
+		"    return listdir(path)\n"+
+		"os.listdir = checked\n")
 	pid, _ := tcpStdioChild(t)
-	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
 
 	output, err := newContainerScan("c1").result(t.Context())
 	if err == nil {
@@ -419,9 +380,9 @@ func TestContainerScanFlushesTheFdsSection(t *testing.T) {
 // TestContainerScanWalkBudgetUnderExecTimeout: the script stops its own walk
 // before the exec is killed, or the poll loses the tables the walk reached.
 func TestContainerScanWalkBudgetUnderExecTimeout(t *testing.T) {
-	seconds, err := strconv.Atoi(containerScanWalkBudget)
+	seconds, err := strconv.Atoi(containerScanWalkBudgetSec)
 	if err != nil {
-		t.Fatalf("containerScanWalkBudget = %q: %v", containerScanWalkBudget, err)
+		t.Fatalf("containerScanWalkBudgetSec = %q: %v", containerScanWalkBudgetSec, err)
 	}
 	if float64(seconds) >= containerScanTimeout.Seconds() {
 		t.Errorf("walk budget %ds, want it below the exec's %v", seconds, containerScanTimeout)
@@ -437,7 +398,7 @@ func TestContainerScanWalkBudgetStopsTheWalk(t *testing.T) {
 	}
 	hidden, _, run := hiddenNetnsHolderProc(t, []string{"unshare", "-Urn"}, nil)
 	spent := strings.Replace(containerScanScript,
-		"deadline = time.monotonic() + "+containerScanWalkBudget,
+		"deadline = time.monotonic() + "+containerScanWalkBudgetSec,
 		"deadline = time.monotonic()", 1)
 	if spent == containerScanScript {
 		t.Fatal("containerScanScript has no walk deadline to spend")

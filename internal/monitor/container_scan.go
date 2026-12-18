@@ -13,11 +13,11 @@ import (
 // waits for every source, so a hung exec would stall detection.
 var containerScanTimeout = 5 * time.Second
 
-// containerScanWalkBudget is the seconds the script's namespace walk may take.
-// It is below containerScanTimeout so the script stops on its own and the poll
-// keeps the tables it reached, instead of the exec being killed with the walk
-// unfinished and nothing but the flushed fd section in hand.
-const containerScanWalkBudget = "4"
+// containerScanWalkBudgetSec is the number of seconds the script's namespace
+// walk may take. It is below containerScanTimeout so the script stops on its
+// own and the poll keeps the tables it reached, instead of the exec being
+// killed with the walk unfinished and nothing but the flushed fd section.
+const containerScanWalkBudgetSec = "4"
 
 // containerScanScript is a python3 script that prints two result sets, each
 // after a "== <name>" line. After "== fds" it prints "<path> <protocol>" for
@@ -57,7 +57,7 @@ import time
 SIOCGSKNS = 0x894C
 SYS_PIDFD_GETFD = 438
 libc = ctypes.CDLL(None, use_errno=True)
-deadline = time.monotonic() + ` + containerScanWalkBudget + `
+deadline = time.monotonic() + ` + containerScanWalkBudgetSec + `
 
 inside = set()
 for pid in pids:
