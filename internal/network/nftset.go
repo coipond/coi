@@ -15,6 +15,9 @@ import (
 //	coi_d_<ip>  dynamic — addresses learned from DNS answers Coi itself served.
 //	                      Permanent (see dynamicElementLifetimeInterval).
 //
+// A none-mode container also gets coi_n_<ip>, an empty set that only marks
+// the mode for runtime commands (see noneMarkerSetName).
+//
 // Four rules reference the sets (an L4 rule and a rate-limited ICMP rule per
 // set) and never change for the life of the container. Updating the allowlist
 // is then an element operation, not a rule rewrite.
@@ -50,6 +53,30 @@ func nftIdent(containerIP string) string {
 
 func staticSetName(containerIP string) string  { return "coi_s_" + nftIdent(containerIP) }
 func dynamicSetName(containerIP string) string { return "coi_d_" + nftIdent(containerIP) }
+
+// noneMarkerSetName is an empty set that marks an allowlist firewall as none
+// mode. Its rules and sets are otherwise those of an allowlist that opens
+// nothing, so runtime commands (`coi hosts add`) read the marker to tell the
+// two apart: see effectiveContainerMode.
+func noneMarkerSetName(containerIP string) string { return "coi_n_" + nftIdent(containerIP) }
+
+// setNoneMarker creates the none-mode marker set when none is true, and
+// deletes a stale one otherwise (a none session of a container at this IP that
+// ended without teardown), so the marker always matches the mode being set up.
+func (f *NftManager) setNoneMarker(none bool) error {
+	name := noneMarkerSetName(f.containerIP)
+	if none {
+		if _, err := runNFTCommand("add", "set", "ip", "coi", name,
+			"{", "type", "ipv4_addr", ";", "}"); err != nil {
+			return fmt.Errorf("failed to create the none-mode marker set: %w", err)
+		}
+		return nil
+	}
+	if _, err := runNFTCommand("delete", "set", "ip", "coi", name); err != nil && !isNftNotFound(err) {
+		return fmt.Errorf("failed to delete a stale none-mode marker set: %w", err)
+	}
+	return nil
+}
 
 // The port-scoped (Phase 3) counterparts: concatenated ipv4_addr . inet_service
 // sets that carry each destination's permitted ports. The address-only sets above
@@ -431,6 +458,7 @@ func removeAllowlistSetsForIP(containerIP string) error {
 	for _, name := range []string{
 		staticSetName(containerIP), dynamicSetName(containerIP),
 		staticPortSetName(containerIP), dynamicPortSetName(containerIP),
+		noneMarkerSetName(containerIP),
 	} {
 		if listErr == nil && !strings.Contains(string(listing), "set "+name+" ") {
 			continue

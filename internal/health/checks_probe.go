@@ -11,6 +11,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
@@ -107,10 +108,51 @@ func probeGatewayFailure(gatewayIP string, err error) (HealthCheck, bool) {
 	}, true
 }
 
+// ensureOpenConnectivity opens a container's open-mode network path.
+// Indirected so a unit test can drive the warning mapping without a
+// container.
+var ensureOpenConnectivity = network.EnsureOpenConnectivity
+
+// applyProbeFirewall opens the probe's network path. A failure that left the
+// path closed (no forward rule added) makes the connectivity verdict
+// meaningless: the probe reports it instead of testing through a broken
+// path. Warnings that left the path open (hairpin block, base rules) come
+// back as notes for the final result. The returned cleanup is never nil.
+func applyProbeFirewall(containerName string) (cleanup func(), fail *HealthCheck, notes []string) {
+	var warns []string
+	collect := func(s string) {
+		s = strings.TrimPrefix(s, "Warning: ")
+		warns = append(warns, strings.ReplaceAll(s, "\n", " "))
+	}
+	log := logger.NewFunc(func(string) {}, collect)
+	cleanup, pathOpen := ensureOpenConnectivity(containerName, log)
+	if !pathOpen {
+		fail = &HealthCheck{
+			Name:    "container_connectivity",
+			Status:  StatusWarning,
+			Message: "Failed to apply firewall rules: " + strings.Join(warns, "; "),
+		}
+		return cleanup, fail, nil
+	}
+	return cleanup, nil, warns
+}
+
+// appendNotes adds the firewall notes that did not stop the probe to the
+// result it reports, so a warning about the path shows up next to what the
+// tests found.
+func appendNotes(result HealthCheck, notes []string) HealthCheck {
+	for _, n := range notes {
+		result.Message += "; " + n
+	}
+	return result
+}
+
 // CheckContainerConnectivity launches a throwaway container from imageName
 // (default coi-default) under the given hardening policy and verifies it gets
-// a DHCP address and can resolve DNS and reach HTTPS endpoints.
-func CheckContainerConnectivity(imageName string, policy container.HardeningPolicy) HealthCheck {
+// a DHCP address and can resolve DNS and reach HTTPS endpoints. A firewall
+// problem that left the probe's path closed is the result on its own; one that
+// left it open is appended to whatever the tests found.
+func CheckContainerConnectivity(imageName string, policy container.HardeningPolicy) (result HealthCheck) {
 	// Skip if no image available
 	if imageName == "" {
 		imageName = "coi-default"
@@ -175,44 +217,13 @@ func CheckContainerConnectivity(imageName string, policy container.HardeningPoli
 
 	// Apply firewall rules to allow container traffic
 	// (FORWARD chain policy may be DROP with Docker)
-	var usedIptablesFallback bool
-	var iptablesBridgeName string
-
-	if network.NftAvailable() {
-		if err := network.EnsureOpenModeRules(containerIP); err != nil {
-			return HealthCheck{
-				Name:    "container_connectivity",
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("Failed to apply firewall rules: %v", err),
-			}
-		}
-	} else if network.NeedsIptablesFallback() {
-		bridgeName, err := network.GetIncusBridgeName()
-		if err != nil {
-			return HealthCheck{
-				Name:    "container_connectivity",
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("iptables fallback: could not get bridge name: %v", err),
-			}
-		}
-		if err := network.EnsureIptablesBridgeRules(bridgeName); err != nil {
-			return HealthCheck{
-				Name:    "container_connectivity",
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("iptables fallback: failed to add bridge rules: %v", err),
-			}
-		}
-		usedIptablesFallback = true
-		iptablesBridgeName = bridgeName
+	cleanup, fail, notes := applyProbeFirewall(containerName)
+	defer cleanup()
+	if fail != nil {
+		return *fail
 	}
-
-	// Clean up firewall rules on exit
 	defer func() {
-		if usedIptablesFallback {
-			_ = network.RemoveIptablesBridgeRules(iptablesBridgeName)
-		} else if network.NftAvailable() {
-			_ = network.RemoveOpenModeRules(containerIP)
-		}
+		result = appendNotes(result, notes)
 	}()
 
 	// Give networking additional time to fully stabilize after DHCP
