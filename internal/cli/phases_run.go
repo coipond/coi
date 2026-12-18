@@ -176,6 +176,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			fmt.Fprintf(os.Stderr, "Launching container %s from image %s...\n", s.containerName, s.img)
 
 			mgr := container.NewManager(s.containerName)
+			mgr.StartRetry = addressStartRetry(ctx)
 			mgr.InitConfig = []string{
 				session.WorkspaceConfigKey + "=" + s.absWorkspace,
 				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),
