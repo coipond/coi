@@ -1,10 +1,12 @@
 package monitor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -296,6 +298,167 @@ func TestContainerScanSharedByBothChecks(t *testing.T) {
 	calls, _ := os.ReadFile(logPath)
 	if n := strings.Count(string(calls), "exec c1"); n != 1 {
 		t.Errorf("got %d incus execs, want one for both checks: %q", n, calls)
+	}
+}
+
+// TestCollectRunsOneFullScanPerPoll: the poll's two collectors share one exec,
+// and it is the full scan — the network collector needs the hidden-netns tables
+// a process read on its own would skip.
+func TestCollectRunsOneFullScanPerPoll(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	fakeHiddenNetnsCgroup(t)
+	fakeDeniedFDs(t, procRoot, 40, 7)
+	logPath := fakePauseIncus(t,
+		`*"coi-scan fds"*) printf '== fds\n/proc/7/fd/0 TCP\n' ;;`,
+		`*"exec c1 -- sh -c"*) printf '== fds\n/proc/7/fd/0 TCP\n== udp\n`+hiddenC2Line+`' ;;`)
+	oldWalk := collectProcessesViaHostProc
+	t.Cleanup(func() { collectProcessesViaHostProc = oldWalk })
+	collectProcessesViaHostProc = func(context.Context, string) ([]Process, error) {
+		return []Process{{PID: 40, Name: "sh", Command: "sh"}}, nil
+	}
+
+	snapshot, err := NewCollector("c1", "", t.TempDir(), nil).Collect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(calls), "exec c1 -- sh -c"); n != 1 {
+		t.Errorf("got %d container execs, want the poll's one shared scan: %q", n, calls)
+	}
+	hidden := false
+	for _, conn := range snapshot.Network.Connections {
+		if conn.Inode == 888 {
+			hidden = true
+		}
+	}
+	if !hidden {
+		t.Errorf("connections = %+v, want the hidden namespace's socket: the poll must run the full scan",
+			snapshot.Network.Connections)
+	}
+	shells := snapshot.Processes.Processes
+	if !snapshot.Processes.Available || len(shells) != 1 || !shells[0].StdioTCPSocket {
+		t.Errorf("processes = %+v, want the shell marked from that same scan", snapshot.Processes)
+	}
+}
+
+// TestContainerScanTimeoutKeepsTheFdsAnswer is the state-table row "netns part
+// times out, fds ok": the exec is stopped while the walk runs, and the fd
+// section the script flushed before it still marks the shell.
+func TestContainerScanTimeoutKeepsTheFdsAnswer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	old := containerScanTimeout
+	t.Cleanup(func() { containerScanTimeout = old })
+	containerScanTimeout = 200 * time.Millisecond
+	fakeHiddenNetnsCgroup(t)
+	fakeDeniedFDs(t, procRoot, 40, 7)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== fds\n/proc/7/fd/0 TCP\n'; exec sleep 30 ;;`)
+
+	procs := []Process{{PID: 40, Name: "sh", Command: "sh"}}
+	markSocketShells(t.Context(), newContainerScan("c1"), procs)
+	if !procs[0].StdioTCPSocket {
+		t.Error("shell unmarked: the fd section printed before the hang must still count")
+	}
+}
+
+// TestContainerScanFlushesTheFdsSection runs the real script under a python3
+// that hangs once the netns part starts, so the exec is stopped: the fd section
+// must still reach the caller, which is what flushing it buys. The hang lasts a
+// beat past the timeout on purpose: the killed shell leaves python holding the
+// pipe until it finishes.
+func TestContainerScanFlushesTheFdsSection(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3: %v", err)
+	}
+	old := containerScanTimeout
+	t.Cleanup(func() { containerScanTimeout = old })
+	containerScanTimeout = 500 * time.Millisecond
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "find"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapper := filepath.Join(bin, "scan_wrapper.py")
+	py := "import os, sys, time\n" +
+		"listdir = os.listdir\n" +
+		"def checked(path):\n" +
+		"    if str(path).endswith(\"/task\"):\n" +
+		"        time.sleep(2)\n" +
+		"    return listdir(path)\n" +
+		"os.listdir = checked\n" +
+		"exec(compile(sys.stdin.read(), \"<scan>\", \"exec\"))\n"
+	if err := os.WriteFile(wrapper, []byte(py), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	python3 := "#!/bin/sh\nexec " + python + " " + wrapper + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(python3), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := tcpStdioChild(t)
+	fakePauseIncus(t, containerScanArm("env PATH="+bin+" sh"))
+
+	output, err := newContainerScan("c1").result(t.Context())
+	if err == nil {
+		t.Error("want the exec stopped while the walk hangs")
+	}
+	path := fmt.Sprintf("/proc/%d/fd/0", pid)
+	if got := parseFDValues(output)[path]; got != "TCP" {
+		t.Errorf("values[%s] = %q, want TCP from the flushed section", path, got)
+	}
+}
+
+// TestContainerScanWalkBudgetUnderExecTimeout: the script stops its own walk
+// before the exec is killed, or the poll loses the tables the walk reached.
+func TestContainerScanWalkBudgetUnderExecTimeout(t *testing.T) {
+	seconds, err := strconv.Atoi(containerScanWalkBudget)
+	if err != nil {
+		t.Fatalf("containerScanWalkBudget = %q: %v", containerScanWalkBudget, err)
+	}
+	if float64(seconds) >= containerScanTimeout.Seconds() {
+		t.Errorf("walk budget %ds, want it below the exec's %v", seconds, containerScanTimeout)
+	}
+}
+
+// TestContainerScanWalkBudgetStopsTheWalk: a script whose walk budget is spent
+// still answers the fd section and prints no tables, so a container whose walk
+// would outlast the exec leaves the poll the tables it reached, not nothing.
+func TestContainerScanWalkBudgetStopsTheWalk(t *testing.T) {
+	if err := exec.Command("unshare", "-Urn", "true").Run(); err != nil {
+		t.Skipf("no user namespaces: %v", err)
+	}
+	hidden, _, run := hiddenNetnsHolderProc(t, []string{"unshare", "-Urn"}, nil)
+	spent := strings.Replace(containerScanScript,
+		"deadline = time.monotonic() + "+containerScanWalkBudget,
+		"deadline = time.monotonic()", 1)
+	if spent == containerScanScript {
+		t.Fatal("containerScanScript has no walk deadline to spend")
+	}
+	output := run(spent)
+	if !strings.Contains(output, "== fds") {
+		t.Error("want the fd section from a script that stopped its walk")
+	}
+	for _, conn := range parseNetTableSections(output) {
+		if conn.Inode == hidden {
+			t.Errorf("a spent budget still walked to the hidden namespace %d", hidden)
+		}
+	}
+	reached := false
+	for _, conn := range parseNetTableSections(run(containerScanScript)) {
+		if conn.Inode == hidden {
+			reached = true
+		}
+	}
+	if !reached {
+		t.Errorf("control: the scan with its budget must reach the hidden namespace %d", hidden)
 	}
 }
 

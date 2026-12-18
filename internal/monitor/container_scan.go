@@ -13,6 +13,12 @@ import (
 // waits for every source, so a hung exec would stall detection.
 var containerScanTimeout = 5 * time.Second
 
+// containerScanWalkBudget is the seconds the script's namespace walk may take.
+// It is below containerScanTimeout so the script stops on its own and the poll
+// keeps the tables it reached, instead of the exec being killed with the walk
+// unfinished and nothing but the flushed fd section in hand.
+const containerScanWalkBudget = "4"
+
 // containerScanScript is a python3 script that prints two result sets, each
 // after a "== <name>" line. After "== fds" it prints "<path> <protocol>" for
 // each of fd 0 and fd 1 of every process that is a socket (the
@@ -21,10 +27,10 @@ var containerScanTimeout = 5 * time.Second
 // but a socket keeps alive (a process opened the socket, then returned with
 // setns). It finds the namespace of each socket fd in-process (pidfd_getfd,
 // then the SIOCGSKNS ioctl), so its cost does not grow with a fork per
-// socket. The fds pass runs first: a python3 too old for the netns part
-// (os.setns needs 3.12) still leaves it complete. With the argv word "fds" it
-// stops there, so a caller that needs only the fd protocols does not pay for
-// the namespace walk.
+// socket. The fds pass runs first and is flushed: a python3 too old for the
+// netns part (os.setns needs 3.12) still leaves it complete, and so does an
+// exec stopped while the walk runs. With the argv word "fds" it stops there,
+// so a caller that needs only the fd protocols does not pay for the walk.
 const containerScanScript = `import os
 import sys
 
@@ -39,16 +45,19 @@ for pid in pids:
         except OSError:
             continue
         sys.stdout.write(path + " " + proto.rstrip("\x00") + "\n")
+sys.stdout.flush()
 
 if sys.argv[1:] == ["fds"]:
     sys.exit(0)
 
 import ctypes
 import fcntl
+import time
 
 SIOCGSKNS = 0x894C
 SYS_PIDFD_GETFD = 438
 libc = ctypes.CDLL(None, use_errno=True)
+deadline = time.monotonic() + ` + containerScanWalkBudget + `
 
 inside = set()
 for pid in pids:
@@ -64,6 +73,8 @@ for pid in pids:
 
 read = set(inside)
 for pid in pids:
+    if time.monotonic() > deadline:
+        break
     try:
         fds = os.listdir(f"/proc/{pid}/fd")
     except OSError:
@@ -75,6 +86,8 @@ for pid in pids:
                 continue
         except OSError:
             continue
+        if time.monotonic() > deadline:
+            break
         if pidfd < 0:
             try:
                 pidfd = os.pidfd_open(int(pid))

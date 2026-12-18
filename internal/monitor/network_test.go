@@ -818,10 +818,11 @@ func TestHiddenNetnsScriptReadsNamespaceNoThreadIsIn(t *testing.T) {
 	checkHiddenNetnsScript(t, []string{"unshare", "-Urn"}, nil)
 }
 
-// checkHiddenNetnsScript runs hiddenNetnsHolder behind the argv prefix
-// holderVia (it needs a user namespace of its own, or root) and the script
-// behind scanVia (rights over the holder's fds), and checks ten scans.
-func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
+// hiddenNetnsHolderProc starts hiddenNetnsHolder behind the argv prefix
+// holderVia (it needs a user namespace of its own, or root) and returns the two
+// inodes it prints with a func that runs a scan script behind scanVia (rights
+// over the holder's fds) and gives its output.
+func hiddenNetnsHolderProc(t *testing.T, holderVia, scanVia []string) (uint64, uint64, func(string) string) {
 	t.Helper()
 	holder := exec.Command(holderVia[0], append(holderVia[1:], "python3", "-c", hiddenNetnsHolder)...)
 	in, err := holder.StdinPipe()
@@ -840,21 +841,33 @@ func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
 	if _, err := fmt.Fscan(out, &hiddenInode, &threadInode); err != nil {
 		t.Fatalf("holder: %v", err)
 	}
-
-	for range 10 {
+	return hiddenInode, threadInode, func(script string) string {
 		scanArgs := append(slices.Clone(scanVia), "python3", "-")
 		scan := exec.Command(scanArgs[0], scanArgs[1:]...)
-		scan.Stdin = strings.NewReader(containerScanScript)
-		start := time.Now()
+		scan.Stdin = strings.NewReader(script)
 		output, err := scan.Output()
 		if err != nil {
 			t.Fatalf("script: %v", err)
 		}
+		return string(output)
+	}
+}
+
+// checkHiddenNetnsScript runs hiddenNetnsHolder behind the argv prefix
+// holderVia (it needs a user namespace of its own, or root) and the script
+// behind scanVia (rights over the holder's fds), and checks ten scans.
+func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
+	t.Helper()
+	hiddenInode, threadInode, run := hiddenNetnsHolderProc(t, holderVia, scanVia)
+
+	for range 10 {
+		start := time.Now()
+		output := run(containerScanScript)
 		if elapsed := time.Since(start); elapsed > containerScanTimeout/2 {
 			t.Errorf("took %v past the unbound sockets, want well under containerScanTimeout", elapsed)
 		}
 		var inodes []uint64
-		for _, c := range parseNetTableSections(string(output)) {
+		for _, c := range parseNetTableSections(output) {
 			inodes = append(inodes, c.Inode)
 		}
 		if !slices.Contains(inodes, hiddenInode) {

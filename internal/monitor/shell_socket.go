@@ -23,8 +23,8 @@ var procRoot = "/proc"
 // the same. Host /proc is read first; fds the host may not read are resolved
 // through the poll's container scan. Where the image has no python3 that scan
 // answers a socket inode instead of a protocol, and the tables of the shell's
-// own namespace say whether it is TCP. Errors leave the processes unmarked:
-// argv matching still runs.
+// own namespace say whether it is TCP. A scan that answered nothing leaves the
+// processes unmarked: argv matching still runs.
 func markSocketShells(ctx context.Context, scan *containerScan, processes []Process) {
 	denied := map[string]*Process{} // container-side fd path -> process
 	for i := range processes {
@@ -52,10 +52,10 @@ func markSocketShells(ctx context.Context, scan *containerScan, processes []Proc
 	if len(denied) == 0 {
 		return
 	}
-	output, err := scan.result(ctx)
-	if err != nil {
-		return
-	}
+	// Read even from a failed exec: the script flushes the "== fds" section
+	// before the namespace walk, so a walk that runs past the exec's limit costs
+	// the network tables, not this answer.
+	output, _ := scan.result(ctx)
 	markContainerFDShells(denied, parseFDValues(output))
 }
 
