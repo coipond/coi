@@ -4,6 +4,7 @@
 
 ### Security
 
+- [Security] **A repo can no longer turn off security monitoring or lengthen the session limit** — `.coi/config.toml` could set `[monitoring] enabled = false`, switch off the auto-responses or the nft monitor, raise the alert thresholds, point `[detection] gtfobins_dir` / `sigma_dir` at rule directories of its choice, or lengthen `[limits.runtime] max_duration` — also under `--profile hardened` when the workspace was named with `-w` or an alias. A project config may now only make monitoring stricter: every weakening key is ignored with a warning naming the file, the `[detection]` directories are honored from your own config only, and an explicitly requested `--profile` keeps its `[monitoring]` and `[limits.runtime]` over a workspace overlay.
 - [Security] **A repo can no longer replace your network allowlist, switch it off or open a port on your host** — `.coi/config.toml` or a profile under `.coi/profiles/` could replace your `allowed_domains` with its own list, name an address and port of the host in it, or turn `allowlist` into `restricted` and reach every public host, all without a warning. Its `allowed_domains` is now ignored, with a warning, until you approve it with `coi trust`; its `mode = "restricted"` no longer applies over an allowlist, and its `refresh_interval_minutes` and `use_sudo` are ignored, as `allowed_ports` and `dns_servers` already were.
 
 ### Features

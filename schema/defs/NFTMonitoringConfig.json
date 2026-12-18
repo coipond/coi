@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "nftables-based network monitoring settings",
+  "description": "nftables-based network monitoring settings. From a project config, only values that tighten monitoring apply; a value weaker than the effective one is ignored.",
   "properties": {
     "enabled": {
       "type": "boolean",

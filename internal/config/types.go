@@ -62,7 +62,10 @@ func (s ShellConfig) TmuxRightClickMenuEnabled() bool {
 	return s.Tmux.RightClickMenu != nil && *s.Tmux.RightClickMenu
 }
 
-// DetectionConfig holds source URLs and local directories for threat-detection databases.
+// DetectionConfig holds source URLs and local directories for
+// threat-detection databases. The directories are honored from trusted
+// config only: a project config must not point the monitor at rule
+// databases of its choice (see sanitizeUntrustedMonitoring).
 type DetectionConfig struct {
 	GTFOBinsSource string `toml:"gtfobins_source"` // Git URL for GTFOBins repo
 	GTFOBinsDir    string `toml:"gtfobins_dir"`    // Local clone directory (~/.coi/gtfobins)
@@ -1165,7 +1168,7 @@ type DiskLimits struct {
 
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
-	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124
+	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124; a project config cannot lengthen it
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
@@ -1219,7 +1222,21 @@ type NFTMonitoringConfig struct {
 	LimaHost           string `toml:"lima_host"`             // Lima host for macOS (e.g., "lima-default")
 }
 
-// MonitoringConfig contains security monitoring settings
+// ReverseShellOneLinerPolicy is the [monitoring] reverse_shell_one_liners
+// value set: how interpreter one-liner reverse-shell matches are treated.
+// An unset or unknown value behaves as critical.
+type ReverseShellOneLinerPolicy string
+
+// The reverse_shell_one_liners modes, strictest first.
+const (
+	ReverseShellOneLinerCritical ReverseShellOneLinerPolicy = "critical"
+	ReverseShellOneLinerWarn     ReverseShellOneLinerPolicy = "warn"
+	ReverseShellOneLinerOff      ReverseShellOneLinerPolicy = "off"
+)
+
+// MonitoringConfig contains security monitoring settings. From an untrusted
+// project config only values that tighten monitoring apply; weakening values
+// are ignored (see sanitizeUntrustedMonitoring).
 type MonitoringConfig struct {
 	Enabled                   *bool               `toml:"enabled"`                      // Enable background monitoring
 	AutoPauseOnHigh           *bool               `toml:"auto_pause_on_high"`           // Pause container on high-severity threats
