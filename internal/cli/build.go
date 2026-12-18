@@ -162,6 +162,9 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if !src.HasBuildConfig() {
+		if a.profile == "" {
+			return fmt.Errorf("no [container.build] section in the top-level or project config — add a build script or commands there")
+		}
 		return fmt.Errorf("profile '%s' has no [container.build] section — add a build script or commands to the profile", profileName)
 	}
 
@@ -171,7 +174,11 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer cleanup()
 
-	fmt.Fprintf(os.Stderr, "Building image '%s' from profile '%s' (base: %s)...\n", imageName, profileName, opts.BaseImage)
+	from := fmt.Sprintf("profile '%s'", profileName)
+	if a.profile == "" {
+		from = "the top-level or project config"
+	}
+	fmt.Fprintf(os.Stderr, "Building image '%s' from %s (base: %s)...\n", imageName, from, opts.BaseImage)
 	result := buildImage(opts)
 
 	if result.Error != nil {
@@ -244,11 +251,21 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 
 		// coi-default is built from the resolved build (top-level inherited);
 		// a custom image from the profile's own [container.build], which it
-		// must have to author that image.
+		// must have to author that image. The default row of a top-level
+		// custom image has no authoring profile: it plans from the same
+		// source a bare `coi build` uses (customBuildSource), not from a
+		// trusted ~/.coi/profiles/default's own build.
 		build := p.Container.Build
 		if isDefault {
 			build = ctr.Build
-		} else if !p.Container.Build.HasBuildConfig() {
+		} else if name == "default" && img == cfg.Container.Image {
+			src, err := customBuildSource(cfg, "")
+			if err != nil {
+				continue
+			}
+			build = *src
+		}
+		if !isDefault && !build.HasBuildConfig() {
 			continue
 		}
 

@@ -361,6 +361,104 @@ func TestBuildNoProfileCustomImageTrustedDefaultWithoutBuild(t *testing.T) {
 	}
 }
 
+// `coi build --all` plans a top-level custom image from the same source a
+// bare `coi build` uses: a trusted ~/.coi/profiles/default does not author
+// it, whether or not it has its own [container.build].
+func TestBuildAllMatchesCoiBuildForTopLevelImage(t *testing.T) {
+	user := "[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n"
+	for _, def := range []string{
+		"[container.build]\ncommands = [\"echo def\"]\n",
+		"[container]\npersistent = false\n",
+	} {
+		projScript := func(args ...string) string {
+			opts, scripts := captureBuildOptions(t, map[string]string{"default": def}, user, args...)
+			var out []string
+			for i, o := range opts {
+				if o.AliasName == "proj-img" {
+					out = append(out, scripts[i])
+				}
+			}
+			if len(out) != 1 {
+				t.Fatalf("coi %v: proj-img builds = %d, want 1", args, len(out))
+			}
+			return out[0]
+		}
+		bare := projScript("build")
+		all := projScript("build", "--all")
+		if !strings.Contains(bare, "echo top") || !strings.Contains(all, "echo top") || strings.Contains(all, "echo def") {
+			t.Errorf("bare script = %q, --all script = %q, want both from the top-level commands", bare, all)
+		}
+	}
+}
+
+// `coi build --all` skips a custom image whose profile has no
+// [container.build] of its own: the top-level build is not used for it.
+func TestBuildAllSkipsCustomProfileWithoutBuild(t *testing.T) {
+	opts, _ := captureBuildOptions(t,
+		map[string]string{
+			"custom": "[container]\nimage = \"myimg\"\n",
+		},
+		"[container.build]\ncommands = [\"echo top\"]\n",
+		"build", "--all")
+	for _, o := range opts {
+		if o.AliasName == "myimg" {
+			t.Fatalf("myimg built (%+v), want the profile skipped: no own [container.build]", o)
+		}
+	}
+}
+
+// A bare `coi build` of a top-level custom image with no [container.build]
+// names the config that must hold it, not the built-in "default" profile:
+// a trusted ~/.coi/profiles/default's own build is not the source.
+func TestBuildNoProfileCustomImageWithoutBuildFailsNamingConfig(t *testing.T) {
+	fakeIncusLog(t)
+	built := 0
+	orig := buildImage
+	buildImage = func(o image.BuildOptions) *image.BuildResult {
+		built++
+		return &image.BuildResult{Skipped: true}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	err := executeWithProfiles(t,
+		map[string]string{
+			"default": "[container.build]\ncommands = [\"echo def\"]\n",
+		},
+		"[container]\nimage = \"proj-img\"\n",
+		"build")
+	if err == nil || !strings.Contains(err.Error(), "no [container.build] section in the top-level or project config") {
+		t.Fatalf("err = %v, want the no-[container.build] config error", err)
+	}
+	if strings.Contains(err.Error(), "profile 'default'") {
+		t.Errorf("err = %v, must not name the default profile", err)
+	}
+	if built != 0 {
+		t.Errorf("builds = %d, want none", built)
+	}
+}
+
+// The bare `coi build` progress line names the source it builds from: the
+// top-level config, not the built-in "default" profile.
+func TestBuildNoProfileCustomImageProgressNamesConfig(t *testing.T) {
+	var opts []image.BuildOptions
+	out := captureOutput(t, &os.Stderr, func() {
+		opts, _ = captureBuildOptions(t,
+			map[string]string{
+				"default": "[container.build]\ncommands = [\"echo def\"]\n",
+			},
+			"[container]\nimage = \"proj-img\"\n[container.build]\ncommands = [\"echo top\"]\n",
+			"build")
+	})
+	if len(opts) != 1 {
+		t.Fatalf("builds = %d, want 1 (%+v)", len(opts), opts)
+	}
+	if !strings.Contains(out, "Building image 'proj-img' from the top-level or project config") {
+		t.Errorf("stderr = %q, want the progress line to name the config", out)
+	}
+	if strings.Contains(out, "from profile 'default'") {
+		t.Errorf("stderr = %q, must not name the default profile", out)
+	}
+}
+
 // `coi build --all --profile X` must not let X's [container] leak into the
 // coi-default build: --all plans against a config without X applied. The source
 // is a [defaults] profile (plain) that maps to coi-default without its own
