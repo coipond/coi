@@ -311,15 +311,6 @@ func TestIsTrustedConfigPath(t *testing.T) {
 	}
 }
 
-func hasRefusal(cfg *Config, setting string) bool {
-	for _, r := range cfg.UntrustedRefusals() {
-		if r.Setting == setting {
-			return true
-		}
-	}
-	return false
-}
-
 // An untrusted project config may only make monitoring stricter: every
 // weakening [monitoring], [limits.runtime] max_duration and [detection]
 // directory key is dropped and refused, leaving the effective value.
@@ -400,9 +391,7 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		"monitoring.nft.lima_host", "limits.runtime.max_duration=999h",
 		"detection.gtfobins_dir", "detection.sigma_dir",
 	} {
-		if !hasRefusal(cur, setting) {
-			t.Errorf("refusal %q not recorded", setting)
-		}
+		wantRefusal(t, cur, setting)
 	}
 }
 

@@ -634,9 +634,7 @@ func TestLoadWithConfigs_UntrustedCannotWeakenMonitoring(t *testing.T) {
 		"monitoring.reverse_shell_one_liners=off", "monitoring.rejected_burst_threshold",
 		"monitoring.nft.enabled", "detection.sigma_dir", "limits.runtime.max_duration=999h",
 	} {
-		if !hasRefusal(cfg, setting) {
-			t.Errorf("refusal %q not recorded: %+v", setting, cfg.UntrustedRefusals())
-		}
+		wantRefusal(t, cfg, setting)
 	}
 }
 
