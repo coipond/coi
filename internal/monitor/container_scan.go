@@ -80,13 +80,18 @@ for pid in pids:
     except OSError:
         continue
     pidfd = -1
+    sockets = 0
     for fd in fds:
         try:
             if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:"):
                 continue
         except OSError:
             continue
-        if time.monotonic() > deadline:
+        # The clock may have no vDSO fast path, so the deadline is read every
+        # 256 socket fds, not per fd: 256 of them take a few ms, so the walk
+        # still ends well below the exec's timeout.
+        sockets += 1
+        if sockets % 256 == 0 and time.monotonic() > deadline:
             break
         if pidfd < 0:
             try:
