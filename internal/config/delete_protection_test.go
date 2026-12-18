@@ -1,7 +1,6 @@
 package config
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,21 +151,13 @@ func TestOverlayProjectConfig_DeleteProtectionNote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr := os.Stderr
-	os.Stderr = w
 	cfg := GetDefaultConfig()
-	overlayErr := cfg.OverlayProjectConfig(ws)
-	os.Stderr = stderr
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
+	var overlayErr error
+	out := captureStderr(t, func() { overlayErr = cfg.OverlayProjectConfig(ws) })
 	if overlayErr != nil {
 		t.Fatalf("OverlayProjectConfig = %v", overlayErr)
 	}
-	if !strings.Contains(string(out), "enables delete protection") {
+	if !strings.Contains(out, "enables delete protection") {
 		t.Errorf("stderr = %q, want the project-scope delete-protection note", out)
 	}
 	if !cfg.Container.IsDeleteProtectionEnabled() {
