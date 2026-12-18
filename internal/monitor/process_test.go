@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"reflect"
@@ -407,5 +408,35 @@ func TestParseStatusFields_NSpid(t *testing.T) {
 		if _, _, _, got := parseStatusFields(status); got != want {
 			t.Errorf("parseStatusFields(%q) nsPID = %d, want %d", status, got, want)
 		}
+	}
+}
+
+// TestCollectProcessStatsUsesTheFdsOnlyScan: the standalone process read has no
+// network collector to share its scan with, so the exec must stop after the fd
+// protocols instead of walking the container's hidden namespaces.
+func TestCollectProcessStatsUsesTheFdsOnlyScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	fakeHiddenNetnsCgroup(t)
+	fakeDeniedFDs(t, procRoot, 40, 7)
+	var modes []bool
+	oldScan := readContainerScan
+	t.Cleanup(func() { readContainerScan = oldScan })
+	readContainerScan = func(_ context.Context, _ string, fdsOnly bool) (string, error) {
+		modes = append(modes, fdsOnly)
+		return "== fds\n/proc/7/fd/0 TCP\n", nil
+	}
+	oldWalk := collectProcessesViaHostProc
+	t.Cleanup(func() { collectProcessesViaHostProc = oldWalk })
+	collectProcessesViaHostProc = func(context.Context, string) ([]Process, error) {
+		return []Process{{PID: 40, Name: "sh", Command: "sh"}}, nil
+	}
+
+	if _, err := CollectProcessStats(t.Context(), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 1 || !modes[0] {
+		t.Errorf("scan ran with fdsOnly %v, want one run with it set", modes)
 	}
 }
