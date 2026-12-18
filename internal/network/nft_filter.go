@@ -445,36 +445,6 @@ func addForwardChainCmd(family string) []string {
 	}
 }
 
-// EnsureOpenModeRules adds an ACCEPT rule for all traffic from a container in open mode.
-func EnsureOpenModeRules(containerIP string) error {
-	if err := EnsureBaseRules(); err != nil {
-		logWarnf("Warning: failed to ensure base rules: %v", err)
-	}
-	exists, err := nftRuleExistsWithComment("coi-" + containerIP)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
-	_, err = runNFTCommand("add", "rule", "ip", "coi", "forward",
-		"ip", "saddr", containerIP,
-		"accept",
-		"comment", fmt.Sprintf(`"coi-%s"`, containerIP))
-	if err != nil {
-		return fmt.Errorf("failed to add open mode rule: %w", err)
-	}
-	return nil
-}
-
-// RemoveOpenModeRules removes the ACCEPT rules for a container in open mode.
-func RemoveOpenModeRules(containerIP string) error {
-	if containerIP == "" {
-		return nil
-	}
-	return deleteNFTRulesByComment("coi-" + containerIP)
-}
-
 // ApplyBootBlockRule installs a temporary drop of all IPv4 except DHCP, and of
 // all IPv6, at the ingress of the container's host veth (see
 // installVethIngressChain) immediately after a container starts, before any

@@ -150,46 +150,9 @@ func (m *Manager) setupForContainer(ctx context.Context, containerName string) e
 		} else {
 			m.logger.Println("Network mode: open (no restrictions)")
 		}
-		nftUsable := NftUsable(m.config)
-		if blockMetadata && !nftUsable {
-			return metadataNotEnforced(errNftNotUsable)
-		}
-		// Add ACCEPT rules via nft so traffic flows even when FORWARD policy is DROP
-		if nftUsable {
-			containerIP, err := GetContainerIP(containerName)
-			if err != nil {
-				if blockMetadata {
-					return metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
-				}
-				m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
-			} else {
-				m.containerIP = containerIP
-				m.nft = NewNftManager(containerIP, "")
-				// An open container could otherwise route into a restricted
-				// sibling via the gateway (hairpin.go). Open mode degrades.
-				if err := ApplyHairpinBlock(containerName, containerIP); err != nil {
-					m.logger.Errorf("Warning: %v; a route via the gateway can reach sibling containers", err)
-				}
-				if err := m.applyOpenRules(containerIP); err != nil {
-					if blockMetadata {
-						return metadataNotEnforced(fmt.Sprintf("could not add the nft rules: %v", err))
-					}
-					m.logger.Errorf("Warning: could not add open mode rules: %v", err)
-				}
-				m.metadataBlocked = blockMetadata
-			}
-		} else if m.config.SudoAllowed() && NeedsIptablesFallback() {
-			bridgeName, err := ContainerNetworkName(containerName)
-			if err != nil {
-				m.logger.Errorf("Warning: could not get bridge name for iptables fallback: %v", err)
-			} else {
-				if err := EnsureIptablesBridgeRules(bridgeName); err != nil {
-					m.logger.Errorf("Warning: could not add iptables bridge rules: %v", err)
-				} else {
-					m.iptablesBridgeName = bridgeName
-					m.logger.Printf("iptables fallback: added FORWARD ACCEPT rules for bridge %s (FORWARD policy is DROP, nft not available)", bridgeName)
-				}
-			}
+		nftUsable, _, err := m.applyOpenConnectivity(containerName)
+		if err != nil {
+			return err
 		}
 		// A restricted or allowlist session of this container that ended
 		// without teardown, or the boot block, can leave a bridge isolation
@@ -372,7 +335,7 @@ func parseChainRules(listing, comment string) []chainRule {
 	return rules
 }
 
-// openModeRuleText is how nft lists EnsureOpenModeRules' accept rule.
+// openModeRuleText is how nft lists the open-mode accept rule.
 func openModeRuleText(ip string) string {
 	return fmt.Sprintf(`ip saddr %s accept comment "coi-%s"`, ip, ip)
 }
@@ -1052,30 +1015,36 @@ func (m *Manager) refreshAllowedIPs() (uint32, error) {
 	return m.resolver.GetMinTTL(), nil
 }
 
+// removeIptablesFallbackRules removes the iptables bridge rules this Manager
+// added, unless other coi containers are still running and need them.
+func (m *Manager) removeIptablesFallbackRules(containerName string) {
+	if m.iptablesBridgeName == "" {
+		return
+	}
+	// Check if other coi containers are still running before removing
+	output, err := container.IncusOutput("list", "--format=json")
+	hasOtherContainers := true // conservative default
+	if err == nil {
+		hasOtherContainers = otherContainersRunning(output, containerName)
+	}
+
+	if !hasOtherContainers {
+		if err := RemoveIptablesBridgeRules(m.iptablesBridgeName); err != nil {
+			m.logger.Errorf("Warning: failed to remove iptables bridge rules: %v", err)
+		} else {
+			m.logger.Printf("iptables fallback: removed FORWARD ACCEPT rules for bridge %s", m.iptablesBridgeName)
+		}
+	} else {
+		m.logger.Printf("iptables fallback: skipping rule removal, other containers still running")
+	}
+}
+
 // Teardown removes network isolation for a container
 func (m *Manager) Teardown(ctx context.Context, containerName string) error {
 	// Stop background refresher if running (for allowlist mode)
 	m.stopRefresher()
 
-	// Clean up iptables bridge rules if we added them
-	if m.iptablesBridgeName != "" {
-		// Check if other coi containers are still running before removing
-		output, err := container.IncusOutput("list", "--format=json")
-		hasOtherContainers := true // conservative default
-		if err == nil {
-			hasOtherContainers = otherContainersRunning(output, containerName)
-		}
-
-		if !hasOtherContainers {
-			if err := RemoveIptablesBridgeRules(m.iptablesBridgeName); err != nil {
-				m.logger.Errorf("Warning: failed to remove iptables bridge rules: %v", err)
-			} else {
-				m.logger.Printf("iptables fallback: removed FORWARD ACCEPT rules for bridge %s", m.iptablesBridgeName)
-			}
-		} else {
-			m.logger.Printf("iptables fallback: skipping rule removal, other containers still running")
-		}
-	}
+	m.removeIptablesFallbackRules(containerName)
 
 	// For open mode, also clean up the rules applyOpenRules created
 	if m.config.Mode.IsOpen() {
