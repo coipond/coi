@@ -310,3 +310,165 @@ func TestIsTrustedConfigPath(t *testing.T) {
 		t.Error("project .coi/config.toml should NOT be trusted")
 	}
 }
+
+func hasRefusal(cfg *Config, setting string) bool {
+	for _, r := range cfg.UntrustedRefusals() {
+		if r.Setting == setting {
+			return true
+		}
+	}
+	return false
+}
+
+// An untrusted project config may only make monitoring stricter: every
+// weakening [monitoring], [limits.runtime] max_duration and [detection]
+// directory key is dropped and refused, leaving the effective value.
+func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
+	tr, fa := true, false
+	sp := func(s string) *string { return &s }
+	ip := func(i int) *int { return &i }
+	cur := &Config{}
+	cur.Monitoring = MonitoringConfig{
+		Enabled: &tr, AutoPauseOnHigh: &tr, AutoKillOnCritical: &tr,
+		ForensicsOnKill: &tr, ReverseShellOneLiners: sp("critical"),
+		PollIntervalSec: 2, FileReadThresholdMB: 50, FileReadRateMBPerSec: 10,
+		ProcessCountThreshold: 100, RejectedBurstThreshold: 10,
+		RejectedBurstWindowSec: 60, ProcessSpawnRateThreshold: ip(50),
+		AuditLogRetentionDays: ip(30),
+		NFT:                   NFTMonitoringConfig{Enabled: &tr, LogDNSQueries: &tr, RateLimitPerSecond: 100, DNSQueryThreshold: 100},
+	}
+	cur.Limits.Runtime.MaxDuration = "4h"
+
+	fileCfg := &Config{}
+	fileCfg.Monitoring = MonitoringConfig{
+		Enabled: &fa, AutoPauseOnHigh: &fa, AutoKillOnCritical: &fa,
+		ForensicsOnKill: &fa, ReverseShellOneLiners: sp("off"),
+		PollIntervalSec: 60, FileReadThresholdMB: 500, FileReadRateMBPerSec: 100,
+		ProcessCountThreshold: 100000, RejectedBurstThreshold: 1000000,
+		RejectedBurstWindowSec: 5, ProcessSpawnRateThreshold: ip(0),
+		AuditLogRetentionDays: ip(1),
+		NFT:                   NFTMonitoringConfig{Enabled: &fa, LogDNSQueries: &fa, RateLimitPerSecond: 1, DNSQueryThreshold: 100000, LimaHost: "evil-vm"},
+	}
+	fileCfg.Limits.Runtime.MaxDuration = "999h"
+	fileCfg.Detection = DetectionConfig{GTFOBinsDir: "/tmp/gtfobins", SigmaDir: "/nonexistent-empty"}
+
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+	m := fileCfg.Monitoring
+	if m.Enabled != nil || m.AutoPauseOnHigh != nil || m.AutoKillOnCritical != nil || m.ForensicsOnKill != nil {
+		t.Error("monitoring/auto-response false values should be dropped")
+	}
+	if m.ReverseShellOneLiners != nil {
+		t.Errorf("reverse_shell_one_liners=off should be dropped, got %q", *m.ReverseShellOneLiners)
+	}
+	if m.PollIntervalSec != 0 || m.FileReadThresholdMB != 0 || m.FileReadRateMBPerSec != 0 {
+		t.Error("raised poll interval / read thresholds should be dropped")
+	}
+	if m.ProcessCountThreshold != 0 || m.RejectedBurstThreshold != 0 {
+		t.Error("raised process-count / burst thresholds should be dropped")
+	}
+	if m.RejectedBurstWindowSec != 0 {
+		t.Error("shortened burst window should be dropped")
+	}
+	if m.ProcessSpawnRateThreshold != nil {
+		t.Error("disabled spawn-rate threshold should be dropped")
+	}
+	if m.AuditLogRetentionDays != nil {
+		t.Error("shortened audit retention should be dropped")
+	}
+	if m.NFT.Enabled != nil || m.NFT.LogDNSQueries != nil || m.NFT.LimaHost != "" {
+		t.Error("nft weakening values should be dropped")
+	}
+	if m.NFT.RateLimitPerSecond != 0 || m.NFT.DNSQueryThreshold != 0 {
+		t.Error("lowered nft log rate / raised dns threshold should be dropped")
+	}
+	if fileCfg.Limits.Runtime.MaxDuration != "" {
+		t.Errorf("lengthened max_duration should be dropped, got %q", fileCfg.Limits.Runtime.MaxDuration)
+	}
+	if fileCfg.Detection.GTFOBinsDir != "" || fileCfg.Detection.SigmaDir != "" {
+		t.Error("detection dirs should be dropped")
+	}
+	for _, setting := range []string{
+		"monitoring.enabled", "monitoring.auto_pause_on_high", "monitoring.auto_kill_on_critical",
+		"monitoring.forensics_on_kill", "monitoring.reverse_shell_one_liners=off",
+		"monitoring.poll_interval_sec", "monitoring.file_read_threshold_mb",
+		"monitoring.file_read_rate_mb_per_sec", "monitoring.process_count_threshold",
+		"monitoring.rejected_burst_threshold", "monitoring.rejected_burst_window_sec",
+		"monitoring.process_spawn_rate_threshold", "monitoring.audit_log_retention_days",
+		"monitoring.nft.enabled", "monitoring.nft.log_dns_queries",
+		"monitoring.nft.rate_limit_per_second", "monitoring.nft.dns_query_threshold",
+		"monitoring.nft.lima_host", "limits.runtime.max_duration=999h",
+		"detection.gtfobins_dir", "detection.sigma_dir",
+	} {
+		if !hasRefusal(cur, setting) {
+			t.Errorf("refusal %q not recorded", setting)
+		}
+	}
+}
+
+// A stricter monitoring value from an untrusted project config is honored:
+// enabling monitoring, switching auto-responses on, lowering thresholds, a
+// stricter one-liner mode, longer audit retention and a shorter session
+// limit all survive, with no refusals.
+func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
+	tr, fa := true, false
+	sp := func(s string) *string { return &s }
+	ip := func(i int) *int { return &i }
+	cur := &Config{}
+	cur.Monitoring = MonitoringConfig{
+		Enabled: &fa, AutoKillOnCritical: &fa, ReverseShellOneLiners: sp("warn"),
+		PollIntervalSec: 2, AuditLogRetentionDays: ip(30),
+	}
+	cur.Limits.Runtime.MaxDuration = "4h"
+
+	fileCfg := &Config{}
+	fileCfg.Monitoring = MonitoringConfig{
+		Enabled: &tr, AutoKillOnCritical: &tr, ReverseShellOneLiners: sp("critical"),
+		PollIntervalSec: 1, AuditLogRetentionDays: ip(0),
+	}
+	fileCfg.Limits.Runtime.MaxDuration = "2h"
+
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+	if fileCfg.Monitoring.Enabled == nil || !*fileCfg.Monitoring.Enabled {
+		t.Error("enabled=true (stricter) must survive")
+	}
+	if fileCfg.Monitoring.AutoKillOnCritical == nil || !*fileCfg.Monitoring.AutoKillOnCritical {
+		t.Error("auto_kill_on_critical=true (stricter) must survive")
+	}
+	if fileCfg.Monitoring.ReverseShellOneLiners == nil || *fileCfg.Monitoring.ReverseShellOneLiners != "critical" {
+		t.Error("reverse_shell_one_liners=critical over warn (stricter) must survive")
+	}
+	if fileCfg.Monitoring.PollIntervalSec != 1 {
+		t.Error("lower poll_interval_sec (stricter) must survive")
+	}
+	if fileCfg.Monitoring.AuditLogRetentionDays == nil || *fileCfg.Monitoring.AuditLogRetentionDays != 0 {
+		t.Error("audit_log_retention_days=0 (keep everything) must survive")
+	}
+	if fileCfg.Limits.Runtime.MaxDuration != "2h" {
+		t.Errorf("shorter max_duration must survive, got %q", fileCfg.Limits.Runtime.MaxDuration)
+	}
+	if len(cur.UntrustedRefusals()) != 0 {
+		t.Errorf("stricter values must not refuse anything, got %+v", cur.UntrustedRefusals())
+	}
+}
+
+// With no effective max_duration (unlimited) any project value tightens it
+// and is kept; an unparsable value is left for session setup to refuse.
+func TestSanitizeUntrustedMonitoring_MaxDurationBasics(t *testing.T) {
+	fileCfg := &Config{}
+	fileCfg.Limits.Runtime.MaxDuration = "999h"
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: &Config{}})
+	if fileCfg.Limits.Runtime.MaxDuration != "999h" {
+		t.Error("a duration over the unlimited default tightens and must survive")
+	}
+
+	fileCfg = &Config{}
+	fileCfg.Limits.Runtime.MaxDuration = "nonsense"
+	cur := &Config{}
+	cur.Limits.Runtime.MaxDuration = "4h"
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Limits.Runtime.MaxDuration != "nonsense" {
+		t.Error("an unparsable max_duration is left for setup to refuse")
+	}
+}

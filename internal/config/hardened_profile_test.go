@@ -294,3 +294,99 @@ func TestReapplyProfileNetwork_DefaultChildKeepsOwnNetwork(t *testing.T) {
 		})
 	}
 }
+
+// Path 2: a workspace overlay under --profile hardened cannot turn the
+// hardened monitoring off or lengthen its session limit — and a stricter
+// project value on a key the profile sets still loses to the profile, as
+// for [container] and [network].
+func TestReapplyProfileOverWorkspace_KeepsHardenedMonitoring(t *testing.T) {
+	cfg := loadWithConfigs(t, "", "", nil)
+	if err := cfg.ApplyProfile("hardened"); err != nil {
+		t.Fatalf("ApplyProfile(hardened): %v", err)
+	}
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := "[monitoring]\nenabled = false\nauto_kill_on_critical = false\n[monitoring.nft]\nenabled = false\n[limits.runtime]\nmax_duration = \"2h\"\n"
+	if err := os.WriteFile(filepath.Join(workspace, ".coi", "config.toml"), []byte(project), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.OverlayProjectConfig(workspace); err != nil {
+		t.Fatalf("OverlayProjectConfig: %v", err)
+	}
+	if err := cfg.ReapplyProfileOverWorkspace("hardened"); err != nil {
+		t.Fatalf("ReapplyProfileOverWorkspace: %v", err)
+	}
+	if !BoolVal(cfg.Monitoring.Enabled) || !BoolVal(cfg.Monitoring.AutoKillOnCritical) || !BoolVal(cfg.Monitoring.NFT.Enabled) {
+		t.Errorf("hardened monitoring must survive the overlay: %+v", cfg.Monitoring)
+	}
+	if cfg.Limits.Runtime.MaxDuration != "4h" {
+		t.Errorf("max_duration = %q, want the profile's 4h", cfg.Limits.Runtime.MaxDuration)
+	}
+	if err := cfg.ReapplyProfileOverWorkspace("missing"); err == nil {
+		t.Error("ReapplyProfileOverWorkspace(missing): want an error")
+	}
+}
+
+// ReapplyProfileOverWorkspace re-merges the profile's monitoring and runtime
+// limit over a config whose values were weakened after the profile was
+// applied, and leaves keys the profile does not set alone.
+func TestReapplyProfileOverWorkspace_RestoresProfileValues(t *testing.T) {
+	cfg := loadWithConfigs(t, "", "", nil)
+	if err := cfg.ApplyProfile("hardened"); err != nil {
+		t.Fatalf("ApplyProfile(hardened): %v", err)
+	}
+	f := false
+	cfg.Monitoring.Enabled = &f
+	cfg.Monitoring.PollIntervalSec = 60
+	cfg.Limits.Runtime.MaxDuration = "999h"
+	if err := cfg.ReapplyProfileOverWorkspace("hardened"); err != nil {
+		t.Fatalf("ReapplyProfileOverWorkspace: %v", err)
+	}
+	if !BoolVal(cfg.Monitoring.Enabled) {
+		t.Error("the profile's enabled=true must be restored")
+	}
+	if cfg.Monitoring.PollIntervalSec != 60 {
+		t.Errorf("poll_interval_sec = %d, want 60: the profile does not set it", cfg.Monitoring.PollIntervalSec)
+	}
+	if cfg.Limits.Runtime.MaxDuration != "4h" {
+		t.Errorf("max_duration = %q, want the profile's 4h", cfg.Limits.Runtime.MaxDuration)
+	}
+}
+
+// The built-in "default" profile and a profile inheriting it copy the
+// config's monitoring: re-applying them after a workspace overlay keeps a
+// project's stricter values instead of restoring the pre-overlay copy.
+func TestReapplyProfileOverWorkspace_KeepsStricterOverlayForDefaultProfile(t *testing.T) {
+	for _, name := range []string{"default", "default-child"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := loadWithConfigs(t, "[monitoring]\nauto_kill_on_critical = false\n", "", map[string]string{
+				"default-child": "inherits = \"default\"\n",
+			})
+			if err := cfg.ApplyProfile(name); err != nil {
+				t.Fatalf("ApplyProfile(%s): %v", name, err)
+			}
+			workspace := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(workspace, ".coi"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			project := "[monitoring]\nauto_kill_on_critical = true\npoll_interval_sec = 1\n"
+			if err := os.WriteFile(filepath.Join(workspace, ".coi", "config.toml"), []byte(project), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.OverlayProjectConfig(workspace); err != nil {
+				t.Fatalf("OverlayProjectConfig: %v", err)
+			}
+			if err := cfg.ReapplyProfileOverWorkspace(name); err != nil {
+				t.Fatalf("ReapplyProfileOverWorkspace: %v", err)
+			}
+			if !BoolVal(cfg.Monitoring.AutoKillOnCritical) {
+				t.Error("the project's stricter auto_kill_on_critical must survive the re-apply")
+			}
+			if cfg.Monitoring.PollIntervalSec != 1 {
+				t.Errorf("poll_interval_sec = %d, want the project's 1", cfg.Monitoring.PollIntervalSec)
+			}
+		})
+	}
+}
