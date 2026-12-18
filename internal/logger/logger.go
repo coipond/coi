@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -89,6 +90,25 @@ func NewStderr() *SessionLogger {
 		out: log.New(os.Stderr, "", 0),
 		err: log.New(os.Stderr, "", 0),
 	}
+}
+
+// NewFunc returns a logger that hands each informational line to out and
+// each warning or error line to errf, for callers that collect lines in
+// memory instead of a terminal or session log files.
+func NewFunc(out, errf func(string)) *SessionLogger {
+	return &SessionLogger{
+		out: log.New(funcWriter(out), "", 0),
+		err: log.New(funcWriter(errf), "", 0),
+	}
+}
+
+// funcWriter adapts a line callback to the io.Writer log.Logger writes to.
+type funcWriter func(string)
+
+// Write passes the record to the callback without its trailing newline.
+func (w funcWriter) Write(p []byte) (int, error) {
+	w(strings.TrimSuffix(string(p), "\n"))
+	return len(p), nil
 }
 
 func newDiscard() *SessionLogger {

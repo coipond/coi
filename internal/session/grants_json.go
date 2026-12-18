@@ -58,7 +58,7 @@ func (n NetworkGrants) effective() effectiveNetwork {
 		if n.MetadataBlock {
 			e.MetadataEndpoint = accessOf(netBlocked)
 		}
-	case config.NetworkModeAllowlist:
+	case config.NetworkModeAllowlist, config.NetworkModeNone:
 		e.AllowedDomains = append([]string{}, n.AllowedDomains...)
 		e.LAN, e.MetadataEndpoint = accessOf(netBlocked), accessOf(netBlocked)
 		if n.LANAccess {
@@ -84,7 +84,7 @@ func (n NetworkGrants) effective() effectiveNetwork {
 			e.DNSServers = n.DNSServers
 		}
 	}
-	enforcing := mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist
+	enforcing := mode == config.NetworkModeRestricted || mode.IsAllowlist()
 	if enforcing {
 		e.HostAccess = &n.HostAccess
 		if len(n.AllowedPorts) > 0 {

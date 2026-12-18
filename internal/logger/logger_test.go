@@ -153,3 +153,20 @@ func TestNewStderr(t *testing.T) {
 		t.Errorf("stderr = %q, want %q", got, want)
 	}
 }
+
+// NewFunc routes informational lines to out and warnings to errf, each
+// without the trailing newline log.Logger appends.
+func TestNewFunc(t *testing.T) {
+	var out, errs []string
+	l := NewFunc(func(s string) { out = append(out, s) }, func(s string) { errs = append(errs, s) })
+	l.Printf("info %d", 1)
+	l.Println("line")
+	l.Errorf("error %d", 2)
+
+	if want := []string{"info 1", "line"}; len(out) != len(want) || out[0] != want[0] || out[1] != want[1] {
+		t.Errorf("out = %q, want %q", out, want)
+	}
+	if want := []string{"error 2"}; len(errs) != 1 || errs[0] != want[0] {
+		t.Errorf("errs = %q, want %q", errs, want)
+	}
+}

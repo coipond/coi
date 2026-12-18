@@ -920,6 +920,7 @@ func TestRenderContextFileContent_AllNetworkModes(t *testing.T) {
 		{"open", "Open", false, ""},
 		{"learn", "Learn (all network access allowed", false, ""},
 		{"allowlist", "Allowlist", true, "pre-approved domains"},
+		{"none", "None (no outbound network)", true, "No outbound connections are allowed"},
 		{"", "Default", false, ""},
 	}
 

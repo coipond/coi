@@ -68,8 +68,9 @@ func TestParseBridgeIsolationContainers(t *testing.T) {
 
 // fakeBridgeNft installs a fake sudo whose `nft list chain bridge coi <chain>`
 // prints listing (fails with "No such file or directory" when it is "") and
-// that logs every call; returns the log path.
-func fakeBridgeNft(t *testing.T, chain, listing string) string {
+// that logs every call; returns the log path. extra arms are shell `case`
+// arms matched before that one, e.g. to answer `nft list table bridge coi`.
+func fakeBridgeNft(t *testing.T, chain, listing string, extra ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "calls.log")
@@ -81,15 +82,19 @@ func fakeBridgeNft(t *testing.T, chain, listing string) string {
 		}
 		answer = fmt.Sprintf("cat %q", listPath)
 	}
+	extraArms := ""
+	for _, arm := range extra {
+		extraArms += arm + "\n"
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 shift 2
 echo "$*" >> %q
 case "$*" in
-"-f -") cat >> %q ;;
+%s"-f -") cat >> %q ;;
 "list chain bridge coi %s") %s ;;
 esac
 exit 0
-`, logPath, logPath, chain, answer)
+`, logPath, extraArms, logPath, chain, answer)
 	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
 		t.Fatal(err)
 	}

@@ -457,6 +457,24 @@ type ToolWithKeychainCredential interface {
 	KeychainCredential() (service, filename string)
 }
 
+// ToolWithSealedCredentials is an optional interface for tools whose copied
+// credential store can hold entries encrypted with a key that stays on the
+// host (e.g. omp's agent.db, sealed with a master key held in the host's OS
+// credential vault). The container has no vault, so those entries are
+// unusable there; coi probes the store it copies at session setup and warns
+// with the host-side fix.
+type ToolWithSealedCredentials interface {
+	Tool
+	// SealedCredentialsProbe returns the store's path relative to the tool's
+	// config dir and a read-only SQL query that prints exactly `1` when the
+	// store holds sealed entries and nothing otherwise; coi warns only on
+	// that exact output. Empty strings disable the probe.
+	SealedCredentialsProbe() (db, query string)
+	// SealedCredentialsWarning is the one-line warning naming the host-side
+	// fix. It must never suggest moving the key into the container.
+	SealedCredentialsWarning() string
+}
+
 // SetModel sets the model for Claude Code.
 // The value is passed through verbatim as ANTHROPIC_MODEL (e.g. "opus",
 // "claude-opus-4-8"). When empty (default), no model is injected and Claude
@@ -741,7 +759,7 @@ type ContextInfo struct {
 	HomeDir            string      // Home directory inside container (e.g., "/home/code")
 	Persistent         bool        // Whether the container persists between sessions
 	MemoryCleared      bool        // [tool] memory = "fresh" removed the tool's memory in this reused container
-	NetworkMode        string      // "restricted", "open", "allowlist", "learn", or ""
+	NetworkMode        string      // "restricted", "open", "allowlist", "learn", "none", or ""
 	AllowedPorts       []int       // Egress destination-port allowlist (empty = all ports)
 	DNSServers         []string    // Pinned DNS resolvers, :53 restricted to these (empty = unrestricted)
 	AllowedDomains     []string    // Allowlist-mode reachable destinations (hostnames/IPs/CIDRs)
@@ -797,7 +815,7 @@ func (info ContextInfo) withDefaults() ContextInfo {
 // the .json gate on these so they never announce a cap the firewall never
 // installed (which would read as "egress is filtered" when it is wide open).
 func (info ContextInfo) portsEnforced() bool {
-	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist"
+	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist" || info.NetworkMode == "none"
 }
 
 func (info ContextInfo) dnsEnforced() bool {
@@ -893,6 +911,9 @@ func RenderContextFileContent(info ContextInfo) string {
 	case "allowlist":
 		data.NetworkDesc = "Allowlist (only pre-approved domains allowed)"
 		data.NetworkLimitation = "Only pre-approved domains are reachable; all other outbound connections and private networks are blocked"
+	case "none":
+		data.NetworkDesc = "None (no outbound network)"
+		data.NetworkLimitation = "No outbound connections are allowed: the internet, private networks, the host and DNS are all blocked"
 	case "":
 		data.NetworkDesc = "Default (no explicit network policy)"
 	}
@@ -1115,11 +1136,11 @@ type SandboxContextJSON struct {
 // SandboxNetworkJSON carries the EFFECTIVE egress posture, matching what the .md
 // tells the agent. A field is populated only in the mode that actually enforces
 // it — allowed_ports in restricted/allowlist, dns_servers in restricted,
-// allowed_domains in allowlist — so an empty array means "not enforced" (e.g. in
+// allowed_domains in allowlist (none mode clears both lists) — so an empty array means "not enforced" (e.g. in
 // open mode all ports are reachable regardless of a configured allowed_ports).
 // This avoids a consumer misreading an inert config value as an installed cap.
 type SandboxNetworkJSON struct {
-	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | ""
+	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | none | ""
 	AllowedPorts   []int    `json:"allowed_ports"`
 	DNSServers     []string `json:"dns_servers"`
 	AllowedDomains []string `json:"allowed_domains"`

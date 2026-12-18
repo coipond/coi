@@ -25,6 +25,10 @@ import (
 // There are no env-var config overrides: config-shaped settings live in
 // config files and profiles only.
 //
+// A project .coi (<cwd>/.coi) owned by neither the current user nor root is
+// skipped with one warning naming its path and owner: another user's config
+// must not load, e.g. from a shared directory such as /tmp.
+//
 // Profile directories are scanned independently from config files.
 // See GetProfileParentDirs() for the full list of scanned locations.
 // Profiles from all scan locations are merged into a single namespace; if the
@@ -85,6 +89,16 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	}
 	if _, err := UserDir(); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
+	}
+	projectDir := projectCoiDir()
+	// No warning when $COI_CONFIG names a file inside the directory: the
+	// user pointed coi at that config, so the skip is no surprise.
+	if uid, foreign := foreignProjectDir(projectDir); foreign && !envConfigInDir(projectDir) {
+		// The Get* functions skip the directory silently: internal/health
+		// calls GetConfigPaths and must not warn, and load calls both, so
+		// printing in either would emit this line twice per load.
+		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+			projectDir, describeUID(uid))
 	}
 
 	// Start with defaults
@@ -286,6 +300,7 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 // Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
+	sanitizeUntrustedMode(&fileCfg.Network, src)
 	sanitizeUntrustedEnvCommands(&fileCfg.Defaults, src)
 	sanitizeUntrustedForwardEnv(&fileCfg.Defaults.ForwardEnv, src)
 	sanitizeUntrustedSSH(&fileCfg.SSH, src)
@@ -785,6 +800,103 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 		refuse("network.allowed_ports")
 		n.AllowedPorts = nil
 	}
+	// These decide how the egress list is refreshed and whether the firewall
+	// runs at all. A project value would override the user's choice, so a repo
+	// could switch sudo on or off.
+	refuseTrustedOnly := func(what string) {
+		src.refuse(what, "network egress policy is trusted-scope only")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring %q in project config %s; the network egress policy "+
+				"is trusted-scope only. Move it to ~/.coi/config.toml or a profile "+
+				"under ~/.coi/profiles to apply it.\n", what, src.path)
+	}
+	// allowed_domains is not applied: a project list would replace the user's
+	// (merge is replace-wins) or open a host port through an entry naming the
+	// host. It is held as pending, and the launch adds it to the effective list
+	// only after the user approved it with `coi trust`. An empty list holds
+	// nothing.
+	if len(n.AllowedDomains) > 0 {
+		n.PendingDomains = append(n.PendingDomains, PendingDomains{
+			Source:  absSourcePath(src.path),
+			Domains: slices.Clone(n.AllowedDomains),
+		})
+	}
+	n.AllowedDomains = nil
+	if n.RefreshIntervalMinutes != nil {
+		refuseTrustedOnly("network.refresh_interval_minutes")
+		n.RefreshIntervalMinutes = nil
+	}
+	if n.UseSudo != nil {
+		refuseTrustedOnly("network.use_sudo")
+		n.UseSudo = nil
+	}
+}
+
+// modeStrength ranks the modes an untrusted source may not weaken: none opens
+// nothing, allowlist opens its list, restricted opens all public hosts. Open
+// and learn rank lowest (an untrusted source cannot set them at all).
+func modeStrength(m NetworkMode) int {
+	switch m {
+	case NetworkModeNone:
+		return 3
+	case NetworkModeAllowlist:
+		return 2
+	case NetworkModeRestricted:
+		return 1
+	}
+	return 0
+}
+
+// refusesUntrustedMode reports whether merging src into dst would let an
+// untrusted source weaken the effective mode: restricted over an allowlist
+// (which opens all public hosts), or allowlist or restricted over none. An
+// untrusted mode still applies when it is as strong or stronger.
+func refusesUntrustedMode(dst, src *NetworkConfig) bool {
+	return src != nil && dst != nil && src.modeUntrusted && src.Mode != "" &&
+		modeStrength(src.Mode) < modeStrength(dst.Mode)
+}
+
+// warnUntrustedMode records and prints that an untrusted source's
+// network.mode was ignored because it would weaken the mode over.
+func warnUntrustedMode(src untrustedSource, mode, over NetworkMode) {
+	setting := "network.mode=" + string(mode)
+	reason := "it would replace an allowlist with open public egress"
+	if over == NetworkModeNone {
+		reason = "it would open network egress that mode \"none\" blocks"
+	}
+	src.refuse(setting, reason)
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '%s' in project config %s; %s. Move it to ~/.coi/config.toml "+
+			"or a profile under ~/.coi/profiles to apply it.\n", setting, src.path, reason)
+}
+
+// sanitizeUntrustedMode drops an untrusted project config's network.mode when
+// it would weaken the mode of the config merged so far.
+func sanitizeUntrustedMode(n *NetworkConfig, src untrustedSource) {
+	if n == nil || src.cfg == nil || n.Mode == "" ||
+		modeStrength(n.Mode) >= modeStrength(src.cfg.Network.Mode) {
+		return
+	}
+	warnUntrustedMode(src, n.Mode, src.cfg.Network.Mode)
+	n.Mode = ""
+}
+
+// markUntrustedNetworkMode tags the mode of an untrusted profile's network, so
+// mergeNetworkInto can refuse restricted over an allowlist wherever the
+// profile is merged (the config it lands on is not final at load time).
+func markUntrustedNetworkMode(n *NetworkConfig) {
+	if n != nil && n.Mode != "" {
+		n.modeUntrusted = true
+	}
+}
+
+// absSourcePath is the absolute form of a config path, the key of its trust
+// approvals; the raw path when Abs fails.
+func absSourcePath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // markUntrustedMounts tags mounts from an untrusted source so escaping host
@@ -793,10 +905,7 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 // the mounts are still marked untrusted so a path-resolution error cannot fail
 // open and admit an ungated host mount.
 func markUntrustedMounts(mounts []MountEntry, path string) {
-	src := path
-	if abs, err := filepath.Abs(path); err == nil {
-		src = abs
-	}
+	src := absSourcePath(path)
 	for i := range mounts {
 		mounts[i].Untrusted = true
 		mounts[i].SourcePath = src
@@ -1162,6 +1271,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 	if !trusted {
 		src := untrustedSource{path: profileConfigPath, cfg: c}
 		sanitizeUntrustedNetwork(profileCfg.Network, src)
+		markUntrustedNetworkMode(profileCfg.Network)
 		sanitizeUntrustedSessionName(&profileCfg.Container, src)
 		sanitizeUntrustedDocker(&profileCfg.Container, src)
 		sanitizeUntrustedSecurity(profileCfg.Security, src)

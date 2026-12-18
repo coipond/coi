@@ -23,7 +23,7 @@ Flow:
      memory and a config file; power off
   2. coi shell (no --resume): install and credentials there, memory gone;
      change the config file, plant new memory; leave (exit or poweroff)
-  3. coi shell --resume <session 1>: its memory restored, the new memory
+  3. coi shell --resume=<session 1>: its memory restored, the new memory
      gone, config file unchanged
 """
 
@@ -197,10 +197,10 @@ def test_fresh_tool_memory_persistent(
         _leave(coi_binary, container, child, "poweroff")
 
         assert not memory_missing, (
-            f"--resume {first_session} should restore its memory: missing {memory_missing}"
+            f"--resume={first_session} should restore its memory: missing {memory_missing}"
         )
         assert not later_after_resume, (
-            f"--resume {first_session} must not keep the later session's memory: {spec['later']}"
+            f"--resume={first_session} must not keep the later session's memory: {spec['later']}"
         )
         assert setup_after_resume.strip() == "new", (
             f"--resume must not revert {spec['setup']} to the saved copy: {setup_after_resume!r}"

@@ -112,11 +112,7 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 	}
 	c := "coi-rhp-add"
 	logPath := fakeRecordEnv(t)
-	sudoDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(sudoDir, "sudo"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", sudoDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fakeNftSets(t, true, false)
 	instanceNetCache.Store(c, instanceNet{ip: "10.47.0.5", veth: "lo", at: time.Now()})
 	t.Cleanup(func() { instanceNetCache.Delete(c) })
 
@@ -179,5 +175,66 @@ func TestRuntimeHostPorts_HomeUnset(t *testing.T) {
 	}
 	if got, err := loadNameAddresses(c); err != nil || len(got["proxy.example.com"]) != 1 {
 		t.Errorf("name addresses = %v, %v, want the firewall's IP cache", got, err)
+	}
+}
+
+// fakeNftSets puts a sudo on PATH that answers every command, except that
+// listing the container's allowlist set fails unless allowlist, and listing
+// the none-mode marker set fails unless none.
+func fakeNftSets(t *testing.T, allowlist, none bool) {
+	t.Helper()
+	script := "#!/bin/sh\n"
+	if !allowlist {
+		script += "case \"$*\" in *coi_s_*) exit 1;; esac\n"
+	}
+	if !none {
+		script += "case \"$*\" in *coi_n_*) exit 1;; esac\n"
+	}
+	script += "exit 0\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The container's firewall decides the mode: the none marker next to the
+// allowlist set means none, whatever the caller's config says.
+func TestEffectiveContainerMode(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		allowlist, none bool
+		caller, want    config.NetworkMode
+	}{
+		{"allowlist set", true, false, config.NetworkModeRestricted, config.NetworkModeAllowlist},
+		{"allowlist set and none marker", true, true, config.NetworkModeAllowlist, config.NetworkModeNone},
+		{"none marker alone is stale", false, true, config.NetworkModeRestricted, config.NetworkModeRestricted},
+		{"no set keeps the caller's none", false, false, config.NetworkModeNone, config.NetworkModeNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeNftSets(t, tc.allowlist, tc.none)
+			if got := effectiveContainerMode("10.47.0.5", tc.caller); got != tc.want {
+				t.Errorf("effectiveContainerMode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// `coi hosts add` is refused on a none container, also when the caller's
+// config says allowlist, and records nothing.
+func TestAddUserHost_RefusesNoneContainer(t *testing.T) {
+	c := "coi-rhp-none"
+	fakeRecordEnv(t)
+	fakeNftSets(t, true, true)
+	instanceNetCache.Store(c, instanceNet{ip: "10.47.0.6", veth: "lo", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete(c) })
+
+	entry := config.HostEntry{IP: "192.168.1.50", Hostnames: []string{"svc.lan"}, Ports: []int{8080}}
+	err := AddUserHost(c, config.NetworkModeAllowlist, false, entry, nil)
+	if err == nil || !strings.Contains(err.Error(), `network mode "none"`) {
+		t.Fatalf("AddUserHost = %v, want a none-mode refusal", err)
+	}
+	if got := readRecord(t, c); got != "" {
+		t.Errorf("record = %q, want none", got)
 	}
 }

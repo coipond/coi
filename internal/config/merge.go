@@ -356,7 +356,17 @@ func (c *Config) ApplyProfile(name string) error {
 		mergeShellInto(&c.Shell, profile.Shell)
 	}
 	if profile.Network != nil {
+		if refusesUntrustedMode(&c.Network, profile.Network) {
+			warnUntrustedMode(untrustedSource{path: profile.Source, cfg: c}, profile.Network.Mode, c.Network.Mode)
+		}
+		before := c.Network.PendingDomains
 		mergeNetworkInto(&c.Network, profile.Network)
+		if profile.networkFromConfig {
+			// A copy of the config's own network holds the list the config had
+			// when the profile was made: it is not a trusted list replacing the
+			// pending entries a workspace overlay added since.
+			c.Network.PendingDomains = mergePendingDomains(before, c.Network.PendingDomains)
+		}
 	}
 	if profile.addsToolAPIDomains {
 		c.addsToolAPIDomains = true
@@ -443,6 +453,11 @@ func (c *Config) syncToolAPIDomains() {
 			domains = append(domains, d)
 			c.addedAPIDomains = append(c.addedAPIDomains, d)
 		}
+	}
+	if len(domains) == 0 && c.Network.AllowedDomains == nil {
+		// Keep a missing list missing: allowlist mode tells it apart from
+		// an explicit allowed_domains = [].
+		domains = nil
 	}
 	c.Network.AllowedDomains = domains
 }
@@ -781,14 +796,44 @@ func mergeBuildInto(dst *BuildConfig, src *BuildConfig) {
 	mergePtr(&dst.CloudInit, src.CloudInit)
 }
 
+// mergePendingDomains returns dst with add's entries put in, a source already
+// in dst replaced (the same file is read twice by Load and an overlay). It
+// copies, so merged configs never share a backing array.
+func mergePendingDomains(dst, add []PendingDomains) []PendingDomains {
+	if len(add) == 0 {
+		return dst
+	}
+	out := make([]PendingDomains, 0, len(dst)+len(add))
+	for _, d := range dst {
+		if !slices.ContainsFunc(add, func(a PendingDomains) bool { return a.Source == d.Source }) {
+			out = append(out, d)
+		}
+	}
+	for _, a := range add {
+		out = append(out, PendingDomains{Source: a.Source, Domains: slices.Clone(a.Domains)})
+	}
+	return out
+}
+
 func mergeNetworkInto(dst *NetworkConfig, src *NetworkConfig) {
-	mergeScalar(&dst.Mode, src.Mode)
+	// The mode and its untrusted marker travel together; an untrusted
+	// restricted never replaces an allowlist.
+	if src.Mode != "" && !refusesUntrustedMode(dst, src) {
+		dst.Mode = src.Mode
+		dst.modeUntrusted = src.modeUntrusted
+	}
 	mergePtr(&dst.BlockPrivateNetworks, src.BlockPrivateNetworks)
 	mergePtr(&dst.BlockMetadataEndpoint, src.BlockMetadataEndpoint)
 	mergePtr(&dst.AllowLocalNetworkAccess, src.AllowLocalNetworkAccess)
 	mergePtr(&dst.AllowHostAccess, src.AllowHostAccess)
 	mergePtr(&dst.UseSudo, src.UseSudo)
+	if src.AllowedDomains != nil {
+		// A trusted list replaces what earlier sources declared, pending
+		// entries too.
+		dst.PendingDomains = nil
+	}
 	mergeSlice(&dst.AllowedDomains, src.AllowedDomains)
+	dst.PendingDomains = mergePendingDomains(dst.PendingDomains, src.PendingDomains)
 	mergePtr(&dst.RefreshIntervalMinutes, src.RefreshIntervalMinutes)
 	mergeSlice(&dst.Hosts, src.Hosts)
 	mergeSlice(&dst.DNSServers, src.DNSServers)
@@ -948,6 +993,9 @@ func (c *Config) resolveProfileInheritance(names []string, resolved map[string]b
 
 		// Parent is now resolved — merge
 		parent := c.Profiles[parentName]
+		if refusesUntrustedMode(parent.Network, profile.Network) {
+			warnUntrustedMode(untrustedSource{path: profile.Source, cfg: c}, profile.Network.Mode, parent.Network.Mode)
+		}
 		merged := mergeProfiles(parent, profile)
 
 		// Preserve the original direct parent name for display/inspection

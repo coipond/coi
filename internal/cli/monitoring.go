@@ -84,7 +84,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 // allowlist mode: the CIDRs, the compiled policy and the per-name answers
 // (resolveDomainsToHostCIDRs). Outside allowlist mode it returns nils.
 func monitorAllowlist(cfg *config.Config) (allowedCIDRs []string, policy *network.AllowPolicy, resolved map[string][]string) {
-	if cfg.Network.Mode != config.NetworkModeAllowlist {
+	if !cfg.Network.Mode.IsAllowlist() {
 		return nil, nil, nil
 	}
 	allowedCIDRs, policy, resolved = resolveDomainsToHostCIDRs(cfg.Network.AllowedDomains)
@@ -107,7 +107,7 @@ func monitorAllowlist(cfg *config.Config) (allowedCIDRs []string, policy *networ
 // failed read returns nil, and the collector then falls back to its static
 // CIDRs.
 func allowlistCIDRsProvider(cfg *config.Config, containerName string, getIP func(string) (string, error)) func() []string {
-	if cfg.Network.Mode != config.NetworkModeAllowlist {
+	if !cfg.Network.Mode.IsAllowlist() {
 		return nil
 	}
 	ip, err := getIP(containerName)
