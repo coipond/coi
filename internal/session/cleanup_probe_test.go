@@ -352,10 +352,6 @@ func statusReads(t *testing.T, logPath string) int {
 	return n
 }
 
-// A lone Stopped answer can be stale: a status read queued on the LXC monitor
-// while it runs the stop hook gets ECONNRESET, which liblxc reports as
-// stopped, and Incus lists Running again until the hook ends. The wait needs
-// stoppedConfirmChecks consecutive answers.
 func TestWaitForStopped_NeedsStoppedTwiceInARow(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -503,10 +499,8 @@ func TestCleanup_ShutdownWaitsOutStopHookRunning(t *testing.T) {
 	}
 }
 
-// When the first state read says "not running" (a stale STOPPED, or
-// STOPPING/ERROR mid-poweroff), Incus can list the container Running again
-// while its stop hook finishes. Cleanup waits for the confirmed stop before
-// deciding, so a kept container is really stopped when coi returns.
+// The first status answer is a stale STOPPED, ERROR or STOPPING; the
+// container then reads RUNNING once more before stopping for good.
 func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 	for _, first := range []string{"STOPPED", "ERROR", "STOPPING"} {
 		t.Run(first, func(t *testing.T) {
