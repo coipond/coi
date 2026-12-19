@@ -428,7 +428,7 @@ func TestConfirmStopped(t *testing.T) {
 				timeout = time.Duration(c.wantPolls) * 600 * time.Millisecond
 			}
 			if got := confirmStopped(poll, timeout); got != c.want {
-				t.Errorf("got %d, want %d", got, c.want)
+				t.Errorf("got %v, want %v", got, c.want)
 			}
 			if c.wantPolls != 0 && polls != c.wantPolls {
 				t.Errorf("polls = %d, want %d", polls, c.wantPolls)
