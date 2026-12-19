@@ -2,11 +2,15 @@ package session
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/tool"
 )
 
 // fakeProber scripts successive probe answers; Running and Stopped answers
@@ -205,8 +209,8 @@ func TestWaitForStopped_IgnoresNotRunningUntilStopped(t *testing.T) {
 	if f.runCalls != 0 {
 		t.Errorf("waitForStopped must not trust Running(), got %d calls", f.runCalls)
 	}
-	if f.stopCalls != 4 {
-		t.Errorf("expected to wait for the 4th answer (Stopped), got %d calls", f.stopCalls)
+	if f.stopCalls != 5 {
+		t.Errorf("expected to wait for the 5th answer (the 2nd Stopped in a row), got %d calls", f.stopCalls)
 	}
 }
 
@@ -315,4 +319,245 @@ func TestGuestProbeScriptSignals(t *testing.T) {
 // stdin, the tests inspect the same text.
 func (f *fakeProber) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
 	return f.ExecCommand(script, opts)
+}
+
+// fakeIncusStatuses is a fake incus whose status reads (`incus list
+// --columns=ns`) answer from a scripted sequence: the Nth read gets line N of
+// the states file, and past the end the last line repeats. Every `incus exec`
+// answers probe. statusReads counts the scripted answers served.
+func fakeIncusStatuses(t *testing.T, name string, states []string, probe string) (logPath string) {
+	t.Helper()
+	logPath = fakeLimitsIncusCases(t, name, "", "RUNNING",
+		`  *"list "*"--columns=ns"*) n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/n"; s=$(sed -n "${n}p" "$d/states"); [ -n "$s" ] || s=$(tail -n 1 "$d/states"); echo "`+name+`,$s" ;;
+  *" exec "*) echo `+probe+` ;;
+`)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(logPath), "states"), []byte(strings.Join(states, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return logPath
+}
+
+// statusReads returns how many scripted status answers fakeIncusStatuses has
+// served.
+func statusReads(t *testing.T, logPath string) int {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(logPath), "n"))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("status counter unreadable: %q", b)
+	}
+	return n
+}
+
+// A lone Stopped answer can be stale: a status read queued on the LXC monitor
+// while it runs the stop hook gets ECONNRESET, which liblxc reports as
+// stopped, and Incus lists Running again until the hook ends. The wait needs
+// stoppedConfirmChecks consecutive answers.
+func TestWaitForStopped_NeedsStoppedTwiceInARow(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		stopped func(int) (bool, error)
+		calls   int
+	}{
+		{
+			name: "a lone Stopped does not end the wait",
+			stopped: func(call int) (bool, error) {
+				return []bool{false, true, false, true, true}[min(call, 4)], nil
+			},
+			calls: 5,
+		},
+		{
+			name: "an error resets the streak",
+			stopped: func(call int) (bool, error) {
+				if call == 1 {
+					return true, errors.New("incus daemon unreachable")
+				}
+				return true, nil
+			},
+			calls: 4,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakeProber{stopped: c.stopped}
+			stopped, interrupted := waitForStopped(f, 5*time.Second)
+			if !stopped || interrupted {
+				t.Errorf("expected (stopped=true, interrupted=false), got (%v, %v)", stopped, interrupted)
+			}
+			if f.stopCalls != c.calls {
+				t.Errorf("expected the stop on the %dth answer, got %d calls", c.calls, f.stopCalls)
+			}
+		})
+	}
+}
+
+// TestCleanup_ShutdownWaitsOutStopHookRunning: after a guest poweroff Incus
+// can list the container STOPPED (or STOPPING/ERROR) while its stop hook
+// still runs, then RUNNING again, then the real STOPPED. Cleanup must act on
+// the final state: never "Container kept running", an ephemeral container
+// removed, a persistent one kept stopped.
+func TestCleanup_ShutdownWaitsOutStopHookRunning(t *testing.T) {
+	ciStates := []string{"RUNNING", "RUNNING", "STOPPED", "RUNNING", "STOPPED"}
+	stoppingStates := []string{"RUNNING", "RUNNING", "STOPPING", "ERROR", "STOPPED", "RUNNING", "STOPPED"}
+
+	for _, c := range []struct {
+		name       string
+		persistent bool
+		keepSave   bool
+		states     []string
+		probe      string
+		wantLog    string
+		wantCalls  string
+		wantAbsent []string
+		reads      int
+	}{
+		{
+			name:       "ephemeral",
+			states:     ciStates,
+			probe:      "stopping",
+			wantLog:    "Container was stopped, removing...",
+			wantCalls:  "delete coi-stop-hook-ephemeral --force",
+			wantAbsent: []string{"Container kept running"},
+			reads:      7,
+		},
+		{
+			name:       "persistent",
+			persistent: true,
+			states:     ciStates,
+			probe:      "stopping",
+			wantLog:    "Container kept (stopped)",
+			wantAbsent: []string{"Container kept running", "delete coi-stop-hook-persistent", "stop coi-stop-hook-persistent"},
+			reads:      7,
+		},
+		{
+			name:       "keep_on_failed_save",
+			keepSave:   true,
+			states:     ciStates,
+			probe:      "stopping",
+			wantLog:    "Container kept (stopped) - session data could NOT be saved",
+			wantAbsent: []string{"Container kept running", "delete coi-stop-hook-keep-on-failed-save"},
+			reads:      7,
+		},
+		{
+			name:       "stopping_and_error_tail",
+			states:     stoppingStates,
+			probe:      "stopping",
+			wantLog:    "Container was stopped, removing...",
+			wantCalls:  "delete coi-stop-hook-stopping-and-error-tail --force",
+			wantAbsent: []string{"Container kept running"},
+			reads:      9,
+		},
+		{
+			name:       "real_kept_running",
+			states:     []string{"RUNNING"},
+			probe:      guestStateNoSystemd,
+			wantLog:    "Container kept running",
+			wantAbsent: []string{"delete coi-stop-hook-real-kept-running"},
+			reads:      2,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := "coi-stop-hook-" + strings.ReplaceAll(c.name, "_", "-")
+			logPath := fakeIncusStatuses(t, name, c.states, c.probe)
+			var lines []string
+			opts := CleanupOptions{
+				ContainerName: name,
+				Persistent:    c.persistent,
+				Logger:        func(msg string) { lines = append(lines, msg) },
+			}
+			if c.keepSave {
+				opts.SessionID = "s1"
+				opts.SaveSession = true
+				opts.KeepOnFailedSave = true
+				opts.Tool = tool.NewCodex()
+				opts.NetworkManager = &fakeNetworkManager{}
+				sessionsDir := filepath.Join(t.TempDir(), "sessions-codex")
+				if err := os.WriteFile(sessionsDir, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				opts.SessionsDir = sessionsDir
+			}
+			if err := Cleanup(opts); err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, c.wantLog) {
+				t.Errorf("missing %q in cleanup log:\n%s", c.wantLog, logs)
+			}
+			b, _ := os.ReadFile(logPath)
+			calls := string(b)
+			if c.wantCalls != "" && !strings.Contains(calls, c.wantCalls) {
+				t.Errorf("incus calls missing %q:\n%s", c.wantCalls, calls)
+			}
+			for _, s := range c.wantAbsent {
+				if strings.Contains(logs, s) || strings.Contains(calls, s) {
+					t.Errorf("%q must not appear; log:\n%s\ncalls:\n%s", s, logs, calls)
+				}
+			}
+			if got := statusReads(t, logPath); got != c.reads {
+				t.Errorf("status reads = %d, want %d\ncalls:\n%s", got, c.reads, calls)
+			}
+		})
+	}
+}
+
+// When the first state read says "not running" (a stale STOPPED, or
+// STOPPING/ERROR mid-poweroff), Incus can list the container Running again
+// while its stop hook finishes. Cleanup waits for the confirmed stop before
+// deciding, so a kept container is really stopped when coi returns.
+func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
+	for _, first := range []string{"STOPPED", "ERROR", "STOPPING"} {
+		t.Run(first, func(t *testing.T) {
+			name := "coi-confirm-stop-" + strings.ToLower(first)
+			logPath := fakeIncusStatuses(t, name, []string{first, "RUNNING", "STOPPED"}, "stopping")
+			var lines []string
+			err := Cleanup(CleanupOptions{
+				ContainerName: name,
+				Persistent:    true,
+				Logger:        func(msg string) { lines = append(lines, msg) },
+			})
+			if err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, "Container kept (stopped)") {
+				t.Errorf("want the kept (stopped) message; log:\n%s", logs)
+			}
+			if got := statusReads(t, logPath); got != 4 {
+				b, _ := os.ReadFile(logPath)
+				t.Errorf("status reads = %d, want 4\ncalls:\n%s", got, b)
+			}
+		})
+	}
+}
+
+// A frozen container never lists Stopped, so the confirmation wait must expire
+// on its own without stopping or deleting anything: the decision stands as
+// before the wait.
+func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
+	prev := stopConfirmTimeout
+	t.Cleanup(func() { stopConfirmTimeout = prev })
+	stopConfirmTimeout = time.Second
+	name := "coi-confirm-frozen-1"
+	logPath := fakeIncusStatuses(t, name, []string{"FROZEN"}, "stopping")
+	var lines []string
+	err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		Persistent:    true,
+		Logger:        func(msg string) { lines = append(lines, msg) },
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	logs := strings.Join(lines, "\n")
+	if !strings.Contains(logs, "Container kept (stopped)") {
+		t.Errorf("want the kept (stopped) message; log:\n%s", logs)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	if strings.Contains(calls, "stop "+name) || strings.Contains(calls, "delete "+name) {
+		t.Errorf("the confirmation wait stopped or deleted the container:\n%s", calls)
+	}
 }

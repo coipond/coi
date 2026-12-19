@@ -188,7 +188,21 @@ const (
 	// over a container that was actually powering off). On a marker-capable
 	// image the close leaves positive evidence first, so one answer suffices.
 	healthyConfirmChecks = 3
+	// stoppedConfirmChecks is how many consecutive error-free stopped answers
+	// waitForStopped needs before it accepts the stop. A single one can be
+	// stale: a status read queued on the LXC monitor while it runs the stop
+	// hook gets ECONNRESET, which liblxc reports as stopped, and Incus then
+	// lists Running again until the hook ends.
+	stoppedConfirmChecks = 2
 )
+
+// stopConfirmTimeout bounds how long Cleanup waits for a container it first
+// read as not running to confirm that stop before deciding to keep or remove
+// it. A powering-off container can be listed stopped or failed while Incus'
+// stop hook runs, then Running again for a moment; waiting lets the decision
+// act on the final state. A frozen container never lists Stopped, so the wait
+// only delays the decision by this bound. A seam so tests shorten it.
+var stopConfirmTimeout = 10 * time.Second
 
 // guestShutdownInProgress reports whether the session ended because the container
 // is shutting down (`close`/poweroff) rather than the user leaving the shell
@@ -265,21 +279,29 @@ func containerRunning(mgr guestProber) (running, ok bool) {
 	return false, false
 }
 
-// waitForStopped polls until the container verifiably stops (an error-free
-// "stopped" or "gone" answer — daemon errors and transient states such as
-// Stopping or Error don't count: Incus reports Running again while its stop
-// hook runs), the timeout elapses, or the user interrupts. Ctrl+C must not
-// be a no-op here: this wait can hold the terminal for the whole
-// graceful-shutdown window, and the shell's own signal plumbing is already
-// disarmed by the time the deferred teardown runs.
+// waitForStopped polls until the container verifiably stops:
+// stoppedConfirmChecks error-free "stopped" or "gone" answers in a row
+// (daemon errors and transient states such as Stopping or Error don't
+// count, and neither does a single stopped answer: Incus reports Running
+// again while its stop hook runs), the timeout elapses, or the user
+// interrupts. Ctrl+C must not be a no-op here: this wait can hold the
+// terminal for the whole graceful-shutdown window, and the shell's own
+// signal plumbing is already disarmed by the time the deferred teardown
+// runs.
 func waitForStopped(mgr guestProber, timeout time.Duration) (stopped, interrupted bool) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
 	deadline := time.Now().Add(timeout)
+	confirms := 0
 	for time.Now().Before(deadline) {
 		if stopped, err := mgr.Stopped(); err == nil && stopped {
-			return true, false
+			confirms++
+			if confirms >= stoppedConfirmChecks {
+				return true, false
+			}
+		} else {
+			confirms = 0
 		}
 		select {
 		case <-sig:
@@ -411,6 +433,14 @@ func Cleanup(opts CleanupOptions) error {
 			} else {
 				running = false
 			}
+		case !running:
+			// A container listed stopped can still be powering off: Incus
+			// answers a stale Stopped, Error or Stopping while its stop hook
+			// runs, then Running again. Wait for the confirmed stop so a kept
+			// container is really stopped when cleanup returns; a frozen
+			// container never lists Stopped, so the wait only expires and the
+			// decision below stands.
+			waitForStopped(mgr, stopConfirmTimeout)
 		}
 	}
 
