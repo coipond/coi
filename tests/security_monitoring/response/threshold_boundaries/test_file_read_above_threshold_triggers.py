@@ -55,7 +55,10 @@ def test_file_read_above_threshold_triggers(
     if not wait_for_container_running(container_name):
         proc.terminate()
         stderr_fd.close()
-        pytest.fail(f"Container {container_name} did not start")
+        pytest.fail(
+            f"Container {container_name} did not start\n"
+            f"=== coi stderr ===\n{stderr_file.read_text()}\n=== end coi stderr ==="
+        )
 
     # Wait for monitoring baseline to stabilize
     time.sleep(10)
