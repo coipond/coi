@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -517,6 +518,20 @@ func TestSanitizeUntrustedMonitoring_DropsNegativeValues(t *testing.T) {
 		m.RejectedBurstWindowSec != 0 || m.NFT.RateLimitPerSecond != 0 {
 		t.Errorf("negative values over unset effective values must be dropped: %+v", m)
 	}
+
+	// A NaN threshold compares false against everything and switches the
+	// file-read and file-write detectors off: it must count as weakening too.
+	nan := math.NaN()
+	cur = &Config{}
+	cur.Monitoring = MonitoringConfig{FileReadThresholdMB: 50, FileReadRateMBPerSec: 10}
+	fileCfg = &Config{}
+	fileCfg.Monitoring = MonitoringConfig{FileReadThresholdMB: nan, FileReadRateMBPerSec: nan}
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Monitoring.FileReadThresholdMB != 0 || fileCfg.Monitoring.FileReadRateMBPerSec != 0 {
+		t.Errorf("NaN thresholds must be dropped: %+v", fileCfg.Monitoring)
+	}
+	wantRefusal(t, cur, "monitoring.file_read_threshold_mb")
+	wantRefusal(t, cur, "monitoring.file_read_rate_mb_per_sec")
 }
 
 // auto_stop = false over an effective true switches the session limit from

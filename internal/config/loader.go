@@ -816,10 +816,11 @@ func oneLinerRank(mode string) int {
 // raisedWeaker reports whether a project config's numeric monitoring value
 // delays an alert over the effective one. A negative value is invalid and
 // always weakens: it switches a detector off or panics the poll ticker.
-// A 0 on either side is "unset": merging never applies a project 0 over a
-// set value.
+// A NaN float compares false against everything and would slip a disabled
+// detector through; x != x is its only true test. A 0 on either side is
+// "unset": merging never applies a project 0 over a set value.
 func raisedWeaker[T int | float64](project, effective T) bool {
-	return project < 0 || (effective != 0 && project > effective)
+	return project < 0 || project != project || (effective != 0 && project > effective)
 }
 
 // loweredWeaker reports whether a project config's numeric monitoring value
