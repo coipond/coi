@@ -23,12 +23,12 @@
     "file_read_threshold_mb": {
       "type": "number",
       "minimum": 0,
-      "description": "Alert when the container reads more than this many MB in a single poll interval"
+      "description": "Alert when the container reads more than this many MB in a single poll interval. Not checked during the monitor's start-up: until one interval stays under the thresholds, at most 30 seconds"
     },
     "file_read_rate_mb_per_sec": {
       "type": "number",
       "minimum": 0,
-      "description": "Alert when the sustained file read rate exceeds this threshold (MB/s)"
+      "description": "Alert when the sustained file read rate exceeds this threshold (MB/s). Not checked during the monitor's start-up: until one interval stays under the thresholds, at most 30 seconds"
     },
     "audit_log_retention_days": {
       "type": "integer",

@@ -169,6 +169,33 @@ func TestDiskSpaceTransition(t *testing.T) {
 	}
 }
 
+func TestFilesystemMonitorMarksBaseline(t *testing.T) {
+	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
+	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
+	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+		return ioStats{read: 1024}, nil
+	}
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+
+	fm := NewFilesystemMonitor("")
+	first, err := fm.Collect(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("first Collect: %v", err)
+	}
+	if !first.baseline {
+		t.Error("first Collect: baseline = false, want true")
+	}
+	second, err := fm.Collect(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("second Collect: %v", err)
+	}
+	if second.baseline {
+		t.Error("second Collect: baseline = true, want false")
+	}
+}
+
 func TestCollectorReportsDiskSpaceFailureOnce(t *testing.T) {
 	fakeDfIncus(t, `exit 1`)
 	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
@@ -213,6 +240,47 @@ func TestCollectorReportsDiskSpaceFailureOnce(t *testing.T) {
 	diskErr = errors.New("df failed again")
 	if got := diskErrors(); len(got) != 1 {
 		t.Fatalf("failing again: got %q, want one disk space error", got)
+	}
+}
+
+// The collector's baseline sample opens the detector's start-up window: the
+// tool's start-up read is suppressed, the quiet interval closes the window,
+// and the next large read is reported.
+func TestCollectorIOStartupNotReported(t *testing.T) {
+	fakeDfIncus(t, `exit 1`)
+	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
+	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
+	counters := []float64{0, 400, 400, 460}
+	call := 0
+	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+		read := counters[call] * 1024 * 1024
+		call++
+		return ioStats{read: read}, nil
+	}
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+
+	c := NewCollector("c1", "", "/workspace", nil)
+	d := NewDetector(50, 10)
+	for i := 1; i <= 4; i++ {
+		snapshot, err := c.Collect(t.Context())
+		if err != nil {
+			t.Fatalf("Collect %d: %v", i, err)
+		}
+		var got []string
+		for _, threat := range d.Analyze(snapshot) {
+			if threat.Category == "filesystem" {
+				got = append(got, threat.Title)
+			}
+		}
+		want := ""
+		if i == 4 {
+			want = "Large container I/O read detected"
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("poll %d: filesystem threats = %q, want %q", i, got, want)
+		}
 	}
 }
 

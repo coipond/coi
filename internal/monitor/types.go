@@ -199,6 +199,9 @@ type FilesystemStats struct {
 	// diskSpaceErr is set on the poll where disk space collection starts
 	// failing; the collector reports it as a snapshot error.
 	diskSpaceErr error
+	// baseline marks the monitor's first sample, which only stores the I/O
+	// counters; the detector opens its start-up window on it.
+	baseline bool
 }
 
 // NetworkStats represents network connection information

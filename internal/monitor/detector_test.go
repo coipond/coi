@@ -866,3 +866,104 @@ func TestDetectorAnalyzeIOThreatScope(t *testing.T) {
 		}
 	}
 }
+
+// TestDetectorIOStartupWindow covers the start-up I/O window: it opens on the
+// baseline sample, suppresses large read and write threats while open, closes
+// at the first quiet interval or at the cap, and detection is unchanged
+// before it opens and after it closes.
+func TestDetectorIOStartupWindow(t *testing.T) {
+	t0 := time.Now()
+	readTitle := "Large container I/O read detected"
+	writeTitle := "Large container I/O write detected"
+
+	type step struct {
+		at   time.Duration
+		fs   FilesystemStats
+		want []string
+	}
+	capSteps := func() []step {
+		steps := []step{{0, FilesystemStats{Available: true, baseline: true}, nil}}
+		for at := 2 * time.Second; at <= 28*time.Second; at += 2 * time.Second {
+			steps = append(steps, step{at, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, nil})
+		}
+		return append(steps, step{30 * time.Second, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, []string{readTitle}})
+	}
+
+	tests := []struct {
+		name  string
+		steps []step
+	}{
+		{
+			name: "read burst suppressed until a quiet interval closes the window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, nil},
+				{4 * time.Second, FilesystemStats{Available: true}, nil},
+				{6 * time.Second, FilesystemStats{Available: true, TotalReadMB: 60, ReadRateMBPerSec: 30}, []string{readTitle}},
+			},
+		},
+		{
+			name: "write burst suppressed until a quiet interval closes the window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: true, TotalWriteMB: 134, WriteRateMBPerSec: 67}, nil},
+				{4 * time.Second, FilesystemStats{Available: true}, nil},
+				{6 * time.Second, FilesystemStats{Available: true, TotalWriteMB: 60, WriteRateMBPerSec: 30}, []string{writeTitle}},
+			},
+		},
+		{
+			name: "a rate-only threat follows the same window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{400 * time.Millisecond, FilesystemStats{Available: true, TotalReadMB: 12.5, ReadRateMBPerSec: 31.4}, nil},
+				{2400 * time.Millisecond, FilesystemStats{Available: true}, nil},
+				{4400 * time.Millisecond, FilesystemStats{Available: true, TotalReadMB: 21, ReadRateMBPerSec: 11.2}, []string{readTitle}},
+			},
+		},
+		{
+			name:  "the window closes at the cap and reports",
+			steps: capSteps(),
+		},
+		{
+			name: "a write burst keeps the window open for a later read",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: true, TotalWriteMB: 400, WriteRateMBPerSec: 200}, nil},
+				{4 * time.Second, FilesystemStats{Available: true, TotalReadMB: 60, ReadRateMBPerSec: 30}, nil},
+				{6 * time.Second, FilesystemStats{Available: true}, nil},
+				{8 * time.Second, FilesystemStats{Available: true, TotalReadMB: 60, ReadRateMBPerSec: 30}, []string{readTitle}},
+			},
+		},
+		{
+			name: "without a baseline sample detection is immediate",
+			steps: []step{
+				{0, FilesystemStats{Available: true, TotalReadMB: 100, ReadRateMBPerSec: 100}, []string{readTitle}},
+			},
+		},
+		{
+			name: "an unavailable sample keeps the window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: false}, nil},
+				{4 * time.Second, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, nil},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := NewDetector(50, 10)
+			for _, s := range tt.steps {
+				threats := d.Analyze(MonitorSnapshot{Timestamp: t0.Add(s.at), Filesystem: s.fs})
+				var got []string
+				for _, threat := range threats {
+					if threat.Category == "filesystem" {
+						got = append(got, threat.Title)
+					}
+				}
+				if strings.Join(got, ",") != strings.Join(s.want, ",") {
+					t.Errorf("at +%v: titles = %q, want %q", s.at, got, s.want)
+				}
+			}
+		})
+	}
+}

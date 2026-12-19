@@ -49,13 +49,12 @@ def test_large_write_triggers_high_threat(
         proc.terminate()
         pytest.fail(f"Container {container_name} did not start")
 
-    # Let startup I/O finish before the write under test. The tool loading at
-    # startup (Claude Code reads its ~400 MB binary) is above the 50 MB read
-    # threshold: when that read lands after the monitor's first sample, it
-    # raises a HIGH read threat and freezes the container, and the write below
-    # would then never reach the disk. That read threat is not what this test
-    # measures, so unfreeze and let the reads settle again; the write threat
-    # then pauses it again.
+    # Let startup I/O finish before the write under test. I/O inside the
+    # monitor's start-up window is not reported, but a start-up longer than
+    # that window can still raise a HIGH read threat and freeze the container
+    # before the write below reaches the disk. That read threat is not what
+    # this test measures, so unfreeze and let the reads settle again; the
+    # write threat then pauses it again.
     wait_for_reads_to_settle(container_name)
     if get_container_state(container_name) == "Frozen":
         subprocess.run([coi_binary, "unfreeze", container_name], check=True, timeout=30)

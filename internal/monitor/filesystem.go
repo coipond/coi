@@ -56,6 +56,8 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
 
+	first := fm.previousTime.IsZero()
+
 	if !fm.ioDeviceResolved {
 		fm.ioDevice = workspaceIODevice(ctx, containerName, fm.workspacePath)
 		fm.ioDeviceResolved = true
@@ -112,6 +114,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 
 	return FilesystemStats{
 		Available:         true,
+		baseline:          first,
 		WorkspaceDevice:   fm.ioDevice,
 		TotalReadMB:       0,
 		ReadRateMBPerSec:  0,
