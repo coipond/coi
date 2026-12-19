@@ -200,8 +200,8 @@ const (
 // read as not running to confirm that stop before deciding to keep or remove
 // it. A powering-off container can be listed stopped or failed while Incus'
 // stop hook runs, then Running again for a moment; waiting lets the decision
-// act on the final state, and a stop that never confirms within this window
-// is treated as running. A frozen container is skipped before the wait.
+// act on the final state. An error-free RUNNING answer ends the wait at once,
+// and a stop that never confirms within this window is treated as running.
 // A seam so tests shorten it.
 var stopConfirmTimeout = 10 * time.Second
 
@@ -313,6 +313,49 @@ func waitForStopped(mgr guestProber, timeout time.Duration) (stopped, interrupte
 	return false, false
 }
 
+// confirmStopped decides whether a container Cleanup first read as not
+// running is verifiably stopped, by re-reading its listed status (poll)
+// until the timeout. A single such answer can be stale: a status read queued
+// on the LXC monitor while it runs the stop hook gets ECONNRESET, which
+// liblxc reports as stopped, and Incus then lists Running again until the
+// hook ends. Each poll decides:
+//
+//   - stoppedConfirmChecks consecutive stopped-or-gone answers -> stopped
+//   - an error-free RUNNING answer -> not stopped, decided at once: the
+//     first read was stale and the container is alive (a liblxc monitor
+//     timeout answers Stopped even for a running one), so waiting further
+//     could only waste the window
+//   - FROZEN -> decided as-is: a paused container is not powering off and
+//     never lists Stopped, so a wait could only expire
+//   - transient states (Stopping, Error) and daemon errors answer neither
+//
+// A timeout is not a confirmation: the caller treats an unconfirmed,
+// non-frozen stop as running.
+func confirmStopped(poll func() (status string, listed bool, err error), timeout time.Duration) (stopped, frozen bool) {
+	deadline := time.Now().Add(timeout)
+	confirms := 0
+	for time.Now().Before(deadline) {
+		status, listed, err := poll()
+		switch {
+		case err != nil:
+			confirms = 0
+		case !listed || container.StatusIsStopped(status):
+			confirms++
+			if confirms >= stoppedConfirmChecks {
+				return true, false
+			}
+		case container.StatusIsRunning(status):
+			return false, false
+		case container.StatusIsFrozen(status):
+			return false, true
+		default: // Stopping, Error, READY: ambiguous, keep watching
+			confirms = 0
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false, false
+}
+
 // Cleanup stops and deletes a container, optionally saving session data
 func Cleanup(opts CleanupOptions) error {
 	// Default logger
@@ -401,20 +444,20 @@ func Cleanup(opts CleanupOptions) error {
 		running, known = containerRunning(mgr)
 		// A container listed stopped can still be powering off: Incus
 		// answers a stale Stopped, Error or Stopping while its stop hook
-		// runs, then Running again. Do not act on that single answer: wait
-		// for the stop to confirm. A frozen container is not powering off
-		// and never lists Stopped, so the wait could only expire: skip it.
-		// A stop that never confirms means the first read was stale and
-		// the container is alive (a liblxc monitor timeout answers Stopped
-		// even for a running one): treat it as running, so the check below
-		// decides shutdown-vs-exit from the guest rather than from the
-		// stale listing — a live container must never be deleted or
-		// reported "kept (stopped)".
+		// runs, then Running again. Do not act on that single answer:
+		// confirmStopped decides whether the stop is real, and ends at
+		// once when Incus answers Running again. An unconfirmed stop
+		// means the first read was stale and the container may be alive
+		// (a liblxc monitor timeout answers Stopped even for a running
+		// one): treat it as running, so the check below decides
+		// shutdown-vs-exit from the guest rather than from the stale
+		// listing - a live container must never be deleted or reported
+		// "kept (stopped)".
 		if known && !running {
-			if status, _, err := container.ListedStatus(opts.ContainerName); err != nil || !container.StatusIsFrozen(status) {
-				if stopped, _ := waitForStopped(mgr, stopConfirmTimeout); !stopped {
-					running = true
-				}
+			if stopped, frozen := confirmStopped(func() (string, bool, error) {
+				return container.ListedStatus(opts.ContainerName)
+			}, stopConfirmTimeout); !stopped && !frozen {
+				running = true
 			}
 		}
 		switch {

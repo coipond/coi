@@ -389,6 +389,54 @@ func TestWaitForStopped_NeedsStoppedTwiceInARow(t *testing.T) {
 	}
 }
 
+// confirmStopped decides the stale-first-read question: two stopped answers
+// confirm, a RUNNING answer ends the wait at once as stale, FROZEN decides
+// as-is, and transient states or daemon errors never confirm.
+func TestConfirmStopped(t *testing.T) {
+	type answer struct {
+		status string
+		listed bool
+		err    error
+	}
+	for _, c := range []struct {
+		name        string
+		answers     []answer
+		wantStopped bool
+		wantFrozen  bool
+		wantPolls   int // 0: the timeout case, poll count not asserted
+	}{
+		{name: "two stopped answers confirm", answers: []answer{{"STOPPED", true, nil}, {"STOPPED", true, nil}}, wantStopped: true, wantPolls: 2},
+		{name: "gone counts as stopped", answers: []answer{{"", false, nil}, {"", false, nil}}, wantStopped: true, wantPolls: 2},
+		{name: "running ends at once as stale", answers: []answer{{"RUNNING", true, nil}}, wantPolls: 1},
+		{name: "a lone stopped then running is stale", answers: []answer{{"STOPPED", true, nil}, {"RUNNING", true, nil}}, wantPolls: 2},
+		{name: "frozen decides at once", answers: []answer{{"FROZEN", true, nil}}, wantFrozen: true, wantPolls: 1},
+		{name: "an error resets the streak", answers: []answer{{"STOPPED", true, nil}, {"", true, errors.New("incus unreachable")}, {"STOPPED", true, nil}, {"STOPPED", true, nil}}, wantStopped: true, wantPolls: 4},
+		{name: "transient states never confirm", answers: []answer{{"STOPPING", true, nil}, {"ERROR", true, nil}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			polls := 0
+			poll := func() (string, bool, error) {
+				a := c.answers[min(polls, len(c.answers)-1)]
+				polls++
+				return a.status, a.listed, a.err
+			}
+			timeout := 600 * time.Millisecond
+			if c.wantPolls == 0 {
+				timeout = 1100 * time.Millisecond
+			} else if c.wantPolls > 1 {
+				timeout = time.Duration(c.wantPolls) * 600 * time.Millisecond
+			}
+			stopped, frozen := confirmStopped(poll, timeout)
+			if stopped != c.wantStopped || frozen != c.wantFrozen {
+				t.Errorf("got (stopped=%v, frozen=%v), want (stopped=%v, frozen=%v)", stopped, frozen, c.wantStopped, c.wantFrozen)
+			}
+			if c.wantPolls != 0 && polls != c.wantPolls {
+				t.Errorf("polls = %d, want %d", polls, c.wantPolls)
+			}
+		})
+	}
+}
+
 // TestCleanup_ShutdownWaitsOutStopHookRunning: after a guest poweroff Incus
 // can list the container STOPPED (or STOPPING/ERROR) while its stop hook
 // still runs, then RUNNING again, then the real STOPPED. Cleanup must act on
@@ -520,9 +568,9 @@ func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 			if !strings.Contains(logs, "Container kept (stopped)") {
 				t.Errorf("want the kept (stopped) message; log:\n%s", logs)
 			}
-			if got := statusReads(t, logPath); got != 4 {
+			if got := statusReads(t, logPath); got != 6 {
 				b, _ := os.ReadFile(logPath)
-				t.Errorf("status reads = %d, want 4\ncalls:\n%s", got, b)
+				t.Errorf("status reads = %d, want 6\ncalls:\n%s", got, b)
 			}
 		})
 	}
@@ -542,8 +590,8 @@ func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 		if !strings.Contains(logs, "Container kept (stopped)") {
 			t.Errorf("want the kept (stopped) message; log:\n%s", logs)
 		}
-		if got := statusReads(t, logPath); got != 4 {
-			t.Errorf("status reads = %d, want 4: the stop must be confirmed even without a RUNNING tail", got)
+		if got := statusReads(t, logPath); got != 3 {
+			t.Errorf("status reads = %d, want 3: the stop must be confirmed even without a RUNNING tail", got)
 		}
 	})
 }
@@ -580,9 +628,9 @@ func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 	}
 }
 
-// A not-running first read that never confirms means it was stale: a liblxc
-// monitor timeout answers Stopped or Error even for a live container, listed
-// Running for the whole confirmation window. Cleanup must then treat the
+// A not-running first read that Incus immediately contradicts means it was
+// stale: a liblxc monitor timeout answers Stopped or Error even for a live
+// container. Cleanup must end the confirmation at once and treat the
 // container as running - never force-delete an ephemeral one, never claim
 // "kept (stopped)" over a live one. The probe answers no-systemd: a healthy
 // guest that is not shutting down, i.e. a normal exit.
@@ -602,7 +650,7 @@ func TestCleanup_UnconfirmedStopIsTreatedAsRunning(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			name := "coi-unconfirmed-" + strings.ReplaceAll(c.name, " ", "-")
 			// RUNNING repeats past the end of the script: the container
-			// never stops during the confirmation window.
+			// is alive.
 			logPath := fakeIncusStatuses(t, name, []string{c.first, "RUNNING"}, guestStateNoSystemd)
 			var lines []string
 			err := Cleanup(CleanupOptions{
@@ -629,17 +677,21 @@ func TestCleanup_UnconfirmedStopIsTreatedAsRunning(t *testing.T) {
 					t.Errorf("incus must not have been called with %q:\n%s", s, calls)
 				}
 			}
-			if got := statusReads(t, logPath); got < 4 {
-				t.Errorf("status reads = %d, want >= 4: the confirmation window must be polled", got)
+			// first read + the contradicting RUNNING answer + the probe's
+			// state check: the RUNNING answer must end the confirmation at
+			// once, not after polling the whole window.
+			if got := statusReads(t, logPath); got != 3 {
+				t.Errorf("status reads = %d, want 3\ncalls:\n%s", got, calls)
 			}
 		})
 	}
 }
 
-// The slow-poweroff counterpart: the stop hook's RUNNING tail outlives the
-// confirmation window, so the confirm wait expires - but the guest really is
-// shutting down. Falling into the running path must detect the shutdown and
-// wait it out, ending in the normal stopped handling, not "kept running".
+// The slow-poweroff counterpart: the first read is a stale STOPPED and the
+// next answers are RUNNING - the confirmation ends at once as stale, but the
+// guest really is shutting down. Falling into the running path must detect
+// the shutdown and wait it out, ending in the normal stopped handling, not
+// "kept running".
 func TestCleanup_SlowPoweroffRecoveredAfterUnconfirmedStop(t *testing.T) {
 	prev := stopConfirmTimeout
 	t.Cleanup(func() { stopConfirmTimeout = prev })
