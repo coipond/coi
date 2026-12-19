@@ -212,17 +212,35 @@ def hold_script(container_name, script, *args, prefix=()):
 
     The script goes in on stdin, not as `python3 -c`: the process monitor flags
     a `python3 -c` command line that names a socket or tcp/udp as a reverse
-    shell (critical, auto-kill)."""
+    shell (critical, auto-kill).
+
+    stderr goes to a temp file (holder.stderr_file), not /dev/null: a failed
+    `incus exec` (e.g. "Instance is frozen" after an auto-pause) or a python
+    traceback then names the cause of a later socket assertion."""
+    stderr_file = tempfile.TemporaryFile(mode="w+", errors="replace")  # noqa: SIM115 - closed with the process
     holder = subprocess.Popen(
         ["incus", "exec", container_name, "--", *prefix, "python3", "-", *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr_file,
         text=True,
     )
+    holder.stderr_file = stderr_file
     holder.stdin.write(script)
     holder.stdin.close()
     return holder
+
+
+def _holder_stderr(holder):
+    """Tail of a holder's captured stderr (see hold_script), "" when absent."""
+    stream = getattr(holder, "stderr_file", None)
+    if stream is None:
+        return ""
+    try:
+        stream.seek(0)
+        return stream.read().strip()[-500:]
+    except (OSError, ValueError):
+        return ""
 
 
 def find_container_cgroup_path(container_name: str) -> str | None:
@@ -770,12 +788,16 @@ def coi_session_logs(container_name, tail=4000):
 # only the nft monitor sees its SYN, on the FORWARD path. A connected UDP socket
 # stays whatever the firewall does, and sends a datagram every second.
 _HOLD_CONNECT = """
-import sys, time
+import errno, sys, time
 from socket import SOCK_DGRAM, SOCK_STREAM, socket
 udp = sys.argv[4] == "udp"
 s = socket(type=SOCK_DGRAM if udp else SOCK_STREAM)
 s.setblocking(False)
-s.connect_ex((sys.argv[1], int(sys.argv[2])))
+err = s.connect_ex((sys.argv[1], int(sys.argv[2])))
+# 0 (UDP) and EINPROGRESS (TCP) are the expected non-blocking outcomes;
+# anything else means this socket will never carry traffic.
+if err not in (0, errno.EINPROGRESS):
+    print(f"connect failed: {errno.errorcode.get(err, err)}", file=sys.stderr)
 for _ in range(int(sys.argv[3])):
     if udp:
         try:
@@ -803,22 +825,36 @@ def assert_established(container_name, holder, ip, port, timeout=15):
 def assert_tcp_state(container_name, ip, port, state, holder=None, timeout=15):
     """Poll `ss` in the container until a TCP socket on ip:port is in state
     (an `ss` state filter: "established", "listening", ...); fail on timeout
-    or when holder exits first."""
+    or when holder exits first. Failures quote the holder's and the `ss`
+    exec's stderr, so they name their own cause."""
     out = ""
+    err = ""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if holder is not None:
-            assert holder.poll() is None, f"the socket on {ip}:{port} exited ({holder.returncode})"
-        out = subprocess.run(
+            rc = holder.poll()
+            if rc is not None:
+                raise AssertionError(
+                    f"the socket on {ip}:{port} exited ({rc}): "
+                    f"{_holder_stderr(holder) or 'no stderr captured'}"
+                )
+        run = subprocess.run(
             ["incus", "exec", container_name, "--", "ss", "-tnH", "state", state],
             capture_output=True,
             text=True,
             timeout=10,
-        ).stdout
+        )
+        out = run.stdout
+        err = run.stderr.strip()
         if f"{ip}:{port}" in out.split():
             return
         time.sleep(1)
-    raise AssertionError(f"no {state} socket on {ip}:{port}; sockets:\n{out}")
+    held = _holder_stderr(holder) if holder is not None else ""
+    raise AssertionError(
+        f"no {state} socket on {ip}:{port}; "
+        + (f"ss exec failed: {err}" if err else f"sockets:\n{out}")
+        + (f"; holder: {held}" if held else "")
+    )
 
 
 def is_c2_port_threat(host, port=4444):
