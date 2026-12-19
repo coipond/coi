@@ -312,6 +312,11 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	var base *MonitoringConfig
+	if src.cfg != nil {
+		base = &src.cfg.Monitoring
+	}
+	sanitizeUntrustedMonitoring(&fileCfg.Monitoring, base, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user

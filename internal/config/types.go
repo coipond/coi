@@ -829,6 +829,10 @@ type ProfileConfig struct {
 	// api_domains to allowed_domains (the built-in "hardened" profile and the
 	// profiles inheriting it).
 	addsToolAPIDomains bool
+	// monitoringLayers are the [monitoring] sections this profile and the
+	// profiles it inherits contribute, parent first (see monitoringLayer);
+	// unset: the profile's own Monitoring alone.
+	monitoringLayers []monitoringLayer
 
 	// Extended fields — previously Config-only, now available in profiles
 	Paths      *PathsConfig      `toml:"paths"`

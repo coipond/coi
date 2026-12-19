@@ -104,7 +104,8 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 			}
 
 			// An explicitly requested --profile must keep winning over the
-			// workspace/alias overlays for [container] and [network] settings —
+			// workspace/alias overlays for [container], [network] and [monitoring]
+			// settings —
 			// otherwise a project config could silently override the profile
 			// the user asked for, with precedence depending on the invocation
 			// directory. (The alias branch above re-applies a saved profile
@@ -114,6 +115,9 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 					return nil, err
 				}
 				if err := a.cfg.ReapplyProfileNetwork(a.profile); err != nil {
+					return nil, err
+				}
+				if err := a.cfg.ReapplyProfileMonitoring(a.profile); err != nil {
 					return nil, err
 				}
 			}

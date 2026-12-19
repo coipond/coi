@@ -2184,6 +2184,19 @@ def write_profile(workspace_dir, name, content):
     (profile_dir / "config.toml").write_text(content)
 
 
+def write_trusted_profile(name, content):
+    """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
+    config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
+    (a project profile may not weaken [monitoring]). Returns an env dict (a copy
+    of os.environ) for subprocess.run(..., env=env)."""
+    root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
+    profile_dir = root / "profiles" / name
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.toml").write_text(content)
+    (root / "config.toml").write_text("")
+    return {**os.environ, "COI_CONFIG": str(root / "config.toml")}
+
+
 def run_and_show_config(coi_binary, workspace_dir, env=None, extra_args=(), timeout=240):
     """Run `coi run [extra_args] echo test` and return the slot-1 container's
     expanded `incus config show` output. Asserts both commands succeed.

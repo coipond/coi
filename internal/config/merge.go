@@ -346,9 +346,7 @@ func (c *Config) ApplyProfile(name string) error {
 	if profile.Limits != nil {
 		mergeLimits(&c.Limits, profile.Limits)
 	}
-	if profile.Monitoring != nil {
-		mergeMonitoring(&c.Monitoring, profile.Monitoring)
-	}
+	c.mergeMonitoringLayers(profile, false)
 	if profile.Tool != nil {
 		mergeToolInto(&c.Tool, profile.Tool)
 	}
@@ -702,6 +700,12 @@ func mergeProfiles(parent, child ProfileConfig) ProfileConfig {
 	}
 	result.Network = mergeStructPtr(parent.Network, result.Network, mergeNetworkInto)
 	result.Monitoring = mergeStructPtr(parent.Monitoring, result.Monitoring, mergeMonitoringInto)
+	// Judged at ApplyProfile, layer by layer: what is stricter depends on
+	// what each layer lands on.
+	result.monitoringLayers = append(append([]monitoringLayer(nil), parent.layers()...), child.layers()...)
+	if len(result.monitoringLayers) == 0 {
+		result.monitoringLayers = nil
+	}
 
 	// New extended fields: scalar and struct pointer merges
 	result.Paths = mergeStructPtr(parent.Paths, result.Paths, mergePathsInto)

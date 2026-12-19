@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "nftables-based network monitoring settings",
+  "description": "nftables-based network monitoring settings. From a project config or project profile only values that make monitoring stricter apply, and lima_host is ignored",
   "properties": {
     "enabled": {
       "type": "boolean",
@@ -23,7 +23,7 @@
     },
     "lima_host": {
       "type": "string",
-      "description": "Lima VM host name for macOS environments, e.g. \"lima-default\""
+      "description": "Lima VM host name for macOS environments, e.g. \"lima-default\". Trusted-scope only"
     }
   }
 }
