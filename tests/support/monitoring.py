@@ -77,25 +77,38 @@ def container_absent(name):
 
 
 def _print_incus_state(name):
-    """Print the Incus view of a container: its `incus list` row and its
-    `incus info` output. A lane's first launch unpacks the image into the
-    storage pool, so a start wait can expire while the container is still
-    being created; the state tells that apart from a failed launch."""
-    listing = subprocess.run(
-        ["incus", "list", name, "--format=json"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    info = subprocess.run(
-        ["incus", "info", name],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    """Print the Incus view of a container: its exact-name `incus list` row
+    and its `incus info` output. A lane's first launch unpacks the image
+    into the storage pool, so a start wait can expire while the container
+    is still being created; the state tells that apart from a failed
+    launch. Never raises: it runs exactly when Incus is slow, and the
+    caller's failure path must still run. `incus list` matches by prefix,
+    so keep only the exact-name row."""
     print(f"=== Incus state for {name} ===")
-    print(f"incus list: {listing.stdout.strip() or listing.stderr.strip()}")
-    print(f"incus info:\n{info.stdout.strip()}\n{info.stderr.strip()}")
+    try:
+        listing = subprocess.run(
+            ["incus", "list", name, "--format=json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if listing.returncode != 0:
+            print(f"incus list failed: {listing.stderr.strip()}")
+        else:
+            rows = [c for c in json.loads(listing.stdout) if c.get("name") == name]
+            print(f"incus list: {json.dumps(rows) if rows else 'no exact-name row'}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        print(f"incus list failed: {exc}")
+    try:
+        info = subprocess.run(
+            ["incus", "info", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        print(f"incus info:\n{info.stdout.strip()}\n{info.stderr.strip()}")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"incus info failed: {exc}")
     print(f"=== End Incus state for {name} ===")
 
 
