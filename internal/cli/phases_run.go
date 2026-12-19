@@ -680,7 +680,7 @@ func (a *App) startMonitoringRunPhase(s *runState) session.Phase {
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
-			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
+			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, s.promptMode, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
 	}

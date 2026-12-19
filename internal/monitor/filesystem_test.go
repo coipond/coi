@@ -169,6 +169,35 @@ func TestDiskSpaceTransition(t *testing.T) {
 	}
 }
 
+// The monitor's first sample is the baseline that opens the detector's
+// start-up window; later samples are not.
+func TestFilesystemMonitorMarksBaseline(t *testing.T) {
+	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
+	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
+	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+		return ioStats{read: 1024}, nil
+	}
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+
+	fm := NewFilesystemMonitor("")
+	first, err := fm.Collect(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("first Collect: %v", err)
+	}
+	if !first.baseline {
+		t.Error("first Collect: baseline = false, want true")
+	}
+	second, err := fm.Collect(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("second Collect: %v", err)
+	}
+	if second.baseline {
+		t.Error("second Collect: baseline = true, want false")
+	}
+}
+
 func TestCollectorReportsDiskSpaceFailureOnce(t *testing.T) {
 	fakeDfIncus(t, `exit 1`)
 	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
@@ -213,6 +242,89 @@ func TestCollectorReportsDiskSpaceFailureOnce(t *testing.T) {
 	diskErr = errors.New("df failed again")
 	if got := diskErrors(); len(got) != 1 {
 		t.Fatalf("failing again: got %q, want one disk space error", got)
+	}
+}
+
+// The collector's baseline sample opens the detector's start-up window: the
+// tool's start-up read is suppressed, the quiet interval closes the window,
+// and the next large read is reported.
+func TestCollectorIOStartupNotReported(t *testing.T) {
+	fakeDfIncus(t, `exit 1`)
+	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
+	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
+	counters := []float64{0, 400, 400, 460}
+	call := 0
+	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+		read := counters[call] * 1024 * 1024
+		call++
+		return ioStats{read: read}, nil
+	}
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+
+	c := NewCollector("c1", "", "/workspace", nil)
+	d := NewDetector(50, 10)
+	for i := 1; i <= 4; i++ {
+		snapshot, err := c.Collect(t.Context())
+		if err != nil {
+			t.Fatalf("Collect %d: %v", i, err)
+		}
+		var got []string
+		for _, threat := range d.Analyze(snapshot) {
+			if threat.Category == "filesystem" {
+				got = append(got, threat.Title)
+			}
+		}
+		want := ""
+		if i == 4 {
+			want = "Large container I/O read detected"
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("poll %d: filesystem threats = %q, want %q", i, got, want)
+		}
+	}
+}
+
+// The rate's interval spans io.stat reads: a slow disk-space exec on the
+// previous poll must not shrink the next interval and inflate the rate (a
+// benign 6.25 MB/s read reported at 31.25 MB/s), and a slow exec on the
+// current poll must not widen it and hide the rate.
+func TestFilesystemMonitorRatesFromIOTime(t *testing.T) {
+	oldStats, oldDisk, oldNow := filesystemIOStats, collectDiskSpace, collectNow
+	t.Cleanup(func() { filesystemIOStats, collectDiskSpace, collectNow = oldStats, oldDisk, oldNow })
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := t0
+	collectNow = func() time.Time { return now }
+	counters := []float64{0, 12.5, 25, 37.5}
+	call := 0
+	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+		read := counters[call] * 1024 * 1024
+		call++
+		return ioStats{read: read}, nil
+	}
+	slow := map[int]bool{1: true, 3: true} // the disk-space exec of polls 1 and 3
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		if slow[call] {
+			now = now.Add(1600 * time.Millisecond)
+		}
+		return 0, 0, 0, nil
+	}
+
+	fm := NewFilesystemMonitor("")
+	if _, err := fm.Collect(t.Context(), "c1"); err != nil {
+		t.Fatalf("baseline Collect: %v", err)
+	}
+	for i, at := range []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second} {
+		now = t0.Add(at) // the poll interval, measured io.stat to io.stat
+		stats, err := fm.Collect(t.Context(), "c1")
+		if err != nil {
+			t.Fatalf("Collect %d: %v", i+1, err)
+		}
+		if stats.TotalReadMB != 12.5 || stats.ReadRateMBPerSec != 6.25 {
+			t.Errorf("poll %d: read %.2f MB at %.2f MB/s, want 12.5 MB at 6.25 MB/s (the io.stat-to-io.stat interval)",
+				i+1, stats.TotalReadMB, stats.ReadRateMBPerSec)
+		}
 	}
 }
 

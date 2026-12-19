@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -863,6 +864,160 @@ func TestDetectorAnalyzeIOThreatScope(t *testing.T) {
 		}
 		if strings.Join(got, ",") != strings.Join(tt.want, ",") {
 			t.Errorf("device %q: titles = %q, want %q", tt.device, got, tt.want)
+		}
+	}
+}
+
+// TestDetectorIOStartupWindow covers the start-up I/O window: it opens on the
+// baseline sample, suppresses large read and write threats while open, closes
+// at the first quiet interval or at the cap, and detection is unchanged
+// before it opens and after it closes.
+func TestDetectorIOStartupWindow(t *testing.T) {
+	t0 := time.Now()
+	readTitle := "Large container I/O read detected"
+	writeTitle := "Large container I/O write detected"
+
+	type step struct {
+		at   time.Duration
+		fs   FilesystemStats
+		want []string
+	}
+	capSteps := func() []step {
+		steps := []step{{0, FilesystemStats{Available: true, baseline: true}, nil}}
+		for at := 2 * time.Second; at <= 28*time.Second; at += 2 * time.Second {
+			steps = append(steps, step{at, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, nil})
+		}
+		return append(steps, step{30 * time.Second, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, []string{readTitle}})
+	}
+
+	tests := []struct {
+		name  string
+		steps []step
+	}{
+		{
+			name: "read burst suppressed until a quiet interval closes the window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, nil},
+				{4 * time.Second, FilesystemStats{Available: true}, nil},
+				{6 * time.Second, FilesystemStats{Available: true, TotalReadMB: 60, ReadRateMBPerSec: 30}, []string{readTitle}},
+			},
+		},
+		{
+			name: "write burst suppressed until a quiet interval closes the window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: true, TotalWriteMB: 134, WriteRateMBPerSec: 67}, nil},
+				{4 * time.Second, FilesystemStats{Available: true}, nil},
+				{6 * time.Second, FilesystemStats{Available: true, TotalWriteMB: 60, WriteRateMBPerSec: 30}, []string{writeTitle}},
+			},
+		},
+		{
+			name: "a rate-only threat follows the same window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{400 * time.Millisecond, FilesystemStats{Available: true, TotalReadMB: 12.5, ReadRateMBPerSec: 31.4}, nil},
+				{2400 * time.Millisecond, FilesystemStats{Available: true}, nil},
+				{4400 * time.Millisecond, FilesystemStats{Available: true, TotalReadMB: 21, ReadRateMBPerSec: 11.2}, []string{readTitle}},
+			},
+		},
+		{
+			name:  "the window closes at the cap and reports",
+			steps: capSteps(),
+		},
+		{
+			name: "a write burst keeps the window open for a later read",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: true, TotalWriteMB: 400, WriteRateMBPerSec: 200}, nil},
+				{4 * time.Second, FilesystemStats{Available: true, TotalReadMB: 60, ReadRateMBPerSec: 30}, nil},
+				{6 * time.Second, FilesystemStats{Available: true}, nil},
+				{8 * time.Second, FilesystemStats{Available: true, TotalReadMB: 60, ReadRateMBPerSec: 30}, []string{readTitle}},
+			},
+		},
+		{
+			name: "without a baseline sample detection is immediate",
+			steps: []step{
+				{0, FilesystemStats{Available: true, TotalReadMB: 100, ReadRateMBPerSec: 100}, []string{readTitle}},
+			},
+		},
+		{
+			name: "an unavailable sample keeps the window",
+			steps: []step{
+				{0, FilesystemStats{Available: true, baseline: true}, nil},
+				{2 * time.Second, FilesystemStats{Available: false}, nil},
+				{4 * time.Second, FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}, nil},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := NewDetector(50, 10)
+			for _, s := range tt.steps {
+				threats := d.Analyze(MonitorSnapshot{Timestamp: t0.Add(s.at), Filesystem: s.fs})
+				var got []string
+				for _, threat := range threats {
+					if threat.Category == "filesystem" {
+						got = append(got, threat.Title)
+					}
+				}
+				if strings.Join(got, ",") != strings.Join(s.want, ",") {
+					t.Errorf("at +%v: titles = %q, want %q", s.at, got, s.want)
+				}
+			}
+		})
+	}
+}
+
+// WithIOStartupWindow(false) keeps detection at full strength from the first
+// interval: a `coi run` command has no tool start-up I/O to excuse.
+func TestDetectorIOStartupWindowOff(t *testing.T) {
+	d := NewDetector(50, 10).WithIOStartupWindow(false)
+	t0 := time.Now()
+	d.Analyze(MonitorSnapshot{Timestamp: t0, Filesystem: FilesystemStats{Available: true, baseline: true}})
+	threats := d.Analyze(MonitorSnapshot{Timestamp: t0.Add(2 * time.Second), Filesystem: FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}})
+	var got []string
+	for _, threat := range threats {
+		if threat.Category == "filesystem" {
+			got = append(got, threat.Title)
+		}
+	}
+	if strings.Join(got, ",") != "Large container I/O read detected" {
+		t.Errorf("filesystem threats = %q, want the read threat at once", got)
+	}
+}
+
+// The daemon opens the start-up window only when its config says a tool
+// starts right after the monitor: the `coi run` command path (flag off)
+// reports a large read from its first interval.
+func TestStartDaemonIOStartupWindow(t *testing.T) {
+	for _, tc := range []struct {
+		window bool
+		want   int
+	}{{false, 1}, {true, 0}} {
+		d, err := StartDaemon(t.Context(), DaemonConfig{
+			ContainerName:        "c1",
+			PollInterval:         time.Hour, // the loop must not poll during the test
+			AuditLogPath:         filepath.Join(t.TempDir(), "c1.jsonl"),
+			FileReadThresholdMB:  50,
+			FileReadRateMBPerSec: 10,
+			IOStartupWindow:      tc.window,
+		})
+		if err != nil {
+			t.Fatalf("IOStartupWindow=%v: StartDaemon: %v", tc.window, err)
+		}
+		t0 := time.Now()
+		d.detector.Analyze(MonitorSnapshot{Timestamp: t0, Filesystem: FilesystemStats{Available: true, baseline: true}})
+		threats := d.detector.Analyze(MonitorSnapshot{Timestamp: t0.Add(2 * time.Second), Filesystem: FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}})
+		d.Stop()
+		got := 0
+		for _, threat := range threats {
+			if threat.Category == "filesystem" {
+				got++
+			}
+		}
+		if got != tc.want {
+			t.Errorf("IOStartupWindow=%v: filesystem threats = %d, want %d", tc.window, got, tc.want)
 		}
 	}
 }
