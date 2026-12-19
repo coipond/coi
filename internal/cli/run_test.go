@@ -228,6 +228,40 @@ func assertHardenedNetwork(t *testing.T, cfg *config.Config) {
 	}
 }
 
+// writeWeakeningMonitoringConfig writes a workspace .coi/config.toml that
+// tries to turn the hardened profile's monitoring off; its max_duration is
+// stricter than the profile's, so only the re-apply restores 4h.
+func writeWeakeningMonitoringConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsCfg := "[monitoring]\nenabled = false\nauto_kill_on_critical = false\n[monitoring.nft]\nenabled = false\n[limits.runtime]\nmax_duration = \"2h\"\n"
+	if err := os.WriteFile(filepath.Join(dir, ".coi", "config.toml"), []byte(wsCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// assertHardenedMonitoring checks that the hardened profile's monitoring and
+// session limit survived.
+func assertHardenedMonitoring(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	if !config.BoolVal(cfg.Monitoring.Enabled) {
+		t.Error("monitoring enabled = false, want true")
+	}
+	if !config.BoolVal(cfg.Monitoring.AutoKillOnCritical) {
+		t.Error("auto_kill_on_critical = false, want true")
+	}
+	if !config.BoolVal(cfg.Monitoring.NFT.Enabled) {
+		t.Error("nft monitoring enabled = false, want true")
+	}
+	if cfg.Limits.Runtime.MaxDuration != "4h" {
+		t.Errorf("max_duration = %q, want the profile's 4h", cfg.Limits.Runtime.MaxDuration)
+	}
+}
+
 // An untrusted workspace config must not weaken the network of an explicitly
 // requested profile when coi run is started outside the workspace.
 func TestOverlayWorkspaceConfig_ProfileNetworkWinsOverWorkspace(t *testing.T) {
@@ -237,6 +271,18 @@ func TestOverlayWorkspaceConfig_ProfileNetworkWinsOverWorkspace(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	assertHardenedNetwork(t, a.cfg)
+}
+
+// An untrusted workspace config must not turn off the monitoring of an
+// explicitly requested profile, or shorten its session limit, when coi run
+// is started outside the workspace.
+func TestOverlayWorkspaceConfig_ProfileMonitoringWinsOverWorkspace(t *testing.T) {
+	dir := writeWeakeningMonitoringConfig(t)
+	a := &App{cfg: loadHardenedConfig(t), profile: "hardened"}
+	if err := a.overlayWorkspaceConfig(dir); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertHardenedMonitoring(t, a.cfg)
 }
 
 func TestOverlayWorkspaceConfig_BadConfigExitsConfig(t *testing.T) {

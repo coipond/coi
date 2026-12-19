@@ -21,9 +21,13 @@ from support.helpers import (
 MAX_DURATION = 40
 
 
-def _start(coi_binary, workspace_dir):
+def _start(coi_binary, workspace_dir, env):
     child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=300
+        coi_binary,
+        ["shell"],
+        cwd=workspace_dir,
+        env={**env, "COI_USE_DUMMY": "1"},
+        timeout=300,
     )
     wait_for_container_ready(child, timeout=90)
     wait_for_prompt(child, timeout=90)
@@ -44,9 +48,9 @@ def test_max_duration_idle_wait_without_restart(coi_binary, cleanup_containers, 
     2. Keep typing until 25 s past the limit: the container keeps running
     3. Stop typing: the container stops, coi exits without a restart
     """
-    write_idle_wait_config(workspace_dir, f"{MAX_DURATION}s", "15s", persistent=True, restart=False)
+    env = write_idle_wait_config(f"{MAX_DURATION}s", "15s", persistent=True, restart=False)
     container_name = calculate_container_name(workspace_dir, 1)
-    child = _start(coi_binary, workspace_dir)
+    child = _start(coi_binary, workspace_dir, env)
     try:
         started = time.monotonic()
         type_keys_until(child, container_name, started + MAX_DURATION + 25)

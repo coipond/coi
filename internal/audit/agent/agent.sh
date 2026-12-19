@@ -130,8 +130,12 @@ start_ss_loop() {
 # --- source 4: process tree snapshots ----------------------------------------
 start_ps_loop() {
     command -v ps >/dev/null 2>&1 || return 1
+    # Baseline before the loop forks, so it completes before collector.started
+    # is emitted. The awk diff below treats an empty prev file as "everything
+    # seen", so a process that starts while the first capture is still running
+    # would land inside the baseline and never diff as new for its whole life.
+    ps -eo pid=,ppid=,comm=,args= 2>/dev/null >/tmp/.coi-audit-ps-prev
     (
-        : >/tmp/.coi-audit-ps-prev
         while :; do
             # capture: pid ppid comm args(rest of line)
             ps -eo pid=,ppid=,comm=,args= 2>/dev/null >/tmp/.coi-audit-ps-cur
