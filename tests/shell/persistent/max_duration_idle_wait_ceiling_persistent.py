@@ -22,9 +22,13 @@ from support.helpers import (
 MAX_DURATION = 40
 
 
-def _start(coi_binary, workspace_dir):
+def _start(coi_binary, workspace_dir, env):
     child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=300
+        coi_binary,
+        ["shell"],
+        cwd=workspace_dir,
+        env={**env, "COI_USE_DUMMY": "1"},
+        timeout=300,
     )
     wait_for_container_ready(child, timeout=90)
     wait_for_prompt(child, timeout=90)
@@ -37,9 +41,9 @@ def test_max_duration_idle_wait_ceiling(coi_binary, cleanup_containers, workspac
     1. max_duration = 40s, stop_idle_wait = 15s, stop_idle_max_wait = 20s
     2. Keep typing: the stop still comes, about 20 s past the limit
     """
-    write_idle_wait_config(workspace_dir, f"{MAX_DURATION}s", "15s", "20s", persistent=True)
+    env = write_idle_wait_config(f"{MAX_DURATION}s", "15s", "20s", persistent=True)
     container_name = calculate_container_name(workspace_dir, 1)
-    child = _start(coi_binary, workspace_dir)
+    child = _start(coi_binary, workspace_dir, env)
     try:
         started = time.monotonic()
         # Typing well inside the ceiling must not be interrupted.

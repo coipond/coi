@@ -10,8 +10,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/coipond/coi/internal/limits"
 	coischema "github.com/coipond/coi/schema"
 )
 
@@ -231,10 +233,10 @@ func isTrustedConfigPath(path string) bool {
 // trusted distinguishes config the user explicitly controls (~/.coi/config.toml
 // and an explicit COI_CONFIG) from untrusted, project-scoped config (the
 // workspace's .coi/config.toml). Untrusted config is sanitized before merging:
-// any network setting that would WEAKEN isolation is dropped with a warning.
-// This prevents a malicious repo — or an in-container agent that planted a
-// .coi/config.toml — from silently turning off the private-network / metadata
-// blocks on the next launch.
+// any setting that would WEAKEN network isolation or security monitoring is
+// dropped with a warning. This prevents a malicious repo — or an in-container
+// agent that planted a .coi/config.toml — from silently turning off the
+// private-network / metadata blocks or the monitors on the next launch.
 func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Check if file exists
 	if _, err := os.Stat(path); err != nil {
@@ -295,9 +297,9 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 }
 
 // sanitizeUntrustedConfig hardens a project-scoped (untrusted) config before it
-// is merged. It refuses network settings that would weaken isolation relative to
-// the secure defaults, leaving the stronger built-in/user values in place.
-// Strengthening values are left intact.
+// is merged. It refuses settings that would weaken network isolation or
+// security monitoring relative to the secure defaults, leaving the stronger
+// built-in/user values in place. Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
 	sanitizeUntrustedMode(&fileCfg.Network, src)
@@ -312,6 +314,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedMonitoring(fileCfg, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user
@@ -624,6 +627,208 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
 			"COI_CONFIG to apply it.\n", src.path)
 	c.StoppedOlderThan = ""
+}
+
+// sanitizeUntrustedMonitoring drops [monitoring], [limits.runtime]
+// max_duration and [detection] rule-directory settings from an untrusted
+// source that would make security monitoring weaker than the config merged
+// so far. A project config may only tighten monitoring: turn it on, switch
+// the auto-responses on, lower an alert threshold, pick a stricter
+// one-liner mode, shorten the session limit or keep audit evidence longer.
+// Weaker values are dropped so the user's own settings stay in force:
+//   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
+//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//   - reverse_shell_one_liners: a mode ranked below the effective one;
+//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//     process_count_threshold, rejected_burst_threshold,
+//     nft.dns_query_threshold: raised over the effective value, or negative
+//     (a negative poll interval panics the monitor's ticker, a negative
+//     threshold switches a detector off);
+//   - process_spawn_rate_threshold: disabled, raised, or negative;
+//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
+//     negative;
+//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
+//     a negative value prunes nothing, like 0, and is kept);
+//   - nft.lima_host: any value, it points the nft monitor at a host of the
+//     project's choice;
+//   - limits.runtime.max_duration: longer than the effective one ("" =
+//     unlimited, so any set value tightens it);
+//   - limits.runtime.auto_stop: false over an effective true — the session
+//     limit only stops the container when auto_stop is on;
+//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
+//     longer than the effective wait or cap (unset = 0 and 15m), which
+//     would delay the session-limit stop;
+//   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
+//     loads its rule databases from them, so they are trusted-scope only.
+//
+// An unparsable max_duration is left in place: session setup refuses the
+// whole launch on it. A nil src.cfg compares against the zero values.
+func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
+	m := &fileCfg.Monitoring
+	cur := MonitoringConfig{}
+	curRuntime := RuntimeLimits{}
+	if src.cfg != nil {
+		cur = src.cfg.Monitoring
+		curRuntime = src.cfg.Limits.Runtime
+	}
+	refuse := func(setting, why string) {
+		src.refuse(setting, why)
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
+				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+				"COI_CONFIG to apply it.\n", setting, src.path, why)
+	}
+	dropFalse := func(setting string, v **bool, on bool) {
+		if *v != nil && !**v && on {
+			refuse(setting, "it would turn off a monitoring protection")
+			*v = nil
+		}
+	}
+	dropFalse("monitoring.enabled", &m.Enabled, BoolVal(cur.Enabled))
+	dropFalse("monitoring.auto_pause_on_high", &m.AutoPauseOnHigh, BoolVal(cur.AutoPauseOnHigh))
+	dropFalse("monitoring.auto_kill_on_critical", &m.AutoKillOnCritical, BoolVal(cur.AutoKillOnCritical))
+	dropFalse("monitoring.forensics_on_kill", &m.ForensicsOnKill, BoolVal(cur.ForensicsOnKill))
+	dropFalse("monitoring.nft.enabled", &m.NFT.Enabled, BoolVal(cur.NFT.Enabled))
+	dropFalse("monitoring.nft.log_dns_queries", &m.NFT.LogDNSQueries, BoolVal(cur.NFT.LogDNSQueries))
+
+	if m.ReverseShellOneLiners != nil &&
+		oneLinerRank(*m.ReverseShellOneLiners) < oneLinerRank(StringVal(cur.ReverseShellOneLiners)) {
+		refuse("monitoring.reverse_shell_one_liners="+*m.ReverseShellOneLiners,
+			"it would downgrade interpreter one-liner reverse-shell detection")
+		m.ReverseShellOneLiners = nil
+	}
+
+	dropRaised := func(setting string, v *int, over int) {
+		if raisedWeaker(*v, over) {
+			refuse(setting, "it would delay monitoring alerts")
+			*v = 0
+		}
+	}
+	dropRaised("monitoring.poll_interval_sec", &m.PollIntervalSec, cur.PollIntervalSec)
+	dropRaised("monitoring.process_count_threshold", &m.ProcessCountThreshold, cur.ProcessCountThreshold)
+	dropRaised("monitoring.rejected_burst_threshold", &m.RejectedBurstThreshold, cur.RejectedBurstThreshold)
+	dropRaised("monitoring.nft.dns_query_threshold", &m.NFT.DNSQueryThreshold, cur.NFT.DNSQueryThreshold)
+	if raisedWeaker(m.FileReadThresholdMB, cur.FileReadThresholdMB) {
+		refuse("monitoring.file_read_threshold_mb", "it would delay monitoring alerts")
+		m.FileReadThresholdMB = 0
+	}
+	if raisedWeaker(m.FileReadRateMBPerSec, cur.FileReadRateMBPerSec) {
+		refuse("monitoring.file_read_rate_mb_per_sec", "it would delay monitoring alerts")
+		m.FileReadRateMBPerSec = 0
+	}
+
+	dropLowered := func(setting string, v *int, under int) {
+		if loweredWeaker(*v, under) {
+			refuse(setting, "it would shrink what monitoring records")
+			*v = 0
+		}
+	}
+	dropLowered("monitoring.rejected_burst_window_sec", &m.RejectedBurstWindowSec, cur.RejectedBurstWindowSec)
+	dropLowered("monitoring.nft.rate_limit_per_second", &m.NFT.RateLimitPerSecond, cur.NFT.RateLimitPerSecond)
+
+	if p := m.ProcessSpawnRateThreshold; p != nil && (*p < 0 || (cur.ProcessSpawnRateThreshold != nil &&
+		((*p == 0 && *cur.ProcessSpawnRateThreshold != 0) ||
+			(*p > 0 && *cur.ProcessSpawnRateThreshold > 0 && *p > *cur.ProcessSpawnRateThreshold)))) {
+		refuse("monitoring.process_spawn_rate_threshold", "it would weaken fork-bomb rate detection")
+		m.ProcessSpawnRateThreshold = nil
+	}
+
+	if p := m.AuditLogRetentionDays; p != nil && *p > 0 {
+		if cur.AuditLogRetentionDays == nil || *cur.AuditLogRetentionDays == 0 || *p < *cur.AuditLogRetentionDays {
+			refuse("monitoring.audit_log_retention_days", "it would prune audit evidence sooner")
+			m.AuditLogRetentionDays = nil
+		}
+	}
+
+	if m.NFT.LimaHost != "" {
+		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
+		m.NFT.LimaHost = ""
+	}
+
+	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
+		if want, err := limits.ParseDuration(d); err == nil {
+			if over, err2 := limits.ParseDuration(curRuntime.MaxDuration); err2 == nil && want > over {
+				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
+				fileCfg.Limits.Runtime.MaxDuration = ""
+			}
+		}
+	}
+
+	// The session limit only stops the container when auto_stop is on, and
+	// an unset auto_stop is true (see the run timeout monitor).
+	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
+		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
+		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
+		fileCfg.Limits.Runtime.AutoStop = nil
+	}
+	// stop_idle_wait delays the max_duration stop until the session was idle
+	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
+	// value on either holds the stop longer than the user's config allows.
+	// Unparsable durations are left in place: session setup refuses them.
+	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
+		if *v == "" {
+			return
+		}
+		want, err := time.ParseDuration(*v)
+		if err != nil {
+			return
+		}
+		over := def
+		if under != "" {
+			if d, err := time.ParseDuration(under); err == nil {
+				over = d
+			}
+		}
+		if want > over {
+			refuse(setting+"="+*v, why)
+			*v = ""
+		}
+	}
+	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
+		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
+		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
+
+	if fileCfg.Detection.GTFOBinsDir != "" {
+		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
+		fileCfg.Detection.GTFOBinsDir = ""
+	}
+	if fileCfg.Detection.SigmaDir != "" {
+		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
+		fileCfg.Detection.SigmaDir = ""
+	}
+}
+
+// oneLinerRank orders the reverse_shell_one_liners modes: "off" flags
+// nothing, "warn" audits only, and "critical" auto-kills — the safe default
+// for the empty string and unknown values, as in monitor.Detector.
+func oneLinerRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case string(ReverseShellOneLinerOff):
+		return 0
+	case string(ReverseShellOneLinerWarn):
+		return 1
+	default:
+		return 2
+	}
+}
+
+// raisedWeaker reports whether a project config's numeric monitoring value
+// delays an alert over the effective one. A negative value is invalid and
+// always weakens: it switches a detector off or panics the poll ticker.
+// A NaN float compares false against everything and would slip a disabled
+// detector through; x != x is its only true test. A 0 on either side is
+// "unset": merging never applies a project 0 over a set value.
+func raisedWeaker[T int | float64](project, effective T) bool {
+	return project < 0 || project != project || (effective != 0 && project > effective)
+}
+
+// loweredWeaker reports whether a project config's numeric monitoring value
+// shrinks what monitoring records: a burst window too short to catch a slow
+// scan, or a log rate that drops entries. A negative value is invalid and
+// always weakens. A 0 on either side is "unset".
+func loweredWeaker(project, effective int) bool {
+	return project < 0 || (project != 0 && effective != 0 && project < effective)
 }
 
 // sanitizeUntrustedDefaultProfile strips `[defaults] profile` from an untrusted

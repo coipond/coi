@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "Security monitoring and threat response settings",
+  "description": "Security monitoring and threat response settings. From a project config, only values that tighten monitoring apply; a value weaker than the effective one is ignored.",
   "properties": {
     "enabled": {
       "type": "boolean",
