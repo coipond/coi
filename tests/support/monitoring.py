@@ -217,7 +217,7 @@ def hold_script(container_name, script, *args, prefix=()):
     stderr goes to a temp file (holder.stderr_file), not /dev/null: a failed
     `incus exec` (e.g. "Instance is frozen" after an auto-pause) or a python
     traceback then names the cause of a later socket assertion."""
-    stderr_file = tempfile.TemporaryFile(mode="w+", errors="replace")  # noqa: SIM115 - closed with the process
+    stderr_file = tempfile.TemporaryFile(mode="a+", errors="replace")  # noqa: SIM115 - closed with the process
     holder = subprocess.Popen(
         ["incus", "exec", container_name, "--", *prefix, "python3", "-", *args],
         stdin=subprocess.PIPE,
@@ -789,7 +789,7 @@ def coi_session_logs(container_name, tail=4000):
 # stays whatever the firewall does, and sends a datagram every second.
 _HOLD_CONNECT = """
 import errno, sys, time
-from socket import SOCK_DGRAM, SOCK_STREAM, socket
+from socket import SO_ERROR, SOL_SOCKET, SOCK_DGRAM, SOCK_STREAM, socket
 udp = sys.argv[4] == "udp"
 s = socket(type=SOCK_DGRAM if udp else SOCK_STREAM)
 s.setblocking(False)
@@ -798,12 +798,21 @@ err = s.connect_ex((sys.argv[1], int(sys.argv[2])))
 # anything else means this socket will never carry traffic.
 if err not in (0, errno.EINPROGRESS):
     print(f"connect failed: {errno.errorcode.get(err, err)}", file=sys.stderr)
+pending = err == errno.EINPROGRESS
 for _ in range(int(sys.argv[3])):
     if udp:
         try:
             s.send(b"x")
         except OSError:
             pass
+    elif pending:
+        # A non-blocking connect reports a refused or unreachable peer only
+        # later, in SO_ERROR; EINPROGRESS there means still connecting.
+        err = s.getsockopt(SOL_SOCKET, SO_ERROR)
+        if err != errno.EINPROGRESS:
+            pending = False
+            if err:
+                print(f"connect failed: {errno.errorcode.get(err, err)}", file=sys.stderr)
     time.sleep(1)
 """
 
@@ -829,6 +838,7 @@ def assert_tcp_state(container_name, ip, port, state, holder=None, timeout=15):
     exec's stderr, so they name their own cause."""
     out = ""
     err = ""
+    ss_rc = 0
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if holder is not None:
@@ -846,14 +856,17 @@ def assert_tcp_state(container_name, ip, port, state, holder=None, timeout=15):
         )
         out = run.stdout
         err = run.stderr.strip()
+        ss_rc = run.returncode
         if f"{ip}:{port}" in out.split():
             return
         time.sleep(1)
     held = _holder_stderr(holder) if holder is not None else ""
+    if ss_rc:
+        cause = f"ss exec failed ({ss_rc}): {err or 'no stderr captured'}"
+    else:
+        cause = f"sockets:\n{out}"
     raise AssertionError(
-        f"no {state} socket on {ip}:{port}; "
-        + (f"ss exec failed: {err}" if err else f"sockets:\n{out}")
-        + (f"; holder: {held}" if held else "")
+        f"no {state} socket on {ip}:{port}; {cause}" + (f"; holder: {held}" if held else "")
     )
 
 
