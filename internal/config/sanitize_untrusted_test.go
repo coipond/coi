@@ -569,6 +569,19 @@ func TestSanitizeUntrustedMonitoring_DropsSessionLimitSwitches(t *testing.T) {
 		t.Error("stop_idle_max_wait=10m under the unset 15m default must survive")
 	}
 
+	// A wait equal to the effective value is not longer: it survives and
+	// nothing is refused.
+	cur = &Config{}
+	fileCfg = &Config{}
+	fileCfg.Limits.Runtime.StopIdleMaxWait = "15m"
+	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+	if fileCfg.Limits.Runtime.StopIdleMaxWait != "15m" {
+		t.Error("stop_idle_max_wait equal to the 15m default must survive")
+	}
+	if len(cur.UntrustedRefusals()) != 0 {
+		t.Errorf("an equal stop wait must not be refused: %+v", cur.UntrustedRefusals())
+	}
+
 	// An explicit false stays false: the user switched the stop off, the
 	// project cannot weaken it further, and shorter waits only tighten.
 	tr := true
