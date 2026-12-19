@@ -930,6 +930,14 @@ func monitorGateway(containerName string) func() string {
 	}
 }
 
+// startMonitorDaemon launches the security monitor daemon. It is a package
+// variable so tests can capture the DaemonConfig each caller builds — the
+// start-up-window decisions of the run, shell and supervisor paths — without
+// starting a real monitor, which polls a container through Incus.
+var startMonitorDaemon = func(ctx context.Context, cfg monitor.DaemonConfig) (monitor.MonitorDaemon, error) {
+	return monitor.StartDaemon(ctx, cfg)
+}
+
 // startMonitoringDaemon starts the background security monitor
 func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, ioStartupWindow bool, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
 	// Get home directory for audit log
@@ -965,7 +973,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	}
 
 	// Start daemon
-	d, err := monitor.StartDaemon(ctx, daemonCfg)
+	d, err := startMonitorDaemon(ctx, daemonCfg)
 	if err != nil {
 		return err
 	}
