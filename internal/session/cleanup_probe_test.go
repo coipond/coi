@@ -579,3 +579,93 @@ func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 		t.Errorf("the confirmation wait stopped or deleted the container:\n%s", calls)
 	}
 }
+
+// A not-running first read that never confirms means it was stale: a liblxc
+// monitor timeout answers Stopped or Error even for a live container, listed
+// Running for the whole confirmation window. Cleanup must then treat the
+// container as running - never force-delete an ephemeral one, never claim
+// "kept (stopped)" over a live one. The probe answers no-systemd: a healthy
+// guest that is not shutting down, i.e. a normal exit.
+func TestCleanup_UnconfirmedStopIsTreatedAsRunning(t *testing.T) {
+	prev := stopConfirmTimeout
+	t.Cleanup(func() { stopConfirmTimeout = prev })
+	stopConfirmTimeout = 600 * time.Millisecond
+
+	for _, c := range []struct {
+		name       string
+		persistent bool
+		first      string
+	}{
+		{name: "stale stopped", persistent: true, first: "STOPPED"},
+		{name: "error on live container", persistent: false, first: "ERROR"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := "coi-unconfirmed-" + strings.ReplaceAll(c.name, " ", "-")
+			// RUNNING repeats past the end of the script: the container
+			// never stops during the confirmation window.
+			logPath := fakeIncusStatuses(t, name, []string{c.first, "RUNNING"}, guestStateNoSystemd)
+			var lines []string
+			err := Cleanup(CleanupOptions{
+				ContainerName: name,
+				Persistent:    c.persistent,
+				Logger:        func(msg string) { lines = append(lines, msg) },
+			})
+			if err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, "Container kept running") {
+				t.Errorf("an unconfirmed stop must be handled as running; log:\n%s", logs)
+			}
+			callsB, _ := os.ReadFile(logPath)
+			calls := string(callsB)
+			for _, s := range []string{"kept (stopped)", "was stopped"} {
+				if strings.Contains(logs, s) {
+					t.Errorf("%q must not appear; log:\n%s", s, logs)
+				}
+			}
+			for _, s := range []string{"delete " + name, "stop " + name} {
+				if strings.Contains(calls, s) {
+					t.Errorf("incus must not have been called with %q:\n%s", s, calls)
+				}
+			}
+			if got := statusReads(t, logPath); got < 4 {
+				t.Errorf("status reads = %d, want >= 4: the confirmation window must be polled", got)
+			}
+		})
+	}
+}
+
+// The slow-poweroff counterpart: the stop hook's RUNNING tail outlives the
+// confirmation window, so the confirm wait expires - but the guest really is
+// shutting down. Falling into the running path must detect the shutdown and
+// wait it out, ending in the normal stopped handling, not "kept running".
+func TestCleanup_SlowPoweroffRecoveredAfterUnconfirmedStop(t *testing.T) {
+	prev := stopConfirmTimeout
+	t.Cleanup(func() { stopConfirmTimeout = prev })
+	stopConfirmTimeout = 600 * time.Millisecond
+
+	name := "coi-slow-poweroff"
+	logPath := fakeIncusStatuses(t, name, []string{"STOPPED", "RUNNING", "RUNNING", "RUNNING", "RUNNING", "STOPPED", "STOPPED"}, "stopping")
+	var lines []string
+	err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		Logger:        func(msg string) { lines = append(lines, msg) },
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	logs := strings.Join(lines, "\n")
+	if !strings.Contains(logs, "Container is shutting down, waiting for it to stop...") {
+		t.Errorf("the unconfirmed stop must fall into the shutdown check; log:\n%s", logs)
+	}
+	if !strings.Contains(logs, "Container was stopped, removing...") {
+		t.Errorf("the poweroff must still be completed as a stop-and-remove; log:\n%s", logs)
+	}
+	if strings.Contains(logs, "Container kept running") {
+		t.Errorf("a powering-off container must never be reported as kept running; log:\n%s", logs)
+	}
+	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "delete "+name+" --force") {
+		t.Errorf("the ephemeral container must be deleted after the confirmed stop:\n%s", b)
+	}
+}

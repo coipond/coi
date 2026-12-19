@@ -200,7 +200,8 @@ const (
 // read as not running to confirm that stop before deciding to keep or remove
 // it. A powering-off container can be listed stopped or failed while Incus'
 // stop hook runs, then Running again for a moment; waiting lets the decision
-// act on the final state. A frozen container is skipped before the wait.
+// act on the final state, and a stop that never confirms within this window
+// is treated as running. A frozen container is skipped before the wait.
 // A seam so tests shorten it.
 var stopConfirmTimeout = 10 * time.Second
 
@@ -398,6 +399,24 @@ func Cleanup(opts CleanupOptions) error {
 	if exists {
 		var known bool
 		running, known = containerRunning(mgr)
+		// A container listed stopped can still be powering off: Incus
+		// answers a stale Stopped, Error or Stopping while its stop hook
+		// runs, then Running again. Do not act on that single answer: wait
+		// for the stop to confirm. A frozen container is not powering off
+		// and never lists Stopped, so the wait could only expire: skip it.
+		// A stop that never confirms means the first read was stale and
+		// the container is alive (a liblxc monitor timeout answers Stopped
+		// even for a running one): treat it as running, so the check below
+		// decides shutdown-vs-exit from the guest rather than from the
+		// stale listing — a live container must never be deleted or
+		// reported "kept (stopped)".
+		if known && !running {
+			if status, _, err := container.ListedStatus(opts.ContainerName); err != nil || !container.StatusIsFrozen(status) {
+				if stopped, _ := waitForStopped(mgr, stopConfirmTimeout); !stopped {
+					running = true
+				}
+			}
+		}
 		switch {
 		case !known:
 			// Incus can't answer right now: fail safe. Claim nothing about
@@ -432,17 +451,6 @@ func Cleanup(opts CleanupOptions) error {
 				running = r
 			} else {
 				running = false
-			}
-		case !running:
-			// A container listed stopped can still be powering off: Incus
-			// answers a stale Stopped, Error or Stopping while its stop hook
-			// runs, then Running again. Wait for the confirmed stop so a kept
-			// container is really stopped when cleanup returns. A frozen
-			// container is not powering off and never lists Stopped, so the
-			// wait could only expire: skip it.
-			status, _, err := container.ListedStatus(opts.ContainerName)
-			if err != nil || !container.StatusIsFrozen(status) {
-				waitForStopped(mgr, stopConfirmTimeout)
 			}
 		}
 	}
