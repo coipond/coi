@@ -3,9 +3,11 @@ package session
 import (
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -434,6 +436,35 @@ func TestConfirmStopped(t *testing.T) {
 				t.Errorf("polls = %d, want %d", polls, c.wantPolls)
 			}
 		})
+	}
+}
+
+// Ctrl+C (SIGINT) during the confirmation wait must end it at once rather
+// than burn the whole window: an interrupted wait is no confirmation, so
+// the caller fails safe and leaves the container untouched.
+func TestConfirmStopped_InterruptEndsWait(t *testing.T) {
+	// Keep the test process alive on SIGINT: with a channel registered, Go
+	// delivers the signal to channels instead of terminating.
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, os.Interrupt)
+	defer signal.Stop(keep)
+
+	resc := make(chan confirmResult, 1)
+	go func() {
+		poll := func() (string, bool, error) { return "ERROR", true, nil }
+		resc <- confirmStopped(poll, 10*time.Second)
+	}()
+	time.Sleep(200 * time.Millisecond) // let it start polling
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-resc:
+		if got != stopAmbiguous {
+			t.Errorf("got %v, want ambiguous", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SIGINT must end the confirmation wait")
 	}
 }
 
