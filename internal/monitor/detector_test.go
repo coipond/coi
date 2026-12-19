@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -965,5 +966,58 @@ func TestDetectorIOStartupWindow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// WithIOStartupWindow(false) keeps detection at full strength from the first
+// interval: a `coi run` command has no tool start-up I/O to excuse.
+func TestDetectorIOStartupWindowOff(t *testing.T) {
+	d := NewDetector(50, 10).WithIOStartupWindow(false)
+	t0 := time.Now()
+	d.Analyze(MonitorSnapshot{Timestamp: t0, Filesystem: FilesystemStats{Available: true, baseline: true}})
+	threats := d.Analyze(MonitorSnapshot{Timestamp: t0.Add(2 * time.Second), Filesystem: FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}})
+	var got []string
+	for _, threat := range threats {
+		if threat.Category == "filesystem" {
+			got = append(got, threat.Title)
+		}
+	}
+	if strings.Join(got, ",") != "Large container I/O read detected" {
+		t.Errorf("filesystem threats = %q, want the read threat at once", got)
+	}
+}
+
+// The daemon opens the start-up window only when its config says a tool
+// starts right after the monitor: the `coi run` command path (flag off)
+// reports a large read from its first interval.
+func TestStartDaemonIOStartupWindow(t *testing.T) {
+	for _, tc := range []struct {
+		window bool
+		want   int
+	}{{false, 1}, {true, 0}} {
+		d, err := StartDaemon(t.Context(), DaemonConfig{
+			ContainerName:        "c1",
+			PollInterval:         time.Hour, // the loop must not poll during the test
+			AuditLogPath:         filepath.Join(t.TempDir(), "c1.jsonl"),
+			FileReadThresholdMB:  50,
+			FileReadRateMBPerSec: 10,
+			IOStartupWindow:      tc.window,
+		})
+		if err != nil {
+			t.Fatalf("IOStartupWindow=%v: StartDaemon: %v", tc.window, err)
+		}
+		t0 := time.Now()
+		d.detector.Analyze(MonitorSnapshot{Timestamp: t0, Filesystem: FilesystemStats{Available: true, baseline: true}})
+		threats := d.detector.Analyze(MonitorSnapshot{Timestamp: t0.Add(2 * time.Second), Filesystem: FilesystemStats{Available: true, TotalReadMB: 400, ReadRateMBPerSec: 200}})
+		d.Stop()
+		got := 0
+		for _, threat := range threats {
+			if threat.Category == "filesystem" {
+				got++
+			}
+		}
+		if got != tc.want {
+			t.Errorf("IOStartupWindow=%v: filesystem threats = %d, want %d", tc.window, got, tc.want)
+		}
 	}
 }

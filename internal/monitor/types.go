@@ -308,6 +308,13 @@ type DaemonConfig struct {
 	RejectedBurstThreshold int
 	RejectedBurstWindowSec int
 
+	// IOStartupWindow opens the start-up I/O window at the monitor's first
+	// sample: set by the paths that start a tool right after the monitor
+	// (coi shell, coi run --prompt, the supervisor), whose tool reads its
+	// own files at start-up. Off elsewhere: a `coi run` command is checked
+	// from its first interval.
+	IOStartupWindow bool
+
 	// Response configuration
 	AutoPauseOnHigh    bool
 	AutoKillOnCritical bool

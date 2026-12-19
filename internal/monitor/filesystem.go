@@ -37,6 +37,7 @@ var (
 	filesystemIOStats   = collectIOStats
 	collectDiskSpace    = CollectDiskSpace
 	containerRootDevice = collectContainerRootDevice
+	collectNow          = time.Now
 )
 
 // sysDevBlock links each block device's "major:minor" to its sysfs directory.
@@ -67,6 +68,11 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	if err != nil {
 		return FilesystemStats{Available: false}, err
 	}
+	// Stamp the interval at the io.stat read: the disk-space exec below
+	// varies in duration, and a slow one on the previous poll would shrink
+	// the next interval and inflate the rate (a benign 6 MB/s read reported
+	// at 31 MB/s).
+	ioTime := collectNow()
 
 	currentReadBytes := uint64(ioStat.read)
 	currentWriteBytes := uint64(ioStat.write)
@@ -77,7 +83,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 
 	// Calculate delta and rate
 	if !fm.previousTime.IsZero() {
-		elapsed := time.Since(fm.previousTime)
+		elapsed := ioTime.Sub(fm.previousTime)
 		deltaReadBytes := counterDelta(currentReadBytes, fm.previousSnapshot.totalReadBytes)
 		deltaWriteBytes := counterDelta(currentWriteBytes, fm.previousSnapshot.totalWriteBytes)
 
@@ -101,7 +107,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 			// Update snapshot
 			fm.previousSnapshot.totalReadBytes = currentReadBytes
 			fm.previousSnapshot.totalWriteBytes = currentWriteBytes
-			fm.previousTime = time.Now()
+			fm.previousTime = ioTime
 
 			return stats, nil
 		}
@@ -110,7 +116,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	// First collection, just store baseline
 	fm.previousSnapshot.totalReadBytes = currentReadBytes
 	fm.previousSnapshot.totalWriteBytes = currentWriteBytes
-	fm.previousTime = time.Now()
+	fm.previousTime = ioTime
 
 	return FilesystemStats{
 		Available:         true,

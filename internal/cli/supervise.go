@@ -338,7 +338,7 @@ func runSupervisor(statePath string) error {
 	a := &App{cfg: cfg}
 	var mon monitor.MonitorDaemon
 	var nft nftmonitor.NFTMonitorDaemon
-	if teardown := a.startSessionMonitoring(ctx, state.ContainerName, state.WorkspacePath, log, &mon, &nft); teardown != nil {
+	if teardown := a.startSessionMonitoring(ctx, state.ContainerName, state.WorkspacePath, true, log, &mon, &nft); teardown != nil {
 		defer teardown()
 	}
 

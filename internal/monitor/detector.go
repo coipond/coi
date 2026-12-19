@@ -32,6 +32,10 @@ type Detector struct {
 
 	// ioStartupUntil is the end of the start-up I/O window (zero: closed).
 	ioStartupUntil time.Time
+	// ioStartupWindow switches the start-up I/O window. NewDetector turns it
+	// on; the daemon sets it from DaemonConfig.IOStartupWindow, off for
+	// paths that run an arbitrary command at once.
+	ioStartupWindow bool
 }
 
 // ioStartupMax caps the start-up I/O window: I/O over the thresholds from the
@@ -49,7 +53,19 @@ func NewDetector(fileReadThresholdMB, fileReadRateMBPerSec float64) *Detector {
 		previousProcessCount:      -1,
 		reverseShellOneLinerLevel: ThreatLevelCritical, // safe default: kill on critical
 		rejectedBurst:             NewRejectedBurst(0, 0),
+		ioStartupWindow:           true,
 	}
+}
+
+// WithIOStartupWindow switches the start-up I/O window: while it is open
+// (from the monitor's baseline sample to the first interval under every I/O
+// threshold, at most ioStartupMax), large read and write threats are
+// suppressed. A session turns it on because its tool reads its own files at
+// start-up; a path that runs an arbitrary command at once keeps it off, so
+// that command is checked from its first interval.
+func (d *Detector) WithIOStartupWindow(on bool) *Detector {
+	d.ioStartupWindow = on
+	return d
 }
 
 // WithRejectedBurst sets when connection attempts the firewall rejects escalate
@@ -120,8 +136,11 @@ func newThreatEvent(ts time.Time, level ThreatLevel, category, title, descriptio
 // reading its own files at session start is not exfiltration. The window
 // opens on the monitor's baseline sample and closes at the first interval
 // under every I/O threshold, or ioStartupMax after the baseline, whichever
-// comes first.
+// comes first; WithIOStartupWindow switches it.
 func (d *Detector) ioStartup(snapshot MonitorSnapshot, quiet bool) bool {
+	if !d.ioStartupWindow {
+		return false
+	}
 	if snapshot.Filesystem.baseline {
 		d.ioStartupUntil = snapshot.Timestamp.Add(ioStartupMax)
 		return true

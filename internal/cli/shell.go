@@ -931,7 +931,7 @@ func monitorGateway(containerName string) func() string {
 }
 
 // startMonitoringDaemon starts the background security monitor
-func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
+func startMonitoringDaemon(ctx context.Context, containerName, workspacePath string, ioStartupWindow bool, cfg *config.Config, allowedCIDRs []string, permitted func(proto, ip string, port int) bool, permitsReady <-chan struct{}, portPermitted func(proto, ip string, port int) bool, log *logger.SessionLogger, daemon *monitor.MonitorDaemon) error {
 	// Get home directory for audit log
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -941,6 +941,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	auditLogPath := filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl")
 
 	daemonCfg := monitorDaemonConfig(cfg, containerName, workspacePath, auditLogPath, allowedCIDRs, permitted, permitsReady, portPermitted)
+	daemonCfg.IOStartupWindow = ioStartupWindow
 	daemonCfg.AllowedCIDRsProvider = allowlistCIDRsProvider(cfg, containerName, network.GetContainerIP)
 	daemonCfg.OnThreat = func(threat monitor.ThreatEvent) {
 		log.Printf("[monitor] threat detected: %s severity=%s", threat.Title, threat.Level)
