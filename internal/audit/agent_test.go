@@ -14,11 +14,9 @@ import (
 
 // TestAgentScript_ProcessStartedAfterStartedIsReported runs agent.sh with a
 // stub ps that delays every capture, so a process started right after the
-// host sees collector.started is inside the loop's first capture. The agent
-// must report it as an exec event: with the old concurrent start that
-// capture was also the baseline (the awk diff treats an empty prev file as
-// "everything seen"), so the process sat inside the baseline and never
-// diffed as new for its whole life.
+// host sees collector.started is inside the loop's first capture. The
+// baseline must complete before collector.started is emitted, or such a
+// process is never reported for its whole life.
 func TestAgentScript_ProcessStartedAfterStartedIsReported(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("agent.sh is targeted at Linux containers")
