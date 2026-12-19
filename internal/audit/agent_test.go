@@ -14,11 +14,11 @@ import (
 
 // TestAgentScript_ProcessStartedAfterStartedIsReported runs agent.sh with a
 // stub ps that delays every capture, so a process started right after the
-// host sees collector.started lands while the first process snapshot is
-// still running. The agent must still report it as an exec event: the
-// baseline snapshot has to complete before collector.started is emitted, or
-// the process sits inside the baseline and never diffs as new for its whole
-// life.
+// host sees collector.started is inside the loop's first capture. The agent
+// must report it as an exec event: with the old concurrent start that
+// capture was also the baseline (the awk diff treats an empty prev file as
+// "everything seen"), so the process sat inside the baseline and never
+// diffed as new for its whole life.
 func TestAgentScript_ProcessStartedAfterStartedIsReported(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("agent.sh is targeted at Linux containers")
@@ -57,6 +57,9 @@ func TestAgentScript_ProcessStartedAfterStartedIsReported(t *testing.T) {
 		"/var/log/syslog", filepath.Join(tmp, "noop-syslog"),
 		"/var/log/auth.log", filepath.Join(tmp, "noop-auth"),
 		"/var/log/messages", filepath.Join(tmp, "noop-messages"),
+		// Keep the agent's state files inside tmp: a /tmp/.coi-audit-ps-prev
+		// left by an earlier run would mask a missing baseline.
+		"/tmp/.coi-audit-", filepath.Join(tmp, ".coi-audit-"),
 	).Replace(string(agentScript))
 	if err := os.WriteFile(agentPath, []byte(patched), 0o700); err != nil {
 		t.Fatalf("write agent: %v", err)

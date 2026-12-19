@@ -134,7 +134,6 @@ start_ps_loop() {
     # is emitted. The awk diff below treats an empty prev file as "everything
     # seen", so a process that starts while the first capture is still running
     # would land inside the baseline and never diff as new for its whole life.
-    # A synchronous baseline keeps it older than any event the host can see.
     ps -eo pid=,ppid=,comm=,args= 2>/dev/null >/tmp/.coi-audit-ps-prev
     (
         while :; do
