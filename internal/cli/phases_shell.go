@@ -501,7 +501,7 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 				}
 				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
 			}
-			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
+			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
 	}
