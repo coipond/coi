@@ -200,8 +200,8 @@ const (
 // read as not running to confirm that stop before deciding to keep or remove
 // it. A powering-off container can be listed stopped or failed while Incus'
 // stop hook runs, then Running again for a moment; waiting lets the decision
-// act on the final state. A frozen container never lists Stopped, so the wait
-// only delays the decision by this bound. A seam so tests shorten it.
+// act on the final state. A frozen container is skipped before the wait.
+// A seam so tests shorten it.
 var stopConfirmTimeout = 10 * time.Second
 
 // guestShutdownInProgress reports whether the session ended because the container
@@ -437,10 +437,13 @@ func Cleanup(opts CleanupOptions) error {
 			// A container listed stopped can still be powering off: Incus
 			// answers a stale Stopped, Error or Stopping while its stop hook
 			// runs, then Running again. Wait for the confirmed stop so a kept
-			// container is really stopped when cleanup returns; a frozen
-			// container never lists Stopped, so the wait only expires and the
-			// decision below stands.
-			waitForStopped(mgr, stopConfirmTimeout)
+			// container is really stopped when cleanup returns. A frozen
+			// container is not powering off and never lists Stopped, so the
+			// wait could only expire: skip it.
+			status, _, err := container.ListedStatus(opts.ContainerName)
+			if err != nil || !container.StatusIsFrozen(status) {
+				waitForStopped(mgr, stopConfirmTimeout)
+			}
 		}
 	}
 

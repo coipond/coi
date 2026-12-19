@@ -500,7 +500,8 @@ func TestCleanup_ShutdownWaitsOutStopHookRunning(t *testing.T) {
 }
 
 // The first status answer is a stale STOPPED, ERROR or STOPPING; the
-// container then reads RUNNING once more before stopping for good.
+// container then confirms its stop, once after a further RUNNING answer
+// and once directly.
 func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 	for _, first := range []string{"STOPPED", "ERROR", "STOPPING"} {
 		t.Run(first, func(t *testing.T) {
@@ -525,11 +526,31 @@ func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 			}
 		})
 	}
+	t.Run("STOPPED without a RUNNING tail", func(t *testing.T) {
+		name := "coi-confirm-stop-plain"
+		logPath := fakeIncusStatuses(t, name, []string{"STOPPED"}, "stopping")
+		var lines []string
+		err := Cleanup(CleanupOptions{
+			ContainerName: name,
+			Persistent:    true,
+			Logger:        func(msg string) { lines = append(lines, msg) },
+		})
+		if err != nil {
+			t.Fatalf("Cleanup: %v", err)
+		}
+		logs := strings.Join(lines, "\n")
+		if !strings.Contains(logs, "Container kept (stopped)") {
+			t.Errorf("want the kept (stopped) message; log:\n%s", logs)
+		}
+		if got := statusReads(t, logPath); got != 4 {
+			t.Errorf("status reads = %d, want 4: the stop must be confirmed even without a RUNNING tail", got)
+		}
+	})
 }
 
-// A frozen container never lists Stopped, so the confirmation wait must expire
-// on its own without stopping or deleting anything: the decision stands as
-// before the wait.
+// A frozen container must not pay the confirmation wait: cleanup decides at
+// once, without stopping or deleting. The seam bounds the test if that skip
+// regresses.
 func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 	prev := stopConfirmTimeout
 	t.Cleanup(func() { stopConfirmTimeout = prev })
@@ -548,6 +569,9 @@ func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 	logs := strings.Join(lines, "\n")
 	if !strings.Contains(logs, "Container kept (stopped)") {
 		t.Errorf("want the kept (stopped) message; log:\n%s", logs)
+	}
+	if got := statusReads(t, logPath); got != 2 {
+		t.Errorf("status reads = %d, want 2: a frozen container must not be polled", got)
 	}
 	b, _ := os.ReadFile(logPath)
 	calls := string(b)
