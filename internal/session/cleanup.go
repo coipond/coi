@@ -188,7 +188,22 @@ const (
 	// over a container that was actually powering off). On a marker-capable
 	// image the close leaves positive evidence first, so one answer suffices.
 	healthyConfirmChecks = 3
+	// stoppedConfirmChecks is how many consecutive error-free stopped answers
+	// waitForStopped needs before it accepts the stop. A single one can be
+	// stale: a status read queued on the LXC monitor while it runs the stop
+	// hook gets ECONNRESET, which liblxc reports as stopped, and Incus then
+	// lists Running again until the hook ends.
+	stoppedConfirmChecks = 2
 )
+
+// stopConfirmTimeout bounds how long Cleanup waits for a container it first
+// read as not running to confirm that stop before deciding to keep or remove
+// it. A powering-off container can be listed stopped or failed while Incus'
+// stop hook runs, then Running again for a moment; waiting lets the decision
+// act on the final state. An error-free RUNNING answer ends the wait at once,
+// and a stop that never confirms within this window is not acted on.
+// A seam so tests shorten it.
+var stopConfirmTimeout = 10 * time.Second
 
 // guestShutdownInProgress reports whether the session ended because the container
 // is shutting down (`close`/poweroff) rather than the user leaving the shell
@@ -265,21 +280,29 @@ func containerRunning(mgr guestProber) (running, ok bool) {
 	return false, false
 }
 
-// waitForStopped polls until the container verifiably stops (an error-free
-// "stopped" or "gone" answer — daemon errors and transient states such as
-// Stopping or Error don't count: Incus reports Running again while its stop
-// hook runs), the timeout elapses, or the user interrupts. Ctrl+C must not
-// be a no-op here: this wait can hold the terminal for the whole
-// graceful-shutdown window, and the shell's own signal plumbing is already
-// disarmed by the time the deferred teardown runs.
+// waitForStopped polls until the container verifiably stops:
+// stoppedConfirmChecks error-free "stopped" or "gone" answers in a row
+// (daemon errors and transient states such as Stopping or Error don't
+// count, and neither does a single stopped answer: Incus reports Running
+// again while its stop hook runs), the timeout elapses, or the user
+// interrupts. Ctrl+C must not be a no-op here: this wait can hold the
+// terminal for the whole graceful-shutdown window, and the shell's own
+// signal plumbing is already disarmed by the time the deferred teardown
+// runs.
 func waitForStopped(mgr guestProber, timeout time.Duration) (stopped, interrupted bool) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
 	deadline := time.Now().Add(timeout)
+	confirms := 0
 	for time.Now().Before(deadline) {
 		if stopped, err := mgr.Stopped(); err == nil && stopped {
-			return true, false
+			confirms++
+			if confirms >= stoppedConfirmChecks {
+				return true, false
+			}
+		} else {
+			confirms = 0
 		}
 		select {
 		case <-sig:
@@ -288,6 +311,82 @@ func waitForStopped(mgr guestProber, timeout time.Duration) (stopped, interrupte
 		}
 	}
 	return false, false
+}
+
+// confirmResult is confirmStopped's verdict on a container Cleanup first
+// read as not running.
+type confirmResult int
+
+const (
+	stopConfirmed confirmResult = iota // verifiably stopped: act on it
+	stopStale                          // a RUNNING answer proved the first read stale
+	stopFrozen                         // paused: decided as-is, no wait
+	stopAmbiguous                      // timed out without a decisive answer
+)
+
+// String names the verdict for logs and test output.
+func (r confirmResult) String() string {
+	switch r {
+	case stopConfirmed:
+		return "confirmed"
+	case stopStale:
+		return "stale"
+	case stopFrozen:
+		return "frozen"
+	default:
+		return "ambiguous"
+	}
+}
+
+// confirmStopped decides whether a container Cleanup first read as not
+// running is verifiably stopped, by re-reading its listed status (poll)
+// until the timeout. A single such answer can be stale: a status read queued
+// on the LXC monitor while it runs the stop hook gets ECONNRESET, which
+// liblxc reports as stopped, and Incus then lists Running again until the
+// hook ends. Each poll decides:
+//
+//   - stoppedConfirmChecks consecutive stopped-or-gone answers -> stopConfirmed
+//   - an error-free RUNNING answer -> stopStale at once: the first read was
+//     stale and the container is alive (a liblxc monitor timeout answers
+//     Stopped even for a running one), so waiting further could only waste
+//     the window
+//   - FROZEN -> stopFrozen: a paused container is not powering off and never
+//     lists Stopped, so a wait could only expire
+//   - transient states (Stopping, Error) and daemon errors answer neither;
+//     an interrupt or the timeout ends it as stopAmbiguous
+func confirmStopped(poll func() (status string, listed bool, err error), timeout time.Duration) confirmResult {
+	// Ctrl+C must not be a no-op here (see waitForStopped for why the
+	// shell's own plumbing cannot be relied on during teardown): an
+	// interrupted wait is no confirmation.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	deadline := time.Now().Add(timeout)
+	confirms := 0
+	for time.Now().Before(deadline) {
+		status, listed, err := poll()
+		switch {
+		case err != nil:
+			confirms = 0
+		case !listed || container.StatusIsStopped(status):
+			confirms++
+			if confirms >= stoppedConfirmChecks {
+				return stopConfirmed
+			}
+		case container.StatusIsRunning(status):
+			return stopStale
+		case container.StatusIsFrozen(status):
+			return stopFrozen
+		default: // Stopping, Error, READY: ambiguous, keep watching
+			confirms = 0
+		}
+		select {
+		case <-sig:
+			return stopAmbiguous
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return stopAmbiguous
 }
 
 // Cleanup stops and deletes a container, optionally saving session data
@@ -376,11 +475,38 @@ func Cleanup(opts CleanupOptions) error {
 	if exists {
 		var known bool
 		running, known = containerRunning(mgr)
+		// A container listed stopped can still be powering off: Incus
+		// answers a stale Stopped, Error or Stopping while its stop hook
+		// runs, then Running again. Do not act on that single answer:
+		// confirmStopped decides whether the stop is real. A RUNNING
+		// answer proves the first read was stale and the container is
+		// alive (a liblxc monitor timeout answers Stopped even for a
+		// running one): treat it as running, so the check below decides
+		// shutdown-vs-exit from the guest rather than from the stale
+		// listing - a live container must never be deleted or reported
+		// "kept (stopped)".
+		confirmation := stopConfirmed
+		if known && !running {
+			confirmation = confirmStopped(func() (string, bool, error) {
+				return container.ListedStatus(opts.ContainerName)
+			}, stopConfirmTimeout)
+			if confirmation == stopStale {
+				running = true
+			}
+		}
 		switch {
 		case !known:
 			// Incus can't answer right now: fail safe. Claim nothing about
 			// the state and do nothing destructive.
 			opts.Logger("Warning: could not determine container state (incus unreachable) - leaving the container untouched")
+			running = true
+		case confirmation == stopAmbiguous:
+			// Incus kept answering a transient state or an error: the stop
+			// is neither confirmed nor contradicted. Fail safe like the
+			// unreadable state above - the shutdown check would read the
+			// same Stopping or Error answer as an observed stop and
+			// force-stop a container the user wanted kept.
+			opts.Logger("Warning: could not confirm the container stopped (incus keeps answering Stopping, Error or nothing) - leaving the container untouched")
 			running = true
 		case running && guestShutdownInProgress(mgr):
 			timeout := opts.ShutdownTimeout
