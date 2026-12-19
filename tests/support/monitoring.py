@@ -217,6 +217,7 @@ def hold_script(container_name, script, *args, prefix=()):
     stderr goes to a temp file (holder.stderr_file), not /dev/null: a failed
     `incus exec` (e.g. "Instance is frozen" after an auto-pause) or a python
     traceback then names the cause of a later socket assertion."""
+    # a+ not w+: _holder_stderr seeks the shared offset; O_APPEND keeps holder writes at the end.
     stderr_file = tempfile.TemporaryFile(mode="a+", errors="replace")  # noqa: SIM115 - closed with the process
     holder = subprocess.Popen(
         ["incus", "exec", container_name, "--", *prefix, "python3", "-", *args],
@@ -788,7 +789,7 @@ def coi_session_logs(container_name, tail=4000):
 # only the nft monitor sees its SYN, on the FORWARD path. A connected UDP socket
 # stays whatever the firewall does, and sends a datagram every second.
 _HOLD_CONNECT = """
-import errno, sys, time
+import errno, select, sys, time
 from socket import SO_ERROR, SOL_SOCKET, SOCK_DGRAM, SOCK_STREAM, socket
 udp = sys.argv[4] == "udp"
 s = socket(type=SOCK_DGRAM if udp else SOCK_STREAM)
@@ -806,11 +807,12 @@ for _ in range(int(sys.argv[3])):
         except OSError:
             pass
     elif pending:
-        # A non-blocking connect reports a refused or unreachable peer only
-        # later, in SO_ERROR; EINPROGRESS there means still connecting.
-        err = s.getsockopt(SOL_SOCKET, SO_ERROR)
-        if err != errno.EINPROGRESS:
+        # SO_ERROR reads 0 while the connect is pending; the socket turning
+        # writable says the outcome is in, and SO_ERROR then holds success (0)
+        # or the peer error (refused, unreachable, timed out).
+        if select.select([], [s], [], 0)[1]:
             pending = False
+            err = s.getsockopt(SOL_SOCKET, SO_ERROR)
             if err:
                 print(f"connect failed: {errno.errorcode.get(err, err)}", file=sys.stderr)
     time.sleep(1)
