@@ -391,7 +391,8 @@ func TestWaitForStopped_NeedsStoppedTwiceInARow(t *testing.T) {
 
 // confirmStopped decides the stale-first-read question: two stopped answers
 // confirm, a RUNNING answer ends the wait at once as stale, FROZEN decides
-// as-is, and transient states or daemon errors never confirm.
+// as-is, and transient states or daemon errors never confirm - and never let
+// an earlier stopped answer keep its streak.
 func TestConfirmStopped(t *testing.T) {
 	type answer struct {
 		status string
@@ -399,19 +400,19 @@ func TestConfirmStopped(t *testing.T) {
 		err    error
 	}
 	for _, c := range []struct {
-		name        string
-		answers     []answer
-		wantStopped bool
-		wantFrozen  bool
-		wantPolls   int // 0: the timeout case, poll count not asserted
+		name      string
+		answers   []answer
+		want      confirmResult
+		wantPolls int // 0: the timeout case, poll count not asserted
 	}{
-		{name: "two stopped answers confirm", answers: []answer{{"STOPPED", true, nil}, {"STOPPED", true, nil}}, wantStopped: true, wantPolls: 2},
-		{name: "gone counts as stopped", answers: []answer{{"", false, nil}, {"", false, nil}}, wantStopped: true, wantPolls: 2},
-		{name: "running ends at once as stale", answers: []answer{{"RUNNING", true, nil}}, wantPolls: 1},
-		{name: "a lone stopped then running is stale", answers: []answer{{"STOPPED", true, nil}, {"RUNNING", true, nil}}, wantPolls: 2},
-		{name: "frozen decides at once", answers: []answer{{"FROZEN", true, nil}}, wantFrozen: true, wantPolls: 1},
-		{name: "an error resets the streak", answers: []answer{{"STOPPED", true, nil}, {"", true, errors.New("incus unreachable")}, {"STOPPED", true, nil}, {"STOPPED", true, nil}}, wantStopped: true, wantPolls: 4},
-		{name: "transient states never confirm", answers: []answer{{"STOPPING", true, nil}, {"ERROR", true, nil}}},
+		{name: "two stopped answers confirm", answers: []answer{{"STOPPED", true, nil}, {"STOPPED", true, nil}}, want: stopConfirmed, wantPolls: 2},
+		{name: "gone counts as stopped", answers: []answer{{"", false, nil}, {"", false, nil}}, want: stopConfirmed, wantPolls: 2},
+		{name: "running ends at once as stale", answers: []answer{{"RUNNING", true, nil}}, want: stopStale, wantPolls: 1},
+		{name: "a lone stopped then running is stale", answers: []answer{{"STOPPED", true, nil}, {"RUNNING", true, nil}}, want: stopStale, wantPolls: 2},
+		{name: "frozen decides at once", answers: []answer{{"FROZEN", true, nil}}, want: stopFrozen, wantPolls: 1},
+		{name: "an error resets the streak", answers: []answer{{"STOPPED", true, nil}, {"", true, errors.New("incus unreachable")}, {"STOPPED", true, nil}, {"STOPPED", true, nil}}, want: stopConfirmed, wantPolls: 4},
+		{name: "a transient state resets the streak", answers: []answer{{"STOPPED", true, nil}, {"ERROR", true, nil}, {"STOPPED", true, nil}, {"STOPPED", true, nil}}, want: stopConfirmed, wantPolls: 4},
+		{name: "transient states never confirm", answers: []answer{{"STOPPING", true, nil}, {"ERROR", true, nil}}, want: stopAmbiguous},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			polls := 0
@@ -426,9 +427,8 @@ func TestConfirmStopped(t *testing.T) {
 			} else if c.wantPolls > 1 {
 				timeout = time.Duration(c.wantPolls) * 600 * time.Millisecond
 			}
-			stopped, frozen := confirmStopped(poll, timeout)
-			if stopped != c.wantStopped || frozen != c.wantFrozen {
-				t.Errorf("got (stopped=%v, frozen=%v), want (stopped=%v, frozen=%v)", stopped, frozen, c.wantStopped, c.wantFrozen)
+			if got := confirmStopped(poll, timeout); got != c.want {
+				t.Errorf("got %d, want %d", got, c.want)
 			}
 			if c.wantPolls != 0 && polls != c.wantPolls {
 				t.Errorf("polls = %d, want %d", polls, c.wantPolls)
@@ -682,6 +682,66 @@ func TestCleanup_UnconfirmedStopIsTreatedAsRunning(t *testing.T) {
 			// once, not after polling the whole window.
 			if got := statusReads(t, logPath); got != 3 {
 				t.Errorf("status reads = %d, want 3\ncalls:\n%s", got, calls)
+			}
+		})
+	}
+}
+
+// A container Incus keeps listing in a transient state (Error, Stopping)
+// never confirms its stop and never contradicts it with Running. Cleanup
+// must fail safe like an unreadable state: warn, touch nothing. Routing it
+// into the running path would let the shutdown check read the same Error
+// answer as an observed stop and force-stop a container the user wanted
+// kept; routing it into the stopped path would delete an ephemeral one.
+// The probe answers running: the guest is healthy, so nothing here is
+// positively a shutdown.
+func TestCleanup_AmbiguousStopIsLeftUntouched(t *testing.T) {
+	prev := stopConfirmTimeout
+	t.Cleanup(func() { stopConfirmTimeout = prev })
+	stopConfirmTimeout = 600 * time.Millisecond
+
+	for _, c := range []struct {
+		name       string
+		persistent bool
+		state      string
+	}{
+		{name: "persistent error", persistent: true, state: "ERROR"},
+		{name: "ephemeral error", persistent: false, state: "ERROR"},
+		{name: "ephemeral stopping", persistent: false, state: "STOPPING"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := "coi-ambiguous-" + strings.ReplaceAll(c.name, " ", "-")
+			logPath := fakeIncusStatuses(t, name, []string{c.state}, "running")
+			var lines []string
+			err := Cleanup(CleanupOptions{
+				ContainerName: name,
+				Persistent:    c.persistent,
+				// Bounded so a regression into the shutdown path fails
+				// fast instead of burning the default graceful window.
+				ShutdownTimeout: 1,
+				Logger:          func(msg string) { lines = append(lines, msg) },
+			})
+			if err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, "could not confirm the container stopped") {
+				t.Errorf("the unconfirmed stop must be reported; log:\n%s", logs)
+			}
+			for _, s := range []string{"kept (stopped)", "was stopped", "shutting down", "forcing the stop"} {
+				if strings.Contains(logs, s) {
+					t.Errorf("%q must not appear; log:\n%s", s, logs)
+				}
+			}
+			callsB, _ := os.ReadFile(logPath)
+			calls := string(callsB)
+			for _, s := range []string{"delete " + name, "stop " + name} {
+				if strings.Contains(calls, s) {
+					t.Errorf("incus must not have been called with %q:\n%s", s, calls)
+				}
+			}
+			if got := statusReads(t, logPath); got < 2 {
+				t.Errorf("status reads = %d, want >= 2: the confirmation must poll at least once", got)
 			}
 		})
 	}
