@@ -76,7 +76,7 @@ def container_absent(name):
     return not any(c.get("name") == name for c in containers)
 
 
-def print_incus_state(name):
+def _print_incus_state(name):
     """Print the Incus view of a container: its `incus list` row and its
     `incus info` output. A lane's first launch unpacks the image into the
     storage pool, so a start wait can expire while the container is still
@@ -116,7 +116,7 @@ def wait_for_container_running(name, timeout=60):
         if state == "Running":
             return True
         time.sleep(1)
-    print_incus_state(name)
+    _print_incus_state(name)
     return False
 
 
