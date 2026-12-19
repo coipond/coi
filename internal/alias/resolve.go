@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -22,14 +21,11 @@ type ResolvedAlias struct {
 	Slot      int // >0 if the argument was split into alias + slot (e.g. "myproject-2")
 }
 
-// containerNamePattern matches the deterministic container name format: <prefix><hex8>-<digits>
-var containerNamePattern = regexp.MustCompile(`^` + regexp.QuoteMeta(session.GetContainerPrefix()) + `[a-f0-9]{8}-\d+$`)
-
 // IsContainerName returns true if the argument looks like a container name
 // (either exact match or starts with the container prefix) and is not a
 // registered alias.
 func IsContainerName(arg string) bool {
-	if !containerNamePattern.MatchString(arg) && !strings.HasPrefix(arg, session.GetContainerPrefix()) {
+	if !session.IsContainerName(arg) && !strings.HasPrefix(arg, session.GetContainerPrefix()) {
 		return false
 	}
 	return !hasRegisteredAliasFor(arg)

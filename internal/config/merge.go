@@ -269,6 +269,15 @@ func (c *Config) ApplyProfile(name string) error {
 		return err
 	}
 
+	// Keep the [container.build] as loaded before any profile merged into it:
+	// the source for building a custom image no profile authors (PreProfileBuild).
+	if c.preProfileBuild == nil {
+		b := c.Container.Build
+		b.Commands = cloneSlice(b.Commands)
+		b.Agents = cloneSlice(b.Agents)
+		c.preProfileBuild = &b
+	}
+
 	// Save the project-level alias before merging — profiles must not
 	// override it because aliases are workspace-specific and a profile
 	// used across multiple projects must not stamp them with a single name.
@@ -394,6 +403,17 @@ func (c *Config) ApplyProfile(name string) error {
 		return &ConfigError{Err: err}
 	}
 	return nil
+}
+
+// PreProfileBuild returns the [container.build] of the top-level config files
+// plus any project overlay, with no profile applied: the source a custom image
+// with no authoring profile builds from, so it agrees with a bare `coi build`.
+// Until a profile is applied the resolved build already is that state.
+func (c *Config) PreProfileBuild() *BuildConfig {
+	if c.preProfileBuild != nil {
+		return c.preProfileBuild
+	}
+	return &c.Container.Build
 }
 
 // ResolvedContainer returns the [container] section as ApplyProfile(name)

@@ -155,3 +155,28 @@ func TestListSupported_IncludesOmp(t *testing.T) {
 		t.Errorf("ListSupported() = %v, does not include 'omp'", supported)
 	}
 }
+
+var _ ToolWithSealedCredentials = (*OmpTool)(nil)
+
+// The probe must keep pointing at the store omp seals its credentials in: a
+// rename of agent/agent.db has to update both the copy list and the probe, so
+// the test pins the pair together.
+func TestOmpTool_SealedCredentialsProbe(t *testing.T) {
+	omp := &OmpTool{}
+	db, query := omp.SealedCredentialsProbe()
+	if db != "agent/agent.db" {
+		t.Errorf("probe db = %q, want agent/agent.db", db)
+	}
+	if query == "" {
+		t.Error("probe query must not be empty")
+	}
+	found := false
+	for _, f := range omp.EssentialConfigFiles() {
+		if f == db {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("EssentialConfigFiles() = %v, must contain the probed db", omp.EssentialConfigFiles())
+	}
+}

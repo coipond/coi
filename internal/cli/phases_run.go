@@ -144,7 +144,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			s.slot = slotNum
 
 			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
@@ -176,6 +176,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			fmt.Fprintf(os.Stderr, "Launching container %s from image %s...\n", s.containerName, s.img)
 
 			mgr := container.NewManager(s.containerName)
+			mgr.StartRetry = addressStartRetry(ctx)
 			mgr.InitConfig = []string{
 				session.WorkspaceConfigKey + "=" + s.absWorkspace,
 				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),

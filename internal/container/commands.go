@@ -829,6 +829,9 @@ type initOptions struct {
 	// preBootApplied, when set, is told whether the creation took preBoot,
 	// before preStart runs, so preStart sets the same keys only when it did not.
 	preBootApplied *bool
+	// startRetry, when set, runs the container's start (with its own
+	// fallbacks) through it — e.g. an address-pool retry. nil = one start.
+	startRetry func(containerName string, start func(string) error) error
 }
 
 // launchContainer is LaunchContainerWithPreStartPolicy that also applies opts
@@ -842,12 +845,32 @@ func launchContainer(imageAlias, containerName, pool string, ephemeral bool, pre
 	// the key is written, and that failure must not abort the creation. After
 	// preStart, so the isolation-free recreate path shares initAndConfigureContainer.
 	_ = IsolateUIDNamespace(containerName)
-	if !ephemeral {
-		return startWithIsolationFallback(containerName)
+	start := startWithIsolationFallback
+	if ephemeral {
+		start = func(string) error {
+			return startEphemeralWithFallbacks(imageAlias, containerName, pool, preStart, policy, opts)
+		}
 	}
+	if opts.startRetry != nil {
+		return opts.startRetry(containerName, start)
+	}
+	return start(containerName)
+}
+
+// startEphemeralWithFallbacks starts a freshly created ephemeral container and
+// runs its own recovery when the start fails: recreate after Incus deleted the
+// container, the #678 raw.idmap conversion, and the isolation unset.
+func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStart func() error, policy HardeningPolicy, opts initOptions) error {
 	firstErr := startCapture(containerName)
 	if firstErr == nil {
 		return nil
+	}
+	if IsNetworkDeviceStartFailure(firstErr) {
+		// Neither a recreate nor unsetting isolation can fix a failed network
+		// device. Return the raw incus error before the settle poll so the
+		// start-retry caller can classify it and the container keeps its
+		// isolation.
+		return firstErr
 	}
 	// Start failed. Poll briefly to distinguish a soft forkstart error (container
 	// comes up anyway) from Incus async cleanup (ephemeral container gets deleted).

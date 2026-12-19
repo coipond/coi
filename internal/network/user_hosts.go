@@ -321,6 +321,11 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 	// and DNS blocks, skipping the port-scope checks allowlist mode requires.
 	// Detect the container's ACTUAL mode and honor that instead.
 	mode = effectiveContainerMode(containerIP, mode)
+	if mode == config.NetworkModeNone {
+		return fmt.Errorf("container %s is in network mode \"none\", which allows no outbound network: "+
+			"coi hosts add would open %s in it. Use mode = \"allowlist\" with allowed_domains = [] "+
+			"and a [[network.hosts]] entry with ports to reach one LAN service", containerName, entry.IP)
+	}
 	// Same for allow_local_network_access: it decides whether an allowlist
 	// container already reaches the LAN host (no rule needed, no per-host ports
 	// possible) or needs a targeted, port-scoped accept. Read it from the
@@ -389,9 +394,17 @@ func recordRuntimeHostPorts(containerName string, entry config.HostEntry) error 
 // container). When no allowlist set exists, the container is restricted or open;
 // those are indistinguishable from nft state cheaply, and the difference is only
 // about reachability (not a downgrade), so the caller's mode is used.
+//
+// A none container has the allowlist sets too, plus the marker set
+// (noneMarkerSetName): with it the mode is none, so a caller's stale
+// "allowlist" cannot open a host in it. A caller's "none" with no allowlist set
+// stays none, and AddUserHost refuses it.
 func effectiveContainerMode(containerIP string, configMode config.NetworkMode) config.NetworkMode {
 	if containerIP != "" {
 		if _, err := runNFTCommand("-j", "list", "set", "ip", "coi", staticSetName(containerIP)); err == nil {
+			if _, err := runNFTCommand("-j", "list", "set", "ip", "coi", noneMarkerSetName(containerIP)); err == nil {
+				return config.NetworkModeNone
+			}
 			return config.NetworkModeAllowlist
 		}
 	}

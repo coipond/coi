@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,11 +43,14 @@ type Manager struct {
 	// is set before preStart runs, so preStart sets the same keys separately
 	// only when it is false.
 	PreBootApplied bool
+	// StartRetry, when set, runs a launched container's start (with its own
+	// fallbacks) through it — e.g. an address-pool retry. nil = one start.
+	StartRetry func(containerName string, start func(string) error) error
 }
 
 // initOptions is what the Launch methods set at init.
 func (m *Manager) initOptions() initOptions {
-	return initOptions{config: m.InitConfig, preBoot: m.PreBootArgs, preBootApplied: &m.PreBootApplied}
+	return initOptions{config: m.InitConfig, preBoot: m.PreBootArgs, preBootApplied: &m.PreBootApplied, startRetry: m.StartRetry}
 }
 
 // ExitError represents a command that ran but exited with non-zero status
@@ -134,13 +138,15 @@ func (m *Manager) StartLogErrors(maxLines int) []string {
 	return StartLogErrors(m.ContainerName, maxLines)
 }
 
-// Exists checks if container exists (running or stopped)
+// Exists checks if container exists (running or stopped). Incus matches the
+// list filter case-insensitively, so the listed names are compared with the
+// queried one.
 func (m *Manager) Exists() (bool, error) {
-	output, err := IncusOutput("list", "^"+m.ContainerName+"$", "--format=csv", "--columns=n")
+	output, err := IncusOutput("list", "^"+regexp.QuoteMeta(m.ContainerName)+"$", "--format=csv", "--columns=n")
 	if err != nil {
 		return false, err
 	}
-	return len(output) > 0 && output != "\n", nil
+	return slices.Contains(strings.Fields(output), m.ContainerName), nil
 }
 
 // Start starts a stopped container

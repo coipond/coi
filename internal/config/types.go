@@ -103,6 +103,12 @@ type Config struct {
 
 	pendingProfiles map[string]pendingProfile // Listed by LoadOnDemand, not read yet
 
+	// preProfileBuild is the [container.build] of the top-level config files
+	// plus any project overlay, captured before the first ApplyProfile merged
+	// a profile in; project overlays merged later update it too. Read through
+	// PreProfileBuild.
+	preProfileBuild *BuildConfig
+
 	// addsToolAPIDomains is set once a profile that adds the tool's
 	// api_domains is applied; addedAPIDomains are the hosts it added for the
 	// current tool.

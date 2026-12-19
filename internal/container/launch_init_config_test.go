@@ -3,6 +3,7 @@ package container
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -184,5 +185,67 @@ func TestManagerLaunch_NoPreBootArgs(t *testing.T) {
 	}
 	if m.PreBootApplied {
 		t.Error("PreBootApplied = true, want false")
+	}
+}
+
+// With initOptions.startRetry set, launchContainer runs the container's start
+// through it: the first start fails with the address error, the wrapper
+// retries, and the launch succeeds.
+func TestLaunchContainer_StartRetryWrapsStart(t *testing.T) {
+	origTimeout, origInterval := startSettleTimeout, startSettleInterval
+	t.Cleanup(func() { startSettleTimeout, startSettleInterval = origTimeout, origInterval })
+	startSettleTimeout, startSettleInterval = 60*time.Millisecond, 10*time.Millisecond
+
+	for _, tc := range []struct {
+		name      string
+		ephemeral bool
+	}{{"ephemeral", true}, {"persistent", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			containerName := "srw-" + strconv.FormatBool(tc.ephemeral)
+			started := filepath.Join(t.TempDir(), "started")
+			logPath := fakeIncusScript(t, "case \"$*\" in\n  *\" start "+containerName+"\"*) [ -f "+started+" ] && exit 0; touch "+started+"; echo '"+addressErr+"' >&2; exit 1 ;;\nesac\nexit 0")
+			var retryCalls int
+			var gotName string
+			opts := initOptions{startRetry: func(name string, start func(string) error) error {
+				retryCalls++
+				gotName = name
+				if err := start(name); err != nil {
+					return start(name)
+				}
+				return nil
+			}}
+			if err := launchContainer("img", containerName, "", tc.ephemeral, nil, DefaultHardeningPolicy(), opts); err != nil {
+				t.Fatal(err)
+			}
+			if retryCalls != 1 || gotName != containerName {
+				t.Errorf("startRetry calls = %d for %q, want 1 for %q", retryCalls, gotName, containerName)
+			}
+			if n := countCalls(t, logPath, " start "+containerName); n != 2 {
+				t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+			}
+		})
+	}
+}
+
+// An ephemeral launch whose start fails on the network device returns the
+// address error at once: no settle poll, no isolation unset, no recreate.
+func TestLaunchContainer_EphemeralAddressFailureReturnsAtOnce(t *testing.T) {
+	origTimeout, origInterval := startSettleTimeout, startSettleInterval
+	t.Cleanup(func() { startSettleTimeout, startSettleInterval = origTimeout, origInterval })
+	startSettleTimeout, startSettleInterval = 60*time.Millisecond, 10*time.Millisecond
+
+	logPath := fakeIncusScript(t, "case \"$*\" in\n  *\" start eaf-1\"*) echo '"+addressErr+"' >&2; exit 1 ;;\nesac\nexit 0")
+	err := launchContainer("img", "eaf-1", "", true, nil, DefaultHardeningPolicy(), initOptions{})
+	if err == nil || !strings.Contains(err.Error(), "No available IP") {
+		t.Fatalf("want the incus address error, got %v", err)
+	}
+	if n := countCalls(t, logPath, " start eaf-1"); n != 1 {
+		t.Errorf("start attempts = %d, want 1", n)
+	}
+	if n := countCalls(t, logPath, "config unset eaf-1 security.idmap.isolated"); n != 0 {
+		t.Errorf("isolation unset = %d, want 0", n)
+	}
+	if got := initCalls(t, logPath); len(got) != 1 {
+		t.Errorf("init calls = %q, want 1 (no recreate)", got)
 	}
 }

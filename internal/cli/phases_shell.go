@@ -241,7 +241,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 
 			// Resolve image and auto-build if needed.
 			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {

@@ -70,7 +70,7 @@ func openMetadataCmds(listing, ip string) (cmds [][]string, inPlace bool) {
 	rules := parseChainRules(forward, comment)
 	input := parseChainRules(chains["input"], comment)
 	var sets []string
-	for _, name := range []string{staticSetName(ip), dynamicSetName(ip), staticPortSetName(ip), dynamicPortSetName(ip)} {
+	for _, name := range []string{staticSetName(ip), dynamicSetName(ip), staticPortSetName(ip), dynamicPortSetName(ip), noneMarkerSetName(ip)} {
 		if strings.Contains(listing, "set "+name+" ") {
 			sets = append(sets, name)
 		}
