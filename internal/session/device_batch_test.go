@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/policyaudit"
 )
 
 // batchFake is a stopped container with a MountDisks (one PATCH per call).
@@ -248,33 +249,16 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 	if strings.Contains(all, "Protected paths (mounted read-only)") || strings.Contains(all, "mmutable") {
 		t.Errorf("protection reported for a refused batch; logs:\n%s", all)
 	}
-	if b := auditLogData(t, home, "cas-refused"); strings.Contains(string(b), `"applied"`) {
-		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	for _, r := range policyRecords(t, home, "cas-refused") {
+		if r.Action == policyaudit.ActionApplied {
+			t.Errorf("applied audit record for a refused batch: %+v", r)
+		}
 	}
 }
 
 // On the shell reuse path (persistent or --container) the reconciler wraps
 // the batch: a refused batch leaves no success line, no applied audit record
 // and no immutable flag, and an accepted one reports the paths as protected.
-// auditLogData returns everything the audit log of name holds: its legacy
-// file and its day files, in read order.
-func auditLogData(t *testing.T, home, name string) []byte {
-	t.Helper()
-	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", name+".jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var data []byte
-	for _, p := range paths {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data = append(data, b...)
-	}
-	return data
-}
-
 func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T) {
 	for _, tc := range []struct{ refused, explicit bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
 		refused := tc.refused
@@ -308,13 +292,14 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 
 			err := restartStoppedContainer(context.Background(), result, opts, name)
 			all := strings.Join(logs, "\n")
-			audit := auditLogData(t, home, name)
+			records := policyRecords(t, home, name)
+			applied := slices.ContainsFunc(records, func(r policyaudit.Record) bool { return r.Action == policyaudit.ActionApplied })
 			if !refused {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(all, "Protected paths (mounted read-only): 2") || !strings.Contains(string(audit), `"applied"`) {
-					t.Errorf("protection not reported; logs:\n%s\naudit:\n%s", all, audit)
+				if !strings.Contains(all, "Protected paths (mounted read-only): 2") || !applied {
+					t.Errorf("protection not reported; logs:\n%s\naudit:\n%+v", all, records)
 				}
 				// ApplyImmutable logs either outcome; which one depends on
 				// CAP_LINUX_IMMUTABLE.
@@ -329,8 +314,8 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 			if strings.Contains(all, "Protected paths (mounted read-only)") || strings.Contains(all, "mmutable") || result.HasImmutableProtection {
 				t.Errorf("protection reported for a refused batch; logs:\n%s", all)
 			}
-			if strings.Contains(string(audit), `"applied"`) {
-				t.Errorf("applied audit record for a refused batch:\n%s", audit)
+			if applied {
+				t.Errorf("applied audit record for a refused batch:\n%+v", records)
 			}
 			if b, _ := os.ReadFile(logPath); strings.Contains(string(b), " start ") {
 				t.Errorf("want no start, calls:\n%s", b)

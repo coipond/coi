@@ -180,7 +180,6 @@ func NewAuditLogContext(ctx context.Context, path string, onWait func(path strin
 		return nil, err
 	}
 
-	// Open today's day file in append mode.
 	now := auditNow()
 	file, err := os.OpenFile(auditfile.DayPath(path, now), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -212,7 +211,7 @@ func (a *AuditLog) writeLine(data []byte) error {
 	if y != a.day[0] || m != a.day[1] || d != a.day[2] {
 		f, err := os.OpenFile(auditfile.DayPath(a.base, now), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
-			if werr := a.writeNow(append(data, '\n')); werr != nil {
+			if werr := a.writeOpen(append(data, '\n')); werr != nil {
 				return werr
 			}
 			return fmt.Errorf("open audit log for %s: %w", now.UTC().Format("2006-01-02"), err)
@@ -221,12 +220,12 @@ func (a *AuditLog) writeLine(data []byte) error {
 		a.file, a.day = f, [3]int{y, m, d}
 		old.Close()
 	}
-	return a.writeNow(append(data, '\n'))
+	return a.writeOpen(append(data, '\n'))
 }
 
-// writeNow appends one line to the open file and syncs it. The caller holds
+// writeOpen appends one line to the open file and syncs it. The caller holds
 // a.mu.
-func (a *AuditLog) writeNow(line []byte) error {
+func (a *AuditLog) writeOpen(line []byte) error {
 	if _, err := a.file.Write(line); err != nil {
 		return err
 	}
