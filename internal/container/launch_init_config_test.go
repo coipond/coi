@@ -132,28 +132,45 @@ func TestLaunchContainer_RecreateKeepsInitConfig(t *testing.T) {
 	}
 }
 
-// Incus matches the list filter case-insensitively, so after Incus deletes
-// the ephemeral container a case-variant name may still be listed. That is
-// not the deleted container: the exact-name check must read it as deleted
-// and recreate it.
-func TestLaunchContainer_RecreateWhenOnlyACaseVariantIsListed(t *testing.T) {
-	origTimeout, origInterval := startSettleTimeout, startSettleInterval
-	t.Cleanup(func() { startSettleTimeout, startSettleInterval = origTimeout, origInterval })
-	startSettleTimeout, startSettleInterval = time.Second, time.Millisecond
-
-	failed := filepath.Join(t.TempDir(), "failed")
-	logPath := fakeIncusScript(t, "case \"$*\" in\n"+
-		"  *\"start rli-2\"*) [ -f "+failed+" ] && exit 0; touch "+failed+"; exit 1 ;;\n"+
-		"  *\"list ^rli-2$ --format=csv --columns=n\"*) echo RLI-2 ;;\n"+
-		"  *\"list ^rli-2$ --format=csv --columns=ns\"*) echo RLI-2,Stopped ;;\n"+
-		"esac\nexit 0")
-
-	if err := launchContainer("img", "rli-2", "", true, nil, DefaultHardeningPolicy(), initOptions{}); err != nil {
-		t.Fatal(err)
+// Incus matches the list filter as a case-insensitive regex: after Incus
+// deletes the ephemeral container, a case variant (RLI-2 for rli-2), a
+// prefix or a regex match (rliX4 for the unquoted rli.4) may still answer
+// the query. A listed name that is not the container means deleted, so the
+// recreate runs.
+func TestLaunchContainer_RecreateWhenTheListedNameIsNotTheContainer(t *testing.T) {
+	tests := []struct {
+		name      string
+		container string
+		cases     string
+	}{
+		{"case variant", "rli-2", `  *"list ^rli-2$ --format=csv --columns=n") echo RLI-2 ;;
+  *"list ^rli-2$ --format=csv --columns=ns") echo RLI-2,Stopped ;;
+`},
+		{"prefix", "rli-3", `  *"list ^rli-3$ --format=csv --columns=ns") echo rli-30,Stopped ;;
+`},
+		{"metacharacter", "rli.4", `  *"list ^rli.4$ --format=csv --columns=n") echo rliX4 ;;
+  *"list ^rli.4$ --format=csv --columns=ns") echo rliX4,Stopped ;;
+`},
 	}
-	got := initCalls(t, logPath)
-	if len(got) != 2 {
-		t.Errorf("init calls = %q, want the first init and the recreate (RLI-2 is not rli-2)", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origTimeout, origInterval := startSettleTimeout, startSettleInterval
+			t.Cleanup(func() { startSettleTimeout, startSettleInterval = origTimeout, origInterval })
+			startSettleTimeout, startSettleInterval = time.Second, time.Millisecond
+
+			failed := filepath.Join(t.TempDir(), "failed")
+			logPath := fakeIncusScript(t, "case \"$*\" in\n"+
+				"  *\"start "+tt.container+"\"*) [ -f "+failed+" ] && exit 0; touch "+failed+"; exit 1 ;;\n"+
+				tt.cases+"esac\nexit 0")
+
+			if err := launchContainer("img", tt.container, "", true, nil, DefaultHardeningPolicy(), initOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			got := initCalls(t, logPath)
+			if len(got) != 2 {
+				t.Errorf("init calls = %q, want the first init and the recreate (%s is not %s)", got, tt.name, tt.container)
+			}
+		})
 	}
 }
 

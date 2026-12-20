@@ -304,34 +304,35 @@ func TestContainerGoneFromStatus(t *testing.T) {
 	}
 }
 
-// Incus matches the list filter case-insensitively, so a listed name of a
-// different case is not the supervised container: containerGone must report
-// it deleted rather than read the other container's status.
-func TestContainerGone_CaseVariantNameIsGone(t *testing.T) {
-	fakeIncusCases(t, "c1", "", "", `  *"list ^c1\$ --format=csv --columns=s"*) echo Running ;;
+// Incus matches the list filter as a case-insensitive regex, so a listed
+// name that is not the queried one — a case variant (C1 for c1), a prefix
+// (c10 for c1) or a regex match (cX1 for the unquoted c.1) — is not the
+// supervised container: containerGone reports it deleted.
+func TestContainerGone_ListedNameMustMatchExactly(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		cases string
+	}{
+		{"case variant", "c1", `  *"list ^c1\$ --format=csv --columns=s"*) echo Running ;;
   *"list ^c1\$ --format=csv --columns=ns"*) echo C1,Running ;;
-`)
-	gone, why, err := containerGone("c1")
-	if err != nil {
-		t.Fatal(err)
+`},
+		{"prefix", "c1", `  *"list ^c1\$ --format=csv --columns=ns"*) echo c10,Running ;;
+`},
+		{"metacharacter", "c.1", `  *"list ^c.1\$ --format=csv --columns=s"*) echo Running ;;
+`},
 	}
-	if !gone || why != "was deleted" {
-		t.Errorf("containerGone(c1) = (%v, %q), want (true, \"was deleted\") while Incus lists only C1", gone, why)
-	}
-}
-
-// An unquoted metacharacter in the name reaches Incus as a regex: `^c.1$`
-// also lists cX1. A name that is not the queried one is not the supervised
-// container, so containerGone reports it deleted.
-func TestContainerGone_MetacharacterNameIsGone(t *testing.T) {
-	fakeIncusCases(t, "c.1", "", "", `  *"list ^c.1\$ --format=csv --columns=s"*) echo Running ;;
-`)
-	gone, why, err := containerGone("c.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !gone || why != "was deleted" {
-		t.Errorf("containerGone(c.1) = (%v, %q), want (true, \"was deleted\") while only cX1 matches the unquoted pattern", gone, why)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeIncusCases(t, tt.query, "", "", tt.cases)
+			gone, why, err := containerGone(tt.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !gone || why != "was deleted" {
+				t.Errorf("containerGone(%q) = (%v, %q), want (true, \"was deleted\") while no container has exactly that name", tt.query, gone, why)
+			}
+		})
 	}
 }
 

@@ -1283,7 +1283,9 @@ func ContainerStopped(containerName string) (bool, error) {
 }
 
 // ListedStatus returns the container's Incus status and whether Incus lists
-// the container at all.
+// the container at all. Incus matches the list name filter as a
+// case-insensitive regex, so the listed names are compared with the queried
+// one.
 func ListedStatus(containerName string) (status string, listed bool, err error) {
 	return ListedStatusContext(context.Background(), containerName)
 }
