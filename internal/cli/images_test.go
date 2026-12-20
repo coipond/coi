@@ -7,9 +7,10 @@ import (
 )
 
 // incusFailCase is a fakeIncusCases line making the fake incus fail the call
-// matching pattern with message. "Failed to connect to Incus" is classified
-// by ClassifyIncusErr as ErrIncusUnavailable (exit 3); "Project not found"
-// and "Image not found" carry no sentinel, so those failures keep exiting 1.
+// matching pattern with message. ClassifyIncusErr maps "Failed to connect to
+// Incus" to ErrIncusUnavailable (exit 3) and "Instance not found" to
+// ErrContainerNotFound (exit 4); "Project not found" and "Image not found"
+// carry no sentinel, so those failures keep exiting 1.
 func incusFailCase(pattern, message string) string {
 	return `  *"` + pattern + `"*) echo "Error: ` + message + `" >&2; exit 1 ;;
 `
@@ -24,6 +25,7 @@ func TestImagePublish_ExitCodes(t *testing.T) {
 	}{
 		{"published exits 0", `  *"publish "*) echo "fingerprint: abc123" ;;`, 0, ""},
 		{"daemon down exits 3", incusFailCase("publish ", "Failed to connect to Incus"), 3, "Failed to connect to Incus"},
+		{"missing container exits 4", incusFailCase("publish ", "Instance not found"), 4, "Instance not found"},
 		{"refused query exits 1", incusFailCase("publish ", "Project not found"), 1, "Project not found"},
 	}
 	for _, tt := range tests {
