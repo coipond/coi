@@ -101,6 +101,41 @@ func TestPhaseRemapUID_RemapCommands(t *testing.T) {
 	}
 }
 
+// When usermod exits non-zero but the UID moved, the shell path logs its own
+// walk warning and still runs the home chown.
+func TestPhaseRemapUID_WalkWarning(t *testing.T) {
+	orig := container.CodeUID
+	container.CodeUID = 1001
+	t.Cleanup(func() { container.CodeUID = orig })
+	ctr := "pru-walk"
+	logPath := fakeLimitsIncusCases(t, ctr, "config: {}\ndevices: {}\n", "", `  *" bash -c groupmod"*) printf 'usermod: Permission not satisfied' >&2; exit 1 ;;
+  *" id -u code"*) echo 1001 ;;
+`)
+	var logged []string
+	st := &setupState{
+		opts:        SetupOptions{Logger: func(s string) { logged = append(logged, s) }},
+		result:      &SetupResult{ContainerName: ctr, Manager: container.NewManager(ctr)},
+		hasCodeUser: true,
+	}
+	if _, err := st.phaseRemapUID(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := "Warning: UID/GID remap for code succeeded but usermod's home-directory ownership walk hit an unwritable path: exit status 1: usermod: Permission not satisfied"
+	found := false
+	for _, s := range logged {
+		if s == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("logged = %q, want %q", logged, want)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "bash -c chown -R code:code /home/code") {
+		t.Errorf("the home chown must still run after the walk failure; calls:\n%s", b)
+	}
+}
+
 func TestPhaseCreateContainer_ReuseSetsWorkspaceKey(t *testing.T) {
 	for _, tc := range []struct {
 		name, container, configYAML string

@@ -1064,8 +1064,10 @@ func dockerUnavailable(result *SetupResult, opts SetupOptions) bool {
 // [incus] code_uid (groupmod+usermod), then best-effort chowns its home.
 // usermod's home-ownership walk may exit non-zero against a read-only mount
 // even though the passwd change committed, so the UID is re-probed before
-// treating the failure as fatal.
-func RemapContainerUser(mgr container.ContainerExecution, logger func(string)) error {
+// treating the failure as fatal. walkWording is the calling launch path's
+// wording for that committed-but-noisy walk, so each path keeps its own
+// warning text.
+func RemapContainerUser(mgr container.ContainerExecution, logger func(string), walkWording string) error {
 	logger(fmt.Sprintf("Remapping user %s from UID 1000 to %d...", container.CodeUser, container.CodeUID))
 	remapCmd := fmt.Sprintf(
 		"groupmod -g %d %s && usermod -u %d -g %d %s",
@@ -1087,7 +1089,7 @@ func RemapContainerUser(mgr container.ContainerExecution, logger func(string)) e
 		if probeErr != nil || actualUID != container.CodeUID {
 			return fmt.Errorf("failed to remap user %s to UID %d: %w", container.CodeUser, container.CodeUID, err)
 		}
-		logger(fmt.Sprintf("Warning: UID/GID remap for %s succeeded but usermod's home-directory ownership walk hit an unwritable path: %v", container.CodeUser, err))
+		logger("Warning: UID/GID remap for " + container.CodeUser + " succeeded but " + walkWording + ": " + err.Error())
 	}
 	// The home-ownership sweep is best-effort, separately from the remap
 	// itself: a read-only mount under /home/<code> makes chown -R exit

@@ -5,9 +5,10 @@ must keep working after the `detectCodeUser` refactor.
 Context: the primary fix for the "coi shell lands as root" bug lives in
 internal/session/setup.go (probe the container for the `code` user
 instead of matching the image alias literally). As a sibling cleanup,
-internal/cli/run.go's `remapContainerUserIfNeeded` was switched from
-the same broken `img != session.CoiImage` heuristic to the new
-exported `session.DetectCodeUser` probe. `coi run` never exhibited
+the `coi run` remap guard (`sizeTmpfsAndRemapUser` in
+internal/cli/phases_run.go) was switched from the same broken
+`img != session.CoiImage` heuristic to the new exported
+`session.DetectCodeUser` probe. `coi run` never exhibited
 the shell bug because it hardcodes `--user container.CodeUID` when
 executing the command — but the remap path (only reachable when
 `[incus] code_uid` is set to a non-default value) was affected, and

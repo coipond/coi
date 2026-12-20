@@ -78,6 +78,7 @@ func TestSizeTmpfsAndRemapUser_TolerantOfReadOnlyMountChownFailure(t *testing.T)
 	// fatal when the UID actually landed.
 	withCodeUID(t, 1001)
 
+	var logs []string
 	mgr := &fakeRemapManager{
 		execCommandErrs: []error{
 			errors.New("chown: changing ownership of '/home/code/.claude/plugins/...': Read-only file system"),
@@ -86,8 +87,13 @@ func TestSizeTmpfsAndRemapUser_TolerantOfReadOnlyMountChownFailure(t *testing.T)
 		idProbeUIDs: []string{"1000", "1001"},
 	}
 
-	if err := sizeTmpfsAndRemapUser(mgr, &config.LimitsConfig{}, false, func(string) {}); err != nil {
+	if err := sizeTmpfsAndRemapUser(mgr, &config.LimitsConfig{}, false, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatalf("expected remap to succeed despite the read-only-mount chown failure, got: %v", err)
+	}
+	want := "Warning: UID/GID remap for code succeeded but the home-directory ownership walk hit a read-only mount: " +
+		"chown: changing ownership of '/home/code/.claude/plugins/...': Read-only file system"
+	if len(logs) != 2 || logs[1] != want {
+		t.Errorf("logs = %q, want the remap line then %q", logs, want)
 	}
 }
 
@@ -160,12 +166,18 @@ func TestSizeTmpfsAndRemapUser_NoCodeUserIsNotAnError(t *testing.T) {
 func TestSizeTmpfsAndRemapUser_TolerantOfChownFailure(t *testing.T) {
 	withCodeUID(t, 1001)
 
+	var logs []string
 	mgr := &fakeRemapManager{
 		execCommandErrs: []error{nil, errors.New("chown: /home/code/plugins: Read-only file system")},
 		idProbeUIDs:     []string{"1000"},
 	}
-	if err := sizeTmpfsAndRemapUser(mgr, &config.LimitsConfig{}, false, func(string) {}); err != nil {
+	if err := sizeTmpfsAndRemapUser(mgr, &config.LimitsConfig{}, false, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatalf("expected no error when only the best-effort chown fails, got: %v", err)
+	}
+	want := "Warning: could not chown all of /home/code after UID remap (a read-only mount under it is expected to fail): " +
+		"chown: /home/code/plugins: Read-only file system"
+	if len(logs) != 2 || logs[1] != want {
+		t.Errorf("logs = %q, want the remap line then %q", logs, want)
 	}
 }
 
@@ -174,8 +186,9 @@ func TestSizeTmpfsAndRemapUser_TolerantOfChownFailure(t *testing.T) {
 func TestSizeTmpfsAndRemapUser_RemapCommands(t *testing.T) {
 	withCodeUID(t, 1001)
 
+	var logs []string
 	mgr := &fakeRemapManager{idProbeUIDs: []string{"1000"}}
-	if err := sizeTmpfsAndRemapUser(mgr, &config.LimitsConfig{}, false, func(string) {}); err != nil {
+	if err := sizeTmpfsAndRemapUser(mgr, &config.LimitsConfig{}, false, func(s string) { logs = append(logs, s) }); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -184,6 +197,10 @@ func TestSizeTmpfsAndRemapUser_RemapCommands(t *testing.T) {
 	}
 	if !reflect.DeepEqual(mgr.commands, want) {
 		t.Errorf("commands = %q, want %q", mgr.commands, want)
+	}
+	wantLogs := []string{"Remapping user code from UID 1000 to 1001..."}
+	if !reflect.DeepEqual(logs, wantLogs) {
+		t.Errorf("logs = %q, want %q", logs, wantLogs)
 	}
 }
 

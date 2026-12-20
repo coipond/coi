@@ -175,7 +175,7 @@ func (st *setupState) phaseDetectUser(_ context.Context) (Teardown, error) {
 // image default (1000).
 func (st *setupState) phaseRemapUID(_ context.Context) (Teardown, error) {
 	if !st.skipLaunch && st.hasCodeUser && container.CodeUID != 1000 {
-		if err := RemapContainerUser(st.result.Manager, st.opts.Logger); err != nil {
+		if err := RemapContainerUser(st.result.Manager, st.opts.Logger, "usermod's home-directory ownership walk hit an unwritable path"); err != nil {
 			return nil, err
 		}
 	}

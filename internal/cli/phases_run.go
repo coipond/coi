@@ -928,7 +928,7 @@ func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.Lim
 	if !hasCodeUser {
 		return nil
 	}
-	return session.RemapContainerUser(mgr, logFn)
+	return session.RemapContainerUser(mgr, logFn, "the home-directory ownership walk hit a read-only mount")
 }
 
 // buildPromptRunScript builds the headless (print-mode) launch command for
