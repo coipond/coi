@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/flock"
 )
 
@@ -48,15 +49,14 @@ var auditLockTimeout = 5 * time.Minute
 // is released, so the file may already belong to another process.
 var errAuditLogClosed = errors.New("audit log closed")
 
-// auditPruneHook, when set, runs between the prune's tail copy and its copy
-// of the entries appended during that copy. A test seam for racing an
-// unlocked writer (policyaudit.Write) against PruneAuditFile.
+// auditPruneHook, when set, runs between the legacy prune's tail copy and
+// its copy of the entries appended during that copy. A test seam for racing
+// an unlocked writer (policyaudit.Write) against PruneAuditFile.
 var auditPruneHook func()
 
-// auditLogPruneHook, when set, runs in AuditLog.Prune after the tail copy
-// and before the prune takes the audit mutex. A test seam for closing the
-// log mid-prune.
-var auditLogPruneHook func()
+// auditNow is the clock that names the day file a write lands in. A package
+// var so tests can move it across a day boundary.
+var auditNow = time.Now
 
 // ErrAuditLogBusy reports that another process holds an audit log: its
 // monitor daemon is appending to it, or a prune is rewriting it.
@@ -123,7 +123,7 @@ func lockAuditLog(ctx context.Context, path string, onWait func(path string)) (*
 	}
 }
 
-// RemoveStaleAuditPruneTemps deletes prune temp files (see
+// RemoveStaleAuditPruneTemps deletes legacy-prune temp files (see
 // newAuditPruneTemp) in dir that have not been touched for
 // auditPruneTempStale: a process killed mid-prune leaves one behind, and
 // nothing else ever removes it. It returns how many it removed.
@@ -145,13 +145,17 @@ func RemoveStaleAuditPruneTemps(dir string) int {
 	return removed
 }
 
-// AuditLog manages persistent logging of monitoring events
+// AuditLog manages persistent logging of monitoring events. Records go to
+// one file per UTC day beside the base path (see auditfile); the base path
+// itself is the legacy single-file log, read and pruned but never written.
 type AuditLog struct {
-	path     string
-	file     *os.File
+	base     string   // <dir>/<container>.jsonl: the lock's anchor and the legacy log
+	file     *os.File // the open day file
+	day      [3]int   // UTC y/m/d of the open day file, from auditNow
 	lockFile *os.File // flock held for the AuditLog's life; see AuditLockPath
 	mu       sync.Mutex
-	closed   bool // set by Close; a Prune still running must not touch the file after it
+	pruneMu  sync.Mutex // held by Prune for its whole pass; Close waits on it
+	closed   bool       // set by Close; a Prune still running must not touch the file after it
 }
 
 // NewAuditLog creates a new audit log. It waits until the log is not held
@@ -176,61 +180,91 @@ func NewAuditLogContext(ctx context.Context, path string, onWait func(path strin
 		return nil, err
 	}
 
-	// Open log file in append mode
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// Open today's day file in append mode.
+	now := auditNow()
+	file, err := os.OpenFile(auditfile.DayPath(path, now), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		lockFile.Close()
 		return nil, fmt.Errorf("failed to open audit log: %w", err)
 	}
+	y, m, d := now.UTC().Date()
 
 	return &AuditLog{
-		path:     path,
+		base:     path,
 		file:     file,
+		day:      [3]int{y, int(m), d},
 		lockFile: lockFile,
 	}, nil
 }
 
-// WriteSnapshot writes a monitoring snapshot to the audit log
-func (a *AuditLog) WriteSnapshot(snapshot MonitorSnapshot) error {
+// writeLine appends data as one line to the day file of the current UTC day,
+// opening it and closing the previous one when the day has turned. A new day
+// file that cannot be opened is reported, but the line still goes to the
+// still-open old file: evidence is never dropped, and the next write tries
+// the new day again.
+func (a *AuditLog) writeLine(data []byte) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	now := auditNow()
+	y, mo, d := now.UTC().Date()
+	m := int(mo)
+	if y != a.day[0] || m != a.day[1] || d != a.day[2] {
+		f, err := os.OpenFile(auditfile.DayPath(a.base, now), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			if werr := a.writeNow(append(data, '\n')); werr != nil {
+				return werr
+			}
+			return fmt.Errorf("open audit log for %s: %w", now.UTC().Format("2006-01-02"), err)
+		}
+		old := a.file
+		a.file, a.day = f, [3]int{y, m, d}
+		old.Close()
+	}
+	return a.writeNow(append(data, '\n'))
+}
+
+// writeNow appends one line to the open file and syncs it. The caller holds
+// a.mu.
+func (a *AuditLog) writeNow(line []byte) error {
+	if _, err := a.file.Write(line); err != nil {
+		return err
+	}
+	return a.file.Sync()
+}
+
+// WriteSnapshot writes a monitoring snapshot to the audit log
+func (a *AuditLog) WriteSnapshot(snapshot MonitorSnapshot) error {
 	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return fmt.Errorf("failed to marshal snapshot: %w", err)
 	}
-
-	// Write as JSON Lines format (one JSON object per line)
-	if _, err := a.file.Write(append(data, '\n')); err != nil {
+	if err := a.writeLine(data); err != nil {
 		return fmt.Errorf("failed to write snapshot: %w", err)
 	}
-
-	return a.file.Sync()
+	return nil
 }
 
 // WriteThreat writes a threat event to the audit log
 func (a *AuditLog) WriteThreat(threat ThreatEvent) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	data, err := json.Marshal(threat)
 	if err != nil {
 		return fmt.Errorf("failed to marshal threat: %w", err)
 	}
-
-	// Write as JSON Lines format
-	if _, err := a.file.Write(append(data, '\n')); err != nil {
+	if err := a.writeLine(data); err != nil {
 		return fmt.Errorf("failed to write threat: %w", err)
 	}
-
-	return a.file.Sync()
+	return nil
 }
 
-// Close closes the audit log file and releases its lock. A Prune still
-// running finds the log closed and leaves the file alone: once the lock is
-// released the path may already belong to another process. Closing twice is
-// a no-op.
+// Close closes the audit log file and releases its lock. It waits for a
+// Prune still running: once the lock is released the paths may already
+// belong to another process, so the prune must finish before that. Closing
+// twice is a no-op.
 func (a *AuditLog) Close() error {
+	a.pruneMu.Lock()
+	defer a.pruneMu.Unlock()
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -250,99 +284,57 @@ func (a *AuditLog) Close() error {
 	return err
 }
 
-// Prune removes entries older than olderThan from the audit log file and
-// reopens it for appending. The scan and the copy of the kept tail run
-// outside the audit mutex so a poll-loop write is never queued behind them:
-// the mutex is held only for the entries appended during the copy, the
-// rename and the reopen. Safe against concurrent WriteSnapshot/WriteThreat:
-// they hold the same mutex.
-func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) (int, error) {
-	if a.isClosed() {
-		return 0, errAuditLogClosed
-	}
-	RemoveStaleAuditPruneTemps(filepath.Dir(a.path))
-	src, err := os.Open(a.path)
-	if err != nil {
-		return 0, fmt.Errorf("open audit log: %w", err)
-	}
-	info, err := src.Stat()
-	if err != nil {
-		src.Close()
-		return 0, fmt.Errorf("stat audit log: %w", err)
-	}
-	cut, count, err := scanAuditPrune(src, now.Add(-olderThan))
-	if err != nil || count == 0 {
-		src.Close()
-		return count, err
-	}
-	eof := info.Size()
-	tmp, err := newAuditPruneTemp(src, a.path, cut, eof)
-	src.Close()
-	if err != nil {
-		return 0, err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once the rename succeeded
-	if auditLogPruneHook != nil {
-		auditLogPruneHook()
-	}
+// Prune bounds the log: it deletes the day files whose whole day has aged
+// past the retention and prunes aged entries out of the legacy single-file
+// log (see PruneAuditFile). A day file is deleted whole, so a prune never
+// rewrites the kept tail; entries can therefore live up to one day past the
+// retention. The file this log holds open is never deleted, even when its
+// day has aged (a daemon suspended across the retention keeps writing to
+// it). pruneMu serializes Prune with Close; a.mu is taken only to read the
+// closed flag and the open day, so a poll-loop write is never queued behind
+// a prune.
+func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) error {
+	a.pruneMu.Lock()
+	defer a.pruneMu.Unlock()
 
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	// Closed during the copy: the lock is gone, so the next owner of the
-	// path (a new session's monitor, coi clean) may hold the file. Replacing
-	// it now would orphan that owner's writes.
-	if a.closed {
-		tmp.Close()
-		return 0, errAuditLogClosed
+	closed, openDay := a.closed, a.day
+	a.mu.Unlock()
+	if closed {
+		return errAuditLogClosed
 	}
-	// Entries appended while the tail was copied belong after it; writers
-	// are held off from here on, so one read to the current end suffices.
-	appended, err := os.Open(a.path)
+
+	RemoveStaleAuditPruneTemps(filepath.Dir(a.base))
+	cutoff := now.Add(-olderThan)
+	paths, err := auditfile.Files(a.base)
 	if err != nil {
-		tmp.Close()
-		return 0, fmt.Errorf("reopen audit log for prune: %w", err)
-	}
-	err = func() error {
-		defer appended.Close()
-		cur, err := appended.Seek(0, io.SeekEnd)
-		if err != nil || cur <= eof {
-			return err
-		}
-		if _, err := appended.Seek(eof, io.SeekStart); err != nil {
-			return err
-		}
-		_, err = io.Copy(tmp, appended)
 		return err
-	}()
-	if err != nil {
-		tmp.Close()
-		return 0, fmt.Errorf("copy entries appended during prune: %w", err)
 	}
-	if err := finishAuditPrune(tmp, tmpName, a.path, info.Mode()); err != nil {
-		return count, err
+	for _, p := range paths {
+		_, day, ok := auditfile.ParseDayName(filepath.Base(p))
+		if !ok || !auditfile.Aged(day, cutoff) {
+			continue
+		}
+		oy, omo, od := day.UTC().Date()
+		if oy == openDay[0] && int(omo) == openDay[1] && od == openDay[2] {
+			continue // this log's own open file: writes would go to a ghost
+		}
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("delete aged audit day %s: %w", p, err)
+		}
 	}
-	if err := a.file.Close(); err != nil {
-		return count, fmt.Errorf("close audit log for prune: %w", err)
+	if _, err := PruneAuditFile(a.base, olderThan, now, false); err != nil {
+		return err
 	}
-	file, err := os.OpenFile(a.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return count, fmt.Errorf("reopen audit log after prune: %w", err)
-	}
-	a.file = file
-	return count, nil
+	return nil
 }
 
-func (a *AuditLog) isClosed() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.closed
-}
-
-// StartPruning prunes entries older than retentionDays from log at once and
-// then every auditPruneInterval until ctx ends; retentionDays <= 0 keeps
-// everything. It returns immediately; the pruning runs in a goroutine so a
-// large log never delays monitoring. Failures go to onError (may be nil).
+// StartPruning bounds the log at once and then every auditPruneInterval
+// until ctx ends: day files whose whole day is older than retentionDays go,
+// and aged entries go from the legacy single-file log; retentionDays <= 0
+// keeps everything. It returns immediately; the pruning runs in a goroutine
+// so a large log never delays monitoring. Failures go to onError (may be
+// nil).
 func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError func(error)) {
 	if retentionDays <= 0 {
 		return
@@ -362,7 +354,7 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 		}
 		// prune reports whether to go on: a closed log ends the pruner.
 		prune := func() bool {
-			_, err := a.Prune(olderThan, time.Now())
+			err := a.Prune(olderThan, time.Now())
 			if errors.Is(err, errAuditLogClosed) {
 				return false
 			}
@@ -389,20 +381,22 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 	}()
 }
 
-// PruneAuditFile removes the aged head of the JSONL audit log at path:
-// entries whose "timestamp" is before now minus olderThan, rewritten
-// atomically (temp file plus rename). Entries are appended in time order, so
-// the scan stops at the first entry inside the retention; an entry it cannot
-// date stops the scan too - pruning never deletes what it cannot date, and an
-// out-of-order old entry after the first kept one is kept as well. dryRun
-// counts the entries without touching the file. A missing file is a no-op.
-// It returns the number of entries removed.
+// PruneAuditFile removes the aged head of the legacy single-file JSONL
+// audit log at path: entries whose "timestamp" is before now minus
+// olderThan, rewritten atomically (temp file plus rename). New logs are day
+// files deleted whole, so this rewrite is what bounds a log no writer opens
+// anymore. Entries are appended in time order, so the scan stops at the
+// first entry inside the retention; an entry it cannot date stops the scan
+// too - pruning never deletes what it cannot date, and an out-of-order old
+// entry after the first kept one is kept as well. dryRun counts the entries
+// without touching the file. A missing file is a no-op. It returns the
+// number of entries removed.
 //
 // Callers must not prune a file another process is appending to: the rename
 // leaves that process writing to the replaced inode. A daemon prunes its own
-// log through AuditLog.Prune, which reopens the file; a caller of
-// PruneAuditFile must hold the log's lock (TryLockAuditLog) for the whole
-// prune, which is what tells it the log is not live.
+// legacy log through AuditLog.Prune. A caller of PruneAuditFile must hold
+// the log's lock (TryLockAuditLog) for the whole prune, which is what tells
+// it the log is not live.
 //
 // Sweeping stale prune temps is the caller's job, once per directory (see
 // RemoveStaleAuditPruneTemps; coi clean sweeps before its loop). Sweeping

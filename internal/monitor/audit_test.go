@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coipond/coi/internal/auditfile"
 )
 
 // auditTestNow is the clock the prune tests measure ages against.
@@ -140,11 +142,11 @@ func TestPruneAuditFile_OldEntryAfterFreshKept(t *testing.T) {
 	}
 }
 
-// A prune holds the audit mutex only for the entries appended while its tail
-// was copied, the rename and the reopen: the scan and the tail copy run
-// outside it, so a poll-loop write - and the auto-kill that logs its threat
-// through the same mutex - is never queued behind the whole prune. The test
-// measures how long the mutex stays held during a prune of a large log as a
+// A legacy prune holds the audit mutex only to read the closed flag and the
+// open day: the scan and the copy of the kept tail run outside it, so a
+// poll-loop write - and the auto-kill that logs its threat through the same
+// mutex - is never queued behind the whole rewrite. The test measures how
+// long the mutex stays held during a prune of a large legacy log as a
 // fraction of the prune itself, which is machine-speed independent: a plain
 // write's fsync would otherwise dominate any absolute bound.
 func TestAuditLogPruneDoesNotBlockWrites(t *testing.T) {
@@ -177,16 +179,16 @@ func TestAuditLogPruneDoesNotBlockWrites(t *testing.T) {
 	}
 	defer a.Close()
 
+	// Park the prune inside its rewrite so the writes below are certain to
+	// race it, not trail it.
+	entered, release := make(chan struct{}), make(chan struct{})
+	auditPruneHook = func() { close(entered); <-release }
+	t.Cleanup(func() { auditPruneHook = nil })
+
 	pruneStart := time.Now()
-	pruned := make(chan int, 1)
-	go func() {
-		n, err := a.Prune(30*24*time.Hour, auditTestNow)
-		if err != nil {
-			t.Error(err)
-		}
-		pruned <- n
-	}()
-	time.Sleep(2 * time.Millisecond) // let the prune reach its scan
+	pruned := make(chan error, 1)
+	go func() { pruned <- a.Prune(30*24*time.Hour, auditTestNow) }()
+	<-entered
 	var maxHold time.Duration
 	for i := 0; i < 5; i++ {
 		start := time.Now()
@@ -198,22 +200,31 @@ func TestAuditLogPruneDoesNotBlockWrites(t *testing.T) {
 		if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: auditTestNow, ContainerName: "c1"}); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
-	if n := <-pruned; n != aged {
-		t.Errorf("pruned %d entries, want %d", n, aged)
+	close(release)
+	if err := <-pruned; err != nil {
+		t.Fatal(err)
 	}
 	pruneDur := time.Since(pruneStart)
 	if maxHold > pruneDur/3 {
 		t.Errorf("the audit mutex was held %v out of the %v prune; the scan and the tail copy must run outside it", maxHold, pruneDur)
 	}
-	// The snapshots written during the prune survived the rewrite.
+	// The legacy rewrite dropped the aged head and kept the fresh tail...
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Count(string(data), "\n"), kept+5; got != want {
-		t.Errorf("the file holds %d entries after the prune, want %d", got, want)
+	if got, want := strings.Count(string(data), "\n"), kept; got != want {
+		t.Errorf("the legacy log holds %d entries after the prune, want %d", got, want)
+	}
+	// ...and the snapshots written during the prune went to the day file.
+	dayFile := auditfile.DayPath(path, auditNow())
+	data, err = os.ReadFile(dayFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Count(string(data), "\n"), 5; got != want {
+		t.Errorf("the day file holds %d entries, want %d", got, want)
 	}
 }
 
@@ -237,46 +248,179 @@ func TestPruneAuditFile_ThreatShapeTimestamp(t *testing.T) {
 	}
 }
 
-// After a prune the AuditLog writes to the renamed file, not the replaced
-// inode: it reopens its handle.
-func TestAuditLogPruneReopensTheFile(t *testing.T) {
+// The audit log writes into the file of the current UTC day and, when the
+// day turns, opens the new day's file and closes the old one: a write after
+// midnight lands in the new file, not the one the log opened with.
+func TestAuditLogRotatesAtDayChange(t *testing.T) {
+	orig := auditNow
+	t.Cleanup(func() { auditNow = orig })
+	day1 := time.Date(2026, 12, 10, 23, 59, 59, 0, time.UTC)
+	auditNow = func() time.Time { return day1 }
+
 	path := filepath.Join(t.TempDir(), "c1.jsonl")
 	a, err := NewAuditLog(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: day1, ContainerName: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := a.file
 
-	old := auditTestNow.Add(-40 * 24 * time.Hour)
-	fresh := auditTestNow.Add(-time.Hour)
-	for _, ts := range []time.Time{old, fresh} {
-		if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: ts, ContainerName: "c1"}); err != nil {
+	auditNow = func() time.Time { return day1.Add(2 * time.Second) } // 00:00:01 UTC
+	if err := a.WriteThreat(ThreatEvent{Timestamp: auditNow(), Title: "after midnight"}); err != nil {
+		t.Fatal(err)
+	}
+
+	d1, d2 := auditfile.DayPath(path, day1), auditfile.DayPath(path, day1.Add(2*time.Second))
+	if d1 == path || d2 == path {
+		t.Fatalf("records went to the legacy path: %s, %s", d1, d2)
+	}
+	for _, want := range []struct {
+		file  string
+		title string
+	}{
+		{d1, "c1"},
+		{d2, "after midnight"},
+	} {
+		data, err := os.ReadFile(want.file)
+		if err != nil {
+			t.Fatalf("%s: %v", want.file, err)
+		}
+		if n := strings.Count(string(data), "\n"); n != 1 {
+			t.Errorf("%s holds %d records, want 1:\n%s", want.file, n, data)
+		}
+	}
+	// The old day's fd is closed: the log holds only the new day's file.
+	if _, err := oldFile.Stat(); err == nil {
+		t.Error("the previous day file was left open")
+	}
+}
+
+// When the new day's file cannot be opened, the record still goes to the
+// still-open old file (evidence is never dropped) and the open error is
+// reported; the next write tries the new day again.
+func TestAuditLogRotationOpenFailureKeepsOldFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: a read-only directory does not stop the open")
+	}
+	orig := auditNow
+	t.Cleanup(func() { auditNow = orig })
+	day1 := time.Date(2026, 12, 10, 23, 59, 59, 0, time.UTC)
+	auditNow = func() time.Time { return day1 }
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: day1, ContainerName: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	auditNow = func() time.Time { return day1.Add(2 * time.Second) }
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	err = a.WriteSnapshot(MonitorSnapshot{Timestamp: auditNow(), ContainerName: "c1"})
+	if err == nil {
+		os.Chmod(dir, 0o755)
+		t.Fatal("the write through a read-only directory reported no error")
+	}
+	data, err := os.ReadFile(auditfile.DayPath(path, day1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "\n"); n != 2 {
+		t.Errorf("the record lost its way instead of staying in the old day file: %d records", n)
+	}
+	// The next write retries the new day and lands there once it can.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: auditNow(), ContainerName: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(auditfile.DayPath(path, auditNow()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "\n"); n != 1 {
+		t.Errorf("the retry did not open the new day file: %d records", n)
+	}
+}
+
+// Prune deletes the day files whose whole day has aged past the retention -
+// the boundary day exactly at the cutoff goes, the day ending after it stays
+// - and never the file the log holds open, even when that day has aged. The
+// legacy single-file log is still rewritten by the prune.
+func TestAuditLogPruneDeletesAgedDayFiles(t *testing.T) {
+	orig := auditNow
+	t.Cleanup(func() { auditNow = orig })
+	auditNow = func() time.Time { return auditTestNow }
+
+	dir := t.TempDir()
+	base := filepath.Join(dir, "c1.jsonl")
+	now := auditTestNow                                            // 2026-12-10 12:00 UTC; retention 30d -> cutoff 2026-11-10 12:00
+	aged := []string{"c1.2026-11-01.jsonl", "c1.2026-11-09.jsonl"} // 11-09 ends 11-10 00:00: aged
+	kept := []string{"c1.2026-11-10.jsonl", "c1.2026-12-09.jsonl"} // end after the cutoff
+	for _, n := range append(aged, kept...) {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(auditRecord("x", "x")), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	legacy := auditTestNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
+	if err := os.WriteFile(base, []byte(auditRecord(legacy, "old")+auditRecord(fresh, "fresh")), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	removed, err := a.Prune(30*24*time.Hour, auditTestNow)
+	a, err := NewAuditLog(base) // opens c1.2026-12-10.jsonl
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 1 {
-		t.Fatalf("removed %d, want 1", removed)
-	}
-	// A write after the prune must land in the pruned file, not the replaced
-	// inode: without the reopen this snapshot is lost.
-	if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: auditTestNow, ContainerName: "c1"}); err != nil {
+	defer a.Close()
+	if err := a.Prune(30*24*time.Hour, now); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
+	for _, n := range aged {
+		if _, err := os.Stat(filepath.Join(dir, n)); !os.IsNotExist(err) {
+			t.Errorf("aged day file %s survived the prune", n)
+		}
+	}
+	for _, n := range kept {
+		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+			t.Errorf("day file %s was deleted: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(auditfile.DayPath(base, now)); err != nil {
+		t.Errorf("the open day file was deleted: %v", err)
+	}
+	data, _ := os.ReadFile(base)
+	if strings.Contains(string(data), "old") || !strings.Contains(string(data), "fresh") {
+		t.Errorf("the legacy log was not pruned right:\n%s", data)
+	}
+
+	// The open file is never deleted, even when its own day has aged: a
+	// daemon suspended across the retention keeps writing to it.
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	auditNow = func() time.Time { return now.Add(-35 * 24 * time.Hour) }
+	b, err := NewAuditLog(base) // opens the aged c1.2026-11-05.jsonl
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("file holds %d entries, want 2 (fresh + post-prune):\n%s", len(lines), data)
+	defer b.Close()
+	auditNow = func() time.Time { return now }
+	if err := b.Prune(24*time.Hour, now); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(string(data), old.Format(time.RFC3339)) {
-		t.Errorf("the old entry survived pruning:\n%s", data)
+	if _, err := os.Stat(auditfile.DayPath(base, now.Add(-35*24*time.Hour))); err != nil {
+		t.Errorf("the open day file was deleted although this log holds it: %v", err)
 	}
 }
 
@@ -333,10 +477,10 @@ func TestAuditLogStartPruning(t *testing.T) {
 		}
 	})
 
-	// The daily pass is what bounds a long-running container's log: entries
-	// that age past the retention while the daemon runs must go even though
-	// the start prune found nothing to do.
-	t.Run("re-prunes entries aged after the start pass", func(t *testing.T) {
+	// The daily pass is what bounds a long-running container's log: a day
+	// that ages past the retention while the daemon runs must go even
+	// though the start pass found nothing to do.
+	t.Run("re-prunes a day aged after the start pass", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "c1.jsonl")
 		a, err := NewAuditLog(path)
 		if err != nil {
@@ -347,18 +491,18 @@ func TestAuditLogStartPruning(t *testing.T) {
 		time.Sleep(100 * time.Millisecond) // let the start pass run (nothing aged)
 
 		aged := time.Now().Add(-31 * 24 * time.Hour)
-		if err := a.WriteSnapshot(MonitorSnapshot{Timestamp: aged, ContainerName: "c1"}); err != nil {
+		dayFile := auditfile.DayPath(path, aged)
+		if err := os.WriteFile(dayFile, []byte(auditRecord(aged.Format(time.RFC3339), "aged")), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			data, _ := os.ReadFile(path)
-			if len(data) == 0 {
+			if _, err := os.Stat(dayFile); os.IsNotExist(err) {
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		t.Fatal("the periodic pass did not prune the entry that aged after the start pass")
+		t.Fatal("the periodic pass did not delete the day file that aged after the start pass")
 	})
 	t.Run("no prune after the context is cancelled", func(t *testing.T) {
 		path := writeAged(t)
@@ -542,7 +686,7 @@ func TestPruneRemovesStalePruneTemps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if _, err := a.Prune(30*24*time.Hour, auditTestNow); err != nil {
+	if err := a.Prune(30*24*time.Hour, auditTestNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -584,15 +728,20 @@ func TestStartDaemonPrunesAuditLogAtStart(t *testing.T) {
 	t.Fatal("the daemon did not prune the aged audit entry at start")
 }
 
-// A prune still copying when its daemon stops must not replace the file
-// afterwards: Close released the lock, so the next session's monitor may
-// already own the path and be appending to it.
-func TestAuditLogPruneAfterCloseLeavesFileAlone(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "c1.jsonl")
+// Close waits for a prune still running: it takes pruneMu first, so the
+// rewrite finishes before the lock is released and no other process can own
+// the paths mid-prune. A Prune after Close reports the closed log and
+// touches nothing.
+func TestAuditLogCloseWaitsForPrune(t *testing.T) {
+	orig := auditNow
+	t.Cleanup(func() { auditNow = orig })
+	auditNow = func() time.Time { return auditTestNow }
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
 	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
 	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
-	content := `{"timestamp":"` + old + `","title":"old"}` + "\n" +
-		`{"timestamp":"` + fresh + `","title":"fresh"}` + "\n"
+	content := auditRecord(old, "old") + auditRecord(fresh, "fresh")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -600,46 +749,46 @@ func TestAuditLogPruneAfterCloseLeavesFileAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var next *AuditLog
-	auditLogPruneHook = func() {
-		// The daemon stops mid-copy and the next session takes the log.
-		if err := a.Close(); err != nil {
-			t.Error(err)
-		}
-		var err error
-		if next, err = NewAuditLog(path); err != nil {
-			t.Error(err)
-		}
-	}
-	t.Cleanup(func() { auditLogPruneHook = nil })
 
-	if _, err := a.Prune(30*24*time.Hour, auditTestNow); !errors.Is(err, errAuditLogClosed) {
-		t.Errorf("Prune on a log closed mid-copy: got %v, want errAuditLogClosed", err)
+	entered, release := make(chan struct{}), make(chan struct{})
+	auditPruneHook = func() { close(entered); <-release }
+	t.Cleanup(func() { auditPruneHook = nil })
+
+	go func() {
+		if err := a.Prune(30*24*time.Hour, auditTestNow); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-entered
+	closed := make(chan error, 1)
+	go func() { closed <- a.Close() }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a prune was still rewriting the log")
+	case <-time.After(200 * time.Millisecond):
 	}
-	auditLogPruneHook = nil
-	if next == nil {
-		t.Fatal("the next session's NewAuditLog failed")
+	close(release)
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
 	}
-	defer next.Close()
-	if err := next.WriteThreat(ThreatEvent{Timestamp: auditTestNow, Title: "after"}); err != nil {
-		t.Fatal(err)
-	}
+	// The prune completed: the aged entry is gone, the fresh one stays.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), content) || !strings.Contains(string(data), `"after"`) {
-		t.Errorf("the next session's log was replaced under it:\n%s", data)
+	if strings.Contains(string(data), "old") || !strings.Contains(string(data), "fresh") {
+		t.Errorf("the prune did not finish right:\n%s", data)
 	}
-	if temps, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".*.prune-*")); len(temps) != 0 {
-		t.Errorf("the abandoned prune left temp files: %v", temps)
+	if err := a.Prune(30*24*time.Hour, auditTestNow); !errors.Is(err, errAuditLogClosed) {
+		t.Errorf("Prune after Close: got %v, want errAuditLogClosed", err)
+	}
+	data2, _ := os.ReadFile(path)
+	if string(data2) != string(data) {
+		t.Errorf("the Prune after Close touched the files:\n%s", data2)
 	}
 	// Closing again is a no-op, not a double close.
 	if err := a.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
-	}
-	if _, err := a.Prune(30*24*time.Hour, auditTestNow); !errors.Is(err, errAuditLogClosed) {
-		t.Errorf("Prune after Close: got %v, want errAuditLogClosed", err)
 	}
 }
 

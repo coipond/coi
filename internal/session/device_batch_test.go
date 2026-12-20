@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -247,7 +248,7 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 	if strings.Contains(all, "Protected paths (mounted read-only)") || strings.Contains(all, "mmutable") {
 		t.Errorf("protection reported for a refused batch; logs:\n%s", all)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "cas-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
+	if b := auditLogData(t, home, "cas-refused"); strings.Contains(string(b), `"applied"`) {
 		t.Errorf("applied audit record for a refused batch:\n%s", b)
 	}
 }
@@ -255,6 +256,25 @@ func TestCreateAndStartContainer_RefusedBatchReportsNoProtection(t *testing.T) {
 // On the shell reuse path (persistent or --container) the reconciler wraps
 // the batch: a refused batch leaves no success line, no applied audit record
 // and no immutable flag, and an accepted one reports the paths as protected.
+// auditLogData returns everything the audit log of name holds: its legacy
+// file and its day files, in read order.
+func auditLogData(t *testing.T, home, name string) []byte {
+	t.Helper()
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", name+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, b...)
+	}
+	return data
+}
+
 func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T) {
 	for _, tc := range []struct{ refused, explicit bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
 		refused := tc.refused
@@ -288,7 +308,7 @@ func TestRestartStoppedContainer_BatchFlushedBeforeProtectionReport(t *testing.T
 
 			err := restartStoppedContainer(context.Background(), result, opts, name)
 			all := strings.Join(logs, "\n")
-			audit, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", name+".jsonl"))
+			audit := auditLogData(t, home, name)
 			if !refused {
 				if err != nil {
 					t.Fatal(err)

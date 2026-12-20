@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/monitor"
 )
 
-// `coi audit` (dump mode) reads the log the monitor writes. Its threat events
-// and snapshots carry no `type` field, which ParseLine rejects, so they used
-// to be dropped silently and the dump printed nothing.
+// `coi audit` (dump mode) reads the log the monitor writes: the legacy file
+// and the day files, oldest first. Its threat events and snapshots carry no
+// `type` field, which ParseLine rejects: the dump prints them whole rather
+// than dropping them silently.
 func TestHostAuditTail_MonitorRecords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "coi-test.jsonl")
 	log, err := monitor.NewAuditLog(path)
@@ -39,9 +41,13 @@ func TestHostAuditTail_MonitorRecords(t *testing.T) {
 	}
 	log.Close()
 
+	paths, err := auditfile.Files(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	if err := HostAuditTail(context.Background(), path, false, "coi-test", "coi-test", &out); err != nil {
-		t.Fatalf("HostAuditTail: %v", err)
+	if err := HostAuditDump(paths, "coi-test", "coi-test", &out); err != nil {
+		t.Fatalf("HostAuditDump: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 2 {
@@ -227,6 +233,52 @@ type writerFunc func(p []byte) (int, error)
 
 // Write calls the adapted function.
 func (fn writerFunc) Write(p []byte) (int, error) { return fn(p) }
+
+// HostAuditDump prints every file in the order given: the legacy file
+// before the day files, each file whole before the next. A file that
+// vanished between listing and open is skipped, and a final record without
+// a trailing newline is flushed per file, not swallowed by the next file's
+// first line.
+func TestHostAuditDump(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "c.jsonl")
+	day1 := filepath.Join(dir, "c.2026-12-09.jsonl")
+	day2 := filepath.Join(dir, "c.2026-12-10.jsonl")
+	for _, f := range []struct{ path, content string }{
+		{legacy, `{"id":"legacy-1"}` + "\n"},
+		{day1, `{"id":"d1-1"}` + "\n" + `{"id":"d1-2"}`}, // no trailing newline
+		{day2, `{"id":"d2-1"}` + "\n"},
+	} {
+		if err := os.WriteFile(f.path, []byte(f.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := HostAuditDump([]string{legacy, day1, filepath.Join(dir, "gone.jsonl"), day2}, "s", "c", &out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	want := []string{`{"id":"legacy-1"}`, `{"id":"d1-1"}`, `{"id":"d1-2"}`, `{"id":"d2-1"}`}
+	if len(lines) != len(want) {
+		t.Fatalf("dumped %d records, want %d:\n%s", len(lines), len(want), out.String())
+	}
+	for i, w := range want {
+		if lines[i] != w {
+			t.Errorf("record %d = %s, want %s", i, lines[i], w)
+		}
+	}
+
+	// The dump equals the concatenation of the per-file HostAuditTail dumps.
+	var each bytes.Buffer
+	for _, p := range []string{legacy, day1, day2} {
+		if err := HostAuditTail(context.Background(), p, false, "s", "c", &each); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if each.String() != out.String() {
+		t.Errorf("the dump differs from the per-file dumps:\n%s\nvs\n%s", out.String(), each.String())
+	}
+}
 
 // `coi audit --file <path> --follow` stops on Ctrl+C or SIGTERM: the follow
 // loop returns nil once ctx is done, also while it waits for new data.
