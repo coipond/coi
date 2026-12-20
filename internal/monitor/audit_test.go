@@ -188,7 +188,11 @@ func TestAuditLogPruneDoesNotBlockWrites(t *testing.T) {
 	pruneStart := time.Now()
 	pruned := make(chan error, 1)
 	go func() { pruned <- a.Prune(30*24*time.Hour, auditTestNow) }()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prune never reached its rewrite")
+	}
 	var maxHold time.Duration
 	for i := 0; i < 5; i++ {
 		start := time.Now()
@@ -728,11 +732,13 @@ func TestStartDaemonPrunesAuditLogAtStart(t *testing.T) {
 	t.Fatal("the daemon did not prune the aged audit entry at start")
 }
 
-// Close waits for a prune still running: it takes pruneMu first, so the
-// rewrite finishes before the lock is released and no other process can own
-// the paths mid-prune. A Prune after Close reports the closed log and
-// touches nothing.
-func TestAuditLogCloseWaitsForPrune(t *testing.T) {
+// Close during a running legacy prune is bounded and safe: it tells the
+// rewrite to abandon, and waits for it to stop - never for the rename, which
+// must not land after Close released the lock. A parked prune holds Close
+// (the rename could still race the lock release); once it resumes it
+// abandons, and the abandoned rewrite leaves the log whole. A Prune after
+// Close reports the closed log and touches nothing.
+func TestAuditLogCloseAbandonsRunningPrune(t *testing.T) {
 	orig := auditNow
 	t.Cleanup(func() { auditNow = orig })
 	auditNow = func() time.Time { return auditTestNow }
@@ -753,31 +759,40 @@ func TestAuditLogCloseWaitsForPrune(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	auditPruneHook = func() { close(entered); <-release }
 	t.Cleanup(func() { auditPruneHook = nil })
-
-	go func() {
-		if err := a.Prune(30*24*time.Hour, auditTestNow); err != nil {
-			t.Error(err)
-		}
-	}()
-	<-entered
+	pruned := make(chan error, 1)
+	go func() { pruned <- a.Prune(30*24*time.Hour, auditTestNow) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prune never reached its rewrite")
+	}
 	closed := make(chan error, 1)
 	go func() { closed <- a.Close() }()
 	select {
 	case <-closed:
-		t.Fatal("Close returned while a prune was still rewriting the log")
+		t.Fatal("Close returned while the prune was parked mid-rewrite: its rename could still land after the lock release")
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
-	if err := <-closed; err != nil {
-		t.Fatalf("Close: %v", err)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close outlasted the resumed prune: the abandon does not stop the rewrite")
 	}
-	// The prune completed: the aged entry is gone, the fresh one stays.
+	if err := <-pruned; err != nil {
+		t.Errorf("Prune: %v", err)
+	}
+	// The abandoned rewrite left the log whole: nothing was renamed, every
+	// line is still there.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "old") || !strings.Contains(string(data), "fresh") {
-		t.Errorf("the prune did not finish right:\n%s", data)
+	if !strings.Contains(string(data), "old") || !strings.Contains(string(data), "fresh") {
+		t.Errorf("the abandoned prune did not leave the log whole:\n%s", data)
 	}
 	if err := a.Prune(30*24*time.Hour, auditTestNow); !errors.Is(err, errAuditLogClosed) {
 		t.Errorf("Prune after Close: got %v, want errAuditLogClosed", err)
@@ -789,6 +804,119 @@ func TestAuditLogCloseWaitsForPrune(t *testing.T) {
 	// Closing again is a no-op, not a double close.
 	if err := a.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
+	}
+}
+
+// The bound is real on a large log: Close during the tail copy returns long
+// before the rewrite could finish, and the log stays whole - without the
+// abandon, Close returns only after the rename and the aged entry is gone.
+func TestAuditLogCloseDuringLargePruneKeepsLogWhole(t *testing.T) {
+	orig := auditNow
+	t.Cleanup(func() { auditNow = orig })
+	auditNow = func() time.Time { return auditTestNow }
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
+	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	fresh := auditTestNow.Add(-time.Hour).Format(time.RFC3339)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := bufio.NewWriter(f)
+	fmt.Fprint(w, auditRecord(old, "old"))
+	pad := strings.Repeat("x", 200)
+	for i := 0; i < 300_000; i++ { // ~70 MB kept tail
+		fmt.Fprintf(w, `{"timestamp":"%s","title":"k%d","pad":"%s"}`+"\n", fresh, i, pad)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pruned := make(chan error, 1)
+	go func() { pruned <- a.Prune(30*24*time.Hour, auditTestNow) }()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		temps, _ := filepath.Glob(filepath.Join(dir, ".c1.jsonl.prune-*"))
+		if len(temps) > 0 {
+			break // the rewrite is copying the kept tail
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the prune never started its rewrite")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	start := time.Now()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Close took %v during the rewrite, want it bounded well under the rewrite's own time", d)
+	}
+	if err := <-pruned; err != nil {
+		t.Errorf("Prune: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "old") {
+		t.Error("the prune renamed over the log despite Close: the aged entry is gone")
+	}
+	if temps, _ := filepath.Glob(filepath.Join(dir, ".c1.jsonl.prune-*")); len(temps) > 0 {
+		t.Errorf("the abandoned prune left its temp file: %v", temps)
+	}
+}
+
+// A stop that is already closed ends the tail copy before it copies: Close
+// must not wait for a multi-gigabyte copy to finish, so the copy checks
+// stop between chunks, not only after the whole tail.
+func TestNewAuditPruneTempAbandonsStoppedCopy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
+	data := strings.Repeat("y", 8*1024*1024) // well past one 64 KB chunk
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	stop := make(chan struct{})
+	close(stop)
+	tmp, err := newAuditPruneTemp(src, path, 0, int64(len(data)), stop)
+	if !errors.Is(err, errAuditPruneAborted) {
+		t.Errorf("tail copy of a stopped prune: got (%v, %v), want errAuditPruneAborted", tmp, err)
+	}
+	if tmp != nil {
+		tmp.Close()
+	}
+	if temps, _ := filepath.Glob(filepath.Join(dir, ".c1.jsonl.prune-*")); len(temps) > 0 {
+		t.Errorf("the abandoned copy left its temp file: %v", temps)
+	}
+}
+
+// A fully aged multi-gigabyte log costs the scan a full read, so a stop
+// that is already closed must end it, not let it run to the last line.
+func TestScanAuditPruneAbandonsStoppedScan(t *testing.T) {
+	old := auditTestNow.Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		b.WriteString(auditRecord(old, "x"))
+	}
+	stop := make(chan struct{})
+	close(stop)
+	_, _, err := scanAuditPrune(strings.NewReader(b.String()), auditTestNow.Add(-30*24*time.Hour), stop)
+	if !errors.Is(err, errAuditPruneAborted) {
+		t.Errorf("scan of a stopped prune: got %v, want errAuditPruneAborted", err)
 	}
 }
 

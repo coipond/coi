@@ -156,6 +156,10 @@ type AuditLog struct {
 	mu       sync.Mutex
 	pruneMu  sync.Mutex // held by Prune for its whole pass; Close waits on it
 	closed   bool       // set by Close; a Prune still running must not touch the file after it
+	// pruneAbort is closed by Close: a legacy rewrite still running sees it
+	// between chunks and abandons the rename, so Close waits for one chunk,
+	// never for the whole rewrite of a multi-gigabyte log.
+	pruneAbort chan struct{}
 }
 
 // NewAuditLog creates a new audit log. It waits until the log is not held
@@ -189,10 +193,11 @@ func NewAuditLogContext(ctx context.Context, path string, onWait func(path strin
 	y, m, d := now.UTC().Date()
 
 	return &AuditLog{
-		base:     path,
-		file:     file,
-		day:      [3]int{y, int(m), d},
-		lockFile: lockFile,
+		base:       path,
+		file:       file,
+		day:        [3]int{y, int(m), d},
+		lockFile:   lockFile,
+		pruneAbort: make(chan struct{}),
 	}, nil
 }
 
@@ -256,21 +261,28 @@ func (a *AuditLog) WriteThreat(threat ThreatEvent) error {
 	return nil
 }
 
-// Close closes the audit log file and releases its lock. It waits for a
-// Prune still running: once the lock is released the paths may already
-// belong to another process, so the prune must finish before that. Closing
-// twice is a no-op.
+// Close closes the audit log file and releases its lock. It first tells a
+// Prune still running to abandon its rewrite, then waits for it to stop:
+// once the lock is released the paths may already belong to another process,
+// so the rename must not land after that. The wait is bounded by one copy
+// chunk, not by the whole rewrite - a multi-gigabyte legacy log must not
+// delay a session's teardown. Closing twice is a no-op.
 func (a *AuditLog) Close() error {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil
+	}
+	a.closed = true
+	close(a.pruneAbort)
+	a.mu.Unlock()
+
 	a.pruneMu.Lock()
 	defer a.pruneMu.Unlock()
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if a.closed {
-		return nil
-	}
-	a.closed = true
 	var err error
 	if a.file != nil {
 		err = a.file.Close()
@@ -289,7 +301,9 @@ func (a *AuditLog) Close() error {
 // rewrites the kept tail; entries can therefore live up to one day past the
 // retention. The file this log holds open is never deleted, even when its
 // day has aged (a daemon suspended across the retention keeps writing to
-// it). pruneMu serializes Prune with Close; a.mu is taken only to read the
+// it). pruneMu serializes Prune with Close: a Close that arrives while the
+// legacy rewrite runs makes it abandon the rename (see pruneAbort), so
+// Close waits for a chunk, not the rewrite. a.mu is taken only to read the
 // closed flag and the open day, so a poll-loop write is never queued behind
 // a prune.
 func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) error {
@@ -322,7 +336,7 @@ func (a *AuditLog) Prune(olderThan time.Duration, now time.Time) error {
 			return fmt.Errorf("delete aged audit day %s: %w", p, err)
 		}
 	}
-	if _, err := PruneAuditFile(a.base, olderThan, now, false); err != nil {
+	if _, err := pruneAuditFile(a.base, olderThan, now, false, a.pruneAbort); err != nil {
 		return err
 	}
 	return nil
@@ -380,6 +394,10 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 	}()
 }
 
+// errAuditPruneAborted stops an internal prune step when Close arrives;
+// pruneAuditFile turns it into "nothing removed", the file untouched.
+var errAuditPruneAborted = errors.New("audit prune abandoned")
+
 // PruneAuditFile removes the aged head of the legacy single-file JSONL
 // audit log at path: entries whose "timestamp" is before now minus
 // olderThan, rewritten atomically (temp file plus rename). New logs are day
@@ -401,6 +419,13 @@ func (a *AuditLog) StartPruning(ctx context.Context, retentionDays int, onError 
 // RemoveStaleAuditPruneTemps; coi clean sweeps before its loop). Sweeping
 // per file here would make a clean pass quadratic in the number of logs.
 func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun bool) (int, error) {
+	return pruneAuditFile(path, olderThan, now, dryRun, nil)
+}
+
+// pruneAuditFile is PruneAuditFile with a stop channel: once it is closed,
+// the rewrite abandons between chunks and before the rename, leaving the
+// log whole (see AuditLog.pruneAbort). A nil stop never abandons.
+func pruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun bool, stop <-chan struct{}) (int, error) {
 	src, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -413,11 +438,17 @@ func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun 
 	if err != nil {
 		return 0, fmt.Errorf("stat audit log: %w", err)
 	}
-	cut, count, err := scanAuditPrune(src, now.Add(-olderThan))
+	cut, count, err := scanAuditPrune(src, now.Add(-olderThan), stop)
+	if errors.Is(err, errAuditPruneAborted) {
+		return 0, nil
+	}
 	if err != nil || count == 0 || dryRun {
 		return count, err
 	}
-	tmp, err := newAuditPruneTemp(src, path, cut, info.Size())
+	tmp, err := newAuditPruneTemp(src, path, cut, info.Size(), stop)
+	if errors.Is(err, errAuditPruneAborted) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -425,6 +456,12 @@ func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun 
 	defer os.Remove(tmpName) // no-op once the rename succeeded
 	if auditPruneHook != nil {
 		auditPruneHook()
+	}
+	// Close may have arrived while the hook parked the prune: abandoning
+	// here keeps the rename from ever landing after Close released the lock.
+	if aborted(stop) {
+		tmp.Close()
+		return 0, nil
 	}
 	// Entries appended while the tail was copied belong after it: a
 	// starting session's policyaudit.Write appends to this log without
@@ -438,6 +475,17 @@ func PruneAuditFile(path string, olderThan time.Duration, now time.Time, dryRun 
 		return 0, err
 	}
 	return count, nil
+}
+
+// aborted reports whether the stop channel is closed; a nil channel never
+// is.
+func aborted(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // copyAuditAppended copies what src gained beyond eof into tmp (nothing if
@@ -461,6 +509,10 @@ func copyAuditAppended(src, tmp *os.File, eof int64) error {
 	return nil
 }
 
+// scanCheckEvery is how many aged lines scanAuditPrune reads between two
+// looks at its stop channel.
+const scanCheckEvery = 1024
+
 // scanAuditPrune finds where the kept tail of an audit log starts: it reads
 // from the beginning until the first entry that is not older than cutoff and
 // returns the byte offset of that entry and how many entries precede it.
@@ -468,8 +520,9 @@ func copyAuditAppended(src, tmp *os.File, eof int64) error {
 // aged and everything from it on is kept; the cost is the pruned bytes, and
 // a log with nothing aged costs one line. It reads with a bufio.Reader, not
 // a Scanner: a monitor snapshot lists every process's command line and can
-// exceed any fixed token limit.
-func scanAuditPrune(r io.Reader, cutoff time.Time) (cut int64, count int, err error) {
+// exceed any fixed token limit. A fully aged multi-gigabyte log costs a
+// full read, so it checks stop every scanCheckEvery lines.
+func scanAuditPrune(r io.Reader, cutoff time.Time, stop <-chan struct{}) (cut int64, count int, err error) {
 	br := bufio.NewReaderSize(r, 64*1024)
 	for {
 		line, rerr := br.ReadBytes('\n')
@@ -479,6 +532,9 @@ func scanAuditPrune(r io.Reader, cutoff time.Time) (cut int64, count int, err er
 			}
 			cut += int64(len(line))
 			count++
+			if count%scanCheckEvery == 0 && aborted(stop) {
+				return 0, 0, errAuditPruneAborted
+			}
 		}
 		if rerr != nil {
 			if rerr != io.EOF {
@@ -493,7 +549,10 @@ func scanAuditPrune(r io.Reader, cutoff time.Time) (cut int64, count int, err er
 // tail [cut, eof) into it and syncs it: the expensive part of a prune runs
 // outside the audit mutex, and finishAuditPrune only has to flush the few
 // entries appended since. The caller keeps the handle open to append those.
-func newAuditPruneTemp(src *os.File, path string, cut, eof int64) (*os.File, error) {
+// The copy runs in chunks and abandons (errAuditPruneAborted) when stop
+// closes, so a Close lands within one chunk of interrupting a rewrite of a
+// multi-gigabyte log.
+func newAuditPruneTemp(src *os.File, path string, cut, eof int64, stop <-chan struct{}) (*os.File, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".prune-*")
 	if err != nil {
 		return nil, fmt.Errorf("create audit log prune temp: %w", err)
@@ -502,9 +561,28 @@ func newAuditPruneTemp(src *os.File, path string, cut, eof int64) (*os.File, err
 		tmp.Close()
 		return nil, fmt.Errorf("seek audit log: %w", err)
 	}
-	if _, err := io.CopyN(tmp, src, eof-cut); err != nil {
-		tmp.Close()
-		return nil, fmt.Errorf("copy audit log tail: %w", err)
+	buf := make([]byte, 64*1024)
+	lr := io.LimitReader(src, eof-cut)
+	for {
+		if aborted(stop) {
+			tmp.Close()
+			os.Remove(tmp.Name())
+			return nil, errAuditPruneAborted
+		}
+		n, rerr := lr.Read(buf)
+		if n > 0 {
+			if _, werr := tmp.Write(buf[:n]); werr != nil {
+				tmp.Close()
+				return nil, fmt.Errorf("copy audit log tail: %w", werr)
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				tmp.Close()
+				return nil, fmt.Errorf("copy audit log tail: %w", rerr)
+			}
+			break
+		}
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
