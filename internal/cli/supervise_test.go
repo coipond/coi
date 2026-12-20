@@ -246,7 +246,7 @@ func TestRunSupervisor_SupervisesAcrossAProbeHold(t *testing.T) {
 	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
 	supervisorBusyHook = func() { _ = holder.Close() }
 	// The fake lists the container Stopped: the supervisor ends after one poll.
-	fakeIncusCases(t, "c", "", "", `  *"list "*"--columns=s"*) echo "Stopped" ;;
+	fakeIncusCases(t, "c", "", "", `  *"list "*"--columns=ns"*) echo "c,Stopped" ;;
 `)
 
 	if err := runSupervisor(statePath); err != nil {
@@ -285,18 +285,53 @@ func TestSupervisorState_HasNoSecretBearingSections(t *testing.T) {
 // A frozen (auto-paused) container is still supervised; only a deleted or
 // stopped one ends the supervisor.
 func TestContainerGoneFromStatus(t *testing.T) {
-	cases := map[string]bool{
-		"":          true,
-		"\n":        true,
-		"STOPPED\n": true,
-		"RUNNING\n": false,
-		"FROZEN\n":  false,
-		"STARTING":  false,
+	cases := []struct {
+		status string
+		listed bool
+		want   bool
+	}{
+		{"", false, true},
+		{"Stopped", true, true},
+		{"STOPPED", true, true},
+		{"Running", true, false},
+		{"Frozen", true, false},
+		{"Starting", true, false},
 	}
-	for out, want := range cases {
-		if got, _ := containerGoneFromStatus(out); got != want {
-			t.Errorf("containerGoneFromStatus(%q) = %v, want %v", out, got, want)
+	for _, tc := range cases {
+		if got, _ := containerGoneFromStatus(tc.status, tc.listed); got != tc.want {
+			t.Errorf("containerGoneFromStatus(%q, %v) = %v, want %v", tc.status, tc.listed, got, tc.want)
 		}
+	}
+}
+
+// Incus matches the list filter case-insensitively, so a listed name of a
+// different case is not the supervised container: containerGone must report
+// it deleted rather than read the other container's status.
+func TestContainerGone_CaseVariantNameIsGone(t *testing.T) {
+	fakeIncusCases(t, "c1", "", "", `  *"list ^c1\$ --format=csv --columns=s"*) echo Running ;;
+  *"list ^c1\$ --format=csv --columns=ns"*) echo C1,Running ;;
+`)
+	gone, why, err := containerGone("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gone || why != "was deleted" {
+		t.Errorf("containerGone(c1) = (%v, %q), want (true, \"was deleted\") while Incus lists only C1", gone, why)
+	}
+}
+
+// An unquoted metacharacter in the name reaches Incus as a regex: `^c.1$`
+// also lists cX1. A name that is not the queried one is not the supervised
+// container, so containerGone reports it deleted.
+func TestContainerGone_MetacharacterNameIsGone(t *testing.T) {
+	fakeIncusCases(t, "c.1", "", "", `  *"list ^c.1\$ --format=csv --columns=s"*) echo Running ;;
+`)
+	gone, why, err := containerGone("c.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gone || why != "was deleted" {
+		t.Errorf("containerGone(c.1) = (%v, %q), want (true, \"was deleted\") while only cX1 matches the unquoted pattern", gone, why)
 	}
 }
 

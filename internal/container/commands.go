@@ -881,8 +881,8 @@ func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStar
 			return nil // soft forkstart error; container is up
 		}
 		// Check for deletion: stopped ephemeral containers are deleted by Incus.
-		out, err := IncusOutput("list", "^"+containerName+"$", "--format=csv", "--columns=n")
-		if err == nil && strings.TrimSpace(out) == "" {
+		_, listed, err := ListedStatus(containerName)
+		if err == nil && !listed {
 			// Incus deleted the ephemeral container after the start failure.
 			// Recreate + start fresh (preStart re-runs so raw.idmap is re-applied);
 			// initConfigureAndStart does not set security.idmap.isolated, so the

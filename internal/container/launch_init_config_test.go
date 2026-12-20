@@ -132,6 +132,31 @@ func TestLaunchContainer_RecreateKeepsInitConfig(t *testing.T) {
 	}
 }
 
+// Incus matches the list filter case-insensitively, so after Incus deletes
+// the ephemeral container a case-variant name may still be listed. That is
+// not the deleted container: the exact-name check must read it as deleted
+// and recreate it.
+func TestLaunchContainer_RecreateWhenOnlyACaseVariantIsListed(t *testing.T) {
+	origTimeout, origInterval := startSettleTimeout, startSettleInterval
+	t.Cleanup(func() { startSettleTimeout, startSettleInterval = origTimeout, origInterval })
+	startSettleTimeout, startSettleInterval = time.Second, time.Millisecond
+
+	failed := filepath.Join(t.TempDir(), "failed")
+	logPath := fakeIncusScript(t, "case \"$*\" in\n"+
+		"  *\"start rli-2\"*) [ -f "+failed+" ] && exit 0; touch "+failed+"; exit 1 ;;\n"+
+		"  *\"list ^rli-2$ --format=csv --columns=n\"*) echo RLI-2 ;;\n"+
+		"  *\"list ^rli-2$ --format=csv --columns=ns\"*) echo RLI-2,Stopped ;;\n"+
+		"esac\nexit 0")
+
+	if err := launchContainer("img", "rli-2", "", true, nil, DefaultHardeningPolicy(), initOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got := initCalls(t, logPath)
+	if len(got) != 2 {
+		t.Errorf("init calls = %q, want the first init and the recreate (RLI-2 is not rli-2)", got)
+	}
+}
+
 // Manager.PreBootArgs ride on the one `incus init` when Incus takes them, and
 // preStart sees PreBootApplied true.
 func TestManagerLaunch_PreBootArgsAtInit(t *testing.T) {
