@@ -21,6 +21,7 @@ const (
 	ExitConfig               = 5   // configuration could not be loaded/parsed/validated
 	ExitAddressPoolExhausted = 6   // incus network had no free address for the container
 	ExitMaxDuration          = 124 // coi run stopped at max_duration, as timeout(1)
+	ExitExecTimeout          = 124 // coi container exec stopped at [exec] timeout, as timeout(1)
 )
 
 // ExitCodeError is returned by commands that need to exit with a specific

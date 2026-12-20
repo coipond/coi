@@ -195,6 +195,10 @@ mode = "host"
 [clean]
 # stopped_older_than = "7d"  # unset: coi clean deletes every stopped container (not persistent ones)
 
+[exec]
+# timeout = "30s"      # unset: coi container exec never times out a command; on expiry it is stopped and coi exits 124
+# max_output = 10000   # unset: coi container exec --capture keeps all output; when set it keeps the head and the tail of each stream
+
 [detection]
 gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"
 gtfobins_dir = "~/.coi/gtfobins"

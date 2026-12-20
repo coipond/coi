@@ -66,6 +66,7 @@ func (c *Config) Merge(other *Config) {
 	mergeMonitoring(&c.Monitoring, &other.Monitoring)
 	mergeTimezoneInto(&c.Timezone, &other.Timezone)
 	mergeCleanInto(&c.Clean, &other.Clean)
+	mergeExecInto(&c.Exec, &other.Exec)
 	mergeDetectionInto(&c.Detection, &other.Detection)
 
 	expandConfigPaths(c)
@@ -392,6 +393,9 @@ func (c *Config) ApplyProfile(name string) error {
 	}
 	if profile.Clean != nil {
 		mergeCleanInto(&c.Clean, profile.Clean)
+	}
+	if profile.Exec != nil {
+		mergeExecInto(&c.Exec, profile.Exec)
 	}
 
 	expandConfigPaths(c)
@@ -753,6 +757,7 @@ func mergeProfiles(parent, child ProfileConfig) ProfileConfig {
 	result.Timezone = mergeStructPtr(parent.Timezone, result.Timezone, mergeTimezoneInto)
 	result.Shell = mergeStructPtr(parent.Shell, result.Shell, mergeShellInto)
 	result.Clean = mergeStructPtr(parent.Clean, result.Clean, mergeCleanInto)
+	result.Exec = mergeStructPtr(parent.Exec, result.Exec, mergeExecInto)
 
 	return result
 }
@@ -952,6 +957,12 @@ func mergeTimezoneInto(dst *TimezoneConfig, src *TimezoneConfig) {
 // mergeCleanInto merges the [clean] fields src sets into dst.
 func mergeCleanInto(dst *CleanConfig, src *CleanConfig) {
 	mergeScalar(&dst.StoppedOlderThan, src.StoppedOlderThan)
+}
+
+// mergeExecInto merges the [exec] fields src sets into dst.
+func mergeExecInto(dst *ExecConfig, src *ExecConfig) {
+	mergeScalar(&dst.Timeout, src.Timeout)
+	mergeScalar(&dst.MaxOutput, src.MaxOutput)
 }
 
 func mergeShellInto(dst *ShellConfig, src *ShellConfig) {

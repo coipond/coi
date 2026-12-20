@@ -162,6 +162,7 @@ func (a *App) profileInfoRunE(cmd *cobra.Command, args []string) error {
 	printProfileMonitoring(p)
 	printProfileTimezone(p)
 	printProfileClean(p)
+	printProfileExec(p)
 	return nil
 }
 
@@ -884,5 +885,20 @@ func printProfileClean(p *config.ProfileConfig) {
 		fmt.Println()
 		fmt.Println("[clean]")
 		fmt.Printf("stopped_older_than = %q\n", p.Clean.StoppedOlderThan)
+	}
+}
+
+// printProfileExec prints its section of a profile's config, if present.
+func printProfileExec(p *config.ProfileConfig) {
+	if p.Exec == nil || (p.Exec.Timeout == "" && p.Exec.MaxOutput == 0) {
+		return
+	}
+	fmt.Println()
+	fmt.Println("[exec]")
+	if p.Exec.Timeout != "" {
+		fmt.Printf("timeout = %q\n", p.Exec.Timeout)
+	}
+	if p.Exec.MaxOutput != 0 {
+		fmt.Printf("max_output = %d\n", p.Exec.MaxOutput)
 	}
 }

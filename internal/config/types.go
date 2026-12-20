@@ -93,6 +93,7 @@ type Config struct {
 	Monitoring  MonitoringConfig  `toml:"monitoring"`
 	Timezone    TimezoneConfig    `toml:"timezone"`
 	Clean       CleanConfig       `toml:"clean"`
+	Exec        ExecConfig        `toml:"exec"`
 	Detection   DetectionConfig   `toml:"detection"`
 	// Prompts is the named "fire and forget" prompt registry consumed by
 	// `coi run --prompt-name <name>` (#701). Each value is either an inline
@@ -337,6 +338,18 @@ type CleanConfig struct {
 	// "7d", "36h". Unset = every stopped container. Persistent containers
 	// are kept either way unless --include-persistent.
 	StoppedOlderThan string `toml:"stopped_older_than"`
+}
+
+// ExecConfig contains `coi container exec` settings
+type ExecConfig struct {
+	// Timeout bounds one `coi container exec` command: a Go duration, "30s",
+	// "5m". On expiry coi stops the command and exits 124, as timeout(1).
+	// Unset = no time limit.
+	Timeout string `toml:"timeout"`
+	// MaxOutput caps the bytes `coi container exec --capture` keeps per
+	// stream, keeping the head and the tail of what the command wrote.
+	// Unset or 0 = keep everything.
+	MaxOutput int `toml:"max_output"`
 }
 
 // SSHConfig contains SSH-related settings
@@ -843,6 +856,7 @@ type ProfileConfig struct {
 	Timezone   *TimezoneConfig   `toml:"timezone"`
 	Shell      *ShellConfig      `toml:"shell"`
 	Clean      *CleanConfig      `toml:"clean"`
+	Exec       *ExecConfig       `toml:"exec"`
 }
 
 // ToolConfig represents AI coding tool configuration

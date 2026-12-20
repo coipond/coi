@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -350,7 +351,11 @@ Examples:
   coi container exec my-container -t -- bash
 
   # Capture output as JSON
-  coi container exec my-container --capture -- echo "hello world"`,
+  coi container exec my-container --capture -- echo "hello world"
+
+The [exec] config section bounds the command: timeout stops a command that
+runs long and exits 124 (not with --tty), and max_output caps what --capture
+keeps per stream.`,
 	Args: usageArgs(cobra.MinimumNArgs(2)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		containerName := args[0]
@@ -380,8 +385,23 @@ Examples:
 			return &ExitCodeError{Code: 2, Message: "--tty and --capture flags are mutually exclusive"}
 		}
 
+		// [exec] bounds the command: a time limit and a captured-output budget.
+		// Validate the merged config here so --profile and COI_CONFIG values are
+		// checked the way every other setting in effect is.
+		execCfg := config.ExecConfig{}
+		if app.cfg != nil {
+			execCfg = app.cfg.Exec
+		}
+		timeout, err := execCfg.TimeoutDuration()
+		if err != nil {
+			return &config.ConfigError{Err: err}
+		}
+		if err := execCfg.Validate(); err != nil {
+			return &config.ConfigError{Err: err}
+		}
+
 		if capture {
-			// For capture mode, use ExecArgsCaptureStreams (no bash -c
+			// For capture mode, use ExecArgsCaptureResult (no bash -c
 			// wrapping, preserves whitespace)
 			// Parse flags
 			userFlag, _ := cmd.Flags().GetInt("user")
@@ -397,8 +417,10 @@ Examples:
 			env := parseExecEnv(envVars)
 
 			opts := container.ExecCommandOptions{
-				Cwd: cwd,
-				Env: env,
+				Cwd:       cwd,
+				Env:       env,
+				Timeout:   timeout,
+				MaxOutput: execCfg.MaxOutput,
 			}
 
 			if cmd.Flags().Changed("user") {
@@ -408,23 +430,39 @@ Examples:
 				opts.Group = &groupFlag
 			}
 
-			output, stderr, err := mgr.ExecArgsCaptureStreams(commandArgs, opts)
+			captureResult, err := mgr.ExecArgsCaptureResult(commandArgs, opts)
 
 			// Handle raw format - output stdout and exit with proper code
 			if format == "raw" {
-				fmt.Print(output) // No newline, preserve exact output
+				fmt.Print(captureResult.Stdout) // No newline, preserve exact output
 				if err != nil {
+					if errors.Is(err, container.ErrExecTimedOut) {
+						return &ExitCodeError{Code: ExitExecTimeout, Message: "Command stopped: [exec] timeout reached"}
+					}
 					return &ExitCodeError{Code: captureExitCode(err)}
+				}
+				if execCfg.MaxOutput > 0 && captureResult.StdoutTotal > int64(execCfg.MaxOutput) {
+					fmt.Fprintf(os.Stderr, "coi: stdout truncated to %d of %d bytes ([exec] max_output)\n",
+						execCfg.MaxOutput, captureResult.StdoutTotal)
 				}
 				return nil
 			}
 
 			// Handle JSON format (default)
 			result := map[string]interface{}{
-				"stdout":    output,
-				"stderr":    stderr,
+				"stdout":    captureResult.Stdout,
+				"stderr":    captureResult.Stderr,
 				"exit_code": captureExitCode(err),
 				"error":     captureError(err),
+			}
+			if timeout > 0 {
+				result["timed_out"] = errors.Is(err, container.ErrExecTimedOut)
+			}
+			if execCfg.MaxOutput > 0 {
+				result["stdout_truncated"] = captureResult.StdoutTotal > int64(execCfg.MaxOutput)
+				result["stderr_truncated"] = captureResult.StderrTotal > int64(execCfg.MaxOutput)
+				result["stdout_total_bytes"] = captureResult.StdoutTotal
+				result["stderr_total_bytes"] = captureResult.StderrTotal
 			}
 			jsonOutput, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Println(string(jsonOutput))
@@ -448,6 +486,9 @@ Examples:
 			Cwd:         cwd,
 			Env:         env,
 			Interactive: tty,
+			// An attached exec is not timed out: killing it would leave the
+			// caller's terminal in raw mode.
+			Timeout: timeout,
 		}
 
 		if cmd.Flags().Changed("user") {
@@ -457,8 +498,11 @@ Examples:
 			opts.Group = &groupFlag
 		}
 
-		err := mgr.ExecArgs(commandArgs, opts)
+		err = mgr.ExecArgs(commandArgs, opts)
 		if err != nil {
+			if errors.Is(err, container.ErrExecTimedOut) {
+				return &ExitCodeError{Code: ExitExecTimeout, Message: "Command stopped: [exec] timeout reached"}
+			}
 			return fmt.Errorf("command failed: %v", err)
 		}
 
@@ -631,13 +675,17 @@ var containerInfoCmd = &cobra.Command{
 	},
 }
 
-// captureExitCode maps an ExecArgsCaptureStreams error to the reported exit
+// captureExitCode maps an ExecArgsCaptureResult error to the reported exit
+// status. A [exec] timeout reports ExitExecTimeout whatever the command's own
 // status. ClassifyIncusErr may wrap the *container.ExitError in a sentinel
 // join, so match with errors.As to keep the command's real exit code; a
 // failure that carries no exit status reports ExitGeneric. nil reports success.
 func captureExitCode(err error) int {
 	if err == nil {
 		return 0
+	}
+	if errors.Is(err, container.ErrExecTimedOut) {
+		return ExitExecTimeout
 	}
 	var exitErr *container.ExitError
 	if errors.As(err, &exitErr) {
@@ -647,7 +695,7 @@ func captureExitCode(err error) int {
 }
 
 // captureError returns the error text exec --capture reports for an
-// ExecArgsCaptureStreams error. When the error carries a *container.ExitError
+// ExecArgsCaptureResult error. When the error carries a *container.ExitError
 // its message alone is reported, so a sentinel wrapped around it by
 // ClassifyIncusErr does not prefix the error field.
 func captureError(err error) string {

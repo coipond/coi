@@ -2,6 +2,7 @@ package container
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -18,9 +19,14 @@ func TestExecArgsCaptureStreams(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeIncusScript(t, tt.body)
+			log := fakeIncusScript(t, tt.body)
 
 			stdout, stderr, err := NewManager("c1").ExecArgsCaptureStreams([]string{"sh", "-c", "x"}, ExecCommandOptions{})
+			for _, call := range incusCalls(t, log) {
+				if strings.Contains(call, "timeout") {
+					t.Errorf("an exec without a timeout got a timeout word: %q", call)
+				}
+			}
 			if stdout != tt.wantStdout || stderr != tt.wantStderr {
 				t.Errorf("streams = (%q, %q), want (%q, %q)", stdout, stderr, tt.wantStdout, tt.wantStderr)
 			}
