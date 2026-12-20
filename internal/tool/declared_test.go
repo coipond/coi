@@ -348,6 +348,13 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"workspace in prompt args", "binary = \"x\"\n[prompt]\nargs = [\"--cwd={workspace}\", \"{prompt_file}\"]", "[prompt] args value \"--cwd={workspace}\": {workspace} expands only in [env] values"},
 		{"workspace in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"--root={workspace}\"]", "[prompt] headless_args value \"--root={workspace}\": {workspace} expands only in [env] values"},
 		{"prompt file in headless args", "binary = \"x\"\n[prompt]\nstdin = true\nheadless_args = [\"run\", \"--file={prompt_file}\"]", "put {prompt_file} in [prompt] args"},
+		{"workspace in launch args", "binary = \"x\"\nlaunch_args = [\"--cwd={workspace}\"]", "launch_args value \"--cwd={workspace}\": {workspace} expands only in [env] values"},
+		{"workspace in resume args", "binary = \"x\"\nresume_args = [\"--cwd={workspace}\"]", "resume_args value \"--cwd={workspace}\": {workspace} expands only in [env] values"},
+		{"workspace in continue args", "binary = \"x\"\ncontinue_args = [\"--cwd={workspace}\"]", "continue_args value \"--cwd={workspace}\": {workspace} expands only in [env] values"},
+		{"prompt file in launch args", "binary = \"x\"\nlaunch_args = [\"--file={prompt_file}\"]", "launch_args value \"--file={prompt_file}\": {prompt_file} expands only in [prompt] args"},
+		{"prompt file in resume args", "binary = \"x\"\nresume_args = [\"--file={prompt_file}\"]", "resume_args value \"--file={prompt_file}\": {prompt_file} expands only in [prompt] args"},
+		{"prompt file in continue args", "binary = \"x\"\ncontinue_args = [\"--file={prompt_file}\"]", "continue_args value \"--file={prompt_file}\": {prompt_file} expands only in [prompt] args"},
+		{"session id in continue args", "binary = \"x\"\ncontinue_args = [\"--sid={session_id}\"]", "continue_args value \"--sid={session_id}\": {session_id} expands only in launch_args and resume_args"},
 		{"duplicate data dir path", "binary = \"x\"\n[[data_dirs]]\nname = \"d\"\npath = \"d\"\n[[data_dirs]]\nname = \"e\"\npath = \"./d\"", "path \"./d\" is used twice"},
 	}
 	for _, tt := range tests {
