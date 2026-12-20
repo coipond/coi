@@ -3,6 +3,7 @@ package limits
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +32,56 @@ var (
 	// takes an absolute quantity. A unit is required to avoid ambiguous bytes.
 	diskSizeRegex = regexp.MustCompile(`^(\d+[KMGT]iB|\d+[kMGT]B)$`)
 )
+
+// networkRateRegex matches an egress rate: a positive integer with a required
+// kbit, Mbit or Gbit unit. A strict subset of Incus's ParseBitSizeString, so
+// coi and Incus can never disagree on a value coi accepted.
+var networkRateRegex = regexp.MustCompile(`^[1-9][0-9]*(kbit|Mbit|Gbit)$`)
+
+// MinNetworkRateBits is the lowest egress rate coi accepts. Incus's policer
+// bursts rate/40 bytes (200 ms); a burst below one full 1514-byte frame drops
+// every full-size packet, which happens under about 60.6 kbit/s.
+const MinNetworkRateBits = 64_000
+
+// ValidateNetworkRate validates a limits.network.egress value: "" (no cap) or
+// "<n>kbit|Mbit|Gbit" of at least 64kbit.
+func ValidateNetworkRate(rate string) error {
+	if rate == "" {
+		return nil
+	}
+	_, err := NetworkRateBits(rate)
+	return err
+}
+
+// NetworkRateBits validates a non-empty limits.network.egress value (the
+// ValidateNetworkRate rules) and returns it in bits per second, so rates in
+// different units compare numerically.
+func NetworkRateBits(rate string) (uint64, error) {
+	m := networkRateRegex.FindStringSubmatch(rate)
+	if m == nil {
+		return 0, fmt.Errorf("invalid limits.network.egress %q (examples: '500kbit', '10Mbit', '1Gbit'; unit kbit, Mbit or Gbit is required)", rate)
+	}
+	bits, err := parseNetworkRateBits(rate, m[1])
+	if err != nil {
+		return 0, err
+	}
+	if bits < MinNetworkRateBits {
+		return 0, fmt.Errorf("limits.network.egress %q is below the minimum 64kbit (the policer burst could not hold one full-size packet)", rate)
+	}
+	return bits, nil
+}
+
+func parseNetworkRateBits(rate, unit string) (uint64, error) {
+	n, err := strconv.ParseUint(strings.TrimSuffix(rate, unit), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid limits.network.egress %q: %w", rate, err)
+	}
+	mult := map[string]uint64{"kbit": 1_000, "Mbit": 1_000_000, "Gbit": 1_000_000_000}[unit]
+	if n > (1<<63)/mult {
+		return 0, fmt.Errorf("limits.network.egress %q is too large", rate)
+	}
+	return n * mult, nil
+}
 
 // ValidateCPUCount validates CPU count format
 // Valid formats: "2", "0-3", "0,1,3", "" (empty = unlimited)
@@ -184,7 +235,7 @@ func NormalizeBoolString(value string) string {
 
 // ValidateAll validates all limit configurations in one pass
 // Returns a map of field names to error messages
-func ValidateAll(cpu CPULimits, memory MemoryLimits, disk DiskLimits, runtime RuntimeLimits) map[string]error {
+func ValidateAll(cpu CPULimits, memory MemoryLimits, disk DiskLimits, runtime RuntimeLimits, network NetworkLimits) map[string]error {
 	errors := make(map[string]error)
 
 	// Validate CPU limits
@@ -234,6 +285,11 @@ func ValidateAll(cpu CPULimits, memory MemoryLimits, disk DiskLimits, runtime Ru
 		errors["runtime.max_processes"] = err
 	}
 
+	// Validate network limits
+	if err := ValidateNetworkRate(network.Egress); err != nil {
+		errors["network.egress"] = err
+	}
+
 	if len(errors) == 0 {
 		return nil
 	}
@@ -269,6 +325,12 @@ type RuntimeLimits struct {
 	MaxProcesses int
 	AutoStop     bool
 	StopGraceful bool
+}
+
+// NetworkLimits represents network rate limits. The rate is applied as an
+// Incus NIC device key (container.SetNICEgressLimit), not an instance key.
+type NetworkLimits struct {
+	Egress string // max rate leaving the session, "10Mbit"; "" = no cap
 }
 
 // FormatValidationErrors formats a map of validation errors into a readable string

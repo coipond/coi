@@ -17,6 +17,7 @@ type ApplyOptions struct {
 	Memory        MemoryLimits
 	Disk          DiskLimits
 	Runtime       RuntimeLimits
+	Network       NetworkLimits
 	// Project is informational. The actual Incus project used by the container
 	// helpers is container.IncusProject (set globally via container.Configure).
 	// Both are always sourced from cfg.Incus.Project so they remain in sync.
@@ -31,7 +32,7 @@ func ApplyResourceLimits(opts ApplyOptions) error {
 // ApplyResourceLimitsContext applies all resource limits to a container with context support
 func ApplyResourceLimitsContext(ctx context.Context, opts ApplyOptions) error {
 	// Validate all limits first
-	validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime)
+	validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime, opts.Network)
 	if validationErrors != nil {
 		return fmt.Errorf("validation failed: %s", FormatValidationErrors(validationErrors))
 	}
@@ -54,7 +55,7 @@ func ApplyResourceLimitsContext(ctx context.Context, opts ApplyOptions) error {
 // without an extra Incus call. Root disk limits are device config: apply them
 // after init with ApplyDiskLimits.
 func InitConfigPairs(opts ApplyOptions) ([]string, error) {
-	if validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime); validationErrors != nil {
+	if validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime, opts.Network); validationErrors != nil {
 		return nil, fmt.Errorf("validation failed: %s", FormatValidationErrors(validationErrors))
 	}
 	return instanceLimitPairs(opts), nil

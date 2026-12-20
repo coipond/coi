@@ -237,3 +237,23 @@ func instanceDevices(name string, expanded bool) (map[string]map[string]string, 
 	}
 	return out, nil
 }
+
+// expandedConfigAndDevices returns the instance's expanded config keys and
+// devices (profile-inherited ones included), from the cache when fresh.
+func expandedConfigAndDevices(name string) (map[string]string, map[string]map[string]string, error) {
+	if c, ok := loadInstanceConfig(context.Background(), name, true); ok {
+		return c.config, c.devices, nil
+	}
+	out, err := incusOutputUncached(context.Background(), "config", "show", "--expanded", name)
+	if err != nil {
+		return nil, nil, err
+	}
+	var parsed struct {
+		Config  map[string]string            `yaml:"config"`
+		Devices map[string]map[string]string `yaml:"devices"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &parsed); err != nil {
+		return nil, nil, err
+	}
+	return parsed.Config, parsed.Devices, nil
+}
