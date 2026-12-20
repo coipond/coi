@@ -322,6 +322,7 @@ func TestSocatNetAddrRe(t *testing.T) {
 		`x tcp:127.0.0.1:44"55"`:      true,
 		`x tcp-listen:"44"55`:         true,
 		`x tcp6:"[::1]":4455`:         true,
+		`x tcp6:'[2001:db8::1]':4455`: true,
 		`x tcp6:""[::1]:4455`:         true,
 		`x tcp6:[::1]"":4455`:         true,
 		`x tcp6:''[2001:db8::1]:4455`: true,
