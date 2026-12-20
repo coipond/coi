@@ -12,6 +12,7 @@ import (
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/session"
 )
 
 // Default image names: the upstream base image, the alias of the built coi
@@ -29,11 +30,12 @@ type BuildOptions struct {
 	Description string
 	BaseImage   string
 	Force       bool
-	BuildScript string   // For custom images
-	Compression string   // Compression algorithm (e.g., "none", "gzip", "xz")
-	StoragePool string   // Storage pool for the build container ("" = Incus default)
-	Agents      []string // AI agents to install (empty = default set; opt-in agents like codex excluded, #698); passed as COI_AGENTS (#454)
-	CloudInit   bool     // Keep cloud-init enabled in the image (default: disabled); passed as COI_CLOUD_INIT=1
+	BuildScript string              // For custom images
+	Compression string              // Compression algorithm (e.g., "none", "gzip", "xz")
+	StoragePool string              // Storage pool for the build container ("" = Incus default)
+	EgressRate  container.EgressCap // [limits.network] egress cap (Rate "" = none), applied to the build container before it boots
+	Agents      []string            // AI agents to install (empty = default set; opt-in agents like codex excluded, #698); passed as COI_AGENTS (#454)
+	CloudInit   bool                // Keep cloud-init enabled in the image (default: disabled); passed as COI_CLOUD_INIT=1
 	Logger      func(string)
 }
 
@@ -143,6 +145,34 @@ func (b *Builder) Build() *BuildResult {
 	return result
 }
 
+// launchCapped creates and boots the build container with the configured
+// egress cap on eth0 in place before its first boot: the build runs
+// [container.build] commands that can come from an untrusted project config.
+// A cap that is invalid or cannot be applied fails the build, and the instance
+// coi just created is deleted rather than left for a later start to boot uncapped.
+func (b *Builder) launchCapped(baseImage string) error {
+	if err := session.ValidateEgressRate(b.opts.EgressRate.Rate); err != nil {
+		return err
+	}
+	capFailed := false
+	preStart := func() error {
+		if err := session.ApplyNICEgressLimit(b.mgr.ContainerName, b.opts.EgressRate); err != nil {
+			capFailed = true
+			return err
+		}
+		return nil
+	}
+	if err := b.mgr.LaunchWithPreStartPolicy(baseImage, false, b.opts.StoragePool, preStart, container.DefaultHardeningPolicy()); err != nil {
+		if capFailed {
+			if delErr := b.mgr.Delete(true); delErr != nil {
+				return fmt.Errorf("failed to launch build container: %w (and the created instance could not be deleted: %v)", err, delErr)
+			}
+		}
+		return fmt.Errorf("failed to launch build container: %w", err)
+	}
+	return nil
+}
+
 // launchBuildContainer launches the build container from base image
 func (b *Builder) launchBuildContainer() error {
 	b.opts.Logger(fmt.Sprintf("Launching build container from %s...", b.opts.BaseImage))
@@ -170,8 +200,8 @@ func (b *Builder) launchBuildContainer() error {
 		b.opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s (was missing — containers could not get IPs)", bridgeName))
 	}
 
-	if err := b.mgr.Launch(baseImage, false, b.opts.StoragePool); err != nil {
-		return fmt.Errorf("failed to launch build container: %w", err)
+	if err := b.launchCapped(baseImage); err != nil {
+		return err
 	}
 
 	// Wait for container to start

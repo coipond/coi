@@ -146,6 +146,16 @@ tmpfs_size = ""    # opt-in RAM-backed /tmp of this size (e.g. "4GiB"); "" = /tm
 tmp_max_size = "4GiB"  # above this, the least recently used files in /tmp are removed; "0" = off
 tmp_max_age = "7d"     # files in /tmp unused this long are removed ("12h", "30d"); "0" = off
 
+[limits.network]
+# Maximum rate of traffic LEAVING the session, summed over all flows and
+# protocols: "<n>kbit", "<n>Mbit" or "<n>Gbit" (bit/s, minimum 64kbit), e.g.
+# "10Mbit". "" = no cap. A host-side policer with a 200 ms burst, applied
+# before first boot; the session fails to start when it cannot be applied.
+# A project config or profile may only lower it (or set one where none is
+# set), and never lifts a tighter limits.egress you set in Incus itself; set
+# a higher cap here or in ~/.coi/config.toml.
+egress = ""
+
 [limits.runtime]
 max_duration = ""
 # Processes and threads; stops a runaway fork loop. 0 = no limit.

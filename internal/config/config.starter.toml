@@ -232,6 +232,10 @@
 # tmp_max_size = "4GiB"          # above this, the least recently used files in /tmp are removed; "0" = off
 # tmp_max_age = "7d"             # files in /tmp unused this long are removed ("12h", "30d"); "0" = off
 
+[limits.network]
+# egress = ""                    # max rate of traffic leaving the session ("10Mbit"; kbit, Mbit or Gbit, min 64kbit); "" = no cap.
+#                                #   A project config or profile may only lower it; set a higher one here.
+
 [limits.runtime]
 # max_duration = ""              # "2h", "30m", "1h30m" ("" = unlimited)
 # max_processes = 10000          # processes and threads; 0 = unlimited
