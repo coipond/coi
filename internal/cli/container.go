@@ -676,10 +676,11 @@ var containerInfoCmd = &cobra.Command{
 }
 
 // captureExitCode maps an ExecArgsCaptureResult error to the reported exit
-// status. A [exec] timeout reports ExitExecTimeout whatever the command's own
-// status. ClassifyIncusErr may wrap the *container.ExitError in a sentinel
-// join, so match with errors.As to keep the command's real exit code; a
-// failure that carries no exit status reports ExitGeneric. nil reports success.
+// status. A [exec] timeout reports ExitExecTimeout regardless of the
+// command's own exit status. ClassifyIncusErr may wrap the *container.ExitError
+// in a sentinel join, so match with errors.As to keep the command's real exit
+// code; a failure that carries no exit status reports ExitGeneric. nil
+// reports success.
 func captureExitCode(err error) int {
 	if err == nil {
 		return 0
