@@ -294,21 +294,33 @@ func TestIsLoopbackHost(t *testing.T) {
 }
 
 // socatNetAddrRe recognizes socat address forms (including -L/-RECVFROM
-// aliases and service-name ports) but not look-alike words or URLs.
+// aliases, service-name ports and hosts and ports wrapped in matching quotes)
+// but not look-alike words, URLs or mismatched quote pairs.
 func TestSocatNetAddrRe(t *testing.T) {
 	for in, want := range map[string]bool{
-		"x tcp:example.com:443":    true,
-		"x tcp4-connect:h:http":    true,
-		"x tcp-l:4444":             true,
-		"x tcp-listen:4444,fork":   true,
-		"x udp-recvfrom:53":        true,
-		"x openssl-listen:4443":    true,
-		"x ssl-l:4443":             true,
-		"x tcp6:[2001:db8::1]:443": true,
-		"tcpsocket: port: 8080":    false,
-		`rg "tcp:|exec:" src/`:     false,
-		"value: tcp://docker:2375": false,
-		"see tcp: notes":           false,
+		"x tcp:example.com:443":       true,
+		"x tcp4-connect:h:http":       true,
+		"x tcp-l:4444":                true,
+		"x tcp-listen:4444,fork":      true,
+		"x udp-recvfrom:53":           true,
+		"x openssl-listen:4443":       true,
+		"x ssl-l:4443":                true,
+		"x tcp6:[2001:db8::1]:443":    true,
+		`x tcp:"10.0.0.1":4444`:       true,
+		`x tcp:'10.0.0.1':4444`:       true,
+		`x tcp:10.0.0.1:"4444"`:       true,
+		`x tcp:"10.0.0.1":"4444"`:     true,
+		`x tcp:"[2001:db8::1]":443`:   true,
+		`x tcp-listen:"4444"`:         true,
+		`x tcp:"10.0.0.1':4444`:       false,
+		`x tcp:'10.0.0.1":4444`:       false,
+		`x tcp:"10.0.0.1:4444`:        false,
+		`x tcp:"a b":4444`:            false,
+		`echo "tcp:" "10.0.0.1:4444"`: false,
+		"tcpsocket: port: 8080":       false,
+		`rg "tcp:|exec:" src/`:        false,
+		"value: tcp://docker:2375":    false,
+		"see tcp: notes":              false,
 	} {
 		if got := socatNetAddrRe.MatchString(in); got != want {
 			t.Errorf("socatNetAddrRe(%q) = %v, want %v", in, got, want)
