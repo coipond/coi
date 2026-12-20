@@ -7,14 +7,97 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
 
-func TestContainerInitArgs_RecordsWorkspace(t *testing.T) {
-	got := containerInitArgs("coi-default", "coi-abc-1", &SetupOptions{StoragePool: "fast", WorkspacePath: "/home/u/my proj", Persistent: true})
-	want := []string{"init", "coi-default", "coi-abc-1", "-s", "fast", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default", "-c", "user.coi.persistent=true", "-c", "user.coi.workspace=/home/u/my proj"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("init args = %q, want %q", got, want)
+// The shell's fresh-container `incus init` argv: the managed, image,
+// persistence, delete-protection and workspace keys ride on init, in this
+// order, before the hardening-policy tail.
+func TestCreateAndStartContainer_InitArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name, ctr string
+		opts      SetupOptions
+		want      string
+	}{
+		{
+			name: "pool workspace persistent", ctr: "ci-pool",
+			opts: SetupOptions{StoragePool: "fast", WorkspacePath: "/home/u/my proj", Persistent: true},
+			want: "init img ci-pool -s fast -c user.coi.managed=true -c user.coi.image=img -c user.coi.persistent=true -c user.coi.workspace=/home/u/my proj",
+		},
+		{
+			name: "delete protection", ctr: "ci-prot",
+			opts: SetupOptions{Persistent: true, DeleteProtection: true},
+			want: "init img ci-prot -c user.coi.managed=true -c user.coi.image=img -c user.coi.persistent=true -c security.protection.delete=true -c user.coi.delete_protection=true",
+		},
+		{
+			name: "no workspace", ctr: "ci-nows",
+			opts: SetupOptions{},
+			want: "init img ci-nows -c user.coi.managed=true -c user.coi.image=img -c user.coi.persistent=false",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := tc.opts
+			opts.Logger = func(string) {}
+			opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+			logPath := fakeLimitsIncusCases(t, tc.ctr, "", "", failInitCase)
+			result := &SetupResult{ContainerName: tc.ctr, Manager: container.NewManager(tc.ctr)}
+			if err := createAndStartContainer(context.Background(), result, &opts, "img", tc.ctr); err == nil {
+				t.Fatal("want the failed init to fail the create")
+			}
+			b, _ := os.ReadFile(logPath)
+			want := tc.want + " " + strings.Join(container.InitConfigArgs(hardeningPolicyFrom(&opts)), " ")
+			if got := strings.TrimPrefix(strings.TrimSpace(string(b)), "--project default "); got != want {
+				t.Errorf("init call = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// phaseRemapUID runs the groupmod/usermod remap and the best-effort home
+// chown only for a fresh container whose image has the code user and whose
+// configured UID differs from the image default (1000).
+func TestPhaseRemapUID_RemapCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		hasCodeUser, skipLaunch bool
+		codeUID                 int
+		wantRemap               bool
+	}{
+		{name: "remaps", hasCodeUser: true, codeUID: 1001, wantRemap: true},
+		{name: "skip-launch", hasCodeUser: true, skipLaunch: true, codeUID: 1001},
+		{name: "no-code-user", codeUID: 1001},
+		{name: "default-uid", hasCodeUser: true, codeUID: 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := container.CodeUID
+			container.CodeUID = tc.codeUID
+			t.Cleanup(func() { container.CodeUID = orig })
+			ctr := "pru-" + tc.name
+			logPath := fakeLimitsIncus(t, ctr, "config: {}\ndevices: {}\n")
+			st := &setupState{
+				opts:        SetupOptions{Logger: func(string) {}},
+				result:      &SetupResult{ContainerName: ctr, Manager: container.NewManager(ctr)},
+				hasCodeUser: tc.hasCodeUser,
+				skipLaunch:  tc.skipLaunch,
+			}
+			if _, err := st.phaseRemapUID(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(logPath)
+			log := string(b)
+			if !tc.wantRemap {
+				if strings.Contains(log, "groupmod") {
+					t.Errorf("no remap expected; incus calls:\n%s", log)
+				}
+				return
+			}
+			remap := strings.Index(log, "bash -c groupmod -g 1001 code && usermod -u 1001 -g 1001 code")
+			chown := strings.Index(log, "bash -c chown -R code:code /home/code")
+			if remap < 0 || chown < 0 || remap > chown {
+				t.Errorf("want the remap command then the home chown; calls:\n%s", log)
+			}
+		})
 	}
 }
 
@@ -50,17 +133,6 @@ func TestPhaseCreateContainer_ReuseSetsWorkspaceKey(t *testing.T) {
 				t.Errorf("writes = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestContainerInitArgs_DeleteProtection(t *testing.T) {
-	got := containerInitArgs("coi-default", "coi-abc-1", &SetupOptions{Persistent: true, DeleteProtection: true})
-	want := []string{
-		"init", "coi-default", "coi-abc-1", "-c", "user.coi.managed=true", "-c", "user.coi.image=coi-default",
-		"-c", "user.coi.persistent=true", "-c", "security.protection.delete=true", "-c", "user.coi.delete_protection=true",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("init args = %q, want %q", got, want)
 	}
 }
 
