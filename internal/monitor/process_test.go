@@ -294,8 +294,8 @@ func TestIsLoopbackHost(t *testing.T) {
 }
 
 // socatNetAddrRe recognizes socat address forms (including -L/-RECVFROM
-// aliases, service-name ports and hosts and ports wrapped in matching quotes)
-// but not look-alike words, URLs or mismatched quote pairs.
+// aliases, service-name ports and quote pairs anywhere in the host or the
+// port) but not look-alike words, URLs, mismatched quote pairs or a quoted ':'.
 func TestSocatNetAddrRe(t *testing.T) {
 	for in, want := range map[string]bool{
 		"x tcp:example.com:443":       true,
@@ -312,9 +312,21 @@ func TestSocatNetAddrRe(t *testing.T) {
 		`x tcp:"10.0.0.1":"4444"`:     true,
 		`x tcp:"[2001:db8::1]":443`:   true,
 		`x tcp-listen:"4444"`:         true,
+		`x tcp:127."0.0".1:4455`:      true,
+		`x tcp:"127.0.0."1:4455`:      true,
+		`x tcp:""127.0.0.1:4455`:      true,
+		`x tcp:127.0.0.1"":4455`:      true,
+		`x tcp:"127"'.0.0.1':4455`:    true,
+		`x tcp:"evil"x.com:4455`:      true,
+		`x tcp:127.0.0.1:"44"55`:      true,
+		`x tcp:127.0.0.1:44"55"`:      true,
+		`x tcp-listen:"44"55`:         true,
+		`x tcp6:"[::1]":4455`:         true,
 		`x tcp:"10.0.0.1':4444`:       false,
 		`x tcp:'10.0.0.1":4444`:       false,
 		`x tcp:"10.0.0.1:4444`:        false,
+		`x tcp:"127.0.0.1:4455"`:      false,
+		`x tcp:"127.0.0.1:4455":8080`: false,
 		`x tcp:"a b":4444`:            false,
 		`echo "tcp:" "10.0.0.1:4444"`: false,
 		"tcpsocket: port: 8080":       false,
