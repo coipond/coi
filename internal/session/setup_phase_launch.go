@@ -175,7 +175,7 @@ func (st *setupState) phaseDetectUser(_ context.Context) (Teardown, error) {
 // image default (1000).
 func (st *setupState) phaseRemapUID(_ context.Context) (Teardown, error) {
 	if !st.skipLaunch && st.hasCodeUser && container.CodeUID != 1000 {
-		if err := remapContainerUser(st.result, st.opts); err != nil {
+		if err := RemapContainerUser(st.result.Manager, st.opts.Logger); err != nil {
 			return nil, err
 		}
 	}

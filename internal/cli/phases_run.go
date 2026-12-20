@@ -907,7 +907,10 @@ func (a *App) runPromptPhase(s *runState) session.Phase {
 // way the shell path does, so a profile's /tmp sizing applies to `coi run` too,
 // and a restarted persistent container gets the current size or loses one no
 // longer set — the container is running now (#728/#769). Both also get the
-// /tmp cleanup limits. A fresh container also gets its code user remapped.
+// /tmp cleanup limits. A fresh container also gets its code user remapped,
+// only when the configured UID differs from the image default and the image
+// actually has the code user (probed at runtime, since custom images built
+// FROM coi-default also inherit it).
 func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.LimitsConfig, wasRestarted bool, logFn func(string)) error {
 	session.ApplyTmpCleanup(mgr, limitsCfg, logFn)
 	if wasRestarted {
@@ -915,7 +918,17 @@ func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.Lim
 		return nil
 	}
 	session.ApplyTmpfsSizing(mgr, limitsCfg, logFn)
-	return remapContainerUserIfNeeded(mgr, wasRestarted)
+	if container.CodeUID == 1000 {
+		return nil
+	}
+	hasCodeUser, err := session.DetectCodeUser(mgr, container.CodeUser)
+	if err != nil {
+		return fmt.Errorf("probe container for %s user before UID/GID remap: %w", container.CodeUser, err)
+	}
+	if !hasCodeUser {
+		return nil
+	}
+	return session.RemapContainerUser(mgr, logFn)
 }
 
 // buildPromptRunScript builds the headless (print-mode) launch command for

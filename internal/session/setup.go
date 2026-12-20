@@ -482,7 +482,7 @@ func probeCodeUser(mgr container.ContainerExecution, codeUser string) (int, bool
 // their tmux server, as root. Callers that must talk to a session's
 // per-user resources (e.g. the tmux socket at /tmp/tmux-<uid>, #588) need
 // this rather than the config-derived container.CodeUID: after an
-// in-container remap (remapContainerUserIfNeeded / [incus] code_uid) the
+// in-container remap (RemapContainerUser / [incus] code_uid) the
 // two can differ. Note the probe uses the CURRENT config's code_user NAME,
 // so it resolves cross-config UID variance but not a container created
 // under a different [incus] code_user name (custom-image corner case —
@@ -653,29 +653,24 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	return nil
 }
 
-// containerInitArgs is the `incus init` argv for a fresh container. The
+// containerInitConfig returns setup's `incus init` config keys for a fresh
+// container, in the `key=value` format Manager.InitConfig carries: the
 // workspace, persistence and mount-source keys ride on init, so a launch pays
 // no extra Incus call for them.
-func containerInitArgs(image, containerName string, opts *SetupOptions) []string {
-	args := []string{"init", image, containerName}
-	if opts.StoragePool != "" {
-		args = append(args, "-s", opts.StoragePool)
-	}
-	args = append(args, "-c", container.ManagedConfigKey+"=true",
-		"-c", container.ImageAliasConfigKey+"="+image,
-		"-c", PersistentConfigKey+"="+strconv.FormatBool(opts.Persistent))
+func containerInitConfig(opts *SetupOptions) []string {
+	config := []string{PersistentConfigKey + "=" + strconv.FormatBool(opts.Persistent)}
 	if opts.DeleteProtection {
-		args = append(args,
-			"-c", container.IncusDeleteProtectionConfigKey+"=true",
-			"-c", DeleteProtectionConfigKey+"=true")
+		config = append(config,
+			container.IncusDeleteProtectionConfigKey+"=true",
+			DeleteProtectionConfigKey+"=true")
 	}
 	if opts.WorkspacePath != "" {
-		args = append(args, "-c", WorkspaceConfigKey+"="+opts.WorkspacePath)
+		config = append(config, WorkspaceConfigKey+"="+opts.WorkspacePath)
 	}
 	if kv := MountSourcesInitConfig(opts.MountConfig); kv != "" {
-		args = append(args, "-c", kv)
+		config = append(config, kv)
 	}
-	return args
+	return config
 }
 
 // createAndStartContainer creates a fresh container (init), mounts the
@@ -698,7 +693,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	} else {
 		opts.Logger("Docker support disabled; applying kernel-surface hardening...")
 	}
-	initArgs := append(containerInitArgs(image, result.ContainerName, opts), container.InitConfigArgs(policy)...)
+	initArgs := container.InitArgs(image, result.ContainerName, opts.StoragePool, false, containerInitConfig(opts), policy)
 	var limitOpts limits.ApplyOptions
 	if opts.LimitsConfig.HasAny() {
 		limitOpts = LimitsApplyOptions(result.ContainerName, opts.IncusProject, opts.LimitsConfig)
@@ -1065,19 +1060,19 @@ func dockerUnavailable(result *SetupResult, opts SetupOptions) bool {
 	return !hardeningPolicyFrom(&opts).DockerEnabled()
 }
 
-// remapContainerUser remaps the container's `code` user to a non-default
+// RemapContainerUser remaps the container's `code` user to a non-default
 // [incus] code_uid (groupmod+usermod), then best-effort chowns its home.
 // usermod's home-ownership walk may exit non-zero against a read-only mount
 // even though the passwd change committed, so the UID is re-probed before
-// treating the failure as fatal. Extracted verbatim from Setup (§6.5).
-func remapContainerUser(result *SetupResult, opts SetupOptions) error {
-	opts.Logger(fmt.Sprintf("Remapping user %s from UID 1000 to %d...", container.CodeUser, container.CodeUID))
+// treating the failure as fatal.
+func RemapContainerUser(mgr container.ContainerExecution, logger func(string)) error {
+	logger(fmt.Sprintf("Remapping user %s from UID 1000 to %d...", container.CodeUser, container.CodeUID))
 	remapCmd := fmt.Sprintf(
 		"groupmod -g %d %s && usermod -u %d -g %d %s",
 		container.CodeUID, container.CodeUser,
 		container.CodeUID, container.CodeUID, container.CodeUser,
 	)
-	if _, err := result.Manager.ExecCommand(remapCmd, container.ExecCommandOptions{Capture: true}); err != nil {
+	if _, err := mgr.ExecCommand(remapCmd, container.ExecCommandOptions{Capture: true}); err != nil {
 		// usermod -u, even without -m, walks the home directory chowning
 		// files it finds owned by the old UID — that walk hits any
 		// read-only mount already living under /home/<code> (protected
@@ -1088,22 +1083,22 @@ func remapContainerUser(result *SetupResult, opts SetupOptions) error {
 		// UID before treating this as fatal. groupmod ran first in the
 		// chain and usermod commits uid+gid in the same passwd write, so
 		// a confirmed UID implies the full remap landed.
-		actualUID, _, probeErr := probeCodeUser(result.Manager, container.CodeUser)
+		actualUID, _, probeErr := probeCodeUser(mgr, container.CodeUser)
 		if probeErr != nil || actualUID != container.CodeUID {
 			return fmt.Errorf("failed to remap user %s to UID %d: %w", container.CodeUser, container.CodeUID, err)
 		}
-		opts.Logger(fmt.Sprintf("Warning: UID/GID remap for %s succeeded but usermod's home-directory ownership walk hit an unwritable path: %v", container.CodeUser, err))
+		logger(fmt.Sprintf("Warning: UID/GID remap for %s succeeded but usermod's home-directory ownership walk hit an unwritable path: %v", container.CodeUser, err))
 	}
 	// The home-ownership sweep is best-effort, separately from the remap
-	// itself (mirrors the coi run path, #534): a read-only mount under
-	// /home/<code> makes chown -R exit non-zero after fixing everything it
-	// could, which must not abort setup. Keeping it OUT of the fatal &&
-	// chain also means it still runs when usermod exited non-zero above —
-	// fused, the chain would skip it and leave writable home files owned
-	// by the old UID (the code user unable to write its own dotfiles).
+	// itself: a read-only mount under /home/<code> makes chown -R exit
+	// non-zero after fixing everything it could, which must not abort the
+	// launch. Keeping it OUT of the fatal && chain also means it still runs
+	// when usermod exited non-zero above — fused, the chain would skip it
+	// and leave writable home files owned by the old UID (the code user
+	// unable to write its own dotfiles).
 	chownCmd := fmt.Sprintf("chown -R %s:%s /home/%s", container.CodeUser, container.CodeUser, container.CodeUser)
-	if _, err := result.Manager.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
-		opts.Logger(fmt.Sprintf("Warning: could not chown all of /home/%s after UID remap (a read-only mount under it is expected to fail): %v", container.CodeUser, err))
+	if _, err := mgr.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
+		logger(fmt.Sprintf("Warning: could not chown all of /home/%s after UID remap (a read-only mount under it is expected to fail): %v", container.CodeUser, err))
 	}
 	return nil
 }
