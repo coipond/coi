@@ -186,7 +186,7 @@ Incus (a modern LXD fork) gives you system containers, which behave like lightwe
 | Network isolation | nftables (3 modes) | Basic | No |
 | Supply-chain protection | Git hooks / IDE configs read-only | No | No |
 | Audit logging | JSONL forensics | No | No |
-| Runs on Linux natively | Yes | microVM only on macOS/Windows | - |
+| Runs on Linux natively | Yes | Yes - microVM (Ubuntu 24.04+, KVM) | - |
 
 ## Getting Help
 
