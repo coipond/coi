@@ -296,8 +296,10 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
     """Wait until the container's startup reads are over: at least min_wait
     seconds, then until its cgroup has read under 5 MB a second for quiet_secs
     seconds in a row, up to max_wait seconds. A test that measures an I/O
-    threshold calls this first, so the tool loading at startup (Claude Code's
-    binary alone is ~400 MB) is not mistaken for the I/O under test."""
+    threshold calls wait_for_io_detection first, which watches the monitor's
+    own window; this watches the cgroup, so the tool loading at startup
+    (Claude Code's binary alone is ~400 MB) is not mistaken for the I/O
+    under test."""
     deadline = time.monotonic() + max_wait
     time.sleep(min_wait)
     quiet = 0
@@ -637,7 +639,9 @@ def wait_for_io_detection(container_name, threshold_mb, max_wait=90):
     monitor's baseline sample and closes at the first later poll whose read
     and write are both at or under threshold_mb (or 30 s after the baseline),
     and large read and write threats are suppressed while it is open, so a
-    test that measures an I/O threshold waits here before its I/O."""
+    test that measures an I/O threshold waits here before its I/O. The
+    monitor also treats a poll over its rate threshold as loud; the fixtures'
+    1000 MB/s rates are unreachable at these amounts and poll intervals."""
     deadline = time.monotonic() + max_wait
     while time.monotonic() < deadline:
         snapshots = [
