@@ -10,6 +10,7 @@ Tests that:
 import subprocess
 from pathlib import Path
 
+from support.helpers import write_trusted_coi_config
 from support.monitoring import (
     AUDIT_AGED_DAYS,
     AUDIT_FRESH_WINDOW_PAST_SEC,
@@ -20,7 +21,9 @@ from support.monitoring import (
 )
 
 # Monitoring on (the monitor daemon runs and holds the log's sidecar lock for the
-# session's life), automated responses off so the session stays up while clean runs.
+# session's life), automated responses off so the session stays up while clean
+# runs. Retention 0 here stops the daemon's own start-up prune from racing the aged
+# log this test writes; coi clean runs below with its own 30-day retention.
 CONFIG = """
 [network]
 mode = "open"
@@ -29,6 +32,7 @@ mode = "open"
 enabled = true
 auto_pause_on_high = false
 auto_kill_on_critical = false
+audit_log_retention_days = 0
 """
 
 SLOT = 1
@@ -63,6 +67,7 @@ def test_clean_keeps_live_audit_log(coi_binary, workspace_dir):
                 capture_output=True,
                 text=True,
                 timeout=120,
+                env=write_trusted_coi_config("[monitoring]\naudit_log_retention_days = 30\n"),
             )
             assert result.returncode == 0, (
                 f"coi clean --force should succeed. stderr: {result.stderr}"
