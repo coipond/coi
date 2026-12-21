@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/monitor"
 )
@@ -694,9 +695,198 @@ func TestPruneAuditLogs_LockedLogSkipped(t *testing.T) {
 	if err := a.WriteThreat(monitor.ThreatEvent{Timestamp: cleanFixedNow, Title: "after"}); err != nil {
 		t.Fatal(err)
 	}
-	data, _ = os.ReadFile(path)
-	if !strings.Contains(string(data), "after") {
-		t.Errorf("write to the held-open log did not land:\n%s", data)
+	paths, err := auditfile.Files(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		data, _ := os.ReadFile(p)
+		if strings.Contains(string(data), "after") {
+			return
+		}
+	}
+	t.Errorf("write to the held-open log did not land in %v", paths)
+}
+
+// coi clean deletes the day files whose whole day is older than the
+// retention and counts their entries; the day that is not fully aged stays.
+func TestPruneAuditLogs_DeletesAgedDayFiles(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aged := cleanFixedNow.Add(-31 * 24 * time.Hour).Format("2006-01-02")
+	agedDay := filepath.Join(audit, "coi-gone-1."+aged+".jsonl")
+	todayDay := filepath.Join(audit, "coi-gone-1."+cleanFixedNow.Format("2006-01-02")+".jsonl")
+	agedContent := `{"timestamp":"x","title":"a1"}` + "\n" + `{"timestamp":"x","title":"a2"}` + "\n"
+	for _, p := range []string{agedDay, todayDay} {
+		if err := os.WriteFile(p, []byte(agedContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("counted %d entries, want the 2 of the aged day file", n)
+	}
+	if _, err := os.Stat(agedDay); !os.IsNotExist(err) {
+		t.Errorf("the aged day file survived: %v", err)
+	}
+	if _, err := os.Stat(todayDay); err != nil {
+		t.Errorf("today's day file was deleted: %v", err)
+	}
+}
+
+// A day file whose log lock is held belongs to a live monitor: coi clean
+// leaves the whole log (days and legacy) for the daemon to bound.
+func TestPruneAuditLogs_LockedDaysSkipped(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(audit, "coi-held-1.jsonl")
+	agedDay := filepath.Join(audit, "coi-held-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := monitor.NewAuditLog(base) // stands in for the live daemon
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("counted %d entries from a locked log, want 0", n)
+	}
+	if _, err := os.Stat(agedDay); err != nil {
+		t.Errorf("the locked log's aged day file was deleted: %v", err)
+	}
+}
+
+// A dry run counts the aged day files without deleting them, and a dry run
+// with no sidecar yet counts without locking (taking it would create the
+// sidecar).
+func TestPruneAuditLogs_DryRunKeepsAgedDays(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agedDay := filepath.Join(audit, "coi-gone-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("dry run counted %d, want 1", n)
+	}
+	if _, err := os.Stat(agedDay); err != nil {
+		t.Errorf("the dry run deleted the aged day file: %v", err)
+	}
+	if _, err := os.Stat(monitor.AuditLockPath(filepath.Join(audit, "coi-gone-1.jsonl"))); !os.IsNotExist(err) {
+		t.Errorf("the dry run created a lock sidecar: %v", err)
+	}
+}
+
+// A legacy log a pre-lock writer may still be appending to (fresh mtime) is
+// left for a later pass, but the same container's aged day files - written
+// only by lock-taking writers - still go.
+func TestPruneAuditLogs_FreshLegacyAgedDaysGo(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(audit, "coi-mix-1.jsonl")
+	old := cleanFixedNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	if err := os.WriteFile(legacy, []byte(content), 0o644); err != nil { // fresh mtime
+		t.Fatal(err)
+	}
+	agedDay := filepath.Join(audit, "coi-mix-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("counted %d entries, want only the aged day's 1", n)
+	}
+	if _, err := os.Stat(agedDay); !os.IsNotExist(err) {
+		t.Errorf("the aged day file survived: %v", err)
+	}
+	data, _ := os.ReadFile(legacy)
+	if string(data) != content {
+		t.Errorf("the fresh legacy log was rewritten:\n%s", data)
+	}
+}
+
+// The legacy log and the day files of one container are one log: their
+// counts add up to a single total.
+func TestPruneAuditLogs_LegacyAndDaysOneCount(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(audit, "coi-gone-1.jsonl")
+	old := cleanFixedNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	if err := os.WriteFile(legacy, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(legacy, when, when); err != nil { // old enough to prune
+		t.Fatal(err)
+	}
+	agedDay := filepath.Join(audit, "coi-gone-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a1"}`+"\n"+`{"timestamp":"x","title":"a2"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("counted %d entries, want 3 (1 legacy + 2 day)", n)
+	}
+	data, _ := os.ReadFile(legacy)
+	if len(data) != 0 {
+		t.Errorf("the legacy entry survived:\n%s", data)
+	}
+	if _, err := os.Stat(agedDay); !os.IsNotExist(err) {
+		t.Errorf("the aged day file survived: %v", err)
 	}
 }
 
@@ -924,6 +1114,8 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 		// unlisted, supervisor lock held: skipped however quiet
 		"other-abc-4-nft.jsonl": 8 * 24 * time.Hour,
 		"other-abc-4.jsonl":     time.Hour,
+		// the held supervisor covers the container's aged day files too
+		"other-abc-4.2026-05-10.jsonl": 8 * 24 * time.Hour,
 		// read as the nft log of container "x", but it is the security log
 		// of container "x-nft", whose supervisor lock is held: skipped
 		"x-nft.jsonl": 8 * 24 * time.Hour,

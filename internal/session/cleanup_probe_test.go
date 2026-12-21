@@ -324,13 +324,15 @@ func (f *fakeProber) ExecScript(script string, opts container.ExecCommandOptions
 }
 
 // fakeIncusStatuses is a fake incus whose status reads (`incus list
-// --columns=ns`) answer from a scripted sequence: the Nth read gets line N of
-// the states file, and past the end the last line repeats. Every `incus exec`
-// answers probe. statusReads counts the scripted answers served.
+// --columns=ns`) answer from a scripted sequence: the first read answers the
+// existence check (`Manager.Exists`) with RUNNING and is not counted; the Nth
+// counted read gets line N of the states file, and past the end the last line
+// repeats. Every `incus exec` answers probe. statusReads counts the scripted
+// answers served.
 func fakeIncusStatuses(t *testing.T, name string, states []string, probe string) (logPath string) {
 	t.Helper()
 	logPath = fakeLimitsIncusCases(t, name, "", "RUNNING",
-		`  *"list "*"--columns=ns"*) n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/n"; s=$(sed -n "${n}p" "$d/states"); [ -n "$s" ] || s=$(tail -n 1 "$d/states"); echo "`+name+`,$s" ;;
+		`  *"list "*"--columns=ns"*) if [ ! -f "$d/exists" ]; then : > "$d/exists"; echo "`+name+`,RUNNING"; else n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/n"; s=$(sed -n "${n}p" "$d/states"); [ -n "$s" ] || s=$(tail -n 1 "$d/states"); echo "`+name+`,$s"; fi ;;
   *" exec "*) echo `+probe+` ;;
 `)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(logPath), "states"), []byte(strings.Join(states, "\n")+"\n"), 0o644); err != nil {
