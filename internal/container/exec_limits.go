@@ -33,15 +33,21 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 }
 
 // execTimeoutScript is the sh -c body timeoutWords runs the command under.
-// It keeps the command as its child so it can escalate the kill: on SIGTERM
-// it starts a detached timer (setsid, so the group SIGTERM cannot touch it)
-// that SIGKILLs the whole process group execTimeoutKillGrace later, and it
-// reaps the command to report its exit. A background job loses stdin, so the
-// wrapper parks stdin on fd 3 and hands it back. The escaped $ words expand
-// when the trap fires, not when it is set.
-var execTimeoutScript = `exec 3<&0; "$@" <&3 & c=$!; trap "setsid sh -c 'sleep ` +
+// It keeps the command as its child so it can escalate the kill: on the group
+// SIGTERM it reads its own process group from /proc and, when that group is
+// worth killing (pgid > 1), starts a detached timer (setsid, so the group
+// SIGTERM cannot touch it; stdio closed, so it holds none of the command's
+// descriptors; the pgid baked in as $1, so an orphan can only kill that
+// group) that SIGKILLs the whole group execTimeoutKillGrace later. The timer
+// is then stopped by pid: the pid exists before setsid runs, so the stop
+// cannot lose a race with setsid. A background job loses stdin, so the
+// wrapper parks stdin on fd 3, hands it to the command, and closes it there.
+// The waits carry 2>/dev/null so the shell's "Terminated" job report never
+// lands in the command's captured stderr. The escaped $ words expand when
+// the trap fires, not when it is set.
+var execTimeoutScript = `exec 3<&0; "$@" <&3 3<&- & c=$!; trap "t=; read -r _ _ _ _ pg _ < /proc/$$/stat; if [ \"\$pg\" ] && [ \$pg -gt 1 ] 2>/dev/null; then setsid sh -c 'sleep ` +
 	timeoutSeconds(execTimeoutKillGrace) +
-	`; read -r _ _ _ _ pg _ < /proc/\$PPID/stat; /bin/kill -KILL -\$pg' & t=\$!; wait \$c; rc=\$?; /bin/kill -KILL -\$t 2>/dev/null; exit \$rc" TERM; wait $c; exit $?`
+	`; /bin/kill -KILL -\$1 # coi-exec-timeout-timer' _ \$pg </dev/null >/dev/null 2>&1 & t=\$!; fi; wait \$c 2>/dev/null; rc=\$?; [ -n \"\$t\" ] && kill -KILL \$t 2>/dev/null; exit \$rc" TERM; wait $c 2>/dev/null; exit $?`
 
 // timeoutWords returns the in-container argv that bounds a command by d:
 // timeout(1) SIGTERMs the command's process group at d, and execTimeoutScript

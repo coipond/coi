@@ -70,6 +70,7 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
 
     # === Phase 2: the [exec] timeout stops the hung command ===
 
+    start = time.monotonic()
     result = subprocess.run(
         [
             coi_binary,
@@ -86,9 +87,15 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
         timeout=60,
         env=env,
     )
+    elapsed = time.monotonic() - start
 
     assert result.returncode == 124, (
         f"the timed-out exec should exit 124, got {result.returncode}. stderr: {result.stderr}"
+    )
+    # The card asks for "returns in about 1 s": an obedient command must not
+    # wait for the kill grace, so it returns well before timeout + grace.
+    assert elapsed < 2 + 5, (
+        f"the timed-out exec took {elapsed:.1f} s, want under the 2s timeout plus the 5s kill grace"
     )
     combined = result.stdout + result.stderr
     assert "[exec] timeout" in combined, f"coi should name the [exec] timeout. output: {combined}"
