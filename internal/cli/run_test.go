@@ -558,8 +558,7 @@ func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
 }
 
 func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
-	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
-  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
 `)
 	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
 	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {
