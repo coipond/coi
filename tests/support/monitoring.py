@@ -618,6 +618,44 @@ def network_snapshots(container_name):
     ]
 
 
+def io_snapshots(container_name):
+    """Per-poll read and write MB of each monitor snapshot in the audit log,
+    one line per snapshot (timestamp, total_read_mb, total_write_mb), the last
+    40 at most, for a failure message about an I/O threshold."""
+    lines = [
+        f"{s.get('timestamp')} {(s.get('filesystem') or {}).get('total_read_mb')} "
+        f"{(s.get('filesystem') or {}).get('total_write_mb')}"
+        for s in monitor_snapshots(container_name)
+    ]
+    header = "\n--- monitor I/O snapshots (timestamp total_read_mb total_write_mb) ---\n"
+    return header + "\n".join(lines[-40:])
+
+
+def wait_for_io_detection(container_name, threshold_mb, max_wait=90):
+    """Poll the audit log until the monitor's I/O start-up window has closed,
+    up to max_wait seconds, and return whether it did. The window opens on the
+    monitor's baseline sample and closes at the first later poll whose read
+    and write are both at or under threshold_mb (or 30 s after the baseline),
+    and large read and write threats are suppressed while it is open, so a
+    test that measures an I/O threshold waits here before its I/O."""
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        snapshots = [
+            s
+            for s in monitor_snapshots(container_name)
+            if (s.get("filesystem") or {}).get("available")
+        ]
+        for s in snapshots[1:]:
+            fs = s.get("filesystem") or {}
+            if (
+                fs.get("total_read_mb", 0) <= threshold_mb
+                and fs.get("total_write_mb", 0) <= threshold_mb
+            ):
+                return True
+        time.sleep(1)
+    return False
+
+
 def fill_tmp(container_name, name, size_mb):
     result = subprocess.run(
         [

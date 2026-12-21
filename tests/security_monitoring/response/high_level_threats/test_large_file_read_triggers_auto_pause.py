@@ -1,7 +1,6 @@
 """Test HIGH-level threats that trigger auto-pause."""
 
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -13,9 +12,11 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    io_snapshots,
     start_direct_read,
     wait_for_container_running,
     wait_for_frozen,
+    wait_for_io_detection,
 )
 
 
@@ -43,11 +44,10 @@ def test_large_file_read_triggers_auto_pause(
         proc.terminate()
         pytest.fail(f"Container {container_name} did not start")
 
-    # Wait for monitoring baseline to stabilize
-    time.sleep(10)
-
-    # Wait for monitoring to establish stable baseline
-    time.sleep(10)
+    assert wait_for_io_detection(container_name, 50), (
+        "Monitor I/O detection did not go live before the read (no quiet poll after the baseline)"
+        + io_snapshots(container_name)
+    )
 
     # Read the 200MB file directly with dd and O_DIRECT to bypass page cache.
     # Running dd directly (not via a python wrapper) matches the reliable pattern
@@ -74,6 +74,7 @@ def test_large_file_read_triggers_auto_pause(
         "Container should be auto-paused on HIGH threat (large file read)"
         + container_io_stat(container_name, test_workspace)
         + direct_read_output(dd_proc)
+        + io_snapshots(container_name)
     )
 
     # Verify HIGH threat in audit log

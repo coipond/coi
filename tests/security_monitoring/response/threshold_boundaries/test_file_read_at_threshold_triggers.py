@@ -1,7 +1,6 @@
 """Test detector behavior at threshold boundaries."""
 
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -12,9 +11,11 @@ from support.monitoring import (
     direct_read_output,
     get_container_name_from_workspace,
     get_threat_events,
+    io_snapshots,
     start_direct_read,
     wait_for_container_running,
     wait_for_frozen,
+    wait_for_io_detection,
 )
 
 
@@ -22,18 +23,18 @@ def test_file_read_at_threshold_triggers(
     test_workspace, enable_monitoring_low_thresholds, coi_binary
 ):
     """Test that reading above 50MB threshold triggers HIGH threat."""
-    # Create 75MB file (above 50MB threshold).
-    # Using 75MB instead of 55MB because at typical CI disk speeds (~60 MB/s),
-    # smaller files can be read in ~1 second and straddle two monitoring poll
-    # intervals, causing each per-poll delta to land below the 50MB threshold.
-    # 75MB ensures the first monitoring poll captures ≥50MB delta regardless
-    # of when the poll fires, while still being a "near threshold" test
-    # (vs the 100MB "well above threshold" test).
-    large_file = Path(test_workspace) / "data75mb.bin"
-    large_file.write_bytes(b"B" * (75 * 1024 * 1024))
+    # Create 120MB file (above 50MB threshold). A read of S MB at v MB/s puts
+    # at least min(S/2, v*T) MB into one poll of T s (a poll boundary can
+    # split the read at worst in half), so with the fixture's 2 s polls 120 MB
+    # exceeds 50 MB in one poll at any disk speed over 25 MB/s (CI:
+    # 56.8-174 MB/s). A 75 MB file can split into polls that each stay below
+    # the threshold, while 120 MB is still a "near threshold" test (vs the
+    # 250 MB "well above threshold" test).
+    large_file = Path(test_workspace) / "data120mb.bin"
+    large_file.write_bytes(b"B" * (120 * 1024 * 1024))
 
     # Capture stderr for debugging
-    stderr_file = Path("/tmp") / "coi-test-75mb-debug.log"
+    stderr_file = Path("/tmp") / "coi-test-120mb-debug.log"
     stderr_fd = open(stderr_file, "w")  # noqa: SIM115
 
     proc = subprocess.Popen(
@@ -57,15 +58,13 @@ def test_file_read_at_threshold_triggers(
         stderr_fd.close()
         pytest.fail(f"Container {container_name} did not start")
 
-    # Wait for monitoring baseline to stabilize
-    time.sleep(10)
+    assert wait_for_io_detection(container_name, 50), (
+        "Monitor I/O detection did not go live before the read (no quiet poll after the baseline)"
+        + io_snapshots(container_name)
+    )
 
-    # IMPORTANT: Wait for monitoring to establish stable baseline
-    # Container startup I/O can take 10-15 seconds to settle
-    time.sleep(10)
-
-    # Read the 75MB file using dd with direct I/O to bypass cache
-    dd_proc = start_direct_read(container_name, "/workspace/data75mb.bin")
+    # Read the 120MB file using dd with direct I/O to bypass cache
+    dd_proc = start_direct_read(container_name, "/workspace/data120mb.bin")
 
     paused = wait_for_frozen(container_name)
 
@@ -73,20 +72,21 @@ def test_file_read_at_threshold_triggers(
     proc.terminate()
     stderr_fd.close()
 
-    print("\n=== Coi 75MB Read Debug Log ===")
+    print("\n=== Coi 120MB Read Debug Log ===")
     if stderr_file.exists():
         print(stderr_file.read_text())
     print("=== End Debug Log ===\n")
 
     assert paused, (
-        "Container should be paused on 75MB read (above threshold)"
+        "Container should be paused on 120MB read (above threshold)"
         + container_io_stat(container_name, test_workspace)
         + direct_read_output(dd_proc)
+        + io_snapshots(container_name)
     )
 
     # Verify HIGH threat logged
     events = get_threat_events(container_name)
     high_fs = [e for e in events if e.get("level") == "high" and e.get("category") == "filesystem"]
-    assert len(high_fs) > 0, "75MB read should trigger HIGH filesystem threat"
+    assert len(high_fs) > 0, "120MB read should trigger HIGH filesystem threat"
 
     cleanup_container(container_name, coi_binary)
