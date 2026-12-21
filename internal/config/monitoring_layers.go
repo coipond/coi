@@ -1,7 +1,5 @@
 package config
 
-import "fmt"
-
 // monitoringLayer is one [monitoring] section a profile contributes: its own,
 // or one a profile it inherits contributed. A profile cannot be judged at read
 // time (inheritance changes the base it lands on), so ApplyProfile judges each
@@ -39,27 +37,8 @@ func (c *Config) mergeMonitoringLayers(p *ProfileConfig, skipFromConfig bool) {
 		}
 		m := *l.cfg
 		if l.untrusted {
-			sanitizeUntrustedMonitoring(&m, &c.Monitoring, untrustedSource{path: l.source, cfg: c})
+			sanitizeUntrustedProfileMonitoring(&m, &c.Monitoring, untrustedSource{path: l.source, cfg: c})
 		}
 		mergeMonitoring(&c.Monitoring, &m)
 	}
-}
-
-// ReapplyProfileMonitoring re-merges ONLY the [monitoring] section of the named
-// profile, after a workspace-config overlay, so an explicitly requested
-// profile ("hardened") keeps its monitoring against the project's own. The
-// copy of the config's [monitoring] a profile inheriting "default" carries is
-// left out: it predates the overlay and would erase a stricter project value.
-// Like the other Reapply functions it is idempotent: the merge overrides
-// fields, and a refusal is warned and recorded once.
-func (c *Config) ReapplyProfileMonitoring(name string) error {
-	profile, err := c.LookupProfile(name)
-	if err != nil {
-		return err
-	}
-	if profile == nil {
-		return fmt.Errorf("profile '%s' not found", name)
-	}
-	c.mergeMonitoringLayers(profile, true)
-	return nil
 }

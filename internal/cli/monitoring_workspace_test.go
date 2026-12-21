@@ -39,7 +39,7 @@ file_read_threshold_mb = 1000000.0
 enabled = false
 `
 
-func assertHardenedMonitoring(t *testing.T, cfg *config.Config) {
+func assertHardenedMonitoringKept(t *testing.T, cfg *config.Config) {
 	t.Helper()
 	m := cfg.Monitoring
 	if !config.BoolVal(m.Enabled) || !config.BoolVal(m.AutoPauseOnHigh) || !config.BoolVal(m.AutoKillOnCritical) || !config.BoolVal(m.NFT.Enabled) {
@@ -56,7 +56,7 @@ func assertHardenedMonitoring(t *testing.T, cfg *config.Config) {
 
 // An untrusted -w workspace config must not turn monitoring off for an
 // explicitly requested --profile when coi shell is started outside it.
-func TestResolveWorkspacePhase_ProfileMonitoringWinsOverWorkspace(t *testing.T) {
+func TestResolveWorkspacePhase_ProfileMonitoringWinsOverWorkspace_AllControls(t *testing.T) {
 	dir := writeWorkspaceMonitoring(t, weakeningMonitoringConfig)
 	a := &App{cfg: loadHardenedConfig(t), workspace: dir}
 	cmd := &cobra.Command{Use: "shell"}
@@ -67,20 +67,20 @@ func TestResolveWorkspacePhase_ProfileMonitoringWinsOverWorkspace(t *testing.T) 
 	if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{})); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	assertHardenedMonitoring(t, a.cfg)
+	assertHardenedMonitoringKept(t, a.cfg)
 	if len(a.cfg.UntrustedRefusals()) == 0 {
 		t.Error("no refusal recorded")
 	}
 }
 
 // The same when coi run is started outside the workspace.
-func TestOverlayWorkspaceConfig_ProfileMonitoringWinsOverWorkspace(t *testing.T) {
+func TestOverlayWorkspaceConfig_ProfileMonitoringWinsOverWorkspace_AllControls(t *testing.T) {
 	dir := writeWorkspaceMonitoring(t, weakeningMonitoringConfig)
 	a := &App{cfg: loadHardenedConfig(t), profile: "hardened"}
 	if err := a.overlayWorkspaceConfig(dir); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	assertHardenedMonitoring(t, a.cfg)
+	assertHardenedMonitoringKept(t, a.cfg)
 	if len(a.cfg.UntrustedRefusals()) == 0 {
 		t.Error("no refusal recorded")
 	}

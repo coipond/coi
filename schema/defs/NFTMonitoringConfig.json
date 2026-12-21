@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "nftables-based network monitoring settings. From a project config or project profile only values that make monitoring stricter apply, and lima_host is ignored",
+  "description": "nftables-based network monitoring settings. From a project config or a project profile, only values that tighten monitoring apply; a value weaker than the effective one is ignored, and lima_host is always ignored.",
   "properties": {
     "enabled": {
       "type": "boolean",

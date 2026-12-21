@@ -177,7 +177,7 @@ func TestApplyProfile_RefusalWarnedAndRecordedOnce(t *testing.T) {
 		if err := cfg.ApplyProfile("repo"); err != nil {
 			t.Fatal(err)
 		}
-		if err := cfg.ReapplyProfileMonitoring("repo"); err != nil {
+		if err := cfg.reapplyProfileMonitoring("repo"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -225,7 +225,7 @@ func TestReapplyProfileMonitoring(t *testing.T) {
 		// Merged without the sanitizer, as a loader that skipped it would.
 		weak := MonitoringConfig{Enabled: monB(false), AutoKillOnCritical: monB(false), NFT: NFTMonitoringConfig{Enabled: monB(false)}}
 		mergeMonitoring(&cfg.Monitoring, &weak)
-		if err := cfg.ReapplyProfileMonitoring("hardened"); err != nil {
+		if err := cfg.reapplyProfileMonitoring("hardened"); err != nil {
 			t.Fatal(err)
 		}
 		m := cfg.Monitoring
@@ -244,7 +244,7 @@ func TestReapplyProfileMonitoring(t *testing.T) {
 			t.Fatal(err)
 		}
 		overlay(t, cfg, "[monitoring]\nfile_read_threshold_mb = 5.0\n")
-		if err := cfg.ReapplyProfileMonitoring("default"); err != nil {
+		if err := cfg.reapplyProfileMonitoring("default"); err != nil {
 			t.Fatal(err)
 		}
 		if cfg.Monitoring.FileReadThresholdMB != 5 {
@@ -257,7 +257,7 @@ func TestReapplyProfileMonitoring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := cfg.ReapplyProfileMonitoring("nope"); err == nil {
+		if err := cfg.reapplyProfileMonitoring("nope"); err == nil {
 			t.Error("no error")
 		}
 	})

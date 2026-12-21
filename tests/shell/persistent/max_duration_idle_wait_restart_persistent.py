@@ -29,9 +29,13 @@ NOTICE = "max_duration reached - the container stops after"
 MESSAGE = "beforeidle"
 
 
-def _start(coi_binary, workspace_dir):
+def _start(coi_binary, workspace_dir, env):
     child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=300
+        coi_binary,
+        ["shell"],
+        cwd=workspace_dir,
+        env={**env, "COI_USE_DUMMY": "1"},
+        timeout=300,
     )
     wait_for_container_ready(child, timeout=90)
     wait_for_prompt(child, timeout=90)
@@ -48,9 +52,9 @@ def test_max_duration_waits_for_idle_input(coi_binary, cleanup_containers, works
     3. Stop typing: within stop_idle_wait (plus slack) coi restarts the
        session in the same container
     """
-    write_idle_wait_config(workspace_dir, f"{MAX_DURATION}s", "15s", persistent=True)
+    env = write_idle_wait_config(f"{MAX_DURATION}s", "15s", persistent=True)
     container_name = calculate_container_name(workspace_dir, 1)
-    child = _start(coi_binary, workspace_dir)
+    child = _start(coi_binary, workspace_dir, env)
     try:
         started = time.monotonic()
         with with_live_screen(child) as monitor:

@@ -528,6 +528,48 @@ func (c *Config) ReapplyProfileNetwork(name string) error {
 	return nil
 }
 
+// ReapplyProfileOverWorkspace re-merges the sections of an explicitly
+// requested profile that must keep winning over a workspace-config overlay:
+// [container], [network], [monitoring] and [limits.runtime].
+func (c *Config) ReapplyProfileOverWorkspace(name string) error {
+	if err := c.ReapplyProfileContainer(name); err != nil {
+		return err
+	}
+	if err := c.ReapplyProfileNetwork(name); err != nil {
+		return err
+	}
+	return c.reapplyProfileMonitoring(name)
+}
+
+// reapplyProfileMonitoring re-merges the monitoring and runtime-limit
+// sections of the named profile after a workspace-config overlay, so an
+// untrusted project config cannot turn off the monitoring or lengthen the
+// session limit of an explicitly requested profile. Like
+// ReapplyProfileNetwork it skips profiles whose sections are a copy of the
+// config ("default" and its children): the copy predates the overlay and
+// would erase a project's stricter values. Its [monitoring] is re-merged
+// layer by layer, as ApplyProfile merges it: the layers copied from the config
+// are skipped and each layer from a project profile may only tighten
+// monitoring (mergeMonitoringLayers). Profiles carry no [detection] section;
+// untrusted detection directories are dropped by the sanitizer.
+func (c *Config) reapplyProfileMonitoring(name string) error {
+	profile, err := c.LookupProfile(name)
+	if err != nil {
+		return err
+	}
+	if profile == nil {
+		return fmt.Errorf("profile '%s' not found", name)
+	}
+	c.mergeMonitoringLayers(profile, true)
+	if profile.networkFromConfig {
+		return nil
+	}
+	if profile.Limits != nil {
+		mergeLimits(&c.Limits, &LimitsConfig{Runtime: profile.Limits.Runtime})
+	}
+	return nil
+}
+
 // mergeContainerInto merges src into dst for the container-shape section.
 func mergeContainerInto(dst *ContainerConfig, src *ContainerConfig) {
 	if src == nil {

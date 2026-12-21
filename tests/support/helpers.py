@@ -2821,13 +2821,14 @@ def type_keys_until(child, container_name, until, interval=3):
 
 
 def write_idle_wait_config(
-    workspace_dir, max_duration, idle_wait, idle_max_wait="5m", persistent=False, restart=True
+    max_duration, idle_wait, idle_max_wait="5m", persistent=False, restart=True
 ):
-    """Write a workspace .coi/config.toml with a max_duration and the
-    stop_idle_wait settings."""
-    (Path(workspace_dir) / ".coi").mkdir(exist_ok=True)
+    """Write max_duration and the stop_idle_wait settings to a trusted
+    COI_CONFIG file and return the env that selects it. A project
+    .coi/config.toml cannot lengthen stop_idle_wait or stop_idle_max_wait:
+    the untrusted-config sanitizer drops it."""
     container = "[container]\npersistent = true\n" if persistent else ""
-    (Path(workspace_dir) / ".coi" / "config.toml").write_text(
+    return write_trusted_coi_config(
         f"""
 {container}
 [limits.runtime]

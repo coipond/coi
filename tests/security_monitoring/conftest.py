@@ -203,6 +203,11 @@ def enable_monitoring_low_thresholds():
 
     Uses file_read_threshold_mb=50 (default) so tests can verify threshold behavior.
 
+    poll_interval_sec = 2 (the shipped default): a read of S MB at v MB/s puts
+    at least min(S/2, v*T) MB into one poll of T s, so with 1 s polls a read
+    under 100 MB can split into two polls each below the 50 MB threshold at CI
+    disk speeds.
+
     IMPORTANT: Includes [network] mode = "open" to prevent false positive
     network threats in CI environment.
     """
@@ -219,7 +224,7 @@ mode = "open"
 enabled = true
 auto_pause_on_high = true
 auto_kill_on_critical = true
-poll_interval_sec = 1
+poll_interval_sec = 2
 file_read_threshold_mb = 50
 file_read_rate_mb_per_sec = 1000
 """

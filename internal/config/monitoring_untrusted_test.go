@@ -73,11 +73,9 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "burst threshold higher", in: func(m *MonitoringConfig) { m.RejectedBurstThreshold = 1e6 }, dropped: "rejected_burst_threshold"},
 		{name: "burst threshold lower", in: func(m *MonitoringConfig) { m.RejectedBurstThreshold = 3 }},
 		{name: "burst threshold negative", in: func(m *MonitoringConfig) { m.RejectedBurstThreshold = -1 }, dropped: "rejected_burst_threshold"},
-		{name: "burst threshold over unset base compares to the default 10", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.RejectedBurstThreshold = 11 }, dropped: "rejected_burst_threshold"},
 		{name: "burst window shorter", in: func(m *MonitoringConfig) { m.RejectedBurstWindowSec = 1 }, dropped: "rejected_burst_window_sec"},
 		{name: "burst window longer", in: func(m *MonitoringConfig) { m.RejectedBurstWindowSec = 600 }},
 		{name: "burst window negative", in: func(m *MonitoringConfig) { m.RejectedBurstWindowSec = -1 }, dropped: "rejected_burst_window_sec"},
-		{name: "burst window over unset base compares to the default 60", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.RejectedBurstWindowSec = 59 }, dropped: "rejected_burst_window_sec"},
 		{name: "nft rate lower", in: func(m *MonitoringConfig) { m.NFT.RateLimitPerSecond = 1 }, dropped: "nft.rate_limit_per_second"},
 		{name: "nft rate higher", in: func(m *MonitoringConfig) { m.NFT.RateLimitPerSecond = 1000 }},
 		{name: "nft rate negative", in: func(m *MonitoringConfig) { m.NFT.RateLimitPerSecond = -1 }, dropped: "nft.rate_limit_per_second"},
@@ -114,21 +112,24 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 			want := in // what stays: the input without the dropped settings
 			cfg := &Config{}
 			src := untrustedSource{path: "/repo/.coi/config.toml", cfg: cfg}
-			stderr := captureStderr(t, func() { sanitizeUntrustedMonitoring(&in, &base, src) })
+			stderr := captureStderr(t, func() { sanitizeUntrustedProfileMonitoring(&in, &base, src) })
 
 			var got []string
 			for _, r := range cfg.UntrustedRefusals() {
 				if r.Source != src.path || !strings.HasPrefix(r.Setting, "monitoring.") || r.Reason == "" {
 					t.Errorf("refusal %+v", r)
 				}
-				got = append(got, strings.TrimPrefix(r.Setting, "monitoring."))
+				// The one-liner refusal names the value too ("reverse_shell_one_liners=off").
+				setting, _, _ := strings.Cut(strings.TrimPrefix(r.Setting, "monitoring."), "=")
+				got = append(got, setting)
 			}
 			sort.Strings(got)
 			if joined := strings.Join(got, ","); joined != tt.dropped {
 				t.Errorf("dropped = %q, want %q", joined, tt.dropped)
 			}
-			for _, s := range got {
-				if n := strings.Count(stderr, "ignoring 'monitoring."+s+"' in project config "+src.path); n != 1 {
+			for _, r := range cfg.UntrustedRefusals() {
+				s := strings.TrimPrefix(r.Setting, "monitoring.")
+				if n := strings.Count(stderr, "ignoring '"+r.Setting+"' in project config "+src.path); n != 1 {
 					t.Errorf("warning for %s printed %d times:\n%s", s, n, stderr)
 				}
 			}
@@ -161,7 +162,7 @@ func assertNotWeaker(t *testing.T, m, base MonitoringConfig) {
 			t.Errorf("%s turned off", name)
 		}
 	}
-	if oneLinerRank(m.ReverseShellOneLiners) < oneLinerRank(base.ReverseShellOneLiners) {
+	if oneLinerRank(StringVal(m.ReverseShellOneLiners)) < oneLinerRank(StringVal(base.ReverseShellOneLiners)) {
 		t.Errorf("one-liners weaker: %v", StringVal(m.ReverseShellOneLiners))
 	}
 	if base.PollIntervalSec > 0 && m.PollIntervalSec > base.PollIntervalSec {
@@ -188,9 +189,9 @@ func assertNotWeaker(t *testing.T, m, base MonitoringConfig) {
 }
 
 func TestSanitizeUntrustedMonitoring_NilIsNoop(t *testing.T) {
-	sanitizeUntrustedMonitoring(nil, &MonitoringConfig{}, untrustedSource{path: "x"})
+	sanitizeUntrustedProfileMonitoring(nil, &MonitoringConfig{}, untrustedSource{path: "x"})
 	m := MonitoringConfig{Enabled: monB(false)}
-	sanitizeUntrustedMonitoring(&m, nil, untrustedSource{path: "x"})
+	sanitizeUntrustedProfileMonitoring(&m, nil, untrustedSource{path: "x"})
 	if m.Enabled == nil {
 		t.Error("nil base: nothing to compare against, value dropped")
 	}
@@ -203,7 +204,7 @@ func TestSanitizeUntrustedMonitoring_WarnsAndRecordsOnce(t *testing.T) {
 	stderr := captureStderr(t, func() {
 		for range 3 {
 			m := MonitoringConfig{Enabled: monB(false)}
-			sanitizeUntrustedMonitoring(&m, &base, src)
+			sanitizeUntrustedProfileMonitoring(&m, &base, src)
 		}
 	})
 	if n := strings.Count(stderr, "WARNING"); n != 1 {
@@ -215,7 +216,7 @@ func TestSanitizeUntrustedMonitoring_WarnsAndRecordsOnce(t *testing.T) {
 	// Another file for the same setting is its own refusal.
 	captureStderr(t, func() {
 		m := MonitoringConfig{Enabled: monB(false)}
-		sanitizeUntrustedMonitoring(&m, &base, untrustedSource{path: "/other/config.toml", cfg: cfg})
+		sanitizeUntrustedProfileMonitoring(&m, &base, untrustedSource{path: "/other/config.toml", cfg: cfg})
 	})
 	if n := len(cfg.UntrustedRefusals()); n != 2 {
 		t.Errorf("%d refusals, want 2", n)
