@@ -10,11 +10,17 @@ import (
 	"time"
 )
 
-// execTimeoutKillGrace is how long the in-container timeout(1) word gets to
-// escalate SIGTERM to SIGKILL (-k) before coi kills the local incus client.
-// Killing the client sooner would make incusd SIGKILL only timeout(1) and
-// orphan its child.
+// execTimeoutKillGrace is how long the in-container timeout(1) gets to
+// escalate SIGTERM to SIGKILL (its -k) after the deadline. The local incus
+// client must outlive that escalation: killing the client first makes incusd
+// SIGKILL only timeout(1) and orphan its child.
 const execTimeoutKillGrace = 5 * time.Second
+
+// execClientKillMargin is the extra time the local incus client gets past
+// the kill grace before Go kills it (WaitDelay): the window in which the
+// in-container KILL lands and the client exits on its own with the
+// command's status.
+const execClientKillMargin = 5 * time.Second
 
 // execTimeoutContext bounds one exec by its [exec] timeout. Tests replace it
 // to expire the limit on a signal from the fake instead of on the wall clock,
@@ -24,18 +30,25 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 }
 
 // timeoutWords returns the in-container timeout(1) argv that bounds a command
-// by d: it signals the command's process group at d and SIGKILLs it 5 s later,
-// so the whole tree dies even if the coi client is gone.
+// by d: it signals the command's process group at d and SIGKILLs it
+// execTimeoutKillGrace later, so the whole tree dies even if the coi client
+// is gone.
 func timeoutWords(d time.Duration) []string {
-	return []string{"timeout", "-k", "5s", strconv.FormatFloat(d.Seconds(), 'f', -1, 64) + "s"}
+	return []string{"timeout", "-k", timeoutSeconds(execTimeoutKillGrace), timeoutSeconds(d)}
+}
+
+// timeoutSeconds formats d the way timeout(1) parses an interval: a whole or
+// fractional number of seconds ("5s", "0.1s").
+func timeoutSeconds(d time.Duration) string {
+	return strconv.FormatFloat(d.Seconds(), 'f', -1, 64) + "s"
 }
 
 // runExecLimited runs the incus exec argv with in as stdin and stdout and
 // stderr as the output writers. When timeout > 0 it bounds the run: on expiry
 // the local incus client gets SIGTERM (the in-container timeout(1) word stops
-// the command) and is killed only after the kill grace, so the client lives
-// long enough to report the command's exit. timedOut reports that the
-// deadline fired.
+// the command) and is killed only execClientKillMargin after the kill grace,
+// so the client lives long enough to report the command's exit. timedOut
+// reports that the deadline fired.
 func runExecLimited(in io.Reader, stdout, stderr io.Writer, timeout time.Duration, args ...string) (bool, error) {
 	cmdArgs := buildIncusCommand(args...)
 	ctx := context.Background()
@@ -55,7 +68,7 @@ func runExecLimited(in io.Reader, stdout, stderr io.Writer, timeout time.Duratio
 			timedOutFlag.Store(true)
 			return cmd.Process.Signal(syscall.SIGTERM)
 		}
-		cmd.WaitDelay = execTimeoutKillGrace + 5*time.Second
+		cmd.WaitDelay = execTimeoutKillGrace + execClientKillMargin
 	}
 
 	err := runIncus(cmd)
