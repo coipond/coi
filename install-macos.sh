@@ -316,7 +316,7 @@ Options:
 Environment:
   COI_VM_NAME      Lima instance name                 (default: coi)
   COI_VM_CPUS      vCPUs                              (default: half the Mac's, 2..8)
-  COI_VM_MEMORY    memory in GiB                      (default: half the Mac's, 4..16)
+  COI_VM_MEMORY    memory in GiB                      (default: a quarter of the Mac's, 4..16)
   COI_VM_DISK      disk in GiB                        (default: 60)
   COI_VM_SHARE     the Mac folder the VM can see, read-write, at the same
                    path; projects must be under it    (default: your home folder)
