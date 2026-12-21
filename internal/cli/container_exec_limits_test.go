@@ -189,3 +189,119 @@ func TestContainerExecCaptureRawTruncationNote(t *testing.T) {
 		t.Errorf("stderr lacks the truncation note:\n%s", out)
 	}
 }
+
+// The note must also reach stderr when the truncated command itself fails:
+// the exit-code path must not skip it.
+func TestContainerExecCaptureRawTruncationNoteWithFailingCommand(t *testing.T) {
+	setupProfilesHome(t, nil, "[exec]\nmax_output = 10\n")
+	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'; exit 3`)
+
+	var err error
+	out := captureOutput(t, &os.Stderr, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--format", "raw", "--", "sh", "-c", "x")
+	})
+	var ece *ExitCodeError
+	if !errors.As(err, &ece) || ece.Code != 3 {
+		t.Fatalf("exec --capture --format raw = %v, want exit code 3", err)
+	}
+	if !strings.Contains(out, "coi: stdout truncated to 10 of 26 bytes ([exec] max_output)") {
+		t.Errorf("stderr lacks the truncation note for the failing command:\n%s", out)
+	}
+}
+
+// A stream that exactly fills the budget is kept whole, not truncated.
+func TestContainerExecCaptureJSONExactBudgetNotTruncated(t *testing.T) {
+	setupProfilesHome(t, nil, "[exec]\nmax_output = 26\n")
+	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'`)
+
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--", "sh", "-c", "x")
+	})
+	if err != nil {
+		t.Fatalf("exec --capture: %v", err)
+	}
+	var got map[string]any
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("output %q is not JSON: %v", out, jerr)
+	}
+	if got["stdout"] != "abcdefghijklmnopqrstuvwxyz" {
+		t.Errorf("stdout = %v, want the whole 26 bytes", got["stdout"])
+	}
+	if got["stdout_truncated"] != false || got["stdout_total_bytes"] != float64(26) {
+		t.Errorf("a full-budget stream reported truncation: %v", got)
+	}
+}
+
+// max_output cuts stderr as well as stdout, and the json says so.
+func TestContainerExecCaptureJSONTruncatesStderr(t *testing.T) {
+	setupProfilesHome(t, nil, "[exec]\nmax_output = 10\n")
+	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz' >&2; exit 3`)
+
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--", "sh", "-c", "x")
+	})
+	if err != nil {
+		t.Fatalf("exec --capture: %v", err)
+	}
+	var got map[string]any
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("output %q is not JSON: %v", out, jerr)
+	}
+	if got["stderr"] != "abcde\n[... 16 bytes omitted ...]\nvwxyz" {
+		t.Errorf("stderr = %v, want the head, the marker, and the tail", got["stderr"])
+	}
+	if got["stderr_truncated"] != true || got["stderr_total_bytes"] != float64(26) {
+		t.Errorf("truncated stderr reported: %v", got)
+	}
+	if got["exit_code"] != float64(3) {
+		t.Errorf("exit_code = %v, want 3", got["exit_code"])
+	}
+}
+
+// A command that finishes before the deadline keeps its exit code, and the
+// json says it did not time out.
+func TestContainerExecCaptureJSONEarlyExitWithTimeout(t *testing.T) {
+	setupProfilesHome(t, nil, "[exec]\ntimeout = \"5s\"\n")
+	fakeExecIncus(t, `printf out; printf err >&2; exit 3`)
+
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--", "sh", "-c", "x")
+	})
+	if err != nil {
+		t.Fatalf("exec --capture: %v", err)
+	}
+	var got map[string]any
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("output %q is not JSON: %v", out, jerr)
+	}
+	if got["timed_out"] != false {
+		t.Errorf("timed_out = %v, want false", got["timed_out"])
+	}
+	if got["exit_code"] != float64(3) {
+		t.Errorf("exit_code = %v, want 3", got["exit_code"])
+	}
+	if got["stdout"] != "out" || got["stderr"] != "err" {
+		t.Errorf("capture = %v / %v, want out / err", got["stdout"], got["stderr"])
+	}
+}
+
+// raw mode stays quiet when nothing was cut: the note is about truncation,
+// not about max_output being set.
+func TestContainerExecCaptureRawNoNoteWithoutTruncation(t *testing.T) {
+	setupProfilesHome(t, nil, "[exec]\nmax_output = 100\n")
+	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'`)
+
+	var err error
+	out := captureOutput(t, &os.Stderr, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--capture", "--format", "raw", "--", "sh", "-c", "x")
+	})
+	if err != nil {
+		t.Fatalf("exec --capture --format raw: %v", err)
+	}
+	if strings.Contains(out, "truncated") {
+		t.Errorf("stderr carries a truncation note for a stream that fits:\n%s", out)
+	}
+}

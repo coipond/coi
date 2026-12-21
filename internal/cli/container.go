@@ -435,15 +435,17 @@ keeps per stream.`,
 			// Handle raw format - output stdout and exit with proper code
 			if format == "raw" {
 				fmt.Print(captureResult.Stdout) // No newline, preserve exact output
+				// The truncation note goes out before the exit-code handling:
+				// a truncated command that also fails must still say so.
+				if execCfg.MaxOutput > 0 && captureResult.StdoutTotal > int64(execCfg.MaxOutput) {
+					fmt.Fprintf(os.Stderr, "coi: stdout truncated to %d of %d bytes ([exec] max_output)\n",
+						execCfg.MaxOutput, captureResult.StdoutTotal)
+				}
 				if err != nil {
 					if errors.Is(err, container.ErrExecTimedOut) {
 						return &ExitCodeError{Code: ExitExecTimeout, Message: "Command stopped: [exec] timeout reached"}
 					}
 					return &ExitCodeError{Code: captureExitCode(err)}
-				}
-				if execCfg.MaxOutput > 0 && captureResult.StdoutTotal > int64(execCfg.MaxOutput) {
-					fmt.Fprintf(os.Stderr, "coi: stdout truncated to %d of %d bytes ([exec] max_output)\n",
-						execCfg.MaxOutput, captureResult.StdoutTotal)
 				}
 				return nil
 			}

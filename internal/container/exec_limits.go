@@ -10,10 +10,13 @@ import (
 	"time"
 )
 
-// execTimeoutKillGrace is how long the in-container timeout(1) gets to
-// escalate SIGTERM to SIGKILL (its -k) after the deadline. The local incus
-// client must outlive that escalation: killing the client first makes incusd
-// SIGKILL only timeout(1) and orphan its child.
+// execTimeoutKillGrace is how long the command's process group gets to die
+// from SIGTERM before the in-container wrapper SIGKILLs the whole group.
+// The escalation runs in the container, not in timeout(1) -k: the coi image
+// ships uutils timeout, whose -k SIGKILLs only its direct child and would
+// leave a tree that ignores SIGTERM running. The local incus client must
+// outlive the escalation: killing the client first makes incusd SIGKILL only
+// the wrapper and orphan the command's tree.
 const execTimeoutKillGrace = 5 * time.Second
 
 // execClientKillMargin is the extra time the local incus client gets past
@@ -29,12 +32,23 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 	return context.WithTimeout(context.Background(), d)
 }
 
-// timeoutWords returns the in-container timeout(1) argv that bounds a command
-// by d: it signals the command's process group at d and SIGKILLs it
-// execTimeoutKillGrace later, so the whole tree dies even if the coi client
-// is gone.
+// execTimeoutWrapper is the sh -c body timeoutWords runs the command under.
+// It keeps the command as its child so it can escalate the kill: on SIGTERM
+// it starts a detached timer (setsid, so the group SIGTERM cannot touch it)
+// that SIGKILLs the whole process group execTimeoutKillGrace later, and it
+// reaps the command to report its exit. A background job loses stdin, so the
+// wrapper parks stdin on fd 3 and hands it back. The escaped $ words expand
+// when the trap fires, not when it is set.
+var execTimeoutWrapper = `exec 3<&0; "$@" <&3 & c=$!; trap "setsid sh -c 'sleep ` +
+	timeoutSeconds(execTimeoutKillGrace) +
+	`; read -r _ _ _ _ pg _ < /proc/\$PPID/stat; /bin/kill -KILL -\$pg' & t=\$!; wait \$c; rc=\$?; /bin/kill -KILL -\$t 2>/dev/null; exit \$rc" TERM; wait $c; exit $?`
+
+// timeoutWords returns the in-container argv that bounds a command by d:
+// timeout(1) SIGTERMs the command's process group at d, and execTimeoutWrapper
+// escalates to a whole-group SIGKILL execTimeoutKillGrace later while the tree
+// is still alive, so the whole tree dies even if the coi client is gone.
 func timeoutWords(d time.Duration) []string {
-	return []string{"timeout", "-k", timeoutSeconds(execTimeoutKillGrace), timeoutSeconds(d)}
+	return []string{"timeout", timeoutSeconds(d), "sh", "-c", execTimeoutWrapper, "sh"}
 }
 
 // timeoutSeconds formats d the way timeout(1) parses an interval: a whole or

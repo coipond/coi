@@ -66,7 +66,7 @@ func TestHeadTail(t *testing.T) {
 }
 
 func TestExecArgsCaptureResult_MaxOutput(t *testing.T) {
-	fakeIncusScript(t, `yes | head -c 100000`)
+	fakeIncusScript(t, `yes | head -c 100000; yes | head -c 2000 >&2`)
 
 	capture, err := NewManager("c1").ExecArgsCaptureResult([]string{"sh", "-c", "x"}, ExecCommandOptions{MaxOutput: 1000})
 	if err != nil {
@@ -75,8 +75,8 @@ func TestExecArgsCaptureResult_MaxOutput(t *testing.T) {
 	if capture.StdoutTotal != 100000 {
 		t.Errorf("StdoutTotal = %d, want 100000", capture.StdoutTotal)
 	}
-	if capture.StderrTotal != 0 {
-		t.Errorf("StderrTotal = %d, want 0", capture.StderrTotal)
+	if capture.StderrTotal != 2000 {
+		t.Errorf("StderrTotal = %d, want 2000", capture.StderrTotal)
 	}
 	if !strings.HasPrefix(capture.Stdout, "y\ny\n") || !strings.HasSuffix(capture.Stdout, "y\n") {
 		t.Errorf("Stdout does not hold head and tail: %q...", capture.Stdout[:20])
@@ -86,6 +86,12 @@ func TestExecArgsCaptureResult_MaxOutput(t *testing.T) {
 	}
 	if n := len(capture.Stdout); n < 1000 || n > 1100 {
 		t.Errorf("len(Stdout) = %d, want the 1000 kept bytes plus the marker", n)
+	}
+	if !strings.Contains(capture.Stderr, "bytes omitted") {
+		t.Errorf("Stderr lacks the omission marker: %q", capture.Stderr)
+	}
+	if n := len(capture.Stderr); n < 1000 || n > 1100 {
+		t.Errorf("len(Stderr) = %d, want the 1000 kept bytes plus the marker", n)
 	}
 }
 
@@ -157,8 +163,29 @@ func TestExecArgsCaptureResult_Timeout(t *testing.T) {
 		t.Errorf("the incus client got %v, want SIGTERM (TERM report: %q)", err, term)
 	}
 	calls := incusCalls(t, log)
-	if len(calls) != 1 || !strings.Contains(calls[0], "-- timeout -k 5s 30s sh -c x") {
+	if len(calls) != 1 || !strings.Contains(calls[0], "-- timeout 30s sh -c exec 3<&0") ||
+		!strings.Contains(calls[0], "sleep 5s") ||
+		!strings.HasSuffix(calls[0], "exit $? sh sh -c x") {
 		t.Errorf("incus calls = %q, want the timeout words before the command", calls)
+	}
+}
+
+// A command that finishes before the deadline keeps its own status: neither
+// the timeout seam nor the limited path may turn a normal exit into
+// ErrExecTimedOut, and the error must carry the command's exit code.
+func TestExecArgsCaptureResult_EarlyExitWithTimeout(t *testing.T) {
+	fakeIncusScript(t, "printf out; printf err >&2; exit 3")
+
+	capture, err := NewManager("c1").ExecArgsCaptureResult([]string{"sh", "-c", "x"}, ExecCommandOptions{Timeout: 30 * time.Second})
+	if errors.Is(err, ErrExecTimedOut) {
+		t.Fatalf("an early exit reported ErrExecTimedOut: %v", err)
+	}
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode != 3 {
+		t.Fatalf("err = %v, want an ExitError with code 3", err)
+	}
+	if capture.Stdout != "out" || capture.Stderr != "err" {
+		t.Errorf("capture = %q / %q, want out / err", capture.Stdout, capture.Stderr)
 	}
 }
 
@@ -168,8 +195,8 @@ func TestExecArgs_Timeout(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		{"no env", nil, "-- timeout -k 5s 30s sh -c x"},
-		{"env", map[string]string{"A": "b"}, `exec "$@" sh timeout -k 5s 30s sh -c x`},
+		{"no env", nil, "-- timeout 30s sh -c exec 3<&0"},
+		{"env", map[string]string{"A": "b"}, `exec "$@" sh timeout 30s sh -c exec 3<&0`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -187,7 +214,9 @@ func TestExecArgs_Timeout(t *testing.T) {
 				t.Errorf("the incus client got %v, want SIGTERM (TERM report: %q)", err, term)
 			}
 			calls := incusCalls(t, log)
-			if len(calls) != 1 || !strings.Contains(calls[0], tt.want) {
+			if len(calls) != 1 || !strings.Contains(calls[0], tt.want) ||
+				!strings.Contains(calls[0], "sleep 5s") ||
+				!strings.HasSuffix(calls[0], "exit $? sh sh -c x") {
 				t.Errorf("incus calls = %q, want %q", calls, tt.want)
 			}
 		})
