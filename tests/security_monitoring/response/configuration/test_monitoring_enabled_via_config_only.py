@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from support.monitoring import (
-    audit_log_path,
+    audit_log_files,
     cleanup_container,
     container_absent,
     get_container_name_from_workspace,
@@ -116,10 +116,10 @@ mode = "restricted"
             for i, event in enumerate(events):
                 print(f"Event {i}: {event}")
             # Check if audit log exists
-            log_path = audit_log_path(container_name)
-            print(f"Audit log exists: {log_path.exists()}")
-            if log_path.exists():
-                print(f"Audit log size: {log_path.stat().st_size} bytes")
+            log_files = audit_log_files(container_name)
+            print(f"Audit log exists: {bool(log_files)}")
+            if log_files:
+                print(f"Audit log size: {sum(p.stat().st_size for p in log_files)} bytes")
             print("=== END DEBUG ===\n")
 
         assert len(critical) > 0, "Expected CRITICAL threat when config enables monitoring"
