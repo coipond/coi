@@ -184,7 +184,7 @@ Incus (a modern LXD fork) gives you system containers, which behave like lightwe
 | Real-time threat detection | Kernel-level (nftables), opt-in | No | No |
 | Reverse-shell / exfil response | Auto-kill / auto-pause, opt-in | No | No |
 | Network isolation | nftables (3 modes) | Default-deny policy (3 presets) | No |
-| Supply-chain protection | Git hooks / IDE configs read-only | Clone mode: host repo read-only | No |
+| Supply-chain protection | Git hooks / IDE configs read-only | Clone mode: host repo read-only, opt-in | No |
 | Audit logging | JSONL forensics | Network policy log (sbx policy log) | No |
 | Runs on Linux natively | Yes | Yes - microVM (Ubuntu 24.04+, KVM) | - |
 
