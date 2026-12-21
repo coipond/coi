@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,6 +152,45 @@ func TestRunInlineBuild_CoiDefaultCompressionApplied(t *testing.T) {
 	}
 	if opts.Force {
 		t.Error("force = true, want false")
+	}
+}
+
+// The coi-default auto-build builds on the configured storage pool and
+// records the configured base once the build succeeds.
+func TestRunInlineBuild_CoiDefaultUsesPoolAndRecordsBase(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", "  *\"storage list\"*) echo '[{\"name\":\"default\"},{\"name\":\"fast\"}]' ;;\n")
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nstorage_pool = \"fast\"\n[container.build]\nbase = \"images:mybase\"\n", nil)
+
+	var got *image.BuildOptions
+	orig := buildImage
+	buildImage = func(o image.BuildOptions) *image.BuildResult {
+		got = &o
+		return &image.BuildResult{}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	stubPruneUbuntuCache(t)
+
+	if err := runInlineBuild(cfg, "", image.CoiAlias); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		t.Fatal("no build ran")
+	}
+	if got.StoragePool != "fast" {
+		t.Errorf("storage pool = %q, want fast", got.StoragePool)
+	}
+
+	data, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".coi", "image-meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]image.BuildMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if base := meta[image.CoiAlias].BaseImage; base != "images:mybase" {
+		t.Errorf("recorded base = %q, want images:mybase", base)
 	}
 }
 
