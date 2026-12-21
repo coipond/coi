@@ -166,9 +166,11 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Clean stopped containers
+	var olderThan time.Duration
 	if cleanStoppedStep {
 		retention := a.cleanRetention(cmd)
-		olderThan, err := retention.StoppedOlderThanDuration()
+		var err error
+		olderThan, err = retention.StoppedOlderThanDuration()
 		if err != nil {
 			return &config.ConfigError{Err: err}
 		}
@@ -205,6 +207,14 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 			existing := make(map[string]bool, len(names))
 			for _, name := range names {
 				existing[name] = true
+			}
+			if cleanDryRun {
+				// The stopped step deletes these in a real run, so their
+				// locks are stale there: the dry-run count must match.
+				gone, _, _ := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
+				for _, name := range gone {
+					delete(existing, name)
+				}
 			}
 			removed, err := pruneStaleLocks(existing, cleanDryRun)
 			if err != nil {
@@ -579,6 +589,11 @@ func lockOwnerExists(name string, existing map[string]bool) bool {
 // test (clean_test.go); nil in production.
 var pruneLocksSwapHook func(path string)
 
+// pruneLocksUnlinkHook runs just before a stale lock file is unlinked, while
+// pruneStaleLocks still holds its flock. A seam for the unlink-under-lock
+// test (clean_test.go); nil in production.
+var pruneLocksUnlinkHook func(path string)
+
 // pruneStaleLocks removes the per-container lock files of ~/.coi/locks
 // whose container is gone from every Incus project: launch locks
 // (<prefix><identity>.lock) and cleanup locks (<container>.cleanup.lock).
@@ -646,6 +661,9 @@ func pruneStaleLocks(existing map[string]bool, dryRun bool) (int, error) {
 		}
 		// Remove while holding the lock: releasing first would let a taker
 		// lock this inode just before it disappears.
+		if pruneLocksUnlinkHook != nil {
+			pruneLocksUnlinkHook(path)
+		}
 		err = os.Remove(path)
 		_ = f.Close()
 		if err != nil && !os.IsNotExist(err) {

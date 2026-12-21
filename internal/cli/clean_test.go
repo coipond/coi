@@ -1356,6 +1356,65 @@ func TestPruneStaleLocks_ReplacedFileKept(t *testing.T) {
 	}
 }
 
+// The unlink must happen while the flock is held: releasing first would let
+// a taker lock this inode just before it disappears.
+func TestPruneStaleLocks_UnlinkUnderLock(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(locks, "coi-gone-1.cleanup.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var releasedBeforeUnlink bool
+	pruneLocksUnlinkHook = func(p string) {
+		f, err := flock.TryLock(p)
+		if err == nil {
+			_ = f.Close()
+			releasedBeforeUnlink = true
+		}
+	}
+	t.Cleanup(func() { pruneLocksUnlinkHook = nil })
+
+	n, err := pruneStaleLocks(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("pruned %d, want 1", n)
+	}
+	if releasedBeforeUnlink {
+		t.Error("the lock file was unlinked after its flock was released: a taker could lock that inode just before it disappears")
+	}
+}
+
+// A dry run must not create a lock file that vanished since the listing. A
+// dangling symlink is the deterministic form: without the stat pre-check the
+// dry run's TryLock creates the target through O_CREATE.
+func TestPruneStaleLocksDryRunNoCreateThroughSymlink(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target.lock")
+	if err := os.Symlink(target, filepath.Join(locks, "coi-gone-1.cleanup.lock")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := pruneStaleLocks(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("dry run counted %d, want 0: the lock file is gone", n)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Errorf("the dry run created the lock file through the dangling symlink: %v", err)
+	}
+}
+
 func TestPruneStaleLocksDryRunKeepsFiles(t *testing.T) {
 	setupProfilesHome(t, nil, noSudoConfig)
 	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
@@ -1416,6 +1475,40 @@ func TestCleanCommand_PrunesStaleLocks(t *testing.T) {
 	}
 	if !strings.Contains(out, "Removed 2 stale lock file(s)") {
 		t.Errorf("output lacks the lock prune line:\n%s", out)
+	}
+	if !strings.Contains(out, "Cleaned 6 item(s)") {
+		t.Errorf("output lacks the cleaned total with the 2 lock files:\n%s", out)
+	}
+}
+
+// A dry run deletes no containers, so the locks of the stopped containers
+// the stopped step would delete must still count as stale: the dry-run
+// count must match what the real run removes.
+func TestCleanCommand_PrunesStaleLocksDryRunCountsStoppedStep(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if err := os.WriteFile(filepath.Join(locks, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Would remove 2 stale lock file(s)") {
+		t.Errorf("output lacks the lock line for the containers the stopped step would delete:\n%s", out)
+	}
+	for _, name := range []string{"coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
+			t.Errorf("the dry run removed %s: %v", name, err)
+		}
 	}
 }
 
