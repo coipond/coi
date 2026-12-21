@@ -437,15 +437,17 @@ func procInContainerCgroup(pid int, relCgroup string) bool {
 	return processBelongsToContainerCgroup(string(data), relCgroup)
 }
 
-// procReadCmdline reads /proc/<pid>/cmdline, replacing NUL delimiters with
-// spaces, and returns the result. Returns "" if the file is unreadable (process
-// may have already exited).
+// procReadCmdline reads /proc/<pid>/cmdline and returns its argv words joined
+// by spaces. Returns "" if the file is unreadable (process may have already
+// exited).
 func procReadCmdline(pid int) string {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil || len(data) == 0 {
 		return ""
 	}
-	return strings.TrimRight(strings.ReplaceAll(string(data), "\x00", " "), " ")
+	// splitCmdline keeps a last word's own trailing spaces; the monitor
+	// reports the joined line trimmed.
+	return strings.TrimRight(strings.Join(splitCmdline(data), " "), " ")
 }
 
 // procReadExe resolves the /proc/<pid>/exe symlink to the binary's full path.
