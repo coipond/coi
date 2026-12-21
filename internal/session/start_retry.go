@@ -43,14 +43,16 @@ var sweptContainerManager = func(name string) container.ContainerManager {
 
 // StartWithAddressRetry runs start(containerName) and, while it fails with a
 // network-device error, retries up to len(addressRetryDelays)+1 times,
-// logging every attempt. It holds the target's cleanup lock across the
-// attempts and waits, so a sweep from another start — which skips containers
-// whose cleanup lock is held — never saves and deletes this container between
-// attempts, and a concurrent Cleanup of the same container waits for the
-// retry up to cleanupLockTimeout (60 s) before continuing without the lock;
-// Cleanup can be pointed at any name, not just a slot, so the lock is taken
-// whatever the name. If the lock is already held, its holder is deciding
-// the container's fate and the attempts' own errors speak for the rest.
+// logging every attempt. For a slot name it holds the target's cleanup lock
+// across the attempts and waits, so a sweep from another start — which
+// skips containers whose cleanup lock is held — never saves and deletes this
+// container between attempts, and a concurrent Cleanup of the same container
+// waits for the retry up to cleanupLockTimeout (60 s) before continuing
+// without the lock. The sweep only ever handles slot names, so the lock is
+// taken only for them: taking it for any other name would leave a lock file
+// behind for a container no sweep can touch. If the lock is already held,
+// its holder is deciding the container's fate and the attempts' own errors
+// speak for the rest.
 // Only the "no free address" cause is transient: for it, before each
 // wait the sweep saves and deletes provably stale stopped coi containers so
 // their addresses go free. A lasting "no free address" failure ends with
@@ -59,8 +61,10 @@ var sweptContainerManager = func(name string) container.ContainerManager {
 // with the last start error unchanged. Success and any other error are
 // returned unchanged, after the first attempt at most.
 func StartWithAddressRetry(ctx context.Context, containerName string, start func(string) error, logger func(string)) error {
-	if lock, err := tryCleanupLock(containerName); err == nil {
-		defer lock.Close()
+	if _, _, err := ParseContainerName(containerName); err == nil {
+		if lock, err := tryCleanupLock(containerName); err == nil {
+			defer lock.Close()
+		}
 	}
 	attempts := len(addressRetryDelays) + 1
 	var lastErr error
