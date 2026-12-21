@@ -2825,3 +2825,46 @@ stop_idle_wait = "{idle_wait}"
 stop_idle_max_wait = "{idle_max_wait}"
 """
     )
+
+
+class HostSocket:
+    """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
+    capped at ~108 bytes, too short for pytest's tmp_path)."""
+
+    def __init__(self, name):
+        self.dir = tempfile.mkdtemp(prefix="coigr")
+        self.path = os.path.join(self.dir, name)
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(1)
+
+    def close(self):
+        self.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def parse_grants_report(output):
+    """Parse the text grants report into {label: [lines]}; continuation lines
+    (blank label) belong to the label above them."""
+    assert "Effective grants:" in output, f"no grants report in output:\n{output}"
+    rows = {}
+    label = None
+    for line in output[output.index("Effective grants:") :].splitlines()[1:]:
+        if not line.startswith("  ") or not line.strip():
+            break
+        body = line[2:]
+        if body[0] != " ":
+            # Labels may hold one space ("Tool config"); the column gap is two+.
+            label, value = re.split(r"\s{2,}", body, maxsplit=1)
+            rows[label] = [value.strip()]
+        else:
+            rows[label].append(body.strip())
+    return rows
+
+
+def parse_grants_json_report(output):
+    """The --json grants report: the one stderr line holding the JSON object."""
+    for line in output.splitlines():
+        if line.startswith('{"workspace":'):
+            return json.loads(line)
+    raise AssertionError(f"no JSON grants report in output:\n{output}")
