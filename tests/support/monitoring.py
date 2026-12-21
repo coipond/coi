@@ -202,9 +202,8 @@ def remove_audit_logs(container_name, home=None):
 
 
 def audit_entry_line(days_ago, title):
-    """One legacy audit-log record line dated `days_ago` days before now, shaped
-    like the monitor's writers (compact JSON, "timestamp" first) so coi clean's
-    prefix scan can date it."""
+    """One legacy audit-log record line dated `days_ago` days before now, with its
+    "timestamp" inside the 64-byte prefix coi clean scans to date a line."""
     ts = (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return f'{{"timestamp":"{ts}","title":"{title}"}}'
 
