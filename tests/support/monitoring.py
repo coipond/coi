@@ -296,8 +296,10 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
     """Wait until the container's startup reads are over: at least min_wait
     seconds, then until its cgroup has read under 5 MB a second for quiet_secs
     seconds in a row, up to max_wait seconds. A test that measures an I/O
-    threshold calls this first, so the tool loading at startup (Claude Code's
-    binary alone is ~400 MB) is not mistaken for the I/O under test."""
+    threshold calls wait_for_io_detection first, which watches the monitor's
+    own window; this watches the cgroup, so the tool loading at startup
+    (Claude Code's binary alone is ~400 MB) is not mistaken for the I/O
+    under test."""
     deadline = time.monotonic() + max_wait
     time.sleep(min_wait)
     quiet = 0
@@ -310,6 +312,21 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
         else:
             quiet = 0
         last = now
+
+
+def no_startup_io_threat(container_name):
+    """Whether the container reached the test's starting line clean: not
+    Frozen and no HIGH filesystem threat logged yet. A test that measures an
+    I/O threshold asserts this right before its own I/O: a start-up burst
+    that froze the container or raised a threat would make the test pass on
+    that threat instead of its own I/O."""
+    if get_container_state(container_name) == "Frozen":
+        return False
+    return not [
+        e
+        for e in get_threat_events(container_name)
+        if e.get("level") == "high" and e.get("category") == "filesystem"
+    ]
 
 
 def wait_for_frozen(container_name, max_wait=45):
@@ -616,6 +633,46 @@ def network_snapshots(container_name):
         for s in monitor_snapshots(container_name)
         if not any(err.startswith("network:") for err in s.get("errors") or [])
     ]
+
+
+def io_snapshots(container_name):
+    """Per-poll read and write MB of each monitor snapshot in the audit log,
+    one line per snapshot (timestamp, total_read_mb, total_write_mb), the last
+    40 at most, for a failure message about an I/O threshold."""
+    lines = [
+        f"{s.get('timestamp')} {(s.get('filesystem') or {}).get('total_read_mb')} "
+        f"{(s.get('filesystem') or {}).get('total_write_mb')}"
+        for s in monitor_snapshots(container_name)
+    ]
+    header = "\n--- monitor I/O snapshots (timestamp total_read_mb total_write_mb) ---\n"
+    return header + "\n".join(lines[-40:])
+
+
+def wait_for_io_detection(container_name, threshold_mb, max_wait=90):
+    """Poll the audit log until the monitor's I/O start-up window has closed,
+    up to max_wait seconds, and return whether it did. The window opens on the
+    monitor's baseline sample and closes at the first later poll whose read
+    and write are both at or under threshold_mb (or 30 s after the baseline),
+    and large read and write threats are suppressed while it is open, so a
+    test that measures an I/O threshold waits here before its I/O. The
+    monitor also treats a poll over its rate threshold as loud; the fixtures'
+    1000 MB/s rates are unreachable at these amounts and poll intervals."""
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        snapshots = [
+            s
+            for s in monitor_snapshots(container_name)
+            if (s.get("filesystem") or {}).get("available")
+        ]
+        for s in snapshots[1:]:
+            fs = s.get("filesystem") or {}
+            if (
+                fs.get("total_read_mb", 0) <= threshold_mb
+                and fs.get("total_write_mb", 0) <= threshold_mb
+            ):
+                return True
+        time.sleep(1)
+    return False
 
 
 def fill_tmp(container_name, name, size_mb):
