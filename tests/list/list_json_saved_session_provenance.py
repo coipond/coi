@@ -13,7 +13,6 @@ Tests that:
 """
 
 import json
-import time
 
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
@@ -29,18 +28,6 @@ from support.helpers import (
 )
 
 PROVENANCE_KEYS = ("coi_version", "tool", "image_alias", "image_fingerprint")
-
-
-def _wait_for_saved_session(container_name, timeout=60):
-    """Return the id of the saved session whose metadata names container_name,
-    polling until the deadline (coi writes it during cleanup)."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        session_id = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
-        if session_id is not None:
-            return session_id
-        time.sleep(0.5)
-    raise AssertionError(f"session for {container_name} not saved within {timeout}s")
 
 
 def test_list_json_saved_session_provenance(coi_binary, cleanup_containers, workspace_dir):
@@ -64,20 +51,22 @@ def test_list_json_saved_session_provenance(coi_binary, cleanup_containers, work
 
     # === Phase 2: metadata.json records the provenance ===
 
-    session_id = _wait_for_saved_session(container_name)
+    # exit_tool_and_poweroff waited for coi to exit, so the session is saved.
+    session_id = session_for_container(CLAUDE_SESSIONS_DIR, container_name)
+    assert session_id is not None, f"session for {container_name} was not saved"
     meta = metadata_for_container(CLAUDE_SESSIONS_DIR, container_name)
     assert meta is not None, f"saved session {session_id} has no metadata.json"
 
     reported = json.loads(run_coi_command(coi_binary, "version", "--format=json").stdout)
     # coi stores the raw build version; `coi version` prefixes a single "v".
-    assert meta["coi_version"].lstrip("v") == reported["version"].lstrip("v"), (
+    assert meta.get("coi_version", "").lstrip("v") == reported["version"].lstrip("v"), (
         f"coi_version {meta.get('coi_version')!r} != coi version {reported['version']!r}"
     )
-    assert meta["tool"] == "claude", f"tool = {meta.get('tool')!r}"
-    assert meta["image_alias"] == "coi-default", f"image_alias = {meta.get('image_alias')!r}"
+    assert meta.get("tool") == "claude", f"tool = {meta.get('tool')!r}"
+    assert meta.get("image_alias") == "coi-default", f"image_alias = {meta.get('image_alias')!r}"
     expected_fp = image_fingerprint("coi-default")
     assert expected_fp, "coi-default image not found"
-    assert meta["image_fingerprint"] == expected_fp, (
+    assert meta.get("image_fingerprint") == expected_fp, (
         f"image_fingerprint {meta.get('image_fingerprint')!r} != coi-default {expected_fp!r}"
     )
 
