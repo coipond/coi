@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/policyaudit"
@@ -78,23 +79,27 @@ func TestPolicyDecision(t *testing.T) {
 	}
 }
 
-// readPolicyRecords returns the records in home's audit log for c.
+// readPolicyRecords returns the records in home's audit log for c: its
+// legacy file and its day files, in read order.
 func readPolicyRecords(t *testing.T, home, c string) []policyaudit.Record {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "audit", c+".jsonl"))
-	if os.IsNotExist(err) {
-		return nil
-	}
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", c+".jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []policyaudit.Record
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var r policyaudit.Record
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatalf("%s: %v", line, err)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		out = append(out, r)
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			var r policyaudit.Record
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+			out = append(out, r)
+		}
 	}
 	return out
 }

@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from support.helpers import container_prefix
-from support.monitoring import audit_log_path, read_audit_records
+from support.monitoring import audit_log_files, read_audit_records
 
 # ---------------------------------------------------------------------------
 # Shared helpers (mirror tests/support/monitoring.py)
@@ -48,7 +48,7 @@ def wait_for_container_running(name, timeout=60):
 
 
 def get_threat_events(container_name):
-    events = read_audit_records([audit_log_path(container_name)])
+    events = read_audit_records(audit_log_files(container_name))
     return [e for e in events if "level" in e]
 
 

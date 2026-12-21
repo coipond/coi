@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -979,7 +980,7 @@ func startMonitoringDaemon(ctx context.Context, containerName, workspacePath str
 	}
 
 	*daemon = d
-	fmt.Fprintf(os.Stderr, "[security] Process/filesystem monitoring started (audit log: %s)\n", auditLogPath)
+	fmt.Fprintf(os.Stderr, "[security] Process/filesystem monitoring started (audit log: %s)\n", auditfile.DayPattern(auditLogPath))
 	return nil
 }
 
@@ -1081,7 +1082,7 @@ func startNFTMonitoringDaemon(ctx context.Context, containerName string, cfg *co
 	}
 
 	*daemon = d
-	fmt.Fprintf(os.Stderr, "[security] NFT network monitoring started (audit log: %s)\n", auditLogPath)
+	fmt.Fprintf(os.Stderr, "[security] NFT network monitoring started (audit log: %s)\n", auditfile.DayPattern(auditLogPath))
 	return nil
 }
 
