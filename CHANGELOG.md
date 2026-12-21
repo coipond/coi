@@ -45,6 +45,7 @@
 
 ### Changed
 
+- [Change] **`coi clean` removes lock files of containers that no longer exist** — `~/.coi/locks` keeps one launch lock per workspace identity and one cleanup lock per container ever cleaned up, so a host that creates a new container per session grows one file per session forever. The default clean step now removes the locks whose container is gone from every Incus project; a lock held by a launch or cleanup in progress is kept, and `--dry-run` only counts.
 - [Change] **Slot lookup asks Incus only for this identity's instances** — finding a free or reusable slot listed every instance on the host and kept this workspace's names in Go; the `incus list` call now carries a name filter, so containers of other workspaces no longer slow it down.
 - [Change] **Faster container start** — `coi run` checks Incus availability and version side by side, and in restricted and allowlist network modes `coi shell` and `coi run` create a new container with its eth0 anti-spoofing keys and IPv6 settings in the same Incus call.
 
