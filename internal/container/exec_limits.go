@@ -32,23 +32,23 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 	return context.WithTimeout(context.Background(), d)
 }
 
-// execTimeoutWrapper is the sh -c body timeoutWords runs the command under.
+// execTimeoutScript is the sh -c body timeoutWords runs the command under.
 // It keeps the command as its child so it can escalate the kill: on SIGTERM
 // it starts a detached timer (setsid, so the group SIGTERM cannot touch it)
 // that SIGKILLs the whole process group execTimeoutKillGrace later, and it
 // reaps the command to report its exit. A background job loses stdin, so the
 // wrapper parks stdin on fd 3 and hands it back. The escaped $ words expand
 // when the trap fires, not when it is set.
-var execTimeoutWrapper = `exec 3<&0; "$@" <&3 & c=$!; trap "setsid sh -c 'sleep ` +
+var execTimeoutScript = `exec 3<&0; "$@" <&3 & c=$!; trap "setsid sh -c 'sleep ` +
 	timeoutSeconds(execTimeoutKillGrace) +
 	`; read -r _ _ _ _ pg _ < /proc/\$PPID/stat; /bin/kill -KILL -\$pg' & t=\$!; wait \$c; rc=\$?; /bin/kill -KILL -\$t 2>/dev/null; exit \$rc" TERM; wait $c; exit $?`
 
 // timeoutWords returns the in-container argv that bounds a command by d:
-// timeout(1) SIGTERMs the command's process group at d, and execTimeoutWrapper
+// timeout(1) SIGTERMs the command's process group at d, and execTimeoutScript
 // escalates to a whole-group SIGKILL execTimeoutKillGrace later while the tree
 // is still alive, so the whole tree dies even if the coi client is gone.
 func timeoutWords(d time.Duration) []string {
-	return []string{"timeout", timeoutSeconds(d), "sh", "-c", execTimeoutWrapper, "sh"}
+	return []string{"timeout", timeoutSeconds(d), "sh", "-c", execTimeoutScript, "sh"}
 }
 
 // timeoutSeconds formats d the way timeout(1) parses an interval: a whole or
