@@ -51,15 +51,16 @@ def test_large_write_triggers_high_threat(
         proc.terminate()
         pytest.fail(f"Container {container_name} did not start")
 
-    # The monitor suppresses I/O threats until its start-up window closes; a
-    # start-up longer than that window can still raise a HIGH read threat and
-    # freeze the container before the write below reaches the disk. That read
-    # threat is not what this test measures, so unfreeze and let the reads
-    # settle again; the write threat then pauses it again.
     assert wait_for_io_detection(container_name, 50), (
         "Monitor I/O detection did not go live before the write (no quiet poll after the baseline)"
         + io_snapshots(container_name)
     )
+    # Let startup I/O finish before the write under test. A start-up longer
+    # than the monitor's start-up window can still raise a HIGH read threat
+    # and freeze the container before the write below reaches the disk. That
+    # read threat is not what this test measures, so unfreeze and let the
+    # reads settle again; the write threat then pauses it again.
+    wait_for_reads_to_settle(container_name)
     if get_container_state(container_name) == "Frozen":
         subprocess.run([coi_binary, "unfreeze", container_name], check=True, timeout=30)
         if not wait_for_container_running(container_name):

@@ -13,10 +13,12 @@ from support.monitoring import (
     get_container_state,
     get_threat_events,
     io_snapshots,
+    no_startup_io_threat,
     start_direct_read,
     wait_for_container_running,
     wait_for_frozen,
     wait_for_io_detection,
+    wait_for_reads_to_settle,
 )
 
 
@@ -46,6 +48,11 @@ def test_large_file_read_triggers_auto_pause(
 
     assert wait_for_io_detection(container_name, 50), (
         "Monitor I/O detection did not go live before the read (no quiet poll after the baseline)"
+        + io_snapshots(container_name)
+    )
+    wait_for_reads_to_settle(container_name)
+    assert no_startup_io_threat(container_name), (
+        "Start-up I/O froze the container or raised a HIGH threat before the read"
         + io_snapshots(container_name)
     )
 

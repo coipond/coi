@@ -314,6 +314,21 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
         last = now
 
 
+def no_startup_io_threat(container_name):
+    """Whether the container reached the test's starting line clean: not
+    Frozen and no HIGH filesystem threat logged yet. A test that measures an
+    I/O threshold asserts this right before its own I/O: a start-up burst
+    that froze the container or raised a threat would make the test pass on
+    that threat instead of its own I/O."""
+    if get_container_state(container_name) == "Frozen":
+        return False
+    return not [
+        e
+        for e in get_threat_events(container_name)
+        if e.get("level") == "high" and e.get("category") == "filesystem"
+    ]
+
+
 def wait_for_frozen(container_name, max_wait=45):
     """Poll until the container is Frozen (auto-paused), up to max_wait
     seconds. Returns whether it froze."""
