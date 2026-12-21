@@ -27,12 +27,12 @@ from support.helpers import (
     write_trusted_coi_config,
 )
 from support.monitoring import (
-    audit_log_path,
     cleanup_container,
     find_policy_record,
     get_policy_records,
     inject_literal_process,
     monitor_snapshots,
+    remove_audit_logs,
 )
 
 # Monitoring on, automated responses off: the session must stay up while the
@@ -81,13 +81,12 @@ def test_audit_container_prints_monitor_log(coi_binary, cleanup_containers, work
 
     Flow:
     1. coi shell --background with monitoring enabled
-    2. Wait until the monitor wrote a snapshot to ~/.coi/audit/<container>.jsonl
+    2. Wait until the monitor wrote a snapshot to the container's audit log
     3. coi audit <container>: exit 0, the snapshot is on stdout as JSONL
     4. coi audit with no argument from the workspace: the same log
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    log = audit_log_path(container_name)
-    log.unlink(missing_ok=True)
+    remove_audit_logs(container_name)
     try:
         # === Phase 1: Monitored session ===
         _start_monitored_shell(coi_binary, workspace_dir)
@@ -98,7 +97,9 @@ def test_audit_container_prints_monitor_log(coi_binary, cleanup_containers, work
             if monitor_snapshots(container_name):
                 break
             time.sleep(1)
-        assert monitor_snapshots(container_name), f"the monitor wrote no snapshot to {log}"
+        assert monitor_snapshots(container_name), (
+            f"the monitor wrote no snapshot for {container_name}"
+        )
 
         # === Phase 3: Explicit container ===
         r = run_audit(coi_binary, container_name)
@@ -116,7 +117,7 @@ def test_audit_container_prints_monitor_log(coi_binary, cleanup_containers, work
         )
     finally:
         cleanup_container(container_name, coi_binary)
-        log.unlink(missing_ok=True)
+        remove_audit_logs(container_name)
 
 
 def test_audit_container_without_log_errors(coi_binary, cleanup_containers, workspace_dir):
@@ -132,21 +133,20 @@ def test_audit_container_without_log_errors(coi_binary, cleanup_containers, work
        found" error
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    log = audit_log_path(container_name)
-    log.unlink(missing_ok=True)
+    remove_audit_logs(container_name)
 
     launch_container(coi_binary, container_name)
 
     records = get_policy_records(container_name)
     assert find_policy_record(records, "network_policy", "applied"), (
-        f"container launch wrote no network_policy record to {log}:\n{records}"
+        f"container launch wrote no network_policy record for {container_name}:\n{records}"
     )
 
     r = run_audit(coi_binary, container_name)
     assert r.returncode == 0, f"coi audit failed:\n{r.stderr}"
     assert '"point":"network_policy"' in r.stdout, f"coi audit must print the record:\n{r.stdout}"
 
-    log.unlink()
+    remove_audit_logs(container_name)
     r = run_audit(coi_binary, container_name)
     assert r.returncode != 0, "coi audit must fail when the container has no audit log"
     assert f"no audit log found for container {container_name}" in r.stderr, (
@@ -194,8 +194,7 @@ def test_audit_follow_running_container_streams(coi_binary, cleanup_containers, 
        stderr has "[audit] streaming from <container>"
     """
     container_name = calculate_container_name(workspace_dir, 1)
-    log = audit_log_path(container_name)
-    log.unlink(missing_ok=True)
+    remove_audit_logs(container_name)
     proc = None
     try:
         # === Phase 1: Monitored session ===
@@ -261,4 +260,4 @@ def test_audit_follow_running_container_streams(coi_binary, cleanup_containers, 
             proc.kill()
             proc.wait()
         cleanup_container(container_name, coi_binary)
-        log.unlink(missing_ok=True)
+        remove_audit_logs(container_name)

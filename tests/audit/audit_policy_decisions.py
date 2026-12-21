@@ -3,7 +3,7 @@ Test for coi audit - policy decisions are recorded in the audit log.
 
 Tests that:
 1. `coi shell` writes one `category: "policy"` record per decision to
-   ~/.coi/audit/<container>.jsonl: the network policy applied, a protected
+   the container's audit log: the network policy applied, a protected
    path mounted read-only, a setting refused from the untrusted project
    config, and an untrusted mount the trust gate dropped
 2. `coi audit <container>` prints those records
@@ -16,10 +16,10 @@ from pathlib import Path
 
 from support.helpers import calculate_container_name, run_audit, write_trusted_coi_config
 from support.monitoring import (
-    audit_log_path,
     cleanup_container,
     find_policy_record,
     get_policy_records,
+    remove_audit_logs,
 )
 
 TRUSTED_CONFIG = """
@@ -43,7 +43,7 @@ def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
     1. Workspace with .vscode and an untrusted .coi/config.toml that sets
        network.allow_host_access and an out-of-workspace mount
     2. coi shell --background without COI_TRUST_ALL, trusted config open mode
-    3. Poll ~/.coi/audit/<container>.jsonl for the four policy records
+    3. Poll the container's audit log for the four policy records
     4. coi audit <container> prints them
     """
     ws = Path(workspace_dir)
@@ -52,8 +52,7 @@ def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
     (ws / ".coi" / "config.toml").write_text(PROJECT_CONFIG)
 
     container_name = calculate_container_name(workspace_dir, 1)
-    log = audit_log_path(container_name)
-    log.unlink(missing_ok=True)
+    remove_audit_logs(container_name)
 
     env = write_trusted_coi_config(TRUSTED_CONFIG)
     env["COI_USE_DUMMY"] = "1"
@@ -82,7 +81,7 @@ def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
             if not missing or time.monotonic() > deadline:
                 break
             time.sleep(1)
-        assert not missing, f"missing policy records {missing} in {log}:\n{records}"
+        assert not missing, f"missing policy records {missing} for {container_name}:\n{records}"
 
         for point, action, resource in expected:
             r = find_policy_record(records, point, action, resource)
@@ -105,4 +104,4 @@ def test_audit_policy_decisions(coi_binary, cleanup_containers, workspace_dir):
             )
     finally:
         cleanup_container(container_name, coi_binary)
-        log.unlink(missing_ok=True)
+        remove_audit_logs(container_name)

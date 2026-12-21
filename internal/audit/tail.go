@@ -17,11 +17,12 @@ import (
 // but pulls in a dependency. Audit logs are low-frequency (1 record per
 // monitor poll interval, default 5s) so polling overhead is negligible.
 //
-// A prune replaces the log with a rename (see monitor.AuditLog.Prune), so the
-// path can refer to a different file than the one this follower holds. Each
-// tick reopens the path when its inode differs from the open file's
+// A legacy prune replaces the log with a rename (see monitor.PruneAuditFile),
+// so the path can refer to a different file than the one this follower holds.
+// Each tick reopens the path when its inode differs from the open file's
 // (os.SameFile) and resumes after the last line already emitted, so nothing
-// written around the prune is lost and nothing is printed twice.
+// written around the prune is lost and nothing is printed twice. Day files
+// are never rewritten, only deleted whole when aged.
 func tailFollow(ctx context.Context, c *hostAuditCopier) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
