@@ -76,11 +76,48 @@ def container_absent(name):
     return not any(c.get("name") == name for c in containers)
 
 
+def _print_incus_state(name):
+    """Print the Incus view of a container: its exact-name `incus list` row
+    and its `incus info` output. A lane's first launch unpacks the image
+    into the storage pool, so a start wait can expire while the container
+    is still being created; the state tells that apart from a failed
+    launch. Never raises: it runs exactly when Incus is slow, and the
+    caller's failure path must still run. `incus list` matches by prefix,
+    so keep only the exact-name row."""
+    print(f"=== Incus state for {name} ===")
+    try:
+        listing = subprocess.run(
+            ["incus", "list", name, "--format=json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if listing.returncode != 0:
+            print(f"incus list failed: {listing.stderr.strip()}")
+        else:
+            rows = [c for c in json.loads(listing.stdout) if c.get("name") == name]
+            print(f"incus list: {json.dumps(rows) if rows else 'no exact-name row'}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        print(f"incus list failed: {exc}")
+    try:
+        info = subprocess.run(
+            ["incus", "info", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        print(f"incus info:\n{info.stdout.strip()}\n{info.stderr.strip()}")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"incus info failed: {exc}")
+    print(f"=== End Incus state for {name} ===")
+
+
 def wait_for_container_running(name, timeout=60):
     """Wait for container to reach Running state with retries.
 
     Returns True if container is Running, False if it never reached Running
-    within the timeout period.
+    within the timeout period; on timeout it prints the Incus state so the
+    caller's "did not start" failure shows what the container was doing.
 
     Timeout is 60s (was 30s): on the heavily-parallel monitoring lanes a
     `coi shell` first-boot occasionally needs >30s, which surfaced as an
@@ -92,6 +129,7 @@ def wait_for_container_running(name, timeout=60):
         if state == "Running":
             return True
         time.sleep(1)
+    _print_incus_state(name)
     return False
 
 

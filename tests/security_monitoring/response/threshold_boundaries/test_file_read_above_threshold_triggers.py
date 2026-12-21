@@ -58,7 +58,10 @@ def test_file_read_above_threshold_triggers(
     if not wait_for_container_running(container_name):
         proc.terminate()
         stderr_fd.close()
-        pytest.fail(f"Container {container_name} did not start")
+        pytest.fail(
+            f"Container {container_name} did not start\n"
+            f"=== coi stderr ===\n{stderr_file.read_text()}\n=== end coi stderr ==="
+        )
 
     assert wait_for_io_detection(container_name, 50), (
         "Monitor I/O detection did not go live before the read (no quiet poll after the baseline)"
