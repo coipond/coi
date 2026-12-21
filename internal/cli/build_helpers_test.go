@@ -133,6 +133,27 @@ func TestRunInlineBuild_ProfileCompressionApplied(t *testing.T) {
 	}
 }
 
+// The coi-default auto-build applies the resolved [container.build]
+// compression, as `coi build` does.
+func TestRunInlineBuild_CoiDefaultCompressionApplied(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container.build]\ncompression = \"xz\"\n", nil)
+
+	opts, _, err := captureInlineBuild(t, cfg, "", image.CoiAlias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil {
+		t.Fatal("no build ran")
+	}
+	if opts.Compression != "xz" {
+		t.Errorf("compression = %q, want xz", opts.Compression)
+	}
+	if opts.Force {
+		t.Error("force = true, want false")
+	}
+}
+
 // A [defaults] profile that declares no image of its own does not author the
 // custom-image build: the top-level config's [container.build] builds the
 // image, so the printed remedy is a command that works.
