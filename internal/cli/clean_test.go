@@ -30,6 +30,15 @@ const cleanListJSON = `[` +
 
 var cleanFixedNow = time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 
+// cleanKeptStoppedJSON is a stopped-step fixture: one container the step
+// deletes (coi-old-1), one it keeps as persistent (coi-pers-1) and one it
+// keeps as used within [clean] stopped_older_than (coi-recent-1).
+const cleanKeptStoppedJSON = `[` +
+	`{"name":"coi-old-1","status":"Stopped","created_at":"2026-05-01T00:00:00Z","last_used_at":"2026-06-01T12:00:00Z"},` +
+	`{"name":"coi-pers-1","status":"Stopped","created_at":"2026-05-01T00:00:00Z","last_used_at":"2026-06-01T12:00:00Z","config":{"user.coi.persistent":"true"}},` +
+	`{"name":"coi-recent-1","status":"Stopped","created_at":"2026-05-01T00:00:00Z","last_used_at":"2026-06-09T12:00:00Z"}` +
+	`]`
+
 // fakeCleanIncus serves cleanListJSON, pins cleanNow and returns the call log.
 // The --all-projects case answers the name-only listing the lock prune asks
 // for: every listed container exists in some project.
@@ -1507,6 +1516,45 @@ func TestCleanCommand_PrunesStaleLocksDryRunCountsStoppedStep(t *testing.T) {
 		t.Errorf("output lacks the lock line for the containers the stopped step would delete:\n%s", out)
 	}
 	for _, name := range []string{"coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
+			t.Errorf("the dry run removed %s: %v", name, err)
+		}
+	}
+}
+
+// The dry-run adjustment must use the stopped step's own selection: the
+// locks of stopped containers the real run keeps (persistent, or last used
+// within [clean] stopped_older_than) must not be counted.
+func TestCleanCommand_PrunesStaleLocksDryRunKeepsStoppedStep(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanKeptStoppedJSON+`' ;;
+  *"list "*"--all-projects"*) printf 'coi-old-1\ncoi-pers-1\ncoi-recent-1\n' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig+"[clean]\nstopped_older_than = \"7d\"\n")
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"coi-old-1.cleanup.lock", "coi-pers-1.cleanup.lock", "coi-recent-1.cleanup.lock"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(locks, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	// Only coi-old-1 goes in a real run: coi-pers-1 is persistent and
+	// coi-recent-1 was used within stopped_older_than.
+	if !strings.Contains(out, "Would remove 1 stale lock file(s)") {
+		t.Errorf("output lacks the one-lock count (kept containers' locks must not count):\n%s", out)
+	}
+	for _, name := range names {
 		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
 			t.Errorf("the dry run removed %s: %v", name, err)
 		}
