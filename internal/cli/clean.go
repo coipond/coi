@@ -589,10 +589,10 @@ func lockOwnerExists(name string, existing map[string]bool) bool {
 // test (clean_test.go); nil in production.
 var pruneLocksSwapHook func(path string)
 
-// pruneLocksUnlinkHook runs just before a stale lock file is unlinked, while
-// pruneStaleLocks still holds its flock. A seam for the unlink-under-lock
-// test (clean_test.go); nil in production.
-var pruneLocksUnlinkHook func(path string)
+// pruneLocksRemove unlinks a stale lock file while its flock is still held.
+// A seam for the unlink-under-lock test (clean_test.go), which probes the
+// flock at unlink time; production is os.Remove.
+var pruneLocksRemove = os.Remove
 
 // pruneStaleLocks removes the per-container lock files of ~/.coi/locks
 // whose container is gone from every Incus project: launch locks
@@ -661,10 +661,7 @@ func pruneStaleLocks(existing map[string]bool, dryRun bool) (int, error) {
 		}
 		// Remove while holding the lock: releasing first would let a taker
 		// lock this inode just before it disappears.
-		if pruneLocksUnlinkHook != nil {
-			pruneLocksUnlinkHook(path)
-		}
-		err = os.Remove(path)
+		err = pruneLocksRemove(path)
 		_ = f.Close()
 		if err != nil && !os.IsNotExist(err) {
 			fmt.Fprintf(os.Stderr, "Warning: failed to remove %s: %v\n", name, err)

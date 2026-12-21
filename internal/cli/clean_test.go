@@ -1369,14 +1369,15 @@ func TestPruneStaleLocks_UnlinkUnderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var releasedBeforeUnlink bool
-	pruneLocksUnlinkHook = func(p string) {
+	pruneLocksRemove = func(p string) error {
 		f, err := flock.TryLock(p)
 		if err == nil {
 			_ = f.Close()
 			releasedBeforeUnlink = true
 		}
+		return os.Remove(p)
 	}
-	t.Cleanup(func() { pruneLocksUnlinkHook = nil })
+	t.Cleanup(func() { pruneLocksRemove = os.Remove })
 
 	n, err := pruneStaleLocks(nil, false)
 	if err != nil {
