@@ -15,6 +15,7 @@ Tests that:
 from support.helpers import (
     parse_grants_json_report,
     parse_grants_report,
+    seed_claude_login_home,
     start_background_shell,
     write_trusted_coi_config,
 )
@@ -29,10 +30,7 @@ def test_grants_report_no_exfiltration_risk_in_allowlist_mode(
        files on the host; the text report has no Risk row.
     2. Start again with --json; exfiltration_risk is [].
     """
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
-    (home / ".claude.json").write_text("{}")
+    home = seed_claude_login_home(tmp_path)
     env = write_trusted_coi_config(
         '[network]\nmode = "allowlist"\nallowed_domains = ["1.1.1.1", "8.8.8.8"]\n'
         "allowed_ports = [443]\n"

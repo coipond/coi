@@ -18,18 +18,9 @@ import os
 from support.helpers import (
     parse_grants_json_report,
     parse_grants_report,
+    seed_claude_login_home,
     start_background_shell,
 )
-
-
-def _claude_home(tmp_path):
-    """A host HOME holding Claude's login and state files, so the session
-    copies private tool config into the container."""
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
-    (home / ".claude.json").write_text("{}")
-    return home
 
 
 def test_grants_report_exfiltration_risk(coi_binary, cleanup_containers, workspace_dir, tmp_path):
@@ -39,7 +30,7 @@ def test_grants_report_exfiltration_risk(coi_binary, cleanup_containers, workspa
        config files on the host; read the Risk row of the text report.
     2. Start again with --json; check exfiltration_risk holds the same legs.
     """
-    home = _claude_home(tmp_path)
+    home = seed_claude_login_home(tmp_path)
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["COI_USE_DUMMY"] = "1"
