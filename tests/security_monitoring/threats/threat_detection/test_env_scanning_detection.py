@@ -2,6 +2,7 @@
 
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -10,32 +11,31 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    wait_for_container_running,
 )
 
 
 def test_env_scanning_detection(test_workspace, enable_monitoring, coi_binary):
     """Test environment scanning detection (WARNING level)."""
+    stderr_file = Path("/tmp") / "coi-test-env-scan-debug.log"
+    stderr_fd = open(stderr_file, "w")  # noqa: SIM115 - closed with the process
+
     proc = subprocess.Popen(
         [coi_binary, "shell", "--workspace", test_workspace, "--slot", "2", "--debug"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr_fd,
     )
 
     container_name = get_container_name_from_workspace(test_workspace).rsplit("-", 1)[0] + "-2"
 
-    # Wait for container to be running
-    container_ready = False
-    for _ in range(30):
-        state = get_container_state(container_name)
-        if state == "Running":
-            container_ready = True
-            break
-        time.sleep(1)
-
-    if not container_ready:
+    if not wait_for_container_running(container_name):
         proc.terminate()
-        pytest.fail(f"Container {container_name} did not start")
+        stderr_fd.close()
+        pytest.fail(
+            f"Container {container_name} did not start\n"
+            f"=== coi stderr ===\n{stderr_file.read_text()}\n=== end coi stderr ==="
+        )
 
     # Inject env scanning command
     subprocess.Popen(
@@ -81,4 +81,5 @@ def test_env_scanning_detection(test_workspace, enable_monitoring, coi_binary):
     assert warning_found, "Expected WARNING event for env scanning"
 
     proc.terminate()
+    stderr_fd.close()
     cleanup_container(container_name, coi_binary)

@@ -6,9 +6,11 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -76,11 +78,48 @@ def container_absent(name):
     return not any(c.get("name") == name for c in containers)
 
 
+def _print_incus_state(name):
+    """Print the Incus view of a container: its exact-name `incus list` row
+    and its `incus info` output. A lane's first launch unpacks the image
+    into the storage pool, so a start wait can expire while the container
+    is still being created; the state tells that apart from a failed
+    launch. Never raises: it runs exactly when Incus is slow, and the
+    caller's failure path must still run. `incus list` matches by prefix,
+    so keep only the exact-name row."""
+    print(f"=== Incus state for {name} ===")
+    try:
+        listing = subprocess.run(
+            ["incus", "list", name, "--format=json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if listing.returncode != 0:
+            print(f"incus list failed: {listing.stderr.strip()}")
+        else:
+            rows = [c for c in json.loads(listing.stdout) if c.get("name") == name]
+            print(f"incus list: {json.dumps(rows) if rows else 'no exact-name row'}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        print(f"incus list failed: {exc}")
+    try:
+        info = subprocess.run(
+            ["incus", "info", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        print(f"incus info:\n{info.stdout.strip()}\n{info.stderr.strip()}")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"incus info failed: {exc}")
+    print(f"=== End Incus state for {name} ===")
+
+
 def wait_for_container_running(name, timeout=60):
     """Wait for container to reach Running state with retries.
 
     Returns True if container is Running, False if it never reached Running
-    within the timeout period.
+    within the timeout period; on timeout it prints the Incus state so the
+    caller's "did not start" failure shows what the container was doing.
 
     Timeout is 60s (was 30s): on the heavily-parallel monitoring lanes a
     `coi shell` first-boot occasionally needs >30s, which surfaced as an
@@ -92,6 +131,7 @@ def wait_for_container_running(name, timeout=60):
         if state == "Running":
             return True
         time.sleep(1)
+    _print_incus_state(name)
     return False
 
 
@@ -116,13 +156,49 @@ def append_sudoers_line(container_name):
     )
 
 
-def audit_log_path(container_name, nft=False, home=None):
-    """Path of coi's audit log for container: <home>/.coi/audit/<container>.jsonl,
-    or the nft monitor's <container>-nft.jsonl with nft. home overrides the real
-    home for tests that run coi with HOME pointed at a temp dir."""
+def _day_of(name, stem):
+    """The YYYY-MM-DD day of a day-file name, or None if the name is not a
+    day file of stem: the name must be <stem>.<YYYY-MM-DD>.jsonl with a real
+    date (the same rule as Go's auditfile.ParseDayName)."""
+    prefix = stem + "."
+    if not name.startswith(prefix) or not name.endswith(".jsonl"):
+        return None
+    day = name[len(prefix) : -len(".jsonl")]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return None
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return day
+
+
+def audit_log_files(container_name, nft=False, home=None):
+    """The existing audit log files of container, in read order: the legacy
+    single-file log first, then the per-day files oldest first. With nft, the
+    nft monitor's <container>-nft files. home overrides the real home for
+    tests that run coi with HOME pointed at a temp dir."""
     base = Path(home) if home is not None else Path.home()
-    suffix = "-nft" if nft else ""
-    return base / ".coi" / "audit" / f"{container_name}{suffix}.jsonl"
+    stem = f"{container_name}-nft" if nft else container_name
+    audit_dir = base / ".coi" / "audit"
+    files = []
+    legacy = audit_dir / f"{stem}.jsonl"
+    if legacy.exists():
+        files.append(legacy)
+    days = []
+    for path in audit_dir.glob(f"{stem}.*.jsonl"):
+        day = _day_of(path.name, stem)
+        if day is not None:
+            days.append((day, path))
+    files.extend(path for _, path in sorted(days))
+    return files
+
+
+def remove_audit_logs(container_name, home=None):
+    """Delete every audit log file of container: the legacy single file and
+    its day files."""
+    for path in audit_log_files(container_name, home=home):
+        path.unlink(missing_ok=True)
 
 
 def read_audit_records(log_paths):
@@ -146,22 +222,25 @@ def read_audit_records(log_paths):
 
 def get_threat_events(container_name, nft=False):
     """Get threat events from audit log. With nft, also from the nft monitor's
-    log (<container>-nft.jsonl), which sees a packet the firewall rejects."""
-    log_paths = [audit_log_path(container_name)]
+    log (<container>-nft files), which sees a packet the firewall rejects."""
+    log_paths = audit_log_files(container_name)
     if nft:
-        log_paths.append(audit_log_path(container_name, nft=True))
+        log_paths += audit_log_files(container_name, nft=True)
     return _read_threat_events(log_paths)
 
 
 def get_nft_threat_events(container_name):
-    """Get threat events from the nft monitor's log (<container>-nft.jsonl) only."""
-    return _read_threat_events([audit_log_path(container_name, nft=True)])
+    """Get threat events from the nft monitor's log (<container>-nft files) only."""
+    return _read_threat_events(audit_log_files(container_name, nft=True))
 
 
 def get_policy_records(container_name):
     """Get coi's policy decision records (category "policy") from the audit log."""
-    log_path = audit_log_path(container_name)
-    return [r for r in read_audit_records([log_path]) if r.get("category") == "policy"]
+    return [
+        r
+        for r in read_audit_records(audit_log_files(container_name))
+        if r.get("category") == "policy"
+    ]
 
 
 def find_policy_record(records, point, action, resource=None):
@@ -296,8 +375,10 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
     """Wait until the container's startup reads are over: at least min_wait
     seconds, then until its cgroup has read under 5 MB a second for quiet_secs
     seconds in a row, up to max_wait seconds. A test that measures an I/O
-    threshold calls this first, so the tool loading at startup (Claude Code's
-    binary alone is ~400 MB) is not mistaken for the I/O under test."""
+    threshold calls wait_for_io_detection first, which watches the monitor's
+    own window; this watches the cgroup, so the tool loading at startup
+    (Claude Code's binary alone is ~400 MB) is not mistaken for the I/O
+    under test."""
     deadline = time.monotonic() + max_wait
     time.sleep(min_wait)
     quiet = 0
@@ -310,6 +391,21 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
         else:
             quiet = 0
         last = now
+
+
+def no_startup_io_threat(container_name):
+    """Whether the container reached the test's starting line clean: not
+    Frozen and no HIGH filesystem threat logged yet. A test that measures an
+    I/O threshold asserts this right before its own I/O: a start-up burst
+    that froze the container or raised a threat would make the test pass on
+    that threat instead of its own I/O."""
+    if get_container_state(container_name) == "Frozen":
+        return False
+    return not [
+        e
+        for e in get_threat_events(container_name)
+        if e.get("level") == "high" and e.get("category") == "filesystem"
+    ]
 
 
 def wait_for_frozen(container_name, max_wait=45):
@@ -591,8 +687,7 @@ def monitor_snapshots(container_name):
     """The monitor snapshot records of the container's audit log, in order.
     A snapshot is a record with a "processes" key; threat events and policy
     records have none."""
-    log_path = audit_log_path(container_name)
-    return [s for s in read_audit_records([log_path]) if "processes" in s]
+    return [s for s in read_audit_records(audit_log_files(container_name)) if "processes" in s]
 
 
 def disk_space_snapshots(container_name):
@@ -616,6 +711,46 @@ def network_snapshots(container_name):
         for s in monitor_snapshots(container_name)
         if not any(err.startswith("network:") for err in s.get("errors") or [])
     ]
+
+
+def io_snapshots(container_name):
+    """Per-poll read and write MB of each monitor snapshot in the audit log,
+    one line per snapshot (timestamp, total_read_mb, total_write_mb), the last
+    40 at most, for a failure message about an I/O threshold."""
+    lines = [
+        f"{s.get('timestamp')} {(s.get('filesystem') or {}).get('total_read_mb')} "
+        f"{(s.get('filesystem') or {}).get('total_write_mb')}"
+        for s in monitor_snapshots(container_name)
+    ]
+    header = "\n--- monitor I/O snapshots (timestamp total_read_mb total_write_mb) ---\n"
+    return header + "\n".join(lines[-40:])
+
+
+def wait_for_io_detection(container_name, threshold_mb, max_wait=90):
+    """Poll the audit log until the monitor's I/O start-up window has closed,
+    up to max_wait seconds, and return whether it did. The window opens on the
+    monitor's baseline sample and closes at the first later poll whose read
+    and write are both at or under threshold_mb (or 30 s after the baseline),
+    and large read and write threats are suppressed while it is open, so a
+    test that measures an I/O threshold waits here before its I/O. The
+    monitor also treats a poll over its rate threshold as loud; the fixtures'
+    1000 MB/s rates are unreachable at these amounts and poll intervals."""
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        snapshots = [
+            s
+            for s in monitor_snapshots(container_name)
+            if (s.get("filesystem") or {}).get("available")
+        ]
+        for s in snapshots[1:]:
+            fs = s.get("filesystem") or {}
+            if (
+                fs.get("total_read_mb", 0) <= threshold_mb
+                and fs.get("total_write_mb", 0) <= threshold_mb
+            ):
+                return True
+        time.sleep(1)
+    return False
 
 
 def fill_tmp(container_name, name, size_mb):

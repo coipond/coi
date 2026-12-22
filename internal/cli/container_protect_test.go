@@ -25,9 +25,9 @@ func TestContainerDelete_ProtectedRefused(t *testing.T) {
 	}
 }
 
-// existsN answers Exists() (`list ^<name>$ --format=csv --columns=n`) for
+// existsN answers Exists() (`list ^<name>$ --format=csv --columns=ns`) for
 // the one container fakeDeleteIncus serves.
-const existsN = `  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
+const existsN = `  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo coi-abc12345-1,Running ;;
 `
 
 func TestContainerProtect_SetsBothKeys(t *testing.T) {

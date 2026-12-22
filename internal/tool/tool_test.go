@@ -109,7 +109,7 @@ func TestClaudeDiscoverSessionID_ValidSession(t *testing.T) {
 	}
 
 	// Create a .jsonl file (Claude session file)
-	sessionID := "test-session-abc123"
+	sessionID := "00000000-0000-0000-0000-000000000001"
 	sessionFile := filepath.Join(projectsDir, sessionID+".jsonl")
 	if err := os.WriteFile(sessionFile, []byte("{}"), 0o644); err != nil {
 		t.Fatalf("Failed to create session file: %v", err)
@@ -142,20 +142,25 @@ func TestClaudeDiscoverSessionID_PicksLatestConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const (
+		id0 = "00000000-0000-0000-0000-000000000010"
+		id1 = "00000000-0000-0000-0000-000000000011"
+		id2 = "00000000-0000-0000-0000-000000000012"
+	)
 	now := time.Now()
 	msg := func(typ, ts string) string {
 		return `{"type":"` + typ + `","timestamp":"` + ts + `","message":{"content":"x"}}` + "\n"
 	}
 	// Sorts first by name and has the newest mtime, but no messages (e.g. a
 	// conversation /clear-ed right away).
-	write("0aaa", `{"type":"mode","mode":"normal"}`+"\n"+`{"type":"atis-latch","timestamp":null}`+"\n", now)
+	write(id0, `{"type":"mode","mode":"normal"}`+"\n"+`{"type":"atis-latch","timestamp":null}`+"\n", now)
 	// Older conversation; its mtime is newer (mtimes don't survive every save).
-	write("1bbb", msg("user", "2026-10-21T10:00:00.000Z")+msg("assistant", "2026-10-21T10:05:00.000Z"), now.Add(-time.Minute))
+	write(id1, msg("user", "2026-10-21T10:00:00.000Z")+msg("assistant", "2026-10-21T10:05:00.000Z"), now.Add(-time.Minute))
 	// The conversation that was active last.
-	write("2ccc", msg("user", "2026-10-21T11:00:00.000Z")+msg("assistant", "2026-10-21T11:30:00.000Z")+`{"type":"last-prompt"}`+"\n", now.Add(-time.Hour))
+	write(id2, msg("user", "2026-10-21T11:00:00.000Z")+msg("assistant", "2026-10-21T11:30:00.000Z")+`{"type":"last-prompt"}`+"\n", now.Add(-time.Hour))
 
-	if got := NewClaude().DiscoverSessionID(tmpDir); got != "2ccc" {
-		t.Errorf("DiscoverSessionID() = %q, want %q (the latest conversation)", got, "2ccc")
+	if got := NewClaude().DiscoverSessionID(tmpDir); got != id2 {
+		t.Errorf("DiscoverSessionID() = %q, want %q (the latest conversation)", got, id2)
 	}
 }
 
@@ -166,8 +171,12 @@ func TestClaudeDiscoverSessionID_FallsBackToMtime(t *testing.T) {
 	if err := os.MkdirAll(projectsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	const (
+		idOld = "00000000-0000-0000-0000-000000000020"
+		idNew = "00000000-0000-0000-0000-000000000021"
+	)
 	now := time.Now()
-	for id, mtime := range map[string]time.Time{"aaa": now.Add(-time.Hour), "bbb": now} {
+	for id, mtime := range map[string]time.Time{idOld: now.Add(-time.Hour), idNew: now} {
 		p := filepath.Join(projectsDir, id+".jsonl")
 		if err := os.WriteFile(p, []byte(`{"type":"user","message":{}}`+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -176,8 +185,8 @@ func TestClaudeDiscoverSessionID_FallsBackToMtime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := NewClaude().DiscoverSessionID(tmpDir); got != "bbb" {
-		t.Errorf("DiscoverSessionID() = %q, want %q", got, "bbb")
+	if got := NewClaude().DiscoverSessionID(tmpDir); got != idNew {
+		t.Errorf("DiscoverSessionID() = %q, want %q", got, idNew)
 	}
 }
 
@@ -1334,15 +1343,15 @@ func TestClaudeHasConversation(t *testing.T) {
 
 	t.Run("a transcript with a message", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "0aaa", noMessages)
-		write(t, dir, "1bbb", message)
+		write(t, dir, "00000000-0000-0000-0000-000000000030", noMessages)
+		write(t, dir, "00000000-0000-0000-0000-000000000031", message)
 		if !NewClaude().(ConversationChecker).HasConversation(dir) {
 			t.Error("HasConversation() = false, want true")
 		}
 	})
 	t.Run("only transcripts without messages", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "0aaa", noMessages)
+		write(t, dir, "00000000-0000-0000-0000-000000000030", noMessages)
 		if NewClaude().(ConversationChecker).HasConversation(dir) {
 			t.Error("HasConversation() = true for a transcript Claude refuses to resume")
 		}
@@ -1352,4 +1361,66 @@ func TestClaudeHasConversation(t *testing.T) {
 			t.Error("HasConversation() = true with no transcripts")
 		}
 	})
+}
+
+// The ID is joined unquoted into the launch command, so a transcript whose
+// name is not exactly <uuid>.jsonl is ignored, however it is spelled.
+var oddClaudeTranscriptNames = map[string]string{
+	"command separator":  "x; echo MARK > marker; true",
+	"command substitute": "$(echo MARK > marker)",
+	"quote break":        "x'; echo MARK > marker; echo '",
+	"apostrophe":         "it's",
+	"space":              "my notes",
+	"option":             "--version",
+	"uuid with suffix":   "00000000-0000-0000-0000-000000000001x",
+	"uuid leading space": " 00000000-0000-0000-0000-000000000001",
+	"uuid newline":       "00000000-0000-0000-0000-000000000001\n",
+}
+
+func TestClaudeIgnoresNonUUIDTranscripts(t *testing.T) {
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	for name, odd := range oddClaudeTranscriptNames {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			projectsDir := filepath.Join(dir, "projects", "-workspace")
+			if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(projectsDir, odd+".jsonl"), []byte(message), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c := NewClaude()
+			if got := c.DiscoverSessionID(dir); got != "" {
+				t.Errorf("DiscoverSessionID() = %q, want \"\"", got)
+			}
+			if c.(ConversationChecker).HasConversation(dir) {
+				t.Error("HasConversation() = true for a non-UUID transcript")
+			}
+		})
+	}
+}
+
+func TestClaudeDiscoverSessionID_OddNameNewerThanUUID(t *testing.T) {
+	const valid = "00000000-0000-0000-0000-000000000001"
+	msg := func(ts string) string {
+		return `{"type":"user","timestamp":"` + ts + `","message":{"content":"x"}}` + "\n"
+	}
+	for name, odd := range oddClaudeTranscriptNames {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			projectsDir := filepath.Join(dir, "projects", "-workspace")
+			if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(projectsDir, valid+".jsonl"), []byte(msg("2026-12-10T10:00:00.000Z")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(projectsDir, odd+".jsonl"), []byte(msg("2026-12-11T10:00:00.000Z")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := NewClaude().DiscoverSessionID(dir); got != valid {
+				t.Errorf("DiscoverSessionID() = %q, want %q", got, valid)
+			}
+		})
+	}
 }
