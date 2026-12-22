@@ -67,9 +67,17 @@ done
 incus start "$VM"
 
 echo "Waiting for the VM agent..."
+restarts=0
 for _ in $(seq 1 120); do
     if incus exec "$VM" -- true 2>/dev/null; then
         break
+    fi
+    # The VM can stop while it boots: show why and start it again.
+    if [ "$(incus list "^$VM\$" -c s -f csv)" = STOPPED ] && [ "$restarts" -lt 2 ]; then
+        restarts=$((restarts + 1))
+        echo "The VM stopped while booting (restart $restarts/2):"
+        incus info "$VM" --show-log || true
+        incus start "$VM" || true
     fi
     sleep 2
 done
