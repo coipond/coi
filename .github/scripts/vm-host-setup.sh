@@ -13,6 +13,16 @@
 # Env: NO_SUDOERS=true skips the nft sudoers rule; FILE_CAPS adds file
 #      capabilities to the coi binary.
 
+echo "=== /tmp on disk ==="
+# Debian 13 and Fedora mount /tmp as a tmpfs. pytest puts the workspaces there:
+# their I/O would never reach a disk (the I/O monitoring tests measure it), and
+# a rename from there to ~/.coi would cross devices.
+systemctl mask tmp.mount
+if mountpoint -q /tmp; then
+    umount /tmp || umount -l /tmp
+fi
+chmod 1777 /tmp
+
 echo "=== test user $USER_NAME ($USER_UID:$USER_GID) ==="
 getent group "$USER_GID" >/dev/null || groupadd -g "$USER_GID" "$USER_NAME"
 useradd -m -u "$USER_UID" -g "$USER_GID" -s /bin/bash "$USER_NAME"
@@ -62,7 +72,10 @@ profiles:
       type: disk
   name: default
 PRESEED
-chmod 666 /var/lib/incus/unix.socket
+# Where the package's incus.socket listens: /var/lib/incus on Debian, elsewhere on Fedora.
+socket="$(systemctl show -p Listen --value incus.socket | sed -n 's/ (Stream)$//p' | head -n 1)"
+echo "Incus socket: $socket"
+chmod 666 "$socket"
 
 echo "=== forwarding ==="
 echo 1 >/proc/sys/net/ipv4/ip_forward
