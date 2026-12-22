@@ -264,13 +264,11 @@ func (fm *FilesystemMonitor) diskSpaceTransition(err error) error {
 }
 
 // counterDelta returns current - previous for a monotonic cumulative counter,
-// clamped to 0 when the counter appears to have gone backwards. A cgroup io
-// counter reads lower than the prior sample when CollectResourceStats hits its
-// io-error branch (IOReadMB/IOWriteMB fall back to 0 while the rest of the
-// sample is valid) or when the container's cgroup is momentarily
-// unavailable/reset. Without this clamp the unsigned subtraction underflows to
-// ~2^64, yielding a spurious multi-terabyte "read"/"write" in a single interval
-// that trips DetectLargeReads and freezes a perfectly healthy container. Mirrors
+// clamped to 0 when the counter appears to have gone backwards. A container's
+// cgroup I/O counters restart at 0 when it restarts, below the monitor's last
+// sample. Without this clamp the unsigned subtraction underflows to ~2^64,
+// yielding a spurious multi-terabyte "read"/"write" in a single interval that
+// trips DetectLargeReads and freezes a perfectly healthy container. Mirrors
 // the negative-delta clamp used for the `coi top` rate counters.
 func counterDelta(current, previous uint64) uint64 {
 	if current < previous {
