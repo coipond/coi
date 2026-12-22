@@ -46,6 +46,12 @@ func runUnfreeze(cmd *cobra.Command, args []string) error {
 	return app.unfreezeAllFrozen(cmd)
 }
 
+// unfreezeContainer resumes one frozen container. A frozen coi container may
+// hold no nft policy (the kept-after-failed-save cleanup tears it down while
+// the container stays frozen), so the policy is (re)applied around the resume:
+// block egress while frozen, start, apply the policy; on failure the container
+// goes back to frozen and the error names the cause. Containers outside coi's
+// naming scheme are resumed as they are.
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
@@ -57,12 +63,8 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
-	// A frozen container may hold no nft policy: the kept-after-failed-save
-	// cleanup tears it down while the container stays frozen. Block egress
-	// while it is still frozen (the veth exists), resume, then (re)apply the
-	// policy — the container never runs without it. Fail closed: a container
-	// whose policy cannot be applied goes back to frozen, not unfiltered.
-	// Containers outside coi's naming scheme are resumed as they are.
+	// The veth exists while the container is frozen, so the boot block can go
+	// in before the resume: the container never runs unfiltered.
 	isolate := a.cfg != nil && isCoiContainerName(name)
 	if isolate {
 		if err := a.preStartIsolation(cmd, name); err != nil {
@@ -93,6 +95,8 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	return nil
 }
 
+// unfreezeAllFrozen resumes every frozen coi container. A container that
+// fails to resume stays frozen and is reported; the others continue.
 func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 	// List all Coi containers
 	output, err := container.IncusOutput("list", "--format", "csv", "-c", "ns")

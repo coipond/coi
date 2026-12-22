@@ -18,8 +18,7 @@ func TestUnfreezeContainer_ReappliesNetworkPolicy(t *testing.T) {
 		wantPause           bool
 	}{
 		{name: "open mode applies the policy", mode: "open"},
-		{name: "restricted without usable nft refreezes", mode: "restricted",
-			wantErr: "container left frozen", wantPause: true},
+		{name: "restricted without usable nft refreezes", mode: "restricted", wantErr: "container left frozen", wantPause: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \""+tc.mode+
@@ -51,3 +50,17 @@ func TestUnfreezeContainer_ReappliesNetworkPolicy(t *testing.T) {
 	}
 }
 
+// A container that is not frozen is refused and left as it is.
+func TestUnfreezeContainer_RefusesNotFrozen(t *testing.T) {
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+	logPath := fakeIncusCases(t, "coi-abc12345-1", nicBareConfig, "RUNNING", "")
+
+	err := executeArgs(t, "unfreeze", "coi-abc12345-1")
+	if err == nil || !strings.Contains(err.Error(), "is not frozen") {
+		t.Errorf("err = %v, want the not-frozen error", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "start coi-abc12345-1") {
+		t.Errorf("want the running container untouched; calls:\n%s", b)
+	}
+}
