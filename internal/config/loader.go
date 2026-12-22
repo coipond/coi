@@ -27,9 +27,10 @@ import (
 // There are no env-var config overrides: config-shaped settings live in
 // config files and profiles only.
 //
-// A project .coi (<cwd>/.coi) owned by neither the current user nor root is
-// skipped with one warning naming its path and owner: another user's config
-// must not load, e.g. from a shared directory such as /tmp.
+// A project .coi (<cwd>/.coi, or the .coi of a workspace named with -w or an
+// alias) owned by neither the current user nor root is skipped with one
+// warning naming its path and owner: another user's config must not load,
+// e.g. from a shared directory such as /tmp.
 //
 // Profile directories are scanned independently from config files.
 // See GetProfileParentDirs() for the full list of scanned locations.
@@ -92,16 +93,7 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if _, err := UserDir(); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
 	}
-	projectDir := projectCoiDir()
-	// No warning when $COI_CONFIG names a file inside the directory: the
-	// user pointed coi at that config, so the skip is no surprise.
-	if uid, foreign := foreignProjectDir(projectDir); foreign && !envConfigInDir(projectDir) {
-		// The Get* functions skip the directory silently: internal/health
-		// calls GetConfigPaths and must not warn, and load calls both, so
-		// printing in either would emit this line twice per load.
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
-			projectDir, describeUID(uid))
-	}
+	warnForeignProjectDir(projectCoiDir())
 
 	// Start with defaults
 	cfg := GetDefaultConfig()
@@ -193,6 +185,25 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// warnForeignProjectDir reports whether dir, a project .coi location, belongs
+// to another user, printing the skip warning naming its path and owner. No
+// warning when $COI_CONFIG names a file inside the directory: the user
+// pointed coi at that config, so the skip is no surprise.
+func warnForeignProjectDir(dir string) bool {
+	uid, foreign := foreignProjectDir(dir)
+	if !foreign {
+		return false
+	}
+	// The Get* functions skip the directory silently: internal/health
+	// calls GetConfigPaths and must not warn, and load calls both, so
+	// printing in either would emit this line twice per load.
+	if !envConfigInDir(dir) {
+		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+			dir, describeUID(uid))
+	}
+	return true
+}
+
 // OverlayProjectConfig loads the project config from the given workspace directory
 // and merges it into cfg. This is used when launching via alias from a different
 // directory, so the resolved workspace's .coi/config.toml is applied.
@@ -201,10 +212,24 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 // untrusted (it may be supplied by a cloned repo or planted by an in-container
 // agent), so it is loaded with trusted=false and sanitized.
 //
+// A workspace .coi owned by neither the current user nor root is skipped with
+// the same warning as Load, except when it is the cwd's .coi: Load already
+// reported it.
+//
 // A missing file is not an error. Any other failure is a *ConfigError, like a
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
-	path := filepath.Join(workspaceDir, ".coi", "config.toml")
+	dir := filepath.Join(workspaceDir, ".coi")
+	if dir == projectCoiDir() {
+		// Load warned for the cwd's .coi already; skip silently here so
+		// the warning is printed once per run.
+		if _, foreign := foreignProjectDir(dir); foreign {
+			return nil
+		}
+	} else if warnForeignProjectDir(dir) {
+		return nil
+	}
+	path := filepath.Join(dir, "config.toml")
 	if err := loadConfigFileScoped(c, path, false); err != nil && !os.IsNotExist(err) {
 		return &ConfigError{Err: fmt.Errorf("failed to load project config from %s: %w", workspaceDir, err)}
 	}

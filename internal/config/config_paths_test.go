@@ -684,3 +684,199 @@ func TestLoadCOIConfigOutsideForeignProjectDirStillWarns(t *testing.T) {
 		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
 	}
 }
+
+// A workspace .coi owned by another user is skipped by OverlayProjectConfig:
+// its config does not load, and one warning names the path and the owner.
+func TestOverlayProjectConfigOwnedByOtherUserSkipped(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(t.TempDir())
+	uid := fakeCurrentUID(t)
+
+	cfg := GetDefaultConfig()
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Errorf("OverlayProjectConfig() failed: %v", err)
+		}
+	})
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
+// A workspace .coi owned by the current user loads.
+func TestOverlayProjectConfigOwnedByCurrentUser(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(t.TempDir())
+
+	cfg := GetDefaultConfig()
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Errorf("OverlayProjectConfig() failed: %v", err)
+		}
+	})
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of .coi/config.toml", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// A workspace .coi owned by root loads: a root-owned shared project config is
+// a deliberate setup.
+func TestOverlayProjectConfigOwnedByRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(t.TempDir())
+	fakeFileOwner(t, func(os.FileInfo) (int, bool) { return 0, true })
+
+	cfg := GetDefaultConfig()
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Errorf("OverlayProjectConfig() failed: %v", err)
+		}
+	})
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of .coi/config.toml", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// A workspace .coi whose owner cannot be resolved is not treated as foreign.
+func TestOverlayProjectConfigUnknownOwnerLoaded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(t.TempDir())
+	fakeFileOwner(t, func(os.FileInfo) (int, bool) { return 0, false })
+
+	cfg := GetDefaultConfig()
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Errorf("OverlayProjectConfig() failed: %v", err)
+		}
+	})
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of .coi/config.toml", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
+
+// A workspace .coi that is a symlink into another user's directory is
+// skipped: the target's owner counts too.
+func TestOverlayProjectConfigSymlinkToOtherUsersDirSkipped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, "config.toml"), []byte(trustTestMountConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(ws, ".coi")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	uid := os.Getuid()
+	fakeFileOwner(t, func(info os.FileInfo) (int, bool) {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return uid, true
+		}
+		return uid + 1, true
+	})
+
+	cfg := GetDefaultConfig()
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Errorf("OverlayProjectConfig() failed: %v", err)
+		}
+	})
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid+1)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid+1)
+	}
+}
+
+// When the alias workspace is the cwd, Load already warned for its foreign
+// .coi: the overlay skips it without a second warning.
+func TestOverlayProjectConfigForeignCwdWarnsOnce(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	t.Chdir(ws)
+	uid := fakeCurrentUID(t)
+
+	var cfg *Config
+	var overlayErr error
+	out := captureStderr(t, func() {
+		var err error
+		cfg, err = Load()
+		if err != nil {
+			t.Fatalf("Load() failed: %v", err)
+		}
+		overlayErr = cfg.OverlayProjectConfig(ws)
+	})
+	if overlayErr != nil {
+		t.Errorf("OverlayProjectConfig() failed: %v", overlayErr)
+	}
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(ws, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
+// $COI_CONFIG naming a file inside a foreign workspace .coi keeps the
+// existing contract: the overlay skips the .coi and prints no warning.
+func TestOverlayProjectConfigCOIConfigInsideForeignDirSilent(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	path := writeCoiMountConfig(t, ws)
+	t.Chdir(t.TempDir())
+	t.Setenv("COI_CONFIG", path)
+	fakeCurrentUID(t)
+
+	cfg := GetDefaultConfig()
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Errorf("OverlayProjectConfig() failed: %v", err)
+		}
+	})
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning", out)
+	}
+}
