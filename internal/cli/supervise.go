@@ -74,6 +74,32 @@ type supervisorState struct {
 	Runtime       config.RuntimeLimits    `json:"runtime"`
 }
 
+// writeSavedPolicy records cfg's network section as the container's saved
+// policy (~/.coi/run/<name>.supervisor.json, the supervisor's state file):
+// `coi unfreeze` rebuilds a torn-down policy from it and refuses when no
+// fresh one exists. Sessions that run a supervisor write it through
+// startSessionSupervisor; the other paths call this.
+func writeSavedPolicy(cfg *config.Config, containerName string) error {
+	statePath, _, err := supervisorPaths(containerName)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(supervisorState{
+		ContainerName: containerName,
+		Incus:         cfg.Incus,
+		Network:       cfg.Network,
+		Monitoring:    cfg.Monitoring,
+		Detection:     cfg.Detection,
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(statePath, data, 0o600)
+}
+
 // needsSupervisor reports whether a session has anything for a supervisor to
 // run: security monitoring or a runtime limit.
 func needsSupervisor(cfg *config.Config, runtime config.RuntimeLimits) bool {

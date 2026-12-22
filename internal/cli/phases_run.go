@@ -640,6 +640,12 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 			if err != nil {
 				return nil, err
 			}
+			// Record the policy this run applies: the same saved policy the
+			// unfreeze gate reads (a run container can be frozen by its
+			// monitor before cleanup removes it).
+			if err := writeSavedPolicy(a.cfg, s.containerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the run's network policy for coi unfreeze: %v\n", err)
+			}
 
 			// Timezone ("" = UTC, resetting a reused container) and workspace
 			// mise trust in one exec.

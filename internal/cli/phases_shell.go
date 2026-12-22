@@ -501,6 +501,11 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 				}
 				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
 			}
+			// No supervisor means no state write: record the policy this
+			// session applies so `coi unfreeze` can rebuild it later.
+			if err := writeSavedPolicy(a.cfg, s.result.ContainerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the session's network policy for coi unfreeze: %v\n", err)
+			}
 			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
