@@ -348,8 +348,8 @@ func TestSocatNetAddrRe(t *testing.T) {
 	}
 }
 
-// stripSocatQuotes removes matched quote pairs the way socat strips them from
-// an address; an unmatched quote stays, so a mismatched pair matches nothing.
+// TestStripSocatQuotes checks the matched-pair rule: a matched pair of either
+// quote char is dropped, an unmatched one stays so a mismatched pair survives.
 func TestStripSocatQuotes(t *testing.T) {
 	for in, want := range map[string]string{
 		`tcp:10.0.0.1:4444`:     `tcp:10.0.0.1:4444`,
@@ -368,8 +368,26 @@ func TestStripSocatQuotes(t *testing.T) {
 	}
 }
 
-// looksLikeSocat reads the address with socat's quote pairs stripped, so a
-// quoted net keyword marks a renamed socat, a non-socat keyword does not.
+// TestStripSocatQuotesWords checks a quote in one word does not pair with a
+// quote in another: each word is stripped on its own, so a stray quote in argv0
+// or an option value leaves the address word intact for the pattern.
+func TestStripSocatQuotesWords(t *testing.T) {
+	for in, want := range map[string]string{
+		`x "tcp":h:p "exec":sh`:  `x tcp:h:p exec:sh`,
+		`x -lpa"b "tcp":h:p sys`: `x -lpa"b tcp:h:p sys`,
+		`/tmp/x" tcp:h:p "e":sh`: `/tmp/x" tcp:h:p e:sh`,
+		`x 'tcp':h:p e'xec':sh`:  `x tcp:h:p exec:sh`,
+		`no quotes at all`:       `no quotes at all`,
+	} {
+		if got := stripSocatQuotesWords(in); got != want {
+			t.Errorf("stripSocatQuotesWords(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// looksLikeSocat reads the address with socat's quote pairs stripped per word,
+// so a quoted net keyword marks a renamed socat; a quote in another word does
+// not hide the address; a non-socat keyword does not mark one.
 func TestLooksLikeSocatQuotedKeyword(t *testing.T) {
 	for in, want := range map[string]bool{
 		`x "tcp":10.0.0.1:4444 exec:sh`:  true,
@@ -378,6 +396,7 @@ func TestLooksLikeSocatQuotedKeyword(t *testing.T) {
 		`x "openssl":evil:443 system:sh`: true,
 		`x "tcp-listen":4444 exec:sh`:    true,
 		`x tcp:"10.0.0.1":4444 exec:sh`:  true,
+		`x -lpa"b "tcp":10.0.0.1:4444`:   true,
 		`x "tcpSocket":10.0.0.1:4444`:    false,
 		`x "tcp":notes`:                  false,
 		`rg "tcp:|exec:" src/`:           false,

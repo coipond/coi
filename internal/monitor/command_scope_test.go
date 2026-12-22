@@ -132,3 +132,51 @@ func TestIsSocatNetAddr(t *testing.T) {
 		}
 	}
 }
+
+// TestStripSocatQuotesShell checks that a socat command body is stripped per
+// shell word: nextShellWord first undoes the collector's shell quoting, then
+// each word's own quote pairs are dropped, so a quote in one word never pairs
+// across a word boundary.
+func TestStripSocatQuotesShell(t *testing.T) {
+	for in, want := range map[string]string{
+		`socat tcp:h:p exec:sh`:            `socat tcp:h:p exec:sh`,
+		`socat "tcp":h:p "exec":sh`:        `socat tcp:h:p exec:sh`,
+		`socat '"tcp":h:p' "'exec':sh"`:    `socat tcp:h:p exec:sh`,
+		`socat unix-listen:/s "'exec':sh"`: `socat unix-listen:/s exec:sh`,
+		`/tmp/x\" tcp:h:p '"exec":sh'`:     `/tmp/x" tcp:h:p exec:sh`,
+	} {
+		if got := stripSocatQuotesShell(in); got != want {
+			t.Errorf("stripSocatQuotesShell(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestEscapeArgv0 checks only the quote and backslash bytes are escaped, so
+// a renamed binary carrying a quote stops opening a shell quote while a plain
+// program name is left untouched.
+func TestEscapeArgv0(t *testing.T) {
+	for in, want := range map[string]string{
+		`/tmp/x`:        `/tmp/x`,
+		`nc -e /bin/sh`: `nc -e /bin/sh`,
+		`/tmp/x"`:       `/tmp/x\"`,
+		`/tmp/x'`:       `/tmp/x\'`,
+		`/tmp/x\`:       `/tmp/x\\`,
+	} {
+		if got := escapeArgv0(in); got != want {
+			t.Errorf("escapeArgv0(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestEscapeLeadingProgram checks only the leading program word is escaped;
+// the words after it stay shell code for nextShellWord to read.
+func TestEscapeLeadingProgram(t *testing.T) {
+	for in, want := range map[string]string{
+		`/tmp/x" tcp:h:p "exec":sh`: `/tmp/x\" tcp:h:p "exec":sh`,
+		`sh -c 'nc -e h 4444'`:      `sh -c 'nc -e h 4444'`,
+	} {
+		if got := escapeLeadingProgram(in); got != want {
+			t.Errorf("escapeLeadingProgram(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

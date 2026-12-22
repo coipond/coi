@@ -484,9 +484,9 @@ var reverseShellNeedsSocat = map[string]bool{
 // tcp:"h":'p', tcp:127."0.0".1:p or "tcp":h:p must alert like the bare form;
 // a mismatched pair matches nothing. The host and port carry their quote pairs
 // in the pattern; the keyword is read after stripSocatQuotes, at the call
-// sites, because a fixed keyword cannot. A quoted part carries no ':' outside
-// brackets: socat reads a quoted ':' as host data, which leaves the address
-// without a port and connects nothing. Requiring the address shape keeps it off
+// sites and per word, because a fixed keyword cannot. A quoted part carries no
+// ':' outside brackets: socat reads a quoted ':' as host data, which leaves the
+// address without a port and connects nothing. The address shape keeps it off
 // look-alike words — a Kubernetes `tcpSocket:` key, `rg "tcp:|exec:"`, or a URL
 // such as tcp://docker:2375 (socat addresses never contain "//").
 var socatNetAddrRe = regexp.MustCompile(
@@ -531,13 +531,30 @@ func stripSocatQuotes(s string) string {
 	return b.String()
 }
 
+// stripSocatQuotesWords strips matched quote pairs from each whitespace-word of
+// a command line separately, the way socat strips them within one address
+// argument. Stripping per word, not over the whole line, keeps a quote in
+// another word — argv0, an option value — from pairing with an address quote
+// across the word boundary and mangling the address out of recognition.
+func stripSocatQuotesWords(s string) string {
+	if !strings.ContainsAny(s, "\"'") {
+		return s
+	}
+	words := strings.Fields(s)
+	for i, w := range words {
+		words[i] = stripSocatQuotes(w)
+	}
+	return strings.Join(words, " ")
+}
+
 // looksLikeSocat reports whether cmdLower is a socat invocation: the socat
 // binary by name, or — for a copied/renamed binary (`/tmp/x tcp:h:p exec:sh`)
 // — a socat network address alongside the EXEC:/SYSTEM: address. The address
-// is read with socat's quote pairs stripped, so a quoted keyword matches too.
+// is read with socat's quote pairs stripped per word, so a quoted keyword
+// matches and a quote elsewhere in the line does not hide the address.
 func looksLikeSocat(cmdLower string) bool {
 	return containsAtTokenStart(cmdLower, "socat") ||
-		socatNetAddrRe.MatchString(stripSocatQuotes(cmdLower))
+		socatNetAddrRe.MatchString(stripSocatQuotesWords(cmdLower))
 }
 
 // reverseShellRefine narrows patterns whose literal text is also common in
