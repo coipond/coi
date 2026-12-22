@@ -162,6 +162,22 @@ config_files = ["sub_dir/a-b.c@d+e,f=g:h.json"]
 	}
 }
 
+// A config_dir of only shell-safe characters is accepted and reaches
+// ConfigDirName unchanged.
+func TestGet_DeclaredToolConfigDirCharset(t *testing.T) {
+	writeDefinition(t, "aider", `
+binary = "aider"
+config_dir = "sub_dir/a-b.c@d+e,f=g:h"
+`)
+	got, err := Get("aider")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.ConfigDirName() != "sub_dir/a-b.c@d+e,f=g:h" {
+		t.Errorf("ConfigDirName = %q, want the value unchanged", got.ConfigDirName())
+	}
+}
+
 // Launch, resume with an ID and resume without one pick their args.
 func TestDeclaredTool_BuildCommand(t *testing.T) {
 	writeDefinition(t, "aider", aiderDefinition)
@@ -336,6 +352,9 @@ func TestGet_InvalidDefinition(t *testing.T) {
 		{"config file with quote", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a'b\"]", "config_files value"},
 		{"config file with backtick", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a`id`\"]", "config_files value"},
 		{"config file with glob", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"h*\"]", "config_files value"},
+		{"config dir with space", "binary = \"x\"\nconfig_dir = \".a b\"", "config_dir value"},
+		{"config dir with command", "binary = \"x\"\nconfig_dir = \".x;touch P\"", "config_dir value"},
+		{"config dir with subst", "binary = \"x\"\nconfig_dir = \"$(id)\"", "config_dir value"},
 		{"wal db not in files", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"c.yml\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
 		{"wal db missing, wal listed", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a.db-wal\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},
 		{"wal file not in files", "binary = \"x\"\nconfig_dir = \".x\"\nconfig_files = [\"a.db\"]\nsqlite_wal_files = [\"a.db\"]", "must be in config_files"},

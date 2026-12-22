@@ -10,8 +10,10 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    io_snapshots,
     wait_for_container_running,
     wait_for_frozen,
+    wait_for_io_detection,
     wait_for_reads_to_settle,
     wait_for_threats,
 )
@@ -49,12 +51,15 @@ def test_large_write_triggers_high_threat(
         proc.terminate()
         pytest.fail(f"Container {container_name} did not start")
 
-    # Let startup I/O finish before the write under test. I/O inside the
-    # monitor's start-up window is not reported, but a start-up longer than
-    # that window can still raise a HIGH read threat and freeze the container
-    # before the write below reaches the disk. That read threat is not what
-    # this test measures, so unfreeze and let the reads settle again; the
-    # write threat then pauses it again.
+    assert wait_for_io_detection(container_name, 50), (
+        "Monitor I/O detection did not go live before the write (no quiet poll after the baseline)"
+        + io_snapshots(container_name)
+    )
+    # Let startup I/O finish before the write under test. A start-up longer
+    # than the monitor's start-up window can still raise a HIGH read threat
+    # and freeze the container before the write below reaches the disk. That
+    # read threat is not what this test measures, so unfreeze and let the
+    # reads settle again; the write threat then pauses it again.
     wait_for_reads_to_settle(container_name)
     if get_container_state(container_name) == "Frozen":
         subprocess.run([coi_binary, "unfreeze", container_name], check=True, timeout=30)
@@ -112,6 +117,7 @@ def test_large_write_triggers_high_threat(
         f"Expected HIGH threat for 200MB write, got {len(write_threats)} write threats. "
         "Large writes should be detected as potential data exfiltration."
         + container_io_stat(container_name)
+        + io_snapshots(container_name)
     )
 
     cleanup_container(container_name, coi_binary)

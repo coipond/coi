@@ -37,9 +37,10 @@ var toolNameSafe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // the tmux wrapper's single quotes, so no whitespace, quotes or $.
 var argSafe = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,{}-]+$`)
 
-// shellPathSafe is one config_files or memory_paths entry: toolConfigSeeded
-// joins config files into a `test -f` shell command and clearToolMemory joins
-// memory paths into an `rm -rf` one, so no whitespace, quotes, globs or $.
+// shellPathSafe is one config_dir, config_files or memory_paths entry:
+// toolConfigSeeded joins config_dir and config files into a `test -f` shell
+// command and clearToolMemory joins config_dir and memory paths into an
+// `rm -rf` one, so no whitespace, quotes, globs or $.
 var shellPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
 
 // envNameSafe is an environment variable name.
@@ -226,9 +227,13 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
-	for key, paths := range map[string][]string{
+	shellPaths := map[string][]string{
 		"config_files": d.ConfigFiles, "memory_paths": d.MemoryPaths,
-	} {
+	}
+	if d.ConfigDir != "" {
+		shellPaths["config_dir"] = []string{d.ConfigDir}
+	}
+	for key, paths := range shellPaths {
 		for _, p := range paths {
 			if !shellPathSafe.MatchString(p) {
 				return fmt.Errorf("%s value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", key, p)
