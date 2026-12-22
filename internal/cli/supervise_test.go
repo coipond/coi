@@ -246,7 +246,7 @@ func TestRunSupervisor_SupervisesAcrossAProbeHold(t *testing.T) {
 	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
 	supervisorBusyHook = func() { _ = holder.Close() }
 	// The fake lists the container Stopped: the supervisor ends after one poll.
-	fakeIncusCases(t, "c", "", "", `  *"list "*"--columns=s"*) echo "Stopped" ;;
+	fakeIncusCases(t, "c", "", "", `  *"list "*"--columns=ns"*) echo "c,Stopped" ;;
 `)
 
 	if err := runSupervisor(statePath); err != nil {
@@ -285,18 +285,54 @@ func TestSupervisorState_HasNoSecretBearingSections(t *testing.T) {
 // A frozen (auto-paused) container is still supervised; only a deleted or
 // stopped one ends the supervisor.
 func TestContainerGoneFromStatus(t *testing.T) {
-	cases := map[string]bool{
-		"":          true,
-		"\n":        true,
-		"STOPPED\n": true,
-		"RUNNING\n": false,
-		"FROZEN\n":  false,
-		"STARTING":  false,
+	cases := []struct {
+		status string
+		listed bool
+		want   bool
+	}{
+		{"", false, true},
+		{"Stopped", true, true},
+		{"STOPPED", true, true},
+		{"Running", true, false},
+		{"Frozen", true, false},
+		{"Starting", true, false},
 	}
-	for out, want := range cases {
-		if got, _ := containerGoneFromStatus(out); got != want {
-			t.Errorf("containerGoneFromStatus(%q) = %v, want %v", out, got, want)
+	for _, tc := range cases {
+		if got, _ := containerGoneFromStatus(tc.status, tc.listed); got != tc.want {
+			t.Errorf("containerGoneFromStatus(%q, %v) = %v, want %v", tc.status, tc.listed, got, tc.want)
 		}
+	}
+}
+
+// Incus matches the list filter as a case-insensitive regex, so a listed
+// name that is not the queried one — a case variant (C1 for c1), a prefix
+// (c10 for c1) or a regex match (cX1 for the unquoted c.1) — is not the
+// supervised container: containerGone reports it deleted.
+func TestContainerGone_ListedNameMustMatchExactly(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		cases string
+	}{
+		{"case variant", "c1", `  *"list ^c1\$ --format=csv --columns=s"*) echo Running ;;
+  *"list ^c1\$ --format=csv --columns=ns"*) echo C1,Running ;;
+`},
+		{"prefix", "c1", `  *"list ^c1\$ --format=csv --columns=ns"*) echo c10,Running ;;
+`},
+		{"metacharacter", "c.1", `  *"list ^c.1\$ --format=csv --columns=s"*) echo Running ;;
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeIncusCases(t, tt.query, "", "", tt.cases)
+			gone, why, err := containerGone(tt.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !gone || why != "was deleted" {
+				t.Errorf("containerGone(%q) = (%v, %q), want (true, \"was deleted\") while no container has exactly that name", tt.query, gone, why)
+			}
+		})
 	}
 }
 

@@ -79,3 +79,49 @@ func TestNextShellWord(t *testing.T) {
 		}
 	}
 }
+
+// isSocatNetAddr takes one argument: a socat address must be the whole word,
+// so text that only mentions one is not. The caller lower-cases the word.
+func TestIsSocatNetAddr(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want bool
+	}{
+		{"tcp:10.0.0.1:4444", true},
+		{"udp:1.2.3.4:53", true},
+		{"tcp:10.0.0.1:4444,reuseaddr", true},
+		{"tcp:10.0.0.1:4444,setsockopt-string=1:7:x y", true},
+		{"tcp:10.0.0.1:4444,reuseaddr,x=1:7:a b", true},
+		// socat nests a comma in an option value at \x, in quotes or in a
+		// bracket group; the address stays one word.
+		{`tcp:10.0.0.1:4444,setsockopt-string=1:7:x\, y`, true},
+		{`tcp:10.0.0.1:4444,setsockopt-string=1:7:"x, y"`, true},
+		{"tcp:10.0.0.1:4444,setsockopt-string=1:7:(x, y)", true},
+		{"tcp:h.example:5432, retrying in 5s", false},
+		{"tcp:h.example:5432,retrying in 5s", false},
+		// Past the first option name socat parses the value itself, so a spaced
+		// name there is not checked: socat rejects it, and a missed reverse
+		// shell costs more than an alert on a command socat would refuse.
+		{"tcp:10.0.0.1:4444,reuseaddr,retry ing=1", true},
+		{"tcp:10.0.0.1:4444 ,nodelay", false},
+		{" tcp:10.0.0.1:4444", false},
+		{",nodelay", false},
+		{"tcp-listen:4444", true},
+		{"openssl:attacker:443", true},
+		{"tcp6:[::1]:4444", true},
+		{"listening on tcp:localhost:8080", false},
+		{"db at tcp:db.internal:5432", false},
+		{"tcp:api.example.com:443 is up", false},
+		{"tcp:api.example.com:443\nup", false},
+		{"tcp:api.example.com:443\tup", false},
+		{`{"endpoint":"tcp:1.2.3.4:4444"}`, false},
+		{"exec:sh", false},
+		{"tcpSocket: health", false},
+		{"tcp://docker:2375", false},
+		{"", false},
+	} {
+		if got := isSocatNetAddr(tc.arg); got != tc.want {
+			t.Errorf("isSocatNetAddr(%q) = %v, want %v", tc.arg, got, tc.want)
+		}
+	}
+}

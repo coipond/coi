@@ -61,23 +61,23 @@ Examples:
 		// the alias clean (see network.UserHostsMayBePresent).
 		mayCarry, err := network.UserHostsMayBePresent(containerName)
 		if err != nil {
-			return fmt.Errorf("failed to check container user-hosts state: %v", err)
+			return fmt.Errorf("failed to check container user-hosts state: %w", err)
 		}
 		if mayCarry {
 			if err := network.MarkImageWithHosts(aliasName); err != nil {
-				return fmt.Errorf("failed to record user-hosts state: %v", err)
+				return fmt.Errorf("failed to record user-hosts state: %w", err)
 			}
 		}
 
 		// Publish container
 		fingerprint, err := container.PublishContainer(containerName, aliasName, description, compression)
 		if err != nil {
-			return fmt.Errorf("failed to publish container: %v", err)
+			return fmt.Errorf("failed to publish container: %w", err)
 		}
 
 		if !mayCarry {
 			if err := network.DeleteImageWithHosts(aliasName); err != nil {
-				return fmt.Errorf("failed to record user-hosts state: %v", err)
+				return fmt.Errorf("failed to record user-hosts state: %w", err)
 			}
 		}
 
@@ -102,7 +102,7 @@ var imageDeleteCmd = &cobra.Command{
 		aliasName := args[0]
 
 		if err := container.DeleteImage(aliasName); err != nil {
-			return fmt.Errorf("failed to delete image: %v", err)
+			return fmt.Errorf("failed to delete image: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Image %s deleted\n", aliasName)
@@ -120,7 +120,7 @@ var imageExistsCmd = &cobra.Command{
 
 		exists, err := container.ImageExists(aliasName)
 		if err != nil {
-			return fmt.Errorf("failed to check image: %v", err)
+			return incusCheckError("image", err)
 		}
 
 		if !exists {
@@ -153,7 +153,7 @@ Example:
 
 		deleted, kept, err := image.Cleanup(prefix, keepCount)
 		if err != nil {
-			return fmt.Errorf("cleanup failed: %v", err)
+			return fmt.Errorf("cleanup failed: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Cleanup complete:\n")
@@ -199,7 +199,7 @@ var imageInfoCmd = &cobra.Command{
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to get image info: %v", err)
+			return fmt.Errorf("failed to get image info: %w", err)
 		}
 
 		fmt.Print(output)

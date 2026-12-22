@@ -102,7 +102,7 @@ func hostAcceptMatch(a hostPortAccept) []string {
 // container's only resolver). Empty means the address stays closed: the host
 // opens only on ports an entry names.
 func hostAcceptPorts(mode config.NetworkMode, ports []portRange) []portRange {
-	if mode != config.NetworkModeAllowlist {
+	if !mode.IsAllowlist() {
 		return ports
 	}
 	var out []portRange

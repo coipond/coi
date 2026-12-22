@@ -14,7 +14,9 @@ import (
 // order they ran.
 type fakeOpsManager struct {
 	*fakeDirsManager
-	ops []string
+	ops       []string
+	scripts   []string
+	scriptOut string
 }
 
 func (f *fakeOpsManager) ExecArgs(args []string, opts container.ExecCommandOptions) error {
@@ -23,6 +25,13 @@ func (f *fakeOpsManager) ExecArgs(args []string, opts container.ExecCommandOptio
 		f.dirs[args[4]] = true
 	}
 	return f.fakeDirsManager.ExecArgs(args, opts)
+}
+
+// ExecScript records the batched script and answers with the set output,
+// standing in for the context-files exec and its marker reports.
+func (f *fakeOpsManager) ExecScript(script string, _ container.ExecCommandOptions) (string, error) {
+	f.scripts = append(f.scripts, script)
+	return f.scriptOut, nil
 }
 
 func (f *fakeOpsManager) PushFile(src, dest string) error {
