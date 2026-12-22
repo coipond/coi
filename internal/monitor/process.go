@@ -479,14 +479,21 @@ var reverseShellNeedsSocat = map[string]bool{
 // socatNetAddrRe matches a socat network address with a real endpoint — a
 // connecting address (TCP:host:port, TCP4-CONNECT:, UDP-SENDTO:, OPENSSL:,
 // SSL:) or a listening one (TCP-LISTEN:port, TCP-L:, UDP-RECVFROM:,
-// OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. Requiring the
-// address shape keeps it off look-alike words — a Kubernetes `tcpSocket:`
-// key, `rg "tcp:|exec:"`, or a URL such as tcp://docker:2375 (socat
-// addresses never contain "//").
+// OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. socat strips
+// a matched quote pair anywhere in the host or the port, so a renamed
+// binary using tcp:"h":'p' or tcp:127."0.0".1:p must alert like the bare
+// form; a mismatched pair matches nothing. A quoted part carries no ':'
+// outside brackets: socat reads a quoted ':' as host data, which leaves the
+// address without a port and connects nothing. Requiring the address shape
+// keeps it off look-alike words — a Kubernetes `tcpSocket:` key,
+// `rg "tcp:|exec:"`, or a URL such as tcp://docker:2375 (socat addresses
+// never contain "//").
 var socatNetAddrRe = regexp.MustCompile(
 	`(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?(?:-connect|-sendto|-datagram)?|openssl(?:-connect)?|ssl):` +
-		`(?:\[[^\]]+\]|[^\s:,'"\[/]+):[a-z0-9-]+` +
-		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):[a-z0-9-]+`)
+		`(?:(?:\[[^\]]+\]|"\[[^\]]+\]"|'\[[^\]]+\]'|[^\s:,'"\[/]|"[^\s:,'"\[/]*"|'[^:,'"\[/\s]*')+):` +
+		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+` +
+		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):` +
+		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+`)
 
 // looksLikeSocat reports whether cmdLower is a socat invocation: the socat
 // binary by name, or — for a copied/renamed binary (`/tmp/x tcp:h:p exec:sh`)
