@@ -854,6 +854,48 @@ func TestOverlayProjectConfigForeignCwdWarnsOnce(t *testing.T) {
 	}
 }
 
+// The alias workspace can be the cwd spelled through a symlink: Load warned
+// for the cwd's .coi, so the overlay skips it without a second warning.
+func TestOverlayProjectConfigForeignCwdViaSymlinkWarnsOnce(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	uid := fakeCurrentUID(t)
+
+	var cfg *Config
+	var overlayErr error
+	out := captureStderr(t, func() {
+		var err error
+		cfg, err = Load()
+		if err != nil {
+			t.Fatalf("Load() failed: %v", err)
+		}
+		overlayErr = cfg.OverlayProjectConfig(ws)
+	})
+	if overlayErr != nil {
+		t.Errorf("OverlayProjectConfig() failed: %v", overlayErr)
+	}
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	if n := strings.Count(out, "WARNING: project config"); n != 1 {
+		t.Errorf("stderr = %q, want exactly one warning, got %d", out, n)
+	}
+	want := "WARNING: project config " + filepath.Join(link, ".coi") + " not loaded: it belongs to "
+	if !strings.Contains(out, want) || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want %q naming uid %d", out, want, uid)
+	}
+}
+
 // $COI_CONFIG naming a file inside a foreign workspace .coi keeps the
 // existing contract: the overlay skips the .coi and prints no warning.
 func TestOverlayProjectConfigCOIConfigInsideForeignDirSilent(t *testing.T) {

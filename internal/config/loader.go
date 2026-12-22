@@ -204,6 +204,21 @@ func warnForeignProjectDir(dir string) bool {
 	return true
 }
 
+// sameDir reports whether two paths name the same directory, following
+// symlinks: a symlinked cwd and the registry's or -w path can be two
+// spellings of one directory, so string equality is not enough.
+func sameDir(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ia, ib)
+}
+
 // OverlayProjectConfig loads the project config from the given workspace directory
 // and merges it into cfg. This is used when launching via alias from a different
 // directory, so the resolved workspace's .coi/config.toml is applied.
@@ -220,7 +235,7 @@ func warnForeignProjectDir(dir string) bool {
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
 	dir := filepath.Join(workspaceDir, ".coi")
-	if dir == projectCoiDir() {
+	if sameDir(dir, projectCoiDir()) {
 		// Load warned for the cwd's .coi already; skip silently here so
 		// the warning is printed once per run.
 		if _, foreign := foreignProjectDir(dir); foreign {
