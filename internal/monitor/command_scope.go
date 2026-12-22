@@ -197,13 +197,17 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			s.addShellCode(payload, depth+1)
 		}
 	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
-		s.bodies = append(s.bodies, strings.ToLower(cmd))
+		body := strings.ToLower(cmd)
+		if prog == "socat" || name == "socat" {
+			body = stripSocatQuotes(body)
+		}
+		s.bodies = append(s.bodies, body)
 	case isInterp:
 		if hasCodeOption(cmd, pos, interp) {
 			s.bodies = append(s.bodies, strings.ToLower(cmd))
 		}
 	case isRenamedSocat(cmd, pos):
-		s.bodies = append(s.bodies, strings.ToLower(cmd))
+		s.bodies = append(s.bodies, stripSocatQuotes(strings.ToLower(cmd)))
 	}
 }
 
@@ -293,7 +297,10 @@ func isRenamedSocat(cmd string, pos int) bool {
 			addrs = append(addrs, strings.ToLower(w))
 		}
 	}
-	isExec := func(a string) bool { return strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") }
+	isExec := func(a string) bool {
+		a = stripSocatQuotes(a)
+		return strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:")
+	}
 	return (isSocatNetAddr(addrs[0]) && isExec(addrs[1])) ||
 		(isExec(addrs[0]) && isSocatNetAddr(addrs[1]))
 }
@@ -310,7 +317,7 @@ func isSocatNetAddr(arg string) bool {
 	if strings.ContainsAny(addr, " \t\n") {
 		return false
 	}
-	loc := socatNetAddrRe.FindStringIndex(addr)
+	loc := socatNetAddrRe.FindStringIndex(stripSocatQuotes(addr))
 	if loc == nil || loc[0] != 0 {
 		return false
 	}

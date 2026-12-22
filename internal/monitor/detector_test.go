@@ -444,6 +444,18 @@ func TestDetectReverseShells(t *testing.T) {
 		{name: "renamed socat with a double-quoted host", processes: []Process{argvProcess("x", "/tmp/x", `tcp:"10.0.0.1":4444`, "exec:sh")}, wantCount: 1},
 		{name: "renamed socat with a single-quoted host and port", processes: []Process{argvProcess("x", "/tmp/x", `tcp:'10.0.0.1':'4444'`, "exec:sh")}, wantCount: 1},
 		{name: "renamed socat with a quoted part inside the host", processes: []Process{argvProcess("x", "/tmp/x", `tcp:127."0.0".1:4455`, "exec:sh")}, wantCount: 1},
+		// socat strips a matched quote pair in the address keyword too, so a
+		// renamed one writing "tcp":... or "exec":... is the same reverse shell.
+		{name: "renamed socat with a quoted net keyword", processes: []Process{argvProcess("x", "/tmp/x", `"tcp":10.0.0.1:4444`, "exec:sh")}, wantCount: 1},
+		{name: "renamed socat with a quoted exec keyword", processes: []Process{argvProcess("x", "/tmp/x", "tcp:10.0.0.1:4444", `"exec":sh`)}, wantCount: 1},
+		{name: "renamed socat with both keywords quoted", processes: []Process{argvProcess("x", "/tmp/x", `"tcp":10.0.0.1:4444`, `"exec":sh`)}, wantCount: 1},
+		{name: "renamed socat with a quote inside the net keyword", processes: []Process{argvProcess("x", "/tmp/x", `t"cp":10.0.0.1:4444`, "exec:sh")}, wantCount: 1},
+		{name: "renamed socat with a quote inside the exec keyword", processes: []Process{argvProcess("x", "/tmp/x", "tcp:10.0.0.1:4444", `e"xec":sh`)}, wantCount: 1},
+		{name: "renamed socat with a quoted single-quoted keyword", processes: []Process{argvProcess("x", "/tmp/x", "'udp':1.2.3.4:53", "exec:sh")}, wantCount: 1},
+		// A quoted keyword that is not a socat address keyword stays benign.
+		{name: "renamed binary with a quoted non-socat keyword", processes: []Process{argvProcess("x", "/tmp/x", `"tcpSocket":10.0.0.1:4444`, "exec:sh")}, wantCount: 0},
+		{name: "socat with a quoted net keyword", processes: []Process{{PID: 1, User: "1000", Command: `socat "tcp":10.0.0.1:4444 exec:sh`}}, wantCount: 1},
+		{name: "socat with quoted ssl and exec keywords", processes: []Process{{PID: 1, User: "1000", Command: `socat "ssl":host:443 "exec":sh`}}, wantCount: 1},
 		{name: "renamed socat with address options", processes: []Process{argvProcess("x", "/tmp/x", "tcp:10.0.0.1:4444,reuseaddr", "exec:sh")}, wantCount: 1},
 		// A socat option value may carry spaces; only the address part, up to the
 		// first comma, must be one word (socat refuses whitespace in it).

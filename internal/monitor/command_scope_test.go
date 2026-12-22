@@ -118,6 +118,13 @@ func TestIsSocatNetAddr(t *testing.T) {
 		{"exec:sh", false},
 		{"tcpSocket: health", false},
 		{"tcp://docker:2375", false},
+		// socat strips a matched quote pair in the keyword, so a quoted one is
+		// still a socat address; a quoted non-socat keyword is not.
+		{`"tcp":10.0.0.1:4444`, true},
+		{`t"cp":10.0.0.1:4444`, true},
+		{`'udp':1.2.3.4:53`, true},
+		{`"tcp-listen":4444`, true},
+		{`"tcpSocket":10.0.0.1:4444`, false},
 		{"", false},
 	} {
 		if got := isSocatNetAddr(tc.arg); got != tc.want {
