@@ -52,11 +52,12 @@ func TestGetContainerStatus_ExactNameIsFound(t *testing.T) {
 	}
 }
 
-// The kept-after-failed-save cleanup can leave a frozen container with no nft
-// policy; unfreeze must not resume it unfiltered. An intact policy is left
-// alone; a missing one is rebuilt, and when it cannot be enforced the
-// container is never started.
-func TestUnfreezeContainer_ReappliesNetworkPolicy(t *testing.T) {
+// A frozen coi container resumes only when its policy situation is safe: a
+// mode that needs no host rules (open without the metadata block) resumes as
+// it is; a mode whose policy cannot be enforced (nft unusable) is never
+// started. The rebuild of a torn-down policy is proven by
+// TestUnfreezeContainer_RebuildsTheSessionPolicy and the e2e.
+func TestUnfreezeContainer_RefusesWhenPolicyCannotBeEnforced(t *testing.T) {
 	const name = "coi-abc12345-1"
 	for _, tc := range []struct {
 		name, netCfg string
