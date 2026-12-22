@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "Security monitoring and threat response settings. From a project config, only values that tighten monitoring apply; a value weaker than the effective one is ignored.",
+  "description": "Security monitoring and threat response settings. From a project config or a project profile, only values that tighten monitoring apply; a value weaker than the effective one is ignored with a warning (set it in ~/.coi/config.toml, $COI_CONFIG or a profile under ~/.coi/profiles).",
   "properties": {
     "enabled": {
       "type": "boolean",

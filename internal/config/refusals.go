@@ -28,3 +28,19 @@ func (s untrustedSource) refuse(setting, reason string) {
 func (c *Config) UntrustedRefusals() []UntrustedRefusal {
 	return append([]UntrustedRefusal(nil), c.untrustedRefusals...)
 }
+
+// refuseOnce records the refusal like refuse, unless the same source and
+// setting is already recorded, and reports whether it recorded it. A source
+// that keeps nothing (nil cfg) always reports true.
+func (s untrustedSource) refuseOnce(setting, reason string) bool {
+	if s.cfg == nil {
+		return true
+	}
+	for _, r := range s.cfg.untrustedRefusals {
+		if r.Source == s.path && r.Setting == setting {
+			return false
+		}
+	}
+	s.refuse(setting, reason)
+	return true
+}
