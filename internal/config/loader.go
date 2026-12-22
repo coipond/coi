@@ -629,55 +629,21 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 	c.StoppedOlderThan = ""
 }
 
-// sanitizeUntrustedMonitoring drops [monitoring], [limits.runtime]
-// max_duration and [detection] rule-directory settings from an untrusted
-// source that would make security monitoring weaker than the config merged
-// so far. A project config may only tighten monitoring: turn it on, switch
-// the auto-responses on, lower an alert threshold, pick a stricter
-// one-liner mode, shorten the session limit or keep audit evidence longer.
-// Weaker values are dropped so the user's own settings stay in force:
-//   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
-//     nft.enabled, nft.log_dns_queries: false over an effective true;
-//   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
-//     process_count_threshold, rejected_burst_threshold,
-//     nft.dns_query_threshold: raised over the effective value, or negative
-//     (a negative poll interval panics the monitor's ticker, a negative
-//     threshold switches a detector off);
-//   - process_spawn_rate_threshold: disabled, raised, or negative;
-//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
-//     negative;
-//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
-//     a negative value prunes nothing, like 0, and is kept);
-//   - nft.lima_host: any value, it points the nft monitor at a host of the
-//     project's choice;
-//   - limits.runtime.max_duration: longer than the effective one ("" =
-//     unlimited, so any set value tightens it);
-//   - limits.runtime.auto_stop: false over an effective true — the session
-//     limit only stops the container when auto_stop is on;
-//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
-//     longer than the effective wait or cap (unset = 0 and 15m), which
-//     would delay the session-limit stop;
-//   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
-//     loads its rule databases from them, so they are trusted-scope only.
-//
-// An unparsable max_duration is left in place: session setup refuses the
-// whole launch on it. A nil src.cfg compares against the zero values.
-func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
-	m := &fileCfg.Monitoring
-	cur := MonitoringConfig{}
-	curRuntime := RuntimeLimits{}
-	if src.cfg != nil {
-		cur = src.cfg.Monitoring
-		curRuntime = src.cfg.Limits.Runtime
-	}
-	refuse := func(setting, why string) {
-		src.refuse(setting, why)
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
-				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
-				"COI_CONFIG to apply it.\n", setting, src.path, why)
-	}
+// warnUntrustedMonitoring prints that an untrusted source's monitoring
+// setting was ignored.
+func warnUntrustedMonitoring(setting, why, path string) {
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
+			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+			"COI_CONFIG to apply it.\n", setting, path, why)
+}
+
+// sanitizeMonitoringSection drops from m, the [monitoring] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [monitoring] layer of
+// a project profile (mergeMonitoringLayers).
+func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse func(setting, why string)) {
 	dropFalse := func(setting string, v **bool, on bool) {
 		if *v != nil && !**v && on {
 			refuse(setting, "it would turn off a monitoring protection")
@@ -744,6 +710,54 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
 		m.NFT.LimaHost = ""
 	}
+}
+
+// sanitizeUntrustedMonitoring drops [monitoring], [limits.runtime]
+// max_duration and [detection] rule-directory settings from an untrusted
+// source that would make security monitoring weaker than the config merged
+// so far. A project config may only tighten monitoring: turn it on, switch
+// the auto-responses on, lower an alert threshold, pick a stricter
+// one-liner mode, shorten the session limit or keep audit evidence longer.
+// Weaker values are dropped so the user's own settings stay in force:
+//   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
+//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//   - reverse_shell_one_liners: a mode ranked below the effective one;
+//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//     process_count_threshold, rejected_burst_threshold,
+//     nft.dns_query_threshold: raised over the effective value, or negative
+//     (a negative poll interval panics the monitor's ticker, a negative
+//     threshold switches a detector off);
+//   - process_spawn_rate_threshold: disabled, raised, or negative;
+//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
+//     negative;
+//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
+//     a negative value prunes nothing, like 0, and is kept);
+//   - nft.lima_host: any value, it points the nft monitor at a host of the
+//     project's choice;
+//   - limits.runtime.max_duration: longer than the effective one ("" =
+//     unlimited, so any set value tightens it);
+//   - limits.runtime.auto_stop: false over an effective true — the session
+//     limit only stops the container when auto_stop is on;
+//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
+//     longer than the effective wait or cap (unset = 0 and 15m), which
+//     would delay the session-limit stop;
+//   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
+//     loads its rule databases from them, so they are trusted-scope only.
+//
+// An unparsable max_duration is left in place: session setup refuses the
+// whole launch on it. A nil src.cfg compares against the zero values.
+func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
+	cur := MonitoringConfig{}
+	curRuntime := RuntimeLimits{}
+	if src.cfg != nil {
+		cur = src.cfg.Monitoring
+		curRuntime = src.cfg.Limits.Runtime
+	}
+	refuse := func(setting, why string) {
+		src.refuse(setting, why)
+		warnUntrustedMonitoring(setting, why, src.path)
+	}
+	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
 	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
 		if want, err := limits.ParseDuration(d); err == nil {

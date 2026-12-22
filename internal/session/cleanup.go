@@ -472,6 +472,10 @@ func Cleanup(opts CleanupOptions) error {
 	// poll mislabeled any slower shutdown as a normal `exit`, leaking
 	// ephemeral containers and printing "kept running" over a stopping one.
 	running := false
+	// frozen marks a paused container: not running and not stopped, its
+	// processes are only suspended. confirmStopped decides it at once,
+	// because a frozen container never lists Stopped.
+	frozen := false
 	if exists {
 		var known bool
 		running, known = containerRunning(mgr)
@@ -493,6 +497,7 @@ func Cleanup(opts CleanupOptions) error {
 			if confirmation == stopStale {
 				running = true
 			}
+			frozen = confirmation == stopFrozen
 		}
 		switch {
 		case !known:
@@ -549,6 +554,8 @@ func Cleanup(opts CleanupOptions) error {
 			opts.Logger("Container no longer exists - nothing to keep")
 		case running:
 			opts.Logger(fmt.Sprintf("Container kept running - use 'coi attach' to reconnect, 'coi container stop %[1]s' to stop, or 'coi container stop --force %[1]s' to force stop", opts.ContainerName))
+		case frozen:
+			opts.Logger(fmt.Sprintf("Container kept (frozen) - run 'coi unfreeze %s' to resume it", opts.ContainerName))
 		default:
 			opts.Logger("Container kept (stopped) - run 'coi shell' in this workspace to start it again")
 		}
@@ -570,15 +577,25 @@ func Cleanup(opts CleanupOptions) error {
 						opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
 					}
 				}
-				opts.Logger(fmt.Sprintf("Container kept (stopped) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", saveErr, opts.SessionID, opts.ContainerName))
+				keptState := "stopped"
+				if frozen {
+					keptState = "frozen"
+				}
+				opts.Logger(fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, opts.SessionID, opts.ContainerName))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
 				// pre-check the delete below would stop the container, get
 				// Incus' refusal back, and report the cleanup as a failure.
 				opts.Logger(container.DeleteProtectedRefusal(opts.ContainerName))
 			} else {
-				// Container stopped (user ran 'sudo poweroff') - delete it.
-				opts.Logger("Container was stopped, removing...")
+				// Container stopped (user ran 'sudo poweroff') or frozen -
+				// delete it. delete --force ends a frozen container too:
+				// Incus force-stops it (SIGKILL, then unfreeze) first.
+				if frozen {
+					opts.Logger("Container was frozen, removing...")
+				} else {
+					opts.Logger("Container was stopped, removing...")
+				}
 
 				// Clean up network FIRST while container still exists
 				// This ensures we can get the container IP to remove firewall rules

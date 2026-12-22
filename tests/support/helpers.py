@@ -1665,6 +1665,20 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     return (int(match.group(1)) if match else None), out
 
 
+def dns_wait_script(host="archive.ubuntu.com", tries=30):
+    """Return bash that polls `getent hosts <host>` up to `tries` times, one
+    second apart, breaking as soon as it resolves.
+
+    Not ping: Azure runners drop ICMP, so each ping waits 10 s for a reply and
+    the loop outlasts the step it guards."""
+    return f"""for i in {{1..{tries}}}; do
+    if timeout 5 getent hosts {host} >/dev/null; then
+        break
+    fi
+    sleep 1
+done"""
+
+
 def import_nested_docker_image(coi_binary, container_name):
     """Wait for Docker in the container and import the image `coi-usr` offline
     (symlinks to /usr, no registry pull); run it with `-v /usr:/usr:ro`.
@@ -2182,6 +2196,19 @@ def write_profile(workspace_dir, name, content):
     profile_dir = Path(workspace_dir) / ".coi" / "profiles" / name
     profile_dir.mkdir(parents=True, exist_ok=True)
     (profile_dir / "config.toml").write_text(content)
+
+
+def write_trusted_profile(name, content):
+    """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
+    config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
+    (a project profile may not weaken [monitoring]). Returns an env dict (a copy
+    of os.environ) for subprocess.run(..., env=env)."""
+    root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
+    profile_dir = root / "profiles" / name
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.toml").write_text(content)
+    (root / "config.toml").write_text("")
+    return {**os.environ, "COI_CONFIG": str(root / "config.toml")}
 
 
 def run_and_show_config(coi_binary, workspace_dir, env=None, extra_args=(), timeout=240):
