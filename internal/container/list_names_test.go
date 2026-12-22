@@ -19,6 +19,7 @@ func fakeListIncus(t *testing.T, listOut string) (logPath string) {
 	}
 	return fakeIncusScript(t, `case "$*" in
   *" list "*) cat `+out+` ;;
+  *"list --format=csv --columns=n --all-projects"*) cat `+out+` ;;
   "query /1.0/instances/gone?"*) echo "Error: Instance not found" >&2; exit 1 ;;
   "query "*) echo '{"status":"Running"}' ;;
 esac`)
@@ -61,6 +62,18 @@ func TestListContainerNames_Empty(t *testing.T) {
 	names, err := ListContainerNames("^coi-")
 	if err != nil || len(names) != 0 {
 		t.Errorf("names = %q, %v", names, err)
+	}
+}
+
+func TestListContainerNamesAllProjects(t *testing.T) {
+	logPath := fakeListIncus(t, "coi-a-1\nweb\n")
+	names, err := ListContainerNamesAllProjects()
+	if err != nil || !reflect.DeepEqual(names, []string{"coi-a-1", "web"}) {
+		t.Fatalf("names = %q, %v", names, err)
+	}
+	want := []string{"list --format=csv --columns=n --all-projects"}
+	if got := calls(t, logPath); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls = %q, want %q", got, want)
 	}
 }
 

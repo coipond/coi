@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_prefix
+from support.helpers import container_prefix, dns_wait_script
 
 BUILD_SH = Path(__file__).resolve().parents[2] / "profiles" / "default" / "build.sh"
 
@@ -153,14 +153,7 @@ def test_full_installation_process(meta_container, coi_binary):
         while pgrep -x 'dpkg|apt-get' >/dev/null; do sleep 1; done
         dpkg --configure -a
 
-        # Wait for DNS to be ready. Not ping: Azure runners drop ICMP, so each
-        # ping waits 10 s for a reply and the loop outlasts the try.
-        for i in {{1..30}}; do
-            if timeout 5 getent hosts archive.ubuntu.com >/dev/null; then
-                break
-            fi
-            sleep 1
-        done
+        {dns_wait_script()}
 
         apt_get update -qq
 
