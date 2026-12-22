@@ -2,9 +2,10 @@
 Test for coi run - env values are on no host incus argv.
 
 Tests that:
-1. The recorder saw every incus call coi made during `coi run --prompt`,
-   including the `config edit` and `file push` that carry env values
-2. No recorded argv word holds any of the four probe values
+1. No recorded argv word holds any of the four probe values
+2. The two calls that carry env values were recorded: the `config edit`
+   that writes the container `environment.*` keys and the `file push`
+   that stages the exec env (source `-`, a `/tmp/coi-env-*` destination)
 3. The agent inside the container sees all four values
 
 A `ps` sampler cannot prove absence here: `incus file push` and
@@ -53,6 +54,18 @@ def _has_words(argv, *words):
     return any(argv[i : i + n] == list(words) for i in range(len(argv) - n + 1))
 
 
+def _is_env_push(argv):
+    """Whether argv is StageExecEnv's env staging push: source `-` (the
+    script goes in on stdin) and a `/tmp/coi-env-*` destination. Matching
+    only `file push` would not prove the env was staged: `coi run --prompt`
+    always pushes the prompt file too."""
+    return (
+        _has_words(argv, "file", "push")
+        and "-" in argv
+        and any("/tmp/coi-env-" in word for word in argv)
+    )
+
+
 def test_env_values_not_on_host_incus_argv(
     coi_binary, cleanup_containers, workspace_dir, dummy_image, tmp_path
 ):
@@ -64,7 +77,8 @@ def test_env_values_not_on_host_incus_argv(
        holds a probe value; write a trusted config that forwards, sets
        and mints three more probe values
     2. coi run --prompt: the stub agent records its env in the workspace
-    3. Read every recorded argv: no probe value is on any of them
+    3. Read every recorded argv: no probe value is on any of them, and
+       both env-carrying calls were recorded
     4. Check the agent saw all four values inside the container
     """
     fwd = f"fwdprobe{uuid.uuid4().hex}"
@@ -132,13 +146,6 @@ def test_env_values_not_on_host_incus_argv(
     # === Phase 3: recorded argv ===
 
     calls = [p.read_text().splitlines() for p in calls_dir.glob("call.*")]
-    # Without these two calls the absence check below proves nothing: they
-    # are how the exec env and the container environment reach the container.
-    for words in (("config", "edit"), ("file", "push")):
-        assert any(_has_words(c, *words) for c in calls), (
-            f"the recorder saw no `incus {' '.join(words)}`: PATH shim not "
-            f"used, or that env path never ran? recorded calls:\n{calls}"
-        )
     for name, value in (
         ("COI_ARGV_FWD", fwd),
         ("COI_ARGV_CFG", cfg),
@@ -147,6 +154,16 @@ def test_env_values_not_on_host_incus_argv(
     ):
         offenders = [c for c in calls if any(value in word for word in c)]
         assert not offenders, f"the {name} value reached a host incus argv: {offenders}"
+    # The absence check above proves nothing unless both env-carrying calls
+    # ran: without them no recorded argv could have held a value.
+    assert any(_has_words(c, "config", "edit") for c in calls), (
+        "the recorder saw no `incus config edit`: PATH shim not used, or the "
+        f"tool [env] never reached the container config? recorded:\n{calls}"
+    )
+    assert any(_is_env_push(c) for c in calls), (
+        "the recorder saw no env-staging `incus file push - ... /tmp/coi-env-*`: "
+        f"PATH shim not used, or the exec env was never staged? recorded:\n{calls}"
+    )
 
     # === Phase 4: in-container values ===
 
