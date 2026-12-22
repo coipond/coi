@@ -241,6 +241,9 @@
 # stop_idle_wait = "0"           # coi shell: hold the max_duration stop until no input for this long ("30s")
 # stop_idle_max_wait = "15m"     # ...but never longer than this
 
+# From a project ./.coi/config.toml or project profile only STRICTER values apply (monitoring on,
+# responses on, a lower threshold, a longer retention); a weaker one is ignored with a warning.
+# nft.lima_host is trusted-scope only. Set a weaker value here or in a profile under ~/.coi/profiles.
 [monitoring]
 # enabled = false                # background threat monitoring
 # auto_pause_on_high = true

@@ -630,8 +630,8 @@ func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 }
 
 // A frozen container must not pay the confirmation wait: cleanup decides at
-// once, without stopping or deleting. The seam bounds the test if that skip
-// regresses.
+// once, without stopping or deleting, and reports it as frozen, not stopped.
+// The seam bounds the test if that skip regresses.
 func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 	prev := stopConfirmTimeout
 	t.Cleanup(func() { stopConfirmTimeout = prev })
@@ -648,8 +648,11 @@ func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 		t.Fatalf("Cleanup: %v", err)
 	}
 	logs := strings.Join(lines, "\n")
-	if !strings.Contains(logs, "Container kept (stopped)") {
-		t.Errorf("want the kept (stopped) message; log:\n%s", logs)
+	if !strings.Contains(logs, "Container kept (frozen) - run 'coi unfreeze "+name+"' to resume it") {
+		t.Errorf("want the kept (frozen) message; log:\n%s", logs)
+	}
+	if strings.Contains(logs, "kept (stopped)") {
+		t.Errorf("a frozen container must not be reported as stopped; log:\n%s", logs)
 	}
 	if got := statusReads(t, logPath); got != 2 {
 		t.Errorf("status reads = %d, want 2: a frozen container must not be polled", got)
@@ -658,6 +661,77 @@ func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 	calls := string(b)
 	if strings.Contains(calls, "stop "+name) || strings.Contains(calls, "delete "+name) {
 		t.Errorf("the confirmation wait stopped or deleted the container:\n%s", calls)
+	}
+}
+
+// An ephemeral frozen container is handled like a stopped one - removed, or
+// kept when the save failed and keep_on_failed_save is set - but the message
+// must name the real state: frozen, not stopped. The delete itself needs no
+// extra unfreeze or stop: delete --force force-stops a frozen container
+// (SIGKILL, then unfreeze) before removing it.
+func TestCleanup_FrozenEphemeralNamesFrozenState(t *testing.T) {
+	prev := stopConfirmTimeout
+	t.Cleanup(func() { stopConfirmTimeout = prev })
+	stopConfirmTimeout = time.Second
+
+	for _, c := range []struct {
+		name       string
+		keepSave   bool
+		wantLog    string
+		wantAbsent string
+	}{
+		{name: "removed", wantLog: "Container was frozen, removing...", wantAbsent: "was stopped"},
+		{
+			name: "kept-on-failed-save", keepSave: true,
+			wantLog: "Container kept (frozen) - session data could NOT be saved", wantAbsent: "kept (stopped)",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := "coi-frozen-ephemeral-" + c.name
+			logPath := fakeIncusStatuses(t, name, []string{"FROZEN"}, "stopping")
+			var lines []string
+			opts := CleanupOptions{
+				ContainerName: name,
+				Logger:        func(msg string) { lines = append(lines, msg) },
+			}
+			if c.keepSave {
+				opts.SessionID = "s1"
+				opts.SaveSession = true
+				opts.KeepOnFailedSave = true
+				opts.Tool = tool.NewCodex()
+				opts.NetworkManager = &fakeNetworkManager{}
+				sessionsDir := filepath.Join(t.TempDir(), "sessions-codex")
+				if err := os.WriteFile(sessionsDir, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				opts.SessionsDir = sessionsDir
+			}
+			if err := Cleanup(opts); err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, c.wantLog) {
+				t.Errorf("missing %q in cleanup log:\n%s", c.wantLog, logs)
+			}
+			if strings.Contains(logs, c.wantAbsent) {
+				t.Errorf("%q must not appear; log:\n%s", c.wantAbsent, logs)
+			}
+			if got := statusReads(t, logPath); got != 2 {
+				t.Errorf("status reads = %d, want 2: a frozen container must not be polled", got)
+			}
+			b, _ := os.ReadFile(logPath)
+			calls := string(b)
+			if strings.Contains(calls, "stop "+name) {
+				t.Errorf("cleanup must not stop a frozen container itself; delete --force does:\n%s", calls)
+			}
+			if c.keepSave {
+				if strings.Contains(calls, "delete "+name) {
+					t.Errorf("the kept container was deleted:\n%s", calls)
+				}
+			} else if !strings.Contains(calls, "delete "+name+" --force") {
+				t.Errorf("the ephemeral frozen container must be deleted with delete --force:\n%s", calls)
+			}
+		})
 	}
 }
 
