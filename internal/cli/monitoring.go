@@ -30,9 +30,13 @@ import (
 //   - The teardown stops both daemons concurrently: each Stop blocks on
 //     in-flight collection (up to seconds), which short `coi run` commands
 //     would otherwise pay twice, serially, on every invocation.
+//   - ioStartupWindow opens the monitor's start-up I/O window (see
+//     Detector.WithIOStartupWindow): true where a tool starts right after the
+//     monitor (a session, a `coi run --prompt` run), false where the command
+//     is arbitrary and has no start-up I/O to excuse.
 //
 // Returns nil when monitoring is disabled.
-func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspacePath string, log *logger.SessionLogger, mon *monitor.MonitorDaemon, nft *nftmonitor.NFTMonitorDaemon) session.Teardown {
+func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspacePath string, ioStartupWindow bool, log *logger.SessionLogger, mon *monitor.MonitorDaemon, nft *nftmonitor.NFTMonitorDaemon) session.Teardown {
 	if !config.BoolVal(a.cfg.Monitoring.Enabled) {
 		return nil
 	}
@@ -42,7 +46,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	permitted, permitsReady, stopPermits := a.startEgressPermits(ctx, containerName)
 	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved, true)
 
-	if err := startMonitoringDaemon(ctx, containerName, workspacePath, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
+	if err := startMonitoringDaemon(ctx, containerName, workspacePath, ioStartupWindow, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start security monitor: %v\n", err)
 	}
 

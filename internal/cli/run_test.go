@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
@@ -228,6 +229,40 @@ func assertHardenedNetwork(t *testing.T, cfg *config.Config) {
 	}
 }
 
+// writeWeakeningMonitoringConfig writes a workspace .coi/config.toml that
+// tries to turn the hardened profile's monitoring off; its max_duration is
+// stricter than the profile's, so only the re-apply restores 4h.
+func writeWeakeningMonitoringConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsCfg := "[monitoring]\nenabled = false\nauto_kill_on_critical = false\n[monitoring.nft]\nenabled = false\n[limits.runtime]\nmax_duration = \"2h\"\n"
+	if err := os.WriteFile(filepath.Join(dir, ".coi", "config.toml"), []byte(wsCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// assertHardenedMonitoring checks that the hardened profile's monitoring and
+// session limit survived.
+func assertHardenedMonitoring(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	if !config.BoolVal(cfg.Monitoring.Enabled) {
+		t.Error("monitoring enabled = false, want true")
+	}
+	if !config.BoolVal(cfg.Monitoring.AutoKillOnCritical) {
+		t.Error("auto_kill_on_critical = false, want true")
+	}
+	if !config.BoolVal(cfg.Monitoring.NFT.Enabled) {
+		t.Error("nft monitoring enabled = false, want true")
+	}
+	if cfg.Limits.Runtime.MaxDuration != "4h" {
+		t.Errorf("max_duration = %q, want the profile's 4h", cfg.Limits.Runtime.MaxDuration)
+	}
+}
+
 // An untrusted workspace config must not weaken the network of an explicitly
 // requested profile when coi run is started outside the workspace.
 func TestOverlayWorkspaceConfig_ProfileNetworkWinsOverWorkspace(t *testing.T) {
@@ -237,6 +272,18 @@ func TestOverlayWorkspaceConfig_ProfileNetworkWinsOverWorkspace(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	assertHardenedNetwork(t, a.cfg)
+}
+
+// An untrusted workspace config must not turn off the monitoring of an
+// explicitly requested profile, or shorten its session limit, when coi run
+// is started outside the workspace.
+func TestOverlayWorkspaceConfig_ProfileMonitoringWinsOverWorkspace(t *testing.T) {
+	dir := writeWeakeningMonitoringConfig(t)
+	a := &App{cfg: loadHardenedConfig(t), profile: "hardened"}
+	if err := a.overlayWorkspaceConfig(dir); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertHardenedMonitoring(t, a.cfg)
 }
 
 func TestOverlayWorkspaceConfig_BadConfigExitsConfig(t *testing.T) {
@@ -462,8 +509,14 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 	if strings.Contains(stderr, "Protected paths (mounted read-only)") || strings.Contains(stderr, "mmutable") {
 		t.Errorf("protection reported for a refused batch; stderr:\n%s", stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
-		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), `"applied"`) {
+			t.Errorf("applied audit record for a refused batch in %s:\n%s", p, b)
+		}
 	}
 }
 
@@ -505,8 +558,7 @@ func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
 }
 
 func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
-	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
-  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
 `)
 	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
 	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {

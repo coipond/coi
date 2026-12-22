@@ -144,7 +144,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			s.slot = slotNum
 
 			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
@@ -680,7 +680,7 @@ func (a *App) startMonitoringRunPhase(s *runState) session.Phase {
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
-			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
+			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, s.promptMode, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
 	}

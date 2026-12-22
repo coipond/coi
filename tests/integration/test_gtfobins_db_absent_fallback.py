@@ -15,7 +15,7 @@ import time
 import pytest
 
 from support.helpers import container_prefix
-from support.monitoring import audit_log_path, read_audit_records
+from support.monitoring import audit_log_files, read_audit_records
 
 
 def _container_name(workspace):
@@ -126,7 +126,6 @@ process_spawn_rate_threshold = 9999
 
     fire()
 
-    log_path = audit_log_path(container_name, home=fake_home)
     detected = False
     for i in range(40):
         time.sleep(1)
@@ -135,7 +134,7 @@ process_spawn_rate_threshold = 9999
         # Each launch is a fresh execve, guaranteeing one fires after subscription.
         if i % 3 == 2:
             fire()
-        for ev in read_audit_records([log_path]):
+        for ev in read_audit_records(audit_log_files(container_name, home=fake_home)):
             if "level" not in ev:
                 continue
             if "nc-exec" in ev.get("description", ""):
@@ -153,5 +152,5 @@ process_spawn_rate_threshold = 9999
 
     assert detected, (
         "No threat event referencing 'nc-exec' found in "
-        f"{log_path} — compiled-in fallback patterns may be broken"
+        f"the audit log of {container_name} — compiled-in fallback patterns may be broken"
     )

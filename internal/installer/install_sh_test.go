@@ -1211,41 +1211,28 @@ STUB
 	}
 }
 
-// install_incus_zabbly: writes the Zabbly apt source (with the host codename)
-// and installs incus. All privileged calls go through a recording sudo shim.
+// install_incus_zabbly: installs the pinned-fingerprint key, writes the Zabbly
+// apt source (with the host codename) and installs incus. All privileged calls
+// go through a recording sudo shim (see stubsSnippet).
 func TestInstallSh_InstallIncusZabbly_WritesSourceAndInstalls(t *testing.T) {
 	script := installShPath(t)
-	snippet := `
-		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
-		export SUDO_LOG="$tmpdir/sudo.log"; : > "$SUDO_LOG"
-		export SOURCES_OUT="$tmpdir/sources.out"
-		# sudo shim: record args; for a tee call, capture stdin; curl/apt succeed.
-		cat > "$tmpdir/sudo" <<'STUB'
-#!/bin/bash
-echo "$*" >> "$SUDO_LOG"
-case "$1" in
-  tee)  cat > "$SOURCES_OUT" ;;   # capture the .sources body
-  *)    : ;;                      # curl / mkdir / apt-get -> no-op success
-esac
-exit 0
-STUB
-		chmod +x "$tmpdir/sudo"
-		# dpkg stub so arch resolves deterministically
-		printf '#!/bin/bash\necho amd64\n' > "$tmpdir/dpkg"; chmod +x "$tmpdir/dpkg"
-		export PATH="$tmpdir:$PATH"
+	snippet := stubsSnippet + `export CURL_FIXTURE="` + fixturePath(t, "zabbly-key.asc") + `"
 		export NONINTERACTIVE=1
 		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
 		install_incus_zabbly
 		echo "===RC=$?==="
 		echo "===SOURCES==="; cat "$SOURCES_OUT"
-		echo "===SUDO==="; cat "$SUDO_LOG"
-	`
+		echo "===KEYFILE==="; cmp "$ROOT/etc/apt/keyrings/zabbly.asc" "` + fixturePath(t, "zabbly-key.asc") + `" && echo same
+	` + reportSnippet
 	out, _, _ := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
 	if !strings.Contains(out, "===RC=0===") {
 		t.Fatalf("install_incus_zabbly should succeed; out:\n%s", out)
 	}
 	if !strings.Contains(out, "URIs: https://pkgs.zabbly.com/incus/stable") {
 		t.Errorf("Zabbly source not written correctly; out:\n%s", out)
+	}
+	if !strings.Contains(out, "===KEYFILE===\nsame") {
+		t.Errorf("key not installed at /etc/apt/keyrings/zabbly.asc; out:\n%s", out)
 	}
 	if !strings.Contains(out, "apt-get install -y incus") {
 		t.Errorf("expected `apt-get install -y incus`; out:\n%s", out)

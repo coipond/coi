@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/policyaudit"
 )
@@ -26,7 +27,14 @@ func TestRecord_RoundTripsThroughThreatEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "audit", "coi-test-1.jsonl"))
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", "coi-test-1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("expected one audit file (today's day file), got %v", paths)
+	}
+	data, err := os.ReadFile(paths[0])
 	if err != nil {
 		t.Fatal(err)
 	}
