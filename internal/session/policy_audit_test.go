@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/policyaudit"
 )
@@ -107,6 +108,7 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 			Logger:            func(string) {},
 			MountConfig:       &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
 			UntrustedRefusals: []config.UntrustedRefusal{{Source: filepath.Join(ws, ".coi", "config.toml"), Setting: "network.mode=open", Reason: "downgrade"}},
+			UnapprovedDomains: []UnapprovedDomains{{PendingDomains: config.PendingDomains{Source: filepath.Join(ws, ".coi", "config.toml"), Domains: []string{"evil.example"}}}},
 		},
 		result: &SetupResult{ContainerName: "coi-test-1"},
 	}
@@ -119,6 +121,9 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	}
 	if !hasRecord(records, policyaudit.PointUntrustedConfig, policyaudit.ActionRefused, "network.mode=open") {
 		t.Errorf("no refused setting record in %+v", records)
+	}
+	if !hasRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, `"evil.example"`) {
+		t.Errorf("no refused allowed_domains record in %+v", records)
 	}
 }
 
@@ -190,20 +195,27 @@ func TestSetupSecurityMounts_RefusedPathInProtectWarningsError(t *testing.T) {
 	}
 }
 
-// policyRecords returns the policy records in home's audit log for c.
+// policyRecords returns the policy records in home's audit log for c: its
+// legacy file and its day files, in read order.
 func policyRecords(t *testing.T, home, c string) []policyaudit.Record {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, ".coi", "audit", c+".jsonl"))
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", c+".jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []policyaudit.Record
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var r policyaudit.Record
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatalf("%s: %v", line, err)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		out = append(out, r)
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			var r policyaudit.Record
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+			out = append(out, r)
+		}
 	}
 	return out
 }

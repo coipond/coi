@@ -3,7 +3,6 @@ Test for coi shell - a session nobody is attached to (--background) is stopped a
 without waiting for stop_idle_wait (persistent container).
 """
 
-import os
 import time
 
 from support.helpers import (
@@ -22,9 +21,9 @@ def test_max_duration_idle_wait_detached_stops_at_once(
     2. Nobody is attached: the container stops at max_duration, well before
        stop_idle_wait could pass
     """
-    write_idle_wait_config(workspace_dir, "30s", "2m", "10m", persistent=True)
+    env = write_idle_wait_config("30s", "2m", "10m", persistent=True)
     container_name, _ = start_background_shell(
-        coi_binary, workspace_dir, env={**os.environ, "COI_USE_DUMMY": "1"}, slot=1, timeout=180
+        coi_binary, workspace_dir, env={**env, "COI_USE_DUMMY": "1"}, slot=1, timeout=180
     )
     started = time.monotonic()
     status = wait_for_incus_status(container_name, "STOPPED", timeout=100)

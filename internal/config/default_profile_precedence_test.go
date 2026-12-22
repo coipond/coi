@@ -11,26 +11,27 @@ import "testing"
 // the profile at DIFFERENT points in the merge chain:
 //
 //	explicit --profile : ApplyProfile → (workspace overlay) Merge →
-//	                     ReapplyProfileContainer, ReapplyProfileNetwork
+//	                     ReapplyProfileOverWorkspace
 //	[defaults] profile : (workspace overlay) Merge → ApplyProfile
 //
 // (See internal/cli: root.go applies an explicit --profile before
-// overlayWorkspaceConfig, which then re-wins only [container] and [network]
-// via ReapplyProfileContainer and ReapplyProfileNetwork;
+// overlayWorkspaceConfig, which then re-wins [container], [network],
+// [monitoring] and [limits.runtime] via ReapplyProfileOverWorkspace;
 // applyDefaultProfileFallback applies the default profile AFTER that
 // overlay.)
 //
 // Pinned consequences, so any future change to the merge order is a deliberate
 // decision rather than a silent behavior shift:
-//   - [container] and [network] fields: the profile wins in BOTH paths
-//     ([network]: for a profile copying the config's, only what the profile
-//     sets itself, see ReapplyProfileNetwork).
+//   - [container], [network], [monitoring] and [limits.runtime] fields: the
+//     profile wins in BOTH paths ([network]: for a profile copying the
+//     config's, only what the profile sets itself, see ReapplyProfileNetwork).
 //   - other sections (here: tool.claude.model): the workspace overlay wins for
 //     an explicit --profile, but the profile wins for [defaults] profile.
 //
 // Security-relevant downgrades never reach this divergence: an untrusted
-// workspace config is sanitized (network/security/git stripped) before the
-// overlay, so only benign fields like `tool.claude.model`/`timezone` can differ.
+// workspace config is sanitized (network/security/git/monitoring stripped)
+// before the overlay, so only benign fields like `tool.claude.model`/`timezone`
+// can differ.
 func TestProfilePrecedence_ExplicitVsDefault_Pinned(t *testing.T) {
 	profileWork := ProfileConfig{Tool: &ToolConfig{Claude: ClaudeToolConfig{Model: "profile-model"}}}
 	profileWork.Container.Image = "coi-work"

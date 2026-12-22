@@ -98,7 +98,7 @@ func TestCollector_KeepPermittedFlows(t *testing.T) {
 	}
 }
 
-// checkWith runs checkSuspicious with what c passes to CollectNetworkStats.
+// checkWith runs checkSuspicious with what c passes to collectNetworkStats.
 func checkWith(c *Collector, remote, proto string) string {
 	conn := Connection{Protocol: proto, LocalAddr: "10.47.0.5:41000", RemoteAddr: remote, State: "ESTABLISHED"}
 	return checkSuspicious(conn, c.networkMode, c.currentAllowedCIDRs(), c.permitted, c.portPermitted, c.gateway)

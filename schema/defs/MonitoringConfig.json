@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "Security monitoring and threat response settings",
+  "description": "Security monitoring and threat response settings. From a project config or a project profile, only values that tighten monitoring apply; a value weaker than the effective one is ignored with a warning (set it in ~/.coi/config.toml, $COI_CONFIG or a profile under ~/.coi/profiles).",
   "properties": {
     "enabled": {
       "type": "boolean",
@@ -23,17 +23,17 @@
     "file_read_threshold_mb": {
       "type": "number",
       "minimum": 0,
-      "description": "Alert when the container reads more than this many MB in a single poll interval"
+      "description": "Alert when the container reads more than this many MB in a single poll interval. Not checked while a session's monitor starts up: until one interval stays under the thresholds, at most 30 seconds"
     },
     "file_read_rate_mb_per_sec": {
       "type": "number",
       "minimum": 0,
-      "description": "Alert when the sustained file read rate exceeds this threshold (MB/s)"
+      "description": "Alert when the sustained file read rate exceeds this threshold (MB/s). Not checked while a session's monitor starts up: until one interval stays under the thresholds, at most 30 seconds"
     },
     "audit_log_retention_days": {
       "type": "integer",
       "minimum": 0,
-      "description": "Number of days to retain audit log entries; entries older than this are pruned when monitoring starts and daily after. 0 keeps everything (pruning off); unset inherits the default (30 in the shipped profile)"
+      "description": "Number of days to retain audit log entries; the log is one file per UTC day and a day file older than this is deleted whole when monitoring starts and daily after (coi clean does the same for stopped containers), so entries can live up to one day past the retention. 0 keeps everything (pruning off); unset inherits the default (30 in the shipped profile)"
     },
     "process_count_threshold": {
       "type": "integer",

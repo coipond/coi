@@ -176,7 +176,7 @@ func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 		Sockets:     st.opts.Network.Sockets,
 		Credentials: st.opts.CredentialConfig,
 		Ports:       st.opts.Network.Ports,
-	}, st.opts.WorkspacePath, st.result.ContainerName, st.opts.UntrustedRefusals, st.skipLaunch, st.opts.Logger)
+	}, st.opts.WorkspacePath, st.result.ContainerName, st.opts.UntrustedRefusals, st.opts.UnapprovedDomains, st.skipLaunch, st.opts.Logger)
 	st.opts.MountConfig = gated.Mounts
 	st.opts.Network.Sockets = gated.Sockets
 	st.opts.CredentialConfig = gated.Credentials

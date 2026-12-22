@@ -73,3 +73,45 @@ func TestResolveWorkspacePhase_ProfileNetworkWinsOverWorkspace(t *testing.T) {
 	}
 	assertHardenedNetwork(t, a.cfg)
 }
+
+// An untrusted -w or alias workspace config must not turn off the monitoring
+// of an explicitly requested --profile when coi shell is started outside it.
+func TestResolveWorkspacePhase_ProfileMonitoringWinsOverWorkspace(t *testing.T) {
+	newCmd := func(a *App) *cobra.Command {
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		if err := cmd.Flags().Set("profile", "hardened"); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+
+	t.Run("workspace", func(t *testing.T) {
+		dir := writeWeakeningMonitoringConfig(t)
+		a := &App{cfg: loadHardenedConfig(t), workspace: dir}
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(newCmd(a), &shellState{})); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertHardenedMonitoring(t, a.cfg)
+	})
+
+	t.Run("alias", func(t *testing.T) {
+		dir := writeWeakeningMonitoringConfig(t)
+		cfg := loadHardenedConfig(t)
+		reg, err := alias.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register("proj", dir, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		a := &App{cfg: cfg, workspace: dir}
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(newCmd(a), &shellState{aliasArg: "proj"})); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertHardenedMonitoring(t, a.cfg)
+	})
+}

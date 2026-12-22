@@ -140,7 +140,7 @@ func CheckNft(netCfg config.NetworkConfig) HealthCheck {
 	// with an incompatible mode. Surface it as a warning (not a hard failure)
 	// pointing at the fix, rather than nagging about configuring sudo.
 	if !sudoAllowed {
-		message := fmt.Sprintf("use_sudo=false but network mode is %q, which needs nft — set [network] mode = \"open\" and block_metadata_endpoint = false (restricted/allowlist require passwordless sudo)", mode)
+		message := fmt.Sprintf("use_sudo=false but network mode is %q, which needs nft — set [network] mode = \"open\" and block_metadata_endpoint = false (restricted/allowlist/none require passwordless sudo)", mode)
 		if mode == config.NetworkModeOpen {
 			message = "use_sudo=false but block_metadata_endpoint = true needs nft in open mode — set [network] block_metadata_endpoint = false"
 		}

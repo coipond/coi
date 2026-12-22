@@ -195,8 +195,39 @@ func (c *ClaudeTool) BuildCommand(sessionID string, resume bool, resumeSessionID
 	return cmd
 }
 
+// uuidPattern is a hex UUID of any version, the format of a Claude conversation
+// file name and of the ID in a codex rollout file name.
+const uuidPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+
+// claudeTranscriptFile matches a Claude conversation file name (<uuid>.jsonl)
+// and captures the UUID. The ID goes unquoted into the launch command, so only
+// a full-name match is accepted: a file the agent left under any other name
+// (`;`, `$(`, quotes, spaces, a leading `-`, a trailing newline) is ignored.
+var claudeTranscriptFile = regexp.MustCompile(`^(` + uuidPattern + `)\.jsonl$`)
+
+// claudeTranscripts scans the UUID-named transcripts in
+// stateDir/projects/-workspace; both DiscoverSessionID and HasConversation use
+// it, so they cannot disagree about which files count.
+func claudeTranscripts(stateDir string) []claudeTranscript {
+	projectsDir := filepath.Join(stateDir, "projects", "-workspace")
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		return nil
+	}
+	var out []claudeTranscript
+	for _, entry := range entries {
+		m := claudeTranscriptFile.FindStringSubmatch(entry.Name())
+		if entry.IsDir() || m == nil {
+			continue
+		}
+		out = append(out, scanClaudeTranscript(filepath.Join(projectsDir, entry.Name()), m[1]))
+	}
+	return out
+}
+
 // DiscoverSessionID returns the ID of the most recently active conversation in
-// stateDir/projects/-workspace, or "" if there is none. One saved session can
+// stateDir/projects/-workspace, or "" if there is none. Only <uuid>.jsonl files
+// count (see claudeTranscriptFile). One saved session can
 // hold several transcripts — `/clear` and resuming another conversation each
 // start a new <id>.jsonl — so the latest one is picked, not the first by name
 // (which could resume a stale or empty conversation Claude then refuses with
@@ -204,19 +235,8 @@ func (c *ClaudeTool) BuildCommand(sessionID string, resume bool, resumeSessionID
 // those without; recency is the newest message timestamp inside the file,
 // falling back to mtime (a session saved by `incus file pull` may not keep it).
 func (c *ClaudeTool) DiscoverSessionID(stateDir string) string {
-	projectsDir := filepath.Join(stateDir, "projects", "-workspace")
-
-	entries, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return ""
-	}
-
 	var best claudeTranscript
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-			continue
-		}
-		t := scanClaudeTranscript(filepath.Join(projectsDir, entry.Name()))
+	for _, t := range claudeTranscripts(stateDir) {
 		if best.id == "" || t.newerThan(best) {
 			best = t
 		}
@@ -225,17 +245,11 @@ func (c *ClaudeTool) DiscoverSessionID(stateDir string) string {
 }
 
 // HasConversation reports whether stateDir/projects/-workspace holds a
-// transcript with a user or assistant message. One without (a session left
-// before anything was sent) is refused by Claude with "No conversation found".
+// UUID-named transcript with a user or assistant message. One without (a session
+// left before anything was sent) is refused by Claude with "No conversation found".
 func (c *ClaudeTool) HasConversation(stateDir string) bool {
-	projectsDir := filepath.Join(stateDir, "projects", "-workspace")
-	entries, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jsonl") &&
-			scanClaudeTranscript(filepath.Join(projectsDir, entry.Name())).hasMessages {
+	for _, t := range claudeTranscripts(stateDir) {
+		if t.hasMessages {
 			return true
 		}
 	}
@@ -260,8 +274,8 @@ func (t claudeTranscript) newerThan(o claudeTranscript) bool {
 	return t.modTime.After(o.modTime)
 }
 
-func scanClaudeTranscript(path string) claudeTranscript {
-	t := claudeTranscript{id: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+func scanClaudeTranscript(path, id string) claudeTranscript {
+	t := claudeTranscript{id: id}
 	if info, err := os.Stat(path); err == nil {
 		t.modTime = info.ModTime()
 	}
@@ -455,6 +469,24 @@ type ToolWithKeychainCredential interface {
 	// KeychainCredential returns the macOS Keychain service name and the config-
 	// dir filename it would populate. Empty strings disable the hint.
 	KeychainCredential() (service, filename string)
+}
+
+// ToolWithSealedCredentials is an optional interface for tools whose copied
+// credential store can hold entries encrypted with a key that stays on the
+// host (e.g. omp's agent.db, sealed with a master key held in the host's OS
+// credential vault). The container has no vault, so those entries are
+// unusable there; coi probes the store it copies at session setup and warns
+// with the host-side fix.
+type ToolWithSealedCredentials interface {
+	Tool
+	// SealedCredentialsProbe returns the store's path relative to the tool's
+	// config dir and a read-only SQL query that prints exactly `1` when the
+	// store holds sealed entries and nothing otherwise; coi warns only on
+	// that exact output. Empty strings disable the probe.
+	SealedCredentialsProbe() (db, query string)
+	// SealedCredentialsWarning is the one-line warning naming the host-side
+	// fix. It must never suggest moving the key into the container.
+	SealedCredentialsWarning() string
 }
 
 // SetModel sets the model for Claude Code.
@@ -741,7 +773,7 @@ type ContextInfo struct {
 	HomeDir            string      // Home directory inside container (e.g., "/home/code")
 	Persistent         bool        // Whether the container persists between sessions
 	MemoryCleared      bool        // [tool] memory = "fresh" removed the tool's memory in this reused container
-	NetworkMode        string      // "restricted", "open", "allowlist", "learn", or ""
+	NetworkMode        string      // "restricted", "open", "allowlist", "learn", "none", or ""
 	AllowedPorts       []int       // Egress destination-port allowlist (empty = all ports)
 	DNSServers         []string    // Pinned DNS resolvers, :53 restricted to these (empty = unrestricted)
 	AllowedDomains     []string    // Allowlist-mode reachable destinations (hostnames/IPs/CIDRs)
@@ -797,7 +829,7 @@ func (info ContextInfo) withDefaults() ContextInfo {
 // the .json gate on these so they never announce a cap the firewall never
 // installed (which would read as "egress is filtered" when it is wide open).
 func (info ContextInfo) portsEnforced() bool {
-	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist"
+	return info.NetworkMode == "restricted" || info.NetworkMode == "allowlist" || info.NetworkMode == "none"
 }
 
 func (info ContextInfo) dnsEnforced() bool {
@@ -893,6 +925,9 @@ func RenderContextFileContent(info ContextInfo) string {
 	case "allowlist":
 		data.NetworkDesc = "Allowlist (only pre-approved domains allowed)"
 		data.NetworkLimitation = "Only pre-approved domains are reachable; all other outbound connections and private networks are blocked"
+	case "none":
+		data.NetworkDesc = "None (no outbound network)"
+		data.NetworkLimitation = "No outbound connections are allowed: the internet, private networks, the host and DNS are all blocked"
 	case "":
 		data.NetworkDesc = "Default (no explicit network policy)"
 	}
@@ -1115,11 +1150,11 @@ type SandboxContextJSON struct {
 // SandboxNetworkJSON carries the EFFECTIVE egress posture, matching what the .md
 // tells the agent. A field is populated only in the mode that actually enforces
 // it — allowed_ports in restricted/allowlist, dns_servers in restricted,
-// allowed_domains in allowlist — so an empty array means "not enforced" (e.g. in
+// allowed_domains in allowlist (none mode clears both lists) — so an empty array means "not enforced" (e.g. in
 // open mode all ports are reachable regardless of a configured allowed_ports).
 // This avoids a consumer misreading an inert config value as an installed cap.
 type SandboxNetworkJSON struct {
-	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | ""
+	Mode           string   `json:"mode"` // restricted | open | allowlist | learn | none | ""
 	AllowedPorts   []int    `json:"allowed_ports"`
 	DNSServers     []string `json:"dns_servers"`
 	AllowedDomains []string `json:"allowed_domains"`

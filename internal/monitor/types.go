@@ -163,12 +163,18 @@ type ProcessStats struct {
 
 // Process represents a running process
 type Process struct {
-	PID       int    `json:"pid"`
-	PPID      int    `json:"ppid"`
-	User      string `json:"user"`
-	Command   string `json:"command"`        // Full command line
-	Name      string `json:"name,omitempty"` // Kernel process name (/proc/<pid>/status Name, i.e. comm): set from the executable, unaffected by argv[0]
-	EnvAccess bool   `json:"env_access"`     // Has accessed /proc/*/environ
+	PID  int    `json:"pid"`
+	PPID int    `json:"ppid"`
+	User string `json:"user"`
+	// Command is the full command line: Argv joined by spaces, or the kernel
+	// process name when argv is unreadable or empty.
+	Command string `json:"command"`
+	// Argv is the command line split at its NUL bytes, so a word that carries
+	// spaces keeps its boundaries; nil when argv is unreadable or empty. Not
+	// serialized: snapshots and audit records carry Command.
+	Argv      []string `json:"-"`
+	Name      string   `json:"name,omitempty"` // Kernel process name (/proc/<pid>/status Name, i.e. comm): set from the executable, unaffected by argv[0]
+	EnvAccess bool     `json:"env_access"`     // Has accessed /proc/*/environ
 	// StdioTCPSocket is set on a shell whose stdin or stdout is a TCP socket
 	// (see markSocketShells).
 	StdioTCPSocket bool `json:"stdio_tcp_socket,omitempty"`
@@ -193,6 +199,9 @@ type FilesystemStats struct {
 	// diskSpaceErr is set on the poll where disk space collection starts
 	// failing; the collector reports it as a snapshot error.
 	diskSpaceErr error
+	// baseline marks the monitor's first sample, which only stores the I/O
+	// counters; the detector opens its start-up window on it.
+	baseline bool
 }
 
 // NetworkStats represents network connection information
@@ -238,8 +247,9 @@ type DaemonConfig struct {
 	CodeUser     string
 	PollInterval time.Duration
 	AuditLogPath string
-	// AuditLogRetentionDays prunes audit entries older than this many days
-	// when the daemon starts and daily after ([monitoring]
+	// AuditLogRetentionDays deletes day files whose whole day is older than
+	// this many days, and prunes aged entries out of the legacy single-file
+	// log, when the daemon starts and daily after ([monitoring]
 	// audit_log_retention_days); 0 keeps everything.
 	AuditLogRetentionDays int
 	// OnAuditLockWait, if set, is called once when opening the audit log
@@ -298,6 +308,13 @@ type DaemonConfig struct {
 	// rejected_burst_threshold, rejected_burst_window_sec; 0 = default).
 	RejectedBurstThreshold int
 	RejectedBurstWindowSec int
+
+	// IOStartupWindow opens the start-up I/O window at the monitor's first
+	// sample: set by the paths that start a tool right after the monitor
+	// (coi shell, coi run --prompt, the supervisor), whose tool reads its
+	// own files at start-up. Off elsewhere: a `coi run` command is checked
+	// from its first interval.
+	IOStartupWindow bool
 
 	// Response configuration
 	AutoPauseOnHigh    bool
