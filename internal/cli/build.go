@@ -455,7 +455,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 // coiImageBuildOptions returns the options for building the coi default image
 // from a resolved [container.build]: the base image (base, else the stock
 // base), compression, agent selection and cloud-init, plus the target storage
-// pool. Shared by `coi build` and `coi build --all`.
+// pool. Shared by `coi build`, `coi build --all` and the launch auto-build.
 func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, logger func(string)) image.BuildOptions {
 	base := image.BaseImage
 	if b.Base != "" {
