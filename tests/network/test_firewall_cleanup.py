@@ -125,8 +125,9 @@ def test_open_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containers):
     """
     Test Bug #1: Open mode nft rules should be cleaned up.
 
-    Previously, open mode containers created nft rules via EnsureOpenModeRules()
-    but Teardown() returned early for open mode without removing those rules.
+    Previously, open mode containers created their nft accept rule without a
+    matching teardown state, and Teardown() returned early for open mode
+    without removing those rules.
 
     This test verifies that:
     1. Open mode creates nft rules in the ip coi forward chain (for FORWARD chain policy DROP)

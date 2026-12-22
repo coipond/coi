@@ -16,7 +16,7 @@ import (
 )
 
 // TrustEnvVar is the environment variable that, when set to a truthy value (1/true/yes), bypasses the
-// untrusted-resource gate. Intended for CI/automation where the operator already
+// untrusted-resource gate, project allowed_domains included. Intended for CI/automation where the operator already
 // controls the config and prompting is impractical. It is safe because only the
 // invoking shell can set it — a cloned repo's config cannot.
 const TrustEnvVar = "COI_TRUST_ALL"
@@ -28,6 +28,10 @@ const TrustEnvVar = "COI_TRUST_ALL"
 // mount or socket re-arms the prompt.
 type trustStore struct {
 	Approvals map[string]string `toml:"approvals"`
+	// Domains is a separate table: a source's approved allowed_domains
+	// fingerprint. It is not part of the mount/socket fingerprint above, so
+	// approvals made before it existed stay valid.
+	Domains map[string]string `toml:"domains"`
 }
 
 // TrustAllViaEnv reports whether the COI_TRUST_ALL opt-out is set.
@@ -51,25 +55,27 @@ func TrustStorePath() (string, error) {
 	return filepath.Join(home, ".coi", "trust.toml"), nil
 }
 
-func loadTrustStore() (map[string]string, error) {
+// readTrustStore reads the whole store; a missing file is an empty store.
+func readTrustStore() (trustStore, error) {
 	path, err := TrustStorePath()
 	if err != nil {
-		return nil, err
+		return trustStore{}, err
 	}
 	var ts trustStore
-	if _, err := toml.DecodeFile(path, &ts); err != nil {
-		if os.IsNotExist(err) {
-			return map[string]string{}, nil
-		}
-		return nil, err
+	if _, err := toml.DecodeFile(path, &ts); err != nil && !os.IsNotExist(err) {
+		return trustStore{}, err
 	}
 	if ts.Approvals == nil {
 		ts.Approvals = map[string]string{}
 	}
-	return ts.Approvals, nil
+	if ts.Domains == nil {
+		ts.Domains = map[string]string{}
+	}
+	return ts, nil
 }
 
-func saveTrustStore(m map[string]string) error {
+// writeTrustStore saves both tables.
+func writeTrustStore(ts trustStore) error {
 	path, err := TrustStorePath()
 	if err != nil {
 		return err
@@ -88,7 +94,7 @@ func saveTrustStore(m map[string]string) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once the rename succeeds
 	// os.CreateTemp already creates the file 0600 on Unix, which is what we want.
-	if err := toml.NewEncoder(tmp).Encode(trustStore{Approvals: m}); err != nil {
+	if err := toml.NewEncoder(tmp).Encode(ts); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -96,6 +102,25 @@ func saveTrustStore(m map[string]string) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+func loadTrustStore() (map[string]string, error) {
+	ts, err := readTrustStore()
+	if err != nil {
+		return nil, err
+	}
+	return ts.Approvals, nil
+}
+
+// saveTrustStore saves the mount/socket approvals and keeps the domain table
+// as it is on disk.
+func saveTrustStore(m map[string]string) error {
+	ts, err := readTrustStore()
+	if err != nil {
+		return err
+	}
+	ts.Approvals = m
+	return writeTrustStore(ts)
 }
 
 // isWithinWorkspace reports whether hostPath is the workspace dir or nested in
@@ -499,22 +524,26 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 	return out, nil
 }
 
-// UntrustSources removes trust entries for the given source paths. Returns the
-// number of entries removed.
+// UntrustSources removes trust entries for the given source paths, the
+// mount/socket approval and the allowed_domains approval of each. Returns the
+// number of sources that had an entry removed.
 func UntrustSources(sources []string) (int, error) {
-	store, err := loadTrustStore()
+	ts, err := readTrustStore()
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, s := range sources {
-		if _, ok := store[s]; ok {
-			delete(store, s)
+		_, inApprovals := ts.Approvals[s]
+		_, inDomains := ts.Domains[s]
+		delete(ts.Approvals, s)
+		delete(ts.Domains, s)
+		if inApprovals || inDomains {
 			n++
 		}
 	}
 	if n > 0 {
-		if err := saveTrustStore(store); err != nil {
+		if err := writeTrustStore(ts); err != nil {
 			return 0, err
 		}
 	}
@@ -586,11 +615,12 @@ type TrustedForwarding struct {
 
 // GateTrusted is the trust gate of every launch path: it drops the untrusted
 // entries of f (see FilterTrusted), warns about each one through logFn, and
-// records the drops and the settings refused from untrusted config in
-// containerName's policy audit log. keptMounts says the container is reused:
+// records the drops, the settings refused from untrusted config and the
+// unapproved allowed_domains lists (GateAllowedDomains) in containerName's
+// policy audit log. keptMounts says the container is reused:
 // its creation-time mount devices stay attached, so dropped mounts get one
 // recreate warning and are recorded as applied.
-func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals []config.UntrustedRefusal, keptMounts bool, logFn func(string)) TrustedForwarding {
+func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals []config.UntrustedRefusal, unapproved []UnapprovedDomains, keptMounts bool, logFn func(string)) TrustedForwarding {
 	gatedMC, droppedM, gatedSC, droppedS, gatedCC, droppedC, gatedPC, droppedP := FilterTrusted(f.Mounts, f.Sockets, f.Credentials, f.Ports, workspace)
 	if keptMounts && len(droppedM) > 0 {
 		logFn(fmt.Sprintf(
@@ -623,6 +653,8 @@ func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals 
 			DescribeDroppedPort(p), p.SourcePath, TrustEnvVar,
 		))
 	}
-	policyaudit.WriteOrWarn(logFn, containerName, append(UntrustedConfigDecisions(refusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, keptMounts)...)...)
+	decisions := append(UntrustedConfigDecisions(refusals), TrustGateDecisions(droppedM, droppedS, droppedC, droppedP, keptMounts)...)
+	decisions = append(decisions, DomainsDecisions(unapproved)...)
+	policyaudit.WriteOrWarn(logFn, containerName, decisions...)
 	return TrustedForwarding{Mounts: gatedMC, Sockets: gatedSC, Credentials: gatedCC, Ports: gatedPC}
 }

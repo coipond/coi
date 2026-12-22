@@ -26,6 +26,7 @@ import pytest
 from support.helpers import container_ipv4, container_prefix
 from support.monitoring import (
     coi_session_logs,
+    get_container_state,
     get_nft_threat_events,
     get_threat_events,
     hold_connect,
@@ -50,22 +51,6 @@ def wait_for_container_ip(container_name, timeout=30):
             return ip
         time.sleep(1)
     return None
-
-
-def get_container_state(name):
-    """Get container state."""
-    result = subprocess.run(
-        ["incus", "list", name, "--format=json"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        return "Unknown"
-    containers = json.loads(result.stdout)
-    # `incus list <name>` matches by prefix; pick the exact name.
-    match = [c for c in containers if c.get("name") == name]
-    return match[0].get("status", "Unknown") if match else "Unknown"
 
 
 def cleanup_container(name, coi_binary, env=None):
@@ -452,6 +437,14 @@ class TestNFTRuleManagement:
 LAN_HOST = "192.168.254.254"  # RFC1918, off the bridge subnet
 
 
+def _diag(name):
+    """Failure-message tail: container state, threat events and session logs."""
+    return (
+        f" State: {get_container_state(name)}. "
+        f"All events: {get_threat_events(name, nft=True)}{coi_session_logs(name)}"
+    )
+
+
 class TestNetworkThreatDetection:
     """Test network threat detection scenarios."""
 
@@ -745,12 +738,6 @@ enabled = true
         )
         holders = []
 
-        def diag():
-            return (
-                f" State: {get_container_state(name)}. "
-                f"All events: {get_threat_events(name, nft=True)}{coi_session_logs(name)}"
-            )
-
         try:
             # Off the bridge subnet, so the datagrams are forwarded past the LOG
             # rule. Connected UDP stays in /proc/net/udp for the process monitor.
@@ -764,16 +751,16 @@ enabled = true
                     timeout=10,
                 )
             except subprocess.TimeoutExpired:
-                pytest.fail(f"incus exec curl -m 3 to {LAN_HOST} hung for 10 s.{diag()}")
+                pytest.fail(f"incus exec curl -m 3 to {LAN_HOST} hung for 10 s.{_diag(name)}")
 
             c2 = is_c2_port_threat(LAN_HOST)
             nft_c2 = _wait_for_events(name, c2)
             proc_c2 = wait_for_threats(name, c2)
 
             assert any(c2(e) for e in nft_c2), (
-                f"Expected the nft monitor to flag the C2-port flow.{diag()}"
+                f"Expected the nft monitor to flag the C2-port flow.{_diag(name)}"
             )
-            assert proc_c2, f"Expected the process monitor to flag the C2-port flow.{diag()}"
+            assert proc_c2, f"Expected the process monitor to flag the C2-port flow.{_diag(name)}"
             # Network only: a fresh container's cgroup block reads can raise an
             # unrelated filesystem "Large workspace read" HIGH.
             high_events = [
@@ -782,10 +769,10 @@ enabled = true
                 if e.get("level") == "high" and e.get("category") == "network"
             ]
             assert not high_events, (
-                f"Open mode: LAN access must not be HIGH: {high_events}.{diag()}"
+                f"Open mode: LAN access must not be HIGH: {high_events}.{_diag(name)}"
             )
             state = get_container_state(name)
-            assert state == "Running", f"Open mode: container should keep running.{diag()}"
+            assert state == "Running", f"Open mode: container should keep running.{_diag(name)}"
         finally:
             for holder in holders:
                 holder.terminate()
@@ -883,24 +870,35 @@ enabled = true
             pattern = rf"NFT_COI\[{re.escape(container_ip)}\].*counter packets (\d+)"
             match = None
             packets = 0
+            exec_result = None
             for _ in range(6):
-                subprocess.run(
-                    [
-                        "incus",
-                        "exec",
-                        container_name,
-                        "--",
-                        "curl",
-                        "-m",
-                        "5",
-                        "-s",
-                        "-o",
-                        "/dev/null",
-                        "https://example.com",
-                    ],
-                    capture_output=True,
-                    timeout=30,
-                )
+                try:
+                    exec_result = subprocess.run(
+                        [
+                            "incus",
+                            "exec",
+                            container_name,
+                            "--",
+                            "curl",
+                            "-m",
+                            "5",
+                            "-s",
+                            "-o",
+                            "/dev/null",
+                            "https://example.com",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                except subprocess.TimeoutExpired:
+                    # curl -m 5 bounds curl itself, so the hang is the exec
+                    # never completing: a container frozen mid-request never
+                    # lets curl finish. Name the state instead of a bare timeout.
+                    pytest.fail(
+                        "incus exec curl -m 5 to https://example.com hung for 30 s."
+                        f"{_diag(container_name)}"
+                    )
                 time.sleep(2)
                 result = subprocess.run(
                     ["sudo", "-n", "nft", "list", "ruleset"],
@@ -913,8 +911,12 @@ enabled = true
                     packets = int(match.group(1))
                     break
 
-            assert match, f"NFT_COI rule not found for {container_ip}"
-            assert packets > 0, f"No packets counted for {container_ip}"
+            assert match, f"NFT_COI rule not found for {container_ip}.{_diag(container_name)}"
+            assert packets > 0, (
+                f"No packets counted for {container_ip}; last incus exec "
+                f"rc={exec_result.returncode} stderr={exec_result.stderr.strip()!r}."
+                f"{_diag(container_name)}"
+            )
 
         finally:
             proc.terminate()

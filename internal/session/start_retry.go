@@ -45,11 +45,14 @@ var sweptContainerManager = func(name string) container.ContainerManager {
 // logging every attempt. It holds the target's cleanup lock across the
 // attempts and waits, so a sweep from another start — which skips containers
 // whose cleanup lock is held — never saves and deletes this container between
-// attempts; if the lock is already held, its holder is deciding the
-// container's fate and the attempts' own errors speak for the rest. Only the
-// "no free address" cause is transient: for it, before each wait the sweep
-// saves and deletes provably stale stopped coi containers so their addresses
-// go free. A lasting "no free address" failure ends with
+// attempts, and a concurrent Cleanup of the same container waits for the
+// retry up to cleanupLockTimeout (60 s) before continuing without the lock;
+// Cleanup can be pointed at any name, not just a slot, so the lock is taken
+// whatever the name. If the lock is already held, its holder is deciding
+// the container's fate and the attempts' own errors speak for the rest.
+// Only the "no free address" cause is transient: for it, before each
+// wait the sweep saves and deletes provably stale stopped coi containers so
+// their addresses go free. A lasting "no free address" failure ends with
 // container.ErrAddressPoolExhausted wrapping the last start error, after
 // logging the network's DHCP leases; any other network-device failure ends
 // with the last start error unchanged. Success and any other error are

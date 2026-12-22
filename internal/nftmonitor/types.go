@@ -42,8 +42,9 @@ type Config struct {
 	ExplicitPortPermit func(proto, ip string, port int) bool
 	GatewayIP          string
 	AuditLogPath       string
-	// AuditLogRetentionDays prunes audit entries older than this many days
-	// when the daemon starts and daily after ([monitoring]
+	// AuditLogRetentionDays deletes day files whose whole day is older than
+	// this many days, and prunes aged entries out of the legacy single-file
+	// log, when the daemon starts and daily after ([monitoring]
 	// audit_log_retention_days); 0 keeps everything.
 	AuditLogRetentionDays int
 	// OnAuditLockWait: see monitor.DaemonConfig.OnAuditLockWait.

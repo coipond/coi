@@ -139,12 +139,26 @@ PLAYWRIGHT_SETUP_STEPS = 3
 PLAYWRIGHT_SETUP_ATTEMPTS = 2
 
 # A killed install-deps can leave dpkg's work half done, so an attempt first
-# waits for apt, dpkg and unattended-upgrades (which holds the dpkg lock under
-# its own name, "unattended-upgr") to exit and finishes that work. apt-get also
-# waits for the lock instead of failing at once, should a timer start one after
-# the check.
-PLAYWRIGHT_SETUP_SCRIPT = r"""
-while pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null || pgrep -f unattended-upgrade >/dev/null; do sleep 1; done
+# waits for a running apt, dpkg or unattended-upgrade to exit and finishes that
+# work. The upgrade is matched on its command line, anchored at both name ends:
+# comm truncates it and the always-running unattended-upgrade-shutdown helper
+# to the same "unattended-upgr", and an unanchored -f match also hits this
+# script's own command line. The wait is bounded so a stuck run skips with a
+# message instead of eating the whole exec timeout. apt-get also waits for the
+# lock instead of failing at once, should a timer start one after the check.
+PLAYWRIGHT_APT_WAIT_SEC = 120
+
+PLAYWRIGHT_SETUP_SCRIPT = (
+    r"""
+waited=0
+while pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null || pgrep -f '(^|[ /])unattended-upgrade( |$)' >/dev/null; do
+  if [ "$waited" -ge APT_WAIT_SEC ]; then
+    echo "apt, dpkg or unattended-upgrades still running after APT_WAIT_SEC seconds" >&2
+    exit 124
+  fi
+  waited=$((waited + 1))
+  sleep 1
+done
 echo 'DPkg::Lock::Timeout "60";' | sudo tee /etc/apt/apt.conf.d/90coi-test-lock-timeout >/dev/null
 sudo dpkg --configure -a
 set -e
@@ -153,8 +167,12 @@ npm init -y >/dev/null
 CAP npm install --no-audit --no-fund --loglevel=error playwright@PLAYWRIGHT_VERSION >/dev/null
 sudo CAP env "PATH=$PATH" npx playwright install-deps chromium >/dev/null
 CAP npx playwright install --only-shell chromium >/dev/null
-""".replace("PLAYWRIGHT_VERSION", PLAYWRIGHT_VERSION).replace(
-    "CAP", f"timeout --kill-after={PLAYWRIGHT_STEP_KILL_AFTER_SEC} {PLAYWRIGHT_STEP_TIMEOUT_SEC}"
+""".replace("PLAYWRIGHT_VERSION", PLAYWRIGHT_VERSION)
+    .replace(
+        "CAP",
+        f"timeout --kill-after={PLAYWRIGHT_STEP_KILL_AFTER_SEC} {PLAYWRIGHT_STEP_TIMEOUT_SEC}",
+    )
+    .replace("APT_WAIT_SEC", str(PLAYWRIGHT_APT_WAIT_SEC))
 )
 
 # npm, apt and Playwright download errors. A setup failing any other way fails

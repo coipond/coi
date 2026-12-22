@@ -144,7 +144,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			s.slot = slotNum
 
 			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
@@ -176,6 +176,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			fmt.Fprintf(os.Stderr, "Launching container %s from image %s...\n", s.containerName, s.img)
 
 			mgr := container.NewManager(s.containerName)
+			mgr.StartRetry = addressStartRetry(ctx)
 			mgr.InitConfig = []string{
 				session.WorkspaceConfigKey + "=" + s.absWorkspace,
 				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),
@@ -212,8 +213,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// One combined trust gate over mounts + sockets + credentials + ports,
 			// so the per-source fingerprint matches what `coi trust` recorded.
 			pc := ParsePortConfig(a.cfg)
+			// The last config merge is done: add the approved allowed_domains of
+			// project sources before applyNetworkIsolation reads the list.
+			unapprovedDomains := a.gateNetworkDomains()
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
-				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), s.wasRestarted, stderrLogFn)
+				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
 			// Tool data (opencode's session DB/snapshots) persists on the host
 			// outside the workspace (#929). coi-generated, so added past the
@@ -676,7 +680,7 @@ func (a *App) startMonitoringRunPhase(s *runState) session.Phase {
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
-			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
+			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, s.promptMode, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
 	}

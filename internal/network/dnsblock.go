@@ -166,7 +166,7 @@ const nssRestoreUnit = "[Unit]\n" +
 // exec.
 func containerNetCmd(mode config.NetworkMode) string {
 	switch mode {
-	case config.NetworkModeAllowlist:
+	case config.NetworkModeAllowlist, config.NetworkModeNone:
 		return allSteps(disableIPv6Cmd, stopResolverCmd, filesOnlyHostsCmd)
 	case config.NetworkModeRestricted:
 		return allSteps(disableIPv6Cmd, restoreResolverCmd, restoreHostsCmd)

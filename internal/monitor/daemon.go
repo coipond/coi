@@ -47,7 +47,8 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 		WithProcessCountThreshold(cfg.ProcessCountThreshold).
 		WithProcessSpawnRateThreshold(cfg.ProcessSpawnRateThreshold).
 		WithReverseShellOneLinerPolicy(cfg.ReverseShellOneLinerPolicy).
-		WithRejectedBurst(cfg.RejectedBurstThreshold, time.Duration(cfg.RejectedBurstWindowSec)*time.Second)
+		WithRejectedBurst(cfg.RejectedBurstThreshold, time.Duration(cfg.RejectedBurstWindowSec)*time.Second).
+		WithIOStartupWindow(cfg.IOStartupWindow)
 	responder := NewResponder(cfg.ContainerName, cfg.AutoPauseOnHigh, cfg.AutoKillOnCritical,
 		auditLog, cfg.OnThreat)
 	responder.SetForensicsOnKill(cfg.ForensicsOnKill)

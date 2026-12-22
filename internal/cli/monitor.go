@@ -179,6 +179,16 @@ var containerStartedAt = func(containerName string) (time.Time, error) {
 	return container.NewManager(containerName).LastUsedAt()
 }
 
+// ownConfig is a copy of a's config with the approved allowed_domains of
+// project sources added, as a launch adds them, so coi monitor allows what the
+// firewall allows. The launch warning is not printed here. The saved session
+// state needs none of this: it was gated when its launch saved it.
+func (a *App) ownConfig() *config.Config {
+	cfg := *a.cfg
+	session.GateAllowedDomains(&cfg.Network)
+	return &cfg
+}
+
 // monitoredSessionConfig returns the config coi monitor checks containerName
 // with: cfg with the [network] and [monitoring] sections `coi shell` saved for
 // the container's supervisor, as the session monitor runs with them. Without
@@ -188,19 +198,19 @@ var containerStartedAt = func(containerName string) (time.Time, error) {
 func (a *App) monitoredSessionConfig(containerName string) *config.Config {
 	statePath, _, err := supervisorPaths(containerName)
 	if err != nil {
-		return a.cfg
+		return a.ownConfig()
 	}
 	info, err := os.Stat(statePath)
 	if err != nil {
-		return a.cfg
+		return a.ownConfig()
 	}
 	started, err := containerStartedAt(containerName)
 	if err != nil || info.ModTime().Before(started) {
-		return a.cfg
+		return a.ownConfig()
 	}
 	state, err := readSupervisorState(statePath)
 	if err != nil {
-		return a.cfg
+		return a.ownConfig()
 	}
 	cfg := *a.cfg
 	cfg.Network = state.Network

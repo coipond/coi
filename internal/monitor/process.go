@@ -14,8 +14,15 @@ import (
 // CollectProcessStats collects running processes by walking the host /proc
 // filtered to the container's PID namespace. Because the read happens outside
 // the container, an attacker inside cannot hide processes by manipulating their
-// own /proc, replacing ps, or pausing incus exec.
+// own /proc, replacing ps, or pausing incus exec. Its container scan stops
+// after the fd protocols: no part of a process read needs the network tables.
 func CollectProcessStats(ctx context.Context, containerName string) (ProcessStats, error) {
+	return collectProcessStats(ctx, containerName, newFdsOnlyScan(containerName))
+}
+
+// collectProcessStats collects the processes with scan as the poll's shared
+// container scan.
+func collectProcessStats(ctx context.Context, containerName string, scan *containerScan) (ProcessStats, error) {
 	processes, err := collectProcessesViaHostProc(ctx, containerName)
 	if err != nil {
 		return ProcessStats{Available: false}, fmt.Errorf("process monitoring unavailable: %w", err)
@@ -24,7 +31,7 @@ func CollectProcessStats(ctx context.Context, containerName string) (ProcessStat
 	for i := range processes {
 		processes[i].EnvAccess = checkEnvAccess(processes[i].Command)
 	}
-	markSocketShells(ctx, containerName, processes)
+	markSocketShells(ctx, scan, processes)
 	return ProcessStats{
 		Available:  true,
 		TotalCount: len(processes),
@@ -32,14 +39,19 @@ func CollectProcessStats(ctx context.Context, containerName string) (ProcessStat
 	}, nil
 }
 
-// collectProcessesViaHostProc walks the host /proc directory and returns all
+// collectProcessesViaHostProc is the host /proc walk of the container's
+// processes. Same-package tests replace it: the real walk needs a running
+// container's cgroup.
+var collectProcessesViaHostProc = hostProcProcesses
+
+// hostProcProcesses walks the host /proc directory and returns all
 // processes that belong to the container's cgroup subtree. Using cgroup
 // membership avoids the ptrace permission required to read /proc/<pid>/ns/pid
 // symlinks (which restricts namespace-inode comparison to root or
 // CAP_SYS_PTRACE). /proc/<pid>/cgroup is world-readable on Linux. This also
 // naturally covers processes that create nested PID namespaces inside the
 // container via unshare -p.
-func collectProcessesViaHostProc(ctx context.Context, containerName string) ([]Process, error) {
+func hostProcProcesses(ctx context.Context, containerName string) ([]Process, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -129,8 +141,10 @@ func readProcessFromProc(pid int) (Process, error) {
 	name, ppid, uid, _ := parseStatusFields(string(statusData))
 
 	command := name
+	var argv []string
 	if cmdlineData, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(cmdlineData) > 0 {
-		command = parseCmdline(cmdlineData)
+		argv = splitCmdline(cmdlineData)
+		command = strings.Join(argv, " ")
 	}
 
 	return Process{
@@ -140,6 +154,7 @@ func readProcessFromProc(pid int) (Process, error) {
 		// old incus exec ps aux path, this is numeric rather than a username.
 		User:    strconv.Itoa(uid),
 		Command: command,
+		Argv:    argv,
 		Name:    name,
 	}, nil
 }
@@ -169,14 +184,15 @@ func parseStatusFields(status string) (name string, ppid, uid, nsPID int) {
 	return
 }
 
-// parseCmdline converts null-delimited /proc/<pid>/cmdline bytes to a
-// space-joined command string. Kept separate so it can be unit-tested.
-func parseCmdline(data []byte) string {
+// splitCmdline splits the null-delimited bytes of /proc/<pid>/cmdline into
+// its argv words, keeping each word's own spaces. Kept separate so it can be
+// unit-tested.
+func splitCmdline(data []byte) []string {
 	trimmed := strings.TrimRight(string(data), "\x00")
 	if trimmed == "" {
-		return ""
+		return nil
 	}
-	return strings.Join(strings.Split(trimmed, "\x00"), " ")
+	return strings.Split(trimmed, "\x00")
 }
 
 // checkEnvAccess checks if a command is likely accessing environment variables

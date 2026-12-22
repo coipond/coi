@@ -214,6 +214,9 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 	if op, ok := recordCopiesOp(st.copiesThisLaunch()); ok {
 		ops = append(ops, op)
 	}
+	if op, ok := sealedCredentialsOp(st.opts.Tool, st.result.HomeDir, st.toolFiles); ok {
+		ops = append(ops, op)
+	}
 	ops = append(ops, st.pendingGuestOps...)
 	out, ctxInfo := injectSandboxContextFiles(st.result, st.opts, ops...)
 	st.leftovers.parse(out)
@@ -222,6 +225,7 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 	reportTimezone(out, st.opts.Timezone, st.opts.Logger)
 	reportMiseTrust(out, st.opts.Logger)
 	reportSudoRestore(out, st.opts.Logger)
+	reportSealedCredentials(out, st.opts.Tool, st.opts.Logger)
 	return nil, nil
 }
 
