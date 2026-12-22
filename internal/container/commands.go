@@ -1506,6 +1506,17 @@ func parseNamesCSV(output string) []string {
 	return names
 }
 
+// ListContainerNamesAllProjects lists the names of every instance in every
+// Incus project. coi's host-side directories (~/.coi/locks) span projects
+// and prefixes while ListContainerNames sees only the configured one.
+func ListContainerNamesAllProjects() ([]string, error) {
+	output, err := IncusOutputAllProjects("list", "--format=csv", "--columns=n")
+	if err != nil {
+		return nil, err
+	}
+	return parseNamesCSV(output), nil
+}
+
 // ContainerStatus is a container's name and Incus status.
 type ContainerStatus struct {
 	Name   string
