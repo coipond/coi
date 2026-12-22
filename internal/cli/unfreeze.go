@@ -19,6 +19,10 @@ var unfreezeCmd = &cobra.Command{
 When the security monitor detects a threat, it may pause (freeze) the container.
 Use this command to unfreeze the container after investigating the threat.
 
+A coi container resumes only with its network policy in place: coi blocks its
+egress, resumes it, and (re)applies the policy. If the policy cannot be
+applied, the container is left frozen and coi exits with an error.
+
 Examples:
   coi unfreeze coi-abc123-1    # Unfreeze a specific frozen container
   coi unfreeze                  # Unfreeze all frozen Coi containers`,
@@ -35,14 +39,14 @@ func runUnfreeze(cmd *cobra.Command, args []string) error {
 		} else if !alias.IsContainerName(containerName) {
 			return err
 		}
-		return unfreezeContainer(containerName)
+		return app.unfreezeContainer(cmd, containerName)
 	}
 
 	// Unfreeze all frozen Coi containers
-	return unfreezeAllFrozen()
+	return app.unfreezeAllFrozen(cmd)
 }
 
-func unfreezeContainer(name string) error {
+func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
 	if err != nil {
@@ -53,11 +57,34 @@ func unfreezeContainer(name string) error {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
+	// A frozen container may hold no nft policy: the kept-after-failed-save
+	// cleanup tears it down while the container stays frozen. Block egress
+	// while it is still frozen (the veth exists), resume, then (re)apply the
+	// policy — the container never runs without it. Fail closed: a container
+	// whose policy cannot be applied goes back to frozen, not unfiltered.
+	// Containers outside coi's naming scheme are resumed as they are.
+	isolate := a.cfg != nil && isCoiContainerName(name)
+	if isolate {
+		if err := a.preStartIsolation(cmd, name); err != nil {
+			return fmt.Errorf("failed to unfreeze container: %w", err)
+		}
+	}
+
 	// Unfreeze the container
 	_, err = container.IncusOutput("start", name)
 	if err != nil {
 		return fmt.Errorf("failed to unfreeze container: %w", err)
 	}
+
+	if isolate {
+		if err := a.applyStartedIsolation(cmd, name); err != nil {
+			if _, pauseErr := container.IncusOutput("pause", name); pauseErr != nil {
+				return fmt.Errorf("failed to apply network isolation (%v), and failed to refreeze the container: %v", err, pauseErr)
+			}
+			return fmt.Errorf("failed to apply network isolation, container left frozen: %v", err)
+		}
+	}
+
 	if err := container.ClearStateReason(context.Background(), name); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
 	}
@@ -66,7 +93,7 @@ func unfreezeContainer(name string) error {
 	return nil
 }
 
-func unfreezeAllFrozen() error {
+func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 	// List all Coi containers
 	output, err := container.IncusOutput("list", "--format", "csv", "-c", "ns")
 	if err != nil {
@@ -94,7 +121,7 @@ func unfreezeAllFrozen() error {
 		}
 
 		if container.StatusIsFrozen(status) {
-			if err := unfreezeContainer(name); err != nil {
+			if err := a.unfreezeContainer(cmd, name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to unfreeze %s: %v\n", name, err)
 			} else {
 				unfrozeCount++

@@ -160,7 +160,18 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	if a.cfg == nil || !isCoiContainerName(name) {
 		return nil
 	}
-	ctx := cmd.Context()
+	if err := a.preStartIsolation(cmd, name); err != nil {
+		return err
+	}
+	return a.applyStartedIsolation(cmd, name)
+}
+
+// preStartIsolation installs what must be in place before a coi container
+// runs: the [defaults] profile's network config, the domain approvals, and in
+// non-open modes the boot block and the bridge trusted-zone rules. Every step
+// is host-side (keyed by the veth, which a frozen container still has), so it
+// also runs while the container is frozen, before a resume. Idempotent.
+func (a *App) preStartIsolation(cmd *cobra.Command, name string) error {
 	// no-op if the caller already applied it
 	if err := a.applyDefaultProfileForOps(cmd); err != nil {
 		return err
@@ -178,6 +189,16 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 			fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
 		}
 	}
+	return nil
+}
+
+// applyStartedIsolation installs the container's full network policy on a
+// running coi container: a wait until the guest is ready (setup execs into
+// it), then SetupForContainer, which also lifts the boot block installed by
+// preStartIsolation and, in open mode, re-adds the accept rule a stop removed.
+func (a *App) applyStartedIsolation(cmd *cobra.Command, name string) error {
+	ctx := cmd.Context()
+	netCfg := a.cfg.Network
 	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
 		return err
 	}

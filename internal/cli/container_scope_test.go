@@ -10,6 +10,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
+	"github.com/spf13/cobra"
 )
 
 // fakeScopeIncus puts an incus script on PATH that lists the given
@@ -69,7 +70,9 @@ func TestUnfreezeAllFrozenSkipsForeignContainers(t *testing.T) {
 	logPath := fakeScopeIncus(t, nil,
 		`coi-test-abc12345-1,FROZEN\ncoi-abc12345-1,FROZEN\nweb-db,FROZEN\nweb-coi-test-1,FROZEN\n`)
 
-	if err := unfreezeAllFrozen(); err != nil {
+	// Scope only: resume without isolation so the fake needs no policy calls.
+	app.cfg = nil
+	if err := app.unfreezeAllFrozen(&cobra.Command{}); err != nil {
 		t.Fatal(err)
 	}
 
