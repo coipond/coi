@@ -449,6 +449,26 @@ func TestCollectorReportsIOFailureOnce(t *testing.T) {
 			t.Errorf("poll %d: %d filesystem errors, want 0", poll, got)
 		}
 	}
+
+	// Recovery clears the state, so a later failure is reported again.
+	ioStat := filepath.Join(root, "lxc.payload.c1", "io.stat")
+	writeIOStatMB(t, ioStat, 0, 0)
+	snapshot, err := c.Collect(t.Context())
+	if err != nil {
+		t.Fatalf("recovered Collect: %v", err)
+	}
+	if !snapshot.Filesystem.Available {
+		t.Error("recovered poll: Filesystem.Available = false, want true")
+	}
+	if err := os.Remove(ioStat); err != nil {
+		t.Fatal(err)
+	}
+	if got := fsErrors(); got != 1 {
+		t.Errorf("second failure: %d filesystem errors, want 1", got)
+	}
+	if got := fsErrors(); got != 0 {
+		t.Errorf("poll after the second failure: %d filesystem errors, want 0", got)
+	}
 }
 
 // An unreadable io.stat must not drop the disk-space sample: the /tmp
@@ -535,11 +555,11 @@ func TestFilesystemMonitorGapAmountPerInterval(t *testing.T) {
 		*now = now.Add(5 * time.Second)
 		os.Remove(ioStat)
 		fm.Collect(t.Context(), "c1")
-		writeIOStatMB(t, ioStat, 40, 40)
+		writeIOStatMB(t, ioStat, 80, 80)
 		*now = now.Add(5 * time.Second)
 		stats := fm.Collect(t.Context(), "c1")
-		if stats.TotalReadMB != 40 || stats.TotalWriteMB != 40 {
-			t.Fatalf("recovered poll: read %v MB write %v MB, want 40/40", stats.TotalReadMB, stats.TotalWriteMB)
+		if stats.TotalReadMB != 80 || stats.TotalWriteMB != 80 {
+			t.Fatalf("recovered poll: read %v MB write %v MB, want 80/80", stats.TotalReadMB, stats.TotalWriteMB)
 		}
 		if th := DetectLargeReads(stats, 50, 10); th != nil {
 			t.Errorf("false read threat: %+v", th)
@@ -567,8 +587,32 @@ func TestFilesystemMonitorGapAmountPerInterval(t *testing.T) {
 		if th.Duration != "2 poll intervals" {
 			t.Errorf("Duration = %q, want %q", th.Duration, "2 poll intervals")
 		}
-		if thw := DetectLargeWrites(stats, 50, 0); thw == nil {
+		thw := DetectLargeWrites(stats, 50, 0)
+		if thw == nil {
 			t.Fatal("120 MB over two intervals: want a write threat")
+		}
+		if thw.Duration != "2 poll intervals" {
+			t.Errorf("write Duration = %q, want %q", thw.Duration, "2 poll intervals")
+		}
+
+		// The scale returns to one after the gap: the next single interval
+		// over the threshold is judged against it, not the widened one.
+		writeIOStatMB(t, ioStat, 180, 180)
+		*now = now.Add(2 * time.Second)
+		stats = fm.Collect(t.Context(), "c1")
+		th = DetectLargeReads(stats, 50, 0)
+		if th == nil {
+			t.Fatal("60 MB in one normal interval: want a read threat")
+		}
+		if th.Duration != "current interval" {
+			t.Errorf("Duration = %q, want %q", th.Duration, "current interval")
+		}
+		thw = DetectLargeWrites(stats, 50, 0)
+		if thw == nil {
+			t.Fatal("60 MB in one normal interval: want a write threat")
+		}
+		if thw.Duration != "current interval" {
+			t.Errorf("write Duration = %q, want %q", thw.Duration, "current interval")
 		}
 	})
 }

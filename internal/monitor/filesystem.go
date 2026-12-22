@@ -71,7 +71,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 		fm.ioDeviceResolved = true
 	}
 
-	ioStat, ioErr := filesystemIOStats(ctx, containerName, fm.ioDevice)
+	ioStat, ioStatErr := filesystemIOStats(ctx, containerName, fm.ioDevice)
 	// Stamp the interval at the io.stat read: the disk-space exec below
 	// varies in duration, and a slow one on the previous poll would shrink
 	// the next interval and inflate the rate (a benign 6 MB/s read reported
@@ -81,8 +81,11 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	// Collect disk space stats (non-fatal if fails)
 	tmpUsed, tmpTotal, tmpPercent, diskErr := collectDiskSpace(ctx, containerName)
 	diskSpaceErr := fm.diskSpaceTransition(diskErr)
+	// ioTransition runs on every poll: a good poll clears the state, so a
+	// later failure is reported again.
+	ioErr := fm.ioTransition(ioStatErr)
 
-	if ioErr != nil {
+	if ioStatErr != nil {
 		fm.ioMisses++
 		return FilesystemStats{
 			Available:       false,
@@ -91,7 +94,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 			TmpTotalMB:      tmpTotal,
 			TmpUsedPercent:  tmpPercent,
 			diskSpaceErr:    diskSpaceErr,
-			ioErr:           fm.ioTransition(ioErr),
+			ioErr:           ioErr,
 		}
 	}
 	intervals := fm.ioMisses + 1
