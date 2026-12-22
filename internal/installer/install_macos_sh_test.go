@@ -1118,6 +1118,7 @@ func TestInstallMacos_HelpUnderCurlPipeBash(t *testing.T) {
 	requireOK(t, r)
 	requireContains(t, r.out, "Usage:")
 	requireContains(t, r.out, "install-macos.sh uninstall")
+	requireContains(t, r.out, "COI_VM_MEMORY    memory in GiB                      (default: a quarter of the Mac's, 4..16)")
 }
 
 // Review #11: when the wrapper cannot start the VM, say why.

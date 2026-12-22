@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
@@ -508,8 +509,14 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 	if strings.Contains(stderr, "Protected paths (mounted read-only)") || strings.Contains(stderr, "mmutable") {
 		t.Errorf("protection reported for a refused batch; stderr:\n%s", stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
-		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), `"applied"`) {
+			t.Errorf("applied audit record for a refused batch in %s:\n%s", p, b)
+		}
 	}
 }
 
@@ -551,8 +558,7 @@ func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
 }
 
 func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
-	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
-  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
 `)
 	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
 	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {

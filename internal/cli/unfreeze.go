@@ -112,13 +112,11 @@ func unfreezeAllFrozen() error {
 }
 
 func getContainerStatus(name string) (string, error) {
-	output, err := container.IncusOutput("list", name, "--format", "csv", "-c", "s")
+	status, listed, err := container.ListedStatus(name)
 	if err != nil {
 		return "", err
 	}
-
-	status := strings.TrimSpace(output)
-	if status == "" {
+	if !listed {
 		return "", fmt.Errorf("container not found")
 	}
 	// Normalize status
