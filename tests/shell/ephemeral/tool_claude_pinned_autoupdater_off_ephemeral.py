@@ -2,17 +2,19 @@
 Test that the coi image's claude is the pinned version and its auto-updater is off.
 
 Tests that:
-1. /etc/claude-code/managed-settings.d/coi.json is still there after coi wrote
-   /etc/claude-code/managed-settings.json, and sets DISABLE_AUTOUPDATER = "1"
+1. the code user can read /etc/claude-code/managed-settings.d/coi.json after coi
+   wrote /etc/claude-code/managed-settings.json, and it sets
+   DISABLE_AUTOUPDATER = "1"
 2. /usr/local/bin/claude --version prints the CLAUDE_VERSION that build.sh pins
 3. A login shell resolves claude to that same version, and ~/.local/bin/claude
    does not exist
 
 Claude Code's auto-updater installs the latest release into ~/.local/bin, which
 login shells put ahead of /usr/local/bin, so an enabled updater would shadow the
-pinned binary. The managed-settings.d drop-in is what disables it. The session
-runs the dummy tool, so this checks the image state and the login shell's PATH,
-not the updater at run time.
+pinned binary. The managed-settings.d drop-in is what disables it, and Claude
+Code reads it as the code user, so the test reads it as that user too. The
+session runs the dummy tool, so this checks the image state and the login
+shell's PATH, not the updater at run time.
 """
 
 import json
@@ -28,7 +30,8 @@ def test_claude_pinned_and_autoupdater_off(coi_binary, cleanup_containers, works
     Flow:
     1. Configure tool=claude and start `coi shell --background` with COI_USE_DUMMY
     2. Assert coi wrote managed-settings.json, then that the image's
-       managed-settings.d/coi.json is there with DISABLE_AUTOUPDATER
+       managed-settings.d/coi.json is readable by the code user and holds
+       DISABLE_AUTOUPDATER
     3. Assert /usr/local/bin/claude --version prints build.sh's CLAUDE_VERSION
     4. Assert a login shell runs that same version and that ~/.local/bin/claude
        was never installed
@@ -41,16 +44,20 @@ def test_claude_pinned_and_autoupdater_off(coi_binary, cleanup_containers, works
     )
 
     # === Phase 2: the auto-updater drop-in outlives coi's managed-settings write ===
+    # Claude Code reads its managed policy as the code user, so a root-only file
+    # is as good as absent (PR #606 was that failure for managed-settings.json).
     ok, managed = container_cat(
-        coi_binary, container_name, "/etc/claude-code/managed-settings.json"
+        coi_binary, container_name, "/etc/claude-code/managed-settings.json", user=1000
     )
-    assert ok, f"coi did not write /etc/claude-code/managed-settings.json: {managed}"
+    assert ok, (
+        f"coi did not write a code-user-readable /etc/claude-code/managed-settings.json: {managed}"
+    )
     assert json.loads(managed).get("disableAutoMode") == "disable", managed
 
     ok, dropin = container_cat(
-        coi_binary, container_name, "/etc/claude-code/managed-settings.d/coi.json"
+        coi_binary, container_name, "/etc/claude-code/managed-settings.d/coi.json", user=1000
     )
-    assert ok, f"the auto-updater drop-in is missing: {dropin}"
+    assert ok, f"the auto-updater drop-in is missing or unreadable by the code user: {dropin}"
     assert json.loads(dropin).get("env", {}).get("DISABLE_AUTOUPDATER") == "1", dropin
 
     # === Phase 3: /usr/local/bin/claude is the pinned version ===
