@@ -41,7 +41,7 @@ import tempfile
 
 import pytest
 
-from support.helpers import container_prefix
+from support.helpers import container_prefix, dns_wait_script
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 INSTALL_SH = os.path.join(REPO_ROOT, "install.sh")
@@ -131,15 +131,12 @@ def incus_init_container():
         pytest.skip(f"failed to launch nested container: {launch.stderr}")
 
     try:
-        # Wait for networking, then install Incus inside the container.
+        # Wait for DNS, then install Incus inside the container.
         install = _exec(
             name,
-            """
+            f"""
             set -e
-            for i in $(seq 1 30); do
-                ping -c1 archive.ubuntu.com >/dev/null 2>&1 && break
-                sleep 1
-            done
+            {dns_wait_script()}
             for i in 1 2 3; do apt-get update -qq && break || sleep 5; done
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq incus
             systemctl start incus || true

@@ -1665,6 +1665,20 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     return (int(match.group(1)) if match else None), out
 
 
+def dns_wait_script(host="archive.ubuntu.com", tries=30):
+    """Return bash that polls `getent hosts <host>` up to `tries` times, one
+    second apart, breaking as soon as it resolves.
+
+    Not ping: Azure runners drop ICMP, so each ping waits 10 s for a reply and
+    the loop outlasts the step it guards."""
+    return f"""for i in {{1..{tries}}}; do
+    if timeout 5 getent hosts {host} >/dev/null; then
+        break
+    fi
+    sleep 1
+done"""
+
+
 def import_nested_docker_image(coi_binary, container_name):
     """Wait for Docker in the container and import the image `coi-usr` offline
     (symlinks to /usr, no registry pull); run it with `-v /usr:/usr:ro`.
