@@ -133,10 +133,8 @@ func TestIsSocatNetAddr(t *testing.T) {
 	}
 }
 
-// TestStripSocatQuotesShell checks that a socat command body is stripped per
-// shell word: nextShellWord first undoes the collector's shell quoting, then
-// each word's own quote pairs are dropped, so a quote in one word never pairs
-// across a word boundary.
+// TestStripSocatQuotesShell pins bodies whose words wrap socat's own quote
+// pairs in the collector's shell quoting, plus an escaped argv0.
 func TestStripSocatQuotesShell(t *testing.T) {
 	for in, want := range map[string]string{
 		`socat tcp:h:p exec:sh`:            `socat tcp:h:p exec:sh`,
@@ -151,9 +149,8 @@ func TestStripSocatQuotesShell(t *testing.T) {
 	}
 }
 
-// TestEscapeArgv0 checks only the quote and backslash bytes are escaped, so
-// a renamed binary carrying a quote stops opening a shell quote while a plain
-// program name is left untouched.
+// TestEscapeArgv0 pins the escaped argv0 for plain, quoted and
+// backslashed names.
 func TestEscapeArgv0(t *testing.T) {
 	for in, want := range map[string]string{
 		`/tmp/x`:        `/tmp/x`,
@@ -168,8 +165,8 @@ func TestEscapeArgv0(t *testing.T) {
 	}
 }
 
-// TestEscapeLeadingProgram checks only the leading program word is escaped;
-// the words after it stay shell code for nextShellWord to read.
+// TestEscapeLeadingProgram pins that only the first word gains escapes;
+// the rest of the line is left untouched for nextShellWord.
 func TestEscapeLeadingProgram(t *testing.T) {
 	for in, want := range map[string]string{
 		`/tmp/x" tcp:h:p "exec":sh`: `/tmp/x\" tcp:h:p "exec":sh`,
