@@ -96,7 +96,8 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 }
 
 // unfreezeAllFrozen resumes every frozen coi container. A container that
-// fails to resume stays frozen and is reported; the others continue.
+// fails to resume stays frozen and is reported, the others continue, and the
+// command still exits with an error.
 func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 	// List all Coi containers
 	output, err := container.IncusOutput("list", "--format", "csv", "-c", "ns")
@@ -106,6 +107,7 @@ func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	unfrozeCount := 0
+	var failedNames []string
 
 	for _, line := range lines {
 		if line == "" {
@@ -127,18 +129,24 @@ func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 		if container.StatusIsFrozen(status) {
 			if err := a.unfreezeContainer(cmd, name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to unfreeze %s: %v\n", name, err)
+				failedNames = append(failedNames, name)
 			} else {
 				unfrozeCount++
 			}
 		}
 	}
 
-	if unfrozeCount == 0 {
-		fmt.Fprintln(os.Stderr, "No frozen Coi containers found")
-	} else {
+	if unfrozeCount > 0 {
 		fmt.Fprintf(os.Stderr, "Unfroze %d container(s)\n", unfrozeCount)
+	} else if len(failedNames) == 0 {
+		fmt.Fprintln(os.Stderr, "No frozen Coi containers found")
 	}
 
+	// A failed container stays frozen; the error keeps the non-zero exit so a
+	// script cannot miss it (each cause is in the warning above).
+	if len(failedNames) > 0 {
+		return fmt.Errorf("failed to unfreeze %d container(s): %s", len(failedNames), strings.Join(failedNames, ", "))
+	}
 	return nil
 }
 
