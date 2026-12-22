@@ -1112,6 +1112,25 @@ func (m *Manager) GetMode() config.NetworkMode {
 	return m.config.Mode
 }
 
+// PolicyPresent reports whether the container's coi forward policy is in
+// place: every mode installs forward rules commented coi-<IP>, so rules with
+// that comment mean a policy is there, whatever mode wrote it. known is false
+// when the container's IP or the chains cannot be read (no nft access, no
+// lease); a caller then fails closed rather than guessing. The read is a
+// single lookup: a frozen container already holds its lease, so there is
+// nothing to wait for.
+func PolicyPresent(containerName string) (present, known bool) {
+	ip, err := getContainerIPOnce(containerName)
+	if err != nil {
+		return false, false
+	}
+	rules, _, err := coiChainRules("coi-" + ip)
+	if err != nil {
+		return false, false
+	}
+	return len(rules["forward"]) > 0, true
+}
+
 // GetContainerGatewayIP exports the gateway IP detection for external use
 func GetContainerGatewayIP(containerName string) (string, error) {
 	return getContainerGatewayIP(containerName)

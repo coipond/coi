@@ -190,11 +190,12 @@ func (a *App) ownConfig() *config.Config {
 }
 
 // monitoredSessionConfig returns the config coi monitor checks containerName
-// with: cfg with the [network] and [monitoring] sections `coi shell` saved for
-// the container's supervisor, as the session monitor runs with them. Without
-// that state (a `coi run` container, or a session with neither monitoring nor
-// a runtime limit) it is a's own config. The state file outlives its session,
-// so one written before the container's current start is not used.
+// with, and the one coi unfreeze re-applies: cfg with the [network] and
+// [monitoring] sections `coi shell` saved for the container's supervisor, as
+// the session monitor runs with them. Without that state (a `coi run`
+// container, or a session with neither monitoring nor a runtime limit) it is
+// a's own config. The state file outlives its session, so one written before
+// the container's current start is not used.
 func (a *App) monitoredSessionConfig(containerName string) *config.Config {
 	statePath, _, err := supervisorPaths(containerName)
 	if err != nil {

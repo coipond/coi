@@ -257,7 +257,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			// Build config-derived options. The last config merge is done: add the
 			// approved allowed_domains of project sources before the network
 			// config is read.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			networkConfig := a.cfg.Network
 			limitsConfig := &a.cfg.Limits
 			var protectedPaths []string
