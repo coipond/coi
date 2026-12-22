@@ -318,9 +318,7 @@ func TestContainerTaskIDs_IncusFallbackWhenWalkFindsNone(t *testing.T) {
 	}
 }
 
-// A failed io.stat read is a missed sample, not zero counters: zeros would
-// re-baseline the caller's delta, making the next readable sample report the
-// whole cumulative counter as one interval.
+// A failed io.stat read must surface as an error, not as zero counters.
 func TestCollectIOStatsUnreadableIsError(t *testing.T) {
 	root := fakeCgroupRoot(t)
 	dir := filepath.Join(root, "lxc.payload.c1")
