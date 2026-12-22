@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // incusGroupReexecGuard, when set in the environment, means we have already
@@ -223,9 +224,9 @@ func readReexecEnv(path string) ([]string, error) {
 
 // mergeReexecEnv applies saved on top of current with env(1) semantics: a
 // saved NAME=value replaces the current entry of that name in place, a new
-// name is appended, and the guard is set last so the new image always sees it.
-// The env-file path variable is dropped: the file is gone, and a nested coi
-// must not try to read it again.
+// name is appended, and the guard is set last so the result always carries
+// it. The env-file path variable is dropped: the file is gone, and a nested
+// coi must not try to read it again.
 func mergeReexecEnv(current, saved []string) []string {
 	merged := make([]string, 0, len(current)+len(saved)+1)
 	index := make(map[string]int, len(current)+len(saved))
@@ -252,26 +253,77 @@ func mergeReexecEnv(current, saved []string) []string {
 
 // restoreReexecEnv rebuilds the caller's environment in the re-executed coi:
 // it reads and deletes the env file the parent named on argv
-// (incusGroupReexecEnv), then replaces this image with itself carrying the
-// merged environment — GODEBUG, GOMAXPROCS and TZ are read at startup, so
-// applying the saved values in-process would not take effect. Best-effort: on
-// any problem the session continues with sudo's environment.
+// (incusGroupReexecEnv) and applies the merged environment in-process. Only
+// a variable the Go runtime read at startup (needsStartupReexec) still forces
+// one final re-exec of this image with the merged environment — rare, and
+// the only way to apply it. Best-effort: on any problem the session
+// continues with sudo's environment.
 func restoreReexecEnv() {
 	path := os.Getenv(incusGroupReexecEnv)
 	if path == "" {
 		return
 	}
 	saved, err := readReexecEnv(path)
-	if err == nil {
-		var exe string
-		if exe, err = os.Executable(); err == nil {
-			err = reexecExec(exe, os.Args, mergeReexecEnv(os.Environ(), saved))
-		}
-	}
 	if err != nil {
 		os.Unsetenv(incusGroupReexecEnv)
 		fmt.Fprintf(os.Stderr, "Warning: continuing without the caller's environment: %v\n", err)
+		return
 	}
+	merged := mergeReexecEnv(os.Environ(), saved)
+	if needsStartupReexec(merged) {
+		exe, exeErr := os.Executable()
+		if exeErr == nil {
+			if err := reexecExec(exe, os.Args, merged); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: continuing without the caller's startup environment: %v\n", err)
+			}
+		}
+	}
+	applyReexecEnv(merged)
+}
+
+// startupEnvVars lists the variables the Go runtime reads from the
+// environment at process start, where os.Setenv cannot change their effect;
+// a difference forces the final re-exec. GODEBUG is not listed: the runtime
+// re-reads it through os.Getenv, so Setenv applies it.
+var startupEnvVars = []string{"GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GOTRACEBACK"}
+
+// timeLocalLoaded reports whether time.Local has already been initialized;
+// once it has, os.Setenv("TZ") has no effect on the local zone. Overridable
+// in tests.
+var timeLocalLoaded = func() bool { return time.Local != time.UTC }
+
+// needsStartupReexec reports whether merged differs from the current
+// environment in a way only a fresh process start can apply: a startup
+// variable, or a TZ change after time.Local was loaded.
+func needsStartupReexec(merged []string) bool {
+	for _, name := range startupEnvVars {
+		if os.Getenv(name) != envValue(merged, name) {
+			return true
+		}
+	}
+	return os.Getenv("TZ") != envValue(merged, "TZ") && timeLocalLoaded()
+}
+
+// envValue returns the first value of name in env, "" when absent.
+func envValue(env []string, name string) string {
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, name+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// applyReexecEnv sets the merged environment in this process: os.Setenv
+// reaches every os.Getenv consumer, PATH lookups and child processes
+// included. The env-file path variable is dropped.
+func applyReexecEnv(merged []string) {
+	for _, e := range merged {
+		if name, value, ok := strings.Cut(e, "="); ok {
+			os.Setenv(name, value)
+		}
+	}
+	os.Unsetenv(incusGroupReexecEnv)
 }
 
 // buildReexecArgv assembles the sudo command line that re-runs coi under the

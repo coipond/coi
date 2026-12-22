@@ -236,10 +236,11 @@ func TestReexecUnderIncusGroup_ExecFailureRemovesFile(t *testing.T) {
 }
 
 // The re-executed image (guard set, env file named) reads the file, deletes
-// it, and re-execs this binary with the saved values applied over sudo's
-// environment: saved values win, sudo-only entries (SUDO_USER) survive, the
-// guard stays set and the path variable is dropped. Tested through
-// MaybeReexecUnderIncusGroup, the real entry point.
+// it, and applies the saved values over its own environment in-process:
+// saved values win, sudo-only entries (SUDO_USER) survive, the guard stays
+// set and the path variable is dropped. No second exec happens unless a
+// startup variable differs. Tested through MaybeReexecUnderIncusGroup, the
+// real entry point.
 func TestRestoreReexecEnv_RoundTrip(t *testing.T) {
 	saved := []string{
 		"COI_T_SECRET=" + execEnvSecret,
@@ -256,19 +257,15 @@ func TestRestoreReexecEnv_RoundTrip(t *testing.T) {
 	t.Setenv(incusGroupReexecEnv, path)
 	t.Setenv("SUDO_USER", "x")
 	t.Setenv("COI_T_OVR", "sudo")
-
-	type execCall struct {
-		path      string
-		argv, env []string
+	for _, e := range saved {
+		name, _, _ := strings.Cut(e, "=")
+		t.Setenv(name, "")
 	}
-	var calls []execCall
-	probed := false
+
+	probed, execed := false, false
 	origProbe, origExec := reexecProbe, reexecExec
 	reexecProbe = func(_, _ string) bool { probed = true; return true }
-	reexecExec = func(p string, argv, env []string) error {
-		calls = append(calls, execCall{p, argv, env})
-		return nil
-	}
+	reexecExec = func(_ string, _ []string, _ []string) error { execed = true; return nil }
 	t.Cleanup(func() { reexecProbe, reexecExec = origProbe, origExec })
 
 	MaybeReexecUnderIncusGroup()
@@ -276,40 +273,120 @@ func TestRestoreReexecEnv_RoundTrip(t *testing.T) {
 	if probed {
 		t.Error("guard set: must not probe sudo")
 	}
-	if len(calls) != 1 {
-		t.Fatalf("expected exactly one exec, got %d", len(calls))
+	if execed {
+		t.Error("no startup variable differs: must not re-exec")
 	}
-	call := calls[0]
-	if exe, err := os.Executable(); err != nil || call.path != exe {
-		t.Errorf("exec path: got %q, want this executable", call.path)
+	if got := os.Getenv("COI_T_SECRET"); got != execEnvSecret {
+		t.Errorf("COI_T_SECRET: got %q, want the saved value", got)
 	}
-	if !reflect.DeepEqual(call.argv, os.Args) {
-		t.Errorf("argv: got %v, want %v", call.argv, os.Args)
+	if got := os.Getenv("COI_T_OVR"); got != "caller" {
+		t.Errorf("COI_T_OVR: got %q, want the saved value to win", got)
 	}
-	env := strings.Join(call.env, "\n")
-	for _, want := range []string{
-		"COI_T_SECRET=" + execEnvSecret,
-		"COI_T_OVR=caller",
-		"COI_T_EMPTY=",
-		"COI_T_EQ=a=b=c",
-		"SUDO_USER=x",
-		incusGroupReexecGuard + "=1",
-	} {
-		if !strings.Contains(env, want) {
-			t.Errorf("env missing %q:\n%s", want, env)
-		}
+	if got, ok := os.LookupEnv("COI_T_EMPTY"); !ok || got != "" {
+		t.Errorf("COI_T_EMPTY: got %q (set=%v), want set and empty", got, ok)
 	}
-	if n := strings.Count(env, "COI_T_OVR="); n != 1 {
-		t.Errorf("COI_T_OVR must appear once (sudo's value replaced), got %d:\n%s", n, env)
+	if got := os.Getenv("COI_T_EQ"); got != "a=b=c" {
+		t.Errorf("COI_T_EQ: got %q, want the saved value", got)
 	}
-	if n := strings.Count(env, incusGroupReexecGuard+"="); n != 1 {
-		t.Errorf("guard must appear once, got %d:\n%s", n, env)
+	if got := os.Getenv("SUDO_USER"); got != "x" {
+		t.Errorf("SUDO_USER must survive: got %q", got)
 	}
-	if strings.Contains(env, incusGroupReexecEnv+"=") {
-		t.Errorf("env-file path variable must not survive into the new env:\n%s", env)
+	if got := os.Getenv(incusGroupReexecGuard); got != "1" {
+		t.Errorf("guard: got %q, want 1", got)
+	}
+	if got := os.Getenv(incusGroupReexecEnv); got != "" {
+		t.Errorf("env-file path variable must be dropped: got %q", got)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("env file not removed: %v", err)
+	}
+}
+
+// A startup variable — one the Go runtime read at process start, where an
+// in-process Setenv cannot change the effect — forces one final re-exec with
+// the merged environment.
+func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
+	path, err := writeReexecEnv([]string{"GOMAXPROCS=4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(path) })
+	t.Setenv(incusGroupReexecGuard, "1")
+	t.Setenv(incusGroupReexecEnv, path)
+	t.Setenv("GOMAXPROCS", "")
+
+	execs := 0
+	var gotPath string
+	var gotArgv, gotEnv []string
+	origExec := reexecExec
+	reexecExec = func(p string, argv, env []string) error {
+		execs++
+		gotPath, gotArgv, gotEnv = p, argv, env
+		return nil
+	}
+	t.Cleanup(func() { reexecExec = origExec })
+
+	MaybeReexecUnderIncusGroup()
+
+	if execs != 1 {
+		t.Fatalf("startup variable differs: expected one re-exec, got %d", execs)
+	}
+	if exe, err := os.Executable(); err != nil || gotPath != exe {
+		t.Errorf("exec path: got %q, want this executable", gotPath)
+	}
+	if !reflect.DeepEqual(gotArgv, os.Args) {
+		t.Errorf("argv: got %v, want %v", gotArgv, os.Args)
+	}
+	env := strings.Join(gotEnv, "\n")
+	if !strings.Contains(env, "GOMAXPROCS=4") {
+		t.Errorf("merged env must carry the startup variable:\n%s", env)
+	}
+	if !strings.Contains(env, incusGroupReexecGuard+"=1") {
+		t.Errorf("merged env must carry the guard:\n%s", env)
+	}
+	if strings.Contains(env, incusGroupReexecEnv+"=") {
+		t.Errorf("env-file path variable must not survive:\n%s", env)
+	}
+}
+
+// A TZ change applies in-process while time.Local is not loaded yet, and
+// needs the final re-exec once it was.
+func TestRestoreReexecEnv_TZ(t *testing.T) {
+	origLoaded := timeLocalLoaded
+	t.Cleanup(func() { timeLocalLoaded = origLoaded })
+	origTZ, hadTZ := os.LookupEnv("TZ")
+	t.Cleanup(func() {
+		if hadTZ {
+			os.Setenv("TZ", origTZ)
+		} else {
+			os.Unsetenv("TZ")
+		}
+	})
+
+	for _, loaded := range []bool{false, true} {
+		path, err := writeReexecEnv([]string{"TZ=America/New_York"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(path) })
+		t.Setenv(incusGroupReexecGuard, "1")
+		t.Setenv(incusGroupReexecEnv, path)
+		os.Setenv("TZ", "")
+		timeLocalLoaded = func() bool { return loaded }
+
+		execed := false
+		origExec := reexecExec
+		reexecExec = func(_ string, _ []string, _ []string) error { execed = true; return nil }
+
+		MaybeReexecUnderIncusGroup()
+		reexecExec = origExec
+
+		if execed != loaded {
+			t.Errorf("time.Local loaded=%v: execed=%v, want the same", loaded, execed)
+		}
+		if got := os.Getenv("TZ"); got != "America/New_York" {
+			t.Errorf("TZ: got %q, want the saved value applied", got)
+		}
 	}
 }
 
