@@ -106,7 +106,8 @@ jobs:
     name: Unit Tests
     runs-on: ubuntu-24.04
     needs: build
-    timeout-minutes: 5
+    # A green run takes 4.4-4.9 min: at 5 a slightly slow runner cancelled it with every test passing.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
