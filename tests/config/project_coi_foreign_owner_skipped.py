@@ -25,7 +25,8 @@ from support.helpers import sudo_ok, sudo_run
 
 CONFIG_TOML = '[container]\nimage = "coi-ownertest-image"\nalias = "ownertestalias"\n'
 PROFILE_TOML = '[container]\nimage = "coi-ownertest-profile"\n'
-FOREIGN_WARNING = "not loaded: it belongs to nobody"
+SKIP_WARNING = "not loaded: it belongs to"
+FOREIGN_WARNING = SKIP_WARNING + " nobody"
 
 
 def _run(coi_binary, args, workspace, home, timeout=60):
@@ -42,8 +43,12 @@ def _run(coi_binary, args, workspace, home, timeout=60):
     )
 
 
+def _registry_path(home):
+    return Path(home) / ".coi" / "aliases.json"
+
+
 def _registry(home):
-    path = Path(home) / ".coi" / "aliases.json"
+    path = _registry_path(home)
     if not path.exists():
         return {}
     return json.loads(path.read_text())
@@ -59,7 +64,8 @@ def test_project_coi_foreign_owner_skipped(coi_binary, workspace_dir, tmp_path):
        coi shell <alias> fails "not found" and registers nothing
     3. chown .coi back: profile list applies the config and lists the
        profile; coi shell <alias> resolves the alias; no warning
-    4. chown .coi to root: profile list applies everything, no warning
+    4. chown .coi to root: profile list applies the config and lists the
+       profile; coi shell <alias> resolves the alias; no warning
     """
     if not sudo_ok("true"):
         pytest.skip("needs passwordless sudo to chown .coi to another user")
@@ -108,7 +114,7 @@ def test_project_coi_foreign_owner_skipped(coi_binary, workspace_dir, tmp_path):
         result = _run(coi_binary, ["profile", "list"], workspace_dir, home)
         output = result.stdout + result.stderr
         assert result.returncode == 0, f"profile list should succeed. stderr: {result.stderr}"
-        assert FOREIGN_WARNING not in output, f"No warning expected. Got:\n{output}"
+        assert SKIP_WARNING not in output, f"No warning expected. Got:\n{output}"
         assert "coi-ownertest-image" in output, (
             f"The user-owned config should apply. Got:\n{output}"
         )
@@ -124,7 +130,7 @@ def test_project_coi_foreign_owner_skipped(coi_binary, workspace_dir, tmp_path):
         assert 'alias "ownertestalias" not found' not in output, (
             f"The user-owned alias should resolve. Got:\n{output}"
         )
-        assert FOREIGN_WARNING not in output, f"No warning expected. Got:\n{output}"
+        assert SKIP_WARNING not in output, f"No warning expected. Got:\n{output}"
         registry = _registry(home)
         assert registry.get("ownertestalias", {}).get("workspace") == real_workspace, (
             f"The resolved alias should be registered. Got:\n{registry}"
@@ -136,12 +142,26 @@ def test_project_coi_foreign_owner_skipped(coi_binary, workspace_dir, tmp_path):
         result = _run(coi_binary, ["profile", "list"], workspace_dir, home)
         output = result.stdout + result.stderr
         assert result.returncode == 0, f"profile list should succeed. stderr: {result.stderr}"
-        assert FOREIGN_WARNING not in output, f"No warning expected. Got:\n{output}"
+        assert SKIP_WARNING not in output, f"No warning expected. Got:\n{output}"
         assert "coi-ownertest-image" in output, (
             f"The root-owned config should apply. Got:\n{output}"
         )
         assert "ownertestprofile" in output, (
             f"The root-owned profile should be listed. Got:\n{output}"
+        )
+
+        # Phase 2 registered the alias, so the registry must be cleared first:
+        # only then does the lookup have to come from the root-owned .coi.
+        _registry_path(home).unlink(missing_ok=True)
+        result = _run(coi_binary, ["shell", "ownertestalias"], workspace_dir, home)
+        output = result.stdout + result.stderr
+        assert 'alias "ownertestalias" not found' not in output, (
+            f"The root-owned alias should resolve. Got:\n{output}"
+        )
+        assert SKIP_WARNING not in output, f"No warning expected. Got:\n{output}"
+        registry = _registry(home)
+        assert registry.get("ownertestalias", {}).get("workspace") == real_workspace, (
+            f"The resolved alias should be registered. Got:\n{registry}"
         )
     finally:
         # Restore ownership so pytest can delete the workspace after a failure.
