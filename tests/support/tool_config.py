@@ -4,9 +4,9 @@ seed_fake_claude_home builds a fake host HOME holding Claude's login, settings,
 CLAUDE.md and state files; pass HOME=<it> to coi so setupCLIConfig copies them
 in. assert_claude_config_seeded checks what landed in the container.
 
-write_omp_agent_db builds omp's credential store on the host and
-launch_omp_no_tool starts a session that seeds it and runs coi's sealed-store
-probe without launching omp.
+write_omp_agent_db builds omp's credential store on the host; launch_omp_no_tool
+starts a session with tool=omp that copies the host's ~/.omp/agent into the
+container without launching omp.
 """
 
 import sqlite3
@@ -98,9 +98,17 @@ def write_omp_agent_db(home, salts):
 
 def launch_omp_no_tool(coi_binary, workspace_dir, fake_home):
     """Start `coi shell --background --no-tool` with tool=omp and HOME=fake_home,
-    so setup seeds ~/.omp/agent from the host and runs the sealed-store probe
-    without launching omp. Returns (container_name, combined coi output)."""
+    so setup copies the host's ~/.omp/agent into the container without launching
+    omp. Returns (container_name, combined coi output)."""
     env = write_trusted_coi_config('[tool]\nname = "omp"\n')
     env["HOME"] = str(fake_home)
-    name, result = start_background_shell(coi_binary, workspace_dir, env, slot=1, timeout=180)
+    name, result = start_background_shell(
+        coi_binary,
+        workspace_dir,
+        env,
+        slot=1,
+        timeout=180,
+        debug=False,
+        extra_args=("--no-tool",),
+    )
     return name, result.stdout + result.stderr

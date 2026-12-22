@@ -8,8 +8,8 @@ Tests that:
 
 Flow:
 - throwaway HOME with an empty ~/.omp/agent (no agent.db)
-- trusted config sets [tool] name = "omp"; coi shell --background --no-tool runs
-  the setup probe without launching omp
+- trusted config sets [tool] name = "omp"; coi shell --background --no-tool
+  starts the session without launching omp
 - wait for the container to come up, then check the warning is absent
 """
 
