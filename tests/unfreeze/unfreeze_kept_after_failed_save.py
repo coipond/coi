@@ -13,12 +13,15 @@ Tests that:
 Flow:
   start coi shell (default restricted policy), exit the dummy to bash,
   replace the session's saved dir with a file (the save then cannot create
-  it), freeze the container, terminate coi (cleanup: save fails, container
-  kept frozen); point the workspace config at open mode; delete the forward
-  rules (the cleanup's teardown state); `coi unfreeze`; the restricted
-  policy is back, chains included
+  it), freeze the container, SIGTERM coi (cleanup: save fails, container kept
+  frozen); the caller config (trusted scope — a project config cannot open
+  the network) says open-without-block; delete the forward rules (the
+  cleanup's teardown state); `coi unfreeze`; the restricted policy is back,
+  chains included
 """
 
+import os
+import signal
 import subprocess
 from pathlib import Path
 
@@ -41,6 +44,7 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    write_trusted_coi_config,
 )
 
 
@@ -82,12 +86,14 @@ def test_unfreeze_kept_after_failed_save(coi_binary, cleanup_containers, workspa
         session_dir.write_text("")
 
         # Freeze the container (what the monitor does), then end the session:
-        # cleanup saves (fails) and keeps the frozen container.
+        # cleanup saves (fails) and keeps the frozen container. The session
+        # ends with SIGTERM — pexpect terminate() sends SIGHUP first, which
+        # coi does not handle, and no cleanup would run.
         result = run_coi_command(coi_binary, "freeze", name)
         assert result.returncode == 0, f"coi freeze failed: {result.stderr}"
         assert incus_status(name) == "FROZEN"
 
-        child.terminate()
+        os.kill(child.pid, signal.SIGTERM)
         try:
             child.expect(EOF, timeout=90)
         except TIMEOUT:
@@ -103,10 +109,11 @@ def test_unfreeze_kept_after_failed_save(coi_binary, cleanup_containers, workspa
             moved.rename(session_dir)
 
     # The caller's config now differs from the session's policy: an unfreeze
-    # that fell back to it would resume open (no reject, no chains).
-    (config_dir / "config.toml").write_text(
-        '[container]\nkeep_on_failed_save = true\n[network]\nmode = "open"\n'
-        "block_metadata_endpoint = false\n"
+    # that fell back to it would resume open (no reject, no chains). A
+    # project config cannot open the network (coi ignores the downgrade), so
+    # the open config goes through the trusted scope.
+    trusted_env = write_trusted_coi_config(
+        '[network]\nmode = "open"\nblock_metadata_endpoint = false\n'
     )
 
     # === The kept-after-failed-save state: frozen, forward rules gone ===
@@ -123,6 +130,7 @@ def test_unfreeze_kept_after_failed_save(coi_binary, cleanup_containers, workspa
         text=True,
         timeout=120,
         cwd=workspace_dir,
+        env=trusted_env,
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, f"coi unfreeze failed:\n{output}"

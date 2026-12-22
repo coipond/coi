@@ -173,8 +173,12 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		return err
 	}
 	// Record the applied policy as the container's saved policy: `coi unfreeze`
-	// rebuilds from it and refuses when none exists.
-	return writeSavedPolicy(a.cfg, name)
+	// rebuilds from it. Failing to write it must not stop a container whose
+	// policy is applied (a full disk is a normal cause) — warn instead.
+	if err := writeSavedPolicy(a.cfg, name); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not save the container's network policy for coi unfreeze: %v\n", err)
+	}
+	return nil
 }
 
 // networkPolicyNeeded reports whether cfg's mode must not run without its

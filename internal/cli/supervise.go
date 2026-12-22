@@ -72,12 +72,19 @@ type supervisorState struct {
 	Monitoring    config.MonitoringConfig `json:"monitoring"`
 	Detection     config.DetectionConfig  `json:"detection"`
 	Runtime       config.RuntimeLimits    `json:"runtime"`
+	// PolicyOnly marks a state written just to record the applied network
+	// policy (no supervisor runs from it): the [monitoring] section is empty
+	// and readers must keep their own.
+	PolicyOnly bool `json:"policy_only,omitempty"`
 }
 
 // writeSavedPolicy records cfg's network section as the container's saved
 // policy (~/.coi/run/<name>.supervisor.json, the supervisor's state file):
-// `coi unfreeze` rebuilds a torn-down policy from it and refuses when no
-// fresh one exists. Sessions that run a supervisor write it through
+// `coi unfreeze` rebuilds a torn-down policy from it and refuses when it can
+// tell neither the policy nor see a complete one. Only the network section
+// is saved (PolicyOnly): [monitoring] belongs to a real supervisor's state,
+// and `coi monitor` must keep answering with the caller's monitoring for
+// these writes. Sessions that run a supervisor write the full state through
 // startSessionSupervisor; the other paths call this.
 func writeSavedPolicy(cfg *config.Config, containerName string) error {
 	statePath, _, err := supervisorPaths(containerName)
@@ -86,10 +93,8 @@ func writeSavedPolicy(cfg *config.Config, containerName string) error {
 	}
 	data, err := json.Marshal(supervisorState{
 		ContainerName: containerName,
-		Incus:         cfg.Incus,
 		Network:       cfg.Network,
-		Monitoring:    cfg.Monitoring,
-		Detection:     cfg.Detection,
+		PolicyOnly:    true,
 	})
 	if err != nil {
 		return err

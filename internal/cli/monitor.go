@@ -190,10 +190,11 @@ func (a *App) ownConfig() *config.Config {
 }
 
 // sessionSavedNetwork returns a copy of a's config carrying the [network]
-// and [monitoring] sections the container's session saved for its supervisor,
-// and whether that state is present and fresh. The state file outlives its
-// session, so one written before the container's current start is stale and
-// not used.
+// section the container's session saved, and whether that state is present
+// and fresh. The state file outlives its session, so one written before the
+// container's current start is stale and not used. A policy-only state (no
+// supervisor) keeps the caller's [monitoring]: only a supervisor's state
+// overrides it.
 func (a *App) sessionSavedNetwork(containerName string) (*config.Config, bool) {
 	statePath, _, err := supervisorPaths(containerName)
 	if err != nil {
@@ -213,15 +214,16 @@ func (a *App) sessionSavedNetwork(containerName string) (*config.Config, bool) {
 	}
 	cfg := *a.cfg
 	cfg.Network = state.Network
-	cfg.Monitoring = state.Monitoring
+	if !state.PolicyOnly {
+		cfg.Monitoring = state.Monitoring
+	}
 	return &cfg, true
 }
 
 // monitoredSessionConfig returns the config coi monitor checks containerName
-// with, and the one coi unfreeze re-applies: cfg with the [network] and
-// [monitoring] sections `coi shell` saved for the container's supervisor, as
-// the session monitor runs with them. Without that fresh state it is a's own
-// config (see sessionSavedNetwork).
+// with: cfg with the [network] and [monitoring] sections `coi shell` saved
+// for the container's supervisor, as the session monitor runs with them.
+// Without that fresh state it is a's own config (see sessionSavedNetwork).
 func (a *App) monitoredSessionConfig(containerName string) *config.Config {
 	if cfg, ok := a.sessionSavedNetwork(containerName); ok {
 		return cfg

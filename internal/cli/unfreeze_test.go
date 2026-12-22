@@ -95,8 +95,6 @@ func stubNftUsable(t *testing.T, usable bool) {
 	t.Cleanup(func() { nftUsable = prev })
 }
 
-func ptrBool(v bool) *bool { return &v }
-
 // A frozen coi container resumes only when its policy situation is safe: no
 // saved policy means the policy is unknown and the container stays frozen; a
 // policy that cannot be enforced is refused with the same fix steps setup
@@ -118,7 +116,7 @@ func TestUnfreezeContainer_RefusesWhenPolicyCannotBeEnforced(t *testing.T) {
 		},
 		{
 			name:    "open mode blocking metadata without usable nft refuses",
-			saved:   &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: ptrBool(true)},
+			saved:   &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: boolPtr(true)},
 			wantErr: "cannot block the cloud metadata endpoint",
 		},
 	} {
@@ -148,7 +146,7 @@ func TestUnfreezeContainer_OpenWithoutMetadataBlockResumes(t *testing.T) {
 	const name = "coi-abc12345-1"
 	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
 	logPath := fakeIncusCases(t, name, nicBareConfig, "FROZEN", "")
-	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: ptrBool(false)})
+	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: boolPtr(false)})
 
 	if err := executeArgs(t, "unfreeze", name); err != nil {
 		t.Fatalf("err = %v, want success", err)
@@ -231,11 +229,11 @@ func TestUnfreezeContainer_BootBlockGoesInBeforeTheResume(t *testing.T) {
 		{name: "restricted mode blocks the boot", saved: config.NetworkConfig{Mode: config.NetworkModeRestricted}, block: "boot block restricted"},
 		{
 			name:  "open mode with the metadata block blocks the boot",
-			saved: config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: ptrBool(true)}, block: "boot block open",
+			saved: config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: boolPtr(true)}, block: "boot block open",
 		},
 		{
 			name:  "open mode without the metadata block does not",
-			saved: config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: ptrBool(false)}, block: "",
+			saved: config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: boolPtr(false)}, block: "",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -66,10 +66,11 @@ var nftUsable = network.NftUsable
 // keyed by the veth and the IP, both kept across a freeze, so it filters
 // from the first packet of the resume), a torn-down one is rebuilt around
 // the resume — block egress while frozen, start, apply the saved policy.
-// With no saved policy coi cannot tell what the container ran with, and with
-// an unenforceable one it cannot make the container safe: either way the
-// container stays frozen and the error names the cause. Containers outside
-// coi's naming scheme are resumed as they are.
+// With no saved policy at all (an older coi or a non-session container) the
+// resume proceeds only on a verifiably complete policy; with a policy nft
+// cannot enforce the container would run unfiltered: either way the
+// container stays frozen and the error names the cause and the way out.
+// Containers outside coi's naming scheme are resumed as they are.
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
@@ -91,22 +92,29 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	if a.cfg != nil && isCoiContainerName(name) {
 		cfg, ok := a.sessionSavedNetwork(name)
 		if !ok {
-			return fmt.Errorf("failed to unfreeze container: no saved network policy for %s: coi cannot tell which policy the container ran with, so it stays frozen", name)
-		}
-		policyCfg = cfg
-		present, known := policyIntact(name, cfg.Network.Mode)
-		switch {
-		case known && present:
-			// The container's own policy is in place: bare resume.
-		case nftUsable(&cfg.Network):
-			rebuildPolicy = true
-			if err := preStartIsolation(a, cmd, name, cfg, true); err != nil {
-				return fmt.Errorf("failed to unfreeze container: %w", err)
+			// No saved policy (a container started before this coi version,
+			// or outside a session): resume only when the complete enforcing
+			// policy is verifiably in place — coi cannot rebuild what it does
+			// not know, and must not resume on a half policy.
+			if intact, known := policyIntact(name, config.NetworkModeRestricted); !known || !intact {
+				return fmt.Errorf("failed to unfreeze container: no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: run 'coi container start %s' to start it with your configured policy, or 'coi kill %s' to remove it", name, name, name)
 			}
-		case networkPolicyNeeded(&cfg.Network):
-			return fmt.Errorf("failed to unfreeze container: %w", network.PolicyEnforceError(&cfg.Network))
-			// else: open or learn without the metadata block and no usable
-			// nft — nothing to enforce, resume as before.
+		} else {
+			policyCfg = cfg
+			present, known := policyIntact(name, cfg.Network.Mode)
+			switch {
+			case known && present:
+				// The container's own policy is in place: bare resume.
+			case nftUsable(&cfg.Network):
+				rebuildPolicy = true
+				if err := preStartIsolation(a, cmd, name, cfg, true); err != nil {
+					return fmt.Errorf("failed to unfreeze container: %w", err)
+				}
+			case networkPolicyNeeded(&cfg.Network):
+				return fmt.Errorf("failed to unfreeze container: %w", network.PolicyEnforceError(&cfg.Network))
+				// else: open or learn without the metadata block and no usable
+				// nft — nothing to enforce, resume as before.
+			}
 		}
 	}
 
