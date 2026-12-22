@@ -38,6 +38,8 @@ Requires a host `incus` and nested-Incus support; skips cleanly otherwise.
 import os
 import subprocess
 import tempfile
+import time
+import warnings
 
 import pytest
 
@@ -121,30 +123,52 @@ def incus_init_container():
     name = f"{container_prefix()}incus-init-detection"
     subprocess.run(["incus", "delete", name, "--force"], capture_output=True, check=False)
 
+    launch_start = time.monotonic()
     launch = subprocess.run(
         ["incus", "launch", "images:ubuntu/24.04", name, "-c", "security.nesting=true"],
         capture_output=True,
         text=True,
         timeout=180,
     )
+    launch_secs = time.monotonic() - launch_start
     if launch.returncode != 0:
         pytest.skip(f"failed to launch nested container: {launch.stderr}")
 
     try:
-        # Wait for DNS, then install Incus inside the container.
+        # Wait for DNS, then install Incus inside the container. Each step prints
+        # its own elapsed seconds (a `coi_step` line) so one CI run shows where
+        # the setup time goes.
         install = _exec(
             name,
             f"""
             set -e
+            t=$SECONDS
             {dns_wait_script()}
+            echo "coi_step network_wait $((SECONDS - t))"
+            t=$SECONDS
             for i in 1 2 3; do apt-get update -qq && break || sleep 5; done
+            echo "coi_step apt_update $((SECONDS - t))"
+            t=$SECONDS
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq incus
+            echo "coi_step apt_install_incus $((SECONDS - t))"
+            t=$SECONDS
             systemctl start incus || true
             # Trigger socket activation and wait for the daemon to accept the API.
             incus admin waitready --timeout=60
+            echo "coi_step incus_waitready $((SECONDS - t))"
             """,
             timeout=600,
         )
+        # pytest hides captured stdout/stderr for a passing test (fd capture), so
+        # a warning is the channel that reaches the CI log; --durations only gives
+        # the setup total, not the per-step split that shows the DNS wait is fast.
+        steps = [("launch", launch_secs)]
+        for line in install.stdout.splitlines():
+            if line.startswith("coi_step "):
+                _, step, secs = line.split()
+                steps.append((step, float(secs)))
+        timing = " ".join(f"step={step} took={secs:.1f}s" for step, secs in steps)
+        warnings.warn(f"incus_init_setup {timing}", stacklevel=1)
         if install.returncode != 0:
             pytest.skip(
                 "nested Incus daemon unavailable "
