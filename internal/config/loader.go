@@ -784,8 +784,9 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
 //     loads its rule databases from them, so they are trusted-scope only.
 //
-// An unparsable max_duration is left in place: session setup refuses the
-// whole launch on it. A nil src.cfg compares against the zero values.
+// An unparsable duration is left in place, and no later untrusted value
+// replaces it: session setup refuses a launch that uses it. A nil src.cfg
+// compares against the zero values.
 func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	cur := MonitoringConfig{}
 	curRuntime := RuntimeLimits{}
@@ -819,7 +820,7 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(setting, why string)) {
 	if d := r.MaxDuration; d != "" && cur.MaxDuration != "" {
 		if want, err := limits.ParseDuration(d); err == nil {
-			if over, err2 := limits.ParseDuration(cur.MaxDuration); err2 == nil && want > over {
+			if over, err := limits.ParseDuration(cur.MaxDuration); err != nil || want > over {
 				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
 				r.MaxDuration = ""
 			}
@@ -836,7 +837,6 @@ func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(set
 	// stop_idle_wait delays the max_duration stop until the session was idle
 	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
 	// value on either holds the stop longer than the user's config allows.
-	// Unparsable durations are left in place: session setup refuses them.
 	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
 		if *v == "" {
 			return
@@ -847,11 +847,9 @@ func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(set
 		}
 		over := def
 		if under != "" {
-			if d, err := time.ParseDuration(under); err == nil {
-				over = d
-			}
+			over, err = time.ParseDuration(under)
 		}
-		if want > over {
+		if err != nil || want > over {
 			refuse(setting+"="+*v, why)
 			*v = ""
 		}

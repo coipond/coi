@@ -289,3 +289,82 @@ func TestApplyProfile_DefaultProfileRestoresRuntimeLimits(t *testing.T) {
 	}
 	assertRuntime(t, cfg, "2h", true, "30s", "5m")
 }
+
+// An invalid value fails the launch. A later weaker value from the project
+// must not replace it, or two layers together would lift the user's limit.
+func TestRuntimeLimits_ProjectCannotReplaceInvalidValue(t *testing.T) {
+	section := func(kv string) string { return "[limits.runtime]\n" + kv + "\n" }
+	maxDuration := func(cfg *Config) string { return cfg.Limits.Runtime.MaxDuration }
+	idleWait := func(cfg *Config) string { return cfg.Limits.Runtime.StopIdleWait }
+	idleMaxWait := func(cfg *Config) string { return cfg.Limits.Runtime.StopIdleMaxWait }
+	tests := map[string]struct {
+		config  string // the project's .coi/config.toml
+		parent  string // the project profile "parent" ("" = none)
+		child   string // the project profile "repo"
+		overlay string // a -w workspace's .coi/config.toml
+		get     func(*Config) string
+		want    string
+	}{
+		"zero max_duration in the parent": {
+			parent: section(`max_duration = "0"`), child: "inherits = \"parent\"\n" + section(`max_duration = "999h"`), get: maxDuration, want: "0",
+		},
+		"unparsable max_duration in the parent": {
+			parent: section(`max_duration = "x"`), child: "inherits = \"parent\"\n" + section(`max_duration = "999h"`), get: maxDuration, want: "x",
+		},
+		"parent inherits hardened": {
+			parent: "inherits = \"hardened\"\n" + section(`max_duration = "0"`), child: "inherits = \"parent\"\n" + section(`max_duration = "999h"`), get: maxDuration, want: "0",
+		},
+		"project config, then profile": {
+			config: section(`max_duration = "0"`), child: section(`max_duration = "999h"`), get: maxDuration, want: "0",
+		},
+		"workspace config, then re-apply": {
+			child: section(`max_duration = "999h"`), overlay: section(`max_duration = "0"`), get: maxDuration, want: "0",
+		},
+		"stop_idle_wait": {
+			parent: section(`stop_idle_wait = "x"`), child: "inherits = \"parent\"\n" + section(`stop_idle_wait = "998h"`), get: idleWait, want: "x",
+		},
+		"stop_idle_max_wait": {
+			parent: section(`stop_idle_max_wait = "x"`), child: "inherits = \"parent\"\n" + section(`stop_idle_max_wait = "15m"`), get: idleMaxWait, want: "x",
+		},
+	}
+	for name, tt := range tests {
+		for lname, load := range monLoaders {
+			t.Run(name+"/"+lname, func(t *testing.T) {
+				project, userCoi := monSetup(t)
+				writeMonConfig(t, userCoi, "config.toml", runtimeUser)
+				writeMonConfig(t, project, ".coi/config.toml", tt.config)
+				if tt.parent != "" {
+					writeMonConfig(t, project, ".coi/profiles/parent/config.toml", tt.parent)
+				}
+				writeMonConfig(t, project, ".coi/profiles/repo/config.toml", tt.child)
+				workspace := t.TempDir()
+				writeMonConfig(t, workspace, ".coi/config.toml", tt.overlay)
+
+				cfg, stderr := loadAndApply(t, load, "repo")
+				if err := cfg.OverlayProjectConfig(workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := cfg.ReapplyProfileOverWorkspace("repo"); err != nil {
+					t.Fatal(err)
+				}
+				if got := tt.get(cfg); got != tt.want {
+					t.Errorf("value in force = %q, want the invalid %q", got, tt.want)
+				}
+				if n := strings.Count(stderr, "ignoring 'limits.runtime."); n != 1 {
+					t.Errorf("%d warnings, want 1:\n%s", n, stderr)
+				}
+			})
+		}
+	}
+}
+
+// A trusted profile's own value replaces an invalid one from the project.
+func TestRuntimeLimits_TrustedProfileReplacesInvalidValue(t *testing.T) {
+	project, userCoi := monSetup(t)
+	writeMonConfig(t, project, ".coi/config.toml", "[limits.runtime]\nmax_duration = \"0\"\n")
+	writeMonConfig(t, userCoi, "profiles/mine/config.toml", "[limits.runtime]\nmax_duration = \"3h\"\n")
+	cfg, _ := loadAndApply(t, LoadOnDemand, "mine")
+	if got := cfg.Limits.Runtime.MaxDuration; got != "3h" {
+		t.Errorf("max_duration = %q, want the trusted profile's 3h", got)
+	}
+}
