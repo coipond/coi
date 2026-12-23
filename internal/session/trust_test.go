@@ -628,6 +628,7 @@ func TestSplitProjectConfig(t *testing.T) {
 		{"/home/u/proj/.coi/profiles/dev/config.toml", "/home/u/proj", "profiles/dev/config.toml", true},
 		{"/evil3/.coi/profiles/.coi/config.toml", "/evil3", "profiles/.coi/config.toml", true},
 		{"/home/u/proj/.coi/profiles/foo/.coi/config.toml", "/home/u/proj/.coi/profiles/foo", "config.toml", true},
+		{"/home/u/profiles/.coi/config.toml", "/home/u/profiles", "config.toml", true},
 		{"/home/u/.coi/proj/.coi/config.toml", "/home/u/.coi/proj", "config.toml", true},
 		{"/.coi/config.toml", "/", "config.toml", true},
 		{"/home/u/proj/config.toml", "", "", false},
