@@ -276,8 +276,10 @@ type DaemonConfig struct {
 	AllowedCIDRsProvider func() []string
 	// PermittedDestination, when set, reports whether the container's firewall
 	// deliberately accepts proto traffic to ip:port (e.g. a [[network.hosts]] LAN
-	// service, including one added at runtime). Such connections are not flagged
-	// as private-network or allowlist violations; other checks still apply.
+	// service, including one added at runtime), or whether ip is the container's
+	// own address, which never leaves the container. Such connections are not
+	// flagged as private-network or allowlist violations; other checks still
+	// apply.
 	PermittedDestination PermittedDestinationFunc
 	// PermittedDestinationReady, when set, is closed once PermittedDestination
 	// has read the firewall rules for the first time. The first poll waits for

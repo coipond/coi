@@ -139,7 +139,10 @@ jobs:
   macos-unit-tests:
     if: github.event.pull_request.draft != true
     name: macOS Unit Tests (vmhost, install-macos)
-    runs-on: macos-latest
+    # Not macos-latest: GitHub often has no free arm64 Mac, and the job is then
+    # cancelled before its first step ("not acquired by Runner"). Same macOS here,
+    # and nothing these tests check depends on the CPU.
+    runs-on: macos-26-intel
     needs: build
     timeout-minutes: 8
     steps:
