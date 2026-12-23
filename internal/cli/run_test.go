@@ -186,6 +186,59 @@ func TestOverlayWorkspaceConfig_ProfileWinsOverWorkspace(t *testing.T) {
 	}
 }
 
+// symlinkedProject sets up a launch whose cwd is a symlink to the project and
+// whose -w names the real directory: one directory under two spellings. It
+// loads the config as a launch does (from the cwd) and returns the app.
+func symlinkedProject(t *testing.T) *App {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	domains := "[network]\nallowed_domains = [\"9.9.9.9:443\"]\n"
+	if err := os.WriteFile(filepath.Join(project, ".coi", "config.toml"), []byte(domains), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "proj")
+	if err := os.Symlink(project, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &App{workspace: project, cfg: cfg}
+}
+
+// pendingDomainCount counts how often a domain is listed across the pending
+// sources — the entries `coi trust` prints before saving.
+func pendingDomainCount(cfg *config.Config, domain string) int {
+	n := 0
+	for _, p := range cfg.Network.PendingDomains {
+		for _, d := range p.Domains {
+			if d == domain {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A symlinked cwd and -w naming the real directory are one directory: the
+// project config must load once, so each allowed_domains entry is listed once.
+func TestOverlayWorkspaceConfig_SymlinkedCwdLoadsProjectConfigOnce(t *testing.T) {
+	a := symlinkedProject(t)
+	if err := a.overlayWorkspaceConfig(a.workspace); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+		t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+	}
+}
+
 // writeWeakeningNetworkConfig writes a workspace .coi/config.toml that tries
 // to turn the hardened profile back to restricted mode with its own allowlist.
 func writeWeakeningNetworkConfig(t *testing.T) string {

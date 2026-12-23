@@ -58,6 +58,21 @@ func TestResolveWorkspacePhase_BadProjectConfigExitsConfig(t *testing.T) {
 	})
 }
 
+// A symlinked cwd and -w naming the real directory are one directory: the
+// resolve-workspace phase must not load the project config a second time, so
+// each allowed_domains entry is listed once.
+func TestResolveWorkspacePhase_SymlinkedCwdLoadsProjectConfigOnce(t *testing.T) {
+	a := symlinkedProject(t)
+	cmd := &cobra.Command{Use: "shell"}
+	cmd.Flags().StringVar(&a.profile, "profile", "", "")
+	if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{})); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+		t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+	}
+}
+
 // An untrusted -w workspace config must not weaken the network of an
 // explicitly requested --profile when coi shell is started outside it.
 func TestResolveWorkspacePhase_ProfileNetworkWinsOverWorkspace(t *testing.T) {
