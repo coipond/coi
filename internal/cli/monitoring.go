@@ -130,11 +130,12 @@ func allowlistCIDRsProvider(cfg *config.Config, containerName string, getIP func
 // startEgressPermits returns the check both monitors share for "does the
 // firewall deliberately permit this destination?", so a configured LAN service
 // (also one added later with `coi hosts add`) is not reported as a
-// private-network leak and auto-paused, while other ports on that host are. Both
-// monitors consult it in either enforcing mode, so it is not built in open mode.
-// The rules are refreshed in the background until the returned stop is called;
-// the returned channel is closed once the first refresh has finished (nil
-// without a check).
+// private-network leak and auto-paused, while other ports on that host are. It
+// also permits the container's own address: a connection to it stays inside the
+// container. Both monitors consult it in either enforcing mode, so it is not
+// built in open mode. The rules are refreshed in the background until the
+// returned stop is called; the returned channel is closed once the first
+// refresh has finished (nil without a check).
 func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
 	return runEgressPermits(ctx, a.newEgressPermits(containerName, network.GetContainerIP))
 }

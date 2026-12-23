@@ -711,6 +711,25 @@ def wait_for_specific_container_deletion(container_name, timeout=30, poll_interv
     return False
 
 
+def run_without_incus(coi_binary, args, tmp_path, workspace_dir):
+    """Run `coi_binary args` with a PATH that has no incus binary and a
+    throwaway HOME, so no user config is read. Incus queries must then exit
+    3 (failed check), not the 1 that answers "no". Returns the
+    CompletedProcess."""
+    empty_bin = tmp_path / "bin"
+    empty_bin.mkdir(exist_ok=True)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run(
+        [coi_binary, *args],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=workspace_dir,
+        env={"PATH": str(empty_bin), "HOME": str(home)},
+    )
+
+
 def exec_as_code_user(container_name, *argv, timeout=30, cwd=None):
     """Run a command in the container as the code user (UID/GID 1000, HOME
     /home/code), in cwd if given, and return the CompletedProcess."""
@@ -2201,8 +2220,8 @@ def write_profile(workspace_dir, name, content):
 def write_trusted_profile(name, content):
     """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
     config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
-    (a project profile may not weaken [monitoring]). Returns an env dict (a copy
-    of os.environ) for subprocess.run(..., env=env)."""
+    (a project profile may not weaken [monitoring] or [limits.runtime]). Returns
+    an env dict (a copy of os.environ) for subprocess.run(..., env=env)."""
     root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
     profile_dir = root / "profiles" / name
     profile_dir.mkdir(parents=True)
