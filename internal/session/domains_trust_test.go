@@ -184,6 +184,36 @@ func TestUntrustSources_RevokesDomainsToo(t *testing.T) {
 	}
 }
 
+// An allowed_domains approval recorded under one spelling of the config file
+// must be revoked when untrust names the file through another spelling.
+func TestUntrustSources_RevokesDomainsUnderOtherSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	if err := os.WriteFile(src, []byte("[container]\nimage = \"x\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustDomains([]config.PendingDomains{pd(src, "9.9.9.9:443")}); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(link, ".coi", "config.toml")
+	if n, err := UntrustSources([]string{linkSrc}); err != nil || n != 1 {
+		t.Fatalf("UntrustSources = %d, %v; want 1", n, err)
+	}
+	n := netWith(nil, pd(src, "9.9.9.9:443"))
+	if u := GateAllowedDomains(n); len(u) != 1 {
+		t.Errorf("the domain approval survived untrust through the symlinked spelling: %+v", u)
+	}
+}
+
 func TestCheckPendingDomains_RejectsWhatTheAllowlistRejects(t *testing.T) {
 	for _, bad := range []string{"*.example.com", "not a host:99999", "2001:db8::1"} {
 		if err := CheckPendingDomains([]config.PendingDomains{pd(projSrc, "9.9.9.9:443", bad)}); err == nil {

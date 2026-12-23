@@ -369,6 +369,38 @@ func TestUntrustSources(t *testing.T) {
 	}
 }
 
+// An approval recorded under one spelling of the config file must be revoked
+// when untrust names the file through another spelling.
+func TestUntrustSources_RevokesOtherSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(ws, ".coi", "config.toml")
+	if err := os.WriteFile(src, []byte("[container]\nimage = \"x\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, ws); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(link, ".coi", "config.toml")
+	n, err := UntrustSources([]string{linkSrc})
+	if err != nil || n != 1 {
+		t.Fatalf("UntrustSources = %d, %v; want 1", n, err)
+	}
+	if _, dropped := filterMounts(mc, ws); len(dropped) != 1 {
+		t.Fatal("the approval survived untrust through the symlinked spelling")
+	}
+}
+
 func TestHostEscapesWorkspace_Symlinks(t *testing.T) {
 	ws := t.TempDir()
 	outside := t.TempDir()

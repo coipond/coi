@@ -290,6 +290,31 @@ func shiftFingerprint(shift *bool) string {
 	return "false"
 }
 
+// sameSourceFile reports whether two trust-store keys name one config file:
+// a symlinked cwd and the -w path of one project are two spellings of the
+// same .coi/config.toml, and one approval covers both.
+func sameSourceFile(a, b string) bool {
+	return a == b || realPath(a) == realPath(b)
+}
+
+// storeApproves reports whether store records fp for src or for another
+// spelling of the same config file. The exact key answers first: only a
+// miss pays for resolving the stored keys.
+func storeApproves(store map[string]string, src, fp string) bool {
+	if fp == "" {
+		return false
+	}
+	if store[src] == fp {
+		return true
+	}
+	for k, v := range store {
+		if v == fp && sameSourceFile(k, src) {
+			return true
+		}
+	}
+	return false
+}
+
 // trustedSources computes, per source path, whether the source's gated
 // mounts, sockets, and ad-hoc credentials are all approved (combined
 // fingerprint matches the store).
@@ -340,7 +365,8 @@ func trustedSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc 
 	}
 	out := map[string]bool{}
 	for src := range srcs {
-		out[src] = store[src] != "" && store[src] == sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		fp := sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		out[src] = storeApproves(store, src, fp)
 	}
 	return out
 }
@@ -525,8 +551,9 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 }
 
 // UntrustSources removes trust entries for the given source paths, the
-// mount/socket approval and the allowed_domains approval of each. Returns the
-// number of sources that had an entry removed.
+// mount/socket approval and the allowed_domains approval of each, and for any
+// other spelling of the same config file. Returns the number of sources that
+// had an entry removed.
 func UntrustSources(sources []string) (int, error) {
 	ts, err := readTrustStore()
 	if err != nil {
@@ -534,11 +561,20 @@ func UntrustSources(sources []string) (int, error) {
 	}
 	n := 0
 	for _, s := range sources {
-		_, inApprovals := ts.Approvals[s]
-		_, inDomains := ts.Domains[s]
-		delete(ts.Approvals, s)
-		delete(ts.Domains, s)
-		if inApprovals || inDomains {
+		removed := false
+		for k := range ts.Approvals {
+			if sameSourceFile(k, s) {
+				delete(ts.Approvals, k)
+				removed = true
+			}
+		}
+		for k := range ts.Domains {
+			if sameSourceFile(k, s) {
+				delete(ts.Domains, k)
+				removed = true
+			}
+		}
+		if removed {
 			n++
 		}
 	}

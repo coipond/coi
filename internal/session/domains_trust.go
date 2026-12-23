@@ -66,7 +66,7 @@ func GateAllowedDomains(n *config.NetworkConfig) []UnapprovedDomains {
 	}
 	var unapproved []UnapprovedDomains
 	for _, p := range n.PendingDomains {
-		if TrustAllViaEnv() || (approved[p.Source] != "" && approved[p.Source] == DomainsFingerprint(p.Domains)) {
+		if TrustAllViaEnv() || storeApproves(approved, p.Source, DomainsFingerprint(p.Domains)) {
 			n.AllowedDomains = config.MergeStringSliceUnique(slices.Clone(n.AllowedDomains), p.Domains)
 			continue
 		}
