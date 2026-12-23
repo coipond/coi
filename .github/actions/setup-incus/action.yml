@@ -22,8 +22,17 @@ runs:
         sudo mkdir -p /etc/apt/keyrings/
         ZABBLY_SOURCES=/etc/apt/sources.list.d/zabbly-incus-stable.sources
 
-        # Attempt to set up Zabbly repo
-        if sudo curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 5 https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc 2>/dev/null; then
+        # Attempt to set up Zabbly repo. The key is checked against Zabbly's
+        # published fingerprint before apt trusts it: exit 1 = unreachable (use
+        # Ubuntu's package below); any other non-zero exit (2 = key refused, or
+        # a broken script) stops, never falls back.
+        key_rc=0
+        bash "$GITHUB_WORKSPACE/scripts/zabbly-apt-key.sh" /etc/apt/keyrings/zabbly.asc || key_rc=$?
+        if [ "$key_rc" -ne 0 ] && [ "$key_rc" -ne 1 ]; then
+          echo "ERROR: the Zabbly signing key was refused or could not be checked (exit $key_rc); not installing Incus"
+          exit 1
+        fi
+        if [ "$key_rc" -eq 0 ]; then
           sudo sh -c "cat <<SOURCES > $ZABBLY_SOURCES
         Enabled: yes
         Types: deb

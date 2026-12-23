@@ -29,7 +29,19 @@ type Detector struct {
 
 	// rejectedBurst rates connections the firewall rejects.
 	rejectedBurst *RejectedBurst
+
+	// ioStartupUntil is the end of the start-up I/O window (zero: closed).
+	ioStartupUntil time.Time
+	// ioStartupWindow switches the start-up I/O window. NewDetector turns it
+	// on; the daemon sets it from DaemonConfig.IOStartupWindow, off for
+	// paths that run an arbitrary command at once.
+	ioStartupWindow bool
 }
+
+// ioStartupMax caps the start-up I/O window: I/O over the thresholds from the
+// first poll is still reported once the window closes. 30 s matches the boot
+// grace the file watchers give a new process.
+const ioStartupMax = 30 * time.Second
 
 // NewDetector creates a new threat detector
 func NewDetector(fileReadThresholdMB, fileReadRateMBPerSec float64) *Detector {
@@ -41,7 +53,19 @@ func NewDetector(fileReadThresholdMB, fileReadRateMBPerSec float64) *Detector {
 		previousProcessCount:      -1,
 		reverseShellOneLinerLevel: ThreatLevelCritical, // safe default: kill on critical
 		rejectedBurst:             NewRejectedBurst(0, 0),
+		ioStartupWindow:           true,
 	}
+}
+
+// WithIOStartupWindow switches the start-up I/O window: while it is open
+// (from the monitor's baseline sample to the first interval under every I/O
+// threshold, at most ioStartupMax), large read and write threats are
+// suppressed. A session turns it on because its tool reads its own files at
+// start-up; a path that runs an arbitrary command at once keeps it off, so
+// that command is checked from its first interval.
+func (d *Detector) WithIOStartupWindow(on bool) *Detector {
+	d.ioStartupWindow = on
+	return d
 }
 
 // WithRejectedBurst sets when connection attempts the firewall rejects escalate
@@ -105,6 +129,33 @@ func newThreatEvent(ts time.Time, level ThreatLevel, category, title, descriptio
 		Evidence:    ev,
 		Action:      "pending",
 	}
+}
+
+// ioStartup reports whether the snapshot's I/O falls inside the start-up
+// window, during which large read and write threats are suppressed: a tool
+// reading its own files at session start is not exfiltration. The window
+// opens on the monitor's baseline sample and closes at the first interval
+// under every I/O threshold, or ioStartupMax after the baseline, whichever
+// comes first; WithIOStartupWindow switches it.
+func (d *Detector) ioStartup(snapshot MonitorSnapshot, quiet bool) bool {
+	if !d.ioStartupWindow {
+		return false
+	}
+	if snapshot.Filesystem.baseline {
+		d.ioStartupUntil = snapshot.Timestamp.Add(ioStartupMax)
+		return true
+	}
+	if d.ioStartupUntil.IsZero() {
+		return false
+	}
+	if !snapshot.Timestamp.Before(d.ioStartupUntil) {
+		d.ioStartupUntil = time.Time{}
+		return false
+	}
+	if quiet {
+		d.ioStartupUntil = time.Time{}
+	}
+	return true
 }
 
 // Analyze runs all detection checks against snapshot and returns the threats
@@ -174,16 +225,17 @@ func (d *Detector) Analyze(snapshot MonitorSnapshot) []ThreatEvent {
 			scope = "workspace"
 		}
 		fsExfil := DetectLargeReads(snapshot.Filesystem, d.fileReadThresholdMB, d.fileReadRateMBPerSec)
-		if fsExfil != nil {
-			threats = append(threats, newThreatEvent(snapshot.Timestamp, ThreatLevelHigh, "filesystem", "Large "+scope+" read detected", fmt.Sprintf("Read %.2f MB at %.2f MB/sec (threshold: %.2f MB)",
-				fsExfil.ReadBytesMB, fsExfil.ReadRate, fsExfil.Threshold), Evidence{Filesystem: fsExfil}))
-		}
-
 		// 4b. Detect large writes (possible data exfiltration via tar, dd, etc.)
 		fsWriteExfil := DetectLargeWrites(snapshot.Filesystem, d.fileWriteThresholdMB, d.fileWriteRateMBPerSec)
-		if fsWriteExfil != nil {
-			threats = append(threats, newThreatEvent(snapshot.Timestamp, ThreatLevelHigh, "filesystem", "Large "+scope+" write detected", fmt.Sprintf("Write %.2f MB at %.2f MB/sec (threshold: %.2f MB)",
-				fsWriteExfil.WriteBytesMB, fsWriteExfil.WriteRate, fsWriteExfil.Threshold), Evidence{FileWrite: fsWriteExfil}))
+		if !d.ioStartup(snapshot, fsExfil == nil && fsWriteExfil == nil) {
+			if fsExfil != nil {
+				threats = append(threats, newThreatEvent(snapshot.Timestamp, ThreatLevelHigh, "filesystem", "Large "+scope+" read detected", fmt.Sprintf("Read %.2f MB at %.2f MB/sec (threshold: %.2f MB)",
+					fsExfil.ReadBytesMB, fsExfil.ReadRate, fsExfil.Threshold), Evidence{Filesystem: fsExfil}))
+			}
+			if fsWriteExfil != nil {
+				threats = append(threats, newThreatEvent(snapshot.Timestamp, ThreatLevelHigh, "filesystem", "Large "+scope+" write detected", fmt.Sprintf("Write %.2f MB at %.2f MB/sec (threshold: %.2f MB)",
+					fsWriteExfil.WriteBytesMB, fsWriteExfil.WriteRate, fsWriteExfil.Threshold), Evidence{FileWrite: fsWriteExfil}))
+			}
 		}
 	}
 
@@ -206,8 +258,10 @@ func (d *Detector) Analyze(snapshot MonitorSnapshot) []ThreatEvent {
 		d.previousProcessCount = -1
 	}
 
-	// 6. Detect low disk space (WARNING level)
-	if snapshot.Filesystem.Available && snapshot.Filesystem.TmpTotalMB > 0 {
+	// 6. Detect low disk space (WARNING level). The disk-space sample is
+	// collected even when the I/O sample missed, so this keys on the sample
+	// itself, not on Filesystem.Available.
+	if snapshot.Filesystem.TmpTotalMB > 0 {
 		// Warn if /tmp is >80% full
 		if snapshot.Filesystem.TmpUsedPercent > 80 {
 			threats = append(threats, newThreatEvent(snapshot.Timestamp, ThreatLevelWarning, "filesystem", "Low disk space on /tmp", fmt.Sprintf("/tmp is %.1f%% full (%.0fMB used of %.0fMB total). Consider increasing tmpfs_size in config.",

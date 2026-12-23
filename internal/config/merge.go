@@ -269,6 +269,15 @@ func (c *Config) ApplyProfile(name string) error {
 		return err
 	}
 
+	// Keep the [container.build] as loaded before any profile merged into it:
+	// the source for building a custom image no profile authors (PreProfileBuild).
+	if c.preProfileBuild == nil {
+		b := c.Container.Build
+		b.Commands = cloneSlice(b.Commands)
+		b.Agents = cloneSlice(b.Agents)
+		c.preProfileBuild = &b
+	}
+
 	// Save the project-level alias before merging — profiles must not
 	// override it because aliases are workspace-specific and a profile
 	// used across multiple projects must not stamp them with a single name.
@@ -335,11 +344,11 @@ func (c *Config) ApplyProfile(name string) error {
 
 	// Apply struct sections
 	if profile.Limits != nil {
-		mergeLimits(&c.Limits, profile.Limits)
+		l := *profile.Limits
+		l.Runtime = RuntimeLimits{} // merged layer by layer below
+		mergeLimits(&c.Limits, &l)
 	}
-	if profile.Monitoring != nil {
-		mergeMonitoring(&c.Monitoring, profile.Monitoring)
-	}
+	c.mergeMonitoringLayers(profile, false)
 	if profile.Tool != nil {
 		mergeToolInto(&c.Tool, profile.Tool)
 	}
@@ -347,7 +356,17 @@ func (c *Config) ApplyProfile(name string) error {
 		mergeShellInto(&c.Shell, profile.Shell)
 	}
 	if profile.Network != nil {
+		if refusesUntrustedMode(&c.Network, profile.Network) {
+			warnUntrustedMode(untrustedSource{path: profile.Source, cfg: c}, profile.Network.Mode, c.Network.Mode)
+		}
+		before := c.Network.PendingDomains
 		mergeNetworkInto(&c.Network, profile.Network)
+		if profile.networkFromConfig {
+			// A copy of the config's own network holds the list the config had
+			// when the profile was made: it is not a trusted list replacing the
+			// pending entries a workspace overlay added since.
+			c.Network.PendingDomains = mergePendingDomains(before, c.Network.PendingDomains)
+		}
 	}
 	if profile.addsToolAPIDomains {
 		c.addsToolAPIDomains = true
@@ -384,6 +403,17 @@ func (c *Config) ApplyProfile(name string) error {
 		return &ConfigError{Err: err}
 	}
 	return nil
+}
+
+// PreProfileBuild returns the [container.build] of the top-level config files
+// plus any project overlay, with no profile applied: the source a custom image
+// with no authoring profile builds from, so it agrees with a bare `coi build`.
+// Until a profile is applied the resolved build already is that state.
+func (c *Config) PreProfileBuild() *BuildConfig {
+	if c.preProfileBuild != nil {
+		return c.preProfileBuild
+	}
+	return &c.Container.Build
 }
 
 // ResolvedContainer returns the [container] section as ApplyProfile(name)
@@ -423,6 +453,11 @@ func (c *Config) syncToolAPIDomains() {
 			domains = append(domains, d)
 			c.addedAPIDomains = append(c.addedAPIDomains, d)
 		}
+	}
+	if len(domains) == 0 && c.Network.AllowedDomains == nil {
+		// Keep a missing list missing: allowlist mode tells it apart from
+		// an explicit allowed_domains = [].
+		domains = nil
 	}
 	c.Network.AllowedDomains = domains
 }
@@ -492,6 +527,42 @@ func (c *Config) ReapplyProfileNetwork(name string) error {
 		mergeNetworkInto(&c.Network, network)
 	}
 	c.syncToolAPIDomains()
+	return nil
+}
+
+// ReapplyProfileOverWorkspace re-merges the sections of an explicitly
+// requested profile that must keep winning over a workspace-config overlay:
+// [container], [network], [monitoring] and [limits.runtime].
+func (c *Config) ReapplyProfileOverWorkspace(name string) error {
+	if err := c.ReapplyProfileContainer(name); err != nil {
+		return err
+	}
+	if err := c.ReapplyProfileNetwork(name); err != nil {
+		return err
+	}
+	return c.reapplyProfileMonitoring(name)
+}
+
+// reapplyProfileMonitoring re-merges the monitoring and runtime-limit
+// sections of the named profile after a workspace-config overlay, so an
+// untrusted project config cannot turn off the monitoring or lengthen the
+// session limit of an explicitly requested profile. Like
+// ReapplyProfileNetwork it skips profiles whose sections are a copy of the
+// config ("default" and its children): the copy predates the overlay and
+// would erase a project's stricter values. The sections are re-merged layer by
+// layer, as ApplyProfile merges them: the layers copied from the config are
+// skipped and each layer from a project profile may only tighten them
+// (mergeMonitoringLayers). Profiles carry no [detection] section;
+// untrusted detection directories are dropped by the sanitizer.
+func (c *Config) reapplyProfileMonitoring(name string) error {
+	profile, err := c.LookupProfile(name)
+	if err != nil {
+		return err
+	}
+	if profile == nil {
+		return fmt.Errorf("profile '%s' not found", name)
+	}
+	c.mergeMonitoringLayers(profile, true)
 	return nil
 }
 
@@ -667,6 +738,12 @@ func mergeProfiles(parent, child ProfileConfig) ProfileConfig {
 	}
 	result.Network = mergeStructPtr(parent.Network, result.Network, mergeNetworkInto)
 	result.Monitoring = mergeStructPtr(parent.Monitoring, result.Monitoring, mergeMonitoringInto)
+	// Judged at ApplyProfile, layer by layer: what is stricter depends on
+	// what each layer lands on.
+	result.monitoringLayers = append(append([]monitoringLayer(nil), parent.layers()...), child.layers()...)
+	if len(result.monitoringLayers) == 0 {
+		result.monitoringLayers = nil
+	}
 
 	// New extended fields: scalar and struct pointer merges
 	result.Paths = mergeStructPtr(parent.Paths, result.Paths, mergePathsInto)
@@ -761,14 +838,44 @@ func mergeBuildInto(dst *BuildConfig, src *BuildConfig) {
 	mergePtr(&dst.CloudInit, src.CloudInit)
 }
 
+// mergePendingDomains returns dst with add's entries put in, a source already
+// in dst replaced (the same file is read twice by Load and an overlay). It
+// copies, so merged configs never share a backing array.
+func mergePendingDomains(dst, add []PendingDomains) []PendingDomains {
+	if len(add) == 0 {
+		return dst
+	}
+	out := make([]PendingDomains, 0, len(dst)+len(add))
+	for _, d := range dst {
+		if !slices.ContainsFunc(add, func(a PendingDomains) bool { return a.Source == d.Source }) {
+			out = append(out, d)
+		}
+	}
+	for _, a := range add {
+		out = append(out, PendingDomains{Source: a.Source, Domains: slices.Clone(a.Domains)})
+	}
+	return out
+}
+
 func mergeNetworkInto(dst *NetworkConfig, src *NetworkConfig) {
-	mergeScalar(&dst.Mode, src.Mode)
+	// The mode and its untrusted marker travel together; an untrusted
+	// restricted never replaces an allowlist.
+	if src.Mode != "" && !refusesUntrustedMode(dst, src) {
+		dst.Mode = src.Mode
+		dst.modeUntrusted = src.modeUntrusted
+	}
 	mergePtr(&dst.BlockPrivateNetworks, src.BlockPrivateNetworks)
 	mergePtr(&dst.BlockMetadataEndpoint, src.BlockMetadataEndpoint)
 	mergePtr(&dst.AllowLocalNetworkAccess, src.AllowLocalNetworkAccess)
 	mergePtr(&dst.AllowHostAccess, src.AllowHostAccess)
 	mergePtr(&dst.UseSudo, src.UseSudo)
+	if src.AllowedDomains != nil {
+		// A trusted list replaces what earlier sources declared, pending
+		// entries too.
+		dst.PendingDomains = nil
+	}
 	mergeSlice(&dst.AllowedDomains, src.AllowedDomains)
+	dst.PendingDomains = mergePendingDomains(dst.PendingDomains, src.PendingDomains)
 	mergePtr(&dst.RefreshIntervalMinutes, src.RefreshIntervalMinutes)
 	mergeSlice(&dst.Hosts, src.Hosts)
 	mergeSlice(&dst.DNSServers, src.DNSServers)
@@ -928,6 +1035,9 @@ func (c *Config) resolveProfileInheritance(names []string, resolved map[string]b
 
 		// Parent is now resolved — merge
 		parent := c.Profiles[parentName]
+		if refusesUntrustedMode(parent.Network, profile.Network) {
+			warnUntrustedMode(untrustedSource{path: profile.Source, cfg: c}, profile.Network.Mode, parent.Network.Mode)
+		}
 		merged := mergeProfiles(parent, profile)
 
 		// Preserve the original direct parent name for display/inspection

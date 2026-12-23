@@ -2,12 +2,15 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -82,5 +85,32 @@ func TestResolveWorkspacePhase_DeleteProtectionConflict(t *testing.T) {
 		t.Fatalf("err = %v, want the delete_protection/persistent refusal", err)
 	} else if ExitCodeFor(err) != ExitConfig {
 		t.Errorf("exit code = %d, want ExitConfig", ExitCodeFor(err))
+	}
+}
+
+// A setup that ends with the exhausted-pool chain exits 6: the phase's wrap
+// must keep the sentinel through the pipeline for the exit-code mapping. The
+// stub returns exactly what session.Setup returns when its start phase
+// exhausted the address pool.
+func TestSetupContainerPhase_AddressPoolExhaustedExits6(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	orig := setupSession
+	setupSession = func(context.Context, session.SetupOptions) (*session.SetupResult, error) {
+		return nil, fmt.Errorf("failed to start container: %w",
+			fmt.Errorf("%w after 5 start attempts: %w", container.ErrAddressPoolExhausted,
+				errors.New(`Error: Failed to start device "eth0": No available IP could not be found`)))
+	}
+	t.Cleanup(func() { setupSession = orig })
+
+	a := &App{cfg: config.GetDefaultConfig()}
+	s := &shellState{sessionID: "sess-pool", sessionsDir: t.TempDir(), absWorkspace: ws}
+	s.setupOpts.WorkspacePath = ws
+	var err error
+	captureOutput(t, &os.Stderr, func() {
+		err = runPipelineWithSignals(context.Background(), &session.Pipeline{}, a.setupContainerPhase(s))
+	})
+	if got := ExitCodeFor(err); got != 6 {
+		t.Fatalf("setup-container with an exhausted pool = %v, exit code %d, want 6", err, got)
 	}
 }

@@ -1,9 +1,13 @@
 package monitor
 
 import (
+	"context"
 	"os"
+	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckEnvAccess(t *testing.T) {
@@ -112,39 +116,44 @@ func TestParseStatusFields(t *testing.T) {
 	}
 }
 
-func TestParseCmdline(t *testing.T) {
+func TestSplitCmdline(t *testing.T) {
 	tests := []struct {
 		name  string
 		input []byte
-		want  string
+		want  []string
 	}{
 		{
 			name:  "simple command",
 			input: []byte("bash\x00"),
-			want:  "bash",
+			want:  []string{"bash"},
 		},
 		{
 			name:  "command with args",
 			input: []byte("python3\x00-c\x00import os\x00"),
-			want:  "python3 -c import os",
+			want:  []string{"python3", "-c", "import os"},
 		},
 		{
 			name:  "no trailing null",
 			input: []byte("sleep\x0030"),
-			want:  "sleep 30",
+			want:  []string{"sleep", "30"},
 		},
 		{
 			name:  "empty",
 			input: []byte("\x00"),
-			want:  "",
+			want:  nil,
+		},
+		{
+			name:  "empty argument in the middle",
+			input: []byte("sh\x00-c\x00\x00x\x00"),
+			want:  []string{"sh", "-c", "", "x"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseCmdline(tt.input)
-			if got != tt.want {
-				t.Errorf("parseCmdline(%q) = %q, want %q", tt.input, got, tt.want)
+			got := splitCmdline(tt.input)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("splitCmdline(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}
@@ -165,12 +174,12 @@ func TestParseStatusFields_TabAndSpaceDelimited(t *testing.T) {
 	}
 }
 
-func TestParseCmdline_KernelThread(t *testing.T) {
+func TestSplitCmdline_KernelThread(t *testing.T) {
 	// Kernel threads have empty cmdline; fall back to Name from status.
-	// parseCmdline returns "" for empty input; caller uses Name as fallback.
-	got := parseCmdline([]byte{})
-	if got != "" {
-		t.Errorf("expected empty string for kernel thread, got %q", got)
+	// splitCmdline returns nil for empty input; caller uses Name as fallback.
+	got := splitCmdline([]byte{})
+	if len(got) != 0 {
+		t.Errorf("expected no words for kernel thread, got %q", got)
 	}
 }
 
@@ -285,21 +294,53 @@ func TestIsLoopbackHost(t *testing.T) {
 }
 
 // socatNetAddrRe recognizes socat address forms (including -L/-RECVFROM
-// aliases and service-name ports) but not look-alike words or URLs.
+// aliases, service-name ports and quote pairs anywhere in the host or the
+// port) but not look-alike words, URLs, mismatched quote pairs or a quoted ':'.
 func TestSocatNetAddrRe(t *testing.T) {
 	for in, want := range map[string]bool{
-		"x tcp:example.com:443":    true,
-		"x tcp4-connect:h:http":    true,
-		"x tcp-l:4444":             true,
-		"x tcp-listen:4444,fork":   true,
-		"x udp-recvfrom:53":        true,
-		"x openssl-listen:4443":    true,
-		"x ssl-l:4443":             true,
-		"x tcp6:[2001:db8::1]:443": true,
-		"tcpsocket: port: 8080":    false,
-		`rg "tcp:|exec:" src/`:     false,
-		"value: tcp://docker:2375": false,
-		"see tcp: notes":           false,
+		"x tcp:example.com:443":       true,
+		"x tcp4-connect:h:http":       true,
+		"x tcp-l:4444":                true,
+		"x tcp-listen:4444,fork":      true,
+		"x udp-recvfrom:53":           true,
+		"x openssl-listen:4443":       true,
+		"x ssl-l:4443":                true,
+		"x tcp6:[2001:db8::1]:443":    true,
+		`x tcp:"10.0.0.1":4444`:       true,
+		`x tcp:'10.0.0.1':4444`:       true,
+		`x tcp:10.0.0.1:"4444"`:       true,
+		`x tcp:"10.0.0.1":"4444"`:     true,
+		`x tcp:"[2001:db8::1]":443`:   true,
+		`x tcp-listen:"4444"`:         true,
+		`x tcp:127."0.0".1:4455`:      true,
+		`x tcp:"127.0.0."1:4455`:      true,
+		`x tcp:""127.0.0.1:4455`:      true,
+		`x tcp:127.0.0.1"":4455`:      true,
+		`x tcp:"127"'.0.0.1':4455`:    true,
+		`x tcp:"evil"x.com:4455`:      true,
+		`x tcp:127.0.0.1:"44"55`:      true,
+		`x tcp:127.0.0.1:44"55"`:      true,
+		`x tcp-listen:"44"55`:         true,
+		`x tcp6:"[::1]":4455`:         true,
+		`x tcp6:'[2001:db8::1]':4455`: true,
+		`x tcp6:""[::1]:4455`:         true,
+		`x tcp6:[::1]"":4455`:         true,
+		`x tcp6:''[2001:db8::1]:4455`: true,
+		`x tcp6:[2001:db8::1]"":4455`: true,
+		`x tcp:127.0.0.1:""4455`:      true,
+		`x tcp-l:""4455`:              true,
+		`x tcp6:"["::1]:4455`:         false,
+		`x tcp:"10.0.0.1':4444`:       false,
+		`x tcp:'10.0.0.1":4444`:       false,
+		`x tcp:"10.0.0.1:4444`:        false,
+		`x tcp:"127.0.0.1:4455"`:      false,
+		`x tcp:"127.0.0.1:4455":8080`: false,
+		`x tcp:"a b":4444`:            false,
+		`echo "tcp:" "10.0.0.1:4444"`: false,
+		"tcpsocket: port: 8080":       false,
+		`rg "tcp:|exec:" src/`:        false,
+		"value: tcp://docker:2375":    false,
+		"see tcp: notes":              false,
 	} {
 		if got := socatNetAddrRe.MatchString(in); got != want {
 			t.Errorf("socatNetAddrRe(%q) = %v, want %v", in, got, want)
@@ -353,6 +394,41 @@ func TestReadProcessFromProc_RecordsName(t *testing.T) {
 	}
 }
 
+// The collector records argv with its word boundaries: a word carrying spaces
+// must not be split, and Command must stay the space-joined form.
+func TestReadProcessFromProc_RecordsArgv(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "sleep 30", "x; y")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start a process: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	// A child just started can still be inside execve, where
+	// /proc/<pid>/cmdline reads empty; poll until argv appears.
+	var p Process
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var err error
+		p, err = readProcessFromProc(cmd.Process.Pid)
+		if err != nil {
+			t.Skipf("no /proc: %v", err)
+		}
+		if len(p.Argv) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	want := []string{"sh", "-c", "sleep 30", "x; y"}
+	if !reflect.DeepEqual(p.Argv, want) {
+		t.Errorf("Argv = %q, want %q", p.Argv, want)
+	}
+	if p.Command != "sh -c sleep 30 x; y" {
+		t.Errorf("Command = %q, want %q", p.Command, "sh -c sleep 30 x; y")
+	}
+}
+
 func TestParseStatusFields_NSpid(t *testing.T) {
 	cases := map[string]int{
 		"Name:\tsh\nNSpid:\t4321\t7\n":     7,
@@ -364,5 +440,35 @@ func TestParseStatusFields_NSpid(t *testing.T) {
 		if _, _, _, got := parseStatusFields(status); got != want {
 			t.Errorf("parseStatusFields(%q) nsPID = %d, want %d", status, got, want)
 		}
+	}
+}
+
+// TestCollectProcessStatsUsesTheFdsOnlyScan: the standalone process read has no
+// network collector to share its scan with, so the exec must stop after the fd
+// protocols instead of walking the container's hidden namespaces.
+func TestCollectProcessStatsUsesTheFdsOnlyScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	fakeHiddenNetnsCgroup(t)
+	fakeDeniedFDs(t, procRoot, 40, 7)
+	var modes []bool
+	oldScan := readContainerScan
+	t.Cleanup(func() { readContainerScan = oldScan })
+	readContainerScan = func(_ context.Context, _ string, fdsOnly bool) (string, error) {
+		modes = append(modes, fdsOnly)
+		return "== fds\n/proc/7/fd/0 TCP\n", nil
+	}
+	oldWalk := collectProcessesViaHostProc
+	t.Cleanup(func() { collectProcessesViaHostProc = oldWalk })
+	collectProcessesViaHostProc = func(context.Context, string) ([]Process, error) {
+		return []Process{{PID: 40, Name: "sh", Command: "sh"}}, nil
+	}
+
+	if _, err := CollectProcessStats(t.Context(), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 1 || !modes[0] {
+		t.Errorf("scan ran with fdsOnly %v, want one run with it set", modes)
 	}
 }

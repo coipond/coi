@@ -62,7 +62,10 @@ func (s ShellConfig) TmuxRightClickMenuEnabled() bool {
 	return s.Tmux.RightClickMenu != nil && *s.Tmux.RightClickMenu
 }
 
-// DetectionConfig holds source URLs and local directories for threat-detection databases.
+// DetectionConfig holds source URLs and local directories for
+// threat-detection databases. The directories are honored from trusted
+// config only: a project config must not point the monitor at rule
+// databases of its choice (see sanitizeUntrustedMonitoring).
 type DetectionConfig struct {
 	GTFOBinsSource string `toml:"gtfobins_source"` // Git URL for GTFOBins repo
 	GTFOBinsDir    string `toml:"gtfobins_dir"`    // Local clone directory (~/.coi/gtfobins)
@@ -99,6 +102,12 @@ type Config struct {
 	ProfileContextFile string                   `toml:"-"` // Set by ApplyProfile, read by session setup
 
 	pendingProfiles map[string]pendingProfile // Listed by LoadOnDemand, not read yet
+
+	// preProfileBuild is the [container.build] of the top-level config files
+	// plus any project overlay, captured before the first ApplyProfile merged
+	// a profile in; project overlays merged later update it too. Read through
+	// PreProfileBuild.
+	preProfileBuild *BuildConfig
 
 	// addsToolAPIDomains is set once a profile that adds the tool's
 	// api_domains is applied; addedAPIDomains are the hosts it added for the
@@ -648,11 +657,46 @@ type IncusConfig struct {
 // NetworkMode represents the network isolation mode
 type NetworkMode string
 
+// PendingDomains is the allowed_domains list of one untrusted source file,
+// not yet approved with `coi trust`.
+type PendingDomains struct {
+	Source  string   // absolute path of the config or profile file
+	Domains []string // as the file declares them
+}
+
+// ApplyModeNone makes a none-mode config an allowlist that opens nothing: an
+// empty allowed_domains, no pending (project) domains, no [[network.hosts]],
+// no allowed_ports or dns_servers, and no LAN or host access. Outside none
+// mode it does nothing. It is idempotent; GateAllowedDomains and the network
+// manager both call it, so no destination reaches the firewall in none mode
+// whatever the merged config holds.
+func (n *NetworkConfig) ApplyModeNone() {
+	if n == nil || n.Mode != NetworkModeNone {
+		return
+	}
+	n.AllowedDomains = []string{}
+	n.PendingDomains = nil
+	n.Hosts = nil
+	n.AllowedPorts = nil
+	n.DNSServers = nil
+	off := false
+	n.AllowLocalNetworkAccess = &off
+	n.AllowHostAccess = &off
+}
+
 // NetworkConfig contains network isolation settings
 type NetworkConfig struct {
-	Mode                  NetworkMode `toml:"mode"`
-	BlockPrivateNetworks  *bool       `toml:"block_private_networks"`
-	BlockMetadataEndpoint *bool       `toml:"block_metadata_endpoint"`
+	// Mode is the network isolation mode. A mode from an untrusted (project)
+	// source is ignored when it is weaker than the effective mode:
+	// "restricted" over "allowlist" (open public egress), and "allowlist" or
+	// "restricted" over "none". It applies when as strong or stronger.
+	Mode NetworkMode `toml:"mode"`
+	// modeUntrusted marks Mode as set by an untrusted project profile, so it
+	// is refused wherever the profile is merged (see refusesUntrustedMode).
+	// It is copied together with Mode.
+	modeUntrusted         bool
+	BlockPrivateNetworks  *bool `toml:"block_private_networks"`
+	BlockMetadataEndpoint *bool `toml:"block_metadata_endpoint"`
 	// AllowedDomains is the allowlist-mode reachable-destination list: hostnames,
 	// IPv4 addresses, and IPv4 CIDRs. Each entry may carry a per-destination port
 	// scope as ":ports" — a comma list of single ports and/or lo-hi ranges, e.g.
@@ -666,10 +710,19 @@ type NetworkConfig struct {
 	// [[network.hosts]] entry with ports. Exception: an address of the coi host
 	// itself is reachable on the entry's ports only (host input rules), else
 	// allowed_ports, else not at all, unless allow_host_access. IPv4 only;
-	// wildcards rejected.
-	AllowedDomains          []string `toml:"allowed_domains"`
-	RefreshIntervalMinutes  *int     `toml:"refresh_interval_minutes"`   // 0 = no refresh; a pointer so an explicit 0 overrides the default
-	AllowLocalNetworkAccess *bool    `toml:"allow_local_network_access"` // Allow established connections from entire local network (not just gateway)
+	// wildcards rejected. A list from an untrusted (project) source is never
+	// put here by the loader or a merge: it would replace the user's allowlist
+	// (or open a host port). It is held in PendingDomains, and a launch ADDS
+	// it to this list only after `coi trust` approved it (see
+	// sanitizeUntrustedNetwork). nil (not set) and an explicit empty list
+	// differ: allowlist mode refuses nil, while [] is an allowlist that opens
+	// no destination.
+	AllowedDomains []string `toml:"allowed_domains"`
+	// PendingDomains are the allowed_domains lists untrusted sources declared,
+	// one per source file, waiting for approval. Programmatic only.
+	PendingDomains          []PendingDomains `toml:"-" json:"-"`
+	RefreshIntervalMinutes  *int             `toml:"refresh_interval_minutes"`   // 0 = no refresh; a pointer so an explicit 0 overrides the default. Trusted-scope only
+	AllowLocalNetworkAccess *bool            `toml:"allow_local_network_access"` // Allow established connections from entire local network (not just gateway)
 	// AllowHostAccess lets a restricted or allowlist container reach every
 	// service on the host itself (the bridge gateway and the host's other
 	// addresses). Off by default: the host takes only DHCP, ping to the
@@ -683,6 +736,8 @@ type NetworkConfig struct {
 	// behaves as if passwordless sudo were unavailable, so `restricted`/`allowlist`
 	// modes error out (no silent downgrade) and `open` mode runs without privileged
 	// rules. For users who decline the installer's /etc/sudoers.d/coi-nft rule.
+	// Honored ONLY from trusted-scope config: a project value would override
+	// the user's choice either way.
 	UseSudo *bool `toml:"use_sudo"`
 	// Hosts are static name→address entries written into the container's
 	// /etc/hosts, with firewall reachability applied to match the active mode
@@ -777,6 +832,10 @@ type ProfileConfig struct {
 	// api_domains to allowed_domains (the built-in "hardened" profile and the
 	// profiles inheriting it).
 	addsToolAPIDomains bool
+	// monitoringLayers are the [monitoring] and [limits.runtime] sections this
+	// profile and the profiles it inherits contribute, parent first (see
+	// monitoringLayer); unset: the profile's own sections alone.
+	monitoringLayers []monitoringLayer
 
 	// Extended fields — previously Config-only, now available in profiles
 	Paths      *PathsConfig      `toml:"paths"`
@@ -1119,9 +1178,9 @@ type DiskLimits struct {
 
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
-	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124
+	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124; a project config or profile cannot lengthen it
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
-	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached
+	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached, default true; a project config or profile cannot switch it off
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
 	// RestartOnMaxDuration starts an attached coi shell stopped at
 	// max_duration again (--resume): a persistent container restarts, an
@@ -1129,7 +1188,8 @@ type RuntimeLimits struct {
 	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
 	// StopIdleWait delays the max_duration stop of a coi shell session until
 	// its tmux session had no user input for this long ("30s"); "" or "0"
-	// stops at once. StopIdleMaxWait caps the delay ("" = 15m).
+	// stops at once. StopIdleMaxWait caps the delay ("" = 15m). A project
+	// config or profile cannot lengthen either.
 	StopIdleWait    string `toml:"stop_idle_wait"`
 	StopIdleMaxWait string `toml:"stop_idle_max_wait"`
 }
@@ -1173,17 +1233,31 @@ type NFTMonitoringConfig struct {
 	LimaHost           string `toml:"lima_host"`             // Lima host for macOS (e.g., "lima-default")
 }
 
-// MonitoringConfig contains security monitoring settings
+// ReverseShellOneLinerPolicy is the [monitoring] reverse_shell_one_liners
+// value set: how interpreter one-liner reverse-shell matches are treated.
+// An unset or unknown value behaves as critical.
+type ReverseShellOneLinerPolicy string
+
+// The reverse_shell_one_liners modes, strictest first.
+const (
+	ReverseShellOneLinerCritical ReverseShellOneLinerPolicy = "critical"
+	ReverseShellOneLinerWarn     ReverseShellOneLinerPolicy = "warn"
+	ReverseShellOneLinerOff      ReverseShellOneLinerPolicy = "off"
+)
+
+// MonitoringConfig contains security monitoring settings. From an untrusted
+// project config only values that tighten monitoring apply; weakening values
+// are ignored (see sanitizeUntrustedMonitoring).
 type MonitoringConfig struct {
 	Enabled                   *bool               `toml:"enabled"`                      // Enable background monitoring
 	AutoPauseOnHigh           *bool               `toml:"auto_pause_on_high"`           // Pause container on high-severity threats
 	AutoKillOnCritical        *bool               `toml:"auto_kill_on_critical"`        // Kill container on critical threats; a persistent one is paused instead
 	PollIntervalSec           int                 `toml:"poll_interval_sec"`            // How often to collect stats
-	FileReadThresholdMB       float64             `toml:"file_read_threshold_mb"`       // MB read in poll interval before alert
-	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert
+	FileReadThresholdMB       float64             `toml:"file_read_threshold_mb"`       // MB read in poll interval before alert; not checked while a session's monitor starts up (at most 30 s)
+	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert; not checked while a session's monitor starts up (at most 30 s)
 	ProcessCountThreshold     int                 `toml:"process_count_threshold"`      // Max processes before fork-bomb alert (0 = disabled)
 	ProcessSpawnRateThreshold *int                `toml:"process_spawn_rate_threshold"` // Max processes spawned per poll interval (0 = disabled, nil = inherit default)
-	AuditLogRetentionDays     *int                `toml:"audit_log_retention_days"`     // Days to keep audit log entries; older ones are pruned. 0 = keep everything (pruning off); nil = inherit (the shipped default profile sets 30)
+	AuditLogRetentionDays     *int                `toml:"audit_log_retention_days"`     // Days to keep audit log entries; the log is one file per UTC day and older day files are deleted whole (entries can live up to a day past this). 0 = keep everything (pruning off); nil = inherit (the shipped default profile sets 30)
 	ForensicsOnKill           *bool               `toml:"forensics_on_kill"`            // Copy the container for forensics before an auto-kill deletes it (opt-in; default: false)
 	ReverseShellOneLiners     *string             `toml:"reverse_shell_one_liners"`     // Severity for interpreter one-liner reverse-shell matches (python -c, perl -e, ...): "critical" (default, auto-kill), "warn" (audit only), or "off" (do not flag). #842
 	RejectedBurstThreshold    int                 `toml:"rejected_burst_threshold"`     // Firewall-rejected attempts are WARNING; to this many distinct destinations within rejected_burst_window_sec, HIGH (default 10)

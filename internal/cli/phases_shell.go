@@ -104,16 +104,14 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 			}
 
 			// An explicitly requested --profile must keep winning over the
-			// workspace/alias overlays for [container] and [network] settings —
-			// otherwise a project config could silently override the profile
-			// the user asked for, with precedence depending on the invocation
+			// workspace/alias overlays for [container], [network],
+			// [monitoring] and [limits.runtime] settings — otherwise a
+			// project config could silently override the profile the user
+			// asked for, with precedence depending on the invocation
 			// directory. (The alias branch above re-applies a saved profile
 			// only when --profile was NOT given, so this covers the rest.)
 			if cmd.Flags().Changed("profile") && a.profile != "" {
-				if err := a.cfg.ReapplyProfileContainer(a.profile); err != nil {
-					return nil, err
-				}
-				if err := a.cfg.ReapplyProfileNetwork(a.profile); err != nil {
+				if err := a.cfg.ReapplyProfileOverWorkspace(a.profile); err != nil {
 					return nil, err
 				}
 			}
@@ -129,6 +127,10 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 				return nil, &config.ConfigError{Err: err}
 			}
 
+			// After alias resolution: an alias can name the home directory too.
+			if err := session.CheckWorkspaceOutsideCoiDir(absWorkspace); err != nil {
+				return nil, err
+			}
 			s.absWorkspace = absWorkspace
 			return nil, nil
 		},
@@ -243,7 +245,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 
 			// Resolve image and auto-build if needed.
 			img := ResolveImageName(a.cfg)
-			if err := AutoBuildIfNeeded(a.cfg, img); err != nil {
+			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
@@ -256,7 +258,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				return nil, err
 			}
 
-			// Build config-derived options.
+			// Build config-derived options. The last config merge is done: add the
+			// approved allowed_domains of project sources before the network
+			// config is read.
+			unapprovedDomains := a.gateNetworkDomains()
 			networkConfig := a.cfg.Network
 			limitsConfig := &a.cfg.Limits
 			var protectedPaths []string
@@ -328,6 +333,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
 				UntrustedRefusals:     a.cfg.UntrustedRefusals(),
+				UnapprovedDomains:     unapprovedDomains,
 				CredentialConfig:      credConfig,
 				SessionsDir:           sessionsDir,
 				CLIConfigPath:         cliConfigPath,
@@ -499,7 +505,7 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 				}
 				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
 			}
-			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
+			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
 	}

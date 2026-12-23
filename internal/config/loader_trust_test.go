@@ -595,3 +595,69 @@ func TestSkills_TrustedScopeOnly(t *testing.T) {
 		t.Errorf("project profile must not set skills, got %v", p.Tool.Skills)
 	}
 }
+
+// Path 1: the user enabled monitoring; a project config that turns it off,
+// silences the auto-responses, relaxes the one-liner mode, raises a burst
+// threshold, points the Sigma rules elsewhere and lengthens the session
+// limit keeps the user's values, and every dropped key is refused.
+func TestLoadWithConfigs_UntrustedCannotWeakenMonitoring(t *testing.T) {
+	user := "[monitoring]\nenabled = true\nauto_kill_on_critical = true\n[monitoring.nft]\nenabled = true\n[limits.runtime]\nmax_duration = \"2h\"\n"
+	project := "[monitoring]\nenabled = false\nauto_pause_on_high = false\nauto_kill_on_critical = false\nreverse_shell_one_liners = \"off\"\nrejected_burst_threshold = 1000000\nprocess_count_threshold = -1\n[monitoring.nft]\nenabled = false\n[detection]\nsigma_dir = \"/nonexistent-empty\"\n[limits.runtime]\nmax_duration = \"999h\"\nauto_stop = false\nstop_idle_max_wait = \"999h\"\n"
+	cfg := loadWithConfigs(t, user, project, nil)
+
+	if !BoolVal(cfg.Monitoring.Enabled) {
+		t.Error("project enabled=false must not turn monitoring off")
+	}
+	if !BoolVal(cfg.Monitoring.AutoPauseOnHigh) {
+		t.Error("project auto_pause_on_high=false must not silence the default")
+	}
+	if !BoolVal(cfg.Monitoring.AutoKillOnCritical) {
+		t.Error("project auto_kill_on_critical=false must not silence the user's true")
+	}
+	if got := StringVal(cfg.Monitoring.ReverseShellOneLiners); got != "critical" {
+		t.Errorf("reverse_shell_one_liners = %q, want critical", got)
+	}
+	if cfg.Monitoring.RejectedBurstThreshold != 10 {
+		t.Errorf("rejected_burst_threshold = %d, want the default 10", cfg.Monitoring.RejectedBurstThreshold)
+	}
+	if cfg.Monitoring.ProcessCountThreshold < 0 {
+		t.Errorf("process_count_threshold = %d, a negative value switches the detector off", cfg.Monitoring.ProcessCountThreshold)
+	}
+	if !BoolVal(cfg.Monitoring.NFT.Enabled) {
+		t.Error("project nft enabled=false must not turn the nft monitor off")
+	}
+	if cfg.Detection.SigmaDir == "/nonexistent-empty" {
+		t.Error("project sigma_dir must be ignored")
+	}
+	if cfg.Limits.Runtime.MaxDuration != "2h" {
+		t.Errorf("max_duration = %q, want the user's 2h", cfg.Limits.Runtime.MaxDuration)
+	}
+	if !BoolVal(cfg.Limits.Runtime.AutoStop) {
+		t.Error("project auto_stop=false must not switch off the session-limit stop")
+	}
+	if cfg.Limits.Runtime.StopIdleMaxWait == "999h" {
+		t.Error("project stop_idle_max_wait=999h must not hold the session-limit stop")
+	}
+	for _, setting := range []string{
+		"monitoring.enabled", "monitoring.auto_pause_on_high", "monitoring.auto_kill_on_critical",
+		"monitoring.reverse_shell_one_liners=off", "monitoring.rejected_burst_threshold",
+		"monitoring.process_count_threshold",
+		"monitoring.nft.enabled", "detection.sigma_dir",
+		"limits.runtime.max_duration=999h", "limits.runtime.auto_stop",
+		"limits.runtime.stop_idle_max_wait=999h",
+	} {
+		wantRefusal(t, cfg, setting)
+	}
+}
+
+// A trusted config (the user's own) may still turn monitoring off: only
+// untrusted sources are sanitized.
+func TestLoadWithConfigs_TrustedCanDisableMonitoring(t *testing.T) {
+	cfg := loadWithConfigs(t, "[monitoring]\nenabled = false\nauto_pause_on_high = false\nauto_kill_on_critical = false\n", "", nil)
+	if BoolVal(cfg.Monitoring.AutoPauseOnHigh) || BoolVal(cfg.Monitoring.AutoKillOnCritical) {
+		t.Error("trusted config must be able to turn the auto-responses off")
+	}
+	if len(cfg.UntrustedRefusals()) != 0 {
+		t.Errorf("trusted config must not record refusals, got %+v", cfg.UntrustedRefusals())
+	}
+}

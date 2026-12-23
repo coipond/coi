@@ -38,10 +38,14 @@ def test_max_duration_idle_wait_ephemeral(coi_binary, cleanup_containers, worksp
     2. Send a message, then keep typing until 30 s past the limit
     3. Stop typing: coi restarts the session in a new container, resumed
     """
-    write_idle_wait_config(workspace_dir, f"{MAX_DURATION}s", "15s")
+    env = write_idle_wait_config(f"{MAX_DURATION}s", "15s")
     container_name = calculate_container_name(workspace_dir, 1)
     child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=300
+        coi_binary,
+        ["shell"],
+        cwd=workspace_dir,
+        env={**env, "COI_USE_DUMMY": "1"},
+        timeout=300,
     )
     try:
         wait_for_container_ready(child, timeout=90)

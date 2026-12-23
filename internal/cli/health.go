@@ -121,7 +121,7 @@ func printFixReport(outcomes []health.FixOutcome, dryRun bool) {
 
 		fmt.Printf("  %-8s %s: %s\n", icon, formatCheckName(o.Check), o.Summary)
 		if len(o.Command) > 0 && (o.Status == health.FixPlanned || o.Status == health.FixManualRequired) {
-			fmt.Printf("           %s: %s\n", verb, shellQuoteArgs(o.Command))
+			fmt.Printf("           %s: %s\n", verb, container.ShellQuoteArgs(o.Command))
 		}
 		if o.Err != nil {
 			fmt.Printf("           error: %v\n", o.Err)
@@ -329,20 +329,4 @@ func formatCheckName(name string) string {
 		}
 	}
 	return strings.Join(words, " ")
-}
-
-// shellQuoteArgs renders argv as one copy-pasteable shell command: arguments
-// made only of safe characters are left bare, anything else is single-quoted
-// (a fix can carry a multi-line sh -c script, which a plain space-join mangles).
-func shellQuoteArgs(argv []string) string {
-	quoted := make([]string, len(argv))
-	for i, a := range argv {
-		// A leading '=' stays quoted: zsh expands =cmd to the path of cmd.
-		if a != "" && a[0] != '=' && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-") == "" {
-			quoted[i] = a
-			continue
-		}
-		quoted[i] = container.ShellQuote(a)
-	}
-	return strings.Join(quoted, " ")
 }

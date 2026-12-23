@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
 )
 
 // fakeIncusInfo simulates the output of `incus info <container>` for PID parsing tests.
@@ -76,7 +77,7 @@ func TestParseConnections_FallbackEmptyContainerIP(t *testing.T) {
 	ctx := context.Background()
 	// Use a syntactically invalid container name so Incus always errors out,
 	// guaranteeing the fallback path is exercised regardless of the environment.
-	conns, _, err := parseConnections(ctx, "INVALID/CONTAINER/NAME", "")
+	conns, _, err := parseConnections(ctx, "INVALID/CONTAINER/NAME", "", newContainerScan("INVALID/CONTAINER/NAME"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -553,7 +554,7 @@ func TestParseConnectionsReadsNestedNetnsFromCgroupWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -562,6 +563,51 @@ func TestParseConnectionsReadsNestedNetnsFromCgroupWalk(t *testing.T) {
 	}
 	if len(conns) != 1 || conns[0].Inode != 777 {
 		t.Errorf("got %+v, want only the nested connection", conns)
+	}
+}
+
+// ownAddressLine is a tcp table line for 172.17.0.2:40000 -> 10.47.0.5:3000
+// ESTABLISHED, inode 778: a nested Docker container reaching the outer
+// container's own address, e.g. a published port opened through `hostname -I`.
+const ownAddressLine = "   1: 020011AC:9C40 05002F0A:0BB8 01 00000000:00000000 00:00000000 00000000     0        0 778 1 0000000000000000 20 4 30 10 -1\n"
+
+// A nested Docker connection to the outer container's own address is not
+// flagged once the firewall rules are read: only the remote address is
+// compared, and it is the container's own. A C2-port connection from the same
+// namespace is still flagged.
+func TestCollectNetworkStats_OwnAddressFromNestedNetns(t *testing.T) {
+	procDir := fakeSocketProc(t)
+	cgroupDir := fakeCgroupRoot(t)
+	fakeDfIncus(t, "exit 1")
+	fakeNetTables(t, procDir, 40)
+	fakeNetTables(t, procDir, 42, nestedC2Line, ownAddressLine)
+	if err := os.MkdirAll(filepath.Join(cgroupDir, "lxc.payload.c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.threads"), []byte("42\n40\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	release := slowNftSudo(t, forwardChain(privateDaddr+`, {"reject": null}`))
+	release()
+	permits := network.NewEgressPermits("10.47.0.5", nil, nil)
+	permits.Refresh()
+
+	stats, err := collectNetworkStats(t.Context(), "c1", "10.47.0.5", newContainerScan("c1"),
+		config.NetworkModeRestricted, nil, permits.Permits, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Connections) != 2 {
+		t.Fatalf("want both nested connections, got %+v", stats.Connections)
+	}
+	if stats.SuspiciousCount != 1 {
+		t.Fatalf("want only the C2-port connection flagged, got %+v", stats.Connections)
+	}
+	for _, c := range stats.Connections {
+		if c.RemoteAddr == "10.47.0.5:3000" && c.Suspicious {
+			t.Errorf("the own-address connection must not be flagged: %+v", c)
+		}
 	}
 }
 
@@ -585,7 +631,7 @@ func TestParseConnectionsReadsNetnsOfNonLeaderThread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -614,7 +660,7 @@ func TestParseConnectionsReadsNetnsJoinedBySetns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, _, err := parseConnections(t.Context(), "c1", "")
+	conns, _, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -644,7 +690,7 @@ func TestParseConnectionsReadsNestedNetnsOnIncusFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -677,9 +723,9 @@ func fakeHiddenNetnsCgroup(t *testing.T) {
 
 func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
-	logPath := fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+tcpTableHeader+hiddenC2Line+`== tcp\n`+tcpTableHeader+`' ;;`)
 
-	conns, pid, err := parseConnections(t.Context(), "c1", "")
+	conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -693,7 +739,7 @@ func TestParseConnectionsReadsHiddenNetnsFromContainer(t *testing.T) {
 		t.Error("hidden C2-port socket not flagged")
 	}
 	calls, _ := os.ReadFile(logPath)
-	if n := strings.Count(string(calls), "exec c1 -- python3 -"); n != 1 {
+	if n := strings.Count(string(calls), "exec c1 -- sh -c"); n != 1 {
 		t.Errorf("got %d incus execs, want one per poll: %q", n, calls)
 	}
 }
@@ -704,9 +750,9 @@ func TestParseConnectionsCountsHiddenNetnsSocketSeenHostSideOnce(t *testing.T) {
 	// in the container's.
 	hostLine := strings.Replace(hiddenC2Line, "00000000     0        0 888", "00000000 1000000        0 888", 1)
 	fakeNetTablesIn(t, procRoot, 40, []string{"udp"}, hostLine)
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf '== udp\n`+hiddenC2Line+`' ;;`)
 
-	conns, _, err := parseConnections(t.Context(), "c1", "")
+	conns, _, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -719,13 +765,13 @@ func TestParseConnectionsKeepsThreadNetnsWhenContainerExecFails(t *testing.T) {
 	fakeHiddenNetnsCgroup(t)
 	fakeNetTables(t, procRoot, 40, nestedC2Line)
 	for name, arm := range map[string]string{
-		"exec error":     `*"exec c1 -- python3 -"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
-		"container gone": `*"exec c1 -- python3 -"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
-		"exec killed":    `*"exec c1 -- python3 -"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
+		"exec error":     `*"exec c1 -- sh -c"*) echo 'Error: Instance not found' >&2; exit 1 ;;`,
+		"container gone": `*"exec c1 -- sh -c"*) echo 'Error: Instance is not running' >&2; exit 1 ;;`,
+		"exec killed":    `*"exec c1 -- sh -c"*) printf '== udp\n` + hiddenC2Line + `'; exit 137 ;;`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakePauseIncus(t, arm)
-			conns, pid, err := parseConnections(t.Context(), "c1", "")
+			conns, pid, err := parseConnections(t.Context(), "c1", "", newContainerScan("c1"))
 			if err != nil || pid != 40 {
 				t.Fatalf("got pid %d, err %v, want 40 and no error", pid, err)
 			}
@@ -736,24 +782,9 @@ func TestParseConnectionsKeepsThreadNetnsWhenContainerExecFails(t *testing.T) {
 	}
 }
 
-func TestReadHiddenNetnsConnectionsBoundsHungExec(t *testing.T) {
-	old := fdScanTimeout
-	t.Cleanup(func() { fdScanTimeout = old })
-	fdScanTimeout = 200 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- python3 -"*) exec sleep 30 ;;`)
-
-	start := time.Now()
-	conns := readHiddenNetnsConnections(t.Context(), "c1")
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("took %v, want the exec stopped near fdScanTimeout", elapsed)
-	}
-	if conns != nil {
-		t.Errorf("got %+v, want none from a timed-out exec", conns)
-	}
-}
-
 func TestParseNetTableSections(t *testing.T) {
 	output := hiddenC2Line + // before any section
+		"== fds\n/proc/7/fd/0 TCP\n" +
 		"== tcp\n" + tcpTableHeader + nestedC2Line +
 		"== unix\n" + hiddenC2Line +
 		"== udp\n" + tcpTableHeader + "garbage line\n" + hiddenC2Line
@@ -763,19 +794,6 @@ func TestParseNetTableSections(t *testing.T) {
 	}
 	if conns[0].Protocol != "tcp" || conns[0].Inode != 777 || conns[1].Protocol != "udp" || conns[1].Inode != 888 {
 		t.Errorf("got %+v, want tcp inode 777 then udp inode 888", conns)
-	}
-}
-
-func TestReadHiddenNetnsConnectionsSendsScriptOnStdin(t *testing.T) {
-	stdin := filepath.Join(t.TempDir(), "stdin")
-	fakePauseIncus(t, `*"exec c1 -- python3 -") cat > `+stdin+`; printf '== udp\n`+hiddenC2Line+`' ;;`)
-
-	conns := readHiddenNetnsConnections(t.Context(), "c1")
-	if len(conns) != 1 || conns[0].Inode != 888 {
-		t.Errorf("got %+v, want the socket the script printed", conns)
-	}
-	if got, _ := os.ReadFile(stdin); string(got) != hiddenNetnsScript {
-		t.Errorf("python3 got stdin %q, want hiddenNetnsScript", got)
 	}
 }
 
@@ -846,10 +864,11 @@ func TestHiddenNetnsScriptReadsNamespaceNoThreadIsIn(t *testing.T) {
 	checkHiddenNetnsScript(t, []string{"unshare", "-Urn"}, nil)
 }
 
-// checkHiddenNetnsScript runs hiddenNetnsHolder behind the argv prefix
-// holderVia (it needs a user namespace of its own, or root) and the script
-// behind scanVia (rights over the holder's fds), and checks ten scans.
-func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
+// hiddenNetnsHolderProc starts hiddenNetnsHolder behind the argv prefix
+// holderVia (it needs a user namespace of its own, or root) and returns the two
+// inodes it prints with a func that runs a scan script behind scanVia (rights
+// over the holder's fds) and gives its output.
+func hiddenNetnsHolderProc(t *testing.T, holderVia, scanVia []string) (uint64, uint64, func(string) string) {
 	t.Helper()
 	holder := exec.Command(holderVia[0], append(holderVia[1:], "python3", "-c", hiddenNetnsHolder)...)
 	in, err := holder.StdinPipe()
@@ -868,21 +887,33 @@ func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
 	if _, err := fmt.Fscan(out, &hiddenInode, &threadInode); err != nil {
 		t.Fatalf("holder: %v", err)
 	}
-
-	for range 10 {
+	return hiddenInode, threadInode, func(script string) string {
 		scanArgs := append(slices.Clone(scanVia), "python3", "-")
 		scan := exec.Command(scanArgs[0], scanArgs[1:]...)
-		scan.Stdin = strings.NewReader(hiddenNetnsScript)
-		start := time.Now()
+		scan.Stdin = strings.NewReader(script)
 		output, err := scan.Output()
 		if err != nil {
 			t.Fatalf("script: %v", err)
 		}
-		if elapsed := time.Since(start); elapsed > fdScanTimeout/2 {
-			t.Errorf("took %v past the unbound sockets, want well under fdScanTimeout", elapsed)
+		return string(output)
+	}
+}
+
+// checkHiddenNetnsScript runs hiddenNetnsHolder behind the argv prefix
+// holderVia (it needs a user namespace of its own, or root) and the script
+// behind scanVia (rights over the holder's fds), and checks ten scans.
+func checkHiddenNetnsScript(t *testing.T, holderVia, scanVia []string) {
+	t.Helper()
+	hiddenInode, threadInode, run := hiddenNetnsHolderProc(t, holderVia, scanVia)
+
+	for range 10 {
+		start := time.Now()
+		output := run(containerScanScript)
+		if elapsed := time.Since(start); elapsed > containerScanTimeout/2 {
+			t.Errorf("took %v past the unbound sockets, want well under containerScanTimeout", elapsed)
 		}
 		var inodes []uint64
-		for _, c := range parseNetTableSections(string(output)) {
+		for _, c := range parseNetTableSections(output) {
 			inodes = append(inodes, c.Inode)
 		}
 		if !slices.Contains(inodes, hiddenInode) {

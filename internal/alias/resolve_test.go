@@ -586,3 +586,39 @@ func TestResolveAliasForFrozen(t *testing.T) {
 		t.Errorf("ResolveAliasForRunning(\"coi-web\") = %q, want error for a frozen container", got)
 	}
 }
+
+// A foreign project .coi must not lend its alias: the CWD fallback skips it
+// and nothing is auto-registered.
+func TestResolveAliasForLaunch_CWDFallback_ForeignProjectDirSkipped(t *testing.T) {
+	tmpHome := withTempHome(t)
+	workspace := t.TempDir()
+	coiDir := filepath.Join(workspace, ".coi")
+	if err := os.MkdirAll(coiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coiDir, "config.toml"), []byte("[container]\nalias = \"foreignalias\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(workspace)
+	old := foreignProjectDir
+	var checked string
+	foreignProjectDir = func(dir string) bool {
+		checked = dir
+		return true
+	}
+	t.Cleanup(func() { foreignProjectDir = old })
+
+	if _, err := ResolveAliasForLaunch("foreignalias"); err == nil {
+		t.Error("alias resolved from another user's .coi, want not found")
+	}
+	if checked != filepath.Join(workspace, ".coi") {
+		t.Errorf("owner check ran on %q, want %q", checked, filepath.Join(workspace, ".coi"))
+	}
+	reg, err := LoadFrom(filepath.Join(tmpHome, ".coi", "aliases.json"))
+	if err != nil {
+		t.Fatalf("LoadFrom failed: %v", err)
+	}
+	if entry := reg.Lookup("foreignalias"); entry != nil {
+		t.Errorf("foreign alias auto-registered: %+v", entry)
+	}
+}

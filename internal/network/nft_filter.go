@@ -236,6 +236,11 @@ func (f *NftManager) ApplyAllowlist(cfg *config.NetworkConfig, _ []string) error
 	if err := f.ensureAllowlistSets(); err != nil {
 		return err
 	}
+	// Fail closed: without the marker `coi hosts add` would read a none
+	// container as an allowlist and open a host in it.
+	if err := f.setNoneMarker(cfg.Mode == config.NetworkModeNone); err != nil {
+		return err
+	}
 	if err := f.AddStaticIPs(policy.StaticCIDRs()); err != nil {
 		return err
 	}
@@ -443,36 +448,6 @@ func addForwardChainCmd(family string) []string {
 		"add", "chain", family, "coi", "forward",
 		"{", "type", "filter", "hook", "forward", "priority", "10", ";", "policy", "accept", ";", "}",
 	}
-}
-
-// EnsureOpenModeRules adds an ACCEPT rule for all traffic from a container in open mode.
-func EnsureOpenModeRules(containerIP string) error {
-	if err := EnsureBaseRules(); err != nil {
-		logWarnf("Warning: failed to ensure base rules: %v", err)
-	}
-	exists, err := nftRuleExistsWithComment("coi-" + containerIP)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
-	_, err = runNFTCommand("add", "rule", "ip", "coi", "forward",
-		"ip", "saddr", containerIP,
-		"accept",
-		"comment", fmt.Sprintf(`"coi-%s"`, containerIP))
-	if err != nil {
-		return fmt.Errorf("failed to add open mode rule: %w", err)
-	}
-	return nil
-}
-
-// RemoveOpenModeRules removes the ACCEPT rules for a container in open mode.
-func RemoveOpenModeRules(containerIP string) error {
-	if containerIP == "" {
-		return nil
-	}
-	return deleteNFTRulesByComment("coi-" + containerIP)
 }
 
 // ApplyBootBlockRule installs a temporary drop of all IPv4 except DHCP, and of

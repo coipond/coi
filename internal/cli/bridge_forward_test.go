@@ -13,6 +13,11 @@ import (
 	"github.com/coipond/coi/internal/network"
 )
 
+// coiForwardChain is an `nft -j list chain ip coi forward` listing with the
+// restricted-mode private-range reject for the fake container's own address
+// 10.99.0.5.
+const coiForwardChain = `{"nftables": [{"chain": {"family": "ip", "table": "coi", "name": "forward", "handle": 1}}, {"rule": {"family": "ip", "table": "coi", "chain": "forward", "handle": 2, "comment": "coi-10.99.0.5", "expr": [{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "10.99.0.5"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": {"prefix": {"addr": "10.0.0.0", "len": 8}}}}, {"reject": {"type": "icmp", "expr": "port-unreachable"}}]}}]}`
+
 // fakeBridgeHost puts fake `incus`, `sudo` and `iptables` on PATH: running
 // container c has an IPv4 address on network, the default profile is on
 // incusbr0, the FORWARD policy is DROP and coi's rules are missing. Returns the
@@ -23,7 +28,8 @@ func fakeBridgeHost(t *testing.T, c, net string) string {
 }
 
 // fakeBridgeHostNft is fakeBridgeHost whose `nft -f -` records its script in
-// the sudo log and exits with scriptExit.
+// the sudo log and exits with scriptExit, and whose
+// `nft -j list chain ip coi forward` answers coiForwardChain.
 func fakeBridgeHostNft(t *testing.T, c, net string, scriptExit int) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -44,9 +50,10 @@ case "$*" in
   "iptables -S FORWARD") echo "-P FORWARD DROP" ;;
   "iptables -C"*) exit 1 ;;
   "nft -f -") cat >> %[1]q; exit %[2]d ;;
+  "nft -j list chain ip coi forward") echo '%[3]s' ;;
 esac
 exit 0
-`, sudoLog, scriptExit),
+`, sudoLog, scriptExit, coiForwardChain),
 		"iptables": "#!/bin/sh\necho 'iptables v1.8.10 (nf_tables)'\n",
 	}
 	for name, script := range scripts {

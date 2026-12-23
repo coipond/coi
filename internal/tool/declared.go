@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -36,9 +37,11 @@ var toolNameSafe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // the tmux wrapper's single quotes, so no whitespace, quotes or $.
 var argSafe = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,{}-]+$`)
 
-// memoryPathSafe is one memory_paths entry: clearToolMemory joins them into
-// an `rm -rf` shell command, so no whitespace, quotes, globs or $.
-var memoryPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
+// shellPathSafe is one config_dir, config_files or memory_paths entry:
+// toolConfigSeeded joins config_dir and config files into a `test -f` shell
+// command and clearToolMemory joins config_dir and memory paths into an
+// `rm -rf` one, so no whitespace, quotes, globs or $.
+var shellPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
 
 // envNameSafe is an environment variable name.
 var envNameSafe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -101,29 +104,33 @@ func (p DefinitionPrompt) declared() bool {
 	return false
 }
 
-// placeholderHomes names, for each placeholder [prompt] does not expand,
-// the keys that do.
-var placeholderHomes = map[string]string{
-	SessionIDPlaceholder: "launch_args and resume_args",
-	WorkspacePlaceholder: "[env] values",
+// placeholderHomes names, for each placeholder, the keys that expand it.
+var placeholderHomes = map[string][]string{
+	SessionIDPlaceholder:  {"launch_args", "resume_args"},
+	WorkspacePlaceholder:  {"[env] values"},
+	PromptFilePlaceholder: {"[prompt] args"},
 }
 
-// validatePlaceholders refuses a placeholder that [prompt] does not expand:
-// {session_id} and {workspace} anywhere in it, {prompt_file} in
-// headless_args.
-func (p DefinitionPrompt) validatePlaceholders() error {
-	for key, args := range map[string][]string{"[prompt] args": p.Args, "[prompt] headless_args": p.HeadlessArgs} {
-		for _, arg := range args {
-			for ph, home := range placeholderHomes {
-				if strings.Contains(arg, ph) {
-					return fmt.Errorf("%s value %q: %s expands only in %s", key, arg, ph, home)
-				}
-			}
-		}
-	}
-	for _, arg := range p.HeadlessArgs {
+// validatePlaceholders refuses a placeholder in an args key that does not
+// expand it: {session_id} expands in launch_args and resume_args,
+// {workspace} in [env] values and {prompt_file} in [prompt] args.
+func (d *Definition) validatePlaceholders() error {
+	for _, arg := range d.Prompt.HeadlessArgs {
 		if strings.Contains(arg, PromptFilePlaceholder) {
 			return fmt.Errorf("[prompt] headless_args value %q: put %s in [prompt] args, which follow headless_args", arg, PromptFilePlaceholder)
+		}
+	}
+	for key, args := range map[string][]string{
+		"launch_args": d.LaunchArgs, "resume_args": d.ResumeArgs, "continue_args": d.ContinueArgs,
+		"[prompt] args": d.Prompt.Args, "[prompt] headless_args": d.Prompt.HeadlessArgs,
+	} {
+		for _, arg := range args {
+			for ph, homes := range placeholderHomes {
+				if slices.Contains(homes, key) || !strings.Contains(arg, ph) {
+					continue
+				}
+				return fmt.Errorf("%s value %q: %s expands only in %s", key, arg, ph, strings.Join(homes, " and "))
+			}
 		}
 	}
 	return nil
@@ -196,7 +203,7 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
-	if err := d.Prompt.validatePlaceholders(); err != nil {
+	if err := d.validatePlaceholders(); err != nil {
 		return err
 	}
 	if (len(d.Prompt.Args) > 0 || len(d.Prompt.HeadlessArgs) > 0) && !d.Prompt.declared() {
@@ -220,9 +227,17 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
-	for _, p := range d.MemoryPaths {
-		if !memoryPathSafe.MatchString(p) {
-			return fmt.Errorf("memory_paths value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", p)
+	shellPaths := map[string][]string{
+		"config_files": d.ConfigFiles, "memory_paths": d.MemoryPaths,
+	}
+	if d.ConfigDir != "" {
+		shellPaths["config_dir"] = []string{d.ConfigDir}
+	}
+	for key, paths := range shellPaths {
+		for _, p := range paths {
+			if !shellPathSafe.MatchString(p) {
+				return fmt.Errorf("%s value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", key, p)
+			}
 		}
 	}
 	if err := validateWALFiles(d.SQLiteWALFiles, d.ConfigFiles); err != nil {

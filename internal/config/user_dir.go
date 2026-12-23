@@ -14,6 +14,15 @@ var tmpBaseDir = "/tmp"
 // currentUID is the uid the runtime directory must belong to.
 var currentUID = os.Getuid
 
+// fileOwnerUID returns the uid of the file info describes, and reports
+// whether the owner is known at all.
+var fileOwnerUID = func(info os.FileInfo) (int, bool) {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return int(st.Uid), true
+	}
+	return 0, false
+}
+
 // UserDir returns coi's per-user directory: ~/.coi, or the per-user runtime
 // directory when the home directory is unknown, so that coi never uses a
 // directory another user can write.
@@ -43,9 +52,9 @@ func userRuntimeDir() (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("runtime directory %s is not a directory; remove it or set $HOME", dir)
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != currentUID() {
+	if uid, ok := fileOwnerUID(info); ok && uid != currentUID() {
 		return "", fmt.Errorf("runtime directory %s belongs to uid %d, not to the current user (uid %d); remove it or set $HOME",
-			dir, st.Uid, currentUID())
+			dir, uid, currentUID())
 	}
 	if perm := info.Mode().Perm(); perm&0o022 != 0 {
 		return "", fmt.Errorf("runtime directory %s is group or world writable (mode %04o); run chmod 700 on it or set $HOME",

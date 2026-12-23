@@ -21,6 +21,7 @@ import (
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/nftmonitor"
+	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -336,9 +337,7 @@ func runSupervisor(statePath string) error {
 		Detection:  state.Detection,
 	}
 	a := &App{cfg: cfg}
-	var mon monitor.MonitorDaemon
-	var nft nftmonitor.NFTMonitorDaemon
-	if teardown := a.startSessionMonitoring(ctx, state.ContainerName, state.WorkspacePath, log, &mon, &nft); teardown != nil {
+	if teardown := a.startSupervisedMonitoring(ctx, state, log); teardown != nil {
 		defer teardown()
 	}
 
@@ -385,28 +384,37 @@ func runSupervisor(statePath string) error {
 	}
 }
 
+// startSupervisedMonitoring starts the monitors for the supervised container.
+// A supervisor always watches a session's container, whose tool starts right
+// after the monitor, so the monitor's start-up I/O window opens (see
+// Detector.WithIOStartupWindow).
+func (a *App) startSupervisedMonitoring(ctx context.Context, state supervisorState, log *logger.SessionLogger) session.Teardown {
+	var mon monitor.MonitorDaemon
+	var nft nftmonitor.NFTMonitorDaemon
+	return a.startSessionMonitoring(ctx, state.ContainerName, state.WorkspacePath, true, log, &mon, &nft)
+}
+
 // containerGone reports whether the container was deleted or stopped. A
 // frozen (auto-paused) container is still supervised. An incus error is
 // returned rather than read as "gone": stopping the monitor on a transient
 // failure would leave the container unwatched.
 func containerGone(name string) (gone bool, why string, err error) {
-	out, err := container.IncusOutput("list", "^"+name+"$", "--format=csv", "--columns=s")
+	status, listed, err := container.ListedStatus(name)
 	if err != nil {
 		return false, "", err
 	}
-	gone, why = containerGoneFromStatus(out)
+	gone, why = containerGoneFromStatus(status, listed)
 	return gone, why, nil
 }
 
-// containerGoneFromStatus interprets `incus list --columns=s` output for one
-// container (split out so it can be tested without incus).
-func containerGoneFromStatus(out string) (bool, string) {
-	switch strings.ToUpper(strings.TrimSpace(out)) {
-	case "":
+// containerGoneFromStatus interprets one container's listed status and
+// whether Incus lists it at all (split out so it can be tested without incus).
+func containerGoneFromStatus(status string, listed bool) (bool, string) {
+	if !listed {
 		return true, "was deleted"
-	case "STOPPED":
-		return true, "stopped"
-	default: // RUNNING, FROZEN, and transitional states
-		return false, ""
 	}
+	if container.StatusIsStopped(status) {
+		return true, "stopped"
+	}
+	return false, ""
 }

@@ -74,11 +74,12 @@ func (c *Collector) Run(ctx context.Context, r io.Reader) error {
 	return StreamEvents(r, c.SessionID, c.Container, emit, c.OnError)
 }
 
-// HostAuditTail tails an existing host-side audit JSONL file (the one written
-// by internal/monitor.AuditLog) and emits each entry as an Event of type
-// "audit". This is what `coi audit <session>` (without --follow) returns when
-// there is no live container — it lets users inspect what was already logged.
-// With follow, it returns nil once ctx is done.
+// HostAuditTail tails an existing host-side audit JSONL file (a day file or
+// the legacy one written by internal/monitor.AuditLog) and emits each entry
+// as an Event of type "audit". This is what `coi audit --file <path>` uses;
+// a whole container's log (all its files, in order) goes through
+// HostAuditDump. With follow, a day file continues in the later day files of
+// its log, and it returns nil once ctx is done.
 func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, container string, out io.Writer) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -95,10 +96,35 @@ func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, con
 		// A dump prints a final record even when it has no trailing newline.
 		return c.flush()
 	}
-	// Tail mode: simple sleep-poll loop over the same fd. We don't pull
-	// in a heavy fsnotify dep just for this. A trailing partial line stays
-	// pending in c until the writer finishes it.
+	// Tail mode: simple sleep-poll loop. We don't pull in a heavy fsnotify
+	// dep just for this. A trailing partial line stays pending in c until the
+	// writer finishes it.
 	return tailFollow(ctx, c)
+}
+
+// HostAuditDump prints every record of the given host-side audit log files,
+// in the order given (see auditfile.Files): each file is dumped whole before
+// the next, so a final record without a trailing newline is flushed per
+// file. A file that vanished between the listing and the open is skipped: a
+// retention pass may delete a day file at any time.
+func HostAuditDump(paths []string, sessionID, container string, out io.Writer) error {
+	for _, path := range paths {
+		f, err := os.Open(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("open audit log: %w", err)
+		}
+		err = func() error {
+			defer f.Close()
+			return copyHostAuditLines(f, sessionID, container, out)
+		}()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // copyHostAuditLines writes each record of a host-side audit log to out. Lines

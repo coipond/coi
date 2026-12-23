@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 from support.helpers import container_ipv4, container_prefix
-from support.monitoring import audit_log_path, read_audit_records
+from support.monitoring import audit_log_files, read_audit_records
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -76,7 +76,7 @@ def _wait_for_ip(container_name: str, timeout: int = 30) -> str:
 
 
 def _get_threat_events(container_name: str) -> list[dict]:
-    events = read_audit_records([audit_log_path(container_name)])
+    events = read_audit_records(audit_log_files(container_name))
     return [e for e in events if "level" in e]
 
 

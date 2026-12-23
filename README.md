@@ -71,8 +71,8 @@ Options, disk and memory use, troubleshooting, and Colima or OrbStack instead: [
 - **Real machine, not a locked box** — Incus system containers give the agent a full OS: root, systemd, native Docker, package managers, services.
 - **Correct file ownership** — workspace edits land on the host owned by you, with no `chown` dance.
 - **Credentials stay home** — SSH keys, tokens, `.env`, and host environment variables never enter the container unless you mount or forward them, and `coi shell` lists every grant at startup.
-- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL (a persistent container is paused, not deleted). `coi shell` and `coi run` say so when a `restricted` or `allowlist` session runs without it.
-- **Network isolation** — nftables egress control in three modes (open, restricted, allowlist), DNS pinning, and per-host port scoping.
+- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL (a persistent container is paused, not deleted). `coi shell` and `coi run` say so when a `restricted`, `allowlist` or `none` session runs without it.
+- **Network isolation** — nftables egress control in five modes (open, learn, restricted, allowlist, none), DNS pinning, and per-host port scoping.
 - **Parallel agents** — several slots per project, each with its own home directory, isolated from one another.
 - **Persistent or ephemeral** — keep a box with its installed packages, or discard it on exit; workspace files and session history are always saved, and any session resumes with full history.
 - **Profiles** — reusable named setups (image, tool, limits, network, build scripts, agent instructions) applied with a single flag, with inheritance.
@@ -109,7 +109,7 @@ count = "4"
 limit = "8GiB"
 
 [network]
-mode = "restricted"          # open / restricted / allowlist
+mode = "restricted"          # open / learn / restricted / allowlist / none
 ```
 
 Profiles support inheritance, ship AI-agent context files, and can carry their own build scripts, so "my hardened Python box with these limits and these tools" becomes one word. A built-in `hardened` preset locks a session down for untrusted code. See the [Profiles](https://github.com/coipond/coi/wiki/Profiles) wiki page for the full reference, the `hardened` preset, and the schema. To have your coding agent write a profile for you, give it the [coi-profile skill](skills/coi-profile/SKILL.md): it checks its work against `coi schema profile` and `coi validate profile`.
@@ -152,7 +152,7 @@ coi shutdown / coi kill   # stop or force-kill containers
 coi clean                 # remove stopped containers, not persistent ones (add --orphans for orphaned resources)
 ```
 
-Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
+Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. A `.coi` in the current directory or in the `-w`/alias workspace owned by neither the current user nor root is skipped with a warning. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
 
 ## Documentation
 
