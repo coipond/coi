@@ -287,8 +287,8 @@ func TestOverlayWorkspaceConfig_SymlinkedCwdLoadsProjectConfigOnce(t *testing.T)
 }
 
 // An approval given under one spelling of the project path must still count
-// when the config loads under the other: the trust store keys the file, not
-// the text that named it.
+// when the config loads under the other: the trust store keys the project
+// directory, not the text that named it.
 func TestOverlayWorkspaceConfig_TrustCountsUnderEitherSpelling(t *testing.T) {
 	t.Run("approved in the real dir, launched from the link with -w", func(t *testing.T) {
 		proj, link, _ := spellingsProject(t)

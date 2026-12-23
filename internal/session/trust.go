@@ -311,27 +311,42 @@ func sameSourceFile(a, b string) bool {
 	return sa == sb && config.SameDir(pa, pb)
 }
 
-// splitProjectConfig splits a config source path at its last .coi path
-// component into the project directory and the path below .coi. ok is false
-// when the path has no .coi component (or nothing below it).
+// splitProjectConfig splits a config source path into the project directory
+// and the path below the project's .coi dir. A profile config lives at
+// <project>/.coi/profiles/<name>/... and belongs to the project owning the
+// .coi dir even when the profile dir is itself named .coi, so that shape is
+// split before the last-.coi rule: there the "project" would become the
+// profiles dir, which a repo can replace with a symlink into an approved
+// project. ok is false when the path has no .coi component (or nothing below
+// it).
 func splitProjectConfig(p string) (proj, sub string, ok bool) {
 	sep := string(filepath.Separator)
 	segs := strings.Split(filepath.Clean(p), sep)
+	for i := 1; i+2 < len(segs); i++ {
+		if segs[i] == ".coi" && segs[i+1] == "profiles" {
+			return joinProject(segs[:i], sep), strings.Join(segs[i+1:], sep), true
+		}
+	}
 	for i := len(segs) - 1; i > 0; i-- {
 		if segs[i] != ".coi" {
 			continue
-		}
-		proj = strings.Join(segs[:i], sep)
-		if proj == "" { // the project is the filesystem root
-			proj = sep
 		}
 		sub = strings.Join(segs[i+1:], sep)
 		if sub == "" {
 			return "", "", false
 		}
-		return proj, sub, true
+		return joinProject(segs[:i], sep), sub, true
 	}
 	return "", "", false
+}
+
+// joinProject re-joins split path segments into a project directory, mapping
+// the empty prefix of an absolute path to the root.
+func joinProject(segs []string, sep string) string {
+	if proj := strings.Join(segs, sep); proj != "" {
+		return proj
+	}
+	return sep
 }
 
 // putApproval records src's fingerprint, first dropping any entry stored

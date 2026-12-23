@@ -485,6 +485,71 @@ func TestFilterTrusted_SymlinkedConfigFileDoesNotInheritApproval(t *testing.T) {
 	}
 }
 
+// A profile dir named .coi, reached through a profiles dir symlinked into an
+// approved project, does not inherit that project's approval either: a
+// profile belongs to the project that owns the .coi dir it is under.
+func TestFilterTrusted_ProfileNamedCoiDoesNotInheritApproval(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	outside := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+
+	evil := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(evil, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(proj, filepath.Join(evil, ".coi", "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	profSrc := filepath.Join(evil, ".coi", "profiles", ".coi", "config.toml")
+	evilMc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, profSrc)}}
+	if _, dropped := filterMounts(evilMc, evil); len(dropped) != 1 {
+		t.Fatal("a profile named .coi inherited the approval of the project its path resolves into")
+	}
+}
+
+// A project config and one of its profiles are different sources: approving
+// both keeps both entries, and untrust of one leaves the other.
+func TestTrustSources_ProfileAndProjectConfigAreSeparateSources(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	src := filepath.Join(proj, ".coi", "config.toml")
+	profSrc := filepath.Join(proj, ".coi", "profiles", "dev", "config.toml")
+	outside1, outside2 := t.TempDir(), t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{
+		tm(outside1, "/c1", false, true, src),
+		tm(outside2, "/c2", false, true, profSrc),
+	}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+	store, err := loadTrustStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store) != 2 {
+		t.Fatalf("approving the profile dropped the project config's approval: %v", store)
+	}
+	if n, err := UntrustSources([]string{src}); err != nil || n != 1 {
+		t.Fatalf("UntrustSources = %d, %v; want 1", n, err)
+	}
+	if store, err = loadTrustStore(); err != nil {
+		t.Fatal(err)
+	}
+	if len(store) != 1 || store[profSrc] == "" {
+		t.Fatalf("untrust of the project config took the profile's approval: %v", store)
+	}
+}
+
 // Re-approving under another spelling replaces the approval stored under the
 // first one: a stale fingerprint under one spelling must not outlive a newer
 // approval under another.
@@ -533,6 +598,8 @@ func TestSplitProjectConfig(t *testing.T) {
 	}{
 		{"/home/u/proj/.coi/config.toml", "/home/u/proj", "config.toml", true},
 		{"/home/u/proj/.coi/configs/extra.toml", "/home/u/proj", "configs/extra.toml", true},
+		{"/home/u/proj/.coi/profiles/dev/config.toml", "/home/u/proj", "profiles/dev/config.toml", true},
+		{"/evil3/.coi/profiles/.coi/config.toml", "/evil3", "profiles/.coi/config.toml", true},
 		{"/home/u/.coi/proj/.coi/config.toml", "/home/u/.coi/proj", "config.toml", true},
 		{"/.coi/config.toml", "/", "config.toml", true},
 		{"/home/u/proj/config.toml", "", "", false},
