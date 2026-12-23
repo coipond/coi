@@ -655,20 +655,23 @@ var containerInfoCmd = &cobra.Command{
 
 // execExitCode maps a failed `incus exec` to a process exit code. Incus
 // exits 1 for its own failures and otherwise passes the command's code
-// through, so only 1 is ambiguous. The exec's stderr decides how to read it:
+// through, so only 1 is ambiguous — and from client v7.8 a failure without a
+// command status exits 255 instead of 1 (cmd/incus/exec.go, run), so 255 is
+// ambiguous the same way. The exec's stderr decides how to read them:
 // the incus client prints its own error there before it exits, so an empty
-// stderr means the 1 is the command's own code (`test -f`, `grep -q` and
-// `pgrep` exit 1 as their normal "no") and no extra Incus call runs. A
+// stderr means the 1 or 255 is the command's own code (`test -f`, `grep -q`
+// and `pgrep` exit 1 as their normal "no") and no extra Incus call runs. A
 // non-empty stderr probes instead: ask Incus whether the container is
 // listed. A failed check exits with its own code (3 when Incus is down), a
-// container that is not listed exits 4, and a listed one keeps 1. The
-// stderr's content is never classified: it carries the command's own output,
-// where "connection refused" can mean curl, not Incus. A nil sawStderr is a
-// TTY exec, whose stderr streams to the terminal without being watched:
-// every ambiguous exit 1 there is probed. An error with no exit status at
-// all (the incus binary is missing) never ran the client, so it classifies
-// directly. A captured failure (raw format) is a *container.ExitError that
-// unwraps to the same *exec.ExitError, so one match covers both paths.
+// container that is not listed exits 4, and a listed one keeps the code.
+// The stderr's content is never classified: it carries the command's own
+// output, where "connection refused" can mean curl, not Incus. A nil
+// sawStderr is a TTY exec, whose stderr streams to the terminal without
+// being watched: every ambiguous exit there is probed. An error with no exit
+// status at all (the incus binary is missing) never ran the client, so it
+// classifies directly. A captured failure (raw format) is a
+// *container.ExitError that unwraps to the same *exec.ExitError, so one
+// match covers both paths.
 func execExitCode(name string, err error, sawStderr *bool) int {
 	code := -1
 	var exitErr *exec.ExitError
@@ -678,7 +681,7 @@ func execExitCode(name string, err error, sawStderr *bool) int {
 	if code < 0 {
 		return ExitCodeFor(container.ClassifyIncusErr(err, ""))
 	}
-	if code != 1 {
+	if code != 1 && code != 255 {
 		return code
 	}
 	if sawStderr != nil && !*sawStderr {

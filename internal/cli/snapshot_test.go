@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -124,5 +126,83 @@ func TestSnapshotCreate_ResolveDaemonDownExits3(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "failed to check container") {
 		t.Errorf("err = %v, want the check failure", err)
+	}
+}
+
+// resolveContainer refuses a container Incus does not list before any
+// snapshot call; the refusal carries ErrContainerNotFound, so all four
+// snapshot commands exit 4, not 1.
+func TestSnapshotCommands_MissingContainerExits4(t *testing.T) {
+	tests := []struct {
+		id   string
+		args []string
+	}{
+		{"create", []string{"snapshot", "create", "snap1", "-c", "coi-abc12345-1"}},
+		{"list", []string{"snapshot", "list", "-c", "coi-abc12345-1"}},
+		{"restore", []string{"snapshot", "restore", "snap1", "-f", "-c", "coi-abc12345-1"}},
+		{"delete", []string{"snapshot", "delete", "snap1", "-f", "-c", "coi-abc12345-1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			runSnapCase(t, "", "", ExitContainerNotFound, "not found", tt.args...)
+		})
+	}
+}
+
+// The COI_CONTAINER fallback carries the same refusal and code.
+func TestSnapshot_COIContainerMissingExits4(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	t.Setenv("COI_CONTAINER", "coi-abc12345-1")
+	fakeIncusCases(t, "coi-abc12345-1", "", "", "")
+	err := executeArgs(t, "snapshot", "list")
+	if got := ExitCodeFor(err); got != ExitContainerNotFound {
+		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitContainerNotFound)
+	}
+	if !strings.Contains(err.Error(), "from COI_CONTAINER not found") {
+		t.Errorf("err = %v, want the COI_CONTAINER refusal", err)
+	}
+}
+
+// snapshot list --all fails on the container listing itself; the %w wrap maps
+// a daemon-down failure to 3.
+func TestSnapshotListAll_DaemonDownExits3(t *testing.T) {
+	runSnapCase(t, "", incusFailCase("list", daemonDown), ExitIncusUnavailable,
+		"failed to list containers", "snapshot", "list", "--all")
+}
+
+// snapshot delete --all fails on the snapshot listing; the %w wrap maps a
+// daemon-down failure to 3.
+func TestSnapshotDeleteAll_ListDaemonDownExits3(t *testing.T) {
+	runSnapCase(t, "RUNNING", snapshotFailCase("list", daemonDown), ExitIncusUnavailable,
+		"failed to list snapshots", "snapshot", "delete", "--all", "-f", "-c", "coi-abc12345-1")
+}
+
+// restore checks the container status after the snapshot check; a daemon
+// that dies between the two fails the status check, and the %w wrap maps it
+// to 3. The fake answers the resolve probe once (stopped, so restore goes
+// on) and fails the status probe after that.
+func TestSnapshotRestore_StatusCheckDaemonDownExits3(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "resolved")
+	script := `#!/bin/sh
+case "$*" in
+  *"snapshot list"*) echo '[{"name":"snap1","created_at":"2025-01-01T00:00:00Z","stateful":false}]' ;;
+  *"list "*"--columns=ns"*)
+    if [ -f ` + marker + ` ]; then echo "Error: ` + daemonDown + `" >&2; exit 1; fi
+    echo x > ` + marker + `; echo "coi-abc12345-1,STOPPED" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err := executeArgs(t, "snapshot", "restore", "snap1", "-f", "-c", "coi-abc12345-1")
+	if got := ExitCodeFor(err); got != ExitIncusUnavailable {
+		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
+	}
+	if !strings.Contains(err.Error(), "failed to check container status") {
+		t.Errorf("err = %v, want the status-check failure", err)
 	}
 }

@@ -167,6 +167,22 @@ func TestContainerExec_ExitCodes(t *testing.T) {
 		{"command exits 42", "RUNNING", exitCase(42), 42, "command failed: exit status 42"},
 		{"command exits 3", "RUNNING", exitCase(3), 3, "command failed: exit status 3"},
 		{"command exits 1 with container listed", "RUNNING", exitCase(1), 1, "command failed: exit status 1"},
+		{"command exits 255 with empty stderr exits 255", "RUNNING", exitCase(255), 255, "command failed: exit status 255"},
+		{
+			"exec 255 with stderr and container gone exits 4", "",
+			`  *"exec "*) echo "Error: Not found: Instance not found" >&2; exit 255 ;;
+`, 4, "command failed: exit status 255",
+		},
+		{
+			"exec 255 with stderr and container listed exits 255", "RUNNING",
+			`  *"exec "*) echo "Error: Instance is not running" >&2; exit 255 ;;
+`, 255, "command failed: exit status 255",
+		},
+		{
+			"exec 255 with stderr and daemon down exits 3", "RUNNING",
+			`  *"exec "*) echo "Error: ` + daemonDown + `" >&2; exit 255 ;;
+` + incusFailCase("list ", daemonDown), 3, "command failed",
+		},
 		{"command exits 1 with container gone exits 1 (empty stderr)", "", exitCase(1), 1, "command failed: exit status 1"},
 		{
 			"command exiting 7 with stderr and container gone exits 7", "",
@@ -176,7 +192,7 @@ func TestContainerExec_ExitCodes(t *testing.T) {
 		{
 			"command exiting 1 with stderr and container gone exits 4", "",
 			`  *"exec "*) echo "boom" >&2; exit 1 ;;
-` + incusFailCase("list ", "Instance not found"), 4, "command failed: exit status 1",
+`, 4, "command failed: exit status 1",
 		},
 		{
 			"command printing connection refused exits 1", "RUNNING",
@@ -212,6 +228,11 @@ func TestContainerExec_TtyExitCodes(t *testing.T) {
 	}{
 		{"command exits 3", "RUNNING", exitCase(3), 3},
 		{"daemon down exits 3", "RUNNING", execFailCase("Failed to connect to Incus") + incusFailCase("list", "Failed to connect to Incus"), 3},
+		{
+			"exec 255 with daemon down exits 3", "RUNNING",
+			`  *"exec "*) echo "Error: ` + daemonDown + `" >&2; exit 255 ;;
+` + incusFailCase("list ", daemonDown), 3,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -250,7 +271,17 @@ func TestContainerExec_RawCaptureExitCodes(t *testing.T) {
 		{
 			"command exiting 1 with stderr and container gone exits 4", "",
 			`  *"exec "*) echo "boom" >&2; exit 1 ;;
-` + incusFailCase("list ", "Instance not found"), 4,
+`, 4,
+		},
+		{
+			"exec 255 with stderr and container gone exits 4", "",
+			`  *"exec "*) echo "Error: Not found: Instance not found" >&2; exit 255 ;;
+`, 4,
+		},
+		{
+			"exec 255 with stderr and daemon down exits 3", "RUNNING",
+			`  *"exec "*) echo "Error: ` + daemonDown + `" >&2; exit 255 ;;
+` + incusFailCase("list ", daemonDown), 3,
 		},
 	}
 	for _, tt := range tests {

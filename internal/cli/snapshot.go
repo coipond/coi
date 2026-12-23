@@ -182,7 +182,8 @@ func resolveContainer() (string, error) {
 			return "", fmt.Errorf("failed to check container: %w", err)
 		}
 		if !exists {
-			return "", fmt.Errorf("container '%s' not found", name)
+			return "", container.SentinelError(container.ErrContainerNotFound,
+				fmt.Sprintf("container '%s' not found", name))
 		}
 		return name, nil
 	}
@@ -195,7 +196,8 @@ func resolveContainer() (string, error) {
 			return "", fmt.Errorf("failed to check container: %w", err)
 		}
 		if !exists {
-			return "", fmt.Errorf("container '%s' from COI_CONTAINER not found", envContainer)
+			return "", container.SentinelError(container.ErrContainerNotFound,
+				fmt.Sprintf("container '%s' from COI_CONTAINER not found", envContainer))
 		}
 		return envContainer, nil
 	}
