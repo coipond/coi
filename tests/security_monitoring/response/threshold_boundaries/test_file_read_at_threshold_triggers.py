@@ -12,6 +12,7 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_threat_events,
     io_snapshots,
+    is_high_filesystem_threat,
     no_startup_io_threat,
     start_direct_read,
     wait_for_container_running,
@@ -93,7 +94,7 @@ def test_file_read_at_threshold_triggers(
 
     # Verify HIGH threat logged
     events = get_threat_events(container_name)
-    high_fs = [e for e in events if e.get("level") == "high" and e.get("category") == "filesystem"]
+    high_fs = [e for e in events if is_high_filesystem_threat(e)]
     assert len(high_fs) > 0, "120MB read should trigger HIGH filesystem threat"
 
     cleanup_container(container_name, coi_binary)
