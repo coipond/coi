@@ -12,7 +12,7 @@ Tests that:
 import subprocess
 from pathlib import Path
 
-from support.helpers import make_workspace_writable
+from support.helpers import has_read_only_error, make_workspace_writable
 
 PROBES = (".tool-cfg/probe", ".git/hooks/probe", "plain-probe")
 
@@ -65,7 +65,7 @@ def test_run_protected_path_symlinked_parent(
 
     lines = {line.split(": ", 1)[0]: line for line in combined.splitlines() if ": " in line}
     for probe in PROBES[:2]:
-        assert "Read-only file system" in lines.get(probe, ""), (
+        assert has_read_only_error(lines.get(probe, "")), (
             f"{probe} must be read-only. Output:\n{combined}"
         )
         assert not (workspace / probe).exists(), f"{probe} must not reach the host"

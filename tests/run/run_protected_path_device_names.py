@@ -18,6 +18,7 @@ from support.helpers import (
     calculate_container_name,
     container_devices,
     devices_on_path,
+    has_read_only_error,
     hashed_protect_device_name,
     make_workspace_writable,
     touch_probe_results,
@@ -94,7 +95,7 @@ def test_run_protected_path_device_names(coi_binary, cleanup_containers, workspa
 
     lines = touch_probe_results(combined)
     for path in EXPECTED_DEVICES:
-        assert "Read-only file system" in lines.get(path, ""), (
+        assert has_read_only_error(lines.get(path, "")), (
             f"{path} must be read-only. Output:\n{combined}"
         )
         assert not (workspace / path / "probe").exists(), f"{path}/probe must not reach the host"

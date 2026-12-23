@@ -3,6 +3,8 @@
 import subprocess
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
+
 
 def test_readonly_mount_readable(coi_binary, cleanup_containers, workspace_dir, tmp_path):
     """Test that a readonly mount allows reading files inside the container."""
@@ -87,14 +89,14 @@ readonly = true
         cwd=workspace_dir,
     )
 
-    # The write should fail (non-zero exit or "Read-only" error message)
-    combined = result.stdout + result.stderr
-    assert result.returncode != 0 or "read-only" in combined.lower(), (
+    # The write should fail with a read-only error
+    assert result.returncode != 0, (
         f"Write to readonly mount should have failed.\n"
         f"returncode: {result.returncode}\n"
         f"stdout: {result.stdout}\n"
         f"stderr: {result.stderr}"
     )
+    assert_read_only_error(result.stdout + result.stderr, "/mnt/rodata/newfile.txt")
 
     # Verify the original file was not modified on the host
     assert (data_dir / "existing.txt").read_text() == "do-not-modify"

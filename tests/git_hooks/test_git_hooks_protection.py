@@ -45,12 +45,7 @@ def test_git_hooks_readonly_by_default(coi_binary, workspace_dir, cleanup_contai
     # The command should fail because hooks directory is read-only
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert (
-        "read-only" in combined.lower()
-        or "read only" in combined.lower()
-        or "cannot create" in combined.lower()
-        or "permission denied" in combined.lower()
-    ), f"Expected read-only error, got: {combined}"
+    assert_read_only_error(combined, "/workspace/.git/hooks/pre-commit")
 
 
 def test_git_hooks_readonly_touch_fails(coi_binary, workspace_dir, cleanup_containers):
@@ -81,12 +76,7 @@ def test_git_hooks_readonly_touch_fails(coi_binary, workspace_dir, cleanup_conta
     # Should fail
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert (
-        "read-only" in combined.lower()
-        or "read only" in combined.lower()
-        or "cannot touch" in combined.lower()
-        or "permission denied" in combined.lower()
-    ), f"Expected read-only error, got: {combined}"
+    assert_read_only_error(combined, "touch /workspace/.git/hooks/test-hook")
 
 
 def test_git_hooks_readonly_mkdir_fails(coi_binary, workspace_dir, cleanup_containers):
@@ -117,12 +107,7 @@ def test_git_hooks_readonly_mkdir_fails(coi_binary, workspace_dir, cleanup_conta
     # Should fail
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert (
-        "read-only" in combined.lower()
-        or "read only" in combined.lower()
-        or "cannot create" in combined.lower()
-        or "permission denied" in combined.lower()
-    ), f"Expected read-only error, got: {combined}"
+    assert_read_only_error(combined, "mkdir /workspace/.git/hooks/subdir")
 
 
 def test_git_hooks_readonly_rm_fails(coi_binary, workspace_dir, cleanup_containers):
@@ -155,12 +140,7 @@ def test_git_hooks_readonly_rm_fails(coi_binary, workspace_dir, cleanup_containe
     # Should fail
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert (
-        "read-only" in combined.lower()
-        or "read only" in combined.lower()
-        or "cannot remove" in combined.lower()
-        or "permission denied" in combined.lower()
-    ), f"Expected read-only error, got: {combined}"
+    assert_read_only_error(combined, "rm /workspace/.git/hooks/pre-commit.sample")
 
 
 def test_git_hooks_writable_with_config(coi_binary, workspace_dir, cleanup_containers):
