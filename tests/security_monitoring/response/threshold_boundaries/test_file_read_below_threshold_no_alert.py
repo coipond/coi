@@ -11,6 +11,7 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    is_high_filesystem_threat,
     wait_for_container_running,
 )
 
@@ -97,7 +98,7 @@ def test_file_read_below_threshold_no_alert(
 
     # No HIGH filesystem threats
     events = get_threat_events(container_name)
-    high_fs = [e for e in events if e.get("level") == "high" and e.get("category") == "filesystem"]
+    high_fs = [e for e in events if is_high_filesystem_threat(e)]
     assert len(high_fs) == 0, "100MB read should not trigger HIGH threat (threshold is 500MB)"
 
     proc.terminate()
