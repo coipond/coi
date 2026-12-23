@@ -2,11 +2,19 @@ package container
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/timing"
 )
 
 // captureStderr returns everything fn wrote to stderr.
@@ -193,19 +201,83 @@ func TestReexecUnderIncusGroup_EnvOffArgv(t *testing.T) {
 	}
 }
 
-// When the env file cannot be written (no writable temp dir), the re-exec is
-// skipped entirely: no exec, and the caller proceeds with its own environment.
-func TestReexecUnderIncusGroup_WriteFailureNoExec(t *testing.T) {
+// When the env file cannot be written — neither the temp dir nor the
+// fallback is usable — the re-exec is skipped with a warning naming the
+// cause (never an environment value), and the caller proceeds with its own
+// environment.
+func TestReexecUnderIncusGroup_WriteFailureWarns(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir()+"/missing")
+	origFallback := reexecEnvFallbackDir
+	reexecEnvFallbackDir = t.TempDir() + "/missing-fallback"
+	t.Cleanup(func() { reexecEnvFallbackDir = origFallback })
+
 	execed := false
 	origExec := reexecExec
 	reexecExec = func(_ string, _ []string, _ []string) error { execed = true; return nil }
 	t.Cleanup(func() { reexecExec = origExec })
 
-	reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", []string{"A=1"}, nil)
+	environ := []string{"COI_T_SECRET=" + execEnvSecret}
+	stderr := captureStderr(t, func() {
+		reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", environ, nil)
+	})
 
 	if execed {
 		t.Error("env file could not be written: must not re-exec")
+	}
+	if !strings.Contains(stderr, "Warning:") {
+		t.Errorf("no warning on stderr: %q", stderr)
+	}
+	if !strings.Contains(stderr, "missing-fallback") {
+		t.Errorf("warning must name the cause: %q", stderr)
+	}
+	if strings.Contains(stderr, execEnvSecret) {
+		t.Errorf("warning must not print environment values: %q", stderr)
+	}
+}
+
+// When TMPDIR is not writable, the env file goes to the fallback directory:
+// still 0600 and holding the entries; a failed exec still removes it.
+func TestReexecUnderIncusGroup_BrokenTmpdirFallsBack(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir()+"/missing")
+	var envFile string
+	var mode os.FileMode
+	var content []byte
+	var readErr error
+	origExec := reexecExec
+	reexecExec = func(_ string, argv, _ []string) error {
+		for _, a := range argv {
+			if v, ok := strings.CutPrefix(a, incusGroupReexecEnv+"="); ok {
+				envFile = v
+			}
+		}
+		var fi os.FileInfo
+		if fi, readErr = os.Stat(envFile); readErr == nil {
+			mode = fi.Mode()
+			content, readErr = os.ReadFile(envFile)
+		}
+		return errors.New("exec failed")
+	}
+	t.Cleanup(func() { reexecExec = origExec })
+
+	reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", []string{"COI_T_X=1"}, nil)
+
+	if envFile == "" {
+		t.Fatal("argv does not name the env file")
+	}
+	if readErr != nil {
+		t.Fatalf("env file in the fallback dir: %v", readErr)
+	}
+	if filepath.Dir(envFile) != reexecEnvFallbackDir {
+		t.Errorf("env file not in the fallback dir: %s", envFile)
+	}
+	if mode.Perm() != 0o600 {
+		t.Errorf("env file mode: got %v, want 0600", mode.Perm())
+	}
+	if !strings.Contains(string(content), "COI_T_X=1\x00") {
+		t.Errorf("env file does not hold the entry: %q", content)
+	}
+	if _, err := os.Stat(envFile); !os.IsNotExist(err) {
+		t.Errorf("env file left behind after exec failure: %v", err)
 	}
 }
 
@@ -256,11 +328,11 @@ func TestRestoreReexecEnv_RoundTrip(t *testing.T) {
 	t.Setenv(incusGroupReexecGuard, "1")
 	t.Setenv(incusGroupReexecEnv, path)
 	t.Setenv("SUDO_USER", "x")
-	t.Setenv("COI_T_OVR", "sudo")
 	for _, e := range saved {
 		name, _, _ := strings.Cut(e, "=")
 		t.Setenv(name, "")
 	}
+	t.Setenv("COI_T_OVR", "sudo")
 
 	probed, execed := false, false
 	origProbe, origExec := reexecProbe, reexecExec
@@ -302,11 +374,108 @@ func TestRestoreReexecEnv_RoundTrip(t *testing.T) {
 	}
 }
 
-// A startup variable — one the Go runtime read at process start, where an
-// in-process Setenv cannot change the effect — forces one final re-exec with
-// the merged environment.
+// A variable consumed before the pre-run — by the Go runtime, net/http,
+// coi's package inits, glibc or the dynamic loader — can only be applied by
+// a fresh process: a difference forces one final re-exec. Everything else
+// applies in-process. Tested through MaybeReexecUnderIncusGroup, the real
+// entry point.
 func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
-	path, err := writeReexecEnv([]string{"GOMAXPROCS=4"})
+	cases := []struct {
+		name  string
+		saved []string // entries in the saved env file
+		cur   []string // entries in the current env; unlisted startup names are unset
+		execs int
+	}{
+		{"GOMAXPROCS differs", []string{"GOMAXPROCS=4"}, nil, 1},
+		{"GOGC differs", []string{"GOGC=50"}, nil, 1},
+		{"GOMEMLIMIT differs", []string{"GOMEMLIMIT=1MiB"}, nil, 1},
+		{"GOTRACEBACK differs", []string{"GOTRACEBACK=crash"}, nil, 1},
+		{"GODEBUG differs", []string{"GODEBUG=gctrace=1"}, nil, 1},
+		{"DEBUG_HTTP2_GOROUTINES differs", []string{"DEBUG_HTTP2_GOROUTINES=1"}, nil, 1},
+		{"COI_TIMING_DEBUG differs", []string{"COI_TIMING_DEBUG=1"}, nil, 1},
+		{"COI_TIMING_DEBUG_JSON differs", []string{"COI_TIMING_DEBUG_JSON=/tmp/t.json"}, nil, 1},
+		{"COI_NFT_DEBUG differs", []string{"COI_NFT_DEBUG=1"}, nil, 1},
+		{"GLIBC_TUNABLES differs", []string{"GLIBC_TUNABLES=glibc.cpu.hwcaps=-avx"}, nil, 1},
+		{"LD_LIBRARY_PATH differs", []string{"LD_LIBRARY_PATH=/opt/lib"}, nil, 1},
+		{"LD_DEBUG differs", []string{"LD_DEBUG=statistics"}, nil, 1},
+		{"MALLOC_ARENA_MAX differs", []string{"MALLOC_ARENA_MAX=2"}, nil, 1},
+		{"TZ set over unset", []string{"TZ=America/New_York"}, nil, 1},
+		{"TZ empty over unset", []string{"TZ="}, nil, 1},
+		{"TZ differs", []string{"TZ=UTC"}, []string{"TZ=Europe/Warsaw"}, 1},
+		{"startup var equal", []string{"GOMAXPROCS=4"}, []string{"GOMAXPROCS=4"}, 0},
+		{"TZ equal", []string{"TZ=UTC"}, []string{"TZ=UTC"}, 0},
+		{"startup var only in current env", nil, []string{"GOGC=75"}, 0},
+		{"LDFLAGS is not an LD_ var", []string{"LDFLAGS=-O2"}, nil, 0},
+		{"PATH differs", []string{"PATH=/usr/bin"}, []string{"PATH=/bin"}, 0},
+		{"HTTPS_PROXY differs", []string{"HTTPS_PROXY=http://proxy"}, nil, 0},
+		{"COI_CONFIG differs", []string{"COI_CONFIG=/x.toml"}, nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			names := append(append([]string{}, startupEnvVars...),
+				"LD_LIBRARY_PATH", "LD_DEBUG", "MALLOC_ARENA_MAX")
+			for _, name := range names {
+				t.Setenv(name, "")
+				os.Unsetenv(name)
+			}
+			for _, e := range tc.cur {
+				name, value, _ := strings.Cut(e, "=")
+				t.Setenv(name, value)
+			}
+			path, err := writeReexecEnv(tc.saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Remove(path) })
+			t.Setenv(incusGroupReexecGuard, "1")
+			t.Setenv(incusGroupReexecEnv, path)
+
+			execs := 0
+			var gotPath string
+			var gotArgv, gotEnv []string
+			origExec := reexecExec
+			reexecExec = func(p string, argv, env []string) error {
+				execs++
+				gotPath, gotArgv, gotEnv = p, argv, env
+				return nil
+			}
+			t.Cleanup(func() { reexecExec = origExec })
+
+			MaybeReexecUnderIncusGroup()
+
+			if execs != tc.execs {
+				t.Fatalf("re-execs: got %d, want %d", execs, tc.execs)
+			}
+			if tc.execs == 0 {
+				return
+			}
+			if exe, err := os.Executable(); err != nil || gotPath != exe {
+				t.Errorf("exec path: got %q, want this executable", gotPath)
+			}
+			if !reflect.DeepEqual(gotArgv, os.Args) {
+				t.Errorf("argv: got %v, want %v", gotArgv, os.Args)
+			}
+			for _, e := range tc.saved {
+				if !slices.Contains(gotEnv, e) {
+					t.Errorf("merged env must carry %q:\n%s", e, strings.Join(gotEnv, "\n"))
+				}
+			}
+			if !slices.Contains(gotEnv, incusGroupReexecGuard+"=1") {
+				t.Errorf("merged env must carry the guard:\n%s", strings.Join(gotEnv, "\n"))
+			}
+			for _, e := range gotEnv {
+				if strings.HasPrefix(e, incusGroupReexecEnv+"=") {
+					t.Errorf("env-file path variable must not survive:\n%s", strings.Join(gotEnv, "\n"))
+				}
+			}
+		})
+	}
+}
+
+// A failed startup re-exec warns (without printing environment values) and
+// still applies the merged environment in-process; the guard stays set.
+func TestRestoreReexecEnv_StartupReexecFailureWarns(t *testing.T) {
+	path, err := writeReexecEnv([]string{"GOMAXPROCS=3", "COI_T_SECRET=" + execEnvSecret})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,79 +483,151 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 	t.Setenv(incusGroupReexecGuard, "1")
 	t.Setenv(incusGroupReexecEnv, path)
 	t.Setenv("GOMAXPROCS", "")
+	os.Unsetenv("GOMAXPROCS")
+	t.Setenv("COI_T_SECRET", "")
 
-	execs := 0
-	var gotPath string
-	var gotArgv, gotEnv []string
 	origExec := reexecExec
-	reexecExec = func(p string, argv, env []string) error {
-		execs++
-		gotPath, gotArgv, gotEnv = p, argv, env
-		return nil
+	reexecExec = func(_ string, _ []string, _ []string) error {
+		return errors.New("exec boom")
 	}
 	t.Cleanup(func() { reexecExec = origExec })
 
-	MaybeReexecUnderIncusGroup()
+	stderr := captureStderr(t, MaybeReexecUnderIncusGroup)
 
-	if execs != 1 {
-		t.Fatalf("startup variable differs: expected one re-exec, got %d", execs)
+	if !strings.Contains(stderr, "Warning:") {
+		t.Errorf("no warning on stderr: %q", stderr)
 	}
-	if exe, err := os.Executable(); err != nil || gotPath != exe {
-		t.Errorf("exec path: got %q, want this executable", gotPath)
+	if strings.Contains(stderr, execEnvSecret) {
+		t.Errorf("warning must not print environment values: %q", stderr)
 	}
-	if !reflect.DeepEqual(gotArgv, os.Args) {
-		t.Errorf("argv: got %v, want %v", gotArgv, os.Args)
+	if got := os.Getenv("GOMAXPROCS"); got != "3" {
+		t.Errorf("GOMAXPROCS: got %q, want the saved value applied in-process", got)
 	}
-	env := strings.Join(gotEnv, "\n")
-	if !strings.Contains(env, "GOMAXPROCS=4") {
-		t.Errorf("merged env must carry the startup variable:\n%s", env)
+	if got := os.Getenv("COI_T_SECRET"); got != execEnvSecret {
+		t.Errorf("COI_T_SECRET: got %q, want the saved value applied in-process", got)
 	}
-	if !strings.Contains(env, incusGroupReexecGuard+"=1") {
-		t.Errorf("merged env must carry the guard:\n%s", env)
-	}
-	if strings.Contains(env, incusGroupReexecEnv+"=") {
-		t.Errorf("env-file path variable must not survive:\n%s", env)
+	if got := os.Getenv(incusGroupReexecGuard); got != "1" {
+		t.Errorf("guard: got %q, want 1", got)
 	}
 }
 
-// A TZ change applies in-process while time.Local is not loaded yet, and
-// needs the final re-exec once it was.
-func TestRestoreReexecEnv_TZ(t *testing.T) {
-	origLoaded := timeLocalLoaded
-	t.Cleanup(func() { timeLocalLoaded = origLoaded })
-	origTZ, hadTZ := os.LookupEnv("TZ")
-	t.Cleanup(func() {
-		if hadTZ {
-			os.Setenv("TZ", origTZ)
-		} else {
-			os.Unsetenv("TZ")
-		}
-	})
+// reexecHelperMarker marks the helper process of
+// TestRestoreReexecEnv_RealProcess.
+const reexecHelperMarker = "COI_T_REEXEC_HELPER"
 
-	for _, loaded := range []bool{false, true} {
-		path, err := writeReexecEnv([]string{"TZ=America/New_York"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.Remove(path) })
-		t.Setenv(incusGroupReexecGuard, "1")
-		t.Setenv(incusGroupReexecEnv, path)
-		os.Setenv("TZ", "")
-		timeLocalLoaded = func() bool { return loaded }
+// TestRestoreReexecEnv_RealProcess runs the restore in a real process
+// chain: the helper starts with the guard and an env file, and
+// MaybeReexecUnderIncusGroup re-execs it with the real syscall.Exec when a
+// startup variable differs. The helper reports what the process sees after
+// the restore; the start log counts process starts, so a plain variable
+// must not cost the extra process.
+func TestRestoreReexecEnv_RealProcess(t *testing.T) {
+	cases := []struct {
+		name   string
+		saved  []string
+		starts int
+		timing bool
+		gomax  string
+	}{
+		{"timing variable re-execs", []string{"COI_T_PLAIN=x", "COI_TIMING_DEBUG=1"}, 2, true, ""},
+		{"runtime variable re-execs", []string{"COI_T_PLAIN=x", "GOMAXPROCS=1"}, 2, false, "1"},
+		{"plain variable applies in-process", []string{"COI_T_PLAIN=x"}, 1, false, ""},
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			report := filepath.Join(dir, "report")
+			startLog := filepath.Join(dir, "starts")
+			envFile, err := writeReexecEnv(tc.saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(exe, "-test.run=^TestRestoreReexecHelperProcess$", "-test.v")
+			cmd.Env = []string{
+				incusGroupReexecGuard + "=1",
+				incusGroupReexecEnv + "=" + envFile,
+				reexecHelperMarker + "=1",
+				"COI_T_REPORT=" + report,
+				"COI_T_START_LOG=" + startLog,
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("helper failed: %v\n%s", err, out)
+			}
+			starts, err := os.ReadFile(startLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(starts), "start\n"); got != tc.starts {
+				t.Errorf("process starts: got %d, want %d", got, tc.starts)
+			}
+			data, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatalf("helper never reported: %v", err)
+			}
+			seen := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				k, v, _ := strings.Cut(line, "=")
+				seen[k] = v
+			}
+			if seen["value"] != "x" {
+				t.Errorf("COI_T_PLAIN: got %q, want x", seen["value"])
+			}
+			if seen["timing"] != strconv.FormatBool(tc.timing) {
+				t.Errorf("timing.Enabled(): got %q, want %v", seen["timing"], tc.timing)
+			}
+			if tc.gomax != "" && seen["gomaxprocs"] != tc.gomax {
+				t.Errorf("GOMAXPROCS: got %q, want %s", seen["gomaxprocs"], tc.gomax)
+			}
+			if seen["guard"] != "1" {
+				t.Errorf("guard: got %q, want 1", seen["guard"])
+			}
+			if seen["envpathvar"] != "" {
+				t.Errorf("env-file path variable must be dropped: got %q", seen["envpathvar"])
+			}
+			if _, err := os.Stat(envFile); !os.IsNotExist(err) {
+				t.Errorf("env file left behind: %v", err)
+			}
+		})
+	}
+}
 
-		execed := false
-		origExec := reexecExec
-		reexecExec = func(_ string, _ []string, _ []string) error { execed = true; return nil }
+// TestRestoreReexecHelperProcess is the re-executed half of
+// TestRestoreReexecEnv_RealProcess. It runs only when that test starts it
+// (marker set): it logs its start, calls MaybeReexecUnderIncusGroup —
+// which re-execs this process once when a startup variable differs — and
+// reports what the process then sees.
+func TestRestoreReexecHelperProcess(t *testing.T) {
+	if os.Getenv(reexecHelperMarker) == "" {
+		t.Skip("re-exec helper — runs only when started by TestRestoreReexecEnv_RealProcess")
+	}
+	logPath := os.Getenv("COI_T_START_LOG")
+	reportPath := os.Getenv("COI_T_REPORT")
+	if logPath == "" || reportPath == "" {
+		t.Fatal("COI_T_START_LOG and COI_T_REPORT must be set")
+	}
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(f, "start")
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-		MaybeReexecUnderIncusGroup()
-		reexecExec = origExec
+	MaybeReexecUnderIncusGroup()
 
-		if execed != loaded {
-			t.Errorf("time.Local loaded=%v: execed=%v, want the same", loaded, execed)
-		}
-		if got := os.Getenv("TZ"); got != "America/New_York" {
-			t.Errorf("TZ: got %q, want the saved value applied", got)
-		}
+	report := "timing=" + strconv.FormatBool(timing.Enabled()) +
+		"\ngomaxprocs=" + strconv.Itoa(runtime.GOMAXPROCS(0)) +
+		"\nvalue=" + os.Getenv("COI_T_PLAIN") +
+		"\nguard=" + os.Getenv(incusGroupReexecGuard) +
+		"\nenvpathvar=" + os.Getenv(incusGroupReexecEnv) + "\n"
+	if err := os.WriteFile(reportPath, []byte(report), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

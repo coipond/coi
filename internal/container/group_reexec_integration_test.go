@@ -89,9 +89,10 @@ func TestReexecUnderIncusGroup_RealSudo(t *testing.T) {
 
 // TestReexecHelperProcess is the re-executed half of
 // TestReexecUnderIncusGroup_RealSudo. It runs with the guard and the
-// env-file path: MaybeReexecUnderIncusGroup restores the environment (in
-// process here — no startup variable differs), and the helper then reports
-// the environment it sees and the command line of its parent (sudo).
+// env-file path: MaybeReexecUnderIncusGroup restores the environment — in
+// process unless the runner exports a startup variable, in which case the
+// helper re-execs itself once — and the helper then reports the environment
+// it sees and the command line of its parent (sudo).
 func TestReexecHelperProcess(t *testing.T) {
 	if os.Getenv(incusGroupReexecGuard) == "" {
 		t.Skip("re-exec helper — runs only as the re-executed child")

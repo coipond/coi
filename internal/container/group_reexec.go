@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // incusGroupReexecGuard, when set in the environment, means we have already
@@ -141,12 +141,13 @@ func MaybeReexecUnderIncusGroup() {
 
 // reexecUnderIncusGroup replaces this process with the sudo re-exec, handing
 // environ to the new process image through a 0600 file so no value lands on
-// any argv. It returns only when the re-exec could not happen: the file could
-// not be written, or the exec failed; the caller then proceeds with its own
-// environment.
+// any argv. It returns only when the re-exec could not happen: the file
+// could not be written (a warning names the cause), or the exec failed; the
+// caller then proceeds with its own environment.
 func reexecUnderIncusGroup(sudoPath, username, exe string, environ, args []string) {
 	envFile, err := writeReexecEnv(environ)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not re-run coi with the incus-admin group: %v\n", err)
 		return
 	}
 	argv := buildReexecArgv(sudoPath, username, exe, envFile, args)
@@ -155,12 +156,32 @@ func reexecUnderIncusGroup(sudoPath, username, exe string, environ, args []strin
 	os.Remove(envFile)
 }
 
-// writeReexecEnv writes environ to a new file and returns its path. The file
-// is 0600 and created with O_EXCL, so no other process can observe or replace
-// it before the re-executed coi deletes it. Each entry is followed by a NUL
-// byte; env entries never contain NUL.
+// reexecEnvFallbackDir is the fallback directory for the env file when the
+// temp dir is not writable. Overridable in tests.
+var reexecEnvFallbackDir = "/tmp"
+
+// writeReexecEnv writes environ to a new file and returns its path. The
+// file is 0600 and created with O_EXCL, so no other process can observe or
+// replace it before the re-executed coi deletes it. It goes to the temp
+// dir, falling back to reexecEnvFallbackDir when that is not writable, so
+// a broken TMPDIR does not lose the re-exec.
 func writeReexecEnv(environ []string) (string, error) {
-	f, err := os.CreateTemp("", "coi-reexec-env-*")
+	dir := os.TempDir()
+	path, err := writeReexecEnvIn(dir, environ)
+	if err == nil || dir == reexecEnvFallbackDir {
+		return path, err
+	}
+	path2, err2 := writeReexecEnvIn(reexecEnvFallbackDir, environ)
+	if err2 != nil {
+		return "", errors.Join(err, err2)
+	}
+	return path2, nil
+}
+
+// writeReexecEnvIn creates the env file in dir and returns its path. Each
+// entry is followed by a NUL byte; env entries never contain NUL.
+func writeReexecEnvIn(dir string, environ []string) (string, error) {
+	f, err := os.CreateTemp(dir, "coi-reexec-env-*")
 	if err != nil {
 		return "", fmt.Errorf("failed to create environment file: %w", err)
 	}
@@ -251,13 +272,14 @@ func mergeReexecEnv(current, saved []string) []string {
 	return append(merged, incusGroupReexecGuard+"=1")
 }
 
-// restoreReexecEnv rebuilds the caller's environment in the re-executed coi:
-// it reads and deletes the env file the parent named on argv
-// (incusGroupReexecEnv) and applies the merged environment in-process. Only
-// a variable the Go runtime read at startup (needsStartupReexec) still forces
-// one final re-exec of this image with the merged environment — rare, and
-// the only way to apply it. Best-effort: on any problem the session
-// continues with sudo's environment.
+// restoreReexecEnv rebuilds the caller's environment in the re-executed
+// coi: it reads and deletes the env file the parent named on argv
+// (incusGroupReexecEnv) and applies the merged environment in-process. A
+// variable consumed before the pre-run (needsStartupReexec) cannot be
+// applied that way: one difference forces one final re-exec of this image
+// with the merged environment; a failed exec only warns and the
+// in-process apply still runs. Best-effort: on any problem the session
+// continues, at worst with sudo's environment.
 func restoreReexecEnv() {
 	path := os.Getenv(incusGroupReexecEnv)
 	if path == "" {
@@ -271,47 +293,77 @@ func restoreReexecEnv() {
 	}
 	merged := mergeReexecEnv(os.Environ(), saved)
 	if needsStartupReexec(merged) {
-		exe, exeErr := os.Executable()
-		if exeErr == nil {
-			if err := reexecExec(exe, os.Args, merged); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: continuing without the caller's startup environment: %v\n", err)
-			}
+		var execErr error
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			execErr = reexecExec(exe, os.Args, merged)
+		} else {
+			execErr = exeErr
+		}
+		if execErr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: continuing without the caller's startup environment: %v\n", execErr)
 		}
 	}
 	applyReexecEnv(merged)
 }
 
-// startupEnvVars lists the variables the Go runtime reads from the
-// environment at process start, where os.Setenv cannot change their effect;
-// a difference forces the final re-exec. GODEBUG is not listed: the runtime
-// re-reads it through os.Getenv, so Setenv applies it.
-var startupEnvVars = []string{"GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GOTRACEBACK"}
+// startupEnvVars lists the variables consumed before the pre-run, where
+// os.Setenv cannot change their effect; a difference forces the final
+// re-exec. Grouped by who reads them:
+//   - the Go runtime at process start: GOMAXPROCS, GOGC, GOMEMLIMIT,
+//     GOTRACEBACK; GODEBUG too — os.Setenv re-parses it but updates only
+//     the runtime-changeable settings, not the startup ones (gctrace,
+//     madvdontneed, ...);
+//   - net/http into a package variable at init: DEBUG_HTTP2_GOROUTINES;
+//   - coi's own package inits: COI_TIMING_DEBUG and COI_TIMING_DEBUG_JSON
+//     (timing), COI_NFT_DEBUG (nftmonitor);
+//   - glibc at process start: GLIBC_TUNABLES, and TZ — time.Local loads
+//     the zone on first use and nothing can tell whether it already has,
+//     so any TZ difference re-execs;
+//   - the dynamic loader and glibc malloc, by prefix: release builds are
+//     cgo, so LD_* and MALLOC_* are read at exec (startupEnvPrefixes).
+var startupEnvVars = []string{
+	"GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GOTRACEBACK", "GODEBUG",
+	"DEBUG_HTTP2_GOROUTINES",
+	"COI_TIMING_DEBUG", "COI_TIMING_DEBUG_JSON", "COI_NFT_DEBUG",
+	"GLIBC_TUNABLES", "TZ",
+}
 
-// timeLocalLoaded reports whether time.Local has already been initialized;
-// once it has, os.Setenv("TZ") has no effect on the local zone. Overridable
-// in tests.
-var timeLocalLoaded = func() bool { return time.Local != time.UTC }
+// startupEnvPrefixes lists the prefixes of startup variable families read
+// by name pattern: the dynamic loader's LD_* and glibc malloc's MALLOC_*.
+var startupEnvPrefixes = []string{"LD_", "MALLOC_"}
 
-// needsStartupReexec reports whether merged differs from the current
-// environment in a way only a fresh process start can apply: a startup
-// variable, or a TZ change after time.Local was loaded.
-func needsStartupReexec(merged []string) bool {
-	for _, name := range startupEnvVars {
-		if os.Getenv(name) != envValue(merged, name) {
+// isStartupEnvVar reports whether name is consumed before the pre-run, so
+// only a fresh process start can apply a change to it.
+func isStartupEnvVar(name string) bool {
+	for _, n := range startupEnvVars {
+		if name == n {
 			return true
 		}
 	}
-	return os.Getenv("TZ") != envValue(merged, "TZ") && timeLocalLoaded()
-}
-
-// envValue returns the first value of name in env, "" when absent.
-func envValue(env []string, name string) string {
-	for _, e := range env {
-		if v, ok := strings.CutPrefix(e, name+"="); ok {
-			return v
+	for _, p := range startupEnvPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
 		}
 	}
-	return ""
+	return false
+}
+
+// needsStartupReexec reports whether merged differs from the current
+// environment in a startup variable. An unset current value differs from
+// any saved one (TZ unset selects the system zone, TZ= selects UTC).
+// merged only adds to or overrides the current environment, so a variable
+// sudo itself set carries its current value here and never triggers.
+func needsStartupReexec(merged []string) bool {
+	for _, e := range merged {
+		name, value, ok := strings.Cut(e, "=")
+		if !ok || !isStartupEnvVar(name) {
+			continue
+		}
+		if cur, set := os.LookupEnv(name); !set || cur != value {
+			return true
+		}
+	}
+	return false
 }
 
 // applyReexecEnv sets the merged environment in this process: os.Setenv
