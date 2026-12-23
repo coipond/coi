@@ -2220,8 +2220,8 @@ def write_profile(workspace_dir, name, content):
 def write_trusted_profile(name, content):
     """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
     config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
-    (a project profile may not weaken [monitoring]). Returns an env dict (a copy
-    of os.environ) for subprocess.run(..., env=env)."""
+    (a project profile may not weaken [monitoring] or [limits.runtime]). Returns
+    an env dict (a copy of os.environ) for subprocess.run(..., env=env)."""
     root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
     profile_dir = root / "profiles" / name
     profile_dir.mkdir(parents=True)

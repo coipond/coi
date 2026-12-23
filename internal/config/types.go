@@ -832,9 +832,9 @@ type ProfileConfig struct {
 	// api_domains to allowed_domains (the built-in "hardened" profile and the
 	// profiles inheriting it).
 	addsToolAPIDomains bool
-	// monitoringLayers are the [monitoring] sections this profile and the
-	// profiles it inherits contribute, parent first (see monitoringLayer);
-	// unset: the profile's own Monitoring alone.
+	// monitoringLayers are the [monitoring] and [limits.runtime] sections this
+	// profile and the profiles it inherits contribute, parent first (see
+	// monitoringLayer); unset: the profile's own sections alone.
 	monitoringLayers []monitoringLayer
 
 	// Extended fields — previously Config-only, now available in profiles
@@ -1178,9 +1178,9 @@ type DiskLimits struct {
 
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
-	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124; a project config cannot lengthen it
+	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124; a project config or profile cannot lengthen it
 	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
-	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached, default true; a project config cannot switch it off
+	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached, default true; a project config or profile cannot switch it off
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
 	// RestartOnMaxDuration starts an attached coi shell stopped at
 	// max_duration again (--resume): a persistent container restarts, an
@@ -1189,7 +1189,7 @@ type RuntimeLimits struct {
 	// StopIdleWait delays the max_duration stop of a coi shell session until
 	// its tmux session had no user input for this long ("30s"); "" or "0"
 	// stops at once. StopIdleMaxWait caps the delay ("" = 15m). A project
-	// config cannot lengthen either.
+	// config or profile cannot lengthen either.
 	StopIdleWait    string `toml:"stop_idle_wait"`
 	StopIdleMaxWait string `toml:"stop_idle_max_wait"`
 }
