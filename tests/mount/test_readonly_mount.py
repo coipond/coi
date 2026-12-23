@@ -89,7 +89,6 @@ readonly = true
         cwd=workspace_dir,
     )
 
-    # The write should fail with a read-only error
     assert result.returncode != 0, (
         f"Write to readonly mount should have failed.\n"
         f"returncode: {result.returncode}\n"
