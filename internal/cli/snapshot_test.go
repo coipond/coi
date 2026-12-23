@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// snapshotListOK answers `snapshot list` with one snapshot named snap1; the
-// empty form answers none.
+// snapshotListSnap1 answers `snapshot list` with one snapshot named snap1;
+// snapshotListEmpty answers none.
 const snapshotListSnap1 = `  *"snapshot list"*) echo '[{"name":"snap1","created_at":"2025-01-01T00:00:00Z","stateful":false}]' ;;
 `
 

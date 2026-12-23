@@ -206,8 +206,8 @@ func TestContainerExec_TtyExitCodes(t *testing.T) {
 	}
 }
 
-// incusNotOnPath runs the args with an incus-less PATH: the missing binary is
-// an unavailable Incus, exit 3.
+// TestContainerExec_IncusNotOnPathExits3 runs the args with an incus-less
+// PATH: the missing binary is an unavailable Incus, exit 3.
 func TestContainerExec_IncusNotOnPathExits3(t *testing.T) {
 	setupProfilesHome(t, nil, "")
 	empty := t.TempDir()
