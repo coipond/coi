@@ -199,6 +199,13 @@ type FilesystemStats struct {
 	// diskSpaceErr is set on the poll where disk space collection starts
 	// failing; the collector reports it as a snapshot error.
 	diskSpaceErr error
+	// ioErr is set on the poll where I/O collection starts failing; the
+	// collector reports it as a snapshot error. A later poll of the same
+	// failure shows the I/O as missed (Available false) without a new error.
+	ioErr error
+	// intervals is the number of poll intervals the read and write deltas
+	// cover: more than 1 after a missed I/O sample.
+	intervals int
 	// baseline marks the monitor's first sample, which only stores the I/O
 	// counters; the detector opens its start-up window on it.
 	baseline bool
@@ -247,8 +254,9 @@ type DaemonConfig struct {
 	CodeUser     string
 	PollInterval time.Duration
 	AuditLogPath string
-	// AuditLogRetentionDays prunes audit entries older than this many days
-	// when the daemon starts and daily after ([monitoring]
+	// AuditLogRetentionDays deletes day files whose whole day is older than
+	// this many days, and prunes aged entries out of the legacy single-file
+	// log, when the daemon starts and daily after ([monitoring]
 	// audit_log_retention_days); 0 keeps everything.
 	AuditLogRetentionDays int
 	// OnAuditLockWait, if set, is called once when opening the audit log

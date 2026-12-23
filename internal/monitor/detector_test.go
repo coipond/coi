@@ -425,6 +425,7 @@ func TestDetectReverseShells(t *testing.T) {
 		// spaces: only a word that is a socat address on its own is one, so
 		// text that mentions an address does not make a reverse shell.
 		{name: "log text naming a socat address", processes: []Process{argvProcess("logger", "logger", "system: worker started", "listening on tcp:localhost:8080")}, wantCount: 0},
+		{name: "log text naming a quoted socat address", processes: []Process{argvProcess("logger", "logger", "system: worker started", `quoted tcp:"10.0.0.1":4444 in config`)}, wantCount: 0},
 		// Prose after a comma is not a socat option: socat refuses whitespace in
 		// an option name, only a value after = may carry spaces.
 		{name: "log text starting with a socat address and prose after a comma", processes: []Process{argvProcess("logger", "logger", "system: db down", "tcp:db.internal:5432, retrying in 5s")}, wantCount: 0},
@@ -438,6 +439,11 @@ func TestDetectReverseShells(t *testing.T) {
 		// A renamed socat keeps matching: the address word and the EXEC: one.
 		{name: "renamed socat as argv", processes: []Process{argvProcess("x", "/tmp/x", "tcp:10.0.0.1:4444", "exec:sh -i")}, wantCount: 1},
 		{name: "renamed socat with the EXEC: address first", processes: []Process{argvProcess("x", "/tmp/x", "exec:sh", "tcp:10.0.0.1:4444")}, wantCount: 1},
+		// Real socat strips a matched quote pair anywhere in the host or the
+		// port, so a renamed one carrying them is the same reverse shell.
+		{name: "renamed socat with a double-quoted host", processes: []Process{argvProcess("x", "/tmp/x", `tcp:"10.0.0.1":4444`, "exec:sh")}, wantCount: 1},
+		{name: "renamed socat with a single-quoted host and port", processes: []Process{argvProcess("x", "/tmp/x", `tcp:'10.0.0.1':'4444'`, "exec:sh")}, wantCount: 1},
+		{name: "renamed socat with a quoted part inside the host", processes: []Process{argvProcess("x", "/tmp/x", `tcp:127."0.0".1:4455`, "exec:sh")}, wantCount: 1},
 		{name: "renamed socat with address options", processes: []Process{argvProcess("x", "/tmp/x", "tcp:10.0.0.1:4444,reuseaddr", "exec:sh")}, wantCount: 1},
 		// A socat option value may carry spaces; only the address part, up to the
 		// first comma, must be one word (socat refuses whitespace in it).

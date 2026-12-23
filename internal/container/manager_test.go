@@ -31,7 +31,7 @@ func TestManagerExists_QuotesTheNameForTheListFilter(t *testing.T) {
 			if !exists {
 				t.Errorf("Exists() = false, want true")
 			}
-			want := "list " + tt.wantFilter + " --format=csv --columns=n"
+			want := "list " + tt.wantFilter + " --format=csv --columns=ns"
 			if calls := incusCalls(t, log); len(calls) != 1 || calls[0] != want {
 				t.Errorf("incus calls = %q, want [%q]", calls, want)
 			}
@@ -51,7 +51,7 @@ func TestManagerExists_ComparesTheListedName(t *testing.T) {
 	if exists {
 		t.Errorf("Exists() = true while Incus listed only C1, want false")
 	}
-	want := "list ^c1$ --format=csv --columns=n"
+	want := "list ^c1$ --format=csv --columns=ns"
 	if calls := incusCalls(t, log); len(calls) != 1 || calls[0] != want {
 		t.Errorf("incus calls = %q, want [%q]", calls, want)
 	}

@@ -317,3 +317,27 @@ func TestContainerTaskIDs_IncusFallbackWhenWalkFindsNone(t *testing.T) {
 		t.Errorf("got init %d, pids %v, want 4242 from incus info and no pids", initPID, pids)
 	}
 }
+
+// A failed io.stat read must surface as an error, not as zero counters.
+func TestCollectIOStatsUnreadableIsError(t *testing.T) {
+	root := fakeCgroupRoot(t)
+	dir := filepath.Join(root, "lxc.payload.c1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := collectIOStats(t.Context(), "c1", ""); err == nil || !strings.Contains(err.Error(), "io.stat") {
+		t.Errorf("missing io.stat: got %v, want an error naming io.stat", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "io.stat"), []byte("259:0 rbytes=100 wbytes=200 rios=1 wios=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := collectIOStats(t.Context(), "c1", "")
+	if err != nil {
+		t.Fatalf("readable io.stat: %v", err)
+	}
+	if got.read != 100 || got.write != 200 {
+		t.Errorf("got %+v, want read=100 write=200", got)
+	}
+}

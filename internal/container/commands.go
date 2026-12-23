@@ -881,8 +881,8 @@ func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStar
 			return nil // soft forkstart error; container is up
 		}
 		// Check for deletion: stopped ephemeral containers are deleted by Incus.
-		out, err := IncusOutput("list", "^"+containerName+"$", "--format=csv", "--columns=n")
-		if err == nil && strings.TrimSpace(out) == "" {
+		_, listed, err := ListedStatus(containerName)
+		if err == nil && !listed {
 			// Incus deleted the ephemeral container after the start failure.
 			// Recreate + start fresh (preStart re-runs so raw.idmap is re-applied);
 			// initConfigureAndStart does not set security.idmap.isolated, so the
@@ -1291,7 +1291,9 @@ func ContainerStopped(containerName string) (bool, error) {
 }
 
 // ListedStatus returns the container's Incus status and whether Incus lists
-// the container at all.
+// the container at all. Incus matches the list name filter as a
+// case-insensitive regex, so the listed names are compared with the queried
+// one.
 func ListedStatus(containerName string) (status string, listed bool, err error) {
 	return ListedStatusContext(context.Background(), containerName)
 }
@@ -1510,6 +1512,17 @@ func parseNamesCSV(output string) []string {
 		}
 	}
 	return names
+}
+
+// ListContainerNamesAllProjects lists the names of every instance in every
+// Incus project. coi's host-side directories (~/.coi/locks) span projects
+// and prefixes while ListContainerNames sees only the configured one.
+func ListContainerNamesAllProjects() ([]string, error) {
+	output, err := IncusOutputAllProjects("list", "--format=csv", "--columns=n")
+	if err != nil {
+		return nil, err
+	}
+	return parseNamesCSV(output), nil
 }
 
 // ContainerStatus is a container's name and Incus status.
