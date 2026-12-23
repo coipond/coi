@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -103,29 +104,33 @@ func (p DefinitionPrompt) declared() bool {
 	return false
 }
 
-// placeholderHomes names, for each placeholder [prompt] does not expand,
-// the keys that do.
-var placeholderHomes = map[string]string{
-	SessionIDPlaceholder: "launch_args and resume_args",
-	WorkspacePlaceholder: "[env] values",
+// placeholderHomes names, for each placeholder, the keys that expand it.
+var placeholderHomes = map[string][]string{
+	SessionIDPlaceholder:  {"launch_args", "resume_args"},
+	WorkspacePlaceholder:  {"[env] values"},
+	PromptFilePlaceholder: {"[prompt] args"},
 }
 
-// validatePlaceholders refuses a placeholder that [prompt] does not expand:
-// {session_id} and {workspace} anywhere in it, {prompt_file} in
-// headless_args.
-func (p DefinitionPrompt) validatePlaceholders() error {
-	for key, args := range map[string][]string{"[prompt] args": p.Args, "[prompt] headless_args": p.HeadlessArgs} {
-		for _, arg := range args {
-			for ph, home := range placeholderHomes {
-				if strings.Contains(arg, ph) {
-					return fmt.Errorf("%s value %q: %s expands only in %s", key, arg, ph, home)
-				}
-			}
-		}
-	}
-	for _, arg := range p.HeadlessArgs {
+// validatePlaceholders refuses a placeholder in an args key that does not
+// expand it: {session_id} expands in launch_args and resume_args,
+// {workspace} in [env] values and {prompt_file} in [prompt] args.
+func (d *Definition) validatePlaceholders() error {
+	for _, arg := range d.Prompt.HeadlessArgs {
 		if strings.Contains(arg, PromptFilePlaceholder) {
 			return fmt.Errorf("[prompt] headless_args value %q: put %s in [prompt] args, which follow headless_args", arg, PromptFilePlaceholder)
+		}
+	}
+	for key, args := range map[string][]string{
+		"launch_args": d.LaunchArgs, "resume_args": d.ResumeArgs, "continue_args": d.ContinueArgs,
+		"[prompt] args": d.Prompt.Args, "[prompt] headless_args": d.Prompt.HeadlessArgs,
+	} {
+		for _, arg := range args {
+			for ph, homes := range placeholderHomes {
+				if slices.Contains(homes, key) || !strings.Contains(arg, ph) {
+					continue
+				}
+				return fmt.Errorf("%s value %q: %s expands only in %s", key, arg, ph, strings.Join(homes, " and "))
+			}
 		}
 	}
 	return nil
@@ -198,7 +203,7 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
-	if err := d.Prompt.validatePlaceholders(); err != nil {
+	if err := d.validatePlaceholders(); err != nil {
 		return err
 	}
 	if (len(d.Prompt.Args) > 0 || len(d.Prompt.HeadlessArgs) > 0) && !d.Prompt.declared() {
