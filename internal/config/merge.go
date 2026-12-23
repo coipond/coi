@@ -344,7 +344,9 @@ func (c *Config) ApplyProfile(name string) error {
 
 	// Apply struct sections
 	if profile.Limits != nil {
-		mergeLimits(&c.Limits, profile.Limits)
+		l := *profile.Limits
+		l.Runtime = RuntimeLimits{} // merged layer by layer below
+		mergeLimits(&c.Limits, &l)
 	}
 	c.mergeMonitoringLayers(profile, false)
 	if profile.Tool != nil {
@@ -547,10 +549,10 @@ func (c *Config) ReapplyProfileOverWorkspace(name string) error {
 // session limit of an explicitly requested profile. Like
 // ReapplyProfileNetwork it skips profiles whose sections are a copy of the
 // config ("default" and its children): the copy predates the overlay and
-// would erase a project's stricter values. Its [monitoring] is re-merged
-// layer by layer, as ApplyProfile merges it: the layers copied from the config
-// are skipped and each layer from a project profile may only tighten
-// monitoring (mergeMonitoringLayers). Profiles carry no [detection] section;
+// would erase a project's stricter values. The sections are re-merged layer by
+// layer, as ApplyProfile merges them: the layers copied from the config are
+// skipped and each layer from a project profile may only tighten them
+// (mergeMonitoringLayers). Profiles carry no [detection] section;
 // untrusted detection directories are dropped by the sanitizer.
 func (c *Config) reapplyProfileMonitoring(name string) error {
 	profile, err := c.LookupProfile(name)
@@ -561,12 +563,6 @@ func (c *Config) reapplyProfileMonitoring(name string) error {
 		return fmt.Errorf("profile '%s' not found", name)
 	}
 	c.mergeMonitoringLayers(profile, true)
-	if profile.networkFromConfig {
-		return nil
-	}
-	if profile.Limits != nil {
-		mergeLimits(&c.Limits, &LimitsConfig{Runtime: profile.Limits.Runtime})
-	}
 	return nil
 }
 
