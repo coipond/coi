@@ -258,8 +258,10 @@ func (d *Detector) Analyze(snapshot MonitorSnapshot) []ThreatEvent {
 		d.previousProcessCount = -1
 	}
 
-	// 6. Detect low disk space (WARNING level)
-	if snapshot.Filesystem.Available && snapshot.Filesystem.TmpTotalMB > 0 {
+	// 6. Detect low disk space (WARNING level). The disk-space sample is
+	// collected even when the I/O sample missed, so this keys on the sample
+	// itself, not on Filesystem.Available.
+	if snapshot.Filesystem.TmpTotalMB > 0 {
 		// Warn if /tmp is >80% full
 		if snapshot.Filesystem.TmpUsedPercent > 80 {
 			threats = append(threats, newThreatEvent(snapshot.Timestamp, ThreatLevelWarning, "filesystem", "Low disk space on /tmp", fmt.Sprintf("/tmp is %.1f%% full (%.0fMB used of %.0fMB total). Consider increasing tmpfs_size in config.",
