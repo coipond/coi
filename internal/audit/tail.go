@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/coipond/coi/internal/auditfile"
@@ -28,46 +29,50 @@ import (
 // are never rewritten, only deleted whole when aged.
 //
 // When c's file is a day file, the follow continues in the later day files
-// of the same log as they appear. The file it leaves stays followed until
-// the next change of file: a writer picks the day before it writes, and the
-// monitor falls back to its open file when it cannot open the new one, so a
-// record can land in the old file after the new one exists.
+// of the same log as they appear. A writer picks the day before it writes,
+// and the monitor falls back to its open file when it cannot open the new
+// one, so a record can land in an earlier day after a later file exists.
+// Until the next change of file, the follow therefore still reads the file
+// it left and looks for the files of the days it skipped.
 func tailFollow(ctx context.Context, c *hostAuditCopier) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var prev *hostAuditCopier
+	open := []*hostAuditCopier{c} // the last one is the newest day
+	left := c.path
 	defer func() {
-		c.f.Close()
-		if prev != nil {
-			prev.f.Close()
+		for _, o := range open {
+			o.f.Close()
 		}
 	}()
 	for {
-		if prev != nil {
-			if err := prev.poll(); err != nil {
+		for _, o := range open {
+			if err := o.poll(); err != nil {
 				return err
 			}
-		}
-		if err := c.poll(); err != nil {
-			return err
 		}
 		if ctx.Err() != nil {
 			return nil
 		}
-		next, err := c.openNextDay()
+		next, err := c.openDayAfter(left, open)
 		if err != nil {
 			return err
 		}
 		if next != nil {
-			if prev != nil {
-				// Like a dump, print a final record that never got its newline.
-				err = prev.flush()
-				prev.f.Close()
+			last := len(open) - 1
+			newest := open[last]
+			if filepath.Base(next.path) < filepath.Base(newest.path) {
+				open = slices.Insert(open, last, next)
+				continue
 			}
-			prev, c = c, next
-			if err != nil {
-				return err
+			for _, o := range open[:last] {
+				// As in a dump, a final record without a newline counts.
+				if err := o.flush(); err != nil {
+					next.f.Close()
+					return err
+				}
+				o.f.Close()
 			}
+			open, left = []*hostAuditCopier{newest, next}, newest.path
 			continue
 		}
 		select {
@@ -87,19 +92,23 @@ func (c *hostAuditCopier) poll() error {
 	return c.reopenIfRotated()
 }
 
-// openNextDay returns a copier for the oldest existing day file of c's log
-// after c's own day, up to the current UTC day. It returns nil when there is
-// none yet or c's file is not a day file. A day without records has no file,
-// so the next file can be several days ahead.
-func (c *hostAuditCopier) openNextDay() (*hostAuditCopier, error) {
-	name, day, ok := auditfile.ParseDayName(filepath.Base(c.path))
+// openDayAfter returns a copier for the oldest day file of c's log that is
+// later than the day file at left, not later than the current UTC day and
+// not in open. It returns nil when there is none or left is not a day file.
+// A day without records has no file, so the next file can be several days
+// ahead.
+func (c *hostAuditCopier) openDayAfter(left string, open []*hostAuditCopier) (*hostAuditCopier, error) {
+	name, day, ok := auditfile.ParseDayName(filepath.Base(left))
 	if !ok {
 		return nil, nil
 	}
-	base := filepath.Join(filepath.Dir(c.path), name)
+	base := filepath.Join(filepath.Dir(left), name)
 	now := time.Now()
 	for day = day.AddDate(0, 0, 1); !day.After(now); day = day.AddDate(0, 0, 1) {
 		path := auditfile.DayPath(base, day)
+		if slices.ContainsFunc(open, func(o *hostAuditCopier) bool { return o.path == path }) {
+			continue
+		}
 		f, err := os.Open(path)
 		if os.IsNotExist(err) {
 			continue

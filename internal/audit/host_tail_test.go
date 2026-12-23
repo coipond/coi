@@ -427,6 +427,27 @@ func TestHostAuditTail_FollowPrintsLateRecordsOfOldDay(t *testing.T) {
 	})
 }
 
+// The file of a skipped day can be created after the follow went on to a
+// later day: its records are printed too, until the next change of file.
+func TestHostAuditTail_FollowPrintsLateFileOfSkippedDay(t *testing.T) {
+	dir := t.TempDir()
+	file := func(day string) string { return filepath.Join(dir, "c.2000-01-"+day+".jsonl") }
+	appendAudit(t, file("01"), `{"id":"d1"}`+"\n")
+	appendAudit(t, file("04"), `{"id":"d4"}`+"\n")
+	followDays(t, dir, "c.2000-01-01.jsonl", 4, func(after func(time.Duration, ...string)) {
+		after(0, `{"id":"d1"}`, `{"id":"d4"}`)
+		appendAudit(t, file("03"), `{"id":"d3-1"}`+"\n")
+		after(2*time.Second, `{"id":"d1"}`, `{"id":"d4"}`, `{"id":"d3-1"}`)
+		appendAudit(t, file("02"), `{"id":"d2"}`+"\n")
+		appendAudit(t, file("03"), `{"id":"d3-2"}`)
+		appendAudit(t, file("04"), `{"id":"d4-2"}`+"\n")
+		after(5*time.Second, `{"id":"d1"}`, `{"id":"d4"}`, `{"id":"d3-1"}`, `{"id":"d4-2"}`, `{"id":"d2"}`)
+		appendAudit(t, file("05"), `{"id":"d5"}`+"\n")
+		after(5*time.Second, `{"id":"d1"}`, `{"id":"d4"}`, `{"id":"d3-1"}`, `{"id":"d4-2"}`, `{"id":"d2"}`,
+			`{"id":"d3-2"}`, `{"id":"d5"}`)
+	})
+}
+
 // Following an older day's file prints every later day up to today, oldest
 // first, then goes on with today's file. A final record without a newline is
 // printed when its file is left for good. A file dated after today waits for
