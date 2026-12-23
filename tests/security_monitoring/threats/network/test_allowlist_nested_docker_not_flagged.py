@@ -1,8 +1,10 @@
 """Allowlist mode: traffic to a nested Docker container must not be flagged.
 
 A socket from the container to a Docker container on its own docker0 bridge
-(directly, and through docker-proxy for a published port) is RFC1918 but never
-leaves the container. A non-local RFC1918 host must still be flagged.
+(directly, through docker-proxy for a published port, and to that published
+port through the container's own eth0 address, where OUTPUT DNAT keeps it in
+the container) is RFC1918 but never leaves the container. A non-local RFC1918
+host must still be flagged.
 
 The allowlist blocks registry pulls, so the nested container runs an image
 imported offline from symlinks, with the container's /usr mounted read-only.
@@ -12,7 +14,7 @@ a read alert would pause the container before the network checks run."""
 import time
 from pathlib import Path
 
-from support.helpers import exec_in, import_nested_docker_image
+from support.helpers import container_ipv4, exec_in, import_nested_docker_image
 from support.monitoring import (
     cleanup_container,
     get_container_state,
@@ -42,7 +44,7 @@ def connect(addr):
             time.sleep(1)
     raise SystemExit(f"cannot connect to {addr}")
 
-held = [connect((sys.argv[1], 5432)), connect(("127.0.0.1", 15432))]
+held = [connect((sys.argv[1], 5432)), connect(("127.0.0.1", 15432)), connect((sys.argv[2], 15432))]
 time.sleep(60)
 """
 
@@ -85,7 +87,9 @@ file_read_rate_mb_per_sec = 100000.0
         nested_ip = out.strip().splitlines()[-1]
         assert nested_ip.startswith("172."), f"unexpected nested container IP: {out}"
 
-        holders.append(hold_script(container_name, HOLD_NESTED, nested_ip))
+        holders.append(
+            hold_script(container_name, HOLD_NESTED, nested_ip, container_ipv4(container_name))
+        )
         time.sleep(15)
         assert holders[0].poll() is None, "connections to the nested container must hold"
         assert get_container_state(container_name) == "Running", (

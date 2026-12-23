@@ -127,6 +127,10 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 				return nil, &config.ConfigError{Err: err}
 			}
 
+			// After alias resolution: an alias can name the home directory too.
+			if err := session.CheckWorkspaceOutsideCoiDir(absWorkspace); err != nil {
+				return nil, err
+			}
 			s.absWorkspace = absWorkspace
 			return nil, nil
 		},
