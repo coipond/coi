@@ -313,19 +313,19 @@ func sameSourceFile(a, b string) bool {
 
 // splitProjectConfig splits a config source path into the project directory
 // and the path below the project's .coi dir. A profile config lives at
-// <project>/.coi/profiles/<name>/... and belongs to the project owning the
-// .coi dir even when the profile dir is itself named .coi, so that shape is
-// split before the last-.coi rule: there the "project" would become the
-// profiles dir, which a repo can replace with a symlink into an approved
-// project. ok is false when the path has no .coi component (or nothing below
-// it).
+// <project>/.coi/profiles/<name>/config.toml — the only file the loader
+// reads from a profile dir — and belongs to the project owning the .coi dir
+// even when the profile dir is itself named .coi, so that shape is split
+// before the last-.coi rule: there the "project" would become the profiles
+// dir, which a repo can replace with a symlink into an approved project.
+// The shape is matched only at the end of the path, so a workspace nested
+// below a profiles dir stays its own project. ok is false when the path has
+// no .coi component (or nothing below it).
 func splitProjectConfig(p string) (proj, sub string, ok bool) {
 	sep := string(filepath.Separator)
 	segs := strings.Split(filepath.Clean(p), sep)
-	for i := 1; i+2 < len(segs); i++ {
-		if segs[i] == ".coi" && segs[i+1] == "profiles" {
-			return joinProject(segs[:i], sep), strings.Join(segs[i+1:], sep), true
-		}
+	if i := len(segs) - 4; i >= 1 && segs[i] == ".coi" && segs[i+1] == "profiles" && segs[i+3] == "config.toml" {
+		return joinProject(segs[:i], sep), strings.Join(segs[i+1:], sep), true
 	}
 	for i := len(segs) - 1; i > 0; i-- {
 		if segs[i] != ".coi" {

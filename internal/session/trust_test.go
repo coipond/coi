@@ -516,6 +516,33 @@ func TestFilterTrusted_ProfileNamedCoiDoesNotInheritApproval(t *testing.T) {
 	}
 }
 
+// A workspace nested below a profiles dir is its own project: an approval
+// recorded in its real dir counts when it loads through a symlinked
+// spelling of itself.
+func TestTrustSources_WorkspaceUnderProfilesDirKeepsApprovalUnderSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	host := t.TempDir()
+	proj := filepath.Join(host, ".coi", "profiles", "foo")
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	outside := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	linkMc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, filepath.Join(link, ".coi", "config.toml"))}}
+	if _, dropped := filterMounts(linkMc, link); len(dropped) != 0 {
+		t.Fatal("the approval did not carry to the symlinked spelling of a workspace under a profiles dir")
+	}
+}
+
 // A project config and one of its profiles are different sources: approving
 // both keeps both entries, and untrust of one leaves the other.
 func TestTrustSources_ProfileAndProjectConfigAreSeparateSources(t *testing.T) {
@@ -600,6 +627,7 @@ func TestSplitProjectConfig(t *testing.T) {
 		{"/home/u/proj/.coi/configs/extra.toml", "/home/u/proj", "configs/extra.toml", true},
 		{"/home/u/proj/.coi/profiles/dev/config.toml", "/home/u/proj", "profiles/dev/config.toml", true},
 		{"/evil3/.coi/profiles/.coi/config.toml", "/evil3", "profiles/.coi/config.toml", true},
+		{"/home/u/proj/.coi/profiles/foo/.coi/config.toml", "/home/u/proj/.coi/profiles/foo", "config.toml", true},
 		{"/home/u/.coi/proj/.coi/config.toml", "/home/u/.coi/proj", "config.toml", true},
 		{"/.coi/config.toml", "/", "config.toml", true},
 		{"/home/u/proj/config.toml", "", "", false},
