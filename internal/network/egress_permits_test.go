@@ -2,6 +2,8 @@ package network
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
@@ -187,6 +189,62 @@ func TestEgressPermits_LiveRulesAuthoritative(t *testing.T) {
 	}
 	if !p.Permits("tcp6", "192.168.1.20", 443) {
 		t.Error("tcp6 should be treated as tcp")
+	}
+}
+
+// ownAddressChain is a coi forward chain with the single restricted-mode reject
+// of the private range, for container 10.1.2.3.
+var ownAddressChain = chainJSON(
+	rule("coi-10.1.2.3", saddrMatch, daddr(`{"prefix": {"addr": "10.0.0.0", "len": 8}}`), rejectVerdct),
+)
+
+// Once the live rules have been read, the container's own address is permitted
+// on every port and protocol: traffic to it never leaves the container (a
+// Docker published port opened through the address `hostname -I` prints), and
+// the rules prove it is the address the host set the firewall up for. Other
+// private addresses keep the chain's verdict; before the first read, when the
+// listing fails, or when the chain holds no rules for this address, nothing is
+// permitted.
+func TestEgressPermits_OwnAddress(t *testing.T) {
+	chain := filepath.Join(t.TempDir(), "chain.json")
+	if err := os.WriteFile(chain, ownAddressChain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi forward") cat `+chain+` ;;`)
+
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	if p.Permits("tcp", "10.1.2.3", 3000) {
+		t.Error("before the first read, the own address must not be permitted")
+	}
+	p.Refresh()
+	for _, proto := range []string{"tcp", "udp", "tcp6"} {
+		for _, port := range []int{3000, 22, 8080} {
+			if !p.Permits(proto, "10.1.2.3", port) {
+				t.Errorf("%s to 10.1.2.3:%d: want permitted", proto, port)
+			}
+		}
+	}
+	for _, ip := range []string{"10.1.2.4", "10.1.2.30", "10.1.2.1"} {
+		if p.Permits("tcp", ip, 3000) {
+			t.Errorf("tcp to %s:3000: want the chain's reject", ip)
+		}
+	}
+
+	other := NewEgressPermits("10.1.2.4", nil, nil) // no rules for it in the chain
+	other.Refresh()
+	if other.Permits("tcp", "10.1.2.4", 3000) {
+		t.Error("an address with no rules in the chain must not be permitted")
+	}
+}
+
+// A failed rule listing keeps the own address flagged: only live rules prove
+// the address is the host's own.
+func TestEgressPermits_OwnAddressListingFails(t *testing.T) {
+	fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi forward") exit 1 ;;`)
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	if p.Permits("tcp", "10.1.2.3", 3000) {
+		t.Error("own address must not be permitted when the rules cannot be read")
 	}
 }
 
