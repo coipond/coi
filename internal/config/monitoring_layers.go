@@ -53,7 +53,7 @@ func (c *Config) mergeMonitoringLayers(p *ProfileConfig, reapply bool) {
 			}
 			mergeMonitoring(&c.Monitoring, &m)
 		}
-		if l.runtime != nil && !(reapply && p.networkFromConfig) {
+		if l.runtime != nil && (!reapply || !p.networkFromConfig) {
 			r := *l.runtime
 			if l.untrusted {
 				sanitizeRuntimeSection(&r, c.Limits.Runtime, src.refuseProfileSetting)

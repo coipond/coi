@@ -97,6 +97,11 @@ func TestApplyProfile_ProjectProfileRuntimeLimits(t *testing.T) {
 			env: true, user: runtimeUser, profile: runtimeWeak, refused: runtimeWeakRefusals,
 			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
 		},
+		"idle wait between the user's wait and its cap": {
+			user: runtimeUser, profile: "[limits.runtime]\nstop_idle_wait = \"1m\"\n",
+			refused: []string{"limits.runtime.stop_idle_wait=1m"},
+			check:   func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
+		},
 		// No max_duration is unlimited, so any limit is stricter; the other
 		// keys are judged against their defaults (true, 0 and 15m).
 		"weaker than the defaults": {
@@ -257,7 +262,8 @@ func TestReapplyProfileOverWorkspace_TrustedDefaultChildRuntimeLimits(t *testing
 	}
 }
 
-// ApplyProfile judges a copy: the stored profile still holds what the file said.
+// ApplyProfile judges a copy: the stored profile still holds what the file
+// said.
 func TestApplyProfile_DoesNotChangeStoredRuntimeLimits(t *testing.T) {
 	project, userCoi := monSetup(t)
 	writeMonConfig(t, userCoi, "config.toml", runtimeUser)
@@ -266,4 +272,20 @@ func TestApplyProfile_DoesNotChangeStoredRuntimeLimits(t *testing.T) {
 	if p := cfg.GetProfile("repo"); p == nil || p.Limits == nil || p.Limits.Runtime.MaxDuration != "999h" || p.Limits.Runtime.AutoStop == nil {
 		t.Errorf("stored profile changed: %+v", p)
 	}
+}
+
+// The built-in default profile brings back the config's own limits when it is
+// applied over changed ones.
+func TestApplyProfile_DefaultProfileRestoresRuntimeLimits(t *testing.T) {
+	_, userCoi := monSetup(t)
+	writeMonConfig(t, userCoi, "config.toml", runtimeUser)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Limits.Runtime = RuntimeLimits{MaxDuration: "30m"}
+	if err := cfg.ApplyProfile("default"); err != nil {
+		t.Fatal(err)
+	}
+	assertRuntime(t, cfg, "2h", true, "30s", "5m")
 }
