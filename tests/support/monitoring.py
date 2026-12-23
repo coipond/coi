@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -199,6 +199,29 @@ def remove_audit_logs(container_name, home=None):
     its day files."""
     for path in audit_log_files(container_name, home=home):
         path.unlink(missing_ok=True)
+
+
+def audit_entry_line(days_ago, title):
+    """One legacy audit-log record line dated `days_ago` days before now, with its
+    "timestamp" inside the 64-byte prefix coi clean scans to date a line."""
+    ts = (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f'{{"timestamp":"{ts}","title":"{title}"}}'
+
+
+# Audit-retention test inputs: entries older than a 30-day retention, and an mtime
+# past coi clean's 10-minute fresh window for a legacy log.
+AUDIT_AGED_DAYS = 40
+AUDIT_FRESH_WINDOW_PAST_SEC = 2 * 60 * 60
+
+
+def write_legacy_audit_log(path, lines, mtime_age_sec):
+    """Write `lines` to the legacy single-file audit log at path and set its mtime
+    `mtime_age_sec` in the past, so coi clean treats it as not freshly written."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(line + "\n" for line in lines))
+    old = time.time() - mtime_age_sec
+    os.utime(path, (old, old))
 
 
 def read_audit_records(log_paths):
@@ -393,6 +416,12 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
         last = now
 
 
+def is_high_filesystem_threat(event):
+    """A HIGH-severity filesystem threat, as the large file-read and
+    file-write detectors log it."""
+    return event.get("level") == "high" and event.get("category") == "filesystem"
+
+
 def no_startup_io_threat(container_name):
     """Whether the container reached the test's starting line clean: not
     Frozen and no HIGH filesystem threat logged yet. A test that measures an
@@ -401,11 +430,7 @@ def no_startup_io_threat(container_name):
     that threat instead of its own I/O."""
     if get_container_state(container_name) == "Frozen":
         return False
-    return not [
-        e
-        for e in get_threat_events(container_name)
-        if e.get("level") == "high" and e.get("category") == "filesystem"
-    ]
+    return not [e for e in get_threat_events(container_name) if is_high_filesystem_threat(e)]
 
 
 def wait_for_frozen(container_name, max_wait=45):
