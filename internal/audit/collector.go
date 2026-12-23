@@ -78,7 +78,8 @@ func (c *Collector) Run(ctx context.Context, r io.Reader) error {
 // the legacy one written by internal/monitor.AuditLog) and emits each entry
 // as an Event of type "audit". This is what `coi audit --file <path>` uses;
 // a whole container's log (all its files, in order) goes through
-// HostAuditDump. With follow, it returns nil once ctx is done.
+// HostAuditDump. With follow, a day file continues in the later day files of
+// its log, and it returns nil once ctx is done.
 func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, container string, out io.Writer) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -95,9 +96,9 @@ func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, con
 		// A dump prints a final record even when it has no trailing newline.
 		return c.flush()
 	}
-	// Tail mode: simple sleep-poll loop over the same fd. We don't pull
-	// in a heavy fsnotify dep just for this. A trailing partial line stays
-	// pending in c until the writer finishes it.
+	// Tail mode: simple sleep-poll loop. We don't pull in a heavy fsnotify
+	// dep just for this. A trailing partial line stays pending in c until the
+	// writer finishes it.
 	return tailFollow(ctx, c)
 }
 
