@@ -36,7 +36,9 @@ def test_mount_nonexistent_container(coi_binary, cleanup_containers):
 
         # === Phase 3: Verify failure ===
 
-        assert result.returncode != 0, "Mounting into nonexistent container should fail"
+        assert result.returncode == 4, (
+            "Mounting into nonexistent container should exit 4 (container not found)"
+        )
 
         combined_output = result.stdout + result.stderr
         has_error = (

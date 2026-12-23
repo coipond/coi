@@ -3,8 +3,8 @@ Test for coi container exec - propagates exit code from failed command.
 
 Tests that:
 1. Launch a container
-2. Execute a command that fails
-3. Verify exit code is propagated
+2. Execute commands that fail with codes 42, 1, 3 and 127
+3. Verify each exit code is propagated
 """
 
 import subprocess
@@ -21,9 +21,10 @@ def test_exec_failed_command(coi_binary, cleanup_containers, workspace_dir):
 
     Flow:
     1. Launch a container
-    2. Execute a command that will fail (exit 42)
-    3. Verify exit code is returned
-    4. Cleanup
+    2. Execute commands that fail with exit 42, exit 1, exit 3
+    3. Verify each exit code is returned
+    4. Execute a command that does not exist and verify exit 127
+    5. Cleanup
     """
     container_name = calculate_container_name(workspace_dir, 1)
 
@@ -40,20 +41,22 @@ def test_exec_failed_command(coi_binary, cleanup_containers, workspace_dir):
 
     time.sleep(3)
 
-    # === Phase 2: Execute failing command ===
+    # === Phase 2: Execute failing commands ===
 
-    result = subprocess.run(
-        [coi_binary, "container", "exec", container_name, "--", "sh", "-c", "exit 42"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    for code in (42, 1, 3):
+        result = subprocess.run(
+            [coi_binary, "container", "exec", container_name, "--", "sh", "-c", f"exit {code}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
 
-    # === Phase 3: Verify non-zero exit code ===
+        assert result.returncode == code, (
+            f"Command exiting {code} should make coi exit {code}, "
+            f"got {result.returncode}. stderr: {result.stderr}"
+        )
 
-    assert result.returncode != 0, "Failed command should return non-zero exit code"
-
-    # === Phase 4: Test command not found ===
+    # === Phase 3: Test command not found ===
 
     result = subprocess.run(
         [coi_binary, "container", "exec", container_name, "--", "nonexistent-command-12345"],
@@ -62,9 +65,11 @@ def test_exec_failed_command(coi_binary, cleanup_containers, workspace_dir):
         timeout=30,
     )
 
-    assert result.returncode != 0, "Non-existent command should return non-zero exit code"
+    assert result.returncode == 127, (
+        f"Non-existent command should exit 127, got {result.returncode}. stderr: {result.stderr}"
+    )
 
-    # === Phase 5: Cleanup ===
+    # === Phase 4: Cleanup ===
 
     subprocess.run(
         [coi_binary, "container", "delete", container_name, "--force"],

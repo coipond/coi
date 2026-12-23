@@ -272,7 +272,7 @@ func snapshotCreateCommand(cmd *cobra.Command, args []string) error {
 	// Check if snapshot already exists
 	exists, err := mgr.SnapshotExists(snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to check snapshot: %v", err)
+		return fmt.Errorf("failed to check snapshot: %w", err)
 	}
 	if exists {
 		return fmt.Errorf("snapshot '%s' already exists for container '%s'", snapshotName, containerName)
@@ -280,7 +280,7 @@ func snapshotCreateCommand(cmd *cobra.Command, args []string) error {
 
 	// Create snapshot
 	if err := mgr.CreateSnapshot(snapshotName, snapshotStateful); err != nil {
-		return fmt.Errorf("failed to create snapshot: %v", err)
+		return fmt.Errorf("failed to create snapshot: %w", err)
 	}
 
 	if snapshotStateful {
@@ -315,7 +315,7 @@ func snapshotListCommand(cmd *cobra.Command, args []string) error {
 	mgr := container.NewManager(containerName)
 	snapshots, err := mgr.ListSnapshots()
 	if err != nil {
-		return fmt.Errorf("failed to list snapshots: %v", err)
+		return fmt.Errorf("failed to list snapshots: %w", err)
 	}
 
 	if snapshotFormat == "json" {
@@ -329,7 +329,7 @@ func listAllSnapshots() error {
 	// Get all Coi containers
 	containers, err := container.ListContainers(session.ContainerPattern())
 	if err != nil {
-		return fmt.Errorf("failed to list containers: %v", err)
+		return fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	if len(containers) == 0 {
@@ -444,7 +444,7 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 	// Check if snapshot exists
 	exists, err := mgr.SnapshotExists(snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to check snapshot: %v", err)
+		return fmt.Errorf("failed to check snapshot: %w", err)
 	}
 	if !exists {
 		return fmt.Errorf("snapshot '%s' not found for container '%s'", snapshotName, containerName)
@@ -453,7 +453,7 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 	// Check if container is running
 	running, err := mgr.Running()
 	if err != nil {
-		return fmt.Errorf("failed to check container status: %v", err)
+		return fmt.Errorf("failed to check container status: %w", err)
 	}
 	if running {
 		return fmt.Errorf("container '%s' must be stopped before restore (use 'coi container stop %s')", containerName, containerName)
@@ -471,7 +471,7 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 
 	// Restore snapshot
 	if err := mgr.RestoreSnapshot(snapshotName, snapshotStateful); err != nil {
-		return fmt.Errorf("failed to restore snapshot: %v", err)
+		return fmt.Errorf("failed to restore snapshot: %w", err)
 	}
 	// The restored filesystem may carry a managed /etc/hosts block: put the
 	// block back to unknown state so the next setup reconciles it (see
@@ -500,7 +500,7 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 		// Delete all snapshots
 		snapshots, err := mgr.ListSnapshots()
 		if err != nil {
-			return fmt.Errorf("failed to list snapshots: %v", err)
+			return fmt.Errorf("failed to list snapshots: %w", err)
 		}
 
 		if len(snapshots) == 0 {
@@ -543,7 +543,7 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 	// Check if snapshot exists
 	exists, err := mgr.SnapshotExists(snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to check snapshot: %v", err)
+		return fmt.Errorf("failed to check snapshot: %w", err)
 	}
 	if !exists {
 		return fmt.Errorf("snapshot '%s' not found for container '%s'", snapshotName, containerName)
@@ -551,7 +551,7 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 
 	// Delete snapshot
 	if err := mgr.DeleteSnapshot(snapshotName); err != nil {
-		return fmt.Errorf("failed to delete snapshot: %v", err)
+		return fmt.Errorf("failed to delete snapshot: %w", err)
 	}
 
 	fmt.Fprintf(os.Stderr, "Deleted snapshot '%s' from container '%s'\n", snapshotName, containerName)

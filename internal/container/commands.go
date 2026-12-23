@@ -143,19 +143,44 @@ func incusExecInput(ctx context.Context, in io.Reader, args ...string) error {
 }
 
 // incusExecWithCause is IncusExec that also puts Incus's message in the
-// error, so a caller that reports the error says why the command failed.
+// error, so a caller that reports the error says why the command failed. A
+// recognized Incus failure additionally matches its sentinel with errors.Is.
 func incusExecWithCause(args ...string) error {
+	stderr, err := runIncusStreaming(args...)
+	if err == nil {
+		return nil
+	}
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return classifyKeepText(fmt.Errorf("%w: %s", err, msg), msg)
+	}
+	return classifyKeepText(err, stderr)
+}
+
+// incusExecClassified is IncusExec whose failure additionally matches a
+// sentinel with errors.Is, so the CLI can map a recognized Incus failure to
+// its exit code. Like IncusExec it streams stdout and stderr to the terminal
+// and returns the bare "exit status N" error, so what a caller prints does not
+// change.
+func incusExecClassified(args ...string) error {
+	stderr, err := runIncusStreaming(args...)
+	if err != nil {
+		return classifyKeepText(err, stderr)
+	}
+	return nil
+}
+
+// runIncusStreaming runs an incus command with stdout on the terminal and
+// stderr streamed to the terminal while a copy is captured for classification.
+// It returns the captured stderr and the command's error.
+func runIncusStreaming(args ...string) (string, error) {
 	cmd := execIncusCommand(buildIncusCommand(args...))
 	var stderr bytes.Buffer
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	if err := runIncus(cmd); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
+		return stderr.String(), err
 	}
-	return nil
+	return "", nil
 }
 
 // IncusExec executes an Incus command
@@ -431,11 +456,18 @@ func IncusExecStreamedContext(ctx context.Context, args ...string) error {
 	return nil
 }
 
-// IncusFilePushContext pushes a file into a container with context support
+// IncusFilePushContext pushes a file into a container with context support.
+// A failed push keeps its bare error text (incus's stderr is not printed and
+// not appended), but a recognized failure matches its sentinel with errors.Is.
 func IncusFilePushContext(ctx context.Context, source, destination string) error {
 	cmdArgs := buildIncusCommand("file", "push", source, destination)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
-	return runIncus(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := runIncus(cmd); err != nil {
+		return classifyKeepText(err, stderr.String())
+	}
+	return nil
 }
 
 // IncusFilePush pushes a file into a container
@@ -454,14 +486,20 @@ func IncusFilePushWithOwnerContext(ctx context.Context, source, destination stri
 }
 
 // incusFilePushWithOwnerInput is IncusFilePushWithOwnerContext with in as
-// the command's stdin, the content for source "-".
+// the command's stdin, the content for source "-". Like IncusFilePushContext
+// it classifies a failed push without changing the error text.
 func incusFilePushWithOwnerInput(ctx context.Context, in io.Reader, source, destination string, uid, gid int, mode string) error {
 	cmdArgs := buildIncusCommand("file", "push",
 		"--uid", fmt.Sprintf("%d", uid), "--gid", fmt.Sprintf("%d", gid), "--mode", mode,
 		source, destination)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
 	cmd.Stdin = in
-	return runIncus(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := runIncus(cmd); err != nil {
+		return classifyKeepText(err, stderr.String())
+	}
+	return nil
 }
 
 // IncusFilePushWithOwner pushes a file into a container with explicit
@@ -1237,7 +1275,7 @@ func ConfigureNetworkdIPv4Only(containerName string) error {
 
 // StopContainer stops a container
 func StopContainer(containerName string) error {
-	return IncusExec("stop", containerName, "--force")
+	return incusExecClassified("stop", containerName, "--force")
 }
 
 // StopContainerQuiet stops a container while CAPTURING the incus subprocess
@@ -1777,7 +1815,7 @@ func SnapshotCreate(containerName, snapshotName string, stateful bool) error {
 	if stateful {
 		args = append(args, "--stateful")
 	}
-	return IncusExec(args...)
+	return incusExecClassified(args...)
 }
 
 // SnapshotList lists snapshots for a container in JSON format
@@ -1791,10 +1829,10 @@ func SnapshotRestore(containerName, snapshotName string, stateful bool) error {
 	if stateful {
 		args = append(args, "--stateful")
 	}
-	return IncusExec(args...)
+	return incusExecClassified(args...)
 }
 
 // SnapshotDelete deletes a snapshot from a container
 func SnapshotDelete(containerName, snapshotName string) error {
-	return IncusExec("snapshot", "delete", containerName, snapshotName)
+	return incusExecClassified("snapshot", "delete", containerName, snapshotName)
 }

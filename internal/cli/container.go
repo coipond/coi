@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/coipond/coi/internal/container"
@@ -241,7 +242,7 @@ func isCoiContainerName(name string) bool {
 func stopUnisolated(name string, isolateErr error) error {
 	containerIP, _ := network.GetContainerIPFast(name)
 	if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
-		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %v", isolateErr, stopErr)
+		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %w", isolateErr, stopErr)
 	}
 	cleanupContainerFirewall(name, containerIP)
 	return fmt.Errorf("failed to apply network isolation, container stopped: %v", isolateErr)
@@ -273,7 +274,7 @@ var containerStopCmd = &cobra.Command{
 		}
 
 		if err := mgr.Stop(force); err != nil {
-			return fmt.Errorf("failed to stop container: %v", err)
+			return fmt.Errorf("failed to stop container: %w", err)
 		}
 
 		if coiContainer {
@@ -321,7 +322,7 @@ var containerDeleteCmd = &cobra.Command{
 		cleanupContainerFirewall(name, containerIP)
 
 		if err := mgr.Delete(force); err != nil {
-			return fmt.Errorf("failed to delete container: %v", err)
+			return fmt.Errorf("failed to delete container: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Container %s deleted\n", name)
@@ -414,7 +415,7 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					return &ExitCodeError{Code: captureExitCode(err)}
+					return &ExitCodeError{Code: incusFailureCode(containerName, captureExitCode(err))}
 				}
 				return nil
 			}
@@ -459,7 +460,17 @@ Examples:
 
 		err := mgr.ExecArgs(commandArgs, opts)
 		if err != nil {
-			return fmt.Errorf("command failed: %v", err)
+			code := 1
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+				code = exitErr.ExitCode()
+			}
+			// main prints an ExitCodeError's Message bare, so it carries the
+			// "Error: " prefix a plain error would have gotten.
+			return &ExitCodeError{
+				Code:    incusFailureCode(containerName, code),
+				Message: "Error: command failed: " + err.Error(),
+			}
 		}
 
 		return nil
@@ -545,7 +556,7 @@ Example:
 
 		mgr := container.NewManager(name)
 		if err := mgr.MountDisk(deviceName, source, path, shift, readonly); err != nil {
-			return fmt.Errorf("failed to mount disk: %v", err)
+			return fmt.Errorf("failed to mount disk: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Disk mounted: %s -> %s:%s\n", source, name, path)
@@ -590,7 +601,7 @@ Examples:
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to list containers: %v", err)
+			return fmt.Errorf("failed to list containers: %w", err)
 		}
 
 		fmt.Print(output)
@@ -623,12 +634,33 @@ var containerInfoCmd = &cobra.Command{
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to get container info: %v", err)
+			return fmt.Errorf("failed to get container info: %w", err)
 		}
 
 		fmt.Print(output)
 		return nil
 	},
+}
+
+// incusFailureCode maps a failed `incus exec` exit code to a process exit
+// code. Incus exits 1 for its own failures and otherwise passes the command's
+// code through, so only 1 is ambiguous: ask Incus whether the container is
+// listed. A failed check exits with its own code (3 when Incus is down), a
+// container that is not listed exits 4, and a listed one keeps 1: the
+// command's own exit. Never classify from the command's stderr: it carries the
+// command's own output, where "connection refused" can mean curl, not Incus.
+func incusFailureCode(name string, code int) int {
+	if code != 1 {
+		return code
+	}
+	listed, err := container.NewManager(name).Exists()
+	if err != nil {
+		return ExitCodeFor(err)
+	}
+	if !listed {
+		return ExitContainerNotFound
+	}
+	return code
 }
 
 // captureExitCode maps an ExecArgsCaptureStreams error to the reported exit
