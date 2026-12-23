@@ -110,6 +110,60 @@ func TestCollector_FirstPollWaitsForPermits(t *testing.T) {
 	}
 }
 
+// A connection to the container's own address never leaves the container, so
+// once the firewall rules are read it is not flagged as a private address or an
+// allowlist violation, in every enforcing mode. A suspicious port on it is
+// still flagged, other private addresses stay flagged, and before the first
+// read the own address is flagged too.
+func TestDaemonCollector_OwnAddress(t *testing.T) {
+	chain := forwardChain(privateDaddr + `, {"reject": null}`)
+	for _, tc := range []struct {
+		name    string
+		mode    config.NetworkMode
+		allowed []string
+	}{
+		{name: "restricted", mode: config.NetworkModeRestricted},
+		{name: "allowlist", mode: config.NetworkModeAllowlist, allowed: []string{"255.255.255.255/32"}},
+		{name: "no mode", allowed: []string{"255.255.255.255/32"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := slowNftSudo(t, chain)
+			permits := network.NewEgressPermits("10.47.0.5", nil, nil)
+			c := NewDaemonCollector(DaemonConfig{
+				NetworkMode:          tc.mode,
+				AllowedCIDRs:         tc.allowed,
+				PermittedDestination: permits.Permits,
+			})
+			if reason := checkWith(c, "10.47.0.5:3000", "tcp"); !strings.Contains(reason, "Private address") {
+				t.Fatalf("before the rules are read: got %q, want the own address flagged", reason)
+			}
+			release()
+			permits.Refresh()
+			for _, proto := range []string{"tcp", "udp", "tcp6"} {
+				if reason := checkWith(c, "10.47.0.5:3000", proto); reason != "" {
+					t.Errorf("%s to the own address: got %q, want not flagged", proto, reason)
+				}
+			}
+			for _, remote := range []string{"10.47.0.9:3000", "10.47.0.50:3000"} {
+				if reason := checkWith(c, remote, "tcp"); !strings.Contains(reason, "Private address") {
+					t.Errorf("%s: got %q, want the private address flagged", remote, reason)
+				}
+			}
+			for _, port := range []int{8080, 4444} {
+				if reason := checkWith(c, fmt.Sprintf("10.47.0.5:%d", port), "tcp"); !strings.Contains(reason, "Suspicious port") {
+					t.Errorf("own address port %d: got %q, want the suspicious port flagged", port, reason)
+				}
+			}
+		})
+	}
+
+	// No permit check (the container IP unknown): the own address is flagged.
+	c := NewDaemonCollector(DaemonConfig{NetworkMode: config.NetworkModeRestricted})
+	if reason := checkWith(c, "10.47.0.5:3000", "tcp"); !strings.Contains(reason, "Private address") {
+		t.Errorf("without a permit check: got %q, want the own address flagged", reason)
+	}
+}
+
 // A first rule read that never finishes holds the first poll back at most
 // permitsReadyTimeout; later polls do not wait.
 func TestCollector_AwaitPermitsTimeout(t *testing.T) {

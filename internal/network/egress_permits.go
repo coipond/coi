@@ -399,6 +399,9 @@ func localAccessFromRules(rules []egressRule) (on, ok bool) {
 // a destination the firewall deliberately accepts — a [[network.hosts]] LAN
 // service, a host added at runtime with `coi hosts add`, a pinned LAN resolver
 // on :53, or the LAN under allow_local_network_access — must not be reported.
+// The container's own address is permitted on every port once the rules have
+// been read: traffic to it stays inside the container, and the rules are what
+// prove it is the address the host set the firewall up for.
 //
 // The answer comes from the container's live nft rules (first match, protocol-
 // and port-aware, including the allowlist's port-scoped sets), so it tracks
@@ -460,7 +463,8 @@ func (p *EgressPermits) Refresh() {
 }
 
 // Permits reports whether the firewall accepts proto ("tcp"/"udp", any case;
-// "tcp6"/"udp6" too) traffic to ip:port.
+// "tcp6"/"udp6" too) traffic to ip:port, or ip is the container's own address,
+// which the firewall never sees.
 func (p *EgressPermits) Permits(proto, ipStr string, port int) bool {
 	ip := net.ParseIP(ipStr).To4()
 	if ip == nil {
@@ -471,6 +475,15 @@ func (p *EgressPermits) Permits(proto, ipStr string, port int) bool {
 	rules := p.rules
 	p.mu.RUnlock()
 	if rules != nil {
+		// A connection to the container's own address is DNATed on OUTPUT and
+		// never reaches the forward chain: a published Docker port opened
+		// through the address `hostname -I` prints stays in the container. The
+		// live rules prove containerIP is the address the host set the firewall
+		// up for; an address added to eth0 inside the container has no rules
+		// and keeps the chain's verdict.
+		if net.ParseIP(p.containerIP).Equal(ip) {
+			return true
+		}
 		return firstMatchPermits(rules, proto, ip, port)
 	}
 	return hostEntriesPermit(p.hosts, p.allowedPorts, proto, ip, port)
