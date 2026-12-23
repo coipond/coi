@@ -27,9 +27,10 @@ import (
 // There are no env-var config overrides: config-shaped settings live in
 // config files and profiles only.
 //
-// A project .coi (<cwd>/.coi) owned by neither the current user nor root is
-// skipped with one warning naming its path and owner: another user's config
-// must not load, e.g. from a shared directory such as /tmp.
+// A project .coi (<cwd>/.coi, or the .coi of a workspace named with -w or an
+// alias) owned by neither the current user nor root is skipped with one
+// warning naming its path and owner: another user's config must not load,
+// e.g. from a shared directory such as /tmp.
 //
 // Profile directories are scanned independently from config files.
 // See GetProfileParentDirs() for the full list of scanned locations.
@@ -92,16 +93,7 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if _, err := UserDir(); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
 	}
-	projectDir := projectCoiDir()
-	// No warning when $COI_CONFIG names a file inside the directory: the
-	// user pointed coi at that config, so the skip is no surprise.
-	if uid, foreign := foreignProjectDir(projectDir); foreign && !envConfigInDir(projectDir) {
-		// The Get* functions skip the directory silently: internal/health
-		// calls GetConfigPaths and must not warn, and load calls both, so
-		// printing in either would emit this line twice per load.
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
-			projectDir, describeUID(uid))
-	}
+	warnForeignProjectDir(projectCoiDir())
 
 	// Start with defaults
 	cfg := GetDefaultConfig()
@@ -193,6 +185,40 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// warnForeignProjectDir reports whether dir, a project .coi location, belongs
+// to another user, printing the skip warning naming its path and owner. No
+// warning when $COI_CONFIG names a file inside the directory: the user
+// pointed coi at that config, so the skip is no surprise.
+func warnForeignProjectDir(dir string) bool {
+	uid, foreign := foreignProjectDir(dir)
+	if !foreign {
+		return false
+	}
+	// The Get* functions skip the directory silently: internal/health
+	// calls GetConfigPaths and must not warn, and load calls both, so
+	// printing in either would emit this line twice per load.
+	if !envConfigInDir(dir) {
+		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+			dir, describeUID(uid))
+	}
+	return true
+}
+
+// sameDir reports whether two paths name the same directory, following
+// symlinks: a symlinked cwd and the registry's or -w path can be two
+// spellings of one directory, so string equality is not enough.
+func sameDir(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ia, ib)
+}
+
 // OverlayProjectConfig loads the project config from the given workspace directory
 // and merges it into cfg. This is used when launching via alias from a different
 // directory, so the resolved workspace's .coi/config.toml is applied.
@@ -201,10 +227,24 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 // untrusted (it may be supplied by a cloned repo or planted by an in-container
 // agent), so it is loaded with trusted=false and sanitized.
 //
+// A workspace .coi owned by neither the current user nor root is skipped with
+// the same warning as Load, except when it is the cwd's .coi: Load already
+// reported it.
+//
 // A missing file is not an error. Any other failure is a *ConfigError, like a
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
-	path := filepath.Join(workspaceDir, ".coi", "config.toml")
+	dir := filepath.Join(workspaceDir, ".coi")
+	if sameDir(dir, projectCoiDir()) {
+		// Load warned for the cwd's .coi already; skip silently here so
+		// the warning is printed once per run.
+		if _, foreign := foreignProjectDir(dir); foreign {
+			return nil
+		}
+	} else if warnForeignProjectDir(dir) {
+		return nil
+	}
+	path := filepath.Join(dir, "config.toml")
 	if err := loadConfigFileScoped(c, path, false); err != nil && !os.IsNotExist(err) {
 		return &ConfigError{Err: fmt.Errorf("failed to load project config from %s: %w", workspaceDir, err)}
 	}
@@ -744,8 +784,9 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
 //     loads its rule databases from them, so they are trusted-scope only.
 //
-// An unparsable max_duration is left in place: session setup refuses the
-// whole launch on it. A nil src.cfg compares against the zero values.
+// An unparsable duration is left in place, and no later untrusted value
+// replaces it: session setup refuses a launch that uses it. A nil src.cfg
+// compares against the zero values.
 func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	cur := MonitoringConfig{}
 	curRuntime := RuntimeLimits{}
@@ -759,49 +800,7 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	}
 	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
-	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
-		if want, err := limits.ParseDuration(d); err == nil {
-			if over, err2 := limits.ParseDuration(curRuntime.MaxDuration); err2 == nil && want > over {
-				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
-				fileCfg.Limits.Runtime.MaxDuration = ""
-			}
-		}
-	}
-
-	// The session limit only stops the container when auto_stop is on, and
-	// an unset auto_stop is true (see the run timeout monitor).
-	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
-		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
-		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
-		fileCfg.Limits.Runtime.AutoStop = nil
-	}
-	// stop_idle_wait delays the max_duration stop until the session was idle
-	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
-	// value on either holds the stop longer than the user's config allows.
-	// Unparsable durations are left in place: session setup refuses them.
-	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
-		if *v == "" {
-			return
-		}
-		want, err := time.ParseDuration(*v)
-		if err != nil {
-			return
-		}
-		over := def
-		if under != "" {
-			if d, err := time.ParseDuration(under); err == nil {
-				over = d
-			}
-		}
-		if want > over {
-			refuse(setting+"="+*v, why)
-			*v = ""
-		}
-	}
-	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
-		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
-	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
-		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
+	sanitizeRuntimeSection(&fileCfg.Limits.Runtime, curRuntime, refuse)
 
 	if fileCfg.Detection.GTFOBinsDir != "" {
 		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
@@ -811,6 +810,63 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
 		fileCfg.Detection.SigmaDir = ""
 	}
+}
+
+// sanitizeRuntimeSection drops from r, the [limits.runtime] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [limits.runtime] layer
+// of a project profile (mergeMonitoringLayers).
+func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(setting, why string)) {
+	const invalidInForce = "the value in force is not a valid duration"
+	if d := r.MaxDuration; d != "" && cur.MaxDuration != "" {
+		if want, err := limits.ParseDuration(d); err == nil {
+			over, err := limits.ParseDuration(cur.MaxDuration)
+			if err != nil {
+				refuse("limits.runtime.max_duration="+d, invalidInForce)
+				r.MaxDuration = ""
+			} else if want > over {
+				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
+				r.MaxDuration = ""
+			}
+		}
+	}
+
+	// The session limit only stops the container when auto_stop is on, and
+	// an unset auto_stop is true (see the run timeout monitor).
+	if p := r.AutoStop; p != nil && !*p &&
+		(cur.AutoStop == nil || *cur.AutoStop) {
+		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
+		r.AutoStop = nil
+	}
+	// stop_idle_wait delays the max_duration stop until the session was idle
+	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
+	// value on either holds the stop longer than the user's config allows.
+	// least is the shortest value StopIdleWaits accepts.
+	dropLongerWait := func(setting string, v *string, under string, def, least time.Duration, why string) {
+		if *v == "" {
+			return
+		}
+		want, err := time.ParseDuration(*v)
+		if err != nil {
+			return
+		}
+		over := def
+		if under != "" {
+			over, err = time.ParseDuration(under)
+		}
+		if err != nil || over < least {
+			refuse(setting+"="+*v, invalidInForce)
+			*v = ""
+		} else if want > over {
+			refuse(setting+"="+*v, why)
+			*v = ""
+		}
+	}
+	dropLongerWait("limits.runtime.stop_idle_wait", &r.StopIdleWait,
+		cur.StopIdleWait, 0, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
+		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, 1, "it would hold the session-limit stop longer")
 }
 
 // oneLinerRank orders the reverse_shell_one_liners modes: "off" flags
