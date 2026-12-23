@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coipond/coi/internal/auditfile"
@@ -305,5 +306,227 @@ func TestHostAuditTail_FollowStopsOnCancel(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"threat-1"`) {
 		t.Errorf("the existing record should be printed before the stop, got %q", out.String())
+	}
+}
+
+// appendAudit appends text to the audit file at path, creating it if needed.
+func appendAudit(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// followDays runs step inside a synctest bubble, whose fake clock starts at
+// 2000-01-01 00:00 UTC, with a follower on dir/file started ten seconds
+// before the end of that month's given day. The callback given to step
+// advances the clock and fails unless the whole output so far is want. The
+// follower must stop without an error on cancel, whatever state step leaves
+// it in.
+func followDays(t *testing.T, dir, file string, day int, step func(after func(d time.Duration, want ...string))) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Duration(day)*24*time.Hour - 10*time.Second)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var mu sync.Mutex
+		var out bytes.Buffer
+		w := writerFunc(func(p []byte) (int, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return out.Write(p)
+		})
+		done := make(chan error, 1)
+		go func() { done <- HostAuditTail(ctx, filepath.Join(dir, file), true, "", "", w) }()
+
+		step(func(d time.Duration, want ...string) {
+			t.Helper()
+			time.Sleep(d)
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if got := strings.Fields(out.String()); strings.Join(got, " ") != strings.Join(want, " ") {
+				t.Fatalf("at %s the follower had printed %q, want %q", time.Now().UTC().Format(time.DateTime), got, want)
+			}
+		})
+
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("HostAuditTail after cancel: %v", err)
+			}
+		default:
+			t.Error("HostAuditTail did not return after the context was cancelled")
+		}
+	})
+}
+
+// A followed day file continues in the next day's file of the same log once
+// that file exists, and each record is printed once.
+func TestHostAuditTail_FollowContinuesInNextDay(t *testing.T) {
+	for _, log := range []string{"c", "c-nft"} {
+		t.Run(log, func(t *testing.T) {
+			dir := t.TempDir()
+			day1 := filepath.Join(dir, log+".2000-01-01.jsonl")
+			day2 := filepath.Join(dir, log+".2000-01-02.jsonl")
+			appendAudit(t, day1, `{"id":"d1-1"}`+"\n")
+			for _, other := range []string{"c.jsonl", "other.2000-01-02.jsonl", "c-nft-x.2000-01-02.jsonl"} {
+				appendAudit(t, filepath.Join(dir, other), `{"id":"OTHER"}`+"\n")
+			}
+			followDays(t, dir, filepath.Base(day1), 1, func(after func(time.Duration, ...string)) {
+				after(0, `{"id":"d1-1"}`)
+				appendAudit(t, day1, `{"id":"d1-2"}`+"\n")
+				after(5*time.Second, `{"id":"d1-1"}`, `{"id":"d1-2"}`)
+				// Midnight passes and no record is written for an hour.
+				after(time.Hour, `{"id":"d1-1"}`, `{"id":"d1-2"}`)
+				appendAudit(t, day2, `{"id":"d2-1"}`+"\n")
+				after(2*time.Second, `{"id":"d1-1"}`, `{"id":"d1-2"}`, `{"id":"d2-1"}`)
+				appendAudit(t, day2, `{"id":"d2-2"}`+"\n")
+				after(time.Minute, `{"id":"d1-1"}`, `{"id":"d1-2"}`, `{"id":"d2-1"}`, `{"id":"d2-2"}`)
+			})
+		})
+	}
+}
+
+// A day without records has no file: the follow goes on to the next day that
+// has one, also when retention deleted the followed file in the meantime.
+func TestHostAuditTail_FollowSkipsDayWithoutFile(t *testing.T) {
+	dir := t.TempDir()
+	day1 := filepath.Join(dir, "c.2000-01-01.jsonl")
+	appendAudit(t, day1, `{"id":"d1"}`+"\n")
+	followDays(t, dir, filepath.Base(day1), 2, func(after func(time.Duration, ...string)) {
+		after(5*time.Second, `{"id":"d1"}`)
+		if err := os.Remove(day1); err != nil {
+			t.Fatal(err)
+		}
+		after(time.Minute, `{"id":"d1"}`)
+		appendAudit(t, filepath.Join(dir, "c.2000-01-03.jsonl"), `{"id":"d3"}`+"\n")
+		after(2*time.Second, `{"id":"d1"}`, `{"id":"d3"}`)
+	})
+}
+
+// Records that land in the old day's file after the next file exists are
+// printed, also one whose first half was read before the change.
+func TestHostAuditTail_FollowPrintsLateRecordsOfOldDay(t *testing.T) {
+	dir := t.TempDir()
+	day1 := filepath.Join(dir, "c.2000-01-01.jsonl")
+	appendAudit(t, day1, `{"id":"d1-1"}`+"\n"+`{"id":"d1`)
+	followDays(t, dir, filepath.Base(day1), 1, func(after func(time.Duration, ...string)) {
+		after(5*time.Second, `{"id":"d1-1"}`)
+		appendAudit(t, filepath.Join(dir, "c.2000-01-02.jsonl"), `{"id":"d2-1"}`+"\n")
+		after(time.Minute, `{"id":"d1-1"}`, `{"id":"d2-1"}`)
+		appendAudit(t, day1, `-2"}`+"\n"+`{"id":"d1-3"}`+"\n")
+		after(2*time.Second, `{"id":"d1-1"}`, `{"id":"d2-1"}`, `{"id":"d1-2"}`, `{"id":"d1-3"}`)
+	})
+}
+
+// Following an older day's file prints every later day up to today, oldest
+// first, then goes on with today's file. A final record without a newline is
+// printed when its file is left for good. A file dated after today waits for
+// its day.
+func TestHostAuditTail_FollowOlderDayCatchesUp(t *testing.T) {
+	dir := t.TempDir()
+	appendAudit(t, filepath.Join(dir, "c.1999-12-29.jsonl"), `{"id":"a"}`)
+	appendAudit(t, filepath.Join(dir, "c.1999-12-31.jsonl"), `{"id":"b"}`+"\n")
+	today := filepath.Join(dir, "c.2000-01-01.jsonl")
+	appendAudit(t, today, `{"id":"c"}`+"\n")
+	appendAudit(t, filepath.Join(dir, "c.2000-01-02.jsonl"), `{"id":"e"}`+"\n")
+	followDays(t, dir, "c.1999-12-29.jsonl", 1, func(after func(time.Duration, ...string)) {
+		after(0, `{"id":"b"}`, `{"id":"a"}`, `{"id":"c"}`)
+		appendAudit(t, today, `{"id":"d"}`+"\n")
+		after(5*time.Second, `{"id":"b"}`, `{"id":"a"}`, `{"id":"c"}`, `{"id":"d"}`)
+		after(10*time.Second, `{"id":"b"}`, `{"id":"a"}`, `{"id":"c"}`, `{"id":"d"}`, `{"id":"e"}`)
+	})
+}
+
+// A stop while the follow catches up over older days ends it before the next
+// file.
+func TestHostAuditTail_FollowStopsDuringCatchUp(t *testing.T) {
+	dir := t.TempDir()
+	appendAudit(t, filepath.Join(dir, "c.2000-01-01.jsonl"), `{"id":"d1"}`+"\n")
+	appendAudit(t, filepath.Join(dir, "c.2000-01-02.jsonl"), `{"id":"d2"}`+"\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	var out bytes.Buffer
+	w := writerFunc(func(p []byte) (int, error) {
+		cancel()
+		return out.Write(p)
+	})
+	if err := HostAuditTail(ctx, filepath.Join(dir, "c.2000-01-01.jsonl"), true, "", "", w); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out.String()); got != `{"id":"d1"}` {
+		t.Errorf("printed %q after the stop, want only the first day", got)
+	}
+}
+
+// A followed file that is not a day file is followed alone across midnight:
+// a recording, and the legacy single-file log.
+func TestHostAuditTail_FollowOtherFileIgnoresDayFiles(t *testing.T) {
+	for _, name := range []string{"session.jsonl", "c.jsonl", "c.2000-01-01.log"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, name)
+			appendAudit(t, path, `{"id":"1"}`+"\n")
+			for _, day := range []string{"session.2000-01-02.jsonl", "c.2000-01-02.jsonl"} {
+				appendAudit(t, filepath.Join(dir, day), `{"id":"OTHER"}`+"\n")
+			}
+			followDays(t, dir, name, 1, func(after func(time.Duration, ...string)) {
+				after(time.Minute, `{"id":"1"}`)
+				appendAudit(t, path, `{"id":"2"}`+"\n")
+				after(2*time.Second, `{"id":"1"}`, `{"id":"2"}`)
+			})
+		})
+	}
+}
+
+// Agent events of the next day's file are stamped like those of the first.
+func TestHostAuditTail_FollowStampsNextDayEvents(t *testing.T) {
+	dir := t.TempDir()
+	event := `{"ts":"2000-01-01T00:00:00Z","type":"exec","comm":"ls"}` + "\n"
+	appendAudit(t, filepath.Join(dir, "c.2000-01-01.jsonl"), event)
+	appendAudit(t, filepath.Join(dir, "c.2000-01-02.jsonl"), event)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	w := writerFunc(func(p []byte) (int, error) {
+		defer func() {
+			if strings.Count(out.String(), "\n") == 2 {
+				cancel()
+			}
+		}()
+		return out.Write(p)
+	})
+	if err := HostAuditTail(ctx, filepath.Join(dir, "c.2000-01-01.jsonl"), true, "sess", "cont", w); err != nil {
+		t.Fatal(err)
+	}
+	for _, stamp := range []string{`"sessionId":"sess"`, `"container":"cont"`} {
+		if n := strings.Count(out.String(), stamp); n != 2 {
+			t.Errorf("%s is on %d of 2 events: %s", stamp, n, out.String())
+		}
+	}
+}
+
+// A next day's file that exists but cannot be opened ends the follow with an
+// error instead of skipping its records.
+func TestHostAuditTail_FollowReportsUnreadableNextDay(t *testing.T) {
+	dir := t.TempDir()
+	appendAudit(t, filepath.Join(dir, "c.2000-01-01.jsonl"), `{"id":"d1"}`+"\n")
+	loop := filepath.Join(dir, "c.2000-01-02.jsonl")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	err := HostAuditTail(ctx, filepath.Join(dir, "c.2000-01-01.jsonl"), true, "", "", &out)
+	if err == nil || !strings.Contains(err.Error(), loop) {
+		t.Errorf("err = %v, want the open failure of %s", err, loop)
 	}
 }
