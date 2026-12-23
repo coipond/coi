@@ -416,6 +416,12 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
         last = now
 
 
+def is_high_filesystem_threat(event):
+    """A HIGH-severity filesystem threat, as the large file-read and
+    file-write detectors log it."""
+    return event.get("level") == "high" and event.get("category") == "filesystem"
+
+
 def no_startup_io_threat(container_name):
     """Whether the container reached the test's starting line clean: not
     Frozen and no HIGH filesystem threat logged yet. A test that measures an
@@ -424,11 +430,7 @@ def no_startup_io_threat(container_name):
     that threat instead of its own I/O."""
     if get_container_state(container_name) == "Frozen":
         return False
-    return not [
-        e
-        for e in get_threat_events(container_name)
-        if e.get("level") == "high" and e.get("category") == "filesystem"
-    ]
+    return not [e for e in get_threat_events(container_name) if is_high_filesystem_threat(e)]
 
 
 def wait_for_frozen(container_name, max_wait=45):
