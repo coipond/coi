@@ -10,10 +10,12 @@ type UntrustedRefusal struct {
 
 // untrustedSource is an untrusted config file being sanitized: its path and
 // the loaded Config that keeps what it refuses, as markUntrusted* keep the
-// source on what they tag. A nil cfg keeps nothing.
+// source on what they tag. A nil cfg keeps nothing. quiet makes
+// refuseProfileSetting neither record nor warn.
 type untrustedSource struct {
-	path string
-	cfg  *Config
+	path  string
+	cfg   *Config
+	quiet bool
 }
 
 // refuse records that setting from the source was refused for reason.
