@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"testing"
@@ -57,13 +58,17 @@ func assertRuntime(t *testing.T, cfg *Config, maxDuration string, autoStop bool,
 }
 
 // assertRefusals checks that the settings refused are exactly want, all from
-// source, and that stderr warned about each once, naming source.
+// source and none because the value in force is invalid, and that stderr warned
+// about each once, naming source.
 func assertRefusals(t *testing.T, cfg *Config, stderr, source string, want []string) {
 	t.Helper()
 	var got []string
 	for _, r := range cfg.UntrustedRefusals() {
 		if r.Source != source {
 			t.Errorf("refusal from %s, want only %s: %+v", r.Source, source, r)
+		}
+		if strings.Contains(r.Reason, "not a valid duration") {
+			t.Errorf("a valid value in force reported as invalid: %+v", r)
 		}
 		got = append(got, r.Setting)
 	}
@@ -290,20 +295,23 @@ func TestApplyProfile_DefaultProfileRestoresRuntimeLimits(t *testing.T) {
 	assertRuntime(t, cfg, "2h", true, "30s", "5m")
 }
 
-// An invalid value fails the launch. A later weaker value from the project
-// must not replace it, or two layers together would lift the user's limit.
+// An invalid value fails the launch. A later value from the project must not
+// replace it, or two layers together would lift the user's limit.
 func TestRuntimeLimits_ProjectCannotReplaceInvalidValue(t *testing.T) {
 	section := func(kv string) string { return "[limits.runtime]\n" + kv + "\n" }
 	maxDuration := func(cfg *Config) string { return cfg.Limits.Runtime.MaxDuration }
 	idleWait := func(cfg *Config) string { return cfg.Limits.Runtime.StopIdleWait }
 	idleMaxWait := func(cfg *Config) string { return cfg.Limits.Runtime.StopIdleMaxWait }
 	tests := map[string]struct {
+		user    string // the user's config ("" = runtimeUser)
 		config  string // the project's .coi/config.toml
 		parent  string // the project profile "parent" ("" = none)
 		child   string // the project profile "repo"
 		overlay string // a -w workspace's .coi/config.toml
 		get     func(*Config) string
 		want    string
+		// reason is why the profile's value was refused ("" = invalid in force).
+		reason string
 	}{
 		"zero max_duration in the parent": {
 			parent: section(`max_duration = "0"`), child: "inherits = \"parent\"\n" + section(`max_duration = "999h"`), get: maxDuration, want: "0",
@@ -319,9 +327,25 @@ func TestRuntimeLimits_ProjectCannotReplaceInvalidValue(t *testing.T) {
 		},
 		"workspace config, then re-apply": {
 			child: section(`max_duration = "999h"`), overlay: section(`max_duration = "0"`), get: maxDuration, want: "0",
+			reason: "it would lengthen the session limit", // from ApplyProfile
 		},
 		"stop_idle_wait": {
 			parent: section(`stop_idle_wait = "x"`), child: "inherits = \"parent\"\n" + section(`stop_idle_wait = "998h"`), get: idleWait, want: "x",
+		},
+		"stop_idle_wait off": {
+			parent: section(`stop_idle_wait = "x"`), child: "inherits = \"parent\"\n" + section(`stop_idle_wait = "0"`), get: idleWait, want: "x",
+		},
+		"negative stop_idle_wait": {
+			parent: section(`stop_idle_wait = "-5s"`), child: "inherits = \"parent\"\n" + section(`stop_idle_wait = "0"`), get: idleWait, want: "-5s",
+		},
+		"zero stop_idle_max_wait": {
+			parent: section(`stop_idle_max_wait = "0"`), child: "inherits = \"parent\"\n" + section(`stop_idle_max_wait = "1m"`), get: idleMaxWait, want: "0",
+		},
+		"typo in the user's max_duration": {
+			user: section(`max_duration = "x"`), child: section(`max_duration = "1h"`), get: maxDuration, want: "x",
+		},
+		"typo in the user's stop_idle_max_wait": {
+			user: section(`stop_idle_max_wait = "x"`), child: section(`stop_idle_max_wait = "1m"`), get: idleMaxWait, want: "x",
 		},
 		"stop_idle_max_wait": {
 			parent: section(`stop_idle_max_wait = "x"`), child: "inherits = \"parent\"\n" + section(`stop_idle_max_wait = "15m"`), get: idleMaxWait, want: "x",
@@ -331,7 +355,7 @@ func TestRuntimeLimits_ProjectCannotReplaceInvalidValue(t *testing.T) {
 		for lname, load := range monLoaders {
 			t.Run(name+"/"+lname, func(t *testing.T) {
 				project, userCoi := monSetup(t)
-				writeMonConfig(t, userCoi, "config.toml", runtimeUser)
+				writeMonConfig(t, userCoi, "config.toml", cmp.Or(tt.user, runtimeUser))
 				writeMonConfig(t, project, ".coi/config.toml", tt.config)
 				if tt.parent != "" {
 					writeMonConfig(t, project, ".coi/profiles/parent/config.toml", tt.parent)
@@ -350,8 +374,12 @@ func TestRuntimeLimits_ProjectCannotReplaceInvalidValue(t *testing.T) {
 				if got := tt.get(cfg); got != tt.want {
 					t.Errorf("value in force = %q, want the invalid %q", got, tt.want)
 				}
-				if n := strings.Count(stderr, "ignoring 'limits.runtime."); n != 1 {
-					t.Errorf("%d warnings, want 1:\n%s", n, stderr)
+				reason := cmp.Or(tt.reason, "the value in force is not a valid duration")
+				if strings.Count(stderr, "ignoring 'limits.runtime.") != 1 || !strings.Contains(stderr, "; "+reason+". ") {
+					t.Errorf("want one warning with reason %q:\n%s", reason, stderr)
+				}
+				if refusals := cfg.UntrustedRefusals(); len(refusals) != 1 || refusals[0].Reason != reason {
+					t.Errorf("refusals = %+v, want one with reason %q", refusals, reason)
 				}
 			})
 		}
@@ -366,5 +394,25 @@ func TestRuntimeLimits_TrustedProfileReplacesInvalidValue(t *testing.T) {
 	cfg, _ := loadAndApply(t, LoadOnDemand, "mine")
 	if got := cfg.Limits.Runtime.MaxDuration; got != "3h" {
 		t.Errorf("max_duration = %q, want the trusted profile's 3h", got)
+	}
+}
+
+// A project config's value over the user's invalid one gets the same reason.
+func TestRuntimeLimits_ProjectConfigOverInvalidUserValue(t *testing.T) {
+	project, userCoi := monSetup(t)
+	writeMonConfig(t, userCoi, "config.toml", "[limits.runtime]\nmax_duration = \"x\"\n")
+	writeMonConfig(t, project, ".coi/config.toml", "[limits.runtime]\nmax_duration = \"1h\"\n")
+	var cfg *Config
+	stderr := captureStderr(t, func() {
+		var err error
+		if cfg, err = Load(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := cfg.Limits.Runtime.MaxDuration; got != "x" {
+		t.Errorf("max_duration = %q, want the user's invalid x", got)
+	}
+	if !strings.Contains(stderr, "; the value in force is not a valid duration. ") {
+		t.Errorf("no warning with the reason:\n%s", stderr)
 	}
 }

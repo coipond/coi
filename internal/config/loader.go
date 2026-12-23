@@ -818,9 +818,14 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 // the rules). It serves both a project config and each [limits.runtime] layer
 // of a project profile (mergeMonitoringLayers).
 func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(setting, why string)) {
+	const invalidInForce = "the value in force is not a valid duration"
 	if d := r.MaxDuration; d != "" && cur.MaxDuration != "" {
 		if want, err := limits.ParseDuration(d); err == nil {
-			if over, err := limits.ParseDuration(cur.MaxDuration); err != nil || want > over {
+			over, err := limits.ParseDuration(cur.MaxDuration)
+			if err != nil {
+				refuse("limits.runtime.max_duration="+d, invalidInForce)
+				r.MaxDuration = ""
+			} else if want > over {
 				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
 				r.MaxDuration = ""
 			}
@@ -837,7 +842,8 @@ func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(set
 	// stop_idle_wait delays the max_duration stop until the session was idle
 	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
 	// value on either holds the stop longer than the user's config allows.
-	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
+	// least is the shortest value StopIdleWaits accepts.
+	dropLongerWait := func(setting string, v *string, under string, def, least time.Duration, why string) {
 		if *v == "" {
 			return
 		}
@@ -849,15 +855,18 @@ func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(set
 		if under != "" {
 			over, err = time.ParseDuration(under)
 		}
-		if err != nil || want > over {
+		if err != nil || over < least {
+			refuse(setting+"="+*v, invalidInForce)
+			*v = ""
+		} else if want > over {
 			refuse(setting+"="+*v, why)
 			*v = ""
 		}
 	}
 	dropLongerWait("limits.runtime.stop_idle_wait", &r.StopIdleWait,
-		cur.StopIdleWait, 0, "it would delay the session-limit stop")
+		cur.StopIdleWait, 0, 0, "it would delay the session-limit stop")
 	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
-		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
+		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, 1, "it would hold the session-limit stop longer")
 }
 
 // oneLinerRank orders the reverse_shell_one_liners modes: "off" flags
