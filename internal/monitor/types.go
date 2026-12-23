@@ -337,6 +337,5 @@ type DaemonConfig struct {
 }
 
 // PermittedDestinationFunc reports whether the firewall accepts proto ("tcp" /
-// "udp") traffic from the container to ip:port, or ip is the container's own
-// address, which the firewall never sees.
+// "udp") traffic from the container to ip:port.
 type PermittedDestinationFunc func(proto, ip string, port int) bool

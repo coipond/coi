@@ -400,8 +400,7 @@ func localAccessFromRules(rules []egressRule) (on, ok bool) {
 // service, a host added at runtime with `coi hosts add`, a pinned LAN resolver
 // on :53, or the LAN under allow_local_network_access — must not be reported.
 // The container's own address is permitted on every port once the rules have
-// been read: traffic to it stays inside the container, and the rules are what
-// prove it is the address the host set the firewall up for.
+// been read: traffic to it stays inside the container.
 //
 // The answer comes from the container's live nft rules (first match, protocol-
 // and port-aware, including the allowlist's port-scoped sets), so it tracks
@@ -464,7 +463,7 @@ func (p *EgressPermits) Refresh() {
 
 // Permits reports whether the firewall accepts proto ("tcp"/"udp", any case;
 // "tcp6"/"udp6" too) traffic to ip:port, or ip is the container's own address,
-// which the firewall never sees.
+// which never crosses the forward chain.
 func (p *EgressPermits) Permits(proto, ipStr string, port int) bool {
 	ip := net.ParseIP(ipStr).To4()
 	if ip == nil {
@@ -475,12 +474,14 @@ func (p *EgressPermits) Permits(proto, ipStr string, port int) bool {
 	rules := p.rules
 	p.mu.RUnlock()
 	if rules != nil {
-		// A connection to the container's own address is DNATed on OUTPUT and
-		// never reaches the forward chain: a published Docker port opened
-		// through the address `hostname -I` prints stays in the container. The
-		// live rules prove containerIP is the address the host set the firewall
-		// up for; an address added to eth0 inside the container has no rules
-		// and keeps the chain's verdict.
+		// The forward chain never sees a connection to the container's own
+		// address: a published Docker port is DNATed on OUTPUT, any other
+		// own-address connection is delivered over the kernel's local route.
+		// The live rules prove containerIP is the address the host set the
+		// firewall up for. An address added to eth0 inside the container is
+		// delivered the same way, even when it is another container's address
+		// that has rules of its own here: the connection stays in this
+		// namespace and port isolation keeps the sibling's real traffic blocked.
 		if net.ParseIP(p.containerIP).Equal(ip) {
 			return true
 		}

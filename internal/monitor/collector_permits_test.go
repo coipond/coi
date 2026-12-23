@@ -164,6 +164,41 @@ func TestDaemonCollector_OwnAddress(t *testing.T) {
 	}
 }
 
+// A suspicious port on the container's own address rates as a connection the
+// firewall accepts: the firewall does not reject it, so over udp it rates HIGH,
+// as over tcp, not the WARNING a firewall-rejected udp socket gets. Pinned
+// pending the call on exempting the own address from the suspicious-port check
+// the way loopback and docker0 are exempt.
+func TestDaemonCollector_OwnAddressSuspiciousPortLevel(t *testing.T) {
+	chain := forwardChain(privateDaddr + `, {"reject": null}`)
+	release := slowNftSudo(t, chain)
+	permits := network.NewEgressPermits("10.47.0.5", nil, nil)
+	c := NewDaemonCollector(DaemonConfig{
+		NetworkMode:          config.NetworkModeRestricted,
+		PermittedDestination: permits.Permits,
+	})
+	release()
+	permits.Refresh()
+
+	d := NewDetector(0, 0)
+	for _, proto := range []string{"tcp", "udp"} {
+		conn := Connection{Protocol: proto, LocalAddr: "10.47.0.5:41000", RemoteAddr: "10.47.0.5:8080", State: "ESTABLISHED"}
+		conn.SuspectReason = checkSuspicious(conn, config.NetworkModeRestricted, nil, c.permitted, c.portPermitted, c.gateway)
+		if !strings.Contains(conn.SuspectReason, "Suspicious port") {
+			t.Fatalf("%s: got %q, want the suspicious port flagged", proto, conn.SuspectReason)
+		}
+		conn.Suspicious = true
+		conn.FirewallRejected = firewallRejects(conn, c.permitted)
+		threats := d.Analyze(MonitorSnapshot{Timestamp: time.Now(), Network: NetworkStats{Connections: []Connection{conn}}})
+		if len(threats) != 1 {
+			t.Fatalf("%s: got %d threats, want 1", proto, len(threats))
+		}
+		if threats[0].Level != ThreatLevelHigh {
+			t.Errorf("%s to the own address on port 8080: got %s, want %s", proto, threats[0].Level, ThreatLevelHigh)
+		}
+	}
+}
+
 // A first rule read that never finishes holds the first poll back at most
 // permitsReadyTimeout; later polls do not wait.
 func TestCollector_AwaitPermitsTimeout(t *testing.T) {
