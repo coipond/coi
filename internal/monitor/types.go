@@ -199,6 +199,13 @@ type FilesystemStats struct {
 	// diskSpaceErr is set on the poll where disk space collection starts
 	// failing; the collector reports it as a snapshot error.
 	diskSpaceErr error
+	// ioErr is set on the poll where I/O collection starts failing; the
+	// collector reports it as a snapshot error. A later poll of the same
+	// failure shows the I/O as missed (Available false) without a new error.
+	ioErr error
+	// intervals is the number of poll intervals the read and write deltas
+	// cover: more than 1 after a missed I/O sample.
+	intervals int
 	// baseline marks the monitor's first sample, which only stores the I/O
 	// counters; the detector opens its start-up window on it.
 	baseline bool

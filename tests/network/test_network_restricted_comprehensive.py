@@ -16,7 +16,7 @@ def test_restricted_allows_public_internet(coi_binary, workspace_dir, cleanup_co
     """
     Test that RESTRICTED mode allows access to public internet.
 
-    Verifies that containers can reach public websites and APIs.
+    Verifies that containers can reach public websites and HTTPS endpoints.
     """
     # Create temporary config with RESTRICTED mode
     with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
@@ -81,7 +81,7 @@ mode = "restricted"
             f"Unexpected response from example.com: {result.stderr}"
         )
 
-        # Test: curl api.github.com (HTTPS)
+        # Test: curl registry.npmjs.org (HTTPS)
         result = subprocess.run(
             [
                 coi_binary,
@@ -94,15 +94,15 @@ mode = "restricted"
                 "-s",
                 "-m",
                 "10",
-                "https://api.github.com",
+                "https://registry.npmjs.org",
             ],
             capture_output=True,
             text=True,
             timeout=15,
         )
 
-        assert result.returncode == 0, f"Failed to reach api.github.com: {result.stderr}"
-        assert "HTTP" in result.stderr, f"No HTTP response from api.github.com: {result.stderr}"
+        assert result.returncode == 0, f"Failed to reach registry.npmjs.org: {result.stderr}"
+        assert "HTTP" in result.stderr, f"No HTTP response from registry.npmjs.org: {result.stderr}"
 
     finally:
         os.unlink(config_file)

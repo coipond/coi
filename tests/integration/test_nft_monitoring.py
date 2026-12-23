@@ -26,6 +26,7 @@ import pytest
 from support.helpers import container_ipv4, container_prefix
 from support.monitoring import (
     coi_session_logs,
+    get_container_state,
     get_nft_threat_events,
     get_threat_events,
     hold_connect,
@@ -50,22 +51,6 @@ def wait_for_container_ip(container_name, timeout=30):
             return ip
         time.sleep(1)
     return None
-
-
-def get_container_state(name):
-    """Get container state."""
-    result = subprocess.run(
-        ["incus", "list", name, "--format=json"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        return "Unknown"
-    containers = json.loads(result.stdout)
-    # `incus list <name>` matches by prefix; pick the exact name.
-    match = [c for c in containers if c.get("name") == name]
-    return match[0].get("status", "Unknown") if match else "Unknown"
 
 
 def cleanup_container(name, coi_binary, env=None):

@@ -15,6 +15,7 @@ import (
 	"github.com/coipond/coi/internal/cleanup"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
@@ -67,6 +68,11 @@ temp files left by a killed prune are swept. A log whose monitor daemon
 or session supervisor is still running (its lock is held) is skipped, also
 for containers outside this project, and so is the log of any listed
 container that is not stopped. --dry-run only counts what would go.
+
+The default step also removes stale lock files in ~/.coi/locks: launch and
+cleanup locks of containers that no longer exist in any Incus project. A
+lock held by a launch or cleanup in progress is kept. --dry-run only counts
+what would go.
 
 Set [clean] stopped_older_than in the config or a profile (e.g. "7d", "36h")
 to keep recently used stopped containers: coi clean then deletes only stopped
@@ -160,9 +166,11 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Clean stopped containers
+	var olderThan time.Duration
 	if cleanStoppedStep {
 		retention := a.cleanRetention(cmd)
-		olderThan, err := retention.StoppedOlderThanDuration()
+		var err error
+		olderThan, err = retention.StoppedOlderThanDuration()
 		if err != nil {
 			return &config.ConfigError{Err: err}
 		}
@@ -187,6 +195,37 @@ func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
 			} else {
 				fmt.Printf("Pruned %d audit log entries older than %d day(s)\n", pruned, retentionDays)
 				cleaned += pruned
+			}
+		}
+	}
+
+	if cleanStoppedStep {
+		names, err := container.ListContainerNamesAllProjects()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not list containers to prune stale lock files: %v\n", err)
+		} else {
+			existing := make(map[string]bool, len(names))
+			for _, name := range names {
+				existing[name] = true
+			}
+			if cleanDryRun {
+				// The stopped step deletes these in a real run, so their
+				// locks are stale there: the dry-run count must match.
+				gone, _, _ := stoppedContainerNames(containers, persistent, cleanIncludePersistent, olderThan, cleanNow())
+				for _, name := range gone {
+					delete(existing, name)
+				}
+			}
+			removed, err := pruneStaleLocks(existing, cleanDryRun)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: lock file pruning failed: %v\n", err)
+			} else if removed > 0 {
+				if cleanDryRun {
+					fmt.Printf("Would remove %d stale lock file(s)\n", removed)
+				} else {
+					fmt.Printf("Removed %d stale lock file(s)\n", removed)
+					cleaned += removed
+				}
 			}
 		}
 	}
@@ -523,6 +562,112 @@ func pruneAuditLogs(retentionDays int, dryRun bool, live map[string]bool) (int, 
 			continue
 		}
 		pruned += n
+	}
+	return pruned, nil
+}
+
+// lockOwnerExists reports whether the container a lock file belongs to is
+// among existing: a cleanup lock <container>.cleanup.lock names one
+// container exactly; a launch lock <prefix><identity>.lock guards the slot
+// family <prefix><identity>-<slot>, so any existing name under that
+// identity keeps it.
+func lockOwnerExists(name string, existing map[string]bool) bool {
+	if containerName, ok := strings.CutSuffix(name, ".cleanup.lock"); ok {
+		return existing[containerName]
+	}
+	key := strings.TrimSuffix(name, ".lock")
+	for n := range existing {
+		if strings.HasPrefix(n, key+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneLocksSwapHook runs between taking a lock file's flock and re-checking
+// that the path still names the locked inode. A seam for the replace-race
+// test (clean_test.go); nil in production.
+var pruneLocksSwapHook func(path string)
+
+// pruneLocksRemove unlinks a stale lock file while its flock is still held.
+// A seam for the unlink-under-lock test (clean_test.go), which probes the
+// flock at unlink time; production is os.Remove.
+var pruneLocksRemove = os.Remove
+
+// pruneStaleLocks removes the per-container lock files of ~/.coi/locks
+// whose container is gone from every Incus project: launch locks
+// (<prefix><identity>.lock) and cleanup locks (<container>.cleanup.lock).
+// A host that creates a new container per session (CoiPond) otherwise
+// grows one file per session forever. A lock another process holds is
+// skipped, never waited on: its holder is mid-launch or mid-cleanup.
+// Before unlinking, the path is re-checked to still name the locked
+// inode, so a file replaced after the lock belongs to whoever replaced
+// it; a taker arriving after the unlink recreates the file
+// (flock.TryLock creates it), so mutual exclusion never depends on the
+// file surviving. existing names every instance Incus reports, in every
+// project: the lock dir spans projects and prefixes while coi's own
+// listing does not. dryRun counts without removing. Returns the number
+// of lock files removed (or, dry run, to remove).
+func pruneStaleLocks(existing map[string]bool, dryRun bool) (int, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, err
+	}
+	dir := filepath.Join(home, ".coi", "locks")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	pruned := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".lock") || lockOwnerExists(name, existing) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		// A dry run must not create a lock file that vanished since the
+		// listing, so it locks only what is still there.
+		if dryRun {
+			if _, err := os.Stat(path); err != nil {
+				continue
+			}
+		}
+		f, err := flock.TryLock(path)
+		if err != nil {
+			if !errors.Is(err, flock.ErrBusy) {
+				fmt.Fprintf(os.Stderr, "Warning: failed to lock %s: %v\n", name, err)
+			}
+			continue
+		}
+		if pruneLocksSwapHook != nil {
+			pruneLocksSwapHook(path)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		if cur, err := os.Stat(path); err != nil || !os.SameFile(info, cur) {
+			_ = f.Close()
+			continue
+		}
+		if dryRun {
+			_ = f.Close()
+			pruned++
+			continue
+		}
+		// Remove while holding the lock: releasing first would let a taker
+		// lock this inode just before it disappears.
+		err = pruneLocksRemove(path)
+		_ = f.Close()
+		if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Warning: failed to remove %s: %v\n", name, err)
+			continue
+		}
+		pruned++
 	}
 	return pruned, nil
 }

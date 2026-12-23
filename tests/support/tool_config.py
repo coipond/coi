@@ -3,9 +3,15 @@
 seed_fake_claude_home builds a fake host HOME holding Claude's login, settings,
 CLAUDE.md and state files; pass HOME=<it> to coi so setupCLIConfig copies them
 in. assert_claude_config_seeded checks what landed in the container.
+
+write_omp_agent_db builds omp's credential store on the host; launch_omp_no_tool
+starts a session with tool=omp that copies the host's ~/.omp/agent into the
+container without launching omp.
 """
 
-from support.helpers import exec_in
+import sqlite3
+
+from support.helpers import exec_in, start_background_shell, write_trusted_coi_config
 
 CREDENTIALS_MARKER = "fake-token-coi-test"
 CLAUDE_MD_MARKER = "host-claude-md-marker-coi-test"
@@ -69,3 +75,40 @@ def assert_read_only(coi_binary, container_name, path):
     )
     code, out = exec_in(coi_binary, container_name, probe, user=1000)
     assert code != 0 and "WROTE" not in out, f"{path} should be read-only: {out}"
+
+
+def write_omp_agent_db(home, salts):
+    """Create <home>/.omp/agent/agent.db with an auth_credentials table holding
+    one row per entry of salts (a None salt is stored as SQL NULL). omp marks a
+    credential sealed at rest by setting its salt, so a non-NULL salt is what
+    coi's sealed-store probe looks for."""
+    agent = home / ".omp" / "agent"
+    agent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(agent / "agent.db")
+    try:
+        con.execute("CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, data TEXT, salt TEXT)")
+        con.executemany(
+            "INSERT INTO auth_credentials (data, salt) VALUES (?, ?)",
+            [("host-credential", salt) for salt in salts],
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def launch_omp_no_tool(coi_binary, workspace_dir, fake_home):
+    """Start `coi shell --background --no-tool` with tool=omp and HOME=fake_home,
+    so setup copies the host's ~/.omp/agent into the container without launching
+    omp. Returns (container_name, combined coi output)."""
+    env = write_trusted_coi_config('[tool]\nname = "omp"\n')
+    env["HOME"] = str(fake_home)
+    name, result = start_background_shell(
+        coi_binary,
+        workspace_dir,
+        env,
+        slot=1,
+        timeout=180,
+        debug=False,
+        extra_args=("--no-tool",),
+    )
+    return name, result.stdout + result.stderr
