@@ -799,21 +799,39 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	}
 	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
-	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
+	sanitizeRuntimeSection(&fileCfg.Limits.Runtime, curRuntime, refuse)
+
+	if fileCfg.Detection.GTFOBinsDir != "" {
+		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
+		fileCfg.Detection.GTFOBinsDir = ""
+	}
+	if fileCfg.Detection.SigmaDir != "" {
+		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
+		fileCfg.Detection.SigmaDir = ""
+	}
+}
+
+// sanitizeRuntimeSection drops from r, the [limits.runtime] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [limits.runtime] layer
+// of a project profile (mergeMonitoringLayers).
+func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(setting, why string)) {
+	if d := r.MaxDuration; d != "" && cur.MaxDuration != "" {
 		if want, err := limits.ParseDuration(d); err == nil {
-			if over, err2 := limits.ParseDuration(curRuntime.MaxDuration); err2 == nil && want > over {
+			if over, err2 := limits.ParseDuration(cur.MaxDuration); err2 == nil && want > over {
 				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
-				fileCfg.Limits.Runtime.MaxDuration = ""
+				r.MaxDuration = ""
 			}
 		}
 	}
 
 	// The session limit only stops the container when auto_stop is on, and
 	// an unset auto_stop is true (see the run timeout monitor).
-	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
-		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
+	if p := r.AutoStop; p != nil && !*p &&
+		(cur.AutoStop == nil || *cur.AutoStop) {
 		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
-		fileCfg.Limits.Runtime.AutoStop = nil
+		r.AutoStop = nil
 	}
 	// stop_idle_wait delays the max_duration stop until the session was idle
 	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
@@ -838,19 +856,10 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 			*v = ""
 		}
 	}
-	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
-		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
-	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
-		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
-
-	if fileCfg.Detection.GTFOBinsDir != "" {
-		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
-		fileCfg.Detection.GTFOBinsDir = ""
-	}
-	if fileCfg.Detection.SigmaDir != "" {
-		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
-		fileCfg.Detection.SigmaDir = ""
-	}
+	dropLongerWait("limits.runtime.stop_idle_wait", &r.StopIdleWait,
+		cur.StopIdleWait, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
+		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
 }
 
 // oneLinerRank orders the reverse_shell_one_liners modes: "off" flags
