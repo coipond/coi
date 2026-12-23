@@ -26,7 +26,7 @@ var (
 
 func init() {
 	auditCmd.Flags().BoolVarP(&auditFollow, "follow", "f", false, "Stream events live from the container's in-sandbox collector")
-	auditCmd.Flags().StringVar(&auditFile, "file", "", "Read exactly one audit JSONL file (a day file or the legacy single-file log) instead of the container's whole audit history; with --follow, follow that file only")
+	auditCmd.Flags().StringVar(&auditFile, "file", "", "Read exactly one audit JSONL file (a day file or the legacy single-file log) instead of the container's whole audit history; with --follow, a day file continues in the later day files of the same log")
 	rootCmd.AddCommand(auditCmd)
 }
 

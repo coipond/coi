@@ -17,9 +17,16 @@ func sanitizeUntrustedProfileMonitoring(m, base *MonitoringConfig, src untrusted
 	if base != nil {
 		cur = *base
 	}
-	sanitizeMonitoringSection(m, cur, func(setting, why string) {
-		if src.refuseOnce(setting, why) {
-			warnUntrustedMonitoring(setting, why, src.path)
-		}
-	})
+	sanitizeMonitoringSection(m, cur, src.refuseProfileSetting)
+}
+
+// refuseProfileSetting records and warns that a project profile's setting was
+// refused, once per source and setting.
+func (s untrustedSource) refuseProfileSetting(setting, why string) {
+	if s.quiet {
+		return
+	}
+	if s.refuseOnce(setting, why) {
+		warnUntrustedMonitoring(setting, why, s.path)
+	}
 }

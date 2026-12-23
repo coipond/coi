@@ -156,7 +156,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 		mountsFromConfig:  true,
 		networkFromConfig: true,
 		// The copy predates a workspace overlay: ReapplyProfileMonitoring skips it.
-		monitoringLayers: []monitoringLayer{{cfg: &monitoring, source: "(built-in)", fromConfig: true}},
+		monitoringLayers: []monitoringLayer{{cfg: &monitoring, runtime: &limits.Runtime, source: "(built-in)", fromConfig: true}},
 	}
 	return p
 }

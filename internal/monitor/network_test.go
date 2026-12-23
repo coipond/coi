@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
 )
 
 // fakeIncusInfo simulates the output of `incus info <container>` for PID parsing tests.
@@ -562,6 +563,51 @@ func TestParseConnectionsReadsNestedNetnsFromCgroupWalk(t *testing.T) {
 	}
 	if len(conns) != 1 || conns[0].Inode != 777 {
 		t.Errorf("got %+v, want only the nested connection", conns)
+	}
+}
+
+// ownAddressLine is a tcp table line for 172.17.0.2:40000 -> 10.47.0.5:3000
+// ESTABLISHED, inode 778: a nested Docker container reaching the outer
+// container's own address, e.g. a published port opened through `hostname -I`.
+const ownAddressLine = "   1: 020011AC:9C40 05002F0A:0BB8 01 00000000:00000000 00:00000000 00000000     0        0 778 1 0000000000000000 20 4 30 10 -1\n"
+
+// A nested Docker connection to the outer container's own address is not
+// flagged once the firewall rules are read: only the remote address is
+// compared, and it is the container's own. A C2-port connection from the same
+// namespace is still flagged.
+func TestCollectNetworkStats_OwnAddressFromNestedNetns(t *testing.T) {
+	procDir := fakeSocketProc(t)
+	cgroupDir := fakeCgroupRoot(t)
+	fakeDfIncus(t, "exit 1")
+	fakeNetTables(t, procDir, 40)
+	fakeNetTables(t, procDir, 42, nestedC2Line, ownAddressLine)
+	if err := os.MkdirAll(filepath.Join(cgroupDir, "lxc.payload.c1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "lxc.payload.c1", "cgroup.threads"), []byte("42\n40\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	release := slowNftSudo(t, forwardChain(privateDaddr+`, {"reject": null}`))
+	release()
+	permits := network.NewEgressPermits("10.47.0.5", nil, nil)
+	permits.Refresh()
+
+	stats, err := collectNetworkStats(t.Context(), "c1", "10.47.0.5", newContainerScan("c1"),
+		config.NetworkModeRestricted, nil, permits.Permits, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Connections) != 2 {
+		t.Fatalf("want both nested connections, got %+v", stats.Connections)
+	}
+	if stats.SuspiciousCount != 1 {
+		t.Fatalf("want only the C2-port connection flagged, got %+v", stats.Connections)
+	}
+	for _, c := range stats.Connections {
+		if c.RemoteAddr == "10.47.0.5:3000" && c.Suspicious {
+			t.Errorf("the own-address connection must not be flagged: %+v", c)
+		}
 	}
 }
 
