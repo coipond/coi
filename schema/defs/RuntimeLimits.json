@@ -5,7 +5,7 @@
   "properties": {
     "max_duration": {
       "type": "string",
-      "description": "Maximum session duration, e.g. \"2h\", \"30m\", \"1h30m\". Empty means unlimited. A coi run stopped at this limit exits 124."
+      "description": "Maximum session duration, e.g. \"2h\", \"30m\", \"1h30m\". Empty means unlimited. A coi run stopped at this limit exits 124. From a project config or a project profile, a duration longer than the effective one is ignored."
     },
     "max_processes": {
       "type": "integer",
@@ -14,7 +14,7 @@
     },
     "auto_stop": {
       "type": "boolean",
-      "description": "Automatically stop the container when the duration limit is reached"
+      "description": "Automatically stop the container when the duration limit is reached (default true). From a project config or a project profile, false is ignored when the effective config stops the container."
     },
     "stop_graceful": {
       "type": "boolean",
@@ -26,11 +26,11 @@
     },
     "stop_idle_wait": {
       "type": "string",
-      "description": "Hold the max_duration stop of a coi shell session until its tmux session had no user input (keys or mouse) for this long, e.g. \"30s\". A session nobody is attached to counts as idle. \"0\" or empty stops at once. Not applied to coi run."
+      "description": "Hold the max_duration stop of a coi shell session until its tmux session had no user input (keys or mouse) for this long, e.g. \"30s\". A session nobody is attached to counts as idle. \"0\" or empty stops at once. Not applied to coi run. From a project config or a project profile, a duration longer than the effective one is ignored."
     },
     "stop_idle_max_wait": {
       "type": "string",
-      "description": "The longest stop_idle_wait holds the stop after max_duration is reached, e.g. \"15m\" (the default)."
+      "description": "The longest stop_idle_wait holds the stop after max_duration is reached, e.g. \"15m\" (the default). From a project config or a project profile, a duration longer than the effective one is ignored."
     }
   }
 }

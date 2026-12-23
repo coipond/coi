@@ -13,10 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/coipond/coi/internal/config"
-	"github.com/coipond/coi/internal/container"
 )
 
-// CollectNetworkStats collects network statistics and flags suspicious
+// collectNetworkStats collects network statistics and flags suspicious
 // connections. It attempts to read /proc/<container-init-pid>/net/tcp[6] from
 // the host so the data is scoped to the container's network namespace, plus
 // the tables of the network namespace of every other thread in the container
@@ -25,8 +24,8 @@ import (
 // reads fail, it falls back to host /proc/net/tcp[6] filtered by containerIP
 // (best-effort; requires a non-empty containerIP to avoid returning all host
 // connections).
-func CollectNetworkStats(ctx context.Context, containerName, containerIP string, mode config.NetworkMode, allowedCIDRs []string, permitted, portPermitted PermittedDestinationFunc, gateway func() string) (NetworkStats, error) {
-	connections, pid, err := parseConnections(ctx, containerName, containerIP)
+func collectNetworkStats(ctx context.Context, containerName, containerIP string, scan *containerScan, mode config.NetworkMode, allowedCIDRs []string, permitted, portPermitted PermittedDestinationFunc, gateway func() string) (NetworkStats, error) {
+	connections, pid, err := parseConnections(ctx, containerName, containerIP, scan)
 	if err != nil {
 		return NetworkStats{}, err
 	}
@@ -68,7 +67,7 @@ func CollectNetworkStats(ctx context.Context, containerName, containerIP string,
 // back to the host's /proc/net/tcp + containerIP filter when PID resolution
 // fails or when the namespaced paths cannot be read. The returned PID is the
 // one whose namespaced paths were read, or 0 for the host fallback.
-func parseConnections(ctx context.Context, containerName, containerIP string) ([]Connection, int, error) {
+func parseConnections(ctx context.Context, containerName, containerIP string, scan *containerScan) ([]Connection, int, error) {
 	pid, tids, pidErr := containerTaskIDs(ctx, containerName, cgroupThreads)
 	if pidErr != nil && ctx.Err() != nil {
 		return nil, 0, ctx.Err()
@@ -81,7 +80,7 @@ func parseConnections(ctx context.Context, containerName, containerIP string) ([
 				tids = pidCgroupTaskIDs(pid, cgroupThreads)
 			}
 			connections = append(connections, nestedNetnsConnections(pid, tids)...)
-			hidden := readHiddenNetnsConnections(ctx, containerName)
+			hidden := readHiddenNetnsConnections(ctx, scan)
 			return appendNewConnections(connections, hidden), pid, nil
 		}
 		// Namespaced paths unreadable — fall through to host fallback below.
@@ -171,98 +170,23 @@ func nestedNetnsConnections(initPID int, tids []int) []Connection {
 	return connections
 }
 
-// hiddenNetnsScript is a python3 script that prints, after a "== <table>" line
-// each, the tcp, tcp6, udp and udp6 tables of every network namespace that no
-// thread is in but a socket keeps alive (a process opened the socket, then
-// returned with setns). It finds the namespace of each socket fd in-process
-// (pidfd_getfd, then the SIOCGSKNS ioctl), so its cost does not grow with a
-// fork per socket.
-const hiddenNetnsScript = `import ctypes
-import fcntl
-import os
-import sys
-
-SIOCGSKNS = 0x894C
-SYS_PIDFD_GETFD = 438
-libc = ctypes.CDLL(None, use_errno=True)
-
-pids = [p for p in os.listdir("/proc") if p.isdigit()]
-inside = set()
-for pid in pids:
-    try:
-        tids = os.listdir(f"/proc/{pid}/task")
-    except OSError:
-        continue
-    for tid in tids:
-        try:
-            inside.add(os.stat(f"/proc/{pid}/task/{tid}/ns/net").st_ino)
-        except OSError:
-            pass
-
-read = set(inside)
-for pid in pids:
-    try:
-        fds = os.listdir(f"/proc/{pid}/fd")
-    except OSError:
-        continue
-    pidfd = -1
-    for fd in fds:
-        try:
-            if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:"):
-                continue
-        except OSError:
-            continue
-        if pidfd < 0:
-            try:
-                pidfd = os.pidfd_open(int(pid))
-            except OSError:
-                break
-        local = libc.syscall(SYS_PIDFD_GETFD, pidfd, int(fd), 0)
-        if local < 0:
-            continue
-        try:
-            ns = fcntl.ioctl(local, SIOCGSKNS)
-        except OSError:
-            continue
-        finally:
-            os.close(local)
-        try:
-            ino = os.fstat(ns).st_ino
-            if ino in read:
-                continue
-            read.add(ino)
-            os.setns(ns, os.CLONE_NEWNET)
-            for table in ("tcp", "tcp6", "udp", "udp6"):
-                sys.stdout.write("== " + table + "\n")
-                try:
-                    with open(f"/proc/thread-self/net/{table}") as f:
-                        sys.stdout.write(f.read())
-                except OSError:
-                    pass
-        finally:
-            os.close(ns)
-    if pidfd >= 0:
-        os.close(pidfd)
-`
-
 // readHiddenNetnsConnections returns the sockets of the network namespaces no
-// thread of the container is in, read with one incus exec of the container's
-// python3 (the script goes on stdin): the host may not read the fds of the
+// thread of the container is in, from the "== <table>" sections of the poll's
+// container scan (see containerScan): the host may not read the fds of the
 // container's processes (no CAP_SYS_PTRACE over its uids). The container's own
-// python3 runs it, so root in the container can blind it; an exec error or
-// timeout gives none.
-func readHiddenNetnsConnections(ctx context.Context, containerName string) []Connection {
-	ctx, cancel := context.WithTimeout(ctx, fdScanTimeout)
-	defer cancel()
-	output, err := container.IncusOutputInputContext(ctx, strings.NewReader(hiddenNetnsScript), "exec", containerName, "--", "python3", "-")
+// python3 runs the scan, so root in the container can blind it; a failed or
+// timed-out scan gives none.
+func readHiddenNetnsConnections(ctx context.Context, scan *containerScan) []Connection {
+	output, err := scan.result(ctx)
 	if err != nil {
 		return nil
 	}
 	return parseNetTableSections(output)
 }
 
-// parseNetTableSections parses hiddenNetnsScript output: socket lines after a
-// "== <table>" line, for the tcp, tcp6, udp and udp6 tables only.
+// parseNetTableSections parses the table sections of the container scan
+// output: socket lines after a "== <table>" line, for the tcp, tcp6, udp and
+// udp6 tables only.
 func parseNetTableSections(output string) []Connection {
 	var connections []Connection
 	protocol := ""
@@ -536,8 +460,9 @@ func tcpStateFromHex(hexState string) string {
 const reasonNotInAllowlist = "IP not in network allowlist"
 
 // checkSuspicious determines if a connection is suspicious. permitted (may be
-// nil) reports destinations the firewall deliberately accepts; those are exempt
-// from the private-network and allowlist checks, but not from the others.
+// nil) reports destinations the firewall deliberately accepts and the
+// container's own address; those are exempt from the private-network and
+// allowlist checks, but not from the others.
 // portPermitted (may be nil) reports an explicit permit for that exact port
 // (see network.ExplicitPortPermits); only it exempts a suspicious port.
 // gateway (may be nil) returns the container's bridge gateway, asked only for a
@@ -566,9 +491,10 @@ func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []st
 	}
 
 	// A destination the firewall accepts on this port (a [[network.hosts]] LAN
-	// service) is neither a private-network leak nor an allowlist violation. The
-	// match is port-aware, so a probe of another port on that host still counts.
-	// Only asked once a check would otherwise fire.
+	// service, or the container's own address) is neither a private-network leak
+	// nor an allowlist violation. The match is port-aware, so a probe of another
+	// port on that host still counts. Only asked once a check would otherwise
+	// fire.
 	firewallPermits := func() bool { return permitted != nil && permitted(conn.Protocol, remoteIP, port) }
 
 	// The firewall blocks private destinations in every mode except open, which

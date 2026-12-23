@@ -14,8 +14,15 @@ import (
 // CollectProcessStats collects running processes by walking the host /proc
 // filtered to the container's PID namespace. Because the read happens outside
 // the container, an attacker inside cannot hide processes by manipulating their
-// own /proc, replacing ps, or pausing incus exec.
+// own /proc, replacing ps, or pausing incus exec. Its container scan stops
+// after the fd protocols: no part of a process read needs the network tables.
 func CollectProcessStats(ctx context.Context, containerName string) (ProcessStats, error) {
+	return collectProcessStats(ctx, containerName, newFdsOnlyScan(containerName))
+}
+
+// collectProcessStats collects the processes with scan as the poll's shared
+// container scan.
+func collectProcessStats(ctx context.Context, containerName string, scan *containerScan) (ProcessStats, error) {
 	processes, err := collectProcessesViaHostProc(ctx, containerName)
 	if err != nil {
 		return ProcessStats{Available: false}, fmt.Errorf("process monitoring unavailable: %w", err)
@@ -24,7 +31,7 @@ func CollectProcessStats(ctx context.Context, containerName string) (ProcessStat
 	for i := range processes {
 		processes[i].EnvAccess = checkEnvAccess(processes[i].Command)
 	}
-	markSocketShells(ctx, containerName, processes)
+	markSocketShells(ctx, scan, processes)
 	return ProcessStats{
 		Available:  true,
 		TotalCount: len(processes),
@@ -32,14 +39,19 @@ func CollectProcessStats(ctx context.Context, containerName string) (ProcessStat
 	}, nil
 }
 
-// collectProcessesViaHostProc walks the host /proc directory and returns all
+// collectProcessesViaHostProc is the host /proc walk of the container's
+// processes. Same-package tests replace it: the real walk needs a running
+// container's cgroup.
+var collectProcessesViaHostProc = hostProcProcesses
+
+// hostProcProcesses walks the host /proc directory and returns all
 // processes that belong to the container's cgroup subtree. Using cgroup
 // membership avoids the ptrace permission required to read /proc/<pid>/ns/pid
 // symlinks (which restricts namespace-inode comparison to root or
 // CAP_SYS_PTRACE). /proc/<pid>/cgroup is world-readable on Linux. This also
 // naturally covers processes that create nested PID namespaces inside the
 // container via unshare -p.
-func collectProcessesViaHostProc(ctx context.Context, containerName string) ([]Process, error) {
+func hostProcProcesses(ctx context.Context, containerName string) ([]Process, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -467,14 +479,21 @@ var reverseShellNeedsSocat = map[string]bool{
 // socatNetAddrRe matches a socat network address with a real endpoint — a
 // connecting address (TCP:host:port, TCP4-CONNECT:, UDP-SENDTO:, OPENSSL:,
 // SSL:) or a listening one (TCP-LISTEN:port, TCP-L:, UDP-RECVFROM:,
-// OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. Requiring the
-// address shape keeps it off look-alike words — a Kubernetes `tcpSocket:`
-// key, `rg "tcp:|exec:"`, or a URL such as tcp://docker:2375 (socat
-// addresses never contain "//").
+// OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. socat strips
+// a matched quote pair anywhere in the host or the port, so a renamed
+// binary using tcp:"h":'p' or tcp:127."0.0".1:p must alert like the bare
+// form; a mismatched pair matches nothing. A quoted part carries no ':'
+// outside brackets: socat reads a quoted ':' as host data, which leaves the
+// address without a port and connects nothing. Requiring the address shape
+// keeps it off look-alike words — a Kubernetes `tcpSocket:` key,
+// `rg "tcp:|exec:"`, or a URL such as tcp://docker:2375 (socat addresses
+// never contain "//").
 var socatNetAddrRe = regexp.MustCompile(
 	`(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?(?:-connect|-sendto|-datagram)?|openssl(?:-connect)?|ssl):` +
-		`(?:\[[^\]]+\]|[^\s:,'"\[/]+):[a-z0-9-]+` +
-		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):[a-z0-9-]+`)
+		`(?:(?:\[[^\]]+\]|"\[[^\]]+\]"|'\[[^\]]+\]'|[^\s:,'"\[/]|"[^\s:,'"\[/]*"|'[^:,'"\[/\s]*')+):` +
+		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+` +
+		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):` +
+		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+`)
 
 // looksLikeSocat reports whether cmdLower is a socat invocation: the socat
 // binary by name, or — for a copied/renamed binary (`/tmp/x tcp:h:p exec:sh`)

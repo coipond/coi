@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/monitor"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/nftmonitor"
 )
 
 // coi monitor asks Incus for the container's IP once: with none (stopped, no
@@ -157,6 +159,71 @@ func TestMonitorSetup_WatchWaitsForPermits(t *testing.T) {
 	case <-got.PermittedDestinationReady:
 	case <-time.After(5 * time.Second):
 		t.Fatal("ready not closed after the first refresh")
+	}
+}
+
+// coi monitor's permit check permits the container's own address once the rules
+// are read: a connection to it never leaves the container. Another private
+// address stays rejected.
+func TestMonitorSetup_OwnAddress(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		fakeBridgeHost(t, "c1", "incusbr0")
+		got, _, stop := restrictedApp().monitorSetup(t.Context(), "c1", watch, monitorContainerIP)
+		if got.PermittedDestination == nil {
+			t.Fatal("no firewall-permit check")
+		}
+		if watch {
+			if got.PermittedDestinationReady == nil {
+				t.Fatal("the first collection does not wait for the permits")
+			}
+			select {
+			case <-got.PermittedDestinationReady:
+			case <-time.After(5 * time.Second):
+				t.Fatal("ready not closed after the first refresh")
+			}
+		}
+		if !got.PermittedDestination("tcp", "10.99.0.5", 3000) {
+			t.Errorf("watch=%t: a connection to the container's own address must be permitted", watch)
+		}
+		if got.PermittedDestination("tcp", "10.99.0.9", 3000) {
+			t.Errorf("watch=%t: another private address must stay rejected", watch)
+		}
+		stop()
+	}
+}
+
+// coi shell, the supervisor and coi run all start the session monitor through
+// startSessionMonitoring (phases_shell.go, supervise.go, phases_run.go): its
+// collector gets the permit check that permits the container's own address.
+func TestStartSessionMonitoring_OwnAddress(t *testing.T) {
+	fakeBridgeHost(t, "c1", "incusbr0")
+	on := true
+	cfg := restrictedApp().cfg
+	cfg.Monitoring.Enabled = &on
+	cfgs := captureDaemonConfigs(t)
+	a := &App{cfg: cfg}
+	var mon monitor.MonitorDaemon
+	var nft nftmonitor.NFTMonitorDaemon
+	teardown := a.startSessionMonitoring(t.Context(), "c1", t.TempDir(), false, logger.NewDiscard(), &mon, &nft)
+	if teardown == nil {
+		t.Fatal("monitoring is enabled: startSessionMonitoring returned no teardown")
+	}
+	defer teardown()
+
+	got := nextDaemonConfig(t, cfgs)
+	if got.PermittedDestination == nil || got.PermittedDestinationReady == nil {
+		t.Fatal("the session monitor has no firewall-permit check")
+	}
+	select {
+	case <-got.PermittedDestinationReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ready not closed after the first refresh")
+	}
+	if !got.PermittedDestination("tcp", "10.99.0.5", 3000) {
+		t.Error("a connection to the container's own address must be permitted")
+	}
+	if got.PermittedDestination("tcp", "10.99.0.9", 3000) {
+		t.Error("another private address must stay rejected")
 	}
 }
 

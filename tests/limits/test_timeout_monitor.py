@@ -9,6 +9,7 @@ Tests that:
 """
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -187,7 +188,8 @@ max_duration = "30s"
 """
     )
 
-    # Run a quick command with a long timeout
+    # Run a quick command with a long timeout. COI_TIMING_DEBUG makes coi print
+    # its phase timeline to stderr, so a slow run names the slow phase.
     start_time = time.time()
     result = subprocess.run(
         [
@@ -202,6 +204,7 @@ max_duration = "30s"
         text=True,
         timeout=60,
         cwd=workspace_dir,
+        env={**os.environ, "COI_TIMING_DEBUG": "1"},
     )
 
     elapsed_time = time.time() - start_time
@@ -209,7 +212,8 @@ max_duration = "30s"
     # Should complete normally and quickly (not wait for timeout)
     assert result.returncode == 0, f"Command should succeed. stderr: {result.stderr}"
     assert elapsed_time < 25, (
-        f"Should complete quickly, not wait for timeout. Took {elapsed_time:.1f}s"
+        f"Should complete quickly, not wait for timeout. Took {elapsed_time:.1f}s. "
+        f"coi phase timeline:\n{result.stderr}"
     )
     assert "quick command" in result.stdout, "Should see command output"
 

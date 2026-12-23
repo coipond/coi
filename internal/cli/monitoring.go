@@ -30,9 +30,13 @@ import (
 //   - The teardown stops both daemons concurrently: each Stop blocks on
 //     in-flight collection (up to seconds), which short `coi run` commands
 //     would otherwise pay twice, serially, on every invocation.
+//   - ioStartupWindow opens the monitor's start-up I/O window (see
+//     Detector.WithIOStartupWindow): true where a tool starts right after the
+//     monitor (a session, a `coi run --prompt` run), false where the command
+//     is arbitrary and has no start-up I/O to excuse.
 //
 // Returns nil when monitoring is disabled.
-func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspacePath string, log *logger.SessionLogger, mon *monitor.MonitorDaemon, nft *nftmonitor.NFTMonitorDaemon) session.Teardown {
+func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspacePath string, ioStartupWindow bool, log *logger.SessionLogger, mon *monitor.MonitorDaemon, nft *nftmonitor.NFTMonitorDaemon) session.Teardown {
 	if !config.BoolVal(a.cfg.Monitoring.Enabled) {
 		return nil
 	}
@@ -42,7 +46,7 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	permitted, permitsReady, stopPermits := a.startEgressPermits(ctx, containerName)
 	portPermitted, stopPortPermits := startExplicitPortPermits(ctx, containerName, a.cfg.Network.Hosts, policy, resolved, true)
 
-	if err := startMonitoringDaemon(ctx, containerName, workspacePath, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
+	if err := startMonitoringDaemon(ctx, containerName, workspacePath, ioStartupWindow, a.cfg, allowedCIDRs, permitted, permitsReady, portPermitted, log, mon); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start security monitor: %v\n", err)
 	}
 
@@ -126,11 +130,12 @@ func allowlistCIDRsProvider(cfg *config.Config, containerName string, getIP func
 // startEgressPermits returns the check both monitors share for "does the
 // firewall deliberately permit this destination?", so a configured LAN service
 // (also one added later with `coi hosts add`) is not reported as a
-// private-network leak and auto-paused, while other ports on that host are. Both
-// monitors consult it in either enforcing mode, so it is not built in open mode.
-// The rules are refreshed in the background until the returned stop is called;
-// the returned channel is closed once the first refresh has finished (nil
-// without a check).
+// private-network leak and auto-paused, while other ports on that host are. It
+// also permits the container's own address: a connection to it stays inside the
+// container. Both monitors consult it in either enforcing mode, so it is not
+// built in open mode. The rules are refreshed in the background until the
+// returned stop is called; the returned channel is closed once the first
+// refresh has finished (nil without a check).
 func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
 	return runEgressPermits(ctx, a.newEgressPermits(containerName, network.GetContainerIP))
 }

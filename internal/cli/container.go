@@ -53,9 +53,10 @@ var containerLaunchCmd = &cobra.Command{
 		policy := app.hardeningPolicy()
 		warnDockerHardeningConflict(app.cfg)
 		mgr := container.NewManager(name)
+		mgr.StartRetry = addressStartRetry(cmd.Context())
 		preStart := func() error { return app.enableNICSecurityBeforeBoot(name) }
 		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
-			return fmt.Errorf("failed to launch container: %v", err)
+			return fmt.Errorf("failed to launch container: %w", err)
 		}
 
 		// Launch starts the container, so it gets the same isolation as a start
@@ -72,6 +73,15 @@ var containerLaunchCmd = &cobra.Command{
 
 // startWithAddressRetry is session.StartWithAddressRetry; tests replace it.
 var startWithAddressRetry = session.StartWithAddressRetry
+
+// addressStartRetry returns the Manager.StartRetry wrapper for a launch: the
+// session address retry on this ctx, logging each attempt to stderr. It reads
+// the seam at call time so tests can replace it.
+func addressStartRetry(ctx context.Context) func(string, func(string) error) error {
+	return func(name string, start func(string) error) error {
+		return startWithAddressRetry(ctx, name, start, func(m string) { fmt.Fprintln(os.Stderr, m) })
+	}
+}
 
 // containerStartCmd starts a stopped container
 var containerStartCmd = &cobra.Command{

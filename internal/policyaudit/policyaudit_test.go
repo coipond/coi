@@ -2,7 +2,6 @@ package policyaudit
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/coipond/coi/internal/audit"
+	"github.com/coipond/coi/internal/auditfile"
 )
 
 // useTempAuditDir points the audit log directory at a temp dir.
@@ -22,20 +22,28 @@ func useTempAuditDir(t *testing.T) string {
 	return dir
 }
 
-// readRecords parses every line of the audit log at path.
-func readRecords(t *testing.T, path string) []Record {
+// readRecords parses every line of the audit log at base: its legacy file
+// and its day files, in read order (never a computed day name: the test
+// could cross midnight between the write and the read).
+func readRecords(t *testing.T, base string) []Record {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	paths, err := auditfile.Files(base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []Record
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		var r Record
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatalf("line %q: %v", line, err)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		out = append(out, r)
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			var r Record
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatalf("line %q: %v", line, err)
+			}
+			out = append(out, r)
+		}
 	}
 	return out
 }
@@ -105,8 +113,12 @@ func TestWrite_CoiAuditPrintsRecords(t *testing.T) {
 	if err := Write("coi-test-1", Decision{Point: PointProtectedPath, Action: ActionApplied, Title: "Protected path mounted read-only", Resource: ".git/hooks"}); err != nil {
 		t.Fatal(err)
 	}
+	paths, err := auditfile.Files(filepath.Join(dir, "coi-test-1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	if err := audit.HostAuditTail(context.Background(), filepath.Join(dir, "coi-test-1.jsonl"), false, "coi-test-1", "coi-test-1", &out); err != nil {
+	if err := audit.HostAuditDump(paths, "coi-test-1", "coi-test-1", &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"category":"policy"`) || !strings.Contains(out.String(), `"resource":".git/hooks"`) {

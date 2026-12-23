@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"reflect"
@@ -293,21 +294,53 @@ func TestIsLoopbackHost(t *testing.T) {
 }
 
 // socatNetAddrRe recognizes socat address forms (including -L/-RECVFROM
-// aliases and service-name ports) but not look-alike words or URLs.
+// aliases, service-name ports and quote pairs anywhere in the host or the
+// port) but not look-alike words, URLs, mismatched quote pairs or a quoted ':'.
 func TestSocatNetAddrRe(t *testing.T) {
 	for in, want := range map[string]bool{
-		"x tcp:example.com:443":    true,
-		"x tcp4-connect:h:http":    true,
-		"x tcp-l:4444":             true,
-		"x tcp-listen:4444,fork":   true,
-		"x udp-recvfrom:53":        true,
-		"x openssl-listen:4443":    true,
-		"x ssl-l:4443":             true,
-		"x tcp6:[2001:db8::1]:443": true,
-		"tcpsocket: port: 8080":    false,
-		`rg "tcp:|exec:" src/`:     false,
-		"value: tcp://docker:2375": false,
-		"see tcp: notes":           false,
+		"x tcp:example.com:443":       true,
+		"x tcp4-connect:h:http":       true,
+		"x tcp-l:4444":                true,
+		"x tcp-listen:4444,fork":      true,
+		"x udp-recvfrom:53":           true,
+		"x openssl-listen:4443":       true,
+		"x ssl-l:4443":                true,
+		"x tcp6:[2001:db8::1]:443":    true,
+		`x tcp:"10.0.0.1":4444`:       true,
+		`x tcp:'10.0.0.1':4444`:       true,
+		`x tcp:10.0.0.1:"4444"`:       true,
+		`x tcp:"10.0.0.1":"4444"`:     true,
+		`x tcp:"[2001:db8::1]":443`:   true,
+		`x tcp-listen:"4444"`:         true,
+		`x tcp:127."0.0".1:4455`:      true,
+		`x tcp:"127.0.0."1:4455`:      true,
+		`x tcp:""127.0.0.1:4455`:      true,
+		`x tcp:127.0.0.1"":4455`:      true,
+		`x tcp:"127"'.0.0.1':4455`:    true,
+		`x tcp:"evil"x.com:4455`:      true,
+		`x tcp:127.0.0.1:"44"55`:      true,
+		`x tcp:127.0.0.1:44"55"`:      true,
+		`x tcp-listen:"44"55`:         true,
+		`x tcp6:"[::1]":4455`:         true,
+		`x tcp6:'[2001:db8::1]':4455`: true,
+		`x tcp6:""[::1]:4455`:         true,
+		`x tcp6:[::1]"":4455`:         true,
+		`x tcp6:''[2001:db8::1]:4455`: true,
+		`x tcp6:[2001:db8::1]"":4455`: true,
+		`x tcp:127.0.0.1:""4455`:      true,
+		`x tcp-l:""4455`:              true,
+		`x tcp6:"["::1]:4455`:         false,
+		`x tcp:"10.0.0.1':4444`:       false,
+		`x tcp:'10.0.0.1":4444`:       false,
+		`x tcp:"10.0.0.1:4444`:        false,
+		`x tcp:"127.0.0.1:4455"`:      false,
+		`x tcp:"127.0.0.1:4455":8080`: false,
+		`x tcp:"a b":4444`:            false,
+		`echo "tcp:" "10.0.0.1:4444"`: false,
+		"tcpsocket: port: 8080":       false,
+		`rg "tcp:|exec:" src/`:        false,
+		"value: tcp://docker:2375":    false,
+		"see tcp: notes":              false,
 	} {
 		if got := socatNetAddrRe.MatchString(in); got != want {
 			t.Errorf("socatNetAddrRe(%q) = %v, want %v", in, got, want)
@@ -407,5 +440,35 @@ func TestParseStatusFields_NSpid(t *testing.T) {
 		if _, _, _, got := parseStatusFields(status); got != want {
 			t.Errorf("parseStatusFields(%q) nsPID = %d, want %d", status, got, want)
 		}
+	}
+}
+
+// TestCollectProcessStatsUsesTheFdsOnlyScan: the standalone process read has no
+// network collector to share its scan with, so the exec must stop after the fd
+// protocols instead of walking the container's hidden namespaces.
+func TestCollectProcessStatsUsesTheFdsOnlyScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	fakeHiddenNetnsCgroup(t)
+	fakeDeniedFDs(t, procRoot, 40, 7)
+	var modes []bool
+	oldScan := readContainerScan
+	t.Cleanup(func() { readContainerScan = oldScan })
+	readContainerScan = func(_ context.Context, _ string, fdsOnly bool) (string, error) {
+		modes = append(modes, fdsOnly)
+		return "== fds\n/proc/7/fd/0 TCP\n", nil
+	}
+	oldWalk := collectProcessesViaHostProc
+	t.Cleanup(func() { collectProcessesViaHostProc = oldWalk })
+	collectProcessesViaHostProc = func(context.Context, string) ([]Process, error) {
+		return []Process{{PID: 40, Name: "sh", Command: "sh"}}, nil
+	}
+
+	if _, err := CollectProcessStats(t.Context(), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) != 1 || !modes[0] {
+		t.Errorf("scan ran with fdsOnly %v, want one run with it set", modes)
 	}
 }

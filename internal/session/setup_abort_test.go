@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -339,22 +340,25 @@ func TestPhaseCreateContainer_FailedCreateReturnsTeardown(t *testing.T) {
 }
 
 // A second Ctrl+C kills the teardown's own incus child; each call is retried
-// once.
+// once. The exists and running checks are the same `incus list` shape, so the
+// kill position counts matching calls: 1 is the exists check, 2 the running
+// one.
 func TestLaunchTeardown_RetriesAKilledCall(t *testing.T) {
 	for _, tc := range []struct {
 		name, killed, retryOut string
+		kill                   int
 		protect                bool
 		want                   []string
 	}{
-		{"exists check", `*"list "*"--columns=n"`, "lt-2", false, []string{"delete lt-2 --force"}},
-		{"delete", `*"delete "*`, "", false, []string{"delete lt-2 --force", "delete lt-2 --force"}},
-		{"running check", `*"list "*"--columns=ns"`, "lt-2,RUNNING", true, []string{"stop lt-2 --force"}},
-		{"stop", `*"stop "*`, "", true, []string{"stop lt-2 --force", "stop lt-2 --force"}},
+		{"exists check", `*"list "*"--columns=ns"`, "lt-2", 1, false, []string{"delete lt-2 --force"}},
+		{"delete", `*"delete "*`, "", 1, false, []string{"delete lt-2 --force", "delete lt-2 --force"}},
+		{"running check", `*"list "*"--columns=ns"`, "lt-2,RUNNING", 2, true, []string{"stop lt-2 --force"}},
+		{"stop", `*"stop "*`, "", 1, true, []string{"stop lt-2 --force", "stop lt-2 --force"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			logPath := fakeLimitsIncusCases(t, "lt-2", "config: {}\ndevices: {}\n", "RUNNING",
-				"  "+tc.killed+`) [ -f "$d/killed" ] || { touch "$d/killed"; exit 130; }; echo "`+tc.retryOut+`" ;;
+				"  "+tc.killed+`) c=$(cat "$d/killed" 2>/dev/null || echo 0); c=$((c+1)); echo $c > "$d/killed"; [ "$c" -ne `+strconv.Itoa(tc.kill)+` ] || exit 130; echo "`+tc.retryOut+`" ;;
 `)
 			st := &setupState{
 				opts:   SetupOptions{Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(string) {}},

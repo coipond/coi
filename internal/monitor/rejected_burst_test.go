@@ -14,7 +14,7 @@ import (
 // rejectNotListed is a firewall verdict for an allowlist of 140.82.112.3 only.
 func rejectNotListed(_, ip string, _ int) bool { return ip == "140.82.112.3" }
 
-// flagConn flags conn as CollectNetworkStats does in allowlist mode.
+// flagConn flags conn as collectNetworkStats does in allowlist mode.
 func flagConn(conn Connection, permitted PermittedDestinationFunc) Connection {
 	conn.SuspectReason = checkSuspicious(conn, config.NetworkModeAllowlist, []string{"140.82.112.3/32"}, permitted, nil, nil)
 	if conn.SuspectReason != "" {

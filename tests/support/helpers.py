@@ -711,6 +711,25 @@ def wait_for_specific_container_deletion(container_name, timeout=30, poll_interv
     return False
 
 
+def run_without_incus(coi_binary, args, tmp_path, workspace_dir):
+    """Run `coi_binary args` with a PATH that has no incus binary and a
+    throwaway HOME, so no user config is read. Incus queries must then exit
+    3 (failed check), not the 1 that answers "no". Returns the
+    CompletedProcess."""
+    empty_bin = tmp_path / "bin"
+    empty_bin.mkdir(exist_ok=True)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run(
+        [coi_binary, *args],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=workspace_dir,
+        env={"PATH": str(empty_bin), "HOME": str(home)},
+    )
+
+
 def exec_as_code_user(container_name, *argv, timeout=30, cwd=None):
     """Run a command in the container as the code user (UID/GID 1000, HOME
     /home/code), in cwd if given, and return the CompletedProcess."""
@@ -1665,6 +1684,20 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     return (int(match.group(1)) if match else None), out
 
 
+def dns_wait_script(host="archive.ubuntu.com", tries=30):
+    """Return bash that polls `getent hosts <host>` up to `tries` times, one
+    second apart, breaking as soon as it resolves.
+
+    Not ping: Azure runners drop ICMP, so each ping waits 10 s for a reply and
+    the loop outlasts the step it guards."""
+    return f"""for i in {{1..{tries}}}; do
+    if timeout 5 getent hosts {host} >/dev/null; then
+        break
+    fi
+    sleep 1
+done"""
+
+
 def import_nested_docker_image(coi_binary, container_name):
     """Wait for Docker in the container and import the image `coi-usr` offline
     (symlinks to /usr, no registry pull); run it with `-v /usr:/usr:ro`.
@@ -2182,6 +2215,19 @@ def write_profile(workspace_dir, name, content):
     profile_dir = Path(workspace_dir) / ".coi" / "profiles" / name
     profile_dir.mkdir(parents=True, exist_ok=True)
     (profile_dir / "config.toml").write_text(content)
+
+
+def write_trusted_profile(name, content):
+    """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
+    config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
+    (a project profile may not weaken [monitoring] or [limits.runtime]). Returns
+    an env dict (a copy of os.environ) for subprocess.run(..., env=env)."""
+    root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
+    profile_dir = root / "profiles" / name
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.toml").write_text(content)
+    (root / "config.toml").write_text("")
+    return {**os.environ, "COI_CONFIG": str(root / "config.toml")}
 
 
 def run_and_show_config(coi_binary, workspace_dir, env=None, extra_args=(), timeout=240):
@@ -2808,13 +2854,14 @@ def type_keys_until(child, container_name, until, interval=3):
 
 
 def write_idle_wait_config(
-    workspace_dir, max_duration, idle_wait, idle_max_wait="5m", persistent=False, restart=True
+    max_duration, idle_wait, idle_max_wait="5m", persistent=False, restart=True
 ):
-    """Write a workspace .coi/config.toml with a max_duration and the
-    stop_idle_wait settings."""
-    (Path(workspace_dir) / ".coi").mkdir(exist_ok=True)
+    """Write max_duration and the stop_idle_wait settings to a trusted
+    COI_CONFIG file and return the env that selects it. A project
+    .coi/config.toml cannot lengthen stop_idle_wait or stop_idle_max_wait:
+    the untrusted-config sanitizer drops it."""
     container = "[container]\npersistent = true\n" if persistent else ""
-    (Path(workspace_dir) / ".coi" / "config.toml").write_text(
+    return write_trusted_coi_config(
         f"""
 {container}
 [limits.runtime]

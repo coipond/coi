@@ -6,9 +6,11 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -76,11 +78,48 @@ def container_absent(name):
     return not any(c.get("name") == name for c in containers)
 
 
+def _print_incus_state(name):
+    """Print the Incus view of a container: its exact-name `incus list` row
+    and its `incus info` output. A lane's first launch unpacks the image
+    into the storage pool, so a start wait can expire while the container
+    is still being created; the state tells that apart from a failed
+    launch. Never raises: it runs exactly when Incus is slow, and the
+    caller's failure path must still run. `incus list` matches by prefix,
+    so keep only the exact-name row."""
+    print(f"=== Incus state for {name} ===")
+    try:
+        listing = subprocess.run(
+            ["incus", "list", name, "--format=json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if listing.returncode != 0:
+            print(f"incus list failed: {listing.stderr.strip()}")
+        else:
+            rows = [c for c in json.loads(listing.stdout) if c.get("name") == name]
+            print(f"incus list: {json.dumps(rows) if rows else 'no exact-name row'}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        print(f"incus list failed: {exc}")
+    try:
+        info = subprocess.run(
+            ["incus", "info", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        print(f"incus info:\n{info.stdout.strip()}\n{info.stderr.strip()}")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"incus info failed: {exc}")
+    print(f"=== End Incus state for {name} ===")
+
+
 def wait_for_container_running(name, timeout=60):
     """Wait for container to reach Running state with retries.
 
     Returns True if container is Running, False if it never reached Running
-    within the timeout period.
+    within the timeout period; on timeout it prints the Incus state so the
+    caller's "did not start" failure shows what the container was doing.
 
     Timeout is 60s (was 30s): on the heavily-parallel monitoring lanes a
     `coi shell` first-boot occasionally needs >30s, which surfaced as an
@@ -92,6 +131,7 @@ def wait_for_container_running(name, timeout=60):
         if state == "Running":
             return True
         time.sleep(1)
+    _print_incus_state(name)
     return False
 
 
@@ -116,13 +156,72 @@ def append_sudoers_line(container_name):
     )
 
 
-def audit_log_path(container_name, nft=False, home=None):
-    """Path of coi's audit log for container: <home>/.coi/audit/<container>.jsonl,
-    or the nft monitor's <container>-nft.jsonl with nft. home overrides the real
-    home for tests that run coi with HOME pointed at a temp dir."""
+def _day_of(name, stem):
+    """The YYYY-MM-DD day of a day-file name, or None if the name is not a
+    day file of stem: the name must be <stem>.<YYYY-MM-DD>.jsonl with a real
+    date (the same rule as Go's auditfile.ParseDayName)."""
+    prefix = stem + "."
+    if not name.startswith(prefix) or not name.endswith(".jsonl"):
+        return None
+    day = name[len(prefix) : -len(".jsonl")]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return None
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return day
+
+
+def audit_log_files(container_name, nft=False, home=None):
+    """The existing audit log files of container, in read order: the legacy
+    single-file log first, then the per-day files oldest first. With nft, the
+    nft monitor's <container>-nft files. home overrides the real home for
+    tests that run coi with HOME pointed at a temp dir."""
     base = Path(home) if home is not None else Path.home()
-    suffix = "-nft" if nft else ""
-    return base / ".coi" / "audit" / f"{container_name}{suffix}.jsonl"
+    stem = f"{container_name}-nft" if nft else container_name
+    audit_dir = base / ".coi" / "audit"
+    files = []
+    legacy = audit_dir / f"{stem}.jsonl"
+    if legacy.exists():
+        files.append(legacy)
+    days = []
+    for path in audit_dir.glob(f"{stem}.*.jsonl"):
+        day = _day_of(path.name, stem)
+        if day is not None:
+            days.append((day, path))
+    files.extend(path for _, path in sorted(days))
+    return files
+
+
+def remove_audit_logs(container_name, home=None):
+    """Delete every audit log file of container: the legacy single file and
+    its day files."""
+    for path in audit_log_files(container_name, home=home):
+        path.unlink(missing_ok=True)
+
+
+def audit_entry_line(days_ago, title):
+    """One legacy audit-log record line dated `days_ago` days before now, with its
+    "timestamp" inside the 64-byte prefix coi clean scans to date a line."""
+    ts = (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f'{{"timestamp":"{ts}","title":"{title}"}}'
+
+
+# Audit-retention test inputs: entries older than a 30-day retention, and an mtime
+# past coi clean's 10-minute fresh window for a legacy log.
+AUDIT_AGED_DAYS = 40
+AUDIT_FRESH_WINDOW_PAST_SEC = 2 * 60 * 60
+
+
+def write_legacy_audit_log(path, lines, mtime_age_sec):
+    """Write `lines` to the legacy single-file audit log at path and set its mtime
+    `mtime_age_sec` in the past, so coi clean treats it as not freshly written."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(line + "\n" for line in lines))
+    old = time.time() - mtime_age_sec
+    os.utime(path, (old, old))
 
 
 def read_audit_records(log_paths):
@@ -146,22 +245,25 @@ def read_audit_records(log_paths):
 
 def get_threat_events(container_name, nft=False):
     """Get threat events from audit log. With nft, also from the nft monitor's
-    log (<container>-nft.jsonl), which sees a packet the firewall rejects."""
-    log_paths = [audit_log_path(container_name)]
+    log (<container>-nft files), which sees a packet the firewall rejects."""
+    log_paths = audit_log_files(container_name)
     if nft:
-        log_paths.append(audit_log_path(container_name, nft=True))
+        log_paths += audit_log_files(container_name, nft=True)
     return _read_threat_events(log_paths)
 
 
 def get_nft_threat_events(container_name):
-    """Get threat events from the nft monitor's log (<container>-nft.jsonl) only."""
-    return _read_threat_events([audit_log_path(container_name, nft=True)])
+    """Get threat events from the nft monitor's log (<container>-nft files) only."""
+    return _read_threat_events(audit_log_files(container_name, nft=True))
 
 
 def get_policy_records(container_name):
     """Get coi's policy decision records (category "policy") from the audit log."""
-    log_path = audit_log_path(container_name)
-    return [r for r in read_audit_records([log_path]) if r.get("category") == "policy"]
+    return [
+        r
+        for r in read_audit_records(audit_log_files(container_name))
+        if r.get("category") == "policy"
+    ]
 
 
 def find_policy_record(records, point, action, resource=None):
@@ -212,17 +314,36 @@ def hold_script(container_name, script, *args, prefix=()):
 
     The script goes in on stdin, not as `python3 -c`: the process monitor flags
     a `python3 -c` command line that names a socket or tcp/udp as a reverse
-    shell (critical, auto-kill)."""
+    shell (critical, auto-kill).
+
+    stderr goes to a temp file (holder.stderr_file), not /dev/null: a failed
+    `incus exec` (e.g. "Instance is frozen" after an auto-pause) or a python
+    traceback then names the cause of a later socket assertion."""
+    # a+ not w+: _holder_stderr seeks the shared offset; O_APPEND keeps holder writes at the end.
+    stderr_file = tempfile.TemporaryFile(mode="a+", errors="replace")  # noqa: SIM115 - closed with the process
     holder = subprocess.Popen(
         ["incus", "exec", container_name, "--", *prefix, "python3", "-", *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr_file,
         text=True,
     )
+    holder.stderr_file = stderr_file
     holder.stdin.write(script)
     holder.stdin.close()
     return holder
+
+
+def _holder_stderr(holder):
+    """Tail of a holder's captured stderr (see hold_script), "" when absent."""
+    stream = getattr(holder, "stderr_file", None)
+    if stream is None:
+        return ""
+    try:
+        stream.seek(0)
+        return stream.read().strip()[-500:]
+    except (OSError, ValueError):
+        return ""
 
 
 def find_container_cgroup_path(container_name: str) -> str | None:
@@ -277,8 +398,10 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
     """Wait until the container's startup reads are over: at least min_wait
     seconds, then until its cgroup has read under 5 MB a second for quiet_secs
     seconds in a row, up to max_wait seconds. A test that measures an I/O
-    threshold calls this first, so the tool loading at startup (Claude Code's
-    binary alone is ~400 MB) is not mistaken for the I/O under test."""
+    threshold calls wait_for_io_detection first, which watches the monitor's
+    own window; this watches the cgroup, so the tool loading at startup
+    (Claude Code's binary alone is ~400 MB) is not mistaken for the I/O
+    under test."""
     deadline = time.monotonic() + max_wait
     time.sleep(min_wait)
     quiet = 0
@@ -291,6 +414,23 @@ def wait_for_reads_to_settle(container_name, min_wait=15, quiet_secs=5, max_wait
         else:
             quiet = 0
         last = now
+
+
+def is_high_filesystem_threat(event):
+    """A HIGH-severity filesystem threat, as the large file-read and
+    file-write detectors log it."""
+    return event.get("level") == "high" and event.get("category") == "filesystem"
+
+
+def no_startup_io_threat(container_name):
+    """Whether the container reached the test's starting line clean: not
+    Frozen and no HIGH filesystem threat logged yet. A test that measures an
+    I/O threshold asserts this right before its own I/O: a start-up burst
+    that froze the container or raised a threat would make the test pass on
+    that threat instead of its own I/O."""
+    if get_container_state(container_name) == "Frozen":
+        return False
+    return not [e for e in get_threat_events(container_name) if is_high_filesystem_threat(e)]
 
 
 def wait_for_frozen(container_name, max_wait=45):
@@ -572,8 +712,7 @@ def monitor_snapshots(container_name):
     """The monitor snapshot records of the container's audit log, in order.
     A snapshot is a record with a "processes" key; threat events and policy
     records have none."""
-    log_path = audit_log_path(container_name)
-    return [s for s in read_audit_records([log_path]) if "processes" in s]
+    return [s for s in read_audit_records(audit_log_files(container_name)) if "processes" in s]
 
 
 def disk_space_snapshots(container_name):
@@ -597,6 +736,46 @@ def network_snapshots(container_name):
         for s in monitor_snapshots(container_name)
         if not any(err.startswith("network:") for err in s.get("errors") or [])
     ]
+
+
+def io_snapshots(container_name):
+    """Per-poll read and write MB of each monitor snapshot in the audit log,
+    one line per snapshot (timestamp, total_read_mb, total_write_mb), the last
+    40 at most, for a failure message about an I/O threshold."""
+    lines = [
+        f"{s.get('timestamp')} {(s.get('filesystem') or {}).get('total_read_mb')} "
+        f"{(s.get('filesystem') or {}).get('total_write_mb')}"
+        for s in monitor_snapshots(container_name)
+    ]
+    header = "\n--- monitor I/O snapshots (timestamp total_read_mb total_write_mb) ---\n"
+    return header + "\n".join(lines[-40:])
+
+
+def wait_for_io_detection(container_name, threshold_mb, max_wait=90):
+    """Poll the audit log until the monitor's I/O start-up window has closed,
+    up to max_wait seconds, and return whether it did. The window opens on the
+    monitor's baseline sample and closes at the first later poll whose read
+    and write are both at or under threshold_mb (or 30 s after the baseline),
+    and large read and write threats are suppressed while it is open, so a
+    test that measures an I/O threshold waits here before its I/O. The
+    monitor also treats a poll over its rate threshold as loud; the fixtures'
+    1000 MB/s rates are unreachable at these amounts and poll intervals."""
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        snapshots = [
+            s
+            for s in monitor_snapshots(container_name)
+            if (s.get("filesystem") or {}).get("available")
+        ]
+        for s in snapshots[1:]:
+            fs = s.get("filesystem") or {}
+            if (
+                fs.get("total_read_mb", 0) <= threshold_mb
+                and fs.get("total_write_mb", 0) <= threshold_mb
+            ):
+                return True
+        time.sleep(1)
+    return False
 
 
 def fill_tmp(container_name, name, size_mb):
@@ -770,18 +949,32 @@ def coi_session_logs(container_name, tail=4000):
 # only the nft monitor sees its SYN, on the FORWARD path. A connected UDP socket
 # stays whatever the firewall does, and sends a datagram every second.
 _HOLD_CONNECT = """
-import sys, time
-from socket import SOCK_DGRAM, SOCK_STREAM, socket
+import errno, select, sys, time
+from socket import SO_ERROR, SOL_SOCKET, SOCK_DGRAM, SOCK_STREAM, socket
 udp = sys.argv[4] == "udp"
 s = socket(type=SOCK_DGRAM if udp else SOCK_STREAM)
 s.setblocking(False)
-s.connect_ex((sys.argv[1], int(sys.argv[2])))
+err = s.connect_ex((sys.argv[1], int(sys.argv[2])))
+# 0 (UDP) and EINPROGRESS (TCP) are the expected non-blocking outcomes;
+# anything else means this socket will never carry traffic.
+if err not in (0, errno.EINPROGRESS):
+    print(f"connect failed: {errno.errorcode.get(err, err)}", file=sys.stderr)
+pending = err == errno.EINPROGRESS
 for _ in range(int(sys.argv[3])):
     if udp:
         try:
             s.send(b"x")
         except OSError:
             pass
+    elif pending:
+        # SO_ERROR reads 0 while the connect is pending; the socket turning
+        # writable says the outcome is in, and SO_ERROR then holds success (0)
+        # or the peer error (refused, unreachable, timed out).
+        if select.select([], [s], [], 0)[1]:
+            pending = False
+            err = s.getsockopt(SOL_SOCKET, SO_ERROR)
+            if err:
+                print(f"connect failed: {errno.errorcode.get(err, err)}", file=sys.stderr)
     time.sleep(1)
 """
 
@@ -803,22 +996,40 @@ def assert_established(container_name, holder, ip, port, timeout=15):
 def assert_tcp_state(container_name, ip, port, state, holder=None, timeout=15):
     """Poll `ss` in the container until a TCP socket on ip:port is in state
     (an `ss` state filter: "established", "listening", ...); fail on timeout
-    or when holder exits first."""
+    or when holder exits first. Failures quote the holder's and the `ss`
+    exec's stderr, so they name their own cause."""
     out = ""
+    err = ""
+    ss_rc = 0
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if holder is not None:
-            assert holder.poll() is None, f"the socket on {ip}:{port} exited ({holder.returncode})"
-        out = subprocess.run(
+            rc = holder.poll()
+            if rc is not None:
+                raise AssertionError(
+                    f"the socket on {ip}:{port} exited ({rc}): "
+                    f"{_holder_stderr(holder) or 'no stderr captured'}"
+                )
+        run = subprocess.run(
             ["incus", "exec", container_name, "--", "ss", "-tnH", "state", state],
             capture_output=True,
             text=True,
             timeout=10,
-        ).stdout
+        )
+        out = run.stdout
+        err = run.stderr.strip()
+        ss_rc = run.returncode
         if f"{ip}:{port}" in out.split():
             return
         time.sleep(1)
-    raise AssertionError(f"no {state} socket on {ip}:{port}; sockets:\n{out}")
+    held = _holder_stderr(holder) if holder is not None else ""
+    if ss_rc:
+        cause = f"ss exec failed ({ss_rc}): {err or 'no stderr captured'}"
+    else:
+        cause = f"sockets:\n{out}"
+    raise AssertionError(
+        f"no {state} socket on {ip}:{port}; {cause}" + (f"; holder: {held}" if held else "")
+    )
 
 
 def is_c2_port_threat(host, port=4444):
