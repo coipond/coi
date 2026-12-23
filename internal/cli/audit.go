@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/audit"
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/container"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +26,7 @@ var (
 
 func init() {
 	auditCmd.Flags().BoolVarP(&auditFollow, "follow", "f", false, "Stream events live from the container's in-sandbox collector")
-	auditCmd.Flags().StringVar(&auditFile, "file", "", "Read from a specific audit JSONL file instead of the host-side default path")
+	auditCmd.Flags().StringVar(&auditFile, "file", "", "Read exactly one audit JSONL file (a day file or the legacy single-file log) instead of the container's whole audit history; with --follow, follow that file only")
 	rootCmd.AddCommand(auditCmd)
 }
 
@@ -35,13 +36,16 @@ var auditCmd = &cobra.Command{
 	Long: `Stream audit records (policy decisions and threat events) from a sandbox
 session as JSON lines.
 
-Default mode reads the host-side audit log (~/.coi/audit/<container>.jsonl):
-coi's policy decisions, written when coi sets up the container (trust gate,
-refused untrusted config, protected paths, network policy), and, with
-monitoring enabled, the security monitor daemon's threat events and
-snapshots. With --follow, the command spawns an in-container collector that
-emits live events from auditd (when present), syslog/auth.log, periodic ss
-snapshots, and periodic ps snapshots.
+Default mode reads the container's host-side audit log: one file per UTC
+day (~/.coi/audit/<container>.<YYYY-MM-DD>.jsonl, oldest first) plus, when
+it predates the per-day layout, the legacy single file
+~/.coi/audit/<container>.jsonl. The records are coi's policy decisions,
+written when coi sets up the container (trust gate, refused untrusted
+config, protected paths, network policy), and, with monitoring enabled,
+the security monitor daemon's threat events and snapshots. With --follow,
+the command spawns an in-container collector that emits live events from
+auditd (when present), syslog/auth.log, periodic ss snapshots, and
+periodic ps snapshots.
 
 Event shape (one JSON object per line):
   {"ts":"...","sessionId":"...","container":"...","type":"exec|net|file|audit",
@@ -71,22 +75,27 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	}
 
 	if !auditFollow {
-		return runAuditDump(ctx, containerName)
+		return runAuditDump(containerName)
 	}
 	return runAuditFollow(ctx, containerName)
 }
 
-// runAuditDump prints the existing host-side audit log for a container.
-func runAuditDump(ctx context.Context, containerName string) error {
+// runAuditDump prints the existing host-side audit log for a container: its
+// legacy single file and its day files, oldest first (see auditfile.Files).
+func runAuditDump(containerName string) error {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("get home directory: %w", err)
 	}
-	path := filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	base := filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl")
+	paths, err := auditfile.Files(base)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
 		return fmt.Errorf("no audit log found for container %s (coi writes it when it sets up the container's session or network; use --follow for live in-container events)", containerName)
 	}
-	return audit.HostAuditTail(ctx, path, false, containerName, containerName, os.Stdout)
+	return audit.HostAuditDump(paths, containerName, containerName, os.Stdout)
 }
 
 // runAuditFollow pushes the agent script into the container and streams its

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -20,10 +21,12 @@ const DefinitionFileName = "tool.toml"
 // Placeholders a definition may use. SessionIDPlaceholder expands in
 // launch_args to coi's session ID and in resume_args to the ID found by
 // [session] files; WorkspacePlaceholder expands in env values to the
-// container workspace path.
+// container workspace path; PromptFilePlaceholder expands in [prompt] args
+// to the container path of the file that holds the prompt.
 const (
-	SessionIDPlaceholder = "{session_id}"
-	WorkspacePlaceholder = "{workspace}"
+	SessionIDPlaceholder  = "{session_id}"
+	WorkspacePlaceholder  = "{workspace}"
+	PromptFilePlaceholder = "{prompt_file}"
 )
 
 // toolNameSafe is a declared tool name: it names a directory under
@@ -34,9 +37,11 @@ var toolNameSafe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // the tmux wrapper's single quotes, so no whitespace, quotes or $.
 var argSafe = regexp.MustCompile(`^[A-Za-z0-9._:/@+=,{}-]+$`)
 
-// memoryPathSafe is one memory_paths entry: clearToolMemory joins them into
-// an `rm -rf` shell command, so no whitespace, quotes, globs or $.
-var memoryPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
+// shellPathSafe is one config_dir, config_files or memory_paths entry:
+// toolConfigSeeded joins config_dir and config files into a `test -f` shell
+// command and clearToolMemory joins config_dir and memory paths into an
+// `rm -rf` one, so no whitespace, quotes, globs or $.
+var shellPathSafe = regexp.MustCompile(`^[A-Za-z0-9._/@+,=:-]+$`)
 
 // envNameSafe is an environment variable name.
 var envNameSafe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -59,6 +64,7 @@ type Definition struct {
 	AutoContextFile      string                 `toml:"auto_context_file"`      // file the sandbox context is written to
 	Env                  map[string]string      `toml:"env"`                    // container environment for the tool
 	Session              DefinitionSession      `toml:"session"`                // how to find the tool's session ID
+	Prompt               DefinitionPrompt       `toml:"prompt"`                 // how the tool takes an initial prompt
 	SkillsDir            string                 `toml:"skills_dir"`             // skills directory, relative to the home directory
 	MemoryPaths          []string               `toml:"memory_paths"`           // memory of earlier sessions in config_dir
 	DataDirs             []DataDir              `toml:"data_dirs"`              // data dirs backed by per-workspace host dirs
@@ -72,6 +78,62 @@ type DefinitionSession struct {
 	// Files is a glob relative to the config directory; the newest match's
 	// base name without its extension is the session ID.
 	Files string `toml:"files"`
+}
+
+// DefinitionPrompt tells coi how to give the tool an initial prompt, for
+// `coi tool spec --prompt-file` and `coi run --prompt`. The prompt reaches
+// the tool as a file, on stdin or by its path in args, never as an argument:
+// one argument holds at most 128 KiB.
+type DefinitionPrompt struct {
+	Args         []string `toml:"args"`          // appended to the command; {prompt_file} is the prompt file
+	Stdin        bool     `toml:"stdin"`         // the prompt file goes on the tool's stdin
+	HeadlessArgs []string `toml:"headless_args"` // appended for coi run --prompt, so the tool runs the prompt and exits
+}
+
+// declared reports whether the definition says how the prompt reaches the
+// tool: on stdin or as {prompt_file} in args.
+func (p DefinitionPrompt) declared() bool {
+	if p.Stdin {
+		return true
+	}
+	for _, arg := range p.Args {
+		if strings.Contains(arg, PromptFilePlaceholder) {
+			return true
+		}
+	}
+	return false
+}
+
+// placeholderHomes names, for each placeholder, the keys that expand it.
+var placeholderHomes = map[string][]string{
+	SessionIDPlaceholder:  {"launch_args", "resume_args"},
+	WorkspacePlaceholder:  {"[env] values"},
+	PromptFilePlaceholder: {"[prompt] args"},
+}
+
+// validatePlaceholders refuses a placeholder in an args key that does not
+// expand it: {session_id} expands in launch_args and resume_args,
+// {workspace} in [env] values and {prompt_file} in [prompt] args.
+func (d *Definition) validatePlaceholders() error {
+	for _, arg := range d.Prompt.HeadlessArgs {
+		if strings.Contains(arg, PromptFilePlaceholder) {
+			return fmt.Errorf("[prompt] headless_args value %q: put %s in [prompt] args, which follow headless_args", arg, PromptFilePlaceholder)
+		}
+	}
+	for key, args := range map[string][]string{
+		"launch_args": d.LaunchArgs, "resume_args": d.ResumeArgs, "continue_args": d.ContinueArgs,
+		"[prompt] args": d.Prompt.Args, "[prompt] headless_args": d.Prompt.HeadlessArgs,
+	} {
+		for _, arg := range args {
+			for ph, homes := range placeholderHomes {
+				if slices.Contains(homes, key) || !strings.Contains(arg, ph) {
+					continue
+				}
+				return fmt.Errorf("%s value %q: %s expands only in %s", key, arg, ph, strings.Join(homes, " and "))
+			}
+		}
+	}
+	return nil
 }
 
 // toolsDir returns ~/.coi/tools, where declared tools live.
@@ -133,12 +195,19 @@ func (d *Definition) Validate() error {
 	}
 	for key, args := range map[string][]string{
 		"launch_args": d.LaunchArgs, "resume_args": d.ResumeArgs, "continue_args": d.ContinueArgs,
+		"[prompt] args": d.Prompt.Args, "[prompt] headless_args": d.Prompt.HeadlessArgs,
 	} {
 		for _, arg := range args {
 			if !argSafe.MatchString(arg) {
 				return fmt.Errorf("%s value %q must be letters, digits or ._:/@+=,{}- (no whitespace, quotes or $)", key, arg)
 			}
 		}
+	}
+	if err := d.validatePlaceholders(); err != nil {
+		return err
+	}
+	if (len(d.Prompt.Args) > 0 || len(d.Prompt.HeadlessArgs) > 0) && !d.Prompt.declared() {
+		return fmt.Errorf("[prompt] needs stdin = true or %s in args", PromptFilePlaceholder)
 	}
 	if d.ConfigDir == "" {
 		if len(d.ConfigFiles) > 0 || d.SandboxSettingsFile != "" || d.AutoContextFile != "" || d.Session.Files != "" ||
@@ -158,9 +227,17 @@ func (d *Definition) Validate() error {
 			}
 		}
 	}
-	for _, p := range d.MemoryPaths {
-		if !memoryPathSafe.MatchString(p) {
-			return fmt.Errorf("memory_paths value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", p)
+	shellPaths := map[string][]string{
+		"config_files": d.ConfigFiles, "memory_paths": d.MemoryPaths,
+	}
+	if d.ConfigDir != "" {
+		shellPaths["config_dir"] = []string{d.ConfigDir}
+	}
+	for key, paths := range shellPaths {
+		for _, p := range paths {
+			if !shellPathSafe.MatchString(p) {
+				return fmt.Errorf("%s value %q must be letters, digits or ._/@+,=:- (no whitespace, quotes, globs or $)", key, p)
+			}
 		}
 	}
 	if err := validateWALFiles(d.SQLiteWALFiles, d.ConfigFiles); err != nil {
@@ -262,8 +339,9 @@ func validateRelPath(key, p string) error {
 }
 
 // DeclaredTool implements Tool for a Definition. It also implements
-// ToolWithConfigDirFiles, ToolWithContainerEnv, ToolWithAutoContextFile,
-// ToolWithBinary, ToolWithSkillsDir, ToolWithMemoryPaths, ToolWithDataDirs,
+// ToolWithPrompt, ToolWithOptionalHeadlessPrompt, ToolWithConfigDirFiles,
+// ToolWithContainerEnv, ToolWithAutoContextFile, ToolWithBinary,
+// ToolWithSkillsDir, ToolWithMemoryPaths, ToolWithDataDirs,
 // ToolWithSessionExcludes and ToolWithSQLiteWALFiles, so setup treats it like
 // a built-in.
 type DeclaredTool struct {
@@ -305,6 +383,42 @@ func (d *DeclaredTool) SessionsDirName() string { return "sessions-" + d.def.Nam
 // resume_args when resumeSessionID is known and continue_args otherwise.
 func (d *DeclaredTool) BuildCommand(sessionID string, resume bool, resumeSessionID string) []string {
 	return d.def.command(d.Binary(), sessionID, resume, resumeSessionID)
+}
+
+// BuildCommandLaunch implements ToolWithPrompt: the command with
+// headless_args in print mode, then the prompt as [prompt] declares it. A
+// tool without a declared prompt returns ErrPromptOutOfBand for a prompt, so
+// `coi tool spec` hands the prompt file to the caller. No declared tool has a
+// system prompt.
+func (d *DeclaredTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
+	if spec.SystemPromptFile != "" {
+		return nil, NoSystemPromptError(d.Name())
+	}
+	p := d.def.Prompt
+	if spec.PromptFile != "" && !p.declared() {
+		return nil, ErrPromptOutOfBand
+	}
+	cmd := d.BuildCommand(spec.SessionID, spec.Resume, spec.ResumeSessionID)
+	if spec.Print {
+		cmd = append(cmd, p.HeadlessArgs...)
+	}
+	if spec.PromptFile == "" {
+		return cmd, nil
+	}
+	for _, arg := range p.Args {
+		cmd = append(cmd, strings.ReplaceAll(arg, PromptFilePlaceholder, spec.PromptFile))
+	}
+	if p.Stdin {
+		cmd = append(cmd, "<"+spec.PromptFile)
+	}
+	return cmd, nil
+}
+
+// HasHeadlessPrompt implements ToolWithOptionalHeadlessPrompt: `coi run
+// --prompt` can run the tool when its [prompt] declares the prompt and
+// headless_args.
+func (d *DeclaredTool) HasHeadlessPrompt() bool {
+	return d.def.Prompt.declared() && len(d.def.Prompt.HeadlessArgs) > 0
 }
 
 // command returns binary with launch_args, or on resume with resume_args

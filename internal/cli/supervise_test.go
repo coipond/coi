@@ -2,11 +2,14 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 )
 
 func TestNeedsSupervisor(t *testing.T) {
@@ -54,6 +57,210 @@ func TestLockSupervisor_IsExclusive(t *testing.T) {
 	_ = third.Close()
 }
 
+// supervisorLockHeld reports a held supervisor lock, false for a free one,
+// and false without creating the file when no lock exists yet.
+func TestSupervisorLockHeld(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	held, err := supervisorLockHeld("c")
+	if err != nil || held {
+		t.Errorf("no lock file: got (%v, %v), want (false, nil)", held, err)
+	}
+	_, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Errorf("the probe created the lock file: %v", err)
+	}
+
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("taking the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	if held, err := supervisorLockHeld("c"); err != nil || !held {
+		t.Errorf("held lock: got (%v, %v), want (true, nil)", held, err)
+	}
+	_ = holder.Close()
+
+	if held, err := supervisorLockHeld("c"); err != nil || held {
+		t.Errorf("released lock: got (%v, %v), want (false, nil)", held, err)
+	}
+	free, err := lockSupervisor(lockPath)
+	if err != nil || free == nil {
+		t.Errorf("the probe left the lock taken: got (%v, %v), want a held lock", free, err)
+	}
+	_ = free.Close()
+}
+
+// A supervisor start that finds the lock held waits out a brief hold (a
+// `coi clean` probe) instead of concluding a supervisor already runs.
+func TestLockSupervisorWaiting_WaitsOutABriefHold(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "run", "c.supervisor.lock")
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
+	fires := 0
+	supervisorBusyHook = func() {
+		fires++
+		_ = holder.Close()
+	}
+
+	f, err := lockSupervisorWaiting(lockPath)
+	if err != nil || f == nil {
+		t.Fatalf("waiting out a brief hold: got (%v, %v), want a held lock", f, err)
+	}
+	if fires != 1 {
+		t.Errorf("hook fired %d times, want once after the first busy attempt", fires)
+	}
+	_ = f.Close()
+}
+
+// A start against a supervisor that really runs (the lock held for good)
+// gives up and reports "already running".
+func TestLockSupervisorWaiting_GivesUpWhenSupervisorRuns(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "run", "c.supervisor.lock")
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	defer holder.Close()
+
+	f, err := lockSupervisorWaiting(lockPath)
+	if err != nil || f != nil {
+		t.Errorf("start against a running supervisor: got (%v, %v), want (nil, nil)", f, err)
+	}
+}
+
+// Every re-attach onto a running supervisor waits the retry budget in full,
+// so the budget must stay small (measured: one ~50 ms wait per re-attach).
+func TestSupervisorBusyRetryStaysSmall(t *testing.T) {
+	if supervisorBusyRetry > 100*time.Millisecond {
+		t.Errorf("supervisorBusyRetry = %v, want small: a re-attach onto a running supervisor pays it in full", supervisorBusyRetry)
+	}
+}
+
+// `coi clean` probing the lock in a loop must not block a start: the start
+// waits out every probe and takes the lock.
+func TestLockSupervisorWaiting_ProbingDoesNotBlockAStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := lockSupervisor(lockPath) // the file exists once a supervisor ran
+	if err != nil || created == nil {
+		t.Fatalf("creating the lock file: got (%v, %v)", created, err)
+	}
+	_ = created.Close()
+
+	stop := make(chan struct{})
+	probing := make(chan struct{})
+	go func() {
+		defer close(probing)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := supervisorLockHeld("c"); err != nil {
+				return
+			}
+		}
+	}()
+	f, err := lockSupervisorWaiting(lockPath)
+	close(stop)
+	<-probing
+	if err != nil || f == nil {
+		t.Fatalf("start during continuous probing: got (%v, %v), want a held lock", f, err)
+	}
+	_ = f.Close()
+}
+
+// startSessionSupervisor must start the supervisor across a brief hold of
+// the lock (a `coi clean` probe): mistaking the probe for a running
+// supervisor would leave the session unmonitored.
+func TestStartSessionSupervisor_StartsAcrossAProbeHold(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	statePath, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
+	supervisorBusyHook = func() { _ = holder.Close() }
+
+	var started int
+	prev := startSupervisorProcess
+	t.Cleanup(func() { startSupervisorProcess = prev })
+	startSupervisorProcess = func(exe, statePath, logPath string) error {
+		started++
+		return nil
+	}
+
+	already, err := startSessionSupervisor(supervisorState{ContainerName: "c"}, logger.NewDiscard())
+	if err != nil || already {
+		t.Fatalf("start across a brief hold: got (already=%v, err=%v), want the supervisor started", already, err)
+	}
+	if started != 1 {
+		t.Errorf("supervisor process started %d times, want 1", started)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Errorf("no state file, the supervisor was not started: %v", err)
+	}
+}
+
+// runSupervisor must take the lock across a brief hold (a `coi clean`
+// probe): the child `coi shell` starts is the one that can meet a probe,
+// and giving up there leaves the container unmonitored.
+func TestRunSupervisor_SupervisesAcrossAProbeHold(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	off := false
+	statePath, lockPath, err := supervisorPaths("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(supervisorState{
+		ContainerName: "c",
+		Monitoring:    config.MonitoringConfig{Enabled: &off},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := lockSupervisor(lockPath)
+	if err != nil || holder == nil {
+		t.Fatalf("holding the lock: got (%v, %v), want a held lock", holder, err)
+	}
+	t.Cleanup(func() { supervisorBusyHook = nil; _ = holder.Close() })
+	supervisorBusyHook = func() { _ = holder.Close() }
+	// The fake lists the container Stopped: the supervisor ends after one poll.
+	fakeIncusCases(t, "c", "", "", `  *"list "*"--columns=ns"*) echo "c,Stopped" ;;
+`)
+
+	if err := runSupervisor(statePath); err != nil {
+		t.Fatal(err)
+	}
+	logData, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".coi", "logs", "c.stdout.log"))
+	if err != nil {
+		t.Fatalf("no supervisor log: %v", err)
+	}
+	if !strings.Contains(string(logData), "[supervisor] supervising c") {
+		t.Errorf("the supervisor did not start supervising:\n%s", logData)
+	}
+}
+
 // The state written for the supervisor carries only the sections it needs;
 // tool, credential and environment settings (which can hold tokens) must not
 // be part of it.
@@ -78,18 +285,54 @@ func TestSupervisorState_HasNoSecretBearingSections(t *testing.T) {
 // A frozen (auto-paused) container is still supervised; only a deleted or
 // stopped one ends the supervisor.
 func TestContainerGoneFromStatus(t *testing.T) {
-	cases := map[string]bool{
-		"":          true,
-		"\n":        true,
-		"STOPPED\n": true,
-		"RUNNING\n": false,
-		"FROZEN\n":  false,
-		"STARTING":  false,
+	cases := []struct {
+		status string
+		listed bool
+		want   bool
+	}{
+		{"", false, true},
+		{"Stopped", true, true},
+		{"STOPPED", true, true},
+		{"Running", true, false},
+		{"Frozen", true, false},
+		{"Starting", true, false},
 	}
-	for out, want := range cases {
-		if got, _ := containerGoneFromStatus(out); got != want {
-			t.Errorf("containerGoneFromStatus(%q) = %v, want %v", out, got, want)
+	for _, tc := range cases {
+		if got, _ := containerGoneFromStatus(tc.status, tc.listed); got != tc.want {
+			t.Errorf("containerGoneFromStatus(%q, %v) = %v, want %v", tc.status, tc.listed, got, tc.want)
 		}
+	}
+}
+
+// Incus matches the list filter as a case-insensitive regex, so a listed
+// name that is not the queried one — a case variant (C1 for c1), a prefix
+// (c10 for c1) or a regex match (cX1 for the unquoted c.1) — is not the
+// supervised container: containerGone reports it deleted.
+func TestContainerGone_ListedNameMustMatchExactly(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		cases string
+	}{
+		{"case variant", "c1", `  *"list ^c1\$ --format=csv --columns=s"*) echo Running ;;
+  *"list ^c1\$ --format=csv --columns=ns"*) echo C1,Running ;;
+`},
+		{"prefix", "c1", `  *"list ^c1\$ --format=csv --columns=ns"*) echo c10,Running ;;
+`},
+		{"metacharacter", "c.1", `  *"list ^c.1\$ --format=csv --columns=s"*) echo Running ;;
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeIncusCases(t, tt.query, "", "", tt.cases)
+			gone, why, err := containerGone(tt.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !gone || why != "was deleted" {
+				t.Errorf("containerGone(%q) = (%v, %q), want (true, \"was deleted\") while no container has exactly that name", tt.query, gone, why)
+			}
+		})
 	}
 }
 

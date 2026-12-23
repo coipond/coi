@@ -54,13 +54,15 @@ ruby, python, ...).
 Headless prompt mode (--prompt / --prompt-file / --prompt-name) runs the
 configured AI agent to completion with a predefined prompt and exits with its
 status code — "fire and forget" for cron automation. The prompt is staged into
-the container as a file and fed to the agent on stdin (never on the command
-line), the agent's auth and context are seeded exactly as in an interactive
+the container as a file and fed to the agent on stdin, or by the file's path
+for a declared tool whose tool.toml [prompt] says so (never as command-line
+text), the agent's auth and context are seeded exactly as in an interactive
 session, and each fire is a fresh ephemeral session by default. --prompt-name
 looks the prompt up in the [prompts] config table (inline text or
 { file = "..." }, profile-inheritable).
 Prompt mode supports the claude, goose, opencode and opencode2 tools (goose
-and opencode run the prompt via their "run" subcommand) with
+and opencode run the prompt via their "run" subcommand), and a tool declared
+in ~/.coi/tools whose tool.toml [prompt] sets headless_args, with
 permission_mode = "bypass" (a headless run has no TTY to approve tool use).
 
 coi flags go before the command: everything after the command's name is
@@ -285,7 +287,7 @@ func (a *App) resolvePromptMode(cmd *cobra.Command, s *runState, args []string) 
 	}
 	if !supportsHeadlessPrompt(t) {
 		return &ExitCodeError{Code: 2, Message: fmt.Sprintf(
-			"coi run headless prompt mode supports only the %s tools (configured: %q)",
+			"coi run headless prompt mode supports only the %s tools, or a tool declared in ~/.coi/tools whose tool.toml [prompt] sets headless_args (configured: %q)",
 			headlessPromptToolList(), t.Name())}
 	}
 
@@ -301,11 +303,15 @@ func (a *App) resolvePromptMode(cmd *cobra.Command, s *runState, args []string) 
 }
 
 // supportsHeadlessPrompt reports whether t can run a prompt to completion
-// under `coi run --prompt`: claude via its print mode, or a tool with a
-// separate headless form (opencode run).
+// under `coi run --prompt`: claude via its print mode, a tool with a
+// separate headless form (opencode run), or a declared tool whose [prompt]
+// sets headless_args.
 func supportsHeadlessPrompt(t tool.Tool) bool {
 	if t.Name() == "claude" {
 		return true
+	}
+	if o, ok := t.(tool.ToolWithOptionalHeadlessPrompt); ok {
+		return o.HasHeadlessPrompt()
 	}
 	_, ok := t.(tool.ToolWithHeadlessPrompt)
 	return ok
@@ -424,14 +430,7 @@ func remapContainerUserIfNeeded(mgr container.ContainerManager, wasRestarted boo
 	}
 	hasCodeUser, err := session.DetectCodeUser(mgr, container.CodeUser)
 	if err != nil {
-		// Surface connectivity / exec failures to stderr so an unexpectedly
-		// skipped remap doesn't look like a silent success. We still proceed
-		// without remapping — the alternative would be to abort `coi run`
-		// on a transient probe failure, which is worse UX.
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not probe container for %s user, skipping UID/GID remap: %v\n",
-			container.CodeUser, err)
-		return nil
+		return fmt.Errorf("probe container for %s user before UID/GID remap: %w", container.CodeUser, err)
 	}
 	if !hasCodeUser {
 		return nil
@@ -616,15 +615,12 @@ func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
 	}
 	container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
 	// An explicitly requested --profile must keep winning over the workspace
-	// overlay for [container] and [network] settings — otherwise a project
-	// config could silently override the profile the user asked for (and
-	// precedence would depend on whether the command ran from inside the
-	// workspace or not).
+	// overlay for [container], [network], [monitoring] and
+	// [limits.runtime] settings — otherwise a project config could silently
+	// override the profile the user asked for (and precedence would depend
+	// on whether the command ran from inside the workspace or not).
 	if a.profile != "" {
-		if err := a.cfg.ReapplyProfileContainer(a.profile); err != nil {
-			return err
-		}
-		if err := a.cfg.ReapplyProfileNetwork(a.profile); err != nil {
+		if err := a.cfg.ReapplyProfileOverWorkspace(a.profile); err != nil {
 			return err
 		}
 	}

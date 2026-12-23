@@ -48,7 +48,7 @@ func checkHostReachable(mode config.NetworkMode, ipStr string) error {
 	// private network accept but NOT a metadata one, so the address stays
 	// unreachable anyway.
 	if classifyHostIP(ipStr) == hostMetadata &&
-		(mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist) {
+		(mode == config.NetworkModeRestricted || mode.IsAllowlist()) {
 		return fmt.Errorf(
 			"network.hosts: %s is in the link-local/metadata range (169.254.0.0/16), refused in %s mode "+
 				"(cloud-metadata SSRF)", ipStr, mode)
@@ -84,7 +84,7 @@ func checkHostPortsEnforceable(mode config.NetworkMode, allowLocalNetworkAccess 
 	if ok, err := checkHostAddressPorts(mode, entry, allowedPorts); ok {
 		return err
 	}
-	if mode == config.NetworkModeAllowlist && class == hostPrivate && !allowLocalNetworkAccess {
+	if mode.IsAllowlist() && class == hostPrivate && !allowLocalNetworkAccess {
 		scope := entry.Ports
 		if len(scope) == 0 {
 			scope = allowedPorts
@@ -105,7 +105,7 @@ func checkHostPortsEnforceable(mode config.NetworkMode, allowLocalNetworkAccess 
 		return nil // no per-host ports to enforce
 	}
 	if (mode == config.NetworkModeRestricted && class == hostPrivate) ||
-		(mode == config.NetworkModeAllowlist && class == hostPublic) {
+		(mode.IsAllowlist() && class == hostPublic) {
 		return nil // enforceable
 	}
 	switch {
@@ -116,7 +116,7 @@ func checkHostPortsEnforceable(mode config.NetworkMode, allowLocalNetworkAccess 
 		return fmt.Errorf("network.hosts: %s is a public address, which restricted mode already reaches on ALL "+
 			"ports, so ports=%v cannot scope it — per-host ports here apply only to a private (LAN) address; "+
 			"use allowlist mode to port-scope a public host", entry.IP, entry.Ports)
-	case mode == config.NetworkModeAllowlist && class == hostPrivate:
+	case mode.IsAllowlist() && class == hostPrivate:
 		return fmt.Errorf("network.hosts: %s sets ports=%v, but allow_local_network_access already opens the "+
 			"whole LAN on the global allowed_ports, so a per-host scope cannot narrow it — drop the per-host "+
 			"ports, or turn allow_local_network_access off to reach only this LAN host", entry.IP, entry.Ports)
@@ -134,7 +134,7 @@ func checkHostPortsEnforceable(mode config.NetworkMode, allowLocalNetworkAccess 
 // (then checkHostPortsEnforceable applies its class rules, and the host stays
 // closed).
 func checkHostAddressPorts(mode config.NetworkMode, entry config.HostEntry, allowedPorts []int) (ok bool, err error) {
-	if mode != config.NetworkModeRestricted && mode != config.NetworkModeAllowlist {
+	if mode != config.NetworkModeRestricted && !mode.IsAllowlist() {
 		return false, nil
 	}
 	scope := entry.Ports
@@ -144,7 +144,7 @@ func checkHostAddressPorts(mode config.NetworkMode, entry config.HostEntry, allo
 	if len(scope) == 0 || !hostIPv4Addrs()[entry.IP] {
 		return false, nil
 	}
-	if mode == config.NetworkModeAllowlist {
+	if mode.IsAllowlist() {
 		for _, p := range scope {
 			if p == 53 || p == 853 {
 				return true, fmt.Errorf("network.hosts: %s may not be opened on port %d in allowlist mode, which blocks "+
@@ -182,7 +182,7 @@ func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNet
 	}
 
 	// 2. Firewall reachability (open mode needs none — nothing is blocked there).
-	if mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist {
+	if mode == config.NetworkModeRestricted || mode.IsAllowlist() {
 		containerIP, err := GetContainerIP(containerName)
 		if err != nil {
 			return fmt.Errorf("failed to get container IP for host reachability: %w", err)
@@ -321,11 +321,16 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 	// and DNS blocks, skipping the port-scope checks allowlist mode requires.
 	// Detect the container's ACTUAL mode and honor that instead.
 	mode = effectiveContainerMode(containerIP, mode)
+	if mode == config.NetworkModeNone {
+		return fmt.Errorf("container %s is in network mode \"none\", which allows no outbound network: "+
+			"coi hosts add would open %s in it. Use mode = \"allowlist\" with allowed_domains = [] "+
+			"and a [[network.hosts]] entry with ports to reach one LAN service", containerName, entry.IP)
+	}
 	// Same for allow_local_network_access: it decides whether an allowlist
 	// container already reaches the LAN host (no rule needed, no per-host ports
 	// possible) or needs a targeted, port-scoped accept. Read it from the
 	// container's rules rather than the caller's config.
-	if mode == config.NetworkModeAllowlist {
+	if mode.IsAllowlist() {
 		if on, ok := containerLocalNetworkAccess(containerIP); ok {
 			allowLocalNetworkAccess = on
 		}
@@ -340,7 +345,7 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 	// cap is taken from the caller's config; like mode above it may be stale
 	// relative to the container's launch config, but scoping to the caller's
 	// allowed_ports is strictly tighter than the previous all-ports hole.
-	if mode == config.NetworkModeRestricted || mode == config.NetworkModeAllowlist {
+	if mode == config.NetworkModeRestricted || mode.IsAllowlist() {
 		if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, entry, allowedPorts); err != nil {
 			return err
 		}
@@ -389,9 +394,17 @@ func recordRuntimeHostPorts(containerName string, entry config.HostEntry) error 
 // container). When no allowlist set exists, the container is restricted or open;
 // those are indistinguishable from nft state cheaply, and the difference is only
 // about reachability (not a downgrade), so the caller's mode is used.
+//
+// A none container has the allowlist sets too, plus the marker set
+// (noneMarkerSetName): with it the mode is none, so a caller's stale
+// "allowlist" cannot open a host in it. A caller's "none" with no allowlist set
+// stays none, and AddUserHost refuses it.
 func effectiveContainerMode(containerIP string, configMode config.NetworkMode) config.NetworkMode {
 	if containerIP != "" {
 		if _, err := runNFTCommand("-j", "list", "set", "ip", "coi", staticSetName(containerIP)); err == nil {
+			if _, err := runNFTCommand("-j", "list", "set", "ip", "coi", noneMarkerSetName(containerIP)); err == nil {
+				return config.NetworkModeNone
+			}
 			return config.NetworkModeAllowlist
 		}
 	}
@@ -503,7 +516,7 @@ func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, co
 		}
 	}
 	switch {
-	case mode == config.NetworkModeAllowlist && class == hostPublic:
+	case mode.IsAllowlist() && class == hostPublic:
 		// Allowlist mode keeps addresses in two parallel sets: the address-only set
 		// (ICMP + the security monitor) and the port-scoped concatenated set the L4
 		// accept matches. Add this host to BOTH — the tuple scoped to hostPorts, so it

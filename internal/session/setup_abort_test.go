@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,46 +150,57 @@ func TestRunSetupPipeline_SuccessStoresUndo(t *testing.T) {
 }
 
 // A fresh launch that fails after the host-side immutable flags are set (here
-// the start) clears them and removes the container, with no signal.
+// the start) clears them and removes the container, with no signal — for a
+// persistent session's fresh container too.
 func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	logPath := fakeLimitsIncusCases(t, "fsi-1", "config: {}\ndevices: {}\n", "STOPPED",
-		`  *" start "*) echo "Error: start failed" >&2; exit 1 ;;
+	for _, tc := range []struct {
+		name, container string
+		persistent      bool
+	}{
+		{"ephemeral", "fsi-1", false},
+		{"persistent", "fsp-1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			logPath := fakeLimitsIncusCases(t, tc.container, "config: {}\ndevices: {}\n", "STOPPED",
+				`  *" start "*) echo "Error: start failed" >&2; exit 1 ;;
 `)
-	ws := t.TempDir()
-	t.Cleanup(func() { RemoveImmutable("fsi-1", func(string) {}) })
-	vscode := filepath.Join(ws, ".vscode")
-	if err := os.MkdirAll(vscode, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var logs []string
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
-	opts.Security.ProtectedPaths = []string{".vscode"}
-	opts.Security.HostImmutable = true
-	st := &setupState{
-		opts:   opts,
-		image:  "coi-default",
-		result: &SetupResult{ContainerName: "fsi-1", Manager: container.NewManager("fsi-1")},
-	}
+			ws := t.TempDir()
+			t.Cleanup(func() { RemoveImmutable(tc.container, func(string) {}) })
+			vscode := filepath.Join(ws, ".vscode")
+			if err := os.MkdirAll(vscode, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var logs []string
+			opts := SetupOptions{WorkspacePath: ws, Persistent: tc.persistent, Logger: func(s string) { logs = append(logs, s) }}
+			opts.Security.ProtectedPaths = []string{".vscode"}
+			opts.Security.HostImmutable = true
+			st := &setupState{
+				opts:   opts,
+				image:  "coi-default",
+				result: &SetupResult{ContainerName: tc.container, Manager: container.NewManager(tc.container)},
+			}
 
-	err := runSetupPipeline(context.Background(), []Phase{phase("create-container", st.phaseCreateContainer)}, st.result)
-	if err == nil || !strings.Contains(err.Error(), "failed to start container") {
-		t.Fatalf("err = %v, want the start error", err)
-	}
-	if got, want := lifecycleCalls(t, logPath), []string{"delete fsi-1 --force"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("incus calls = %q, want %q", got, want)
-	}
-	if !slices.Contains(logs, "Launch failed, removing the container...") {
-		t.Errorf("no failed-launch line; logs:\n%s", strings.Join(logs, "\n"))
-	}
-	if !slices.Contains(logs, "Host-side immutable protection applied: 1") {
-		t.Skip("CAP_LINUX_IMMUTABLE not available: the immutable flags were never set")
-	}
-	if loadImmutableManifest("fsi-1") != nil {
-		t.Error("immutable manifest kept after the failed launch")
-	}
-	if err := os.WriteFile(filepath.Join(vscode, "probe"), []byte("x"), 0o644); err != nil {
-		t.Errorf(".vscode still immutable after the failed launch: %v", err)
+			err := runSetupPipeline(context.Background(), []Phase{phase("create-container", st.phaseCreateContainer)}, st.result)
+			if err == nil || !strings.Contains(err.Error(), "failed to start container") {
+				t.Fatalf("err = %v, want the start error", err)
+			}
+			if got, want := lifecycleCalls(t, logPath), []string{"delete " + tc.container + " --force"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("incus calls = %q, want %q", got, want)
+			}
+			if !slices.Contains(logs, "Launch failed, removing the container...") {
+				t.Errorf("no failed-launch line; logs:\n%s", strings.Join(logs, "\n"))
+			}
+			if !slices.Contains(logs, "Host-side immutable protection applied: 1") {
+				t.Skip("CAP_LINUX_IMMUTABLE not available: the immutable flags were never set")
+			}
+			if loadImmutableManifest(tc.container) != nil {
+				t.Error("immutable manifest kept after the failed launch")
+			}
+			if err := os.WriteFile(filepath.Join(vscode, "probe"), []byte("x"), 0o644); err != nil {
+				t.Errorf(".vscode still immutable after the failed launch: %v", err)
+			}
+		})
 	}
 }
 
@@ -208,24 +220,25 @@ func lifecycleCalls(t *testing.T, logPath string) []string {
 
 func TestLaunchTeardown(t *testing.T) {
 	for _, tc := range []struct {
-		name, status        string
-		created, persistent bool
-		want                []string
-		wantNetTeardown     bool
+		name, status                 string
+		created, persistent, protect bool
+		want                         []string
+		wantNetTeardown              bool
 	}{
-		{"created ephemeral is removed", "RUNNING", true, false, []string{"delete lt-1 --force"}, true},
-		{"created persistent is stopped and kept", "RUNNING", true, true, []string{"stop lt-1 --force"}, false},
-		{"restarted persistent is stopped and kept", "RUNNING", false, true, []string{"stop lt-1 --force"}, false},
-		{"restarted --container is stopped and kept", "RUNNING", false, false, []string{"stop lt-1 --force"}, false},
-		{"stopped persistent is left alone", "STOPPED", false, true, nil, false},
-		{"absent container is left alone", "", true, false, nil, false},
+		{"created ephemeral is removed", "RUNNING", true, false, false, []string{"delete lt-1 --force"}, true},
+		{"created persistent is removed", "RUNNING", true, true, false, []string{"delete lt-1 --force"}, true},
+		{"created delete-protected is stopped and kept", "RUNNING", true, true, true, []string{"stop lt-1 --force"}, false},
+		{"restarted persistent is stopped and kept", "RUNNING", false, true, false, []string{"stop lt-1 --force"}, false},
+		{"restarted --container is stopped and kept", "RUNNING", false, false, false, []string{"stop lt-1 --force"}, false},
+		{"stopped persistent is left alone", "STOPPED", false, true, false, nil, false},
+		{"absent container is left alone", "", true, false, false, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			logPath := fakeLimitsIncusStatus(t, "lt-1", "config: {}\ndevices: {}\n", tc.status)
 			net := &fakeNetworkManager{}
 			st := &setupState{
-				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(string) {}},
+				opts:   SetupOptions{Persistent: tc.persistent, DeleteProtection: tc.protect, Logger: func(string) {}},
 				result: &SetupResult{ContainerName: "lt-1", Manager: container.NewManager("lt-1"), NetworkManager: net},
 			}
 			st.launchTeardown(context.Background(), tc.created)()
@@ -243,9 +256,9 @@ func TestLaunchTeardown(t *testing.T) {
 // arrives after the teardown is registered) is an interrupted launch.
 func TestLaunchTeardown_NamesTheCause(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		interrupted, persistent bool
-		want                    string
+		name                 string
+		interrupted, protect bool
+		want                 string
 	}{
 		{"failed, removed", false, false, "Launch failed, removing the container..."},
 		{"interrupted, removed", true, false, "Launch interrupted, removing the container..."},
@@ -257,7 +270,7 @@ func TestLaunchTeardown_NamesTheCause(t *testing.T) {
 			fakeLimitsIncusStatus(t, "lt-3", "config: {}\ndevices: {}\n", "RUNNING")
 			var logs []string
 			st := &setupState{
-				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(s string) { logs = append(logs, s) }},
+				opts:   SetupOptions{Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(s string) { logs = append(logs, s) }},
 				result: &SetupResult{ContainerName: "lt-3", Manager: container.NewManager("lt-3")},
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -280,11 +293,13 @@ func TestPhaseWaitReady_StoppedDuringBootHint(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
 		skipLaunch, persistent bool
+		protect                bool
 		wantHint               bool
 	}{
-		{"created, removed", false, false, false},
-		{"created persistent, kept", false, true, true},
-		{"reused, kept", true, false, true},
+		{"created, removed", false, false, false, false},
+		{"created persistent, removed", false, true, false, false},
+		{"created delete-protected, kept", false, true, true, true},
+		{"reused, kept", true, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -292,7 +307,7 @@ func TestPhaseWaitReady_StoppedDuringBootHint(t *testing.T) {
 				`  *" exec "*) echo "Error: Instance is not running" >&2; exit 1 ;;
 `)
 			st := &setupState{
-				opts:       SetupOptions{Persistent: tc.persistent, ReadyTimeout: 5, Logger: func(string) {}},
+				opts:       SetupOptions{Persistent: tc.persistent, DeleteProtection: tc.protect, ReadyTimeout: 5, Logger: func(string) {}},
 				result:     &SetupResult{ContainerName: "sdb-1", Manager: container.NewManager("sdb-1")},
 				skipLaunch: tc.skipLaunch,
 			}
@@ -325,25 +340,28 @@ func TestPhaseCreateContainer_FailedCreateReturnsTeardown(t *testing.T) {
 }
 
 // A second Ctrl+C kills the teardown's own incus child; each call is retried
-// once.
+// once. The exists and running checks are the same `incus list` shape, so the
+// kill position counts matching calls: 1 is the exists check, 2 the running
+// one.
 func TestLaunchTeardown_RetriesAKilledCall(t *testing.T) {
 	for _, tc := range []struct {
 		name, killed, retryOut string
-		persistent             bool
+		kill                   int
+		protect                bool
 		want                   []string
 	}{
-		{"exists check", `*"list "*"--columns=n"`, "lt-2", false, []string{"delete lt-2 --force"}},
-		{"delete", `*"delete "*`, "", false, []string{"delete lt-2 --force", "delete lt-2 --force"}},
-		{"running check", `*"list "*"--columns=ns"`, "lt-2,RUNNING", true, []string{"stop lt-2 --force"}},
-		{"stop", `*"stop "*`, "", true, []string{"stop lt-2 --force", "stop lt-2 --force"}},
+		{"exists check", `*"list "*"--columns=ns"`, "lt-2", 1, false, []string{"delete lt-2 --force"}},
+		{"delete", `*"delete "*`, "", 1, false, []string{"delete lt-2 --force", "delete lt-2 --force"}},
+		{"running check", `*"list "*"--columns=ns"`, "lt-2,RUNNING", 2, true, []string{"stop lt-2 --force"}},
+		{"stop", `*"stop "*`, "", 1, true, []string{"stop lt-2 --force", "stop lt-2 --force"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			logPath := fakeLimitsIncusCases(t, "lt-2", "config: {}\ndevices: {}\n", "RUNNING",
-				"  "+tc.killed+`) [ -f "$d/killed" ] || { touch "$d/killed"; exit 130; }; echo "`+tc.retryOut+`" ;;
+				"  "+tc.killed+`) c=$(cat "$d/killed" 2>/dev/null || echo 0); c=$((c+1)); echo $c > "$d/killed"; [ "$c" -ne `+strconv.Itoa(tc.kill)+` ] || exit 130; echo "`+tc.retryOut+`" ;;
 `)
 			st := &setupState{
-				opts:   SetupOptions{Persistent: tc.persistent, Logger: func(string) {}},
+				opts:   SetupOptions{Persistent: tc.protect, DeleteProtection: tc.protect, Logger: func(string) {}},
 				result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
 			}
 			st.launchTeardown(context.Background(), true)()

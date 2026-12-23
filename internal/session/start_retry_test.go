@@ -142,6 +142,36 @@ func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
 	}
 }
 
+// The retry holds the target's cleanup lock across its start whatever the
+// name: the sweep only handles slot names, but Cleanup can be pointed at any
+// name (coi shell --container X, coi container start X) and waits for this
+// lock — up to cleanupLockTimeout, then it proceeds without it — so a
+// concurrent Cleanup does not save and delete the container between attempts.
+func TestStartWithAddressRetry_HoldsCleanupLockForAnyName(t *testing.T) {
+	useTempLaunchLocks(t)
+	stubPrefixInstances(t, nil, nil)
+	stubAddressRetry(t)
+
+	for _, name := range []string{"coi-aaaaaaaa-1", "mybox"} {
+		t.Run(name, func(t *testing.T) {
+			held := false
+			if err := StartWithAddressRetry(context.Background(), name, func(string) error {
+				lock, err := tryCleanupLock(name)
+				if err == nil {
+					lock.Close()
+				}
+				held = err != nil
+				return nil
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !held {
+				t.Errorf("the retry of %s must hold its cleanup lock during the start", name)
+			}
+		})
+	}
+}
+
 // stubPrefixInstancesCounted stubs the sweep's listing and counts how often
 // it runs, returning no rows.
 func stubPrefixInstancesCounted(t *testing.T, calls *int) {
@@ -520,6 +550,52 @@ func TestRestartStoppedContainer_AddressRetry(t *testing.T) {
 	b, _ := os.ReadFile(logPath)
 	if n := strings.Count(string(b), "start "+name); n != 2 {
 		t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+	}
+}
+
+// A start that never gets an address ends the reuse phase carrying the
+// exhausted sentinel through its "failed to start container" wrapper, so the
+// CLI can map it to its own exit code.
+func TestRestartStoppedContainer_AddressPoolExhausted(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "addr-exhaust"
+	cases := `  *" start ` + name + `") echo '` + addressErr + `' >&2; exit 1 ;;
+`
+	fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "STOPPED", cases)
+	stubPrefixInstances(t, nil, nil)
+	stubAddressRetry(t)
+	result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+	opts := &SetupOptions{Logger: func(string) {}}
+	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+	err := restartStoppedContainer(context.Background(), result, opts, name)
+	if !errors.Is(err, container.ErrAddressPoolExhausted) {
+		t.Fatalf("the phase error must carry the exhausted sentinel for the exit code: %v", err)
+	}
+}
+
+// A fresh launch whose start never gets an address ends the phase carrying
+// the exhausted sentinel through its wrapper — on the isolated branch and on
+// the branch where isolation was never set.
+func TestCreateAndStartContainer_AddressPoolExhausted(t *testing.T) {
+	useTempLaunchLocks(t)
+	for _, isolateFails := range []bool{false, true} {
+		name := fmt.Sprintf("addr-exhaust-create-%v", isolateFails)
+		cases := `  *" start ` + name + `") echo '` + addressErr + `' >&2; exit 1 ;;
+`
+		if isolateFails {
+			cases = `  *"config set "*` + name + `" security.idmap.isolated"*) exit 1 ;;
+` + cases
+		}
+		fakeLimitsIncusCases(t, name, "", "", cases)
+		stubPrefixInstances(t, nil, nil)
+		stubAddressRetry(t)
+		result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+		opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+		opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+		err := createAndStartContainer(context.Background(), result, opts, "img", name)
+		if !errors.Is(err, container.ErrAddressPoolExhausted) {
+			t.Fatalf("isolateFails=%v: the phase error must carry the exhausted sentinel for the exit code: %v", isolateFails, err)
+		}
 	}
 }
 

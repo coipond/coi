@@ -288,13 +288,19 @@ func containerNetIncus(t *testing.T, c, network string) string {
 }
 
 // containerNICIncus is containerNetIncus for any eth0 device (JSON object).
-func containerNICIncus(t *testing.T, c, eth0 string) string {
+// extra arms are shell `case` arms matched before the built-in ones, e.g. to
+// answer `incus list --format=json` with a custom inventory.
+func containerNICIncus(t *testing.T, c, eth0 string, extra ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "incus.log")
-	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n" +
-		"  'query /1.0/instances/" + c + "?recursion=1&project=default') echo '{\"name\":\"" + c + "\",\"expanded_devices\":{\"eth0\":" + eth0 + "},\"state\":{\"network\":{}}}' ;;\n" +
+	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n"
+	for _, arm := range extra {
+		script += "  " + arm + "\n"
+	}
+	script += "  'query /1.0/instances/" + c + "?recursion=1&project=default') echo '{\"name\":\"" + c + "\",\"expanded_devices\":{\"eth0\":" + eth0 + "},\"state\":{\"network\":{}}}' ;;\n" +
 		"  *profile*) echo 'eth0:'; echo '  network: incusbr0' ;;\n" +
+		"  *list\\ --format=json) echo '[]' ;;\n" +
 		"esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
 		t.Fatal(err)

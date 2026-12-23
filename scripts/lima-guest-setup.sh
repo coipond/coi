@@ -48,13 +48,21 @@ sudo apt-get update
 # tmux is mandatory: the pytest cleanup_containers fixture runs `tmux kill-server`
 # on the run's own server, unconditionally (tests/conftest.py), and a missing binary
 # raises FileNotFoundError.
-sudo apt-get install -y btrfs-progs tmux nftables python3-venv curl ca-certificates
+sudo apt-get install -y btrfs-progs tmux nftables python3-venv curl ca-certificates gnupg
 
 echo "=== Incus: Zabbly stable with Ubuntu-archive fallback (mirrors ci.yml) ==="
 sudo mkdir -p /etc/apt/keyrings/
 ZABBLY_SOURCES=/etc/apt/sources.list.d/zabbly-incus-stable.sources
-if sudo curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 5 \
-    https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc 2>/dev/null; then
+# The key is checked against Zabbly's published fingerprint before apt trusts
+# it: exit 1 = unreachable (use the Ubuntu archive); any other non-zero exit
+# (2 = key refused, or a broken script) stops, never falls back.
+key_rc=0
+bash "$REPO_DIR/scripts/zabbly-apt-key.sh" /etc/apt/keyrings/zabbly.asc || key_rc=$?
+if [ "$key_rc" -ne 0 ] && [ "$key_rc" -ne 1 ]; then
+    echo "FATAL: the Zabbly signing key was refused or could not be checked (exit $key_rc); not installing Incus"
+    exit 1
+fi
+if [ "$key_rc" -eq 0 ]; then
     CODENAME=$(. /etc/os-release && echo "${VERSION_CODENAME}")
     ARCH=$(dpkg --print-architecture)
     sudo tee "$ZABBLY_SOURCES" >/dev/null <<SOURCES

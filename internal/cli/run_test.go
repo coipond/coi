@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
@@ -227,6 +229,40 @@ func assertHardenedNetwork(t *testing.T, cfg *config.Config) {
 	}
 }
 
+// writeWeakeningMonitoringConfig writes a workspace .coi/config.toml that
+// tries to turn the hardened profile's monitoring off; its max_duration is
+// stricter than the profile's, so only the re-apply restores 4h.
+func writeWeakeningMonitoringConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsCfg := "[monitoring]\nenabled = false\nauto_kill_on_critical = false\n[monitoring.nft]\nenabled = false\n[limits.runtime]\nmax_duration = \"2h\"\n"
+	if err := os.WriteFile(filepath.Join(dir, ".coi", "config.toml"), []byte(wsCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// assertHardenedMonitoring checks that the hardened profile's monitoring and
+// session limit survived.
+func assertHardenedMonitoring(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	if !config.BoolVal(cfg.Monitoring.Enabled) {
+		t.Error("monitoring enabled = false, want true")
+	}
+	if !config.BoolVal(cfg.Monitoring.AutoKillOnCritical) {
+		t.Error("auto_kill_on_critical = false, want true")
+	}
+	if !config.BoolVal(cfg.Monitoring.NFT.Enabled) {
+		t.Error("nft monitoring enabled = false, want true")
+	}
+	if cfg.Limits.Runtime.MaxDuration != "4h" {
+		t.Errorf("max_duration = %q, want the profile's 4h", cfg.Limits.Runtime.MaxDuration)
+	}
+}
+
 // An untrusted workspace config must not weaken the network of an explicitly
 // requested profile when coi run is started outside the workspace.
 func TestOverlayWorkspaceConfig_ProfileNetworkWinsOverWorkspace(t *testing.T) {
@@ -236,6 +272,18 @@ func TestOverlayWorkspaceConfig_ProfileNetworkWinsOverWorkspace(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	assertHardenedNetwork(t, a.cfg)
+}
+
+// An untrusted workspace config must not turn off the monitoring of an
+// explicitly requested profile, or shorten its session limit, when coi run
+// is started outside the workspace.
+func TestOverlayWorkspaceConfig_ProfileMonitoringWinsOverWorkspace(t *testing.T) {
+	dir := writeWeakeningMonitoringConfig(t)
+	a := &App{cfg: loadHardenedConfig(t), profile: "hardened"}
+	if err := a.overlayWorkspaceConfig(dir); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertHardenedMonitoring(t, a.cfg)
 }
 
 func TestOverlayWorkspaceConfig_BadConfigExitsConfig(t *testing.T) {
@@ -461,8 +509,14 @@ func TestApplyWorkspaceMounts_RefusedBatchNamesProtectedPath(t *testing.T) {
 	if strings.Contains(stderr, "Protected paths (mounted read-only)") || strings.Contains(stderr, "mmutable") {
 		t.Errorf("protection reported for a refused batch; stderr:\n%s", stderr)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl")); strings.Contains(string(b), `"applied"`) {
-		t.Errorf("applied audit record for a refused batch:\n%s", b)
+	paths, err := auditfile.Files(filepath.Join(home, ".coi", "audit", "awm-refused.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), `"applied"`) {
+			t.Errorf("applied audit record for a refused batch in %s:\n%s", p, b)
+		}
 	}
 }
 
@@ -504,8 +558,7 @@ func TestOverlayWorkspaceConfig_DeleteProtection(t *testing.T) {
 }
 
 func TestLaunchOrReuse_RefusesProtectedLeftover(t *testing.T) {
-	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=n"*) echo coi-abc12345-1 ;;
-  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
+	fakeDeleteIncus(t, protectionGet+`  *"^coi-abc12345-1\$ --format=csv --columns=ns"*) echo 'coi-abc12345-1,STOPPED' ;;
 `)
 	err := launchOrReuseContainer(context.Background(), container.NewManager("coi-abc12345-1"), "img", "", "coi-abc12345-1", true, false, nil, nil, container.HardeningPolicy{})
 	if err == nil || !strings.Contains(err.Error(), "coi-abc12345-1 is delete-protected") {
@@ -531,6 +584,129 @@ func TestLaunchOrReuse_AddressRetryHonorsLaunchCtx(t *testing.T) {
 	}
 	b, _ := os.ReadFile(logPath)
 	if n := strings.Count(string(b), "start coi-addr1234-1"); n != 1 {
+		t.Errorf("start calls = %d, want 1", n)
+	}
+}
+
+// A fresh launch from the run pipeline runs its start through the address
+// retry: the first start fails with the address error, the retry boots the
+// container. The stub stands in for the seam so no real wait runs.
+func TestLaunchContainerRunPhase_FreshLaunchRetriesAddress(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	cases := `  *" start run-addr1"*) [ -f ` + marker + ` ] || { touch ` + marker + `; echo 'Error: Failed to start device "eth0": No available IP could not be found' >&2; exit 1; } ;;
+`
+	logPath := fakeIncusCases(t, "run-addr1", "config: {}\ndevices: {}\n", "", cases)
+	orig := startWithAddressRetry
+	retryCalls := 0
+	startWithAddressRetry = func(_ context.Context, name string, start func(string) error, _ func(string)) error {
+		retryCalls++
+		err := start(name)
+		if err != nil && container.IsNetworkDeviceStartFailure(err) {
+			err = start(name)
+		}
+		return err
+	}
+	t.Cleanup(func() { startWithAddressRetry = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr1", img: "coi-default", slot: 1}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+	if err != nil {
+		t.Fatalf("the retried launch must succeed: %v", err)
+	}
+	if retryCalls != 1 {
+		t.Errorf("address retry calls = %d, want 1", retryCalls)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start run-addr1"); n != 2 {
+		t.Errorf("start calls = %d, want 2 (failed start + retry)", n)
+	}
+}
+
+// A fresh launch whose address pool stays exhausted exits 6: the pipeline's
+// wrap must keep the sentinel for the exit-code mapping.
+func TestLaunchContainerRunPhase_FreshLaunchPoolExhaustedExits6(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	fakeIncusCases(t, "run-addr2", "config: {}\ndevices: {}\n", "", "")
+	orig := startWithAddressRetry
+	startWithAddressRetry = func(context.Context, string, func(string) error, func(string)) error {
+		return fmt.Errorf("%w after 5 start attempts: %w", container.ErrAddressPoolExhausted,
+			errors.New(`Error: Failed to start device "eth0": No available IP could not be found`))
+	}
+	t.Cleanup(func() { startWithAddressRetry = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr2", img: "coi-default", slot: 1}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+	if err == nil || ExitCodeFor(err) != 6 {
+		t.Fatalf("fresh launch with an exhausted pool = %v, want exit code 6", err)
+	}
+}
+
+// A fresh launch whose first start fails with a non-network error runs its
+// own fallback (isolation unset + retry) inside the first attempt: the real
+// address retry sees success, so no retry wait runs.
+func TestLaunchContainerRunPhase_FreshLaunchNonNetworkFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	cases := `  *" start run-addr3"*) [ -f ` + marker + ` ] || { touch ` + marker + `; echo 'Error: Failed to run: newuidmap: write to uid_map failed: Operation not permitted' >&2; exit 1; } ;;
+`
+	logPath := fakeIncusCases(t, "run-addr3", "config: {}\ndevices: {}\n", "STOPPED", cases)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr3", img: "coi-default", slot: 1}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+	if err != nil {
+		t.Fatalf("the fallback start must succeed: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start run-addr3"); n != 2 {
+		t.Errorf("start calls = %d, want 2 (failed start + fallback retry)", n)
+	}
+	if n := strings.Count(string(b), "config unset run-addr3 security.idmap.isolated"); n != 1 {
+		t.Errorf("isolation unset = %d, want 1 (the fallback ran inside the first attempt)", n)
+	}
+}
+
+// A cancelled launch context stops the address retry of a fresh launch in its
+// wait: the error is the context's, not the raw incus address error.
+func TestLaunchContainerRunPhase_FreshLaunchAddressRetryHonorsCtx(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	cases := `  *" start run-addr4"*) echo 'Error: Failed to start device "eth0": No available IP could not be found' >&2; exit 1 ;;
+`
+	logPath := fakeIncusCases(t, "run-addr4", "config: {}\ndevices: {}\n", "", cases)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: ws, containerName: "run-addr4", img: "coi-default", slot: 1}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(ctx) })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the address retry must honor the launch ctx, got %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "start run-addr4"); n != 1 {
 		t.Errorf("start calls = %d, want 1", n)
 	}
 }

@@ -13,7 +13,9 @@ import (
 )
 
 // fakeScopeIncus puts an incus script on PATH that lists the given
-// container names and logs every other call. It returns the log path.
+// container names, answers name-narrowed `incus list` status queries with
+// listCSV (those calls are also logged), and logs every other call. It
+// returns the log path.
 func fakeScopeIncus(t *testing.T, names []string, listCSV string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -22,7 +24,7 @@ func fakeScopeIncus(t *testing.T, names []string, listCSV string) string {
 case "$*" in
   *"--format=csv --columns=n") printf '` + strings.Join(names, `\n`) + `\n' ;;
   *"list --format csv -c ns"*) printf '` + listCSV + `' ;;
-  *"--format csv -c s") echo FROZEN ;;
+  *"list ^"*"--format=csv --columns=ns"*) echo "$*" >> ` + logPath + `; printf '` + listCSV + `\n' ;;
   *) echo "$*" >> ` + logPath + ` ;;
 esac
 `

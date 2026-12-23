@@ -169,6 +169,10 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 
+	// One container scan per poll: the collectors that need container-side
+	// data share it, so a poll runs one exec, not one per collector.
+	scan := newContainerScan(c.containerName)
+
 	// Collect network stats
 	wg.Add(1)
 	go func() {
@@ -178,7 +182,7 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("network: %v", err))
 			mu.Unlock()
 		}
-		networkStats, err := CollectNetworkStats(ctx, c.containerName, c.containerIP, c.networkMode, c.currentAllowedCIDRs(), c.permitted, c.portPermitted, c.gateway)
+		networkStats, err := collectNetworkStats(ctx, c.containerName, c.containerIP, scan, c.networkMode, c.currentAllowedCIDRs(), c.permitted, c.portPermitted, c.gateway)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
@@ -194,7 +198,7 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		processStats, err := CollectProcessStats(ctx, c.containerName)
+		processStats, err := collectProcessStats(ctx, c.containerName, scan)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
@@ -209,18 +213,16 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		filesystemStats, err := c.filesystemMonitor.Collect(ctx, c.containerName)
+		filesystemStats := c.filesystemMonitor.Collect(ctx, c.containerName)
 		mu.Lock()
 		defer mu.Unlock()
-		if err != nil {
-			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("filesystem: %v", err))
-			snapshot.Filesystem = FilesystemStats{Available: false}
-		} else {
-			snapshot.Filesystem = filesystemStats
-			snapshot.Filesystem.WorkspacePath = c.workspacePath
-			if filesystemStats.diskSpaceErr != nil {
-				snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("disk space: %v", filesystemStats.diskSpaceErr))
-			}
+		snapshot.Filesystem = filesystemStats
+		snapshot.Filesystem.WorkspacePath = c.workspacePath
+		if filesystemStats.ioErr != nil {
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("filesystem: %v", filesystemStats.ioErr))
+		}
+		if filesystemStats.diskSpaceErr != nil {
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("disk space: %v", filesystemStats.diskSpaceErr))
 		}
 	}()
 

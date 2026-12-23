@@ -59,7 +59,7 @@ def test_audit_file_nonexistent_errors(coi_binary, tmp_path):
 def test_audit_file_passes_monitor_threat_events_through(coi_binary, tmp_path):
     """The monitor's own records (threat events, snapshots) have no `type` field;
     `coi audit` must still print them (it used to drop them silently, so a dump
-    of ~/.coi/audit/<container>.jsonl printed nothing)."""
+    of the container's audit log printed nothing)."""
     threat = (
         '{"id":"t-1","timestamp":"2026-01-01T00:00:00Z","level":"critical",'
         '"category":"network","title":"MONITOR-SENTINEL-4c1d","description":"",'

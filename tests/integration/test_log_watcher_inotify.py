@@ -12,7 +12,6 @@ All tests write suspicious lines directly into the container via incus exec
 """
 
 import hashlib
-import json
 import os
 import subprocess
 import time
@@ -21,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from support.helpers import container_prefix
-from support.monitoring import audit_log_path, read_audit_records
+from support.monitoring import audit_log_files, read_audit_records, wait_for_container_running
 
 # ---------------------------------------------------------------------------
 # Shared helpers (mirror tests/support/monitoring.py)
@@ -34,21 +33,8 @@ def get_container_name_from_workspace(workspace):
     return f"{container_prefix()}{hash_digest}-1"
 
 
-def wait_for_container_running(name, timeout=60):
-    for _ in range(timeout):
-        result = subprocess.run(
-            ["incus", "list", name, "--format=json"], capture_output=True, text=True, timeout=10
-        )
-        if result.returncode == 0:
-            containers = json.loads(result.stdout)
-            if containers and containers[0].get("status") == "Running":
-                return True
-        time.sleep(1)
-    return False
-
-
 def get_threat_events(container_name):
-    events = read_audit_records([audit_log_path(container_name)])
+    events = read_audit_records(audit_log_files(container_name))
     return [e for e in events if "level" in e]
 
 

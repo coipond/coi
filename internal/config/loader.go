@@ -10,8 +10,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/coipond/coi/internal/limits"
 	coischema "github.com/coipond/coi/schema"
 )
 
@@ -24,6 +26,11 @@ import (
 //
 // There are no env-var config overrides: config-shaped settings live in
 // config files and profiles only.
+//
+// A project .coi (<cwd>/.coi, or the .coi of a workspace named with -w or an
+// alias) owned by neither the current user nor root is skipped with one
+// warning naming its path and owner: another user's config must not load,
+// e.g. from a shared directory such as /tmp.
 //
 // Profile directories are scanned independently from config files.
 // See GetProfileParentDirs() for the full list of scanned locations.
@@ -86,6 +93,7 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if _, err := UserDir(); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
 	}
+	warnForeignProjectDir(projectCoiDir())
 
 	// Start with defaults
 	cfg := GetDefaultConfig()
@@ -177,6 +185,40 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// warnForeignProjectDir reports whether dir, a project .coi location, belongs
+// to another user, printing the skip warning naming its path and owner. No
+// warning when $COI_CONFIG names a file inside the directory: the user
+// pointed coi at that config, so the skip is no surprise.
+func warnForeignProjectDir(dir string) bool {
+	uid, foreign := foreignProjectDir(dir)
+	if !foreign {
+		return false
+	}
+	// The Get* functions skip the directory silently: internal/health
+	// calls GetConfigPaths and must not warn, and load calls both, so
+	// printing in either would emit this line twice per load.
+	if !envConfigInDir(dir) {
+		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+			dir, describeUID(uid))
+	}
+	return true
+}
+
+// sameDir reports whether two paths name the same directory, following
+// symlinks: a symlinked cwd and the registry's or -w path can be two
+// spellings of one directory, so string equality is not enough.
+func sameDir(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ia, ib)
+}
+
 // OverlayProjectConfig loads the project config from the given workspace directory
 // and merges it into cfg. This is used when launching via alias from a different
 // directory, so the resolved workspace's .coi/config.toml is applied.
@@ -185,10 +227,24 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 // untrusted (it may be supplied by a cloned repo or planted by an in-container
 // agent), so it is loaded with trusted=false and sanitized.
 //
+// A workspace .coi owned by neither the current user nor root is skipped with
+// the same warning as Load, except when it is the cwd's .coi: Load already
+// reported it.
+//
 // A missing file is not an error. Any other failure is a *ConfigError, like a
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
-	path := filepath.Join(workspaceDir, ".coi", "config.toml")
+	dir := filepath.Join(workspaceDir, ".coi")
+	if sameDir(dir, projectCoiDir()) {
+		// Load warned for the cwd's .coi already; skip silently here so
+		// the warning is printed once per run.
+		if _, foreign := foreignProjectDir(dir); foreign {
+			return nil
+		}
+	} else if warnForeignProjectDir(dir) {
+		return nil
+	}
+	path := filepath.Join(dir, "config.toml")
 	if err := loadConfigFileScoped(c, path, false); err != nil && !os.IsNotExist(err) {
 		return &ConfigError{Err: fmt.Errorf("failed to load project config from %s: %w", workspaceDir, err)}
 	}
@@ -217,10 +273,10 @@ func isTrustedConfigPath(path string) bool {
 // trusted distinguishes config the user explicitly controls (~/.coi/config.toml
 // and an explicit COI_CONFIG) from untrusted, project-scoped config (the
 // workspace's .coi/config.toml). Untrusted config is sanitized before merging:
-// any network setting that would WEAKEN isolation is dropped with a warning.
-// This prevents a malicious repo — or an in-container agent that planted a
-// .coi/config.toml — from silently turning off the private-network / metadata
-// blocks on the next launch.
+// any setting that would WEAKEN network isolation or security monitoring is
+// dropped with a warning. This prevents a malicious repo — or an in-container
+// agent that planted a .coi/config.toml — from silently turning off the
+// private-network / metadata blocks or the monitors on the next launch.
 func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Check if file exists
 	if _, err := os.Stat(path); err != nil {
@@ -271,16 +327,22 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 
 	// Merge into main config
 	cfg.Merge(&fileCfg)
+	// A project overlay merged after a profile was applied (OverlayProjectConfig
+	// runs after the [defaults] fallback) also belongs to the pre-profile build.
+	if cfg.preProfileBuild != nil {
+		mergeBuildInto(cfg.preProfileBuild, &fileCfg.Container.Build)
+	}
 
 	return nil
 }
 
 // sanitizeUntrustedConfig hardens a project-scoped (untrusted) config before it
-// is merged. It refuses network settings that would weaken isolation relative to
-// the secure defaults, leaving the stronger built-in/user values in place.
-// Strengthening values are left intact.
+// is merged. It refuses settings that would weaken network isolation or
+// security monitoring relative to the secure defaults, leaving the stronger
+// built-in/user values in place. Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
+	sanitizeUntrustedMode(&fileCfg.Network, src)
 	sanitizeUntrustedEnvCommands(&fileCfg.Defaults, src)
 	sanitizeUntrustedForwardEnv(&fileCfg.Defaults.ForwardEnv, src)
 	sanitizeUntrustedSSH(&fileCfg.SSH, src)
@@ -292,6 +354,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedMonitoring(fileCfg, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
 	// the container stays fully sandboxed), but a cloned repo opting the user
@@ -606,6 +669,222 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 	c.StoppedOlderThan = ""
 }
 
+// warnUntrustedMonitoring prints that an untrusted source's monitoring
+// setting was ignored.
+func warnUntrustedMonitoring(setting, why, path string) {
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
+			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+			"COI_CONFIG to apply it.\n", setting, path, why)
+}
+
+// sanitizeMonitoringSection drops from m, the [monitoring] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [monitoring] layer of
+// a project profile (mergeMonitoringLayers).
+func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse func(setting, why string)) {
+	dropFalse := func(setting string, v **bool, on bool) {
+		if *v != nil && !**v && on {
+			refuse(setting, "it would turn off a monitoring protection")
+			*v = nil
+		}
+	}
+	dropFalse("monitoring.enabled", &m.Enabled, BoolVal(cur.Enabled))
+	dropFalse("monitoring.auto_pause_on_high", &m.AutoPauseOnHigh, BoolVal(cur.AutoPauseOnHigh))
+	dropFalse("monitoring.auto_kill_on_critical", &m.AutoKillOnCritical, BoolVal(cur.AutoKillOnCritical))
+	dropFalse("monitoring.forensics_on_kill", &m.ForensicsOnKill, BoolVal(cur.ForensicsOnKill))
+	dropFalse("monitoring.nft.enabled", &m.NFT.Enabled, BoolVal(cur.NFT.Enabled))
+	dropFalse("monitoring.nft.log_dns_queries", &m.NFT.LogDNSQueries, BoolVal(cur.NFT.LogDNSQueries))
+
+	if m.ReverseShellOneLiners != nil &&
+		oneLinerRank(*m.ReverseShellOneLiners) < oneLinerRank(StringVal(cur.ReverseShellOneLiners)) {
+		refuse("monitoring.reverse_shell_one_liners="+*m.ReverseShellOneLiners,
+			"it would downgrade interpreter one-liner reverse-shell detection")
+		m.ReverseShellOneLiners = nil
+	}
+
+	dropRaised := func(setting string, v *int, over int) {
+		if raisedWeaker(*v, over) {
+			refuse(setting, "it would delay monitoring alerts")
+			*v = 0
+		}
+	}
+	dropRaised("monitoring.poll_interval_sec", &m.PollIntervalSec, cur.PollIntervalSec)
+	dropRaised("monitoring.process_count_threshold", &m.ProcessCountThreshold, cur.ProcessCountThreshold)
+	dropRaised("monitoring.rejected_burst_threshold", &m.RejectedBurstThreshold, cur.RejectedBurstThreshold)
+	dropRaised("monitoring.nft.dns_query_threshold", &m.NFT.DNSQueryThreshold, cur.NFT.DNSQueryThreshold)
+	if raisedWeaker(m.FileReadThresholdMB, cur.FileReadThresholdMB) {
+		refuse("monitoring.file_read_threshold_mb", "it would delay monitoring alerts")
+		m.FileReadThresholdMB = 0
+	}
+	if raisedWeaker(m.FileReadRateMBPerSec, cur.FileReadRateMBPerSec) {
+		refuse("monitoring.file_read_rate_mb_per_sec", "it would delay monitoring alerts")
+		m.FileReadRateMBPerSec = 0
+	}
+
+	dropLowered := func(setting string, v *int, under int) {
+		if loweredWeaker(*v, under) {
+			refuse(setting, "it would shrink what monitoring records")
+			*v = 0
+		}
+	}
+	dropLowered("monitoring.rejected_burst_window_sec", &m.RejectedBurstWindowSec, cur.RejectedBurstWindowSec)
+	dropLowered("monitoring.nft.rate_limit_per_second", &m.NFT.RateLimitPerSecond, cur.NFT.RateLimitPerSecond)
+
+	if p := m.ProcessSpawnRateThreshold; p != nil && (*p < 0 || (cur.ProcessSpawnRateThreshold != nil &&
+		((*p == 0 && *cur.ProcessSpawnRateThreshold != 0) ||
+			(*p > 0 && *cur.ProcessSpawnRateThreshold > 0 && *p > *cur.ProcessSpawnRateThreshold)))) {
+		refuse("monitoring.process_spawn_rate_threshold", "it would weaken fork-bomb rate detection")
+		m.ProcessSpawnRateThreshold = nil
+	}
+
+	if p := m.AuditLogRetentionDays; p != nil && *p > 0 {
+		if cur.AuditLogRetentionDays == nil || *cur.AuditLogRetentionDays == 0 || *p < *cur.AuditLogRetentionDays {
+			refuse("monitoring.audit_log_retention_days", "it would prune audit evidence sooner")
+			m.AuditLogRetentionDays = nil
+		}
+	}
+
+	if m.NFT.LimaHost != "" {
+		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
+		m.NFT.LimaHost = ""
+	}
+}
+
+// sanitizeUntrustedMonitoring drops [monitoring], [limits.runtime]
+// max_duration and [detection] rule-directory settings from an untrusted
+// source that would make security monitoring weaker than the config merged
+// so far. A project config may only tighten monitoring: turn it on, switch
+// the auto-responses on, lower an alert threshold, pick a stricter
+// one-liner mode, shorten the session limit or keep audit evidence longer.
+// Weaker values are dropped so the user's own settings stay in force:
+//   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
+//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//   - reverse_shell_one_liners: a mode ranked below the effective one;
+//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//     process_count_threshold, rejected_burst_threshold,
+//     nft.dns_query_threshold: raised over the effective value, or negative
+//     (a negative poll interval panics the monitor's ticker, a negative
+//     threshold switches a detector off);
+//   - process_spawn_rate_threshold: disabled, raised, or negative;
+//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
+//     negative;
+//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
+//     a negative value prunes nothing, like 0, and is kept);
+//   - nft.lima_host: any value, it points the nft monitor at a host of the
+//     project's choice;
+//   - limits.runtime.max_duration: longer than the effective one ("" =
+//     unlimited, so any set value tightens it);
+//   - limits.runtime.auto_stop: false over an effective true — the session
+//     limit only stops the container when auto_stop is on;
+//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
+//     longer than the effective wait or cap (unset = 0 and 15m), which
+//     would delay the session-limit stop;
+//   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
+//     loads its rule databases from them, so they are trusted-scope only.
+//
+// An unparsable max_duration is left in place: session setup refuses the
+// whole launch on it. A nil src.cfg compares against the zero values.
+func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
+	cur := MonitoringConfig{}
+	curRuntime := RuntimeLimits{}
+	if src.cfg != nil {
+		cur = src.cfg.Monitoring
+		curRuntime = src.cfg.Limits.Runtime
+	}
+	refuse := func(setting, why string) {
+		src.refuse(setting, why)
+		warnUntrustedMonitoring(setting, why, src.path)
+	}
+	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
+
+	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
+		if want, err := limits.ParseDuration(d); err == nil {
+			if over, err2 := limits.ParseDuration(curRuntime.MaxDuration); err2 == nil && want > over {
+				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
+				fileCfg.Limits.Runtime.MaxDuration = ""
+			}
+		}
+	}
+
+	// The session limit only stops the container when auto_stop is on, and
+	// an unset auto_stop is true (see the run timeout monitor).
+	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
+		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
+		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
+		fileCfg.Limits.Runtime.AutoStop = nil
+	}
+	// stop_idle_wait delays the max_duration stop until the session was idle
+	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
+	// value on either holds the stop longer than the user's config allows.
+	// Unparsable durations are left in place: session setup refuses them.
+	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
+		if *v == "" {
+			return
+		}
+		want, err := time.ParseDuration(*v)
+		if err != nil {
+			return
+		}
+		over := def
+		if under != "" {
+			if d, err := time.ParseDuration(under); err == nil {
+				over = d
+			}
+		}
+		if want > over {
+			refuse(setting+"="+*v, why)
+			*v = ""
+		}
+	}
+	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
+		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
+		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
+
+	if fileCfg.Detection.GTFOBinsDir != "" {
+		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
+		fileCfg.Detection.GTFOBinsDir = ""
+	}
+	if fileCfg.Detection.SigmaDir != "" {
+		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
+		fileCfg.Detection.SigmaDir = ""
+	}
+}
+
+// oneLinerRank orders the reverse_shell_one_liners modes: "off" flags
+// nothing, "warn" audits only, and "critical" auto-kills — the safe default
+// for the empty string and unknown values, as in monitor.Detector.
+func oneLinerRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case string(ReverseShellOneLinerOff):
+		return 0
+	case string(ReverseShellOneLinerWarn):
+		return 1
+	default:
+		return 2
+	}
+}
+
+// raisedWeaker reports whether a project config's numeric monitoring value
+// delays an alert over the effective one. A negative value is invalid and
+// always weakens: it switches a detector off or panics the poll ticker.
+// A NaN float compares false against everything and would slip a disabled
+// detector through; x != x is its only true test. A 0 on either side is
+// "unset": merging never applies a project 0 over a set value.
+func raisedWeaker[T int | float64](project, effective T) bool {
+	return project < 0 || project != project || (effective != 0 && project > effective)
+}
+
+// loweredWeaker reports whether a project config's numeric monitoring value
+// shrinks what monitoring records: a burst window too short to catch a slow
+// scan, or a log rate that drops entries. A negative value is invalid and
+// always weakens. A 0 on either side is "unset".
+func loweredWeaker(project, effective int) bool {
+	return project < 0 || (project != 0 && effective != 0 && project < effective)
+}
+
 // sanitizeUntrustedDefaultProfile strips `[defaults] profile` from an untrusted
 // (project-scoped) source. The default profile decides the whole environment a
 // no-flag `coi` launches into, so honoring it from a cloned/agent-planted repo
@@ -780,6 +1059,103 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 		refuse("network.allowed_ports")
 		n.AllowedPorts = nil
 	}
+	// These decide how the egress list is refreshed and whether the firewall
+	// runs at all. A project value would override the user's choice, so a repo
+	// could switch sudo on or off.
+	refuseTrustedOnly := func(what string) {
+		src.refuse(what, "network egress policy is trusted-scope only")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring %q in project config %s; the network egress policy "+
+				"is trusted-scope only. Move it to ~/.coi/config.toml or a profile "+
+				"under ~/.coi/profiles to apply it.\n", what, src.path)
+	}
+	// allowed_domains is not applied: a project list would replace the user's
+	// (merge is replace-wins) or open a host port through an entry naming the
+	// host. It is held as pending, and the launch adds it to the effective list
+	// only after the user approved it with `coi trust`. An empty list holds
+	// nothing.
+	if len(n.AllowedDomains) > 0 {
+		n.PendingDomains = append(n.PendingDomains, PendingDomains{
+			Source:  absSourcePath(src.path),
+			Domains: slices.Clone(n.AllowedDomains),
+		})
+	}
+	n.AllowedDomains = nil
+	if n.RefreshIntervalMinutes != nil {
+		refuseTrustedOnly("network.refresh_interval_minutes")
+		n.RefreshIntervalMinutes = nil
+	}
+	if n.UseSudo != nil {
+		refuseTrustedOnly("network.use_sudo")
+		n.UseSudo = nil
+	}
+}
+
+// modeStrength ranks the modes an untrusted source may not weaken: none opens
+// nothing, allowlist opens its list, restricted opens all public hosts. Open
+// and learn rank lowest (an untrusted source cannot set them at all).
+func modeStrength(m NetworkMode) int {
+	switch m {
+	case NetworkModeNone:
+		return 3
+	case NetworkModeAllowlist:
+		return 2
+	case NetworkModeRestricted:
+		return 1
+	}
+	return 0
+}
+
+// refusesUntrustedMode reports whether merging src into dst would let an
+// untrusted source weaken the effective mode: restricted over an allowlist
+// (which opens all public hosts), or allowlist or restricted over none. An
+// untrusted mode still applies when it is as strong or stronger.
+func refusesUntrustedMode(dst, src *NetworkConfig) bool {
+	return src != nil && dst != nil && src.modeUntrusted && src.Mode != "" &&
+		modeStrength(src.Mode) < modeStrength(dst.Mode)
+}
+
+// warnUntrustedMode records and prints that an untrusted source's
+// network.mode was ignored because it would weaken the mode over.
+func warnUntrustedMode(src untrustedSource, mode, over NetworkMode) {
+	setting := "network.mode=" + string(mode)
+	reason := "it would replace an allowlist with open public egress"
+	if over == NetworkModeNone {
+		reason = "it would open network egress that mode \"none\" blocks"
+	}
+	src.refuse(setting, reason)
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '%s' in project config %s; %s. Move it to ~/.coi/config.toml "+
+			"or a profile under ~/.coi/profiles to apply it.\n", setting, src.path, reason)
+}
+
+// sanitizeUntrustedMode drops an untrusted project config's network.mode when
+// it would weaken the mode of the config merged so far.
+func sanitizeUntrustedMode(n *NetworkConfig, src untrustedSource) {
+	if n == nil || src.cfg == nil || n.Mode == "" ||
+		modeStrength(n.Mode) >= modeStrength(src.cfg.Network.Mode) {
+		return
+	}
+	warnUntrustedMode(src, n.Mode, src.cfg.Network.Mode)
+	n.Mode = ""
+}
+
+// markUntrustedNetworkMode tags the mode of an untrusted profile's network, so
+// mergeNetworkInto can refuse restricted over an allowlist wherever the
+// profile is merged (the config it lands on is not final at load time).
+func markUntrustedNetworkMode(n *NetworkConfig) {
+	if n != nil && n.Mode != "" {
+		n.modeUntrusted = true
+	}
+}
+
+// absSourcePath is the absolute form of a config path, the key of its trust
+// approvals; the raw path when Abs fails.
+func absSourcePath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // markUntrustedMounts tags mounts from an untrusted source so escaping host
@@ -788,10 +1164,7 @@ func sanitizeUntrustedNetwork(n *NetworkConfig, src untrustedSource) {
 // the mounts are still marked untrusted so a path-resolution error cannot fail
 // open and admit an ungated host mount.
 func markUntrustedMounts(mounts []MountEntry, path string) {
-	src := path
-	if abs, err := filepath.Abs(path); err == nil {
-		src = abs
-	}
+	src := absSourcePath(path)
 	for i := range mounts {
 		mounts[i].Untrusted = true
 		mounts[i].SourcePath = src
@@ -1157,6 +1530,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 	if !trusted {
 		src := untrustedSource{path: profileConfigPath, cfg: c}
 		sanitizeUntrustedNetwork(profileCfg.Network, src)
+		markUntrustedNetworkMode(profileCfg.Network)
 		sanitizeUntrustedSessionName(&profileCfg.Container, src)
 		sanitizeUntrustedDocker(&profileCfg.Container, src)
 		sanitizeUntrustedSecurity(profileCfg.Security, src)

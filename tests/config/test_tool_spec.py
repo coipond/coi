@@ -24,11 +24,11 @@ import subprocess
 import time
 
 import pytest
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
     container_device_get,
+    poweroff_session,
     spawn_coi,
     wait_for_container_ready,
 )
@@ -66,13 +66,7 @@ def _teardown(coi_binary, child, container_name):
     try:
         child.send("\x03")
         time.sleep(0.5)
-        child.send("sudo poweroff")
-        time.sleep(0.3)
-        child.send("\x0d")
-        try:
-            child.expect(EOF, timeout=60)
-        except TIMEOUT:
-            pass
+        poweroff_session(child)
     finally:
         try:
             child.close(force=True)

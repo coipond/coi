@@ -197,12 +197,5 @@ if ! err=$( { cat "$tmp" > "$f"; } 2>&1 ); then
   chmod 644 "$copy"
   mount --bind "$copy" "$f" || { echo "$err" >&2; exit 1; }
 fi
-`, shellSingleQuote(path), shellSingleQuote(copyPath), coverHostsScript, shellSingleQuote(beginMarker), shellSingleQuote(endMarker), block)
-}
-
-// shellSingleQuote wraps s in single quotes for safe use as a single shell word,
-// escaping any embedded single quote. The hosts markers contain spaces and
-// parentheses, so they must be quoted before being passed as awk -v values.
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+`, container.ShellQuote(path), container.ShellQuote(copyPath), coverHostsScript, container.ShellQuote(beginMarker), container.ShellQuote(endMarker), block)
 }

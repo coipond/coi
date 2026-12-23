@@ -228,8 +228,10 @@ type containerCommandRunner interface {
 // (pi/omp), so neither `test -d` nor "dir non-empty" is a reliable signal — but
 // an essential config file only appears once the tool has actually been
 // configured. The check is a single `test -f a || test -f b || …`, succeeding
-// (err == nil) if any essential file exists. Paths are coi-controlled (home +
-// config dir + fixed filenames), so no shell-quoting is needed.
+// (err == nil) if any essential file exists. Paths are home + config dir +
+// file names: a built-in's come from the embedded catalog and a declared
+// tool's are limited to shell-safe characters by Validate, so no
+// shell-quoting is needed.
 func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolWithConfigDirFiles) bool {
 	dir := filepath.Join(homeDir, tcf.ConfigDirName())
 	files := tcf.EssentialConfigFiles()

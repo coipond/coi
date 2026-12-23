@@ -1,9 +1,10 @@
 // Package policyaudit records coi's policy decisions (trust gate, untrusted
 // config refusals, protected paths, network policy) in the container's
-// host-side audit log, ~/.coi/audit/<container>.jsonl, one record per
-// decision. Records use the monitor's threat-event shape with level "info",
-// category "policy" and evidence.policy, so `coi audit` and existing jq
-// filters read them alongside threat events.
+// host-side audit log, one record per decision: the day file
+// ~/.coi/audit/<container>.<YYYY-MM-DD>.jsonl of the write. Records use the
+// monitor's threat-event shape with level "info", category "policy" and
+// evidence.policy, so `coi audit` and existing jq filters read them
+// alongside threat events.
 //
 // Record mirrors monitor.ThreatEvent, and Write mirrors monitor.AuditLog,
 // instead of using them: monitor imports network, which records its policy
@@ -25,6 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/google/uuid"
 )
@@ -149,12 +151,12 @@ func Write(containerName string, decisions ...Decision) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("failed to create audit log directory: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, containerName+".jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	now := time.Now()
+	f, err := os.OpenFile(auditfile.DayPath(filepath.Join(dir, containerName+".jsonl"), now), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to open audit log: %w", err)
 	}
 	var buf []byte
-	now := time.Now()
 	for _, d := range decisions {
 		data, err := json.Marshal(newRecord(d, now))
 		if err != nil {

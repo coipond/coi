@@ -829,6 +829,9 @@ type initOptions struct {
 	// preBootApplied, when set, is told whether the creation took preBoot,
 	// before preStart runs, so preStart sets the same keys only when it did not.
 	preBootApplied *bool
+	// startRetry, when set, runs the container's start (with its own
+	// fallbacks) through it — e.g. an address-pool retry. nil = one start.
+	startRetry func(containerName string, start func(string) error) error
 }
 
 // launchContainer is LaunchContainerWithPreStartPolicy that also applies opts
@@ -842,12 +845,32 @@ func launchContainer(imageAlias, containerName, pool string, ephemeral bool, pre
 	// the key is written, and that failure must not abort the creation. After
 	// preStart, so the isolation-free recreate path shares initAndConfigureContainer.
 	_ = IsolateUIDNamespace(containerName)
-	if !ephemeral {
-		return startWithIsolationFallback(containerName)
+	start := startWithIsolationFallback
+	if ephemeral {
+		start = func(string) error {
+			return startEphemeralWithFallbacks(imageAlias, containerName, pool, preStart, policy, opts)
+		}
 	}
+	if opts.startRetry != nil {
+		return opts.startRetry(containerName, start)
+	}
+	return start(containerName)
+}
+
+// startEphemeralWithFallbacks starts a freshly created ephemeral container and
+// runs its own recovery when the start fails: recreate after Incus deleted the
+// container, the #678 raw.idmap conversion, and the isolation unset.
+func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStart func() error, policy HardeningPolicy, opts initOptions) error {
 	firstErr := startCapture(containerName)
 	if firstErr == nil {
 		return nil
+	}
+	if IsNetworkDeviceStartFailure(firstErr) {
+		// Neither a recreate nor unsetting isolation can fix a failed network
+		// device. Return the raw incus error before the settle poll so the
+		// start-retry caller can classify it and the container keeps its
+		// isolation.
+		return firstErr
 	}
 	// Start failed. Poll briefly to distinguish a soft forkstart error (container
 	// comes up anyway) from Incus async cleanup (ephemeral container gets deleted).
@@ -858,8 +881,8 @@ func launchContainer(imageAlias, containerName, pool string, ephemeral bool, pre
 			return nil // soft forkstart error; container is up
 		}
 		// Check for deletion: stopped ephemeral containers are deleted by Incus.
-		out, err := IncusOutput("list", "^"+containerName+"$", "--format=csv", "--columns=n")
-		if err == nil && strings.TrimSpace(out) == "" {
+		_, listed, err := ListedStatus(containerName)
+		if err == nil && !listed {
 			// Incus deleted the ephemeral container after the start failure.
 			// Recreate + start fresh (preStart re-runs so raw.idmap is re-applied);
 			// initConfigureAndStart does not set security.idmap.isolated, so the
@@ -1260,7 +1283,9 @@ func ContainerStopped(containerName string) (bool, error) {
 }
 
 // ListedStatus returns the container's Incus status and whether Incus lists
-// the container at all.
+// the container at all. Incus matches the list name filter as a
+// case-insensitive regex, so the listed names are compared with the queried
+// one.
 func ListedStatus(containerName string) (status string, listed bool, err error) {
 	return ListedStatusContext(context.Background(), containerName)
 }
@@ -1479,6 +1504,17 @@ func parseNamesCSV(output string) []string {
 		}
 	}
 	return names
+}
+
+// ListContainerNamesAllProjects lists the names of every instance in every
+// Incus project. coi's host-side directories (~/.coi/locks) span projects
+// and prefixes while ListContainerNames sees only the configured one.
+func ListContainerNamesAllProjects() ([]string, error) {
+	output, err := IncusOutputAllProjects("list", "--format=csv", "--columns=n")
+	if err != nil {
+		return nil, err
+	}
+	return parseNamesCSV(output), nil
 }
 
 // ContainerStatus is a container's name and Incus status.

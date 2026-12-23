@@ -223,9 +223,9 @@ func TestBootBlockRemovedBySetupForContainer_Integration(t *testing.T) {
 // removed on SUCCESS; a refactor that lifted the block before an early-return
 // error would open every failed session with those tests still green.
 //
-// The failure is induced with an allowlist config that declares no allowed
-// domains — setupAllowlist rejects it ("allowlist mode requires at least one
-// allowed domain") and returns through the exact `return err // boot block stays`
+// The failure is induced with an allowlist config that does not set
+// allowed_domains — setupAllowlist rejects it ("allowlist mode requires
+// network.allowed_domains") and returns through the exact `return err // boot block stays`
 // path that setupRestricted shares.
 func TestSetupForContainer_SetupError_KeepsBootBlock_Integration(t *testing.T) {
 	skipUnlessBootBlockReady(t)
@@ -261,15 +261,14 @@ func TestSetupForContainer_SetupError_KeepsBootBlock_Integration(t *testing.T) {
 		t.Fatalf("ApplyBootBlockRule: %v", err)
 	}
 
-	// Induce a setup failure: allowlist mode with no allowed domains. setupAllowlist
+	// Induce a setup failure: allowlist mode with allowed_domains unset. setupAllowlist
 	// rejects it, and SetupForContainer must return the error WITHOUT lifting the block.
 	netCfg := &config.NetworkConfig{
-		Mode:           config.NetworkModeAllowlist,
-		AllowedDomains: []string{},
+		Mode: config.NetworkModeAllowlist,
 	}
 	networkMgr := NewManager(netCfg, logger.NewDiscard())
 	if err := networkMgr.SetupForContainer(t.Context(), containerName); err == nil {
-		t.Fatal("SetupForContainer should have errored on an allowlist config with no allowed domains")
+		t.Fatal("SetupForContainer should have errored on an allowlist config without allowed_domains")
 	}
 
 	// INVARIANT: the boot block must still be present after the failed setup.

@@ -20,12 +20,12 @@ Flow:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_and_poweroff,
     get_container_list,
+    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -98,24 +98,7 @@ def test_ephemeral_opencode_session_with_resume(coi_binary, cleanup_containers, 
         in_bash = wait_for_text_in_monitor(monitor, "33333", timeout=20)
         assert in_bash, "Should be in bash shell"
 
-    # Poweroff container
-    child.send("sudo poweroff")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    # Wait for process to exit
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    # Get output
-    output1 = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output1 = poweroff_session(child)
 
     # Wait for container deletion
     container_deleted = wait_for_specific_container_deletion(container_name, timeout=60)
@@ -154,25 +137,7 @@ def test_ephemeral_opencode_session_with_resume(coi_binary, cleanup_containers, 
     auto_detected = "Auto-detected session" in output2
 
     # Cleanup: exit and kill container
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-    time.sleep(2)
-
-    # Poweroff to trigger cleanup
-    child2.send("sudo poweroff")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    exit_tool_and_poweroff(child2)
 
     # Wait for second container to be deleted
     container_name2 = calculate_container_name(workspace_dir, 1)
