@@ -415,7 +415,7 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					return &ExitCodeError{Code: incusFailureCode(containerName, captureExitCode(err))}
+					return &ExitCodeError{Code: execExitCode(containerName, err, &stderr)}
 				}
 				return nil
 			}
@@ -458,17 +458,26 @@ Examples:
 			opts.Group = &groupFlag
 		}
 
-		err := mgr.ExecArgs(commandArgs, opts)
+		// A non-TTY exec keeps a copy of the streamed stderr so an exit 1
+		// can be read without an extra Incus call; a TTY exec streams
+		// straight to the terminal and always probes an exit 1.
+		var stderr string
+		var err error
+		if tty {
+			err = mgr.ExecArgs(commandArgs, opts)
+		} else {
+			stderr, err = mgr.ExecArgsStreamed(commandArgs, opts)
+		}
 		if err != nil {
-			code := 1
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
-				code = exitErr.ExitCode()
+			// A TTY exec has no stderr copy: pass nil so an exit 1 probes.
+			var stderrCopy *string
+			if !tty {
+				stderrCopy = &stderr
 			}
 			// main prints an ExitCodeError's Message bare, so it carries the
 			// "Error: " prefix a plain error would have gotten.
 			return &ExitCodeError{
-				Code:    incusFailureCode(containerName, code),
+				Code:    execExitCode(containerName, err, stderrCopy),
 				Message: "Error: command failed: " + err.Error(),
 			}
 		}
@@ -642,20 +651,40 @@ var containerInfoCmd = &cobra.Command{
 	},
 }
 
-// incusFailureCode maps a failed `incus exec` exit code to a process exit
-// code. Incus exits 1 for its own failures and otherwise passes the command's
-// code through, so only 1 is ambiguous: ask Incus whether the container is
+// execExitCode maps a failed `incus exec` to a process exit code. Incus
+// exits 1 for its own failures and otherwise passes the command's code
+// through, so only 1 is ambiguous. The exec's stderr decides how to read it:
+// the incus client prints its own error there before it exits, so an empty
+// stderr means the 1 is the command's own code (`test -f`, `grep -q` and
+// `pgrep` exit 1 as their normal "no") and no extra Incus call runs. A
+// non-empty stderr probes instead: ask Incus whether the container is
 // listed. A failed check exits with its own code (3 when Incus is down), a
-// container that is not listed exits 4, and a listed one keeps 1: the
-// command's own exit. Never classify from the command's stderr: it carries the
-// command's own output, where "connection refused" can mean curl, not Incus.
-func incusFailureCode(name string, code int) int {
+// container that is not listed exits 4, and a listed one keeps 1. The
+// stderr's content is never classified: it carries the command's own output,
+// where "connection refused" can mean curl, not Incus. A nil stderrCopy is a
+// TTY exec, whose stderr streams to the terminal without a copy: every
+// ambiguous exit 1 there is probed. An error with no exit status at all (the
+// incus binary is missing) never ran the client, so it classifies directly.
+// A captured failure (raw format) is a *container.ExitError that unwraps to
+// the same *exec.ExitError, so one match covers both paths.
+func execExitCode(name string, err error, stderrCopy *string) int {
+	code := -1
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+		code = exitErr.ExitCode()
+	}
+	if code < 0 {
+		return ExitCodeFor(container.ClassifyIncusErr(err, ""))
+	}
 	if code != 1 {
 		return code
 	}
-	listed, err := container.NewManager(name).Exists()
-	if err != nil {
-		return ExitCodeFor(err)
+	if stderrCopy != nil && strings.TrimSpace(*stderrCopy) == "" {
+		return code
+	}
+	listed, perr := container.NewManager(name).Exists()
+	if perr != nil {
+		return ExitCodeFor(perr)
 	}
 	if !listed {
 		return ExitContainerNotFound

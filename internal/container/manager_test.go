@@ -104,3 +104,23 @@ func TestStopDelete_ClassifyIncusFailures(t *testing.T) {
 		}
 	}
 }
+
+// ExecArgsStreamed returns a copy of the command's stderr while it streams
+// to the terminal, so the CLI can read an exit 1 without asking Incus again;
+// the error keeps the bare exit-status text.
+func TestExecArgsStreamed_CopiesStreamedStderr(t *testing.T) {
+	fakeIncusScript(t, `echo to-stdout; echo "Error: bad thing" >&2; exit 1`)
+	stderr, err := NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
+	if err == nil || err.Error() != "exit status 1" {
+		t.Errorf("err = %v, want the bare exit status", err)
+	}
+	if !strings.Contains(stderr, "Error: bad thing") {
+		t.Errorf("stderr = %q, want the client's message", stderr)
+	}
+
+	fakeIncusScript(t, `exit 0`)
+	stderr, err = NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
+	if err != nil || stderr != "" {
+		t.Errorf("success: stderr = %q, err = %v, want empty and nil", stderr, err)
+	}
+}

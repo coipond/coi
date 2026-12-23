@@ -173,8 +173,14 @@ func incusExecClassified(args ...string) error {
 // stderr streamed to the terminal while a copy is captured for classification.
 // It returns the captured stderr and the command's error.
 func runIncusStreaming(args ...string) (string, error) {
-	cmd := execIncusCommand(buildIncusCommand(args...))
+	return runIncusStreamingInput(context.Background(), nil, args...)
+}
+
+// runIncusStreamingInput is runIncusStreaming with in as the command's stdin.
+func runIncusStreamingInput(ctx context.Context, in io.Reader, args ...string) (string, error) {
+	cmd := execIncusCommandContext(ctx, buildIncusCommand(args...))
 	var stderr bytes.Buffer
+	cmd.Stdin = in
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	if err := runIncus(cmd); err != nil {

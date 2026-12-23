@@ -167,7 +167,22 @@ func TestContainerExec_ExitCodes(t *testing.T) {
 		{"command exits 42", "RUNNING", exitCase(42), 42, "command failed: exit status 42"},
 		{"command exits 3", "RUNNING", exitCase(3), 3, "command failed: exit status 3"},
 		{"command exits 1 with container listed", "RUNNING", exitCase(1), 1, "command failed: exit status 1"},
-		{"command exits 1 with container gone", "", exitCase(1), 4, "command failed: exit status 1"},
+		{"command exits 1 with container gone exits 1 (empty stderr)", "", exitCase(1), 1, "command failed: exit status 1"},
+		{
+			"command exiting 7 with stderr and container gone exits 7", "",
+			`  *"exec "*) echo "boom" >&2; exit 7 ;;
+`, 7, "command failed: exit status 7",
+		},
+		{
+			"command exiting 7 with stderr and container gone exits 7", "",
+			`  *"exec "*) echo "boom" >&2; exit 7 ;;
+`, 7, "command failed: exit status 7",
+		},
+		{
+			"command exiting 1 with stderr and container gone exits 4", "",
+			`  *"exec "*) echo "boom" >&2; exit 1 ;;
+` + incusFailCase("list ", "Instance not found"), 4, "command failed: exit status 1",
+		},
 		{
 			"command printing connection refused exits 1", "RUNNING",
 			`  *"exec "*) echo "connection refused" >&2; exit 1 ;;
@@ -180,7 +195,11 @@ func TestContainerExec_ExitCodes(t *testing.T) {
 		},
 		{"daemon down exits 3", "RUNNING", execFailCase("Failed to connect to Incus") + incusFailCase("list", "Failed to connect to Incus"), 3, "command failed"},
 		{"daemon not started exits 3", "RUNNING", execFailCase(daemonDown) + incusFailCase("list", daemonDown), 3, "command failed"},
-		{"probe refused exits 1", "RUNNING", exitCase(1) + incusFailCase("list", "Project not found"), 1, "command failed: exit status 1"},
+		{
+			"probe refused exits 1", "RUNNING",
+			`  *"exec "*) echo "boom" >&2; exit 1 ;;
+` + incusFailCase("list ", "Project not found"), 1, "command failed: exit status 1",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,7 +246,17 @@ func TestContainerExec_RawCaptureExitCodes(t *testing.T) {
 	}{
 		{"command exits 42", "RUNNING", exitCase(42), 42},
 		{"daemon down exits 3", "RUNNING", execFailCase("Failed to connect to Incus") + incusFailCase("list", "Failed to connect to Incus"), 3},
-		{"command exits 1 with container gone exits 4", "", exitCase(1), 4},
+		{"command exits 1 with container gone exits 1 (empty stderr)", "", exitCase(1), 1},
+		{
+			"command exiting 7 with stderr and container gone exits 7", "",
+			`  *"exec "*) echo "boom" >&2; exit 7 ;;
+`, 7,
+		},
+		{
+			"command exiting 1 with stderr and container gone exits 4", "",
+			`  *"exec "*) echo "boom" >&2; exit 1 ;;
+` + incusFailCase("list ", "Instance not found"), 4,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
