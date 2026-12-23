@@ -286,18 +286,15 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 }
 
 // collectIOStats reads the container's cgroup io.stat, counting only the
-// device ("major:minor") when it is set. A missing io.stat counts as no I/O,
-// as in CollectResourceStats.
+// device ("major:minor") when it is set. A failed read is an error, not zero
+// counters: a zero sample would re-baseline the caller's delta, so the next
+// readable sample would report the whole cumulative counter as one interval.
 func collectIOStats(ctx context.Context, containerName, device string) (ioStats, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
 		return ioStats{}, fmt.Errorf("failed to get cgroup path: %w", err)
 	}
-	stats, err := readIOStats(filepath.Join(stripSystemdScopeSuffix(rawPath), "io.stat"), device)
-	if err != nil {
-		return ioStats{}, nil
-	}
-	return stats, nil
+	return readIOStats(filepath.Join(stripSystemdScopeSuffix(rawPath), "io.stat"), device)
 }
 
 type cpuStats struct {
