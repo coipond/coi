@@ -11,6 +11,7 @@ import (
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/session"
 )
 
 // resolveBuildScript returns the path to the build script to use.
@@ -161,7 +162,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 
 		opts := coiImageBuildOptions(&cfg.Container.Build, false, buildPool, stderrLogFn)
 		fmt.Fprintf(os.Stderr, "Building image '%s'...\n", imageName)
-		result := buildImage(opts)
+		result := buildImage(imageBuildOptions(cfg, opts))
 		if result.Error != nil {
 			return fmt.Errorf("build failed: %w", result.Error)
 		}
@@ -194,7 +195,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 	defer cleanup()
 
 	fmt.Fprintf(os.Stderr, "Building image '%s' (base: %s)...\n", imageName, opts.BaseImage)
-	result := buildImage(opts)
+	result := buildImage(imageBuildOptions(cfg, opts))
 	if result.Error != nil {
 		return fmt.Errorf("build failed: %w", result.Error)
 	}
@@ -311,4 +312,25 @@ func CheckAndReportStaleBase(cfg *config.Config, imageName string) error {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", msg)
 		return nil
 	}
+}
+
+// imageBuildOptions adds the configured [limits.network] egress cap to opts so
+// the build container, which runs [container.build] commands that can come
+// from an untrusted project config, is capped before it boots.
+func imageBuildOptions(cfg *config.Config, opts image.BuildOptions) image.BuildOptions {
+	opts.EgressRate = session.EgressRate(&cfg.Limits)
+	return opts
+}
+
+// profileBuildOptions is imageBuildOptions for one `coi build --all` target:
+// the profile's own egress cap wins over the top-level one, as it does when
+// `coi build --profile` applies that profile.
+func profileBuildOptions(cfg *config.Config, profile string, opts image.BuildOptions) image.BuildOptions {
+	opts = imageBuildOptions(cfg, opts)
+	if p := cfg.GetProfile(profile); p != nil {
+		if rate := session.EgressRate(p.Limits); rate.Rate != "" {
+			opts.EgressRate = rate
+		}
+	}
+	return opts
 }

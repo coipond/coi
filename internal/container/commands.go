@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1138,6 +1140,281 @@ func MissingNICSecurityKeys(containerName string) ([]string, error) {
 		}
 	}
 	return missing, nil
+}
+
+// nicEgressKey is the Incus NIC key that polices the traffic LEAVING the
+// instance. Incus installs it as a tc ingress policer on the host side of the
+// NIC (the veth) at every start and on a live update, so in-instance root
+// cannot remove it.
+const nicEgressKey = "limits.egress"
+
+// nicLimitsMaxKey is the Incus NIC key that sets both directions at once. Incus
+// copies it over limits.egress when it installs the policer, so with it set
+// the effective cap is limits.max whatever limits.egress reads back.
+const nicLimitsMaxKey = "limits.max"
+
+func nicLimitsMaxError(containerName, limitsMax, rate string) error {
+	return fmt.Errorf("%s on %s of %s is %q and takes precedence over %s, so the configured egress %q would not be the cap in effect; remove limits.max from eth0 (the instance or its Incus profile) or leave [limits.network] egress unset",
+		nicLimitsMaxKey, nicSecurityDevice, containerName, limitsMax, nicEgressKey, rate)
+}
+
+// EgressCap is a configured [limits.network] egress: the rate ("" = no cap)
+// and whether it came from an untrusted source (a project config or profile).
+// A project's rate must not lift a tighter cap the user set in Incus itself;
+// a trusted rate replaces it.
+type EgressCap struct {
+	Rate        string
+	FromProject bool
+}
+
+// NICEgressConflict returns an error when the configured cap c cannot take
+// effect on the instance, before anything is written: a limits.max on eth0
+// overrides limits.egress, and an untrusted rate looser than (or not
+// comparable with) a tighter cap the user set in Incus. nil when no cap is
+// configured: coi leaves limits.max and the user's cap alone.
+func NICEgressConflict(containerName string, c EgressCap) error {
+	if c.Rate == "" {
+		return nil
+	}
+	st, err := readEgressState(containerName)
+	if err != nil {
+		return err
+	}
+	return st.conflict(containerName, c)
+}
+
+func (s egressState) conflict(containerName string, c EgressCap) error {
+	if s.max != "" {
+		return nicLimitsMaxError(containerName, s.max, c.Rate)
+	}
+	if !c.FromProject {
+		return nil
+	}
+	// The cap coi did not set: the one it replaced while it owns the cap, the
+	// one in effect otherwise.
+	userCap := s.current
+	if s.owned() {
+		userCap = s.before
+	}
+	if userCap == "" {
+		return nil
+	}
+	want, err := incusRateBits(userCap)
+	if err == nil {
+		var have uint64
+		if have, err = incusRateBits(c.Rate); err == nil && have <= want {
+			return nil
+		}
+	}
+	msg := fmt.Sprintf("the project's limits.network.egress %q would lift the %s %q set in Incus on %s of %s", c.Rate, nicEgressKey, userCap, nicSecurityDevice, containerName)
+	if err != nil {
+		msg += " (coi cannot compare them: " + err.Error() + ")"
+	}
+	return &projectEgressError{msg + "; a project config may only lower a cap. Set the rate in ~/.coi/config.toml if it is intended, or remove the cap in Incus"}
+}
+
+// projectEgressError is NICEgressConflict's refusal of an untrusted rate that
+// would lift a cap the user set in Incus. Its remedy is in the message: a
+// caller must not add one that tells the user to raise that cap.
+type projectEgressError struct{ msg string }
+
+func (e *projectEgressError) Error() string { return e.msg }
+
+// IsProjectEgressConflict reports whether err is that refusal.
+func IsProjectEgressConflict(err error) bool {
+	var pe *projectEgressError
+	return errors.As(err, &pe)
+}
+
+// incusRateBits parses a limits.egress the way Incus does (units.ParseBitSizeString):
+// an integer with no suffix or one of bit, kbit, Mbit, Gbit, Tbit, Pbit, Ebit
+// (powers of 1000) or Kibit, Mibit, Gibit, Tibit, Pibit, Eibit (powers of
+// 1024), case-sensitive, no sign, space or decimal point.
+func incusRateBits(v string) (uint64, error) {
+	i := 0
+	for i < len(v) && v[i] >= '0' && v[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, fmt.Errorf("unparseable %s %q", nicEgressKey, v)
+	}
+	n, err := strconv.ParseUint(v[:i], 10, 63)
+	if err != nil {
+		return 0, fmt.Errorf("unparseable %s %q", nicEgressKey, v)
+	}
+	mult, ok := map[string]uint64{
+		"": 1, "bit": 1,
+		"kbit": 1e3, "Mbit": 1e6, "Gbit": 1e9, "Tbit": 1e12, "Pbit": 1e15, "Ebit": 1e18,
+		"Kibit": 1 << 10, "Mibit": 1 << 20, "Gibit": 1 << 30, "Tibit": 1 << 40, "Pibit": 1 << 50, "Eibit": 1 << 60,
+	}[v[i:]]
+	if !ok {
+		return 0, fmt.Errorf("unsupported suffix in %s %q", nicEgressKey, v)
+	}
+	hi, lo := bits.Mul64(n, mult)
+	if hi != 0 || lo > 1<<63-1 {
+		return 0, fmt.Errorf("%s %q is too large", nicEgressKey, v)
+	}
+	return lo, nil
+}
+
+// EgressCapKey records the limits.egress rate coi set on the instance's eth0.
+// EgressBeforeKey records the limits.egress that was in effect before coi
+// first replaced it (absent when there was none). They are instance config,
+// which the guest cannot write, and they tell a cap coi set from one the
+// operator set on the instance or in a profile.
+const (
+	EgressCapKey    = "user.coi.egress"
+	EgressBeforeKey = "user.coi.egress_before"
+)
+
+// egressState is the expanded eth0 limits.egress of an instance and what coi
+// recorded about it.
+type egressState struct {
+	current   string // expanded eth0 limits.egress, "" = none
+	max       string // expanded eth0 limits.max, "" = none
+	recorded  string // EgressCapKey, "" = coi never set a cap
+	before    string // EgressBeforeKey
+	hasBefore bool
+}
+
+// owned reports whether the cap in effect is the one coi set: recorded and
+// unchanged since.
+func (s egressState) owned() bool { return s.recorded != "" && s.recorded == s.current }
+
+func readEgressState(containerName string) (egressState, error) {
+	cfg, devices, err := expandedConfigAndDevices(containerName)
+	if err != nil {
+		return egressState{}, fmt.Errorf("read config of %s: %w", containerName, err)
+	}
+	st := egressState{
+		current:  strings.TrimSpace(devices[nicSecurityDevice][nicEgressKey]),
+		max:      strings.TrimSpace(devices[nicSecurityDevice][nicLimitsMaxKey]),
+		recorded: strings.TrimSpace(cfg[EgressCapKey]),
+	}
+	before, ok := cfg[EgressBeforeKey]
+	st.before, st.hasBefore = strings.TrimSpace(before), ok && strings.TrimSpace(before) != ""
+	return st, nil
+}
+
+// NICEgressLimit returns the limits.egress of the instance's expanded eth0
+// ("" = none). An instance without eth0 has no cap: "" too, so a launch with
+// no cap configured does not depend on the NIC's name; a cap that is
+// configured fails at the set, which cannot find the device.
+func NICEgressLimit(containerName string) (string, error) {
+	devices, err := instanceDevices(containerName, true)
+	if err != nil {
+		return "", fmt.Errorf("read devices of %s: %w", containerName, err)
+	}
+	return devices[nicSecurityDevice][nicEgressKey], nil
+}
+
+// NICEgressLimitOwnedByCoi reports whether the instance's eth0 limits.egress is
+// a cap coi set (recorded on the instance and unchanged since). A cap the
+// operator set on the instance or in a profile is not.
+func NICEgressLimitOwnedByCoi(containerName string) (bool, error) {
+	st, err := readEgressState(containerName)
+	if err != nil {
+		return false, err
+	}
+	return st.owned(), nil
+}
+
+// SetNICEgressLimit applies the configured [limits.network] egress rate to the
+// instance's eth0 limits.egress and verifies the EXPANDED device afterwards,
+// so a profile-inherited value that the instance-level write does not replace
+// is an error, not a silent cap different from the configured one.
+//
+// rate != "": makes limits.egress equal rate; it writes nothing when that is
+// already in effect. Before it replaces a cap it did not set, coi records
+// that cap (EgressBeforeKey) and its own rate (EgressCapKey), first, so a
+// failing record fails the command before the device is touched.
+//
+// rate == "": coi removes only a cap it set. It puts back the cap that was in
+// effect before (none = unset) and clears its records. A cap coi never set,
+// on the instance or from a profile, is left alone, and so is one changed by
+// hand since coi set it (only the records are cleared).
+//
+// A rate from an untrusted source (c.FromProject) never replaces a tighter cap
+// the user set in Incus: see NICEgressConflict. Nothing is written then.
+//
+// eth0 comes from the profile, so it is first overridden onto the instance
+// (Incus refuses `config device set` on a profile-supplied device).
+func SetNICEgressLimit(containerName string, c EgressCap) error {
+	st, err := readEgressState(containerName)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	rate := c.Rate
+	if rate == "" {
+		return releaseNICEgressLimit(ctx, containerName, st)
+	}
+	if err := st.conflict(containerName, c); err != nil {
+		return err
+	}
+	if st.current == rate {
+		return nil
+	}
+	if !st.owned() {
+		if st.current == "" {
+			err = ConfigUnsetIfSet(ctx, containerName, EgressBeforeKey)
+		} else {
+			err = ConfigSet(ctx, containerName, EgressBeforeKey, st.current)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to record the previous %s of %s: %w", nicEgressKey, containerName, err)
+		}
+	}
+	if err := ConfigSet(ctx, containerName, EgressCapKey, rate); err != nil {
+		return fmt.Errorf("failed to record %s=%q on %s: %w", EgressCapKey, rate, containerName, err)
+	}
+	return writeNICEgressLimit(containerName, rate)
+}
+
+// releaseNICEgressLimit is SetNICEgressLimit with no cap configured.
+func releaseNICEgressLimit(ctx context.Context, containerName string, st egressState) error {
+	if st.recorded == "" {
+		return nil
+	}
+	if st.owned() {
+		if err := writeNICEgressLimit(containerName, st.before); err != nil {
+			return err
+		}
+	}
+	if err := ConfigUnset(ctx, containerName, EgressCapKey); err != nil {
+		return fmt.Errorf("failed to clear %s on %s: %w", EgressCapKey, containerName, err)
+	}
+	if st.hasBefore {
+		if err := ConfigUnset(ctx, containerName, EgressBeforeKey); err != nil {
+			return fmt.Errorf("failed to clear %s on %s: %w", EgressBeforeKey, containerName, err)
+		}
+	}
+	return nil
+}
+
+// writeNICEgressLimit sets (rate != "") or unsets the device key and verifies
+// the expanded value equals rate.
+func writeNICEgressLimit(containerName, rate string) error {
+	// An override of an already overridden device fails with "already exists":
+	// harmless, the set below reports any real problem.
+	_ = IncusExecQuiet("config", "device", "override", containerName, nicSecurityDevice)
+	var err error
+	if rate == "" {
+		err = IncusExecQuiet("config", "device", "unset", containerName, nicSecurityDevice, nicEgressKey)
+	} else {
+		err = IncusExecQuiet("config", "device", "set", containerName, nicSecurityDevice, nicEgressKey+"="+rate)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to set %s=%q on %s of %s: %w", nicEgressKey, rate, nicSecurityDevice, containerName, err)
+	}
+	got, err := NICEgressLimit(containerName)
+	if err != nil {
+		return err
+	}
+	if got != rate {
+		return fmt.Errorf("%s on %s of %s is %q after setting it to %q", nicEgressKey, nicSecurityDevice, containerName, got, rate)
+	}
+	return nil
 }
 
 // DisableIPv6AtBoot disables IPv6 inside the container from the kernel's first

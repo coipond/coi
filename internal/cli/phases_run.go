@@ -329,6 +329,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				if err := applyRunPreBootNetwork(s.containerName, a.cfg.Network.Mode, mgr.PreBootApplied, logFn); err != nil {
 					return err
 				}
+				// Cap the traffic leaving the session before first boot (shell
+				// parity). Fatal in every network mode.
+				if err := session.ApplyNICEgressLimit(s.containerName, session.EgressRate(limitsConfig)); err != nil {
+					return err
+				}
 				if layout != nil && session.WorkspaceUnderSystemDir(s.absWorkspace) {
 					return fmt.Errorf("git worktree workspace %q is under a system directory; cannot preserve its host path to mount git internals safely", s.absWorkspace)
 				}
@@ -368,6 +373,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 					return err
 				}
 				if err := session.ReconcileNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
+					return err
+				}
+				if err := session.ApplyNICEgressLimit(s.containerName, session.EgressRate(&a.cfg.Limits)); err != nil {
 					return err
 				}
 				// A persistent container from an older coi lacks the keys.

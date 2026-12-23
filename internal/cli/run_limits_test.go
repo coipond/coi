@@ -35,6 +35,7 @@ func fakeIncusCases(t *testing.T, name, configYAML, status, cases string) (logPa
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
+d=` + dir + `
 echo "$*" >> ` + logPath + `
 case "$*" in
 ` + cases + `  *"config show "*` + name + `) cat ` + filepath.Join(dir, "config.yaml") + ` ;;

@@ -135,7 +135,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		coiBaseImage := opts.BaseImage
 
 		fmt.Fprintf(os.Stderr, "Building image '%s' from profile '%s'...\n", imageName, profileName)
-		result := buildImage(opts)
+		result := buildImage(imageBuildOptions(a.cfg, opts))
 
 		if result.Error != nil {
 			return fmt.Errorf("build failed: %w", result.Error)
@@ -179,7 +179,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		from = "the top-level or project config"
 	}
 	fmt.Fprintf(os.Stderr, "Building image '%s' from %s (base: %s)...\n", imageName, from, opts.BaseImage)
-	result := buildImage(opts)
+	result := buildImage(imageBuildOptions(a.cfg, opts))
 
 	if result.Error != nil {
 		return fmt.Errorf("build failed: %w", result.Error)
@@ -393,7 +393,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 			}
 			opts := coiImageBuildOptions(&t.build, buildForce, t.pool, stderrLogFn)
 			coiBaseImage := opts.BaseImage
-			result := buildImage(opts)
+			result := buildImage(profileBuildOptions(cfg, t.profile, opts))
 			if result.Error != nil {
 				buildErrors = append(buildErrors, fmt.Sprintf("  profile '%s': %v", t.profile, result.Error))
 				errored++
@@ -419,7 +419,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 			errored++
 			continue
 		}
-		result := buildImage(opts)
+		result := buildImage(profileBuildOptions(cfg, t.profile, opts))
 		cleanup()
 
 		if result.Error != nil {

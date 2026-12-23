@@ -557,6 +557,9 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 		if err := ReconcileNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
 			return err
 		}
+		if err := ApplyNICEgressLimit(result.ContainerName, EgressRate(opts.LimitsConfig)); err != nil {
+			return err
+		}
 	}
 	// Decide the shift flag the same way a fresh launch does (issue
 	// #685). The old `!opts.DisableShift` ignored both cases that turn
@@ -843,6 +846,11 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 		if err := EnableNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
 			return err
 		}
+	}
+	// Cap the traffic leaving the session (host-side policer on the NIC).
+	// Fatal in every mode: a session told to be capped never starts uncapped.
+	if err := ApplyNICEgressLimit(result.ContainerName, EgressRate(opts.LimitsConfig)); err != nil {
+		return err
 	}
 
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first

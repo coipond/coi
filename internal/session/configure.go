@@ -23,7 +23,7 @@ type ConfigureOptions struct {
 
 	// Features to apply (all optional)
 	NetworkConfig               *config.NetworkConfig // Network isolation mode and rules
-	LimitsConfig                *config.LimitsConfig  // Runtime limits (max_duration, max_processes)
+	LimitsConfig                *config.LimitsConfig  // Runtime limits (max_duration, max_processes); Network.Egress, when set, is checked against the running instance's eth0 limits.egress (a mismatch is refused), never applied
 	ForwardSSH                  bool                  // Forward host SSH agent into container
 	Timezone                    string                // IANA timezone name (e.g., "Europe/Warsaw"), empty = UTC
 	ToolName                    string                // "claude" triggers managed settings injection
@@ -86,6 +86,18 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 	}
 	if !running {
 		return nil, fmt.Errorf("container %s is not running", opts.ContainerName)
+	}
+
+	// A caller that passes an egress limit must not be told "configured"
+	// while the instance runs without it: the cap is only checked here, coi
+	// does not change a running instance's NIC. No limit passed, no check.
+	if rate := EgressRate(opts.LimitsConfig); rate.Rate != "" {
+		if err := ValidateEgressRate(rate.Rate); err != nil {
+			return nil, err
+		}
+		if err := RefuseNICEgressLimitMismatch(opts.ContainerName, rate, configureEgressRemedy(opts.ContainerName)); err != nil {
+			return nil, err
+		}
 	}
 
 	// 1. Network isolation first, so every exec below (the code user probe
@@ -219,4 +231,10 @@ func ConfigureResultJSON(result *ConfigureResult) (string, error) {
 		return "", fmt.Errorf("failed to marshal result: %w", err)
 	}
 	return string(data), nil
+}
+
+// configureEgressRemedy is the RefuseNICEgressLimitMismatch remedy for an
+// instance whose lifecycle the caller owns: coi never changes its cap.
+func configureEgressRemedy(containerName string) string {
+	return fmt.Sprintf("stop it and set the cap on it (incus config device override %s eth0 limits.egress=<rate>) before it starts", containerName)
 }

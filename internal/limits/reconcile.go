@@ -58,7 +58,7 @@ func LimitDrift(current, desired map[string]string) []string {
 // not manage are left alone. Meant for a stopped container that is about to
 // start again. Returns the keys it changed.
 func ReconcileResourceLimits(ctx context.Context, opts ApplyOptions) ([]string, error) {
-	if validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime); validationErrors != nil {
+	if validationErrors := ValidateAll(opts.CPU, opts.Memory, opts.Disk, opts.Runtime, opts.Network); validationErrors != nil {
 		return nil, fmt.Errorf("validation failed: %s", FormatValidationErrors(validationErrors))
 	}
 	current, err := container.NewManager(opts.ContainerName).InstanceLimits()

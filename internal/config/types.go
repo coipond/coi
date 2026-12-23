@@ -1123,6 +1123,24 @@ type LimitsConfig struct {
 	Memory  MemoryLimits  `toml:"memory"`
 	Disk    DiskLimits    `toml:"disk"`
 	Runtime RuntimeLimits `toml:"runtime"`
+	Network NetworkLimits `toml:"network"`
+}
+
+// NetworkLimits caps the traffic of a session. It is enforced on the host side
+// of the instance NIC (Incus limits.egress), where in-container root cannot
+// reach it.
+type NetworkLimits struct {
+	// Egress is the maximum rate of traffic LEAVING the session, summed over
+	// all flows and protocols: "<n>kbit", "<n>Mbit" or "<n>Gbit" (bit/s,
+	// minimum 64kbit), "" = no cap. A policer, not a shaper.
+	Egress string `toml:"egress"`
+
+	// EgressFromProject is true when the Egress in effect was set by an
+	// untrusted source (a project config or profile), false when a trusted one
+	// set it. It is not TOML: whichever source sets the rate sets it, so a later
+	// trusted value clears it. Applying the cap uses it to keep a tighter cap
+	// the user set in Incus itself.
+	EgressFromProject bool `toml:"-"`
 }
 
 // HasAny reports whether any resource limit applied on create
@@ -1147,6 +1165,7 @@ func (c *LimitsConfig) HasAny() bool {
 		c.Disk.Max != "" ||
 		c.Disk.Size != "" ||
 		c.Disk.Priority != 0 ||
+		c.Network.Egress != "" ||
 		IntVal(c.Runtime.MaxProcesses) != 0
 }
 
