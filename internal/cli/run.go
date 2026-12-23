@@ -163,6 +163,9 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid workspace path: %w", err)
 	}
+	if err := session.CheckWorkspaceOutsideCoiDir(absWorkspace); err != nil {
+		return err
+	}
 	if err := a.overlayWorkspaceConfig(absWorkspace); err != nil {
 		return err
 	}

@@ -213,18 +213,16 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		filesystemStats, err := c.filesystemMonitor.Collect(ctx, c.containerName)
+		filesystemStats := c.filesystemMonitor.Collect(ctx, c.containerName)
 		mu.Lock()
 		defer mu.Unlock()
-		if err != nil {
-			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("filesystem: %v", err))
-			snapshot.Filesystem = FilesystemStats{Available: false}
-		} else {
-			snapshot.Filesystem = filesystemStats
-			snapshot.Filesystem.WorkspacePath = c.workspacePath
-			if filesystemStats.diskSpaceErr != nil {
-				snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("disk space: %v", filesystemStats.diskSpaceErr))
-			}
+		snapshot.Filesystem = filesystemStats
+		snapshot.Filesystem.WorkspacePath = c.workspacePath
+		if filesystemStats.ioErr != nil {
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("filesystem: %v", filesystemStats.ioErr))
+		}
+		if filesystemStats.diskSpaceErr != nil {
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("disk space: %v", filesystemStats.diskSpaceErr))
 		}
 	}()
 

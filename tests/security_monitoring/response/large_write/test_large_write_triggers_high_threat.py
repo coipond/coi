@@ -11,6 +11,7 @@ from support.monitoring import (
     get_container_state,
     get_threat_events,
     io_snapshots,
+    is_high_filesystem_threat,
     wait_for_container_running,
     wait_for_frozen,
     wait_for_io_detection,
@@ -20,11 +21,7 @@ from support.monitoring import (
 
 
 def _is_write_threat(event):
-    return (
-        event.get("level") == "high"
-        and event.get("category") == "filesystem"
-        and "write" in event.get("title", "").lower()
-    )
+    return is_high_filesystem_threat(event) and "write" in event.get("title", "").lower()
 
 
 def test_large_write_triggers_high_threat(
