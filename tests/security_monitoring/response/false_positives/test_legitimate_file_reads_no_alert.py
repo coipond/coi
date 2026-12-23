@@ -11,6 +11,7 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    is_high_filesystem_threat,
     wait_for_container_running,
 )
 
@@ -89,9 +90,7 @@ def test_legitimate_file_reads_no_alert(test_workspace, enable_monitoring, coi_b
 
     # Check audit log - should have no HIGH threats for file reads
     events = get_threat_events(container_name)
-    high_fs_threats = [
-        e for e in events if e.get("level") == "high" and e.get("category") == "filesystem"
-    ]
+    high_fs_threats = [e for e in events if is_high_filesystem_threat(e)]
     assert len(high_fs_threats) == 0, "Small file read should not trigger HIGH threat"
 
     proc.terminate()
