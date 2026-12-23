@@ -290,11 +290,61 @@ func shiftFingerprint(shift *bool) string {
 	return "false"
 }
 
-// sameSourceFile reports whether two trust-store keys name one config file:
-// a symlinked cwd and the -w path of one project are two spellings of the
-// same .coi/config.toml, and one approval covers both.
+// sameSourceFile reports whether two trust-store keys name one project's
+// config file. The project directory is compared as a directory (config.
+// SameDir: a symlinked cwd, an alias path, or a bind mount of one project is
+// one directory) and the path below its .coi dir as text, so one approval
+// covers every spelling of one project's config. A repo that symlinks its
+// .coi — or a single config file — into another project is a different
+// project: resolving the file itself would let it inherit that project's
+// approvals, so the file is never resolved here, only the project directory.
+// Paths with no .coi component (not project configs) fall back to resolving.
 func sameSourceFile(a, b string) bool {
-	return a == b || realPath(a) == realPath(b)
+	if a == b {
+		return true
+	}
+	pa, sa, okA := splitProjectConfig(a)
+	pb, sb, okB := splitProjectConfig(b)
+	if !okA || !okB {
+		return realPath(a) == realPath(b)
+	}
+	return sa == sb && config.SameDir(pa, pb)
+}
+
+// splitProjectConfig splits a config source path at its last .coi path
+// component into the project directory and the path below .coi. ok is false
+// when the path has no .coi component (or nothing below it).
+func splitProjectConfig(p string) (proj, sub string, ok bool) {
+	sep := string(filepath.Separator)
+	segs := strings.Split(filepath.Clean(p), sep)
+	for i := len(segs) - 1; i > 0; i-- {
+		if segs[i] != ".coi" {
+			continue
+		}
+		proj = strings.Join(segs[:i], sep)
+		if proj == "" { // the project is the filesystem root
+			proj = sep
+		}
+		sub = strings.Join(segs[i+1:], sep)
+		if sub == "" {
+			return "", "", false
+		}
+		return proj, sub, true
+	}
+	return "", "", false
+}
+
+// putApproval records src's fingerprint, first dropping any entry stored
+// under another spelling of the same file: the latest approval is the only
+// one that counts, so a stale fingerprint under one spelling cannot outlive a
+// newer approval under another.
+func putApproval(store map[string]string, src, fp string) {
+	for k := range store {
+		if k != src && sameSourceFile(k, src) {
+			delete(store, k)
+		}
+	}
+	store[src] = fp
 }
 
 // storeApproves reports whether store records fp for src or for another
@@ -540,7 +590,7 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 	}
 	out := make([]string, 0, len(srcs))
 	for src := range srcs {
-		store[src] = sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		putApproval(store, src, sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src]))
 		out = append(out, src)
 	}
 	sort.Strings(out)
@@ -552,8 +602,8 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 
 // UntrustSources removes trust entries for the given source paths, the
 // mount/socket approval and the allowed_domains approval of each, and for any
-// other spelling of the same config file. Returns the number of sources that
-// had an entry removed.
+// other spelling of the same config file. Returns the number of store entries
+// removed.
 func UntrustSources(sources []string) (int, error) {
 	ts, err := readTrustStore()
 	if err != nil {
@@ -561,21 +611,17 @@ func UntrustSources(sources []string) (int, error) {
 	}
 	n := 0
 	for _, s := range sources {
-		removed := false
 		for k := range ts.Approvals {
 			if sameSourceFile(k, s) {
 				delete(ts.Approvals, k)
-				removed = true
+				n++
 			}
 		}
 		for k := range ts.Domains {
 			if sameSourceFile(k, s) {
 				delete(ts.Domains, k)
-				removed = true
+				n++
 			}
-		}
-		if removed {
-			n++
 		}
 	}
 	if n > 0 {

@@ -151,7 +151,7 @@ func TrustDomains(pending []config.PendingDomains) ([]string, error) {
 	}
 	out := make([]string, 0, len(pending))
 	for _, p := range pending {
-		ts.Domains[p.Source] = DomainsFingerprint(p.Domains)
+		putApproval(ts.Domains, p.Source, DomainsFingerprint(p.Domains))
 		out = append(out, p.Source)
 	}
 	sort.Strings(out)

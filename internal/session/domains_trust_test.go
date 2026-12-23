@@ -214,6 +214,38 @@ func TestUntrustSources_RevokesDomainsUnderOtherSpellings(t *testing.T) {
 	}
 }
 
+// Re-approving under another spelling replaces the approval stored under the
+// first one: a superseded list under one spelling must not outlive a newer
+// approval under another.
+func TestTrustDomains_ReApprovalReplacesOtherSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	src := filepath.Join(proj, ".coi", "config.toml")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(link, ".coi", "config.toml")
+	if _, err := TrustDomains([]config.PendingDomains{pd(src, "9.9.9.9:443")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustDomains([]config.PendingDomains{pd(linkSrc, "8.8.8.8:53")}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := ListTrustedDomains()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d) != 1 {
+		t.Fatalf("the superseded approval survived re-approval: %v", d)
+	}
+	n := netWith(nil, pd(src, "9.9.9.9:443"))
+	if u := GateAllowedDomains(n); len(u) != 1 {
+		t.Errorf("the superseded domain list was approved under the real spelling: %+v", u)
+	}
+}
+
 func TestCheckPendingDomains_RejectsWhatTheAllowlistRejects(t *testing.T) {
 	for _, bad := range []string{"*.example.com", "not a host:99999", "2001:db8::1"} {
 		if err := CheckPendingDomains([]config.PendingDomains{pd(projSrc, "9.9.9.9:443", bad)}); err == nil {
