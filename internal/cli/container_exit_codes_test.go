@@ -174,11 +174,6 @@ func TestContainerExec_ExitCodes(t *testing.T) {
 `, 7, "command failed: exit status 7",
 		},
 		{
-			"command exiting 7 with stderr and container gone exits 7", "",
-			`  *"exec "*) echo "boom" >&2; exit 7 ;;
-`, 7, "command failed: exit status 7",
-		},
-		{
 			"command exiting 1 with stderr and container gone exits 4", "",
 			`  *"exec "*) echo "boom" >&2; exit 1 ;;
 ` + incusFailCase("list ", "Instance not found"), 4, "command failed: exit status 1",
