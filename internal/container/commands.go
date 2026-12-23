@@ -189,6 +189,35 @@ func runIncusStreamingInput(ctx context.Context, in io.Reader, args ...string) (
 	return "", nil
 }
 
+// seenWriter is an io.Writer that only records whether any non-whitespace
+// byte was written to it, for callers that must know stderr was used but
+// must not hold it: an exec's stderr is the command's own output and can be
+// unbounded.
+type seenWriter bool
+
+// Write records the first chunk holding a non-whitespace byte and drops
+// everything.
+func (w *seenWriter) Write(p []byte) (int, error) {
+	if !*w && len(bytes.TrimSpace(p)) > 0 {
+		*w = true
+	}
+	return len(p), nil
+}
+
+// runIncusStreamingSeen streams an incus command's stdout and stderr to the
+// terminal and reports only whether stderr saw any non-whitespace byte. The
+// exec path uses it instead of runIncusStreaming because the command's
+// stderr is unbounded and only its emptiness matters there.
+func runIncusStreamingSeen(in io.Reader, args ...string) (bool, error) {
+	cmd := execIncusCommand(buildIncusCommand(args...))
+	var seen seenWriter
+	cmd.Stdin = in
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = io.MultiWriter(os.Stderr, &seen)
+	err := runIncus(cmd)
+	return bool(seen), err
+}
+
 // IncusExec executes an Incus command
 func IncusExec(args ...string) error {
 	return IncusExecContext(context.Background(), args...)

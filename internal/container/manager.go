@@ -820,21 +820,23 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 	return incusExecInput(context.Background(), envIn, args...)
 }
 
-// ExecArgsStreamed is the non-interactive ExecArgs that also returns a copy
-// of the command's stderr while it streams to the terminal. The CLI uses the
-// copy to tell an Incus failure (the incus client prints its error on
-// stderr) from the command's own exit 1 without asking Incus again.
-func (m *Manager) ExecArgsStreamed(commandArgs []string, opts ExecCommandOptions) (string, error) {
+// ExecArgsStreamed is the non-interactive ExecArgs that reports whether the
+// command wrote anything to stderr while its output streamed to the
+// terminal. The CLI uses the flag to tell an Incus failure (the incus client
+// prints its error on stderr) from the command's own exit 1 without asking
+// Incus again; the stderr itself is not kept, because the command's output
+// has no size bound.
+func (m *Manager) ExecArgsStreamed(commandArgs []string, opts ExecCommandOptions) (bool, error) {
 	args := []string{"exec", m.ContainerName}
 	args = appendExecOpts(args, opts)
 	envArgs, envIn, err := m.execEnv(opts, true)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	args = append(args, "--")
 	args = append(args, envArgs...)
 	args = append(args, commandArgs...)
-	return runIncusStreamingInput(context.Background(), envIn, args...)
+	return runIncusStreamingSeen(envIn, args...)
 }
 
 // ExecArgsCapture executes a command with raw arguments and captures output (no bash -c wrapping, preserves whitespace)

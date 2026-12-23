@@ -415,7 +415,8 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					return &ExitCodeError{Code: execExitCode(containerName, err, &stderr)}
+					saw := strings.TrimSpace(stderr) != ""
+					return &ExitCodeError{Code: execExitCode(containerName, err, &saw)}
 				}
 				return nil
 			}
@@ -458,26 +459,27 @@ Examples:
 			opts.Group = &groupFlag
 		}
 
-		// A non-TTY exec keeps a copy of the streamed stderr so an exit 1
-		// can be read without an extra Incus call; a TTY exec streams
+		// A non-TTY exec watches its streamed stderr for any output so an
+		// exit 1 can be read without an extra Incus call; a TTY exec streams
 		// straight to the terminal and always probes an exit 1.
-		var stderr string
+		var saw bool
 		var err error
 		if tty {
 			err = mgr.ExecArgs(commandArgs, opts)
 		} else {
-			stderr, err = mgr.ExecArgsStreamed(commandArgs, opts)
+			saw, err = mgr.ExecArgsStreamed(commandArgs, opts)
 		}
 		if err != nil {
-			// A TTY exec has no stderr copy: pass nil so an exit 1 probes.
-			var stderrCopy *string
+			// A TTY exec does not watch its stderr: pass nil so an exit 1
+			// probes.
+			var sawStderr *bool
 			if !tty {
-				stderrCopy = &stderr
+				sawStderr = &saw
 			}
 			// main prints an ExitCodeError's Message bare, so it carries the
 			// "Error: " prefix a plain error would have gotten.
 			return &ExitCodeError{
-				Code:    execExitCode(containerName, err, stderrCopy),
+				Code:    execExitCode(containerName, err, sawStderr),
 				Message: "Error: command failed: " + err.Error(),
 			}
 		}
@@ -661,13 +663,13 @@ var containerInfoCmd = &cobra.Command{
 // listed. A failed check exits with its own code (3 when Incus is down), a
 // container that is not listed exits 4, and a listed one keeps 1. The
 // stderr's content is never classified: it carries the command's own output,
-// where "connection refused" can mean curl, not Incus. A nil stderrCopy is a
-// TTY exec, whose stderr streams to the terminal without a copy: every
-// ambiguous exit 1 there is probed. An error with no exit status at all (the
-// incus binary is missing) never ran the client, so it classifies directly.
-// A captured failure (raw format) is a *container.ExitError that unwraps to
-// the same *exec.ExitError, so one match covers both paths.
-func execExitCode(name string, err error, stderrCopy *string) int {
+// where "connection refused" can mean curl, not Incus. A nil sawStderr is a
+// TTY exec, whose stderr streams to the terminal without being watched:
+// every ambiguous exit 1 there is probed. An error with no exit status at
+// all (the incus binary is missing) never ran the client, so it classifies
+// directly. A captured failure (raw format) is a *container.ExitError that
+// unwraps to the same *exec.ExitError, so one match covers both paths.
+func execExitCode(name string, err error, sawStderr *bool) int {
 	code := -1
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
@@ -679,7 +681,7 @@ func execExitCode(name string, err error, stderrCopy *string) int {
 	if code != 1 {
 		return code
 	}
-	if stderrCopy != nil && strings.TrimSpace(*stderrCopy) == "" {
+	if sawStderr != nil && !*sawStderr {
 		return code
 	}
 	listed, perr := container.NewManager(name).Exists()

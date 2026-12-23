@@ -105,22 +105,28 @@ func TestStopDelete_ClassifyIncusFailures(t *testing.T) {
 	}
 }
 
-// ExecArgsStreamed returns a copy of the command's stderr while it streams
-// to the terminal, so the CLI can read an exit 1 without asking Incus again;
-// the error keeps the bare exit-status text.
-func TestExecArgsStreamed_CopiesStreamedStderr(t *testing.T) {
+// ExecArgsStreamed reports whether the command wrote to stderr while its
+// output streamed to the terminal, without keeping the (unbounded) text; the
+// error keeps the bare exit-status text.
+func TestExecArgsStreamed_FlagsStreamedStderr(t *testing.T) {
 	fakeIncusScript(t, `echo to-stdout; echo "Error: bad thing" >&2; exit 1`)
-	stderr, err := NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
+	saw, err := NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
 	if err == nil || err.Error() != "exit status 1" {
 		t.Errorf("err = %v, want the bare exit status", err)
 	}
-	if !strings.Contains(stderr, "Error: bad thing") {
-		t.Errorf("stderr = %q, want the client's message", stderr)
+	if !saw {
+		t.Error("want the stderr flag set for a client message")
+	}
+
+	fakeIncusScript(t, `printf '  \n' >&2; exit 1`)
+	saw, _ = NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
+	if saw {
+		t.Error("whitespace-only stderr must not set the flag")
 	}
 
 	fakeIncusScript(t, `exit 0`)
-	stderr, err = NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
-	if err != nil || stderr != "" {
-		t.Errorf("success: stderr = %q, err = %v, want empty and nil", stderr, err)
+	saw, err = NewManager("c1").ExecArgsStreamed([]string{"true"}, ExecCommandOptions{})
+	if err != nil || saw {
+		t.Errorf("success: saw = %v, err = %v, want false and nil", saw, err)
 	}
 }
