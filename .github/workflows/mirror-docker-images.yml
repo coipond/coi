@@ -27,11 +27,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull from Docker Hub
-        run: docker pull ${{ matrix.image.source }}
-
-      - name: Tag for GHCR
-        run: docker tag ${{ matrix.image.source }} ${{ matrix.image.target }}
-
-      - name: Push to GHCR
-        run: docker push ${{ matrix.image.target }}
+      # Copies the whole multi-arch index: a docker pull and push would mirror
+      # only the runner's architecture (the arm64 lanes need theirs).
+      - name: Copy to GHCR, all architectures
+        run: docker buildx imagetools create --tag "$TARGET" "$SOURCE"
+        env:
+          SOURCE: ${{ matrix.image.source }}
+          TARGET: ${{ matrix.image.target }}
