@@ -116,7 +116,7 @@ func (c *hostAuditCopier) openDayAfter(left string, open []*hostAuditCopier) (*h
 		if err != nil {
 			return nil, fmt.Errorf("open audit log: %w", err)
 		}
-		next := newHostAuditCopier(f, c.sessionID, c.container, c.out)
+		next := newHostAuditCopier(c.ctx, f, c.sessionID, c.container, c.out)
 		next.path, next.f = path, f
 		return next, nil
 	}

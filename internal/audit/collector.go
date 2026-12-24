@@ -79,7 +79,8 @@ func (c *Collector) Run(ctx context.Context, r io.Reader) error {
 // as an Event of type "audit". This is what `coi audit --file <path>` uses;
 // a whole container's log (all its files, in order) goes through
 // HostAuditDump. With follow, a day file continues in the later day files of
-// its log, and it returns nil once ctx is done.
+// its log. It returns nil once ctx is done, also when a write is blocked on
+// a reader that stopped consuming.
 func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, container string, out io.Writer) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -87,56 +88,68 @@ func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, con
 	}
 	defer f.Close()
 
-	c := newHostAuditCopier(f, sessionID, container, out)
+	c := newHostAuditCopier(ctx, f, sessionID, container, out)
 	c.path, c.f = path, f
-	if err := c.drain(); err != nil {
-		return err
-	}
-	if !follow {
+	return runUntil(ctx, func() error {
+		if err := c.drain(); err != nil {
+			return err
+		}
+		if follow {
+			// Tail mode: simple sleep-poll loop. We don't pull in a heavy
+			// fsnotify dep just for this. A trailing partial line stays
+			// pending in c until the writer finishes it.
+			return tailFollow(ctx, c)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
 		// A dump prints a final record even when it has no trailing newline.
 		return c.flush()
-	}
-	// Tail mode: simple sleep-poll loop. We don't pull in a heavy fsnotify
-	// dep just for this. A trailing partial line stays pending in c until the
-	// writer finishes it.
-	return tailFollow(ctx, c)
+	})
 }
 
 // HostAuditDump prints every record of the given host-side audit log files,
 // in the order given (see auditfile.Files): each file is dumped whole before
 // the next, so a final record without a trailing newline is flushed per
 // file. A file that vanished between the listing and the open is skipped: a
-// retention pass may delete a day file at any time.
-func HostAuditDump(paths []string, sessionID, container string, out io.Writer) error {
-	for _, path := range paths {
-		f, err := os.Open(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
+// retention pass may delete a day file at any time. It returns nil once ctx
+// is done, also when a write is blocked on a reader that stopped consuming.
+func HostAuditDump(ctx context.Context, paths []string, sessionID, container string, out io.Writer) error {
+	return runUntil(ctx, func() error {
+		for _, path := range paths {
+			f, err := os.Open(path)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return fmt.Errorf("open audit log: %w", err)
 			}
-			return fmt.Errorf("open audit log: %w", err)
+			err = func() error {
+				defer f.Close()
+				return copyHostAuditLines(ctx, f, sessionID, container, out)
+			}()
+			if err != nil {
+				return err
+			}
 		}
-		err = func() error {
-			defer f.Close()
-			return copyHostAuditLines(f, sessionID, container, out)
-		}()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
-// copyHostAuditLines writes each record of a host-side audit log to out. Lines
-// in the agent's event schema (a recording made with --follow) are re-encoded
-// with sessionID/container stamped on, as StreamEvents does. The monitor's own
-// records (threat events and snapshots, written by internal/monitor.AuditLog)
-// carry no `type` and would be rejected by ParseLine, so a JSON object that is
-// not an agent event is passed through verbatim. Anything else is skipped.
-func copyHostAuditLines(r io.Reader, sessionID, container string, out io.Writer) error {
-	c := newHostAuditCopier(r, sessionID, container, out)
+// copyHostAuditLines writes each record of a host-side audit log to out.
+// Lines in the agent's event schema (a recording made with --follow) are
+// re-encoded with sessionID/container stamped on, as StreamEvents does. The
+// monitor's own records (threat events and snapshots, written by
+// internal/monitor.AuditLog) carry no `type` and would be rejected by
+// ParseLine, so a JSON object that is not an agent event is passed through
+// verbatim. Anything else is skipped.
+func copyHostAuditLines(ctx context.Context, r io.Reader, sessionID, container string, out io.Writer) error {
+	c := newHostAuditCopier(ctx, r, sessionID, container, out)
 	if err := c.drain(); err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	return c.flush()
 }
@@ -149,6 +162,7 @@ func copyHostAuditLines(r io.Reader, sessionID, container string, out io.Writer)
 // still writing when we hit EOF is held in pending instead of being split
 // into two invalid halves and dropped.
 type hostAuditCopier struct {
+	ctx       context.Context
 	br        *bufio.Reader
 	f         *os.File // set on the follow path; tailFollow reopens it on rotation
 	path      string   // f's path, for the rotation check
@@ -161,21 +175,28 @@ type hostAuditCopier struct {
 	container string
 }
 
-func newHostAuditCopier(r io.Reader, sessionID, container string, out io.Writer) *hostAuditCopier {
+// newHostAuditCopier returns a copier that writes r's records to out,
+// stamping agent events with sessionID and container.
+func newHostAuditCopier(ctx context.Context, r io.Reader, sessionID, container string, out io.Writer) *hostAuditCopier {
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
-	return &hostAuditCopier{br: bufio.NewReader(r), enc: enc, out: out, sessionID: sessionID, container: container}
+	return &hostAuditCopier{ctx: ctx, br: bufio.NewReader(r), enc: enc, out: out, sessionID: sessionID, container: container}
 }
 
 // drain emits every complete (newline-terminated) line available now. A
 // trailing partial line is kept in pending for the next drain or flush.
 // Right after a rotation it first drops the reopened file's lines up to and
-// including the last one emitted from the old file (skipResumed).
+// including the last one emitted from the old file (skipResumed). It stops
+// without error once ctx is done, before emitting another record: the
+// caller reports the stop.
 func (c *hostAuditCopier) drain() error {
 	if err := c.skipResumed(); err != nil {
 		return err
 	}
 	for {
+		if c.ctx.Err() != nil {
+			return nil
+		}
 		chunk, err := c.br.ReadBytes('\n')
 		c.pending = append(c.pending, chunk...)
 		if err == io.EOF {
@@ -242,4 +263,21 @@ func (c *hostAuditCopier) emit(raw []byte) error {
 		return err
 	}
 	return nil
+}
+
+// runUntil runs the copy loop fn on a goroutine and returns its error, or
+// nil as soon as ctx is done: a write blocked by a paused reader (a `coi
+// audit ... | less` that stopped consuming) cannot outlive the command, so
+// a signal ends the print at any point. The abandoned loop may still finish
+// the write already in flight; it checks ctx before every record, so after
+// the stop it starts no new write and fn is the loop's only writer.
+func runUntil(ctx context.Context, fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
 }
