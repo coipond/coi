@@ -26,6 +26,7 @@ from support.helpers import (
     wait_for_text_in_monitor,
     wait_for_text_on_screen,
     with_live_screen,
+    write_trusted_coi_config,
 )
 
 MESSAGE = "beforelimit"
@@ -49,13 +50,19 @@ persistent = true
 
 [limits.runtime]
 max_duration = "60s"
-restart_on_max_duration = true
 """
     )
+    # A project config cannot switch restart_on_max_duration on: it would
+    # restart the session past the session limit. Trusted scope only.
+    env = write_trusted_coi_config("[limits.runtime]\nrestart_on_max_duration = true\n")
     container_name = calculate_container_name(workspace_dir, 1)
 
     child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=240
+        coi_binary,
+        ["shell"],
+        cwd=workspace_dir,
+        env={**env, "COI_USE_DUMMY": "1"},
+        timeout=240,
     )
     try:
         # === Phase 1: first session ===

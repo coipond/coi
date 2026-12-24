@@ -22,7 +22,7 @@ import subprocess
 
 import pytest
 
-from support.helpers import calculate_container_name
+from support.helpers import assert_read_only_error, calculate_container_name
 
 
 def _git(*args, cwd=None, check=True):
@@ -90,11 +90,9 @@ def _coi_run(coi_binary, workspace, script, timeout=180):
 
 
 def _assert_write_blocked(result):
-    combined = (result.stdout + result.stderr).lower()
-    assert result.returncode != 0, f"write should have failed:\n{result.stdout}{result.stderr}"
-    assert "read-only" in combined or "read only" in combined or "permission denied" in combined, (
-        f"expected a read-only error, got:\n{result.stdout}{result.stderr}"
-    )
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0, f"write should have failed:\n{combined}"
+    assert_read_only_error(combined, "write")
 
 
 def _assert_file_readonly(coi_binary, wt, host_file, container_path):
@@ -233,10 +231,6 @@ def test_normal_repo_still_protected(coi_binary, cleanup_containers, tmp_path):
     ws.mkdir()
     _git("init", "-q", str(ws))
     result = _coi_run(coi_binary, ws, "echo owned > /workspace/.git/hooks/pre-commit")
-    combined = (result.stdout + result.stderr).lower()
-    assert result.returncode != 0, (
-        f"normal-repo hook write must still fail:\n{result.stdout}{result.stderr}"
-    )
-    assert "read-only" in combined or "read only" in combined or "permission denied" in combined, (
-        combined
-    )
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0, f"normal-repo hook write must still fail:\n{combined}"
+    assert_read_only_error(combined, "/workspace/.git/hooks/pre-commit")

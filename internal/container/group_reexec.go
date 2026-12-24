@@ -1,18 +1,17 @@
 package container
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
 	"runtime"
 	"strconv"
 	"syscall"
-)
 
-// incusGroupReexecGuard, when set in the environment, means we have already
-// re-executed under the incus-admin group — the loop backstop so a re-exec can
-// never recurse.
-const incusGroupReexecGuard = "COI_INCUS_GROUP_REEXEC"
+	"github.com/coipond/coi/internal/callerenv"
+)
 
 // reexecProbe / reexecExec are indirections so tests can exercise the decision
 // logic without actually shelling out to sudo or replacing the process.
@@ -57,7 +56,9 @@ var (
 //
 // On a successful re-exec the process image is replaced and this never returns.
 func MaybeReexecUnderIncusGroup() {
-	if os.Getenv(incusGroupReexecGuard) != "" {
+	if os.Getenv(callerenv.ReexecGuard) != "" {
+		// The re-executed child: callerenv's init already restored the
+		// caller's environment.
 		return
 	}
 	if runtime.GOOS != "linux" {
@@ -119,32 +120,92 @@ func MaybeReexecUnderIncusGroup() {
 		return
 	}
 
-	// Forward the current environment through `env` so the re-exec'd coi behaves
-	// identically to the original invocation. sudo's env_reset would otherwise
-	// strip HTTPS_PROXY, COI_* config vars, the user's PATH, etc. — silently
-	// changing build/config behavior. Re-running as the SAME user is not a
-	// privilege escalation, so forwarding the full environment is safe here.
-	argv := buildReexecArgv(sudoPath, cur.Username, exe, os.Environ(), os.Args[1:])
+	// The environment must reach the re-exec'd coi without values on the sudo
+	// argv: sudo stays alive for the whole session and any local user can read
+	// its command line. sudo's env_reset would otherwise strip HTTPS_PROXY,
+	// COI_* config vars, the user's PATH, etc. — silently changing
+	// build/config behavior. Re-running as the SAME user is not a privilege
+	// escalation, so forwarding the full environment is safe here.
+	reexecUnderIncusGroup(sudoPath, cur.Username, exe, os.Environ(), os.Args[1:])
+}
 
+// reexecUnderIncusGroup replaces this process with the sudo re-exec, handing
+// environ to the new process image through a 0600 file so no value lands on
+// any argv. It returns only when the re-exec could not happen: the file
+// could not be written (a warning names the cause), or the exec failed; the
+// caller then proceeds with its own environment.
+func reexecUnderIncusGroup(sudoPath, username, exe string, environ, args []string) {
+	envFile, err := writeReexecEnv(environ)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not re-run coi with the incus-admin group: %v\n", err)
+		return
+	}
+	argv := buildReexecArgv(sudoPath, username, exe, envFile, args)
 	// If exec fails for any reason, just return and let normal flow continue.
-	_ = reexecExec(sudoPath, argv, os.Environ())
+	_ = reexecExec(sudoPath, argv, environ)
+	os.Remove(envFile)
+}
+
+// reexecEnvFallbackDir is the fallback directory for the env file when the
+// temp dir is not writable. Overridable in tests.
+var reexecEnvFallbackDir = "/tmp"
+
+// writeReexecEnv writes environ to a new file and returns its path. The
+// file is 0600 and created with O_EXCL, so no other process can observe or
+// replace it before the re-executed coi deletes it. It goes to the temp
+// dir, falling back to reexecEnvFallbackDir when that is not writable, so
+// a broken TMPDIR does not lose the re-exec.
+func writeReexecEnv(environ []string) (string, error) {
+	dir := os.TempDir()
+	path, err := writeReexecEnvIn(dir, environ)
+	if err == nil || dir == reexecEnvFallbackDir {
+		return path, err
+	}
+	path2, err2 := writeReexecEnvIn(reexecEnvFallbackDir, environ)
+	if err2 != nil {
+		return "", errors.Join(err, err2)
+	}
+	return path2, nil
+}
+
+// writeReexecEnvIn creates the env file in dir and returns its path. Each
+// entry is followed by a NUL byte; env entries never contain NUL.
+func writeReexecEnvIn(dir string, environ []string) (string, error) {
+	f, err := os.CreateTemp(dir, "coi-reexec-env-*")
+	if err != nil {
+		return "", fmt.Errorf("failed to create environment file: %w", err)
+	}
+	for _, e := range environ {
+		if _, err := f.WriteString(e + "\x00"); err != nil {
+			f.Close()
+			os.Remove(f.Name())
+			return "", fmt.Errorf("failed to write environment file: %w", err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", fmt.Errorf("failed to write environment file: %w", err)
+	}
+	return f.Name(), nil
 }
 
 // buildReexecArgv assembles the sudo command line that re-runs coi under the
 // user's full group set:
 //
-//		sudo -n -u <user> env <env...> <guard>=1 <exe> <original args...>
+//		sudo -n -u <user> env <guard>=1 <env-path-var>=<file> <exe> <args...>
 //
-//	  - -n            never prompt (callers probe passwordless sudo first)
-//	  - -u <user>     run as the SAME user -> initgroups activates incus-admin
-//	  - env <env...>  re-apply the caller's environment, which sudo's env_reset
-//	    would otherwise strip (proxy vars, COI_* config, PATH, ...)
-//	  - <guard>=1     survives env_reset and stops any re-exec recursion
+//	  - -n              never prompt (callers probe passwordless sudo first)
+//	  - -u <user>       run as the SAME user -> initgroups activates incus-admin
+//	  - <guard>=1       survives env_reset and stops any re-exec recursion
+//	  - <env-path-var>  names the 0600 file carrying the caller's environment,
+//	    which sudo's env_reset would otherwise strip (proxy vars, COI_* config,
+//	    PATH, ...); only the path is on argv, never a value
 //
-// Kept as a pure function so the exact form is unit-tested without shelling out.
-func buildReexecArgv(sudoPath, username, exe string, env, args []string) []string {
-	argv := []string{sudoPath, "-n", "-u", username, "env"}
-	argv = append(argv, env...)
-	argv = append(argv, incusGroupReexecGuard+"=1", exe)
+// Kept pure so the exact form is unit-tested without shelling out.
+func buildReexecArgv(sudoPath, username, exe, envFile string, args []string) []string {
+	argv := []string{
+		sudoPath, "-n", "-u", username, "env",
+		callerenv.ReexecGuard + "=1", callerenv.ReexecEnvFile + "=" + envFile, exe,
+	}
 	return append(argv, args...)
 }

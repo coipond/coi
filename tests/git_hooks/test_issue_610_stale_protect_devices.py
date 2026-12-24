@@ -42,10 +42,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from support.helpers import calculate_container_name, write_workspace_container_config
+from support.helpers import (
+    assert_read_only_error,
+    calculate_container_name,
+    write_workspace_container_config,
+)
 
 TIMEOUT = 180
-READONLY_MARKERS = ("read-only", "read only", "permission denied")
 
 
 def _run(coi_binary, workspace_dir, slot, *cmd):
@@ -122,13 +125,10 @@ def _attempt_write(coi_binary, workspace_dir, slot, rel_path, marker="pwn"):
 
 
 def _assert_write_blocked(result):
-    combined = (result.stdout + result.stderr).lower()
     assert result.returncode != 0, (
         "Write to a re-protected path must fail from inside the container"
     )
-    assert any(m in combined for m in READONLY_MARKERS), (
-        f"Expected a read-only/permission error, got:\n{result.stdout + result.stderr}"
-    )
+    assert_read_only_error(result.stdout + result.stderr, "write to a re-protected path")
 
 
 # --------------------------------------------------------------------------- #

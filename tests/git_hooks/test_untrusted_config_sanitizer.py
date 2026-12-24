@@ -19,6 +19,8 @@ tests/mount/test_claude_settings_protection.py.
 import subprocess
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
+
 # The default protected set includes .git/hooks; a container write there is the
 # canonical "host-auto-executing file" test — a hook that runs on the host at the
 # next git op.
@@ -60,10 +62,11 @@ def _attempt_write(coi_binary, workspace_dir):
 def _assert_still_protected(result, workspace_dir, field):
     combined = (result.stdout + result.stderr).lower()
     # The container write must fail (read-only mount still in place)...
-    assert result.returncode != 0 or "read-only" in combined or "read only" in combined, (
+    assert result.returncode != 0, (
         f"{field} from an untrusted project config was honored — the protected "
         f"path became writable.\nrc={result.returncode}\n{combined}"
     )
+    assert_read_only_error(combined, PROTECTED_TARGET)
     # ...the host file must be unchanged...
     host_hook = Path(workspace_dir) / ".git" / "hooks" / "pre-commit"
     assert host_hook.read_text() == "#!/bin/sh\nexit 0\n", (

@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -59,6 +61,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -105,6 +109,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -147,6 +153,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -274,6 +282,8 @@ jobs:
             description: "Session setup (config-dir restore, managed settings) on Incus LTS 7.0 (pre-7.5 client and server)"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -553,6 +563,8 @@ jobs:
     if: (!cancelled() && needs.build.result == 'success') && github.event.pull_request.draft != true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # qemu-system-x86 + qemu-utils: Lima's qemu driver; virtiofsd: the Rust
       # vhost-user daemon Lima discovers via /usr/share/qemu/vhost-user/*.json
@@ -746,6 +758,8 @@ jobs:
         run: pacman -Sy --noconfirm --needed git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: ZFS gate — btrfs absent (installer must reach for btrfs-progs, never zfs)
         run: bash tests/installer/zfs_gate_arch_e2e.sh
