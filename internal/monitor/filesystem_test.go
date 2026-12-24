@@ -988,8 +988,8 @@ func TestFilesystemMonitorCountsWorkspaceDevice(t *testing.T) {
 }
 
 // countStackedOnce charges one stack of loop, dm or md lines once and adds
-// unrelated devices together. The two CI fixtures are the io.stat samples of
-// jobs 150602483977 and 140632449736.
+// unrelated devices together. The two stack cases use io.stat samples taken
+// from containers on loop- and dm-backed storage pools.
 func TestCountStackedOnce(t *testing.T) {
 	f := newLoopFixture(t)
 	low1, low2, other := f.dev(1), f.dev(2), f.dev(3)
