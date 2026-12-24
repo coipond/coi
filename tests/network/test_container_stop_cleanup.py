@@ -123,7 +123,7 @@ def _wait_for_rules_for_ip(coi_binary, name, timeout=20):
         if not ip:
             ip = _get_container_ip(coi_binary, name) or ""
         if ip:
-            count = container_forward_rule_count(ip)
+            count = container_forward_rule_count(ip, missing_chain_ok=True)
             if count > 0:
                 return ip, count
         time.sleep(0.5)

@@ -1734,7 +1734,9 @@ def wait_for_firewall_rules(container_name, timeout=30, poll_interval=0.5, match
 
     Queries ``sudo nft -a list chain ip coi forward`` and looks for a rule
     whose source matches the container's IP (and, with match, contains it).
-    Returns ``True`` once the rule appears, or ``False`` on timeout.
+    Returns ``True`` once the rule appears, or ``False`` on timeout. A chain
+    that does not exist yet reads as no rules and keeps the wait polling;
+    any other failed nft listing raises (see container_forward_rules).
 
     Args:
         container_name: Incus container name (used to look up the IP).
@@ -1748,26 +1750,40 @@ def wait_for_firewall_rules(container_name, timeout=30, poll_interval=0.5, match
 
     start = time.time()
     while time.time() - start < timeout:
-        if any(match is None or match in text for _, text in container_forward_rules(container_ip)):
+        if any(
+            match is None or match in text
+            for _, text in container_forward_rules(container_ip, missing_chain_ok=True)
+        ):
             return True
         time.sleep(poll_interval)
 
     return False
 
 
-def container_forward_rules(container_ip):
+def nft_chain_absent(stderr):
+    """True when nft failed because the table or chain does not exist yet:
+    the state a wait sees before coi (or the monitor) creates it."""
+    return "No such file or directory" in stderr
+
+
+def container_forward_rules(container_ip, missing_chain_ok=False):
     """Return (handle, text) for each ip coi forward rule whose source is
     container_ip, in chain order; text is the rule without its handle.
 
     A failed nft listing raises: an empty list means the container has no
-    rules, never that the listing could not be read."""
+    rules, never that the listing could not be read. missing_chain_ok=True
+    is for waits that can start before the chain is created: a missing
+    chain then reads as no rules; every other nft error still raises."""
     result = subprocess.run(
         ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
         capture_output=True,
         text=True,
         timeout=10,
     )
-    assert result.returncode == 0, f"nft list chain ip coi forward failed: {result.stderr}"
+    if result.returncode != 0:
+        if missing_chain_ok and nft_chain_absent(result.stderr):
+            return []
+        raise AssertionError(f"nft list chain ip coi forward failed: {result.stderr}")
     src_re = re.compile(r"\bip saddr " + re.escape(container_ip) + r"(?![\d.])")
     rules = []
     for line in result.stdout.splitlines():
@@ -1777,12 +1793,13 @@ def container_forward_rules(container_ip):
     return rules
 
 
-def container_forward_rule_count(container_ip):
+def container_forward_rule_count(container_ip, missing_chain_ok=False):
     """Number of forward rules of container_ip (see container_forward_rules).
     A failed nft listing raises there, so a "rules are gone" check cannot
-    pass without having looked; an empty IP raises for the same reason."""
+    pass without having looked; an empty IP raises for the same reason.
+    Pass missing_chain_ok=True only in waits for the rules to appear."""
     assert container_ip, "no container IP: capture it while the container runs"
-    return len(container_forward_rules(container_ip))
+    return len(container_forward_rules(container_ip, missing_chain_ok=missing_chain_ok))
 
 
 def forward_accept_rules(container_ip, dest_ip):
