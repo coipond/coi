@@ -120,6 +120,15 @@ func TestAllowlistPrivateWarnings(t *testing.T) {
 	}
 }
 
+// The private-range warnings come through EntryWarnings too.
+func TestEntryWarnings_PrivateEntry(t *testing.T) {
+	stubHostAddrs(t)
+	got := EntryWarnings(&config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{"192.168.1.50"}})
+	if len(got) != 1 || !strings.Contains(got[0], "entry 192.168.1.50 is in a private range") {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestPortsCover(t *testing.T) {
 	have := []portRange{{Lo: 8000, Hi: 8100}, {Lo: 22, Hi: 22}, {Lo: 8101, Hi: 8200}}
 	for _, tc := range []struct {

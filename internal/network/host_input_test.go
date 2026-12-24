@@ -150,15 +150,6 @@ func TestEntryWarnings_ClosedHostAddress(t *testing.T) {
 	}
 }
 
-// The private-range warnings come through EntryWarnings too.
-func TestEntryWarnings_PrivateEntry(t *testing.T) {
-	stubHostAddrs(t)
-	got := EntryWarnings(&config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{"192.168.1.50"}})
-	if len(got) != 1 || !strings.Contains(got[0], "entry 192.168.1.50 is in a private range") {
-		t.Errorf("got %q", got)
-	}
-}
-
 func TestAddHostInputRules(t *testing.T) {
 	f := NewNftManager("10.0.0.2", "10.0.0.1")
 	f.beginBatch(nil)
