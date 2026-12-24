@@ -106,7 +106,7 @@ func infoCommand(cmd *cobra.Command, args []string) error {
 	fmt.Printf("\nSession Path:   %s\n", sessionDir)
 
 	// Show resumability
-	fmt.Printf("\nResume:         %s\n", session.ResumeCommand(sessionID, app.profile, false))
+	fmt.Printf("\nResume:         %s\n", session.ResumeCommand(sessionID, app.profile, false, false))
 
 	return nil
 }

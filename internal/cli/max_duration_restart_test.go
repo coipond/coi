@@ -170,9 +170,12 @@ func TestRestartShellSession_WaitsForTheSupervisor(t *testing.T) {
 	}
 }
 
-func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
+// restartWithStuckSupervisor holds c's supervisor lock so the restart's wait
+// fails, and returns the error restartShellSession reports to the user.
+func restartWithStuckSupervisor(t *testing.T, c string) error {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	_, lockPath, _ := supervisorPaths("c1")
+	_, lockPath, _ := supervisorPaths(c)
 	held, err := lockSupervisor(lockPath)
 	if err != nil || held == nil {
 		t.Fatalf("lock: %v", err)
@@ -182,45 +185,39 @@ func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
 	reexec = func(string, []string, []string) error { t.Error("restarted while the supervisor runs"); return nil }
 	supervisorExitTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { reexec, supervisorExitTimeout = old, oldTimeout })
+	return restartShellSession(restartShellState(c, nil))
+}
 
-	err = restartShellSession(restartShellState("c1", nil))
+func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
+	err := restartWithStuckSupervisor(t, "c1")
 	if err == nil || !strings.Contains(err.Error(), "coi shell --resume=sess-1") {
 		t.Errorf("err = %v, want the manual resume command", err)
 	}
 }
 
 // The manual resume command repeats the profile the session ran under, except
-// one that came only from [defaults]: the next launch applies it again.
+// one that came only from [defaults] or from the resumed session's metadata:
+// the next launch applies or re-derives those.
 func TestRestartShellSession_SupervisorStillRunningProfiledResume(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		profile     string
 		fromDefault bool
+		fromResume  bool
 		want        string
 	}{
-		{"no profile", "", false, "coi shell --resume=sess-1"},
-		{"chosen profile", "work", false, "coi shell --resume=sess-1 --profile work"},
-		{"profile is shell-quoted", "my work", false, "coi shell --resume=sess-1 --profile 'my work'"},
-		{"[defaults] profile", "work", true, "coi shell --resume=sess-1"},
+		{"no profile", "", false, false, "coi shell --resume=sess-1"},
+		{"chosen profile", "work", false, false, "coi shell --resume=sess-1 --profile work"},
+		{"profile is shell-quoted", "my work", false, false, "coi shell --resume=sess-1 --profile 'my work'"},
+		{"[defaults] profile", "work", true, false, "coi shell --resume=sess-1"},
+		{"remembered profile", "work", false, true, "coi shell --resume=sess-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
 			origApp := app
 			t.Cleanup(func() { app = origApp })
-			app = &App{profile: tc.profile, profileFromDefault: tc.fromDefault}
+			app = &App{profile: tc.profile, profileFromDefault: tc.fromDefault, profileFromResume: tc.fromResume}
 
-			_, lockPath, _ := supervisorPaths("c1")
-			held, err := lockSupervisor(lockPath)
-			if err != nil || held == nil {
-				t.Fatalf("lock: %v", err)
-			}
-			t.Cleanup(func() { _ = held.Close() })
-			old, oldTimeout := reexec, supervisorExitTimeout
-			reexec = func(string, []string, []string) error { t.Error("restarted while the supervisor runs"); return nil }
-			supervisorExitTimeout = 200 * time.Millisecond
-			t.Cleanup(func() { reexec, supervisorExitTimeout = old, oldTimeout })
-
-			err = restartShellSession(restartShellState("c1", nil))
+			err := restartWithStuckSupervisor(t, "c1")
 			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
 				t.Errorf("err = %v, want it to end with %q", err, tc.want)
 			}

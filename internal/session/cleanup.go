@@ -41,6 +41,10 @@ type CleanupOptions struct {
 	// ProfileFromDefault is set when ProfileName came only from [defaults]
 	// profile; it is saved in metadata for --resume.
 	ProfileFromDefault bool
+	// ProfileFromResume is set when ProfileName came only from the resumed
+	// session's metadata; a later resume re-derives it, so printed resume
+	// commands leave it out.
+	ProfileFromResume bool
 	// KeepOnFailedSave keeps a stopped non-persistent container whose session
 	// save failed instead of deleting it ([container] keep_on_failed_save).
 	KeepOnFailedSave bool
@@ -49,11 +53,13 @@ type CleanupOptions struct {
 // ResumeCommand renders the command that resumes sessionID. A profile the
 // session ran under is repeated when the next launch would not re-derive it
 // on its own: the profile may select the tool, and with it the sessions
-// directory the resume reads, while a [defaults] profile applies again by
-// itself. fromDefault says the name came only from [defaults].
-func ResumeCommand(sessionID, profile string, fromDefault bool) string {
+// directory the resume reads. A [defaults] profile (fromDefault) and one
+// remembered in the session's metadata (fromResume) are re-derived, and a
+// remembered one may predate the profile_from_default mark, so repeating it
+// could point the resume at the wrong sessions directory.
+func ResumeCommand(sessionID, profile string, fromDefault, fromResume bool) string {
 	cmd := "coi shell --resume=" + sessionID
-	if profile != "" && !fromDefault {
+	if profile != "" && !fromDefault && !fromResume {
 		cmd += " --profile " + container.ShellQuoteArgs([]string{profile})
 	}
 	return cmd
@@ -594,7 +600,7 @@ func Cleanup(opts CleanupOptions) error {
 				if frozen {
 					keptState = "frozen"
 				}
-				resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault)
+				resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
 				opts.Logger(fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run '%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, resumeCommand, opts.ContainerName))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
