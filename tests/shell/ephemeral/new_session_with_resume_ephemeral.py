@@ -19,9 +19,7 @@ from support.helpers import (
     calculate_container_name,
     child_output,
     exit_tool_and_poweroff,
-    exit_tool_to_bash,
     get_container_list,
-    poweroff_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -70,9 +68,7 @@ def test_ephemeral_session_with_resume(coi_binary, cleanup_containers, workspace
         responded = wait_for_text_in_monitor(monitor, "remember this message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
-    assert exit_tool_to_bash(child), "the tool should exit to bash"
-
-    output1 = poweroff_session(child)
+    output1 = exit_tool_and_poweroff(child)
 
     # Wait for container deletion (60s to account for cleanup detection + network teardown)
     # The wait function polls, so no need for a sleep before waiting
