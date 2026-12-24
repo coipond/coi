@@ -274,7 +274,11 @@ func (f *NftManager) ApplyAllowlist(cfg *config.NetworkConfig, _ []string) error
 	}
 	var hostAccepts []hostPortAccept
 	if !config.BoolVal(cfg.AllowHostAccess) {
-		hostAccepts = allowlistHostAccepts(policy.staticTuples(), intsToPortRanges(allowedPorts), hostIPv4Addrs())
+		var closed []staticTuple
+		hostAccepts, closed = allowlistHostAccepts(policy.staticTuples(), intsToPortRanges(allowedPorts), hostIPv4Addrs())
+		for _, t := range closed {
+			logWarnf("%s", closedDomainWarning(t))
+		}
 	}
 	if err := f.addHostInputRules(cfg, config.NetworkModeAllowlist, hostAccepts); err != nil {
 		f.abortBatch()

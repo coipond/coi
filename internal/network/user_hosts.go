@@ -512,7 +512,7 @@ func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, co
 				return fmt.Errorf("failed to allow host address %s in %s mode: %w", entry.IP, mode, err)
 			}
 		} else {
-			logWarnf("Warning: network.hosts %s is an address of this host; give it ports (or set allowed_ports) to reach it, or set network.allow_host_access", entry.IP)
+			logWarnf("%s", closedHostsEntryWarning(mode, entry.IP))
 		}
 	}
 	switch {

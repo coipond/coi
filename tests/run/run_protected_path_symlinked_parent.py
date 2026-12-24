@@ -65,6 +65,8 @@ def test_run_protected_path_symlinked_parent(
 
     lines = {line.split(": ", 1)[0]: line for line in combined.splitlines() if ": " in line}
     for probe in PROBES[:2]:
+        # Not has_read_only_error: it accepts EPERM, which the host immutable bit
+        # gives here even when the read-only mount is lost.
         assert "Read-only file system" in lines.get(probe, ""), (
             f"{probe} must be read-only. Output:\n{combined}"
         )

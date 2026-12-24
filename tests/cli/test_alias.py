@@ -10,14 +10,13 @@ import subprocess
 import time
 import uuid
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     container_config_get,
     container_prefix,
     get_container_list,
     incus_status,
+    leave_session,
     spawn_coi,
     start_background_shell,
     wait_for_text_in_monitor,
@@ -53,12 +52,7 @@ def attach_reaches(coi_binary, target, container_name, env):
         while not attached and time.monotonic() < deadline:
             child.send("echo HOST_$(hostname)\r")
             attached = wait_for_text_in_monitor(monitor, f"HOST_{container_name}", timeout=5)
-    child.send("exit\r")
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-    child.close(force=True)
+    leave_session(child, "exit", timeout=30)
     return attached
 
 

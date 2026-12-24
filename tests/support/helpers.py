@@ -2883,3 +2883,57 @@ def without_sbin_on_path(env, coi_binary):
     if os.sep in coi_binary:
         coi_binary = os.path.abspath(coi_binary)
     return {**env, "PATH": DEBIAN_USER_PATH}, coi_binary
+
+
+class HostSocket:
+    """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
+    capped at ~108 bytes, too short for pytest's tmp_path)."""
+
+    def __init__(self, name):
+        self.dir = tempfile.mkdtemp(prefix="coigr")
+        self.path = os.path.join(self.dir, name)
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(1)
+
+    def close(self):
+        self.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def parse_grants_report(output):
+    """Parse the text grants report into {label: [lines]}; continuation lines
+    (blank label) belong to the label above them."""
+    assert "Effective grants:" in output, f"no grants report in output:\n{output}"
+    rows = {}
+    label = None
+    for line in output[output.index("Effective grants:") :].splitlines()[1:]:
+        if not line.startswith("  ") or not line.strip():
+            break
+        body = line[2:]
+        if body[0] != " ":
+            # Labels may hold one space ("Tool config"); the column gap is two+.
+            label, value = re.split(r"\s{2,}", body, maxsplit=1)
+            rows[label] = [value.strip()]
+        else:
+            rows[label].append(body.strip())
+    return rows
+
+
+def parse_grants_json_report(output):
+    """The --json grants report: the one stderr line holding the JSON object."""
+    for line in output.splitlines():
+        if line.startswith('{"workspace":'):
+            return json.loads(line)
+    raise AssertionError(f"no JSON grants report in output:\n{output}")
+
+
+def seed_claude_login_home(tmp_path):
+    """Create tmp_path/home holding Claude's login and state files
+    (~/.claude/.credentials.json and ~/.claude.json) and return the home.
+    Only those two, so the grants report names exactly them."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    (home / ".claude.json").write_text("{}")
+    return home
