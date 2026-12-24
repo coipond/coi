@@ -35,10 +35,11 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 // process group, not only the command: a child that ignores SIGTERM must not
 // survive a parent that obeys it. It exits as soon as the group is empty but
 // for itself and timeout(1), and SIGKILLs the group once the grace sleep has
-// ended. A background job loses stdin, so the wrapper parks stdin on fd 3 and
-// hands it to the command. The waits and the trap send stderr to /dev/null,
-// or the shell's "Terminated" job report lands in the command's captured
-// stderr.
+// ended. It ignores a further SIGTERM, which would restart the grace. A
+// background job loses stdin, so the wrapper parks stdin on fd 3 and hands it
+// to the command. Its stderr is the command's captured stderr: the wait and
+// the trap send theirs to /dev/null, or the shell's "Terminated" job report
+// and a kill of an ended grace sleep would show up there.
 var execTimeoutScript = `stop() { ` +
 	`trap "" TERM; read -r _ _ _ _ pg _ </proc/$$/stat; [ "$pg" -gt 1 ] || exit; ` +
 	`sleep ` + timeoutSeconds(execTimeoutKillGrace) + ` & grace=$!; ` +

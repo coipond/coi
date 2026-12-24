@@ -231,7 +231,7 @@ func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (str
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Stdin = strings.NewReader("from stdin")
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -275,6 +275,10 @@ func TestExecTimeoutScript_Host(t *testing.T) {
 			max: 10 * time.Second,
 		},
 		{
+			name: "a command killed by a signal gets no shell job report", timeout: 30 * time.Second,
+			command: "kill -TERM $$", wantCode: 143, max: 10 * time.Second,
+		},
+		{
 			name: "obedient command returns at the deadline", timeout: deadline,
 			command: "exec sleep 9101", wantCode: 124, min: deadline, max: deadline + 3*time.Second,
 			left: "^sleep 9101$",
@@ -286,9 +290,9 @@ func TestExecTimeoutScript_Host(t *testing.T) {
 			left: "^sleep 9102$",
 		},
 		{
-			name: "SIGTERM-ignoring tree dies after the grace", timeout: deadline,
-			command: `trap "" TERM; sleep 9103 & sleep 9103`, wantCode: -1,
-			min: deadline + execTimeoutKillGrace, max: deadline + execTimeoutKillGrace + 4*time.Second,
+			name: "a second SIGTERM does not change the grace of an ignoring tree", timeout: deadline,
+			command: `trap "" TERM; sleep 9103 & sleep 5; kill -TERM 0; sleep 9103`, wantCode: -1,
+			min: deadline + execTimeoutKillGrace, max: deadline + execTimeoutKillGrace + 3*time.Second,
 			left: "^sleep 9103$",
 		},
 		{
