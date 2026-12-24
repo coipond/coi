@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -549,7 +550,12 @@ func TestCopyHostAuditLines_NoWriteAfterStopDuringRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	const line = `{"id":"a"}` + "\n"
+	var reads int
 	r := readerFunc(func(p []byte) (int, error) {
+		reads++
+		if reads > 1 {
+			return 0, io.EOF // a lost ctx check fails the suite, not hangs it
+		}
 		cancel() // the stop lands mid-read
 		return copy(p, line), nil
 	})
@@ -559,6 +565,38 @@ func TestCopyHostAuditLines_NoWriteAfterStopDuringRead(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("%d bytes printed after the stop, want none: %q", out.Len(), out.String())
+	}
+}
+
+// The stop is the result: whatever the abandoned loop returns after it —
+// here a write error landing during the grace wait — the command ends nil.
+func TestHostAuditTail_IgnoresLoopErrorAfterStop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coi-test.jsonl")
+	if err := os.WriteFile(path, []byte(`{"id":"a"}`+"\n"+`{"id":"b"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var writes int
+	w := writerFunc(func(p []byte) (int, error) {
+		writes++
+		if writes == 1 {
+			cancel()
+			// Land the error while the command is in its grace wait.
+			time.Sleep(100 * time.Millisecond)
+			return 0, errors.New("the reader broke after the stop")
+		}
+		return len(p), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- HostAuditTail(ctx, path, false, "", "", w) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("HostAuditTail after cancel: %v, want nil: the stop is the result", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("HostAuditTail did not return after the context was cancelled")
 	}
 }
 

@@ -273,11 +273,12 @@ const writeGrace = 500 * time.Millisecond
 // runUntil runs the copy loop fn on a goroutine and returns its error, or
 // nil once ctx is done: a write blocked by a paused reader (a `coi
 // audit ... | less` that stopped consuming) cannot outlive the command, so
-// a signal ends the print at any point. fn checks ctx before every write, so
-// after the stop it starts no new record; the brief wait lets a slow but
-// live reader finish receiving the record already in flight, whole. A
-// reader that stays paused past the grace gets that one record cut in half
-// — abandoning is then the only way to end the command. fn is the loop's
+// a signal ends the print at any point. fn checks ctx before every write,
+// so after the stop it starts no new record and the loop's own result is
+// moot. The brief wait lets a reader that takes the rest of the record
+// within the grace receive it whole; a reader slower than the grace —
+// paused, or busy longer than it per record — gets that one record cut,
+// abandoning being then the only way to end the command. fn is the loop's
 // only writer either way.
 func runUntil(ctx context.Context, fn func() error) error {
 	done := make(chan error, 1)
@@ -289,7 +290,7 @@ func runUntil(ctx context.Context, fn func() error) error {
 	}
 	select {
 	case err := <-done:
-		_ = err // the loop ended after the stop; the stop is the result
+		_ = err // the stop is the result; the loop's own end after it is moot
 	case <-time.After(writeGrace):
 	}
 	return nil
