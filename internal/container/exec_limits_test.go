@@ -430,7 +430,7 @@ func TestExecTimeoutScript_ForwardedSignalHost(t *testing.T) {
 			if stdout != "handled\nstopped\n" {
 				t.Errorf("stdout = %q, want one handled signal and one SIGTERM", stdout)
 			}
-			if elapsed < 2*time.Second || elapsed > 5*time.Second {
+			if elapsed < 2*time.Second || elapsed > 6*time.Second {
 				t.Errorf("the run took %v, want the 2s limit", elapsed)
 			}
 			wantNoProcess(t, "^"+sleep+"$")
@@ -451,4 +451,38 @@ func TestExecTimeoutScript_ForwardedSignalHost(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A command that survives a Ctrl-C may run for hours more: the wrapper's wait
+// for it must not keep polling at the first rate.
+func TestExecTimeoutScript_SurvivedSignalBacksOffHost(t *testing.T) {
+	requireExecTimeoutTools(t)
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep on this host")
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	fake := "#!/bin/sh\necho \"$1\" >>'" + log + "'\nexec " + sleep + " \"$1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sleep"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, _, code, _ := runExecTimeoutScript(t, 30*time.Second, syscall.SIGINT,
+		"sh", "-c", `trap "" INT; : >"$READY"; exec `+sleep+` 6`)
+	if code != 0 && code != 128+int(syscall.SIGINT) {
+		t.Errorf("exit code = %d, want the command to end by itself", code)
+	}
+	out, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauses := map[string]int{}
+	for _, p := range strings.Fields(string(out)) {
+		pauses[p]++
+	}
+	if pauses["0.1"] != 20 || pauses["1"] == 0 {
+		t.Errorf("pauses = %v, want 20 of 0.1s, then 1s ones", pauses)
+	}
 }

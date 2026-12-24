@@ -41,7 +41,9 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 //     ended. It ignores a further SIGTERM, which would restart the grace.
 //   - hold runs on the other signals the incus client forwards, such as a
 //     Ctrl-C. uutils timeout drops its deadline once it has forwarded one, so
-//     hold keeps the limit by /proc/uptime until the group is empty.
+//     hold keeps the limit by /proc/uptime until the group is empty. The
+//     limit can be hours away and each look scans /proc, so hold looks once a
+//     second after the first 20 looks.
 //
 // A background job starts with SIGINT and SIGQUIT ignored and without stdin:
 // env resets the signals, and the wrapper parks stdin on fd 3 to hand it to
@@ -54,9 +56,10 @@ var execTimeoutScript = `left() { for p in $(pgrep -g "$pg" -r D,R,S,T); do ` +
 	`sleep ` + timeoutSeconds(execTimeoutKillGrace) + ` & grace=$!; ` +
 	`while left; do kill -0 "$grace" || kill -s KILL -- "-$pg"; sleep 0.1; done; ` +
 	`kill -s KILL "$grace"; wait "$c"; exit; }; ` +
-	`hold() { trap "" ` + execForwardedSignals + `; ` +
+	`hold() { trap "" ` + execForwardedSignals + `; looks=0; pause=0.1; ` +
 	`while left; do read -r now _ </proc/uptime; ` +
-	`[ "${now%.*}" -le "$end" ] || kill -s TERM -- "-$pg"; sleep 0.1; done; ` +
+	`[ "${now%.*}" -le "$end" ] || kill -s TERM -- "-$pg"; ` +
+	`looks=$((looks + 1)); [ "$looks" -le 20 ] || pause=1; sleep "$pause"; done; ` +
 	`wait "$c"; exit; }; ` +
 	`grace=; read -r _ _ _ _ pg _ </proc/$$/stat; [ "$pg" -gt 1 ] || exit 125; ` +
 	`read -r now _ </proc/uptime; end=$((${now%.*} + $1)); shift; ` +
