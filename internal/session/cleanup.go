@@ -46,6 +46,19 @@ type CleanupOptions struct {
 	KeepOnFailedSave bool
 }
 
+// ResumeCommand renders the command that resumes sessionID. A profile the
+// session ran under is repeated when the next launch would not re-derive it
+// on its own: the profile may select the tool, and with it the sessions
+// directory the resume reads, while a [defaults] profile applies again by
+// itself. fromDefault says the name came only from [defaults].
+func ResumeCommand(sessionID, profile string, fromDefault bool) string {
+	cmd := "coi shell --resume=" + sessionID
+	if profile != "" && !fromDefault {
+		cmd += " --profile " + container.ShellQuoteArgs([]string{profile})
+	}
+	return cmd
+}
+
 // guestProber is the manager slice the shutdown-detection helpers need;
 // narrow so unit tests can fake it.
 type guestProber interface {
@@ -581,7 +594,8 @@ func Cleanup(opts CleanupOptions) error {
 				if frozen {
 					keptState = "frozen"
 				}
-				opts.Logger(fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, opts.SessionID, opts.ContainerName))
+				resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault)
+				opts.Logger(fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run '%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, resumeCommand, opts.ContainerName))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
 				// pre-check the delete below would stop the container, get

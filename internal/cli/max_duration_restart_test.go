@@ -189,6 +189,45 @@ func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
 	}
 }
 
+// The manual resume command repeats the profile the session ran under, except
+// one that came only from [defaults]: the next launch applies it again.
+func TestRestartShellSession_SupervisorStillRunningProfiledResume(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		profile     string
+		fromDefault bool
+		want        string
+	}{
+		{"no profile", "", false, "coi shell --resume=sess-1"},
+		{"chosen profile", "work", false, "coi shell --resume=sess-1 --profile work"},
+		{"profile is shell-quoted", "my work", false, "coi shell --resume=sess-1 --profile 'my work'"},
+		{"[defaults] profile", "work", true, "coi shell --resume=sess-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			origApp := app
+			t.Cleanup(func() { app = origApp })
+			app = &App{profile: tc.profile, profileFromDefault: tc.fromDefault}
+
+			_, lockPath, _ := supervisorPaths("c1")
+			held, err := lockSupervisor(lockPath)
+			if err != nil || held == nil {
+				t.Fatalf("lock: %v", err)
+			}
+			t.Cleanup(func() { _ = held.Close() })
+			old, oldTimeout := reexec, supervisorExitTimeout
+			reexec = func(string, []string, []string) error { t.Error("restarted while the supervisor runs"); return nil }
+			supervisorExitTimeout = 200 * time.Millisecond
+			t.Cleanup(func() { reexec, supervisorExitTimeout = old, oldTimeout })
+
+			err = restartShellSession(restartShellState("c1", nil))
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to end with %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // savedClaudeState gives s a Claude tool and a sessions directory whose saved
 // state for s holds a transcript with content (no file when content is "").
 func savedClaudeState(t *testing.T, s *shellState, content string) {
