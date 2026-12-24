@@ -147,7 +147,7 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 			}
 			return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 		}
-		for _, w := range network.AllowlistPrivateWarnings(st.opts.Network.Config) {
+		for _, w := range network.EntryWarnings(st.opts.Network.Config) {
 			st.opts.Logger(w)
 		}
 	}

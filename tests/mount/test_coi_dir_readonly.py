@@ -10,6 +10,7 @@ read-only (protected_paths) so the agent cannot tamper with it.
 
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
 from support.helpers import run_coi_in_workspace as _run
 
 
@@ -33,11 +34,11 @@ def test_coi_dir_is_readonly_inside_container(coi_binary, cleanup_containers, wo
         workspace_dir,
         ["sh", "-c", "echo 'evil = true' >> /workspace/.coi/config.toml"],
     )
-    combined = (modify.stdout + modify.stderr).lower()
-    assert modify.returncode != 0 or "read-only" in combined, (
+    assert modify.returncode != 0, (
         f"Modifying /workspace/.coi/config.toml should fail.\n"
         f"returncode: {modify.returncode}\nstdout: {modify.stdout}\nstderr: {modify.stderr}"
     )
+    assert_read_only_error(modify.stdout + modify.stderr, "/workspace/.coi/config.toml")
 
     # Creating a NEW file under .coi/ must also fail (the whole dir is read-only).
     plant = _run(
@@ -45,11 +46,11 @@ def test_coi_dir_is_readonly_inside_container(coi_binary, cleanup_containers, wo
         workspace_dir,
         ["sh", "-c", "echo 'x' > /workspace/.coi/planted.toml"],
     )
-    combined2 = (plant.stdout + plant.stderr).lower()
-    assert plant.returncode != 0 or "read-only" in combined2, (
+    assert plant.returncode != 0, (
         f"Creating /workspace/.coi/planted.toml should fail.\n"
         f"returncode: {plant.returncode}\nstdout: {plant.stdout}\nstderr: {plant.stderr}"
     )
+    assert_read_only_error(plant.stdout + plant.stderr, "/workspace/.coi/planted.toml")
 
     # The host-side files must be untouched.
     assert (config_dir / "config.toml").read_text() == original

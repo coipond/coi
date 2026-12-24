@@ -186,6 +186,185 @@ func TestOverlayWorkspaceConfig_ProfileWinsOverWorkspace(t *testing.T) {
 	}
 }
 
+// spellingsProject writes a project config declaring an allowed_domains list
+// and a mount that escapes the workspace into a real directory, and returns
+// it with a symlink to it and the mount's outside target: one project under
+// two spellings.
+func spellingsProject(t *testing.T) (proj, link, outside string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	t.Setenv(session.TrustEnvVar, "")
+	proj = t.TempDir()
+	outside = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("[network]\nallowed_domains = [\"9.9.9.9:443\"]\n\n[[mounts.default]]\nhost = %q\ncontainer = \"/data\"\n", outside)
+	if err := os.WriteFile(filepath.Join(proj, ".coi", "config.toml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link = filepath.Join(t.TempDir(), "proj")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	return proj, link, outside
+}
+
+// loadFromSymlinkedCwd loads the config as a launch does from a cwd that is
+// a symlink to the project; the app's workspace is the real directory.
+func loadFromSymlinkedCwd(t *testing.T) *App {
+	t.Helper()
+	proj, link, _ := spellingsProject(t)
+	t.Chdir(link)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &App{workspace: proj, cfg: cfg}
+}
+
+// trustSpellings approves cfg's pending mounts and allowed_domains, recorded
+// under the spelling cfg was loaded with.
+func trustSpellings(t *testing.T, cfg *config.Config, workspace string) {
+	t.Helper()
+	mc, err := ParseMountConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.TrustSources(mc, nil, nil, nil, workspace); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.TrustDomains(cfg.Network.PendingDomains); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertSpellingsApproved fails when a's approved mount is dropped or its
+// approved allowed_domains stay unapproved.
+func assertSpellingsApproved(t *testing.T, a *App) {
+	t.Helper()
+	mc, err := ParseMountConfig(a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, droppedM, _, _, _, _, _, _ := session.FilterTrusted(mc, nil, nil, nil, a.workspace)
+	if len(droppedM) != 0 {
+		t.Errorf("approved mount dropped: %+v", droppedM)
+	}
+	if un := session.GateAllowedDomains(&a.cfg.Network); len(un) != 0 {
+		t.Errorf("approved allowed_domains unapproved: %+v", un)
+	}
+	if !slices.Contains(a.cfg.Network.AllowedDomains, "9.9.9.9:443") {
+		t.Errorf("approved domain not applied: %v", a.cfg.Network.AllowedDomains)
+	}
+}
+
+// pendingDomainCount counts how often a domain is listed across the pending
+// sources — the entries `coi trust` prints before saving.
+func pendingDomainCount(cfg *config.Config, domain string) int {
+	n := 0
+	for _, p := range cfg.Network.PendingDomains {
+		for _, d := range p.Domains {
+			if d == domain {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A symlinked cwd and -w naming the real directory are one directory: the
+// project config must load once, so each allowed_domains entry is listed once.
+func TestOverlayWorkspaceConfig_SymlinkedCwdLoadsProjectConfigOnce(t *testing.T) {
+	a := loadFromSymlinkedCwd(t)
+	if err := a.overlayWorkspaceConfig(a.workspace); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+		t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+	}
+}
+
+// An approval given under one spelling of the project path must still count
+// when the config loads under the other: the trust store keys the project
+// directory, not the text that named it.
+func TestOverlayWorkspaceConfig_TrustCountsUnderEitherSpelling(t *testing.T) {
+	t.Run("approved in the real dir, launched from the link with -w", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(proj)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustSpellings(t, cfg, proj)
+		t.Chdir(link)
+		cfg2, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &App{workspace: proj, cfg: cfg2}
+		if err := a.overlayWorkspaceConfig(proj); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertSpellingsApproved(t, a)
+	})
+
+	t.Run("approved from the link with -w, launched with -w from elsewhere", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(link)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &App{workspace: proj, cfg: cfg}
+		if err := a.overlayWorkspaceConfig(proj); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		trustSpellings(t, a.cfg, proj)
+		t.Chdir(t.TempDir())
+		cfg2, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a2 := &App{workspace: proj, cfg: cfg2}
+		if err := a2.overlayWorkspaceConfig(proj); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertSpellingsApproved(t, a2)
+	})
+}
+
+// A workspace that cannot be stat'ed is not the cwd: the overlay must run and
+// report the unreadable config, not skip silently.
+func TestOverlayWorkspaceConfig_UnreadableWorkspaceStillOverlays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: the permission bits do not block stat")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "ws")
+	if err := os.MkdirAll(filepath.Join(ws, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".coi", "config.toml"), []byte("[container]\nimage = \"ws\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	a := &App{cfg: config.GetDefaultConfig()}
+	if got := ExitCodeFor(a.overlayWorkspaceConfig(ws)); got != ExitConfig {
+		t.Errorf("exit code = %d, want %d (ExitConfig): the unreadable workspace must still go through the overlay", got, ExitConfig)
+	}
+}
+
 // writeWeakeningNetworkConfig writes a workspace .coi/config.toml that tries
 // to turn the hardened profile back to restricted mode with its own allowlist.
 func writeWeakeningNetworkConfig(t *testing.T) string {
