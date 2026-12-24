@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,10 +87,9 @@ func TestRestoreReexecEnv_RoundTrip(t *testing.T) {
 	}
 }
 
-// A difference in a variable read at exec (runtime or glibc) forces one
-// final re-exec with the merged environment; a difference in a variable
-// that package inits read does not, because this package's init runs
-// before those inits and applies it in-process.
+// A difference in a variable consumed before this package's init (by the
+// runtime, glibc or an earlier package init) forces one final re-exec with
+// the merged environment; any other difference is applied in-process.
 func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -118,6 +118,16 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 			current: map[string]string{"GOMAXPROCS": "8"},
 			saved:   []string{"GOMAXPROCS=8"},
 			reexec:  false,
+		},
+		{
+			name:   "traceback variable re-execs",
+			saved:  []string{"GOTRACEBACK=all"},
+			reexec: true,
+		},
+		{
+			name:   "godebug variable re-execs",
+			saved:  []string{"GODEBUG=gctrace=0"},
+			reexec: true,
 		},
 		{
 			name:   "glibc tunables re-exec",
@@ -150,10 +160,10 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 			reexec: false,
 		},
 		{
-			name:    "timezone applies in-process",
+			name:    "timezone changed re-execs",
 			current: map[string]string{"TZ": "UTC"},
 			saved:   []string{"TZ=America/New_York"},
-			reexec:  false,
+			reexec:  true,
 		},
 		{
 			name:   "plain variable applies in-process",
@@ -164,10 +174,10 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			name, value, _ := strings.Cut(tc.saved[0], "=")
-			// restoreReexecEnv applies values with os.Setenv, which
-			// t.Setenv cannot undo: drop the saved variable when the
-			// subtest ends so it cannot leak into later tests.
-			t.Cleanup(func() { os.Unsetenv(name) })
+			// t.Setenv registers the restore of the runner's own value;
+			// the variable itself must start unset.
+			t.Setenv(name, "")
+			os.Unsetenv(name)
 			for k, v := range tc.current {
 				t.Setenv(k, v)
 			}
@@ -175,10 +185,10 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 			envFile := writeEnvFile(t, tc.saved...)
 			t.Setenv(ReexecEnvFile, envFile)
 
-			var execEnv []string
+			var execArgv, execEnv []string
 			origExec := reexecExec
-			reexecExec = func(_ string, _ []string, env []string) error {
-				execEnv = env
+			reexecExec = func(_ string, argv []string, env []string) error {
+				execArgv, execEnv = argv, env
 				return nil
 			}
 			t.Cleanup(func() { reexecExec = origExec })
@@ -188,6 +198,9 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 			if tc.reexec {
 				if execEnv == nil {
 					t.Fatal("startup variable differs: must re-exec")
+				}
+				if !slices.Equal(execArgv, os.Args) {
+					t.Errorf("re-exec argv: got %q, want %q", execArgv, os.Args)
 				}
 				joined := strings.Join(execEnv, "\n")
 				if !strings.Contains(joined, tc.saved[0]) {
@@ -216,8 +229,10 @@ func TestRestoreReexecEnv_StartupVarReexecs(t *testing.T) {
 // everything it can in-process.
 func TestRestoreReexecEnv_StartupReexecFailureWarns(t *testing.T) {
 	t.Setenv(ReexecGuard, "1")
-	t.Setenv(ReexecEnvFile, writeEnvFile(t, "GOMAXPROCS=1"))
-	t.Cleanup(func() { os.Unsetenv("GOMAXPROCS") })
+	t.Setenv(ReexecEnvFile, writeEnvFile(t, "GOMAXPROCS=1", "COI_T_PLAIN=x"))
+	for _, name := range []string{"GOMAXPROCS", "COI_T_PLAIN"} {
+		t.Setenv(name, "")
+	}
 	origExec := reexecExec
 	reexecExec = func(_ string, _ []string, _ []string) error { return errors.New("exec boom") }
 	t.Cleanup(func() { reexecExec = origExec })
@@ -225,6 +240,11 @@ func TestRestoreReexecEnv_StartupReexecFailureWarns(t *testing.T) {
 	w := captureStderr(t, restoreReexecEnv)
 	if !strings.Contains(w, "startup environment") || !strings.Contains(w, "exec boom") {
 		t.Errorf("missing warning, got %q", w)
+	}
+	for name, want := range map[string]string{"GOMAXPROCS": "1", "COI_T_PLAIN": "x"} {
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s after the failed re-exec: got %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -247,6 +267,25 @@ func TestRestoreReexecEnv_RejectsGroupReadableFile(t *testing.T) {
 	}
 	if os.Getenv("COI_T_SYMLINK") != "" {
 		t.Error("group-readable file must not be applied")
+	}
+}
+
+// A directory at the env-file path is refused before the unlink, which
+// would otherwise delete it.
+func TestRestoreReexecEnv_RejectsDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "env")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(ReexecGuard, "1")
+	t.Setenv(ReexecEnvFile, dir)
+
+	w := captureStderr(t, restoreReexecEnv)
+	if !strings.Contains(w, "not a private regular file") {
+		t.Errorf("missing warning, got %q", w)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the directory must be left alone: %v", err)
 	}
 }
 

@@ -7,9 +7,6 @@ import (
 	"fmt"
 	"os"
 
-	// Blank import: callerenv's init restores the caller's environment in
-	// the incus-admin re-exec child before any other package init runs.
-	_ "github.com/coipond/coi/internal/callerenv"
 	"github.com/coipond/coi/internal/cli"
 )
 

@@ -58,7 +58,7 @@ var (
 func MaybeReexecUnderIncusGroup() {
 	if os.Getenv(callerenv.ReexecGuard) != "" {
 		// The re-executed child: callerenv's init already restored the
-		// caller's environment before any package that reads it ran.
+		// caller's environment.
 		return
 	}
 	if runtime.GOOS != "linux" {

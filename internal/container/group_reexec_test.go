@@ -12,6 +12,10 @@ import (
 	"testing"
 	"time"
 
+	// Linked as in coi, where its init loads time.Local before callerenv's
+	// init runs; without it the TZ case below would pass in-process.
+	_ "github.com/BurntSushi/toml"
+
 	"github.com/coipond/coi/internal/callerenv"
 	"github.com/coipond/coi/internal/timing"
 )
@@ -320,12 +324,11 @@ func TestReexecUnderIncusGroup_ExecFailureRemovesFile(t *testing.T) {
 const reexecHelperMarker = "COI_T_REEXEC_HELPER"
 
 // TestRestoreReexecEnv_RealProcess runs the child side of the re-exec in a
-// real process: the helper starts with the guard and an env file, so
-// callerenv's init restores the saved environment before any other package
-// init runs. A variable that package inits read (COI_TIMING_DEBUG) then
-// takes effect in that one process; a variable the runtime reads at exec
-// (GOMEMLIMIT) only lands through the final re-exec, which the helper
-// detects because os.Setenv alone cannot change the live limit.
+// real process: the helper starts with the guard and an env file, and
+// callerenv's init restores the saved environment. COI_TIMING_DEBUG, read
+// by a later package init, takes effect without another process start; TZ
+// and GOMEMLIMIT, consumed before callerenv's init, take effect only
+// through the final re-exec.
 func TestRestoreReexecEnv_RealProcess(t *testing.T) {
 	const memLimit = 10485760 // 10 MiB, applied only by a fresh process start
 	cases := []struct {
@@ -334,6 +337,7 @@ func TestRestoreReexecEnv_RealProcess(t *testing.T) {
 		timing   bool
 		memlimit string
 		tzone    string
+		reexec   bool
 	}{
 		{
 			name:   "init-read variable applies in-process",
@@ -341,16 +345,16 @@ func TestRestoreReexecEnv_RealProcess(t *testing.T) {
 			timing: true,
 		},
 		{
-			// time.Local loads on first use, after callerenv's init,
-			// so the restored zone is the one the process resolves.
-			name:  "timezone applies in-process",
-			saved: []string{"COI_T_PLAIN=x", "TZ=Asia/Kolkata"},
-			tzone: "+0530",
+			name:   "timezone re-execs",
+			saved:  []string{"COI_T_PLAIN=x", "TZ=Asia/Kolkata"},
+			tzone:  "+0530",
+			reexec: true,
 		},
 		{
 			name:     "exec-read variable re-execs",
 			saved:    []string{"COI_T_PLAIN=x", "GOMEMLIMIT=10485760"},
 			memlimit: strconv.Itoa(memLimit),
+			reexec:   true,
 		},
 		{
 			name:  "plain variable applies in-process",
@@ -404,6 +408,9 @@ func TestRestoreReexecEnv_RealProcess(t *testing.T) {
 			if tc.tzone != "" && seen["tzone"] != tc.tzone {
 				t.Errorf("TZ: got zone offset %q, want %s (the restored zone must be the one resolved)", seen["tzone"], tc.tzone)
 			}
+			if seen["reexeced"] != strconv.FormatBool(tc.reexec) {
+				t.Errorf("final re-exec: got %q, want %v", seen["reexeced"], tc.reexec)
+			}
 			if seen["guard"] != "1" {
 				t.Errorf("guard: got %q, want 1", seen["guard"])
 			}
@@ -420,9 +427,8 @@ func TestRestoreReexecEnv_RealProcess(t *testing.T) {
 // TestRestoreReexecHelperProcess is the re-executed half of
 // TestRestoreReexecEnv_RealProcess. It runs only when that test starts it
 // (marker set). callerenv's init has already restored the saved
-// environment — and re-executed this process once when an exec-read
-// variable differed — before this runs; the helper only reports what the
-// process sees.
+// environment, through one more exec when a startup variable differed; the
+// helper only reports what the process sees.
 func TestRestoreReexecHelperProcess(t *testing.T) {
 	if os.Getenv(reexecHelperMarker) == "" {
 		t.Skip("re-exec helper — runs only when started by TestRestoreReexecEnv_RealProcess")
@@ -431,11 +437,18 @@ func TestRestoreReexecHelperProcess(t *testing.T) {
 	if reportPath == "" {
 		t.Fatal("COI_T_REPORT must be set")
 	}
+	// /proc/self/environ is what the last exec received: it names the env
+	// file unless callerenv re-executed this process.
+	execEnviron, err := os.ReadFile("/proc/self/environ")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// SetMemoryLimit(-1) reports the live limit without changing it in any
 	// way that matters here: the helper exits right after.
 	report := "timing=" + strconv.FormatBool(timing.Enabled()) +
 		"\ntzone=" + time.Now().Format("-0700") +
 		"\nmemlimit=" + strconv.FormatInt(rundbg.SetMemoryLimit(-1), 10) +
+		"\nreexeced=" + strconv.FormatBool(!strings.Contains(string(execEnviron), callerenv.ReexecEnvFile+"=")) +
 		"\nvalue=" + os.Getenv("COI_T_PLAIN") +
 		"\nguard=" + os.Getenv(callerenv.ReexecGuard) +
 		"\nenvpathvar=" + os.Getenv(callerenv.ReexecEnvFile) + "\n"

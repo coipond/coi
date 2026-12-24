@@ -2,17 +2,17 @@
 // incus-admin sudo re-exec starts. internal/container re-executes coi
 // through sudo, whose env_reset would strip the caller's variables; the
 // parent names a 0600 file holding them on the argv, and this package's
-// init reads it and applies the values before any other package init runs.
+// init reads it and applies the values.
 //
-// Running that early is the point: variables read after process start —
-// by package inits (COI_TIMING_DEBUG, COI_NFT_DEBUG,
-// DEBUG_HTTP2_GOROUTINES) or on first use (TZ) — then take effect without
-// another process start. The init must run first, so this package imports
-// only the standard library and cmd/coi blank-imports it before the CLI:
-// Go initializes packages in import order subject to dependencies, so
-// callerenv runs before timing, nftmonitor, net/http and every other
-// consumer. Only variables read at exec — before any Go code runs — still
-// force one final re-exec.
+// It is an init so that the variables other package inits read
+// (COI_TIMING_DEBUG in timing, COI_NFT_DEBUG in nftmonitor,
+// DEBUG_HTTP2_GOROUTINES in net/http) take effect without another process
+// start. Go initializes packages in import-path order, each after its own
+// imports, so callerenv precedes those three only because its path sorts
+// first and it imports nothing but the standard library: a rename or a new
+// import can break that. Packages that sort even earlier, such as
+// github.com/BurntSushi/toml, run before the restore; a variable they read
+// belongs in startupEnvVars, which forces one final re-exec.
 package callerenv
 
 import (
@@ -122,8 +122,8 @@ func mergeReexecEnv(current, saved []string) []string {
 // restoreReexecEnv rebuilds the caller's environment in the re-executed
 // coi: it reads and deletes the env file the parent named on argv
 // (ReexecEnvFile) and applies the merged environment in-process. A
-// variable read at exec (needsStartupReexec) cannot be applied that way:
-// one difference forces one final re-exec of this image with the merged
+// variable consumed before this init (needsStartupReexec) cannot be applied
+// that way: one difference forces one final re-exec of this image with the merged
 // environment; a failed exec only warns and the in-process apply still
 // runs. Best-effort: on any problem the session continues, at worst with
 // sudo's environment.
@@ -153,28 +153,26 @@ func restoreReexecEnv() {
 	applyReexecEnv(merged)
 }
 
-// startupEnvVars lists the variables read at exec, before any Go code
-// runs: by the Go runtime — GOMAXPROCS, GOGC, GOMEMLIMIT, GOTRACEBACK;
-// GODEBUG too, because os.Setenv re-parses it but updates only the
-// runtime-changeable settings, not the startup ones (gctrace,
-// madvdontneed, ...) — and by glibc (GLIBC_TUNABLES, plus the loader and
-// malloc families in startupEnvPrefixes; release builds are cgo). A
-// difference in one of these forces the final re-exec. Variables read
-// after process start are not listed: COI_TIMING_DEBUG, COI_NFT_DEBUG and
-// DEBUG_HTTP2_GOROUTINES are read by package inits that run after this
-// one, and TZ only loads the local zone on its first use, so this
-// package's init applies all four in-process.
+// startupEnvVars lists the variables consumed before this package's init,
+// so that only a fresh process start can apply them. The Go runtime reads
+// GOMAXPROCS, GOGC, GOMEMLIMIT, GOTRACEBACK and GODEBUG at exec; os.Setenv
+// re-parses GODEBUG but updates only the runtime-changeable settings, not
+// the startup ones (gctrace, madvdontneed, ...). glibc reads
+// GLIBC_TUNABLES and the families in startupEnvPrefixes (release builds
+// are cgo). TZ is fixed by the init of BurntSushi/toml, which runs earlier
+// and loads time.Local; it also keeps the offset in its own variables, so
+// replacing time.Local here would not be enough.
 var startupEnvVars = []string{
 	"GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GOTRACEBACK", "GODEBUG",
-	"GLIBC_TUNABLES",
+	"GLIBC_TUNABLES", "TZ",
 }
 
 // startupEnvPrefixes lists the prefixes of startup variable families read
 // by name pattern: the dynamic loader's LD_* and glibc malloc's MALLOC_*.
 var startupEnvPrefixes = []string{"LD_", "MALLOC_"}
 
-// isStartupEnvVar reports whether name is read at exec, so only a fresh
-// process start can apply a change to it.
+// isStartupEnvVar reports whether name is consumed before this package's
+// init, so only a fresh process start can apply a change to it.
 func isStartupEnvVar(name string) bool {
 	for _, n := range startupEnvVars {
 		if name == n {
