@@ -767,6 +767,7 @@ type fakeBlockDev struct {
 	slaves      []string // the devices below a dm or md device
 	backingFile string   // the backing file of a loop device
 	dmUUID      string   // the dm/uuid file of a device-mapper device
+	dmName      string   // the dm/name file of a device-mapper device
 	mdLevel     string   // the md/level file of an md device
 }
 
@@ -805,6 +806,9 @@ func fakeSysDevBlock(t *testing.T, devs map[string]fakeBlockDev) {
 		}
 		if dev.dmUUID != "" {
 			write(filepath.Join(dir, "dm", "uuid"), dev.dmUUID)
+		}
+		if dev.dmName != "" {
+			write(filepath.Join(dir, "dm", "name"), dev.dmName)
 		}
 		if dev.mdLevel != "" {
 			write(filepath.Join(dir, "md", "level"), dev.mdLevel)
@@ -1017,7 +1021,7 @@ func TestCountStackedOnce(t *testing.T) {
 		deviceName(f.loop): {backingFile: f.image},
 	}
 	loopOverDM := map[string]fakeBlockDev{
-		deviceName(f.pool): {slaves: []string{deviceName(low1), deviceName(low2)}},
+		deviceName(f.pool): {slaves: []string{deviceName(low1), deviceName(low2)}, dmUUID: "LVM-pool"},
 		deviceName(f.loop): {backingFile: f.image},
 		deviceName(low1):   {},
 		deviceName(low2):   {},
@@ -1114,20 +1118,20 @@ func TestCountStackedOnce(t *testing.T) {
 			// data and its metadata volume.
 			name: "one stack reaching one disk by two paths",
 			devs: map[string]fakeBlockDev{
-				deviceName(top):    {slaves: []string{deviceName(middle)}},
-				deviceName(middle): {slaves: []string{deviceName(lowest), deviceName(dm1)}},
-				deviceName(lowest): {slaves: []string{deviceName(other)}},
-				deviceName(dm1):    {slaves: []string{deviceName(other)}},
+				deviceName(top):    {slaves: []string{deviceName(middle)}, dmUUID: "LVM-thin"},
+				deviceName(middle): {slaves: []string{deviceName(lowest), deviceName(dm1)}, dmUUID: "LVM-pool-tpool"},
+				deviceName(lowest): {slaves: []string{deviceName(other)}, dmUUID: "LVM-pool-tdata"},
+				deviceName(dm1):    {slaves: []string{deviceName(other)}, dmUUID: "LVM-pool-tmeta"},
 				deviceName(other):  {},
 			},
 			lines: map[string]IOCounters{
-				deviceName(top):    {Read: 1000},
-				deviceName(middle): {Read: 1000},
-				deviceName(lowest): {Read: 1000},
-				deviceName(dm1):    {Read: 50},
-				deviceName(other):  {Read: 1050},
+				deviceName(top):    {Read: 1000, Write: 400},
+				deviceName(middle): {Read: 1000, Write: 400},
+				deviceName(lowest): {Read: 1000, Write: 400},
+				deviceName(dm1):    {Read: 50, Write: 20},
+				deviceName(other):  {Read: 1050, Write: 420},
 			},
-			read: 1050,
+			read: 1050, write: 420,
 		},
 		{
 			name: "idle sample",
@@ -1336,6 +1340,47 @@ func TestCountStackedOnceMDLevels(t *testing.T) {
 			})
 			if got != want {
 				t.Errorf("countStackedOnce = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// LVM raid shows no level in sysfs, only its image volumes: three or more count
+// as raid4/5/6, whose writes are charged on the volume only, while a two-way
+// mirror passes its writes on, whatever its number of metadata volumes.
+func TestCountStackedOnceLVMRaid(t *testing.T) {
+	f := newLoopFixture(t)
+	volume := f.dev(1)
+	for _, tt := range []struct {
+		name   string
+		images int
+		want   IOCounters
+	}{
+		{"two-way mirror", 2, IOCounters{Read: 100, Write: 100}},
+		{"raid5", 3, IOCounters{Read: 100, Write: 145}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			devs := map[string]fakeBlockDev{}
+			var slaves []string
+			for i := range tt.images {
+				disk, image, meta := f.dev(10+i), f.dev(20+i), f.dev(30+i)
+				devs[deviceName(disk)] = fakeBlockDev{}
+				devs[deviceName(image)] = fakeBlockDev{
+					slaves: []string{deviceName(disk)}, dmUUID: "LVM-image", dmName: fmt.Sprintf("vg-root_rimage_%d", i),
+				}
+				devs[deviceName(meta)] = fakeBlockDev{
+					slaves: []string{deviceName(disk)}, dmUUID: "LVM-meta", dmName: fmt.Sprintf("vg-root_rmeta_%d", i),
+				}
+				slaves = append(slaves, deviceName(image), deviceName(meta))
+			}
+			devs[deviceName(volume)] = fakeBlockDev{slaves: slaves, dmUUID: "LVM-root", dmName: "vg-root"}
+			fakeSysDevBlock(t, devs)
+			got := countStackedOnce(map[string]IOCounters{
+				deviceName(volume):    {Read: 100, Write: 100},
+				deviceName(f.dev(10)): {Read: 45, Write: 45},
+			})
+			if got != tt.want {
+				t.Errorf("countStackedOnce = %+v, want %+v", got, tt.want)
 			}
 		})
 	}

@@ -246,16 +246,25 @@ type stackLevel struct {
 	writesSplit bool
 }
 
+// minParityImages is the fewest images LVM gives a raid4/5/6 volume; a two-way
+// mirror has two.
+const minParityImages = 3
+
 // writesSplitBelow reports whether a write charged on the device in dir is not
-// charged again on the devices below it. dm-crypt and md raid4/5/6 build the
-// outgoing bio in their own kernel thread, off the writing process, so the
-// container's cgroup sees the write on the device and not on the disk under
-// it: those writes are two amounts, not one charged twice. With dm-crypt's
-// no_write_workqueue the writes do reach the disk, and this then counts them
-// twice, which is the safe side for a threat detector.
-func writesSplitBelow(dir string) bool {
+// charged again on its slaves. dm-crypt and md raid4/5/6 build the outgoing bio
+// in their own kernel thread, off the writing process, so the container's
+// cgroup sees the write on the device and not on the disk under it: those
+// writes are two amounts, not one charged twice. LVM raid runs the same md code
+// but shows only a dm device without its level, so an LVM volume with
+// minParityImages images or more counts as raid4/5/6. The writes of a raid0,
+// raid10 or three-way mirror volume that large, and of dm-crypt with
+// no_write_workqueue, do reach the disks and then count again there, which is
+// the safe side for a threat detector. A degraded raid4/5/6 also serves reads
+// from that thread; those still fold with the disks below.
+func writesSplitBelow(dir string, slaves []os.DirEntry) bool {
 	if uuid, err := os.ReadFile(filepath.Join(dir, "dm", "uuid")); err == nil {
-		return strings.HasPrefix(strings.TrimSpace(string(uuid)), "CRYPT-")
+		return strings.HasPrefix(string(uuid), "CRYPT-") ||
+			len(slaves) >= minParityImages && lvmRaidImages(dir, slaves) >= minParityImages
 	}
 	level, err := os.ReadFile(filepath.Join(dir, "md", "level"))
 	if err != nil {
@@ -263,6 +272,19 @@ func writesSplitBelow(dir string) bool {
 	}
 	name := strings.TrimSpace(string(level))
 	return strings.HasPrefix(name, "raid4") || strings.HasPrefix(name, "raid5") || strings.HasPrefix(name, "raid6")
+}
+
+// lvmRaidImages counts the slaves of the device in dir that LVM names as raid
+// images ("<volume>_rimage_<n>"); the "_rmeta_" slaves hold no data.
+func lvmRaidImages(dir string, slaves []os.DirEntry) int {
+	images := 0
+	for _, slave := range slaves {
+		name, err := os.ReadFile(filepath.Join(dir, "slaves", slave.Name(), "dm", "name"))
+		if err == nil && strings.Contains(string(name), "_rimage_") {
+			images++
+		}
+	}
+	return images
 }
 
 // stackLevels walks device stacks, resolving each device it meets once: the
@@ -292,17 +314,16 @@ func (s *stackLevels) resolve(dev uint64) stackLevel {
 // readBelow reads what sysfs puts below the device in dir: the device of a
 // loop device's backing file, else a dm or md device's slaves, else nothing.
 func (s *stackLevels) readBelow(disk uint64, dir string) stackLevel {
-	split := writesSplitBelow(dir)
 	if backingPath, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file")); err == nil {
 		below, known := s.backing(strings.TrimSpace(string(backingPath)))
 		if !known {
 			return stackLevel{}
 		}
-		return stackLevel{disk: disk, below: []uint64{below}, known: true, writesSplit: split}
+		return stackLevel{disk: disk, below: []uint64{below}, known: true}
 	}
 	slaves, err := os.ReadDir(filepath.Join(dir, "slaves"))
 	if err != nil || len(slaves) == 0 {
-		return stackLevel{disk: disk, known: true, writesSplit: split}
+		return stackLevel{disk: disk, known: true}
 	}
 	below := make([]uint64, 0, len(slaves))
 	for _, slave := range slaves {
@@ -312,7 +333,7 @@ func (s *stackLevels) readBelow(disk uint64, dir string) stackLevel {
 		}
 		below = append(below, slaveDev)
 	}
-	return stackLevel{disk: disk, below: below, known: true, writesSplit: split}
+	return stackLevel{disk: disk, below: below, known: true, writesSplit: writesSplitBelow(dir, slaves)}
 }
 
 // collectDisks adds every disk of dev's stack to disks, marking the ones with
