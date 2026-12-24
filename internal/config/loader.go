@@ -1673,7 +1673,10 @@ func ensureDirectories(cfg *Config) error {
 }
 
 // checkDeprecatedConfig checks for the deprecated .coi.toml file in the current directory.
-// Returns an error with migration instructions if found.
+// Returns an error with migration instructions if found. One owned by neither
+// the current user nor root is skipped with a warning: the caller cannot act
+// on the migration instructions for another user's file, and in a shared
+// directory such as /tmp that error would stop coi for everyone.
 func checkDeprecatedConfig() error {
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -1681,14 +1684,18 @@ func checkDeprecatedConfig() error {
 	}
 
 	oldPath := filepath.Join(workDir, ".coi.toml")
-	if _, err := os.Stat(oldPath); err == nil {
-		return fmt.Errorf(
-			"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
-				"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
-		)
+	if _, err := os.Stat(oldPath); err != nil {
+		return nil
 	}
-
-	return nil
+	if uid, foreign := foreignProjectDir(oldPath); foreign {
+		fmt.Fprintf(os.Stderr, "WARNING: deprecated project config %s ignored: it belongs to %s, not to the current user or root\n",
+			oldPath, describeUID(uid))
+		return nil
+	}
+	return fmt.Errorf(
+		"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
+			"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
+	)
 }
 
 // resolveRelativePath resolves a path relative to a base directory.
