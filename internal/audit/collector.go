@@ -99,7 +99,7 @@ func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, con
 			// Tail mode: simple sleep-poll loop. We don't pull in a heavy
 			// fsnotify dep just for this. A trailing partial line stays
 			// pending in c until the writer finishes it.
-			return tailFollow(ctx, c)
+			return tailFollow(c)
 		}
 		// A dump prints a final record even when it has no trailing newline;
 		// after a stop emit drops it, as every other pending record.
@@ -288,7 +288,8 @@ func runUntil(ctx context.Context, fn func() error) error {
 	case <-ctx.Done():
 	}
 	select {
-	case <-done:
+	case err := <-done:
+		_ = err // the loop ended after the stop; the stop is the result
 	case <-time.After(writeGrace):
 	}
 	return nil

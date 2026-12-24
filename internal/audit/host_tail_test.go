@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -383,6 +384,7 @@ func TestHostAuditTail_NoRecordsAfterCancel(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var writes int
+	var stoppedAt time.Time
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := writerFunc(func(p []byte) (int, error) {
@@ -392,6 +394,7 @@ func TestHostAuditTail_NoRecordsAfterCancel(t *testing.T) {
 		mu.Unlock()
 		if first {
 			cancel()
+			stoppedAt = time.Now()
 		}
 		return len(p), nil
 	})
@@ -404,6 +407,11 @@ func TestHostAuditTail_NoRecordsAfterCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("HostAuditTail did not return after the context was cancelled")
+	}
+	// The loop stopped on its own, so the command returns at once; it must
+	// not sit out the full write grace when nothing is in flight.
+	if d := time.Since(stoppedAt); d > 400*time.Millisecond {
+		t.Errorf("the command took %v to return after the loop stopped, want well under the %v write grace", d, writeGrace)
 	}
 	// The abandoned loop could print the rest of the file within
 	// microseconds: give it a generous window to prove it prints none.
@@ -551,6 +559,37 @@ func TestCopyHostAuditLines_NoWriteAfterStopDuringRead(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("%d bytes printed after the stop, want none: %q", out.Len(), out.String())
+	}
+}
+
+// A stop must end the reading too: the loop checks ctx before every read,
+// so the abandoned loop does not pull the rest of the file through.
+func TestCopyHostAuditLines_StopsReadingAfterCancel(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 5000; i++ {
+		sb.WriteString(`{"id":"r","pad":"` + strings.Repeat("x", 1000) + `"}` + "\n")
+	}
+	src := strings.NewReader(sb.String())
+	var reads atomic.Int64
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := readerFunc(func(p []byte) (int, error) {
+		reads.Add(1)
+		return src.Read(p)
+	})
+	w := writerFunc(func(p []byte) (int, error) {
+		cancel() // the stop lands after the first record
+		return len(p), nil
+	})
+	if err := copyHostAuditLines(ctx, r, "", "", w); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if n := reads.Load(); n > 10 {
+			t.Fatalf("%d reads after the stop, want the loop to stop reading too", n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
