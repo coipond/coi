@@ -123,10 +123,10 @@ func mergeReexecEnv(current, saved []string) []string {
 // coi: it reads and deletes the env file the parent named on argv
 // (ReexecEnvFile) and applies the merged environment in-process. A
 // variable consumed before this init (needsStartupReexec) cannot be applied
-// that way: one difference forces one final re-exec of this image with the merged
-// environment; a failed exec only warns and the in-process apply still
-// runs. Best-effort: on any problem the session continues, at worst with
-// sudo's environment.
+// that way: one difference forces one final re-exec of this image with the
+// merged environment; a failed exec only warns and the in-process apply
+// still runs. Best-effort: on any problem the session continues, at worst
+// with sudo's environment.
 func restoreReexecEnv() {
 	path := os.Getenv(ReexecEnvFile)
 	if path == "" {
