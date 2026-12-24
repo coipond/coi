@@ -184,7 +184,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 		if profileName != "" {
 			return fmt.Errorf("cannot auto-build '%s': profile '%s' has no [container.build] section — add a build script or commands to the profile, then run 'coi build --profile %s'", imageName, profileName, profileName)
 		}
-		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in config — add a build script or commands, then run 'coi build --profile <profile>'", imageName)
+		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in the top-level or project config — add a build script or commands there, then run 'coi build'", imageName)
 	}
 
 	opts, cleanup, err := customImageBuildOptions(b, imageName, false, buildPool, stderrLogFn)

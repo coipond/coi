@@ -80,11 +80,29 @@ func TestRunInlineBuild_CustomImageWithoutOwnBuildFails(t *testing.T) {
 	}
 
 	opts, _, err := captureInlineBuild(t, cfg, "custom", "myimg")
-	if err == nil || !strings.Contains(err.Error(), "cannot auto-build 'myimg'") || !strings.Contains(err.Error(), "'custom'") {
-		t.Fatalf("err = %v, want cannot auto-build 'myimg' naming profile 'custom'", err)
+	if err == nil || !strings.Contains(err.Error(), "cannot auto-build 'myimg'") || !strings.Contains(err.Error(), "'custom'") ||
+		!strings.Contains(err.Error(), "then run 'coi build --profile custom'") {
+		t.Fatalf("err = %v, want cannot auto-build 'myimg' naming profile 'custom' and its build command", err)
 	}
 	if opts != nil {
 		t.Error("no build must run when the profile has no [container.build]")
+	}
+}
+
+// With no profile selected no --profile value authors the image: the remedy is
+// a bare `coi build`, which builds it from the top-level or project config.
+func TestRunInlineBuild_NoProfileWithoutBuildFails(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t, "[container]\nimage = \"myimg\"\n", nil)
+
+	opts, _, err := captureInlineBuild(t, cfg, "", "myimg")
+	if err == nil || !strings.Contains(err.Error(), "cannot auto-build 'myimg'") ||
+		!strings.Contains(err.Error(), "top-level or project config") ||
+		!strings.Contains(err.Error(), "then run 'coi build'") ||
+		strings.Contains(err.Error(), "--profile") {
+		t.Fatalf("err = %v, want cannot auto-build 'myimg' pointing at the top-level or project config and a bare 'coi build'", err)
+	}
+	if opts != nil {
+		t.Error("no build must run when the config has no [container.build]")
 	}
 }
 
