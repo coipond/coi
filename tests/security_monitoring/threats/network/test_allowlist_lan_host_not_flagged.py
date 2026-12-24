@@ -86,9 +86,12 @@ enabled = true
         ):
             # The configured service, on both of its ports, held open while the
             # controls below are detected.
+            git_holders = []
             for port in (443, 8080):
-                holders.append(hold_connect(container_name, "git.lan", port))
-                assert_established(container_name, holders[-1], git_ip, port)
+                holder = hold_connect(container_name, "git.lan", port)
+                holders.append(holder)
+                git_holders.append((port, holder))
+                assert_established(container_name, holder, git_ip, port)
 
             # Firewall-permitted through allowed_ports, but not on an explicit
             # port: both monitors reach the C2-port check and flag it.
@@ -111,7 +114,10 @@ enabled = true
                         f"threat events: {get_threat_events(container_name, nft=True)}"
                     )
 
-            # Both monitors polled while the service connections were open.
+            # Both monitors polled while the service connections were open: prove
+            # they are open at the read, or the assert below passes vacuously.
+            for port, holder in git_holders:
+                assert_established(container_name, holder, git_ip, port)
             flagged = [
                 e
                 for e in get_threat_events(container_name, nft=True)
