@@ -56,7 +56,7 @@ func TestAllowlistPrivateWarnings(t *testing.T) {
 		}
 	}
 
-	got := AllowlistPrivateWarnings(cfg())
+	got := allowlistPrivateWarnings(cfg())
 	if len(got) != 5 {
 		t.Fatalf("want 5 warnings, got %d: %q", len(got), got)
 	}
@@ -80,14 +80,14 @@ func TestAllowlistPrivateWarnings(t *testing.T) {
 
 	c := cfg()
 	c.AllowLocalNetworkAccess = &on
-	if got := AllowlistPrivateWarnings(c); len(got) != 0 {
+	if got := allowlistPrivateWarnings(c); len(got) != 0 {
 		t.Errorf("allow_local_network_access: want no warning, got %q", got)
 	}
 	// block_metadata_endpoint keeps link-local blocked under local access,
 	// also in an entry that overlaps a private range too.
 	c.BlockMetadataEndpoint = &on
 	c.AllowedDomains = append(c.AllowedDomains, "160.0.0.0/3")
-	got = AllowlistPrivateWarnings(c)
+	got = allowlistPrivateWarnings(c)
 	if len(got) != 2 {
 		t.Fatalf("allow_local_network_access + block_metadata_endpoint: want 2 link-local warnings, got %q", got)
 	}
@@ -100,22 +100,22 @@ func TestAllowlistPrivateWarnings(t *testing.T) {
 	c = cfg()
 	c.AllowedPorts = []int{443}
 	c.AllowedDomains = []string{"192.168.1.80"}
-	if got := AllowlistPrivateWarnings(c); len(got) != 0 {
+	if got := allowlistPrivateWarnings(c); len(got) != 0 {
 		t.Errorf("entry on allowed_ports opened by [[network.hosts]]: want no warning, got %q", got)
 	}
 	c.Hosts = []config.HostEntry{{IP: "192.168.1.80", Hostnames: []string{"one"}}}
-	if got := AllowlistPrivateWarnings(c); len(got) != 0 {
+	if got := allowlistPrivateWarnings(c); len(got) != 0 {
 		t.Errorf("both on allowed_ports: want no warning, got %q", got)
 	}
 
 	c = cfg()
 	c.Mode = config.NetworkModeRestricted
-	if got := AllowlistPrivateWarnings(c); len(got) != 0 {
+	if got := allowlistPrivateWarnings(c); len(got) != 0 {
 		t.Errorf("restricted mode: want no warning, got %q", got)
 	}
 	c = cfg()
 	c.AllowedDomains = append(c.AllowedDomains, "*.example.com")
-	if got := AllowlistPrivateWarnings(c); len(got) != 0 {
+	if got := allowlistPrivateWarnings(c); len(got) != 0 {
 		t.Errorf("invalid allowed_domains: want no warning, got %q", got)
 	}
 }

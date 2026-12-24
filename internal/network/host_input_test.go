@@ -2,6 +2,7 @@ package network
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,7 +86,7 @@ func TestAllowlistHostAccepts(t *testing.T) {
 		{CIDR: "1.2.3.4", Ports: []portRange{{Lo: 443, Hi: 443}}},      // not a host address
 		{CIDR: "192.168.1.0/24", Ports: []portRange{{Lo: 22, Hi: 22}}}, // a range is not a host address
 	}
-	got := allowlistHostAccepts(tuples, []portRange{{Lo: 443, Hi: 443}}, host)
+	got, closed := allowlistHostAccepts(tuples, []portRange{{Lo: 443, Hi: 443}}, host)
 	want := []hostPortAccept{
 		{IP: "10.0.0.1", Ports: []portRange{{Lo: 8080, Hi: 8080}}},
 		{IP: "192.168.1.5", Ports: []portRange{{Lo: 443, Hi: 443}}},
@@ -93,8 +94,68 @@ func TestAllowlistHostAccepts(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v want %+v", got, want)
 	}
-	if got := allowlistHostAccepts(tuples[1:2], nil, host); len(got) != 0 {
-		t.Errorf("an entry without ports opens nothing on the host, got %+v", got)
+	if len(closed) != 0 {
+		t.Errorf("every entry has ports, got closed %q", closed)
+	}
+	got, closed = allowlistHostAccepts(tuples[1:], nil, host)
+	if len(got) != 0 || !reflect.DeepEqual(closed, []string{"192.168.1.5"}) {
+		t.Errorf("an entry without ports opens nothing on the host, got %+v, closed %q", got, closed)
+	}
+}
+
+// EntryWarnings names each entry that is a host address and opens no port on
+// it, once, and stays silent when the host is open or the entry has ports.
+func TestEntryWarnings_ClosedHostAddress(t *testing.T) {
+	const pub, priv = "203.0.113.9", "192.168.77.1"
+	stubHostAddrs(t, pub, priv)
+	domainWarning := func(ip string) string {
+		return "Warning: allowed_domains entry " + ip + " is an address of this host and opens no port on it; " +
+			"give it ports other than 53 and 853 (or set network.allowed_ports), or set network.allow_host_access = true"
+	}
+	hostsWarning := func(ip, ports string) string {
+		return "Warning: [[network.hosts]] entry " + ip + " is an address of this host and opens no port on it; " +
+			"give it " + ports + " (or set network.allowed_ports), or set network.allow_host_access = true"
+	}
+	on := true
+	hosts := func(ip string, ports ...int) []config.HostEntry {
+		return []config.HostEntry{{IP: ip, Hostnames: []string{"a"}, Ports: ports}, {IP: ip, Hostnames: []string{"b"}, Ports: ports}}
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  config.NetworkConfig
+		want []string
+	}{
+		{"restricted, hosts entry", config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts(priv)}, []string{hostsWarning(priv, "ports")}},
+		{"restricted, hosts entry with ports", config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts(priv, 53)}, nil},
+		{"restricted, allowed_ports", config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts(priv), AllowedPorts: []int{443}}, nil},
+		{"restricted, not a host address", config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts("192.168.77.2")}, nil},
+		{"restricted ignores allowed_domains", config.NetworkConfig{Mode: config.NetworkModeRestricted, AllowedDomains: []string{priv}}, nil},
+		{"restricted, allow_host_access", config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts(priv), AllowHostAccess: &on}, nil},
+		{
+			"allowlist, both settings",
+			config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv, pub + ":53", pub + ":853", "1.2.3.4"}, Hosts: hosts(pub)},
+			[]string{domainWarning(priv), domainWarning(pub), hostsWarning(pub, "ports other than 53 and 853")},
+		},
+		{"allowlist, entries with ports", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv + ":8080"}, Hosts: hosts(pub, 8080)}, nil},
+		{"allowlist, allowed_ports", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv}, AllowedPorts: []int{443}}, nil},
+		{"allowlist, allow_host_access", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv}, AllowHostAccess: &on}, nil},
+		{"allowlist, invalid allowed_domains", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv, "*.example.com"}}, nil},
+		{"open", config.NetworkConfig{Mode: config.NetworkModeOpen, Hosts: hosts(priv)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EntryWarnings(&tc.cfg); !slices.Equal(got, tc.want) {
+				t.Errorf("got  %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The private-range warnings come through EntryWarnings too.
+func TestEntryWarnings_PrivateEntry(t *testing.T) {
+	stubHostAddrs(t)
+	got := EntryWarnings(&config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{"192.168.1.50"}})
+	if len(got) != 1 || !strings.Contains(got[0], "entry 192.168.1.50 is in a private range") {
+		t.Errorf("got %q", got)
 	}
 }
 
