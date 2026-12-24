@@ -14,9 +14,7 @@ import (
 // from SIGTERM before the in-container wrapper SIGKILLs the whole group.
 // The escalation runs in the container, not in timeout(1) -k: the coi image
 // ships uutils timeout, whose -k SIGKILLs only its direct child and would
-// leave a tree that ignores SIGTERM running. The local incus client must
-// outlive the escalation: killing the client first makes incusd SIGKILL only
-// the wrapper and orphan the command's tree.
+// leave a tree that ignores SIGTERM running.
 const execTimeoutKillGrace = 5 * time.Second
 
 // execClientKillMargin is the extra time the local incus client gets past
@@ -33,26 +31,30 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 }
 
 // execTimeoutScript is the sh -c body timeoutWords runs the command under.
-// It keeps the command as its child so it can escalate the kill: on the group
-// SIGTERM it reads its own process group from /proc and, when that group is
-// worth killing (pgid > 1), starts a detached timer (setsid, so the group
-// SIGTERM cannot touch it; stdio closed, so it holds none of the command's
-// descriptors; the pgid baked in as $1, so an orphan can only kill that
-// group) that SIGKILLs the whole group execTimeoutKillGrace later. The timer
-// is then stopped by pid: the pid exists before setsid runs, so the stop
-// cannot lose a race with setsid. A background job loses stdin, so the
-// wrapper parks stdin on fd 3, hands it to the command, and closes it there.
-// The waits carry 2>/dev/null so the shell's "Terminated" job report never
-// lands in the command's captured stderr. The escaped $ words expand when
-// the trap fires, not when it is set.
-var execTimeoutScript = `exec 3<&0; "$@" <&3 3<&- & c=$!; trap "t=; read -r _ _ _ _ pg _ < /proc/$$/stat; if [ \"\$pg\" ] && [ \$pg -gt 1 ] 2>/dev/null; then setsid sh -c 'sleep ` +
-	timeoutSeconds(execTimeoutKillGrace) +
-	`; /bin/kill -KILL -\$1 # coi-exec-timeout-timer' _ \$pg </dev/null >/dev/null 2>&1 & t=\$!; fi; wait \$c 2>/dev/null; rc=\$?; [ -n \"\$t\" ] && kill -KILL \$t 2>/dev/null; exit \$rc" TERM; wait $c 2>/dev/null; exit $?`
+// On the group SIGTERM the wrapper outlives the signal and watches its own
+// process group, not only the command: a child that ignores SIGTERM must not
+// survive a parent that obeys it. It exits as soon as the group is empty but
+// for itself and timeout(1), and SIGKILLs the group once the grace sleep has
+// ended. A background job loses stdin, so the wrapper parks stdin on fd 3 and
+// hands it to the command. The waits and the trap send stderr to /dev/null,
+// or the shell's "Terminated" job report lands in the command's captured
+// stderr.
+var execTimeoutScript = `stop() { ` +
+	`trap "" TERM; read -r _ _ _ _ pg _ </proc/$$/stat; [ "$pg" -gt 1 ] || exit; ` +
+	`sleep ` + timeoutSeconds(execTimeoutKillGrace) + ` & grace=$!; ` +
+	`while :; do left=; waiting=; ` +
+	`for p in $(pgrep -g "$pg" -r D,R,S,T); do ` +
+	`case $p in $$|$PPID) ;; $grace) waiting=1 ;; *) left=1 ;; esac; done; ` +
+	`[ "$left" ] || break; ` +
+	`[ "$waiting" ] || kill -s KILL -- "-$pg"; ` +
+	`sleep 0.1; done; ` +
+	`kill -s KILL "$grace"; wait "$c"; exit; }; ` +
+	`trap "stop 2>/dev/null" TERM; ` +
+	`exec 3<&0; "$@" <&3 3<&- & c=$!; wait "$c" 2>/dev/null; exit $?`
 
 // timeoutWords returns the in-container argv that bounds a command by d:
 // timeout(1) SIGTERMs the command's process group at d, and execTimeoutScript
-// escalates to a whole-group SIGKILL execTimeoutKillGrace later while the tree
-// is still alive, so the whole tree dies even if the coi client is gone.
+// SIGKILLs what is left of the group execTimeoutKillGrace later.
 func timeoutWords(d time.Duration) []string {
 	return []string{"timeout", timeoutSeconds(d), "sh", "-c", execTimeoutScript, "sh"}
 }

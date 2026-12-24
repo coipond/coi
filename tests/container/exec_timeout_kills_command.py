@@ -6,8 +6,8 @@ Tests that:
 2. Run a command that sleeps far past the [exec] timeout
 3. Verify coi exits 124 and names the [exec] timeout
 4. Verify the command's processes are gone from the container
-5. Repeat with a tree that ignores SIGTERM: the in-container escalation
-   SIGKILLs the whole group, so even that tree dies
+5. Repeat with a child that ignores SIGTERM under a command that obeys it:
+   the in-container escalation SIGKILLs the whole group, so the child dies too
 """
 
 import re
@@ -49,8 +49,8 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
     2. Run `sleep 301 & sleep 302` under [exec] timeout = "2s"
     3. Verify coi exits 124 and says the [exec] timeout stopped it
     4. Poll until pgrep finds no sleep of that command left in the container
-    5. Run a tree that traps and ignores TERM, and verify the same: the
-       escalation SIGKILLs the group a grace period after the timeout
+    5. Run a command that obeys TERM with a child that ignores it, and verify
+       the same: the escalation SIGKILLs the group a grace period later
     6. Cleanup
     """
     container_name = calculate_container_name(workspace_dir, 1)
@@ -105,11 +105,10 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
     # needs sleep 301 or sleep 302, the probe carries the bracketed form.
     wait_no_sleeps_left(coi_binary, container_name, "sleep 30[12]", "probe_rc")
 
-    # === Phase 4: a tree that ignores SIGTERM dies to the escalation ===
+    # === Phase 4: a child that ignores SIGTERM dies to the escalation ===
 
-    # trap "" TERM is inherited by the sleeps, so the group SIGTERM at the
-    # deadline changes nothing: only the wrapper's whole-group SIGKILL a
-    # grace period later removes the tree. coi still returns 124.
+    # The command itself dies at the deadline: the wrapper must still wait for
+    # the child and SIGKILL the group a grace period later.
     result = subprocess.run(
         [
             coi_binary,
@@ -119,7 +118,7 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
             "--",
             "sh",
             "-c",
-            'trap "" TERM; sleep 311 & sleep 312',
+            '(trap "" TERM; exec sleep 311) & exec sleep 312',
         ],
         capture_output=True,
         text=True,
@@ -128,10 +127,10 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
     )
 
     assert result.returncode == 124, (
-        f"the TERM-ignoring exec should exit 124, got {result.returncode}. stderr: {result.stderr}"
+        f"the exec with a TERM-ignoring child should exit 124, got {result.returncode}. stderr: {result.stderr}"
     )
 
-    # === Phase 5: the ignoring tree is gone too ===
+    # === Phase 5: the ignoring child is gone too ===
 
     wait_no_sleeps_left(coi_binary, container_name, "sleep 31[12]", "probe2_rc")
 

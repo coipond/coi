@@ -113,8 +113,6 @@ func TestExecArgs_InteractiveIgnoresTimeout(t *testing.T) {
 	}
 }
 
-// timeoutWords fire through the execTimeoutContext seam, not the wall clock:
-// the fake signals readiness and the test cancels the context itself.
 // fireExecTimeoutOnReady swaps execTimeoutContext for one cancelled once the
 // fake has written its ready file, and returns the fake's TERM report path.
 func fireExecTimeoutOnReady(t *testing.T, dir string) string {
@@ -164,7 +162,7 @@ func TestExecArgsCaptureResult_Timeout(t *testing.T) {
 		t.Errorf("the incus client got %v, want SIGTERM (TERM report: %q)", err, term)
 	}
 	calls := incusCalls(t, log)
-	if len(calls) != 1 || !strings.Contains(calls[0], "-- timeout 30s sh -c exec 3<&0") ||
+	if len(calls) != 1 || !strings.Contains(calls[0], "-- timeout 30s sh -c stop() {") ||
 		!strings.Contains(calls[0], "sleep 5s") ||
 		!strings.HasSuffix(calls[0], "exit $? sh sh -c x") {
 		t.Errorf("incus calls = %q, want the timeout words before the command", calls)
@@ -196,8 +194,8 @@ func TestExecArgs_Timeout(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		{"no env", nil, "-- timeout 30s sh -c exec 3<&0"},
-		{"env", map[string]string{"A": "b"}, `exec "$@" sh timeout 30s sh -c exec 3<&0`},
+		{"no env", nil, "-- timeout 30s sh -c stop() {"},
+		{"env", map[string]string{"A": "b"}, `exec "$@" sh timeout 30s sh -c stop() {`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -224,77 +222,98 @@ func TestExecArgs_Timeout(t *testing.T) {
 	}
 }
 
-// execTimeoutScript runs for real on the test host: timeout(1), setsid,
-// /bin/kill and a dash-like sh are the same programs the coi image ships.
-// The fake incus never runs the guest argv, so nothing else executes the
-// script's escalation or its timer cleanup.
+// runExecTimeoutScript runs command under the real timeout words on the test
+// host and returns its stdout, stderr, exit code and run time.
+func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (string, string, int, time.Duration) {
+	t.Helper()
+	argv := append(timeoutWords(d), command...)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin = strings.NewReader("from stdin")
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	err := cmd.Run()
+	elapsed := time.Since(start)
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatalf("run %q: %v", command, err)
+	}
+	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), elapsed
+}
+
+// The fake incus never runs the guest argv, so only this test executes
+// execTimeoutScript.
 func TestExecTimeoutScript_Host(t *testing.T) {
-	for _, bin := range []string{"timeout", "setsid", "/bin/kill", "pgrep"} {
+	for _, bin := range []string{"timeout", "pgrep"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("no %s on this host", bin)
 		}
 	}
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no /proc on this host")
+	}
 
-	t.Run("obedient command returns at the deadline", func(t *testing.T) {
-		start := time.Now()
-		cmd := exec.Command("timeout", "1s", "sh", "-c", execTimeoutScript, "sh", "sleep", "30")
-		out, err := cmd.CombinedOutput()
-		elapsed := time.Since(start)
-
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) || ee.ExitCode() != 124 {
-			t.Fatalf("err = %v, want exit 124", err)
-		}
-		if elapsed > 3*time.Second {
-			t.Errorf("the run took %v, want about the 1s deadline: a timer that "+
-				"outlives the wrapper holds the output open", elapsed)
-		}
-		if strings.Contains(string(out), "Terminated") {
-			t.Errorf("the capture carries the shell's job report: %q", out)
-		}
-		time.Sleep(200 * time.Millisecond)
-		left, _ := exec.Command("pgrep", "-f", "coi-exec-timeout-timer").Output()
-		if pids := strings.TrimSpace(string(left)); pids != "" {
-			t.Errorf("the escalation timer outlived the wrapper: pids %s", pids)
-		}
-	})
-
-	t.Run("the command inherits only the three std streams", func(t *testing.T) {
-		cmd := exec.Command("timeout", "5s", "sh", "-c", execTimeoutScript,
-			"sh", "sh", "-c", "ls /proc/self/fd | wc -l")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("err = %v, want the listing to succeed", err)
-		}
-		// 0, 1, 2 and ls's own directory fd: the parked stdin fd 3 must
-		// not reach the command.
-		if strings.TrimSpace(string(out)) != "4" {
-			t.Errorf("the command sees %q fds, want 4 (the three std streams and ls's own dirfd)",
-				strings.TrimSpace(string(out)))
-		}
-	})
-
-	t.Run("TERM-ignoring tree dies at deadline plus grace", func(t *testing.T) {
-		start := time.Now()
-		cmd := exec.Command("timeout", "1s", "sh", "-c", execTimeoutScript,
-			"sh", "sh", "-c", `trap "" TERM; sleep 91`)
-		_, err := cmd.CombinedOutput()
-		elapsed := time.Since(start)
-
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) {
-			t.Fatalf("err = %v, want a signal exit", err)
-		}
-		if code := ee.ExitCode(); code != 124 && code != 137 && code != -1 {
-			t.Errorf("exit code = %d, want 124, 137, or a signal (the timer kills timeout's group)", code)
-		}
-		if elapsed < 5500*time.Millisecond || elapsed > 9*time.Second {
-			t.Errorf("the run took %v, want the 1s deadline plus the 5s kill grace", elapsed)
-		}
-		time.Sleep(200 * time.Millisecond)
-		left, _ := exec.Command("pgrep", "-f", "sleep 9[1]").Output()
-		if pids := strings.TrimSpace(string(left)); pids != "" {
-			t.Errorf("the TERM-ignoring tree survived the escalation: pids %s", pids)
-		}
-	})
+	const deadline = time.Second
+	tests := []struct {
+		name       string
+		timeout    time.Duration
+		command    string
+		wantCode   int
+		wantStdout string
+		// The run lasts from min to max.
+		min, max time.Duration
+		// left matches the command's processes, none of which may survive.
+		left string
+	}{
+		{
+			name: "early exit keeps status, stdin and the three std fds", timeout: 30 * time.Second,
+			command: "cat; ls /proc/self/fd | wc -l; exit 7", wantCode: 7, wantStdout: "from stdin4\n",
+			max: 10 * time.Second,
+		},
+		{
+			name: "obedient command returns at the deadline", timeout: deadline,
+			command: "exec sleep 9101", wantCode: 124, min: deadline, max: deadline + 3*time.Second,
+			left: "^sleep 9101$",
+		},
+		{
+			name: "child cleaning up on SIGTERM is not cut short", timeout: deadline,
+			command:  `(trap "sleep 1; echo cleaned; exit" TERM; sleep 9102 & wait) & exec sleep 9102`,
+			wantCode: 124, wantStdout: "cleaned\n", min: deadline + time.Second, max: deadline + 4*time.Second,
+			left: "^sleep 9102$",
+		},
+		{
+			name: "SIGTERM-ignoring tree dies after the grace", timeout: deadline,
+			command: `trap "" TERM; sleep 9103 & sleep 9103`, wantCode: -1,
+			min: deadline + execTimeoutKillGrace, max: deadline + execTimeoutKillGrace + 4*time.Second,
+			left: "^sleep 9103$",
+		},
+		{
+			name: "SIGTERM-ignoring child of an obedient command dies after the grace", timeout: deadline,
+			command: `(trap "" TERM; exec sleep 9104) & exec sleep 9104`, wantCode: -1,
+			min: deadline + execTimeoutKillGrace, max: deadline + execTimeoutKillGrace + 4*time.Second,
+			left: "^sleep 9104$",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, code, elapsed := runExecTimeoutScript(t, tt.timeout, "sh", "-c", tt.command)
+			if code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+			}
+			if stdout != tt.wantStdout || stderr != "" {
+				t.Errorf("stdout = %q, stderr = %q, want %q and no stderr", stdout, stderr, tt.wantStdout)
+			}
+			if elapsed < tt.min || elapsed > tt.max {
+				t.Errorf("the run took %v, want %v to %v", elapsed, tt.min, tt.max)
+			}
+			if tt.left == "" {
+				return
+			}
+			if pids, _ := exec.Command("pgrep", "-f", tt.left).Output(); len(pids) > 0 {
+				t.Errorf("processes survived the timeout: %s", strings.Fields(string(pids)))
+				_ = exec.Command("pkill", "-KILL", "-f", tt.left).Run()
+			}
+		})
+	}
 }
