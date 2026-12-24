@@ -15,7 +15,12 @@ Tests that:
 import subprocess
 import time
 
-from support.helpers import exec_in, extract_container_name, write_trusted_coi_config
+from support.helpers import (
+    exec_in,
+    extract_container_name,
+    getent_hosts,
+    write_trusted_coi_config,
+)
 
 
 def test_allowlist_resolver_stopped(coi_binary, workspace_dir, cleanup_containers):
@@ -40,7 +45,7 @@ def test_allowlist_resolver_stopped(coi_binary, workspace_dir, cleanup_container
     )
 
     start = time.monotonic()
-    rc, lookup = exec_in(coi_binary, container_name, "getent hosts example.org", timeout=15)
+    status, lookup = getent_hosts(coi_binary, container_name, "example.org", timeout=15)
     elapsed = time.monotonic() - start
-    assert rc != 0, f"example.org is not allowlisted: {lookup}"
+    assert status == 2, f"example.org must not resolve in allowlist mode. Got:\n{lookup}"
     assert elapsed < 5, f"a blocked lookup must fail at once, took {elapsed:.1f}s"

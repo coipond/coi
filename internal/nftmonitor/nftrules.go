@@ -26,6 +26,23 @@ func NewRuleManager(cfg *Config) *RuleManager {
 	}
 }
 
+// Bracketed log-prefix tokens of the LOG rules AddRules installs: the kernel
+// logs each matched packet as NFT_COI[<ip>], NFT_DNS[<ip>] or
+// NFT_SUSPICIOUS[<ip>]. The log readers of this package and
+// internal/cleanup match rules on these exact tokens.
+const (
+	logPrefixCOI        = "NFT_COI"
+	logPrefixDNS        = "NFT_DNS"
+	logPrefixSuspicious = "NFT_SUSPICIOUS"
+)
+
+// LogPrefixes are the bracketed log-prefix tokens of the nft LOG rules.
+var LogPrefixes = []string{
+	logPrefixCOI + "[",
+	logPrefixDNS + "[",
+	logPrefixSuspicious + "[",
+}
+
 // monitorRulesPresentForIP reports whether any NFT_COI/NFT_DNS/NFT_SUSPICIOUS
 // LOG rule for exactly this IP already exists in the given `nft list chain`
 // output text. It matches the same bracketed tokens RemoveRules deletes on
@@ -35,7 +52,7 @@ func monitorRulesPresentForIP(chainText, ip string) bool {
 	if ip == "" {
 		return false
 	}
-	for _, prefix := range []string{"NFT_COI", "NFT_DNS", "NFT_SUSPICIOUS"} {
+	for _, prefix := range []string{logPrefixCOI, logPrefixDNS, logPrefixSuspicious} {
 		if strings.Contains(chainText, fmt.Sprintf("%s[%s]", prefix, ip)) {
 			return true
 		}

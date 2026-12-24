@@ -3,9 +3,19 @@ package nftmonitor
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// LogPrefixes is the contract between the LOG rules AddRules installs and
+// the readers of the nft log: both match rules on exactly these tokens.
+func TestLogPrefixes(t *testing.T) {
+	want := []string{"NFT_COI[", "NFT_DNS[", "NFT_SUSPICIOUS["}
+	if !slices.Equal(LogPrefixes, want) {
+		t.Errorf("LogPrefixes = %v, want %v", LogPrefixes, want)
+	}
+}
 
 // The suspicious-traffic LOG rule covers every private range the firewall
 // blocks, including the RFC 6598 shared address space (Tailscale peers).

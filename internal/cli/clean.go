@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -354,8 +355,16 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 		}
 	}
 
+	listedUUID := make(map[string]string, len(containers))
+	for _, c := range containers {
+		listedUUID[c.Name] = c.UUID
+	}
 	cleaned := 0
 	for _, name := range stoppedContainers {
+		release, ok := lockStillStopped(name, listedUUID[name])
+		if !ok {
+			continue
+		}
 		fmt.Printf("Deleting container %s...\n", name)
 		// Reclaim host-side firewall artefacts before deleting (#696 item 4):
 		// the default reap path used to delete with zero nft cleanup. These
@@ -372,9 +381,51 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 		} else {
 			cleaned++
 		}
+		release()
 	}
 
 	return cleaned, false, nil
+}
+
+// lockStillStopped makes the delete of a container listed as stopped safe
+// against what happened since the listing (the confirmation prompt can take
+// any time): it takes the container's launch and cleanup locks, so no coi
+// launch can start or recreate it and no session Cleanup is saving it, then
+// asks Incus again. It reports false, after saying why, when a lock is busy,
+// the container is gone or no longer stopped, or it is another instance than
+// the one listed (its UUID changed). On true the caller deletes, then calls
+// release.
+func lockStillStopped(name, listedUUID string) (release func(), ok bool) {
+	release, err := session.TryLockForDelete(name)
+	if err != nil {
+		if errors.Is(err, flock.ErrBusy) {
+			fmt.Printf("Skipping %s: a coi launch or cleanup of it is in progress\n", name)
+		} else {
+			fmt.Fprintf(os.Stderr, "Warning: Skipping %s: could not lock it for deletion: %v\n", name, err)
+		}
+		return nil, false
+	}
+	statuses, err := container.ListContainerStatusesKey("^"+regexp.QuoteMeta(name)+"$", uuidConfigKey)
+	var now *container.ContainerStatus
+	for i := range statuses {
+		if statuses[i].Name == name {
+			now = &statuses[i]
+		}
+	}
+	switch {
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "Warning: Skipping %s: could not check it again before deleting: %v\n", name, err)
+	case now == nil:
+		fmt.Printf("Skipping %s: it no longer exists\n", name)
+	case !container.StatusIsStopped(now.Status):
+		fmt.Printf("Skipping %s: it is %s now\n", name, now.Status)
+	case listedUUID != "" && now.KeyValue != listedUUID:
+		fmt.Printf("Skipping %s: it was recreated since it was listed\n", name)
+	default:
+		return release, true
+	}
+	release()
+	return nil, false
 }
 
 // stoppedContainerNames returns the stopped containers whose LastUsed is more

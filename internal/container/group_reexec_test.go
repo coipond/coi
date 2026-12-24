@@ -1,13 +1,55 @@
 package container
 
 import (
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	rundbg "runtime/debug"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	// Linked as in coi, where its init loads time.Local before callerenv's
+	// init runs; without it the TZ case below would pass in-process.
+	_ "github.com/BurntSushi/toml"
+
+	"github.com/coipond/coi/internal/callerenv"
+	"github.com/coipond/coi/internal/timing"
 )
 
-// When the guard env var is set (we've already re-executed), MaybeReexec must
-// short-circuit immediately and never probe or exec — the loop backstop.
+// captureStderr returns everything fn wrote to stderr.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = w
+	fn()
+	os.Stderr = stderr
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	return string(out)
+}
+
+// When the guard env var is set (we've already re-executed) and no env file is
+// named, MaybeReexec must short-circuit immediately and never probe or exec —
+// the loop backstop.
 func TestMaybeReexec_GuardShortCircuits(t *testing.T) {
-	t.Setenv(incusGroupReexecGuard, "1")
+	t.Setenv(callerenv.ReexecGuard, "1")
+	t.Setenv(callerenv.ReexecEnvFile, "")
+	// An incus that answers "not reachable" passes the first gate; whether
+	// the incus-admin gates pass depends on the host.
+	fakeBin := t.TempDir()
+	fakeIncus := filepath.Join(fakeBin, "incus")
+	if err := os.WriteFile(fakeIncus, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	probed, execed := false, false
 	origProbe, origExec := reexecProbe, reexecExec
@@ -27,16 +69,18 @@ func TestMaybeReexec_GuardShortCircuits(t *testing.T) {
 
 // The re-exec command line must be exactly:
 //
-//	sudo -n -u <user> env COI_INCUS_GROUP_REEXEC=1 <exe> <original args...>
+//	sudo -n -u <user> env COI_INCUS_GROUP_REEXEC=1
+//	  COI_INCUS_GROUP_REEXEC_ENV=<file> <exe> <original args...>
 //
-// -n (no prompt), same-user (initgroups activates the group), guard set to
-// prevent recursion, and the user's original args preserved verbatim.
+// -n (no prompt), same-user (initgroups activates the group), the guard set to
+// prevent recursion, the env file named by path only (no environment value
+// goes on argv), and the user's original args preserved verbatim.
 func TestBuildReexecArgv(t *testing.T) {
 	got := buildReexecArgv("/usr/bin/sudo", "ubuntu", "/usr/local/bin/coi",
-		[]string{"HTTPS_PROXY=http://p:8080", "COI_X=1"}, []string{"build", "--slot", "2"})
+		"/tmp/coi-reexec-env-x1", []string{"build", "--slot", "2"})
 	want := []string{
 		"/usr/bin/sudo", "-n", "-u", "ubuntu",
-		"env", "HTTPS_PROXY=http://p:8080", "COI_X=1", "COI_INCUS_GROUP_REEXEC=1",
+		"env", "COI_INCUS_GROUP_REEXEC=1", "COI_INCUS_GROUP_REEXEC_ENV=/tmp/coi-reexec-env-x1",
 		"/usr/local/bin/coi", "build", "--slot", "2",
 	}
 	if len(got) != len(want) {
@@ -47,26 +91,32 @@ func TestBuildReexecArgv(t *testing.T) {
 			t.Errorf("argv[%d]: got %q, want %q", i, got[i], want[i])
 		}
 	}
-	// The forwarded environment must come BEFORE the guard, and the guard BEFORE
-	// the exe — otherwise env would treat the exe as an assignment or vice versa.
-	guardIdx, exeIdx := -1, -1
+	// The guard and the env-file path must come before the exe — env treats the
+	// first non-assignment word as the command — and the path immediately
+	// precede it.
+	guardIdx, envIdx, exeIdx := -1, -1, -1
 	for i, a := range got {
-		if a == incusGroupReexecGuard+"=1" {
+		switch a {
+		case callerenv.ReexecGuard + "=1":
 			guardIdx = i
-		}
-		if a == "/usr/local/bin/coi" {
+		case callerenv.ReexecEnvFile + "=/tmp/coi-reexec-env-x1":
+			envIdx = i
+		case "/usr/local/bin/coi":
 			exeIdx = i
 		}
 	}
-	if guardIdx <= 0 || exeIdx != guardIdx+1 {
-		t.Errorf("guard must immediately precede the exe; guardIdx=%d exeIdx=%d argv=%v", guardIdx, exeIdx, got)
+	if guardIdx <= 0 || envIdx <= 0 || exeIdx != envIdx+1 {
+		t.Errorf("guard and env path must precede the exe, path immediately before it; guardIdx=%d envIdx=%d exeIdx=%d argv=%v", guardIdx, envIdx, exeIdx, got)
 	}
 }
 
-// With no forwarded env and no args (bare `coi`), argv is just the preamble.
+// With no args (bare `coi`), argv is just the preamble.
 func TestBuildReexecArgv_NoEnvNoArgs(t *testing.T) {
-	got := buildReexecArgv("/usr/bin/sudo", "me", "/opt/coi", nil, nil)
-	want := []string{"/usr/bin/sudo", "-n", "-u", "me", "env", "COI_INCUS_GROUP_REEXEC=1", "/opt/coi"}
+	got := buildReexecArgv("/usr/bin/sudo", "me", "/opt/coi", "/tmp/e", nil)
+	want := []string{
+		"/usr/bin/sudo", "-n", "-u", "me", "env",
+		"COI_INCUS_GROUP_REEXEC=1", "COI_INCUS_GROUP_REEXEC_ENV=/tmp/e", "/opt/coi",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -82,7 +132,7 @@ func TestBuildReexecArgv_NoEnvNoArgs(t *testing.T) {
 // must never re-exec. This guards the "never make things worse" contract.
 func TestMaybeReexec_NoIncusOrGroup_DoesNotExec(t *testing.T) {
 	// Ensure the guard is not set so we exercise the real gates.
-	t.Setenv(incusGroupReexecGuard, "")
+	t.Setenv(callerenv.ReexecGuard, "")
 
 	execed := false
 	origProbe, origExec := reexecProbe, reexecExec
@@ -96,5 +146,312 @@ func TestMaybeReexec_NoIncusOrGroup_DoesNotExec(t *testing.T) {
 
 	if execed {
 		t.Error("no active incus-admin membership (or no incus/sudo): must not re-exec")
+	}
+}
+
+// The environment reaches the re-exec through a 0600 file named on argv by
+// path: no environment value may appear on any argv word, because sudo stays
+// alive for the whole session and any local user can read its command line.
+func TestReexecUnderIncusGroup_EnvOffArgv(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	environ := []string{"COI_T_SECRET=" + execEnvSecret, "COI_T_PLAIN=1"}
+
+	var gotPath string
+	var gotArgv []string
+	var mode os.FileMode
+	var content []byte
+	origExec := reexecExec
+	reexecExec = func(path string, argv, _ []string) error {
+		gotPath, gotArgv = path, argv
+		for _, e := range environ {
+			for _, part := range strings.Split(e, "\n") {
+				if part != "" {
+					for _, a := range argv {
+						if strings.Contains(a, part) {
+							t.Errorf("environment value on argv: %q", a)
+						}
+					}
+				}
+			}
+		}
+		var envArg string
+		for _, a := range argv {
+			if v, ok := strings.CutPrefix(a, callerenv.ReexecEnvFile+"="); ok {
+				envArg = v
+			}
+		}
+		if envArg == "" {
+			t.Fatal("argv does not name the env file: " + strings.Join(argv, " "))
+		}
+		fi, err := os.Stat(envArg)
+		if err != nil {
+			t.Fatalf("env file missing: %v", err)
+		}
+		mode = fi.Mode()
+		content, err = os.ReadFile(envArg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	t.Cleanup(func() { reexecExec = origExec })
+
+	reexecUnderIncusGroup("/usr/bin/sudo", "ubuntu", "/usr/local/bin/coi", environ, []string{"list"})
+
+	if gotPath != "/usr/bin/sudo" {
+		t.Errorf("exec path: got %q, want sudo", gotPath)
+	}
+	if len(gotArgv) == 0 || gotArgv[len(gotArgv)-1] != "list" {
+		t.Errorf("original args must be preserved verbatim: %v", gotArgv)
+	}
+	if mode.Perm() != 0o600 {
+		t.Errorf("env file mode: got %v, want 0600", mode.Perm())
+	}
+	if want := "COI_T_SECRET=" + execEnvSecret + "\x00"; !strings.Contains(string(content), want) {
+		t.Errorf("env file does not hold the entry %q:\n%q", want, content)
+	}
+}
+
+// When the env file cannot be written — neither the temp dir nor the
+// fallback is usable — the re-exec is skipped with a warning naming the
+// cause (never an environment value), and the caller proceeds with its own
+// environment.
+func TestReexecUnderIncusGroup_WriteFailureWarns(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir()+"/missing")
+	origFallback := reexecEnvFallbackDir
+	reexecEnvFallbackDir = t.TempDir() + "/missing-fallback"
+	t.Cleanup(func() { reexecEnvFallbackDir = origFallback })
+
+	execed := false
+	origExec := reexecExec
+	reexecExec = func(_ string, _ []string, _ []string) error { execed = true; return nil }
+	t.Cleanup(func() { reexecExec = origExec })
+
+	environ := []string{"COI_T_SECRET=" + execEnvSecret}
+	stderr := captureStderr(t, func() {
+		reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", environ, nil)
+	})
+
+	if execed {
+		t.Error("env file could not be written: must not re-exec")
+	}
+	if !strings.Contains(stderr, "Warning:") {
+		t.Errorf("no warning on stderr: %q", stderr)
+	}
+	if !strings.Contains(stderr, "missing-fallback") {
+		t.Errorf("warning must name the cause: %q", stderr)
+	}
+	if strings.Contains(stderr, execEnvSecret) {
+		t.Errorf("warning must not print environment values: %q", stderr)
+	}
+}
+
+// When TMPDIR is not writable, the env file goes to the fallback directory:
+// still 0600 and holding the entries; a failed exec still removes it.
+func TestReexecUnderIncusGroup_BrokenTmpdirFallsBack(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir()+"/missing")
+	var envFile string
+	var mode os.FileMode
+	var content []byte
+	var readErr error
+	origExec := reexecExec
+	reexecExec = func(_ string, argv, _ []string) error {
+		for _, a := range argv {
+			if v, ok := strings.CutPrefix(a, callerenv.ReexecEnvFile+"="); ok {
+				envFile = v
+			}
+		}
+		var fi os.FileInfo
+		if fi, readErr = os.Stat(envFile); readErr == nil {
+			mode = fi.Mode()
+			content, readErr = os.ReadFile(envFile)
+		}
+		return errors.New("exec failed")
+	}
+	t.Cleanup(func() { reexecExec = origExec })
+
+	reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", []string{"COI_T_X=1"}, nil)
+
+	if envFile == "" {
+		t.Fatal("argv does not name the env file")
+	}
+	if readErr != nil {
+		t.Fatalf("env file in the fallback dir: %v", readErr)
+	}
+	if filepath.Dir(envFile) != reexecEnvFallbackDir {
+		t.Errorf("env file not in the fallback dir: %s", envFile)
+	}
+	if mode.Perm() != 0o600 {
+		t.Errorf("env file mode: got %v, want 0600", mode.Perm())
+	}
+	if !strings.Contains(string(content), "COI_T_X=1\x00") {
+		t.Errorf("env file does not hold the entry: %q", content)
+	}
+	if _, err := os.Stat(envFile); !os.IsNotExist(err) {
+		t.Errorf("env file left behind after exec failure: %v", err)
+	}
+}
+
+// When the exec fails, the parent removes the env file: nothing holding the
+// environment is left behind.
+func TestReexecUnderIncusGroup_ExecFailureRemovesFile(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	var envFile string
+	origExec := reexecExec
+	reexecExec = func(_ string, argv, _ []string) error {
+		for _, a := range argv {
+			if v, ok := strings.CutPrefix(a, callerenv.ReexecEnvFile+"="); ok {
+				envFile = v
+			}
+		}
+		return errors.New("exec failed")
+	}
+	t.Cleanup(func() { reexecExec = origExec })
+
+	reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", []string{"A=1"}, nil)
+
+	if envFile == "" {
+		t.Fatal("argv does not name the env file")
+	}
+	if _, err := os.Stat(envFile); !os.IsNotExist(err) {
+		t.Errorf("env file left behind after exec failure: %v", err)
+	}
+}
+
+// reexecHelperMarker marks the helper process of
+// TestRestoreReexecEnv_RealProcess.
+const reexecHelperMarker = "COI_T_REEXEC_HELPER"
+
+// TestRestoreReexecEnv_RealProcess runs the child side of the re-exec in a
+// real process: the helper starts with the guard and an env file, and
+// callerenv's init restores the saved environment. COI_TIMING_DEBUG, read
+// by a later package init, takes effect without another process start; TZ
+// and GOMEMLIMIT, consumed before callerenv's init, take effect only
+// through the final re-exec.
+func TestRestoreReexecEnv_RealProcess(t *testing.T) {
+	const memLimit = 10485760 // 10 MiB, applied only by a fresh process start
+	cases := []struct {
+		name     string
+		saved    []string
+		timing   bool
+		memlimit string
+		tzone    string
+		reexec   bool
+	}{
+		{
+			name:   "init-read variable applies in-process",
+			saved:  []string{"COI_T_PLAIN=x", "COI_TIMING_DEBUG=1"},
+			timing: true,
+		},
+		{
+			name:   "timezone re-execs",
+			saved:  []string{"COI_T_PLAIN=x", "TZ=Asia/Kolkata"},
+			tzone:  "+0530",
+			reexec: true,
+		},
+		{
+			name:     "exec-read variable re-execs",
+			saved:    []string{"COI_T_PLAIN=x", "GOMEMLIMIT=10485760"},
+			memlimit: strconv.Itoa(memLimit),
+			reexec:   true,
+		},
+		{
+			name:  "plain variable applies in-process",
+			saved: []string{"COI_T_PLAIN=x"},
+		},
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			report := filepath.Join(dir, "report")
+			envFile, err := writeReexecEnv(tc.saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(exe, "-test.run=^TestRestoreReexecHelperProcess$", "-test.v")
+			cmd.Env = []string{
+				callerenv.ReexecGuard + "=1",
+				callerenv.ReexecEnvFile + "=" + envFile,
+				reexecHelperMarker + "=1",
+				"COI_T_REPORT=" + report,
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("helper failed: %v\n%s", err, out)
+			}
+			data, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatalf("helper never reported: %v", err)
+			}
+			seen := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				k, v, _ := strings.Cut(line, "=")
+				seen[k] = v
+			}
+			if seen["value"] != "x" {
+				t.Errorf("COI_T_PLAIN: got %q, want x", seen["value"])
+			}
+			if seen["timing"] != strconv.FormatBool(tc.timing) {
+				t.Errorf("timing.Enabled(): got %q, want %v", seen["timing"], tc.timing)
+			}
+			if tc.memlimit != "" && seen["memlimit"] != tc.memlimit {
+				t.Errorf("GOMEMLIMIT: got %q, want %s (only a fresh process start applies it)", seen["memlimit"], tc.memlimit)
+			}
+			if tc.memlimit == "" && seen["memlimit"] == strconv.Itoa(memLimit) {
+				t.Errorf("GOMEMLIMIT must not be applied without a re-exec")
+			}
+			if tc.tzone != "" && seen["tzone"] != tc.tzone {
+				t.Errorf("TZ: got zone offset %q, want %s (the restored zone must be the one resolved)", seen["tzone"], tc.tzone)
+			}
+			if seen["reexeced"] != strconv.FormatBool(tc.reexec) {
+				t.Errorf("final re-exec: got %q, want %v", seen["reexeced"], tc.reexec)
+			}
+			if seen["guard"] != "1" {
+				t.Errorf("guard: got %q, want 1", seen["guard"])
+			}
+			if seen["envpathvar"] != "" {
+				t.Errorf("env-file path variable must be dropped: got %q", seen["envpathvar"])
+			}
+			if _, err := os.Stat(envFile); !os.IsNotExist(err) {
+				t.Errorf("env file left behind: %v", err)
+			}
+		})
+	}
+}
+
+// TestRestoreReexecHelperProcess is the re-executed half of
+// TestRestoreReexecEnv_RealProcess. It runs only when that test starts it
+// (marker set). callerenv's init has already restored the saved
+// environment, through one more exec when a startup variable differed; the
+// helper only reports what the process sees.
+func TestRestoreReexecHelperProcess(t *testing.T) {
+	if os.Getenv(reexecHelperMarker) == "" {
+		t.Skip("re-exec helper — runs only when started by TestRestoreReexecEnv_RealProcess")
+	}
+	reportPath := os.Getenv("COI_T_REPORT")
+	if reportPath == "" {
+		t.Fatal("COI_T_REPORT must be set")
+	}
+	// /proc/self/environ is what the last exec received: it names the env
+	// file unless callerenv re-executed this process.
+	execEnviron, err := os.ReadFile("/proc/self/environ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SetMemoryLimit(-1) reports the live limit without changing it in any
+	// way that matters here: the helper exits right after.
+	report := "timing=" + strconv.FormatBool(timing.Enabled()) +
+		"\ntzone=" + time.Now().Format("-0700") +
+		"\nmemlimit=" + strconv.FormatInt(rundbg.SetMemoryLimit(-1), 10) +
+		"\nreexeced=" + strconv.FormatBool(!strings.Contains(string(execEnviron), callerenv.ReexecEnvFile+"=")) +
+		"\nvalue=" + os.Getenv("COI_T_PLAIN") +
+		"\nguard=" + os.Getenv(callerenv.ReexecGuard) +
+		"\nenvpathvar=" + os.Getenv(callerenv.ReexecEnvFile) + "\n"
+	if err := os.WriteFile(reportPath, []byte(report), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -124,7 +124,6 @@ def wait_for_container_running(name, timeout=60):
     Timeout is 60s (was 30s): on the heavily-parallel monitoring lanes a
     `coi shell` first-boot occasionally needs >30s, which surfaced as an
     intermittent "Container ... did not start" failure that passed on re-run.
-    60s matches the sibling helper in test_log_watcher_inotify.py.
     """
     for _ in range(timeout):
         state = get_container_state(name)
@@ -1065,11 +1064,15 @@ def monitored_shell(test_workspace, coi_binary, slot, config, extra_args=()):
             h.terminate()
         if proc is not None:
             proc.terminate()
-        cleanup_container(container_name, coi_binary)
-        if backup is not None:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
+        try:
+            cleanup_container(container_name, coi_binary)
+        finally:
+            # cleanup_container can raise (the delete times out); the config
+            # must still be restored.
+            if backup is not None:
+                config_path.write_text(backup)
+            elif config_path.exists():
+                config_path.unlink()
 
 
 def is_metadata_threat(event):

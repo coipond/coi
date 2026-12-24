@@ -7,16 +7,14 @@ the gateway must still be flagged, and a name not in /etc/hosts must fail at
 once."""
 
 import time
-from pathlib import Path
 
 from support.helpers import exec_in
 from support.monitoring import (
-    cleanup_container,
     get_container_state,
     get_threat_events,
     hold_script,
+    monitored_shell,
     poll_network_threats,
-    start_shell,
 )
 
 SLOT = 72
@@ -67,12 +65,7 @@ time.sleep(60)
 
 
 def test_allowlist_local_sockets_not_flagged(test_workspace, coi_binary):
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "allowlist"
 allowed_domains = ["1.1.1.1/32"]
@@ -85,10 +78,10 @@ poll_interval_sec = 1
 file_read_threshold_mb = 500
 file_read_rate_mb_per_sec = 1000
 """
-    )
-    container_name, proc = start_shell(test_workspace, coi_binary, SLOT)
-    holders = []
-    try:
+    with monitored_shell(test_workspace, coi_binary, SLOT, config) as (
+        container_name,
+        holders,
+    ):
         _, nss = exec_in(coi_binary, container_name, "grep '^hosts:' /etc/nsswitch.conf")
         assert nss.split()[1:3] == ["files", "[!SUCCESS=return]"], (
             f"allowlist mode must look names up in /etc/hosts only: {nss}"
@@ -112,12 +105,3 @@ file_read_rate_mb_per_sec = 1000
         holders.append(hold_script(container_name, HOLD_GATEWAY_OTHER_PORT))
         threats = poll_network_threats(container_name, match=":5353")
         assert threats, "a socket to another port on the gateway must still be flagged"
-    finally:
-        for h in holders:
-            h.terminate()
-        proc.terminate()
-        cleanup_container(container_name, coi_binary)
-        if backup is not None:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
