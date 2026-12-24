@@ -21,6 +21,7 @@ from support.helpers import (
     wait_for_container_ready,
     wait_for_incus_status,
     wait_for_prompt,
+    write_trusted_coi_config,
 )
 
 
@@ -40,13 +41,19 @@ persistent = true
 
 [limits.runtime]
 max_duration = "40s"
-restart_on_max_duration = true
 """
     )
+    # A project config cannot switch restart_on_max_duration on: it would
+    # restart the session past the session limit. Trusted scope only.
+    env = write_trusted_coi_config("[limits.runtime]\nrestart_on_max_duration = true\n")
     container_name = calculate_container_name(workspace_dir, 1)
 
     child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=240
+        coi_binary,
+        ["shell"],
+        cwd=workspace_dir,
+        env={**env, "COI_USE_DUMMY": "1"},
+        timeout=240,
     )
     try:
         wait_for_container_ready(child, timeout=90)
