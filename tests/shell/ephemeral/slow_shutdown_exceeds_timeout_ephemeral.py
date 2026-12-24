@@ -17,12 +17,10 @@ transient unit holds the guest in "stopping" for ~30s.
 import time
 from pathlib import Path
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
     get_container_list,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -100,21 +98,7 @@ def test_slow_shutdown_exceeding_timeout_is_forced(coi_binary, cleanup_container
     # session otherwise survives deep into the shutdown and cleanup would
     # find the container already stopped — no in-flight window to test.
     time.sleep(1)
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=90)
-    except TIMEOUT:
-        pass
-
-    output = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output = leave_session(child, "exit", timeout=90)
 
     deleted = wait_for_specific_container_deletion(container_name, timeout=90)
 

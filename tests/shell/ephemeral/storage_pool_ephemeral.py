@@ -18,13 +18,13 @@ import subprocess
 import time
 
 import pytest
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
     create_storage_pool,
     delete_storage_pool,
     is_incus_permission_error,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
 )
@@ -84,17 +84,7 @@ def test_shell_honors_storage_pool_ephemeral(coi_binary, cleanup_containers, wor
         )
     finally:
         if child is not None:
-            try:
-                child.send("exit")
-                time.sleep(0.3)
-                child.send("\x0d")
-                child.expect(EOF, timeout=30)
-            except (TIMEOUT, Exception):
-                pass
-            try:
-                child.close(force=True)
-            except Exception:
-                pass
+            leave_session(child, "exit", timeout=30)
         time.sleep(2)
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],
