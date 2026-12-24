@@ -21,6 +21,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     leave_session,
     spawn_coi,
@@ -56,22 +57,10 @@ def test_slow_shutdown_removes_ephemeral(coi_binary, cleanup_containers, workspa
 
     container_name = calculate_container_name(workspace_dir, 1)
 
-    # Exit the dummy tool to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(3)
-
     # Verify we actually reached bash before typing power commands into it:
     # a slow dummy exit would otherwise swallow the command and the failure
     # would masquerade as a shutdown-detection bug.
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((12345+54321))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        in_bash = wait_for_text_in_monitor(monitor, "66666", timeout=20)
-        assert in_bash, "Should be in bash shell after exiting the dummy tool"
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # A transient unit whose stop takes ~30s: this holds the whole (non-forced)
     # shutdown in "stopping" well past cleanup's old fixed polling window.

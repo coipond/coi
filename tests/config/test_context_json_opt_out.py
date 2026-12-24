@@ -12,6 +12,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     poweroff_session,
     spawn_coi,
     wait_for_container_ready,
@@ -55,10 +56,7 @@ def test_context_json_opt_out(coi_binary, cleanup_containers, workspace_dir, tmp
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     json_status = _file_status(container_name, "/home/code/SANDBOX_CONTEXT.json")
     md_status = _file_status(container_name, "/home/code/SANDBOX_CONTEXT.md")
