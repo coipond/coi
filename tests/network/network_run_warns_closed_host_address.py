@@ -12,9 +12,11 @@ Tests that:
 """
 
 from support.helpers import run_coi_in_workspace, write_trusted_coi_config
-from support.project_allowlist import host_gateway
-
-CLOSED = "is an address of this host and opens no port on it"
+from support.project_allowlist import (
+    CLOSED_HOST_TEXT,
+    assert_one_closed_host_warning,
+    host_gateway,
+)
 
 
 def test_run_warns_closed_host_address(coi_binary, workspace_dir, cleanup_containers):
@@ -33,21 +35,21 @@ def test_run_warns_closed_host_address(coi_binary, workspace_dir, cleanup_contai
         )
         assert result.returncode == 0, f"coi run should succeed. stderr: {result.stderr}"
         assert "Network isolation applied" in result.stderr, result.stderr
-        assert CLOSED not in result.stdout, f"stdout is the command's. Got: {result.stdout}"
+        assert CLOSED_HOST_TEXT not in result.stdout, (
+            f"stdout is the command's. Got: {result.stdout}"
+        )
         return result.stderr
 
     # === Phase 1: restricted mode, [[network.hosts]] entry ===
     stderr = run(
         f'mode = "restricted"\n[[network.hosts]]\nip = "{gateway}"\nhostnames = ["host.internal"]\n'
     )
-    assert f"Warning: [[network.hosts]] entry {gateway} {CLOSED}" in stderr, stderr
-    assert stderr.count(CLOSED) == 1, f"Should warn once. stderr:\n{stderr}"
+    assert_one_closed_host_warning(stderr, "[[network.hosts]]", gateway)
 
     # === Phase 2: allowlist mode, allowed_domains entry ===
     stderr = run(f'mode = "allowlist"\nallowed_domains = ["{gateway}"]\n')
-    assert f"Warning: allowed_domains entry {gateway} {CLOSED}" in stderr, stderr
-    assert stderr.count(CLOSED) == 1, f"Should warn once. stderr:\n{stderr}"
+    assert_one_closed_host_warning(stderr, "allowed_domains", gateway)
 
     # === Phase 3: an entry with ports ===
     stderr = run(f'mode = "allowlist"\nallowed_domains = ["{gateway}:8080"]\n')
-    assert CLOSED not in stderr, f"Should not warn about an open port. stderr:\n{stderr}"
+    assert CLOSED_HOST_TEXT not in stderr, f"Should not warn about an open port. stderr:\n{stderr}"

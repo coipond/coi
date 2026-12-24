@@ -12,9 +12,7 @@ Tests that:
 """
 
 from support.helpers import session_log_path, start_background_shell, write_trusted_coi_config
-from support.project_allowlist import host_gateway
-
-CLOSED = "is an address of this host and opens no port on it"
+from support.project_allowlist import assert_one_closed_host_warning, host_gateway
 
 
 def test_shell_warns_closed_host_address(coi_binary, workspace_dir, cleanup_containers):
@@ -25,24 +23,24 @@ def test_shell_warns_closed_host_address(coi_binary, workspace_dir, cleanup_cont
     """
     gateway = host_gateway()
 
-    def assert_warns(slot, network_config, entry):
+    def check_session(slot, network_config, setting):
         env = write_trusted_coi_config(f"[network]\n{network_config}")
         name, result = start_background_shell(
             coi_binary, workspace_dir, env, slot=slot, timeout=240
         )
-        warning = f"Warning: {entry} entry {gateway} {CLOSED}"
-        output = result.stdout + result.stderr
-        assert f"[setup] {warning}" in output, f"Should warn in [setup] output. Got:\n{output}"
-        assert output.count(CLOSED) == 1, f"Should warn once. Got:\n{output}"
-        log = session_log_path(name, "stderr").read_text()
-        assert warning in log, f"Should log the warning. Got:\n{log}"
+        assert_one_closed_host_warning(
+            result.stdout + result.stderr, setting, gateway, prefix="[setup] "
+        )
+        assert_one_closed_host_warning(
+            session_log_path(name, "stderr").read_text(), setting, gateway
+        )
 
     # === Phase 1: restricted mode, [[network.hosts]] entry ===
-    assert_warns(
+    check_session(
         1,
         f'mode = "restricted"\n[[network.hosts]]\nip = "{gateway}"\nhostnames = ["host.internal"]\n',
         "[[network.hosts]]",
     )
 
     # === Phase 2: allowlist mode, allowed_domains entry ===
-    assert_warns(2, f'mode = "allowlist"\nallowed_domains = ["{gateway}"]\n', "allowed_domains")
+    check_session(2, f'mode = "allowlist"\nallowed_domains = ["{gateway}"]\n', "allowed_domains")
