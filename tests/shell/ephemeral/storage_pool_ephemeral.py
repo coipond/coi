@@ -84,7 +84,11 @@ def test_shell_honors_storage_pool_ephemeral(coi_binary, cleanup_containers, wor
         )
     finally:
         if child is not None:
-            leave_session(child, "exit", timeout=30)
+            try:
+                leave_session(child, "exit", timeout=30)
+            except Exception:
+                # the deletes below must run whatever the teardown hits
+                pass
         time.sleep(2)
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],
