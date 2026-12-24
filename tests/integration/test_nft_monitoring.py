@@ -1826,13 +1826,31 @@ class TestNetworkDetectorClassification:
             # and the audit log, the warning never appears. Repeat the
             # query on every poll; the poll returns on the first match,
             # so the count stays under dns_query_threshold.
+            send_errors = []
+
+            def resend():
+                try:
+                    _send_udp(name, PUBLIC_RESOLVER, 53)
+                except subprocess.SubprocessError as exc:
+                    # A paused container fails every exec; the check after
+                    # the poll names the threat that paused it.
+                    send_errors.append(exc)
+
             hits = wait_for_threats(
                 name,
                 lambda e: e.get("title") == "DNS query to non-standard server",
                 max_wait=30,
                 nft=True,
-                action=lambda: _send_udp(name, PUBLIC_RESOLVER, 53),
+                action=resend,
             )
+            if send_errors:
+                state = get_container_state(name)
+                assert state == "Running", (
+                    f"the query send failed and the container is {state}, not Running: "
+                    f"{send_errors[-1]}. Events: {get_threat_events(name, nft=True)}"
+                    f"{coi_session_logs(name)}"
+                )
+                raise send_errors[-1]
             assert hits, (
                 f"expected a non-standard DNS warning. Events: {get_nft_threat_events(name)}"
             )
