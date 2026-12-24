@@ -21,7 +21,13 @@ import time
 
 import pytest
 
-from support.helpers import calculate_container_name, netdev_coi, sudo_ok
+from support.helpers import (
+    calculate_container_name,
+    container_forward_rule_count,
+    netdev_coi,
+    nft_chain_absent,
+    sudo_ok,
+)
 
 
 def _skip_unless_ready():
@@ -54,20 +60,7 @@ def _get_container_ip(coi_binary, name):
     return parts[0] if parts else None
 
 
-def _count_rules_for_ip(ip):
-    r = subprocess.run(
-        ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if r.returncode != 0:
-        return 0
-    marker = f'comment "coi-{ip}"'
-    return sum(1 for line in r.stdout.splitlines() if marker in line)
-
-
-def _count_monitor_rules_for_ip(ip):
+def _count_monitor_rules_for_ip(ip, missing_ok=False):
     r = subprocess.run(
         ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "filter", "FORWARD"],
         capture_output=True,
@@ -75,7 +68,12 @@ def _count_monitor_rules_for_ip(ip):
         timeout=10,
     )
     if r.returncode != 0:
-        return 0
+        # The monitor creates ip filter FORWARD itself, so a poll can start
+        # before it exists. Any other failed listing must not read as
+        # "no rules", or a cleanup check passes without having looked.
+        if missing_ok and nft_chain_absent(r.stderr):
+            return 0
+        raise AssertionError(f"nft list chain ip filter FORWARD failed: {r.stderr}")
     tokens = (f"NFT_COI[{ip}]", f"NFT_DNS[{ip}]", f"NFT_SUSPICIOUS[{ip}]")
     return sum(1 for line in r.stdout.splitlines() if any(t in line for t in tokens))
 
@@ -87,7 +85,7 @@ def _wait_for_rules_for_ip(coi_binary, name, timeout=20):
         if not ip:
             ip = _get_container_ip(coi_binary, name) or ""
         if ip:
-            count = _count_rules_for_ip(ip)
+            count = container_forward_rule_count(ip, missing_chain_ok=True)
             if count > 0:
                 return ip, count
         time.sleep(0.5)
@@ -152,7 +150,7 @@ def test_container_delete_removes_all_firewall_artifacts(
         )
         assert dele.returncode == 0, f"container delete failed: {dele.stderr}"
 
-        assert _poll_until(lambda: _count_rules_for_ip(ip) == 0), (
+        assert _poll_until(lambda: container_forward_rule_count(ip) == 0), (
             f"coi-{ip} IPv4 rules still present after delete"
         )
         assert _poll_until(lambda: comment not in netdev_coi()), (
@@ -176,10 +174,10 @@ def _poll_for_monitor_rules(ip, timeout=40):
     """Poll until >=1 NFT_*[ip] LOG rule appears (the daemon installs them
     asynchronously after the session starts); return the final count."""
     deadline = time.time() + timeout
-    count = _count_monitor_rules_for_ip(ip)
+    count = _count_monitor_rules_for_ip(ip, missing_ok=True)
     while count == 0 and time.time() < deadline:
         time.sleep(1)
-        count = _count_monitor_rules_for_ip(ip)
+        count = _count_monitor_rules_for_ip(ip, missing_ok=True)
     return count
 
 
