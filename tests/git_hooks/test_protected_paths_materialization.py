@@ -16,6 +16,8 @@ protected path fail from inside the container and do not persist to the host.
 import subprocess
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
+
 
 class TestVscodeMaterializedWhenMissing:
     """Finding 2 regression: .vscode must be protected even if it didn't exist."""
@@ -45,11 +47,7 @@ class TestVscodeMaterializedWhenMissing:
 
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.vscode/tasks.json")
 
         # Nothing must have persisted to the host.
         tasks_json = Path(workspace_dir) / ".vscode" / "tasks.json"
@@ -111,11 +109,7 @@ class TestHuskyMaterializedWhenMissing:
 
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.husky/pre-commit")
 
         pre_commit = Path(workspace_dir) / ".husky" / "pre-commit"
         if pre_commit.exists():
@@ -179,11 +173,7 @@ class TestGitConfigMaterialization:
 
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.git/config")
 
         # Placeholder must exist on the host and be empty.
         config_path = git_dir / "config"
@@ -264,11 +254,7 @@ additional_protected_paths = [".tool-cfg"]
 
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.tool-cfg/workspace.xml")
 
         # Original content preserved.
         assert (tool_dir / "workspace.xml").read_text() == "<project></project>"

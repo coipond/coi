@@ -12,6 +12,8 @@ the dir it names. Tests that:
 import subprocess
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
+
 
 def test_commondir_write_blocked(coi_binary, workspace_dir, cleanup_containers):
     """Writing /workspace/.git/commondir from inside the container must fail."""
@@ -40,9 +42,7 @@ def test_commondir_write_blocked(coi_binary, workspace_dir, cleanup_containers):
 
     combined = (result.stdout + result.stderr).lower()
     assert result.returncode != 0, f"write should have failed; output: {combined}"
-    assert "read-only" in combined or "read only" in combined or "permission denied" in combined, (
-        f"expected read-only/permission error, got: {combined}"
-    )
+    assert_read_only_error(combined, "/workspace/.git/commondir")
     assert "git_ok" in combined, f"git must work with the placeholder, got: {combined}"
     assert commondir.read_text() == "./\n", "host commondir must keep the placeholder"
     common = subprocess.run(

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/coipond/coi/internal/alias"
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -55,6 +56,68 @@ func TestResolveWorkspacePhase_BadProjectConfigExitsConfig(t *testing.T) {
 		if got := ExitCodeFor(err); got != ExitConfig {
 			t.Errorf("exit code = %d, want %d (ExitConfig); err: %v", got, ExitConfig, err)
 		}
+	})
+}
+
+// A symlinked cwd and -w naming the real directory are one directory: the
+// resolve-workspace phase must not load the project config a second time, so
+// each allowed_domains entry is listed once.
+func TestResolveWorkspacePhase_SymlinkedCwdLoadsProjectConfigOnce(t *testing.T) {
+	a := loadFromSymlinkedCwd(t)
+	cmd := &cobra.Command{Use: "shell"}
+	cmd.Flags().StringVar(&a.profile, "profile", "", "")
+	if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{})); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+		t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+	}
+}
+
+// The resolve-workspace phase must keep an approval given under one spelling
+// of the project path counting when the config loads under the other.
+func TestResolveWorkspacePhase_TrustCountsUnderEitherSpelling(t *testing.T) {
+	launch := func(t *testing.T, cfg *config.Config, proj string) *App {
+		t.Helper()
+		a := &App{workspace: proj, cfg: cfg}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{})); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	t.Run("approved in the real dir, launched from the link with -w", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(proj)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustSpellings(t, cfg, proj)
+		t.Chdir(link)
+		cfg2, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSpellingsApproved(t, launch(t, cfg2, proj))
+	})
+
+	t.Run("approved from the link with -w, launched with -w from elsewhere", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(link)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustSpellings(t, launch(t, cfg, proj).cfg, proj)
+		t.Chdir(t.TempDir())
+		cfg2, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSpellingsApproved(t, launch(t, cfg2, proj))
 	})
 }
 

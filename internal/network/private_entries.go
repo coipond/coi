@@ -56,15 +56,22 @@ func blockedPrivateEntries(tuples []staticTuple, skip map[string]bool) []blocked
 	return entries
 }
 
-// AllowlistPrivateWarnings returns one warning per allowed_domains IP/CIDR
+// EntryWarnings returns the warnings for allowed_domains and [[network.hosts]]
+// entries that cfg's mode keeps closed (allowlistPrivateWarnings,
+// closedHostWarnings). Callers show them: the package logger is a session log
+// file or discarded.
+func EntryWarnings(cfg *config.NetworkConfig) []string {
+	return append(allowlistPrivateWarnings(cfg), closedHostWarnings(cfg)...)
+}
+
+// allowlistPrivateWarnings returns one warning per allowed_domains IP/CIDR
 // entry that allowlist mode blocks because it overlaps a private range and
 // allow_local_network_access is off, or overlaps metadataCIDR and
 // block_metadata_endpoint is on. Left out: an address of the host (the
 // input chain opens it, allowlistHostAccepts) and an address that private
 // [[network.hosts]] entries open on all of the entry's ports
-// (applyHostFirewall). Callers show the warnings: the package logger is a
-// session log file or discarded.
-func AllowlistPrivateWarnings(cfg *config.NetworkConfig) []string {
+// (applyHostFirewall).
+func allowlistPrivateWarnings(cfg *config.NetworkConfig) []string {
 	local := config.BoolVal(cfg.AllowLocalNetworkAccess)
 	if !cfg.Mode.IsAllowlist() || (local && !config.BoolVal(cfg.BlockMetadataEndpoint)) {
 		return nil
