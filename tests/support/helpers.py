@@ -2873,6 +2873,18 @@ stop_idle_max_wait = "{idle_max_wait}"
     )
 
 
+# Debian's PATH for a regular user (login.defs ENV_PATH, minus the games
+# directories): no /usr/sbin or /sbin, where nft and iptables live (#1370).
+DEBIAN_USER_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def without_sbin_on_path(env, coi_binary):
+    """Return (env with DEBIAN_USER_PATH as PATH, coi_binary runnable with it)."""
+    if os.sep in coi_binary:
+        coi_binary = os.path.abspath(coi_binary)
+    return {**env, "PATH": DEBIAN_USER_PATH}, coi_binary
+
+
 class HostSocket:
     """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
     capped at ~108 bytes, too short for pytest's tmp_path)."""

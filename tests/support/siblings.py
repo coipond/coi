@@ -15,6 +15,7 @@ container's address (internal/network/hairpin.go).
 import contextlib
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -210,6 +211,20 @@ def _incus(*args, check=True, timeout=120):
     return r
 
 
+def _firewalld_zone(action, network):
+    """Add the bridge to (or remove it from) firewalld's trusted zone, which
+    otherwise drops its DHCP. Does nothing where firewalld is not running."""
+    if not shutil.which("firewall-cmd"):
+        return None
+    if subprocess.run(["sudo", "-n", "firewall-cmd", "--state"], capture_output=True).returncode:
+        return None
+    return subprocess.run(
+        ["sudo", "-n", "firewall-cmd", "--zone=trusted", f"--{action}-interface={network}"],
+        capture_output=True,
+        text=True,
+    )
+
+
 @contextlib.contextmanager
 def other_bridge_listener():
     """A non-coi container on a second Incus bridge, serving the listener;
@@ -220,6 +235,8 @@ def other_bridge_listener():
         _incus(
             "network", "create", network, "ipv4.address=auto", "ipv4.nat=true", "ipv6.address=none"
         )
+        trusted = _firewalld_zone("add", network)
+        assert trusted is None or trusted.returncode == 0, trusted.stderr
         _incus("launch", "coi-default", name, "--network", network)
         ip = None
         for _ in range(60):
@@ -232,4 +249,5 @@ def other_bridge_listener():
         yield ip
     finally:
         _incus("delete", "--force", name, check=False, timeout=60)
+        _firewalld_zone("remove", network)
         _incus("network", "delete", network, check=False, timeout=60)

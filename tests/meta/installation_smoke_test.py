@@ -207,10 +207,11 @@ def test_full_installation_process(meta_container, coi_binary):
             *) GO_VERSION="1.27.4" ;;    # fallback if the lookup failed
         esac
         echo "Installing Go ${GO_VERSION}"
-        wget -q https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz
+        ARCH="$(dpkg --print-architecture)"
+        wget -q https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz
         rm -rf /usr/local/go
-        tar -C /usr/local -xzf go${GO_VERSION}.linux-amd64.tar.gz
-        rm go${GO_VERSION}.linux-amd64.tar.gz
+        tar -C /usr/local -xzf go${GO_VERSION}.linux-${ARCH}.tar.gz
+        rm go${GO_VERSION}.linux-${ARCH}.tar.gz
         echo 'export PATH=$PATH:/usr/local/go/bin' >> /root/.bashrc
         /usr/local/go/bin/go version
         """,
