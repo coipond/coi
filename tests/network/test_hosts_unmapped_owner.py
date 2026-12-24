@@ -16,15 +16,19 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import calculate_container_name, exec_in, sudo_ok, sudo_run
+from support.helpers import calculate_container_name, exec_in, getent_hosts, sudo_ok, sudo_run
 
 HOST_HOSTS = "127.0.0.1\tlocalhost\n"
 
 
 def _resolves(coi_binary, container_name, name, ip):
-    """Whether name resolves to ip in the container."""
-    rc, out = exec_in(coi_binary, container_name, f"getent hosts {name}")
-    return rc == 0 and ip in out
+    """Whether name resolves to ip in the container.
+
+    Fails the test when getent did not run, so a broken exec is not mistaken
+    for a missing entry."""
+    status, out = getent_hosts(coi_binary, container_name, name)
+    assert status is not None, f"getent hosts {name} did not run: {out}"
+    return status == 0 and ip in out
 
 
 def _hosts_file(coi_binary, container_name):

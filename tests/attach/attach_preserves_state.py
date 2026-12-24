@@ -17,6 +17,7 @@ from pexpect import EOF, TIMEOUT
 from support.helpers import (
     calculate_container_name,
     get_container_list,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -121,19 +122,7 @@ def test_attach_preserves_state(coi_binary, cleanup_containers, workspace_dir):
 
     # === Phase 5: Cleanup ===
 
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    leave_session(child2, "exit", timeout=30)
 
     subprocess.run(
         [coi_binary, "container", "delete", container_name, "--force"],

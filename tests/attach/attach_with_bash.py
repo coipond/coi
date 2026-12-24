@@ -10,11 +10,10 @@ Tests that:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     get_container_list,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -63,19 +62,7 @@ def test_attach_with_bash(coi_binary, cleanup_containers, workspace_dir):
     time.sleep(0.3)
     child.send("\x0d")
     time.sleep(2)
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    leave_session(child, "exit", timeout=30)
 
     time.sleep(2)
 
@@ -107,19 +94,7 @@ def test_attach_with_bash(coi_binary, cleanup_containers, workspace_dir):
         in_bash = wait_for_text_in_monitor(monitor, "BASH_TEST_123", timeout=20)
 
     # Exit bash
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    leave_session(child2, "exit", timeout=30)
 
     # === Phase 4: Cleanup ===
 

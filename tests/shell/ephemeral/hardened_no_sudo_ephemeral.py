@@ -11,13 +11,12 @@ Tests that:
 
 import subprocess
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     NO_SUDO_PROBE,
     NO_SUDO_PROBE_MARKERS,
     calculate_container_name,
     exec_in,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -69,15 +68,7 @@ def test_hardened_shell_no_sudo(coi_binary, cleanup_containers, workspace_dir):
             f"close should explain the missing sudo:\n{out}"
         )
     finally:
-        child.sendline("exit")
-        try:
-            child.expect(EOF, timeout=30)
-        except TIMEOUT:
-            pass
-        try:
-            child.close(force=False)
-        except Exception:
-            child.close(force=True)
+        leave_session(child, "exit", timeout=30)
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],
             capture_output=True,
