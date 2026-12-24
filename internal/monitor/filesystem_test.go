@@ -874,6 +874,10 @@ func TestIODeviceStackLimit(t *testing.T) {
 	if got := ioDevice(unix.Mkdev(259, 0), unix.Mkdev(253, 2)); got != "259:0" {
 		t.Errorf("stack within the limit: ioDevice = %q, want 259:0", got)
 	}
+	// One level past the limit, so the limit itself is pinned from both sides.
+	if got := ioDevice(unix.Mkdev(259, 0), unix.Mkdev(253, 1)); got != "" {
+		t.Errorf("stack one level past the limit: ioDevice = %q, want whole container", got)
+	}
 	// Fatal before the cycle, which would recurse without the limit.
 	if got := ioDevice(unix.Mkdev(259, 0), unix.Mkdev(253, 0)); got != "" {
 		t.Fatalf("stack deeper than the limit: ioDevice = %q, want whole container", got)
@@ -1095,6 +1099,35 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(other): {read: 120},
 			},
 			read: 150,
+		},
+		{
+			// The LVM-thin shape: the pool reaches the disk twice, through its
+			// data and its metadata volume.
+			name: "one stack reaching one disk by two paths",
+			devs: map[string]fakeBlockDev{
+				deviceName(top):    {slaves: []string{deviceName(middle)}},
+				deviceName(middle): {slaves: []string{deviceName(lowest), deviceName(dm1)}},
+				deviceName(lowest): {slaves: []string{deviceName(other)}},
+				deviceName(dm1):    {slaves: []string{deviceName(other)}},
+				deviceName(other):  {},
+			},
+			lines: map[string]ioStats{
+				deviceName(top):    {read: 1000},
+				deviceName(middle): {read: 1000},
+				deviceName(lowest): {read: 1000},
+				deviceName(dm1):    {read: 50},
+				deviceName(other):  {read: 1050},
+			},
+			read: 1050,
+		},
+		{
+			name: "idle sample",
+			devs: threeDeep,
+			lines: map[string]ioStats{
+				deviceName(top):    {},
+				deviceName(middle): {},
+				deviceName(lowest): {},
+			},
 		},
 		{
 			name: "two dm volumes, the disk line absent",

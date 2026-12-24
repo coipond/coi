@@ -188,9 +188,10 @@ const maxDeviceDepth = 8
 // a zfs or btrfs pool (major 0).
 func ioDevice(workspaceDev, rootDev uint64) string {
 	disk, _, ok := diskOf(workspaceDev)
+	levels := &stackLevels{backing: fileDevice, levels: map[uint64]stackLevel{}}
 	workspaceDisks, rootDisks := map[uint64]bool{}, map[uint64]bool{}
-	if !ok || !stackDisks(workspaceDev, workspaceDisks, 0, fileDevice) ||
-		!stackDisks(rootDev, rootDisks, 0, fileDevice) {
+	if !ok || !levels.disks(workspaceDev, workspaceDisks, 0) ||
+		!levels.disks(rootDev, rootDisks, 0) {
 		return ""
 	}
 	for d, lowest := range workspaceDisks {
@@ -242,35 +243,78 @@ func diskOf(dev uint64) (uint64, string, bool) {
 	return disk, dir, ok
 }
 
-// stackDisks adds every disk of dev's stack to disks, marking the ones with
-// nothing below them true and the disks above them false: below a dm or md
-// device its slaves, below a loop device the device of its backing file. It
-// returns false when a level is unknown. backing resolves a loop backing file
-// to the device holding it.
-func stackDisks(dev uint64, disks map[uint64]bool, depth int, backing func(string) (uint64, bool)) bool {
-	if depth > maxDeviceDepth {
-		return false
+// stackLevel is one level of a device stack: the disk sysfs says holds the
+// device, the devices sysfs puts directly below it, and whether sysfs described
+// the level at all. below is empty for a device with nothing below it.
+type stackLevel struct {
+	disk  uint64
+	below []uint64
+	known bool
+}
+
+// stackLevels walks device stacks, resolving each device it meets once: the
+// walk costs sysfs reads, and a lower device is met again on every path that
+// reaches it, as an LVM-thin pool reaches the disk under its data and metadata
+// volumes twice. One walk of one sample: device numbers are reused, so a
+// resolved topology must not outlive the sample it was read for. backing
+// resolves a loop backing file to the device holding it.
+type stackLevels struct {
+	backing func(string) (uint64, bool)
+	levels  map[uint64]stackLevel
+}
+
+// resolve returns dev's stack level, reading sysfs the first time dev is met.
+func (s *stackLevels) resolve(dev uint64) stackLevel {
+	if level, met := s.levels[dev]; met {
+		return level
 	}
-	disk, dir, ok := diskOf(dev)
-	if !ok {
-		return false
+	level := stackLevel{}
+	if disk, dir, ok := diskOf(dev); ok {
+		level = s.readBelow(disk, dir)
 	}
-	disks[disk] = false
+	s.levels[dev] = level
+	return level
+}
+
+// readBelow reads what sysfs puts below the device in dir: the device of a
+// loop device's backing file, else a dm or md device's slaves, else nothing.
+func (s *stackLevels) readBelow(disk uint64, dir string) stackLevel {
 	if backingPath, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file")); err == nil {
-		below, ok := backing(strings.TrimSpace(string(backingPath)))
-		if !ok {
-			return false
+		below, known := s.backing(strings.TrimSpace(string(backingPath)))
+		if !known {
+			return stackLevel{}
 		}
-		return stackDisks(below, disks, depth+1, backing)
+		return stackLevel{disk: disk, below: []uint64{below}, known: true}
 	}
 	slaves, err := os.ReadDir(filepath.Join(dir, "slaves"))
 	if err != nil || len(slaves) == 0 {
-		disks[disk] = true
-		return true
+		return stackLevel{disk: disk, known: true}
 	}
+	below := make([]uint64, 0, len(slaves))
 	for _, slave := range slaves {
 		slaveDev, ok := readDevice(filepath.Join(dir, "slaves", slave.Name(), "dev"))
-		if !ok || !stackDisks(slaveDev, disks, depth+1, backing) {
+		if !ok {
+			return stackLevel{}
+		}
+		below = append(below, slaveDev)
+	}
+	return stackLevel{disk: disk, below: below, known: true}
+}
+
+// disks adds every disk of dev's stack to disks, marking the ones with nothing
+// below them true and the disks above them false. It returns false when a level
+// is unknown.
+func (s *stackLevels) disks(dev uint64, disks map[uint64]bool, depth int) bool {
+	if depth > maxDeviceDepth {
+		return false
+	}
+	level := s.resolve(dev)
+	if !level.known {
+		return false
+	}
+	disks[level.disk] = len(level.below) == 0
+	for _, below := range level.below {
+		if !s.disks(below, disks, depth+1) {
 			return false
 		}
 	}
@@ -313,25 +357,33 @@ func readableFileDevice(path string) (uint64, bool) {
 // RAID1 mirror's writes stay counted once per mirror disk, as the kernel
 // charges them there: subtracting them could hide real I/O. A line whose stack
 // sysfs does not describe counts on its own, so an unknown topology
-// over-counts rather than under-counts.
+// over-counts rather than under-counts. A line that saw no I/O takes no part,
+// so an idle container's sample costs no sysfs read.
 func countStackedOnce(devices map[string]ioStats) ioStats {
+	// One line has no stack to fold, so neither it nor an all-zero sample needs
+	// sysfs at all.
 	if len(devices) < 2 {
-		var total ioStats
-		for _, stats := range devices {
-			total.read += stats.read
-			total.write += stats.write
+		return sumCounters(devices)
+	}
+	lines := make(map[string]ioStats, len(devices))
+	for name, stats := range devices {
+		if stats.read > 0 || stats.write > 0 {
+			lines[name] = stats
 		}
-		return total
+	}
+	if len(lines) < 2 {
+		return sumCounters(lines)
 	}
 
-	stacks := make(map[uint64]map[uint64]bool, len(devices))
-	reads := make(map[uint64]float64, len(devices))
-	writes := make(map[uint64]float64, len(devices))
+	stacks := make(map[uint64]map[uint64]bool, len(lines))
+	reads := make(map[uint64]float64, len(lines))
+	writes := make(map[uint64]float64, len(lines))
+	levels := &stackLevels{backing: readableFileDevice, levels: make(map[uint64]stackLevel, len(lines))}
 	var unknown ioStats
-	for name, stats := range devices {
+	for name, stats := range lines {
 		dev, ok := parseDevice(name)
 		disks := make(map[uint64]bool, 4)
-		if !ok || !stackDisks(dev, disks, 0, readableFileDevice) {
+		if !ok || !levels.disks(dev, disks, 0) {
 			unknown.read += stats.read
 			unknown.write += stats.write
 			continue
@@ -344,6 +396,16 @@ func countStackedOnce(devices map[string]ioStats) ioStats {
 		read:  stackedTotal(stacks, reads) + unknown.read,
 		write: stackedTotal(stacks, writes) + unknown.write,
 	}
+}
+
+// sumCounters adds the counters of per-device samples.
+func sumCounters(devices map[string]ioStats) ioStats {
+	var total ioStats
+	for _, stats := range devices {
+		total.read += stats.read
+		total.write += stats.write
+	}
+	return total
 }
 
 // stackedTotal sums values over the device stacks, each stack counted once:
