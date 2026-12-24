@@ -43,16 +43,19 @@ func deletedHandles(log string) map[string]bool {
 
 // Each LOG rule must carry exactly its shared bracketed prefix token: the
 // log readers and rule cleaners match rules on these tokens, and rules
-// already installed on hosts use them.
+// already installed on hosts use them. Every emitted call is checked, so a
+// wrong token on one of the two suspicious rules cannot hide behind the
+// other.
 func TestAddRules_LogPrefixTokens(t *testing.T) {
 	tests := []struct {
-		name string
-		add  func(*RuleManager) error
-		want string
+		name  string
+		add   func(*RuleManager) error
+		want  string
+		calls int
 	}{
-		{"suspicious", (*RuleManager).addSuspiciousTrafficRule, `log prefix "NFT_SUSPICIOUS[10.0.0.5]: "`},
-		{"dns", (*RuleManager).addDNSRule, `log prefix "NFT_DNS[10.0.0.5]: "`},
-		{"general", (*RuleManager).addGeneralTrafficRule, `log prefix "NFT_COI[10.0.0.5]: "`},
+		{"suspicious", (*RuleManager).addSuspiciousTrafficRule, `log prefix "NFT_SUSPICIOUS[10.0.0.5]: "`, 2},
+		{"dns", (*RuleManager).addDNSRule, `log prefix "NFT_DNS[10.0.0.5]: "`, 1},
+		{"general", (*RuleManager).addGeneralTrafficRule, `log prefix "NFT_COI[10.0.0.5]: "`, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,12 +63,18 @@ func TestAddRules_LogPrefixTokens(t *testing.T) {
 			if err := tt.add(NewRuleManager(&Config{ContainerIP: "10.0.0.5"})); err != nil {
 				t.Fatal(err)
 			}
-			calls, err := os.ReadFile(logPath)
+			data, err := os.ReadFile(logPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(calls), tt.want) {
-				t.Errorf("calls = %q, want %q", calls, tt.want)
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(lines) != tt.calls {
+				t.Fatalf("logged %d calls, want %d:\n%s", len(lines), tt.calls, data)
+			}
+			for _, call := range lines {
+				if !strings.Contains(call, tt.want) {
+					t.Errorf("call %q lacks %q", call, tt.want)
+				}
 			}
 		})
 	}
