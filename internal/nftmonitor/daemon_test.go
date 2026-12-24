@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/monitor"
 )
@@ -24,10 +25,15 @@ import (
 // does: aged entries go when the daemon's audit log starts, and the daily
 // pass keeps a long-running container's log bounded.
 func TestStartAuditLogPrunesAgedEntries(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "c1.jsonl")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "c1.jsonl")
 	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agedDay := auditfile.DayPath(path, time.Now().Add(-31*24*time.Hour))
+	if err := os.WriteFile(agedDay, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -40,7 +46,8 @@ func TestStartAuditLogPrunesAgedEntries(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		data, _ := os.ReadFile(path)
-		if len(data) == 0 {
+		_, dayErr := os.Stat(agedDay)
+		if len(data) == 0 && os.IsNotExist(dayErr) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -361,9 +368,17 @@ func TestNewResponderHonorsAutoResponseSettings(t *testing.T) {
 		t.Errorf("with auto-response off, no pause/kill expected, got %v", actions)
 	}
 
-	data, err := os.ReadFile(auditLogPath)
+	paths, err := auditfile.Files(auditLogPath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var data []byte
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, b...)
 	}
 	if n := bytes.Count(data, []byte(`"action":"alerted"`)); n != 2 {
 		t.Errorf("want both threats logged as alerted, got %d:\n%s", n, data)

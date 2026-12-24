@@ -479,20 +479,82 @@ var reverseShellNeedsSocat = map[string]bool{
 // socatNetAddrRe matches a socat network address with a real endpoint — a
 // connecting address (TCP:host:port, TCP4-CONNECT:, UDP-SENDTO:, OPENSSL:,
 // SSL:) or a listening one (TCP-LISTEN:port, TCP-L:, UDP-RECVFROM:,
-// OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. Requiring the
-// address shape keeps it off look-alike words — a Kubernetes `tcpSocket:`
-// key, `rg "tcp:|exec:"`, or a URL such as tcp://docker:2375 (socat
-// addresses never contain "//").
+// OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. socat strips
+// a matched quote pair anywhere in the address, so a renamed binary using
+// tcp:"h":'p', tcp:127."0.0".1:p or "tcp":h:p must alert like the bare form;
+// a mismatched pair matches nothing. The host and port carry their quote pairs
+// in the pattern; the keyword is read after stripSocatQuotes, at the call
+// sites and per word, because a fixed keyword cannot. A quoted part carries no
+// ':' outside brackets: socat reads a quoted ':' as host data, which leaves the
+// address without a port and connects nothing. The address shape keeps it off
+// look-alike words — a Kubernetes `tcpSocket:` key, `rg "tcp:|exec:"`, or a URL
+// such as tcp://docker:2375 (socat addresses never contain "//").
 var socatNetAddrRe = regexp.MustCompile(
 	`(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?(?:-connect|-sendto|-datagram)?|openssl(?:-connect)?|ssl):` +
-		`(?:\[[^\]]+\]|[^\s:,'"\[/]+):[a-z0-9-]+` +
-		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):[a-z0-9-]+`)
+		`(?:(?:\[[^\]]+\]|"\[[^\]]+\]"|'\[[^\]]+\]'|[^\s:,'"\[/]|"[^\s:,'"\[/]*"|'[^:,'"\[/\s]*')+):` +
+		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+` +
+		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):` +
+		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+`)
+
+// stripSocatQuotes removes matched quote pairs from s the way socat strips a
+// "..." or '...' pair from anywhere in an address: "tcp":host:port, t"cp":...
+// and "exec":sh reach the same endpoint as the bare form. Pairs are taken left
+// to right per quote character, so an unmatched quote is left in place and a
+// mismatched pair still matches nothing. The keyword and exec checks run on the
+// stripped form because a fixed keyword cannot carry a quote pair in the
+// pattern the way the free-form host and port parts do.
+func stripSocatQuotes(s string) string {
+	if !strings.ContainsAny(s, "\"'") {
+		return s
+	}
+	drop := make([]bool, len(s))
+	for _, q := range []byte{'"', '\''} {
+		start := -1
+		for i := 0; i < len(s); i++ {
+			if s[i] != q {
+				continue
+			}
+			if start < 0 {
+				start = i
+			} else {
+				drop[start], drop[i], start = true, true, -1
+			}
+		}
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if !drop[i] {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// stripSocatQuotesWords strips matched quote pairs from each whitespace-word of
+// a command line separately, the way socat strips them within one address
+// argument. Stripping per word, not over the whole line, keeps a quote in
+// another word — argv0, an option value — from pairing with an address quote
+// across the word boundary and mangling the address out of recognition.
+func stripSocatQuotesWords(s string) string {
+	if !strings.ContainsAny(s, "\"'") {
+		return s
+	}
+	words := strings.Fields(s)
+	for i, w := range words {
+		words[i] = stripSocatQuotes(w)
+	}
+	return strings.Join(words, " ")
+}
 
 // looksLikeSocat reports whether cmdLower is a socat invocation: the socat
 // binary by name, or — for a copied/renamed binary (`/tmp/x tcp:h:p exec:sh`)
-// — a socat network address alongside the EXEC:/SYSTEM: address.
+// — a socat network address alongside the EXEC:/SYSTEM: address. The address
+// is read with socat's quote pairs stripped per word, so a quoted keyword
+// matches and a quote elsewhere in the line does not hide the address.
 func looksLikeSocat(cmdLower string) bool {
-	return containsAtTokenStart(cmdLower, "socat") || socatNetAddrRe.MatchString(cmdLower)
+	return containsAtTokenStart(cmdLower, "socat") ||
+		socatNetAddrRe.MatchString(stripSocatQuotesWords(cmdLower))
 }
 
 // reverseShellRefine narrows patterns whose literal text is also common in

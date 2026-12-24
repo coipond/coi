@@ -18,10 +18,9 @@ installed (codex is opt-in at image build).
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
 )
@@ -78,17 +77,7 @@ def test_codex_config_seeded_verbatim_and_agents_md_context(
     state_exists, _ = _read_container_file(container_name, "/home/code/.codex.json")
 
     # Cleanup
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    try:
-        child.expect(EOF, timeout=60)
-    except TIMEOUT:
-        pass
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    leave_session(child, "exit", timeout=60)
     time.sleep(2)
     subprocess.run(
         [coi_binary, "container", "delete", container_name, "--force"],

@@ -49,6 +49,8 @@ jobs:
       COI_VM_DISK: "30"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Free disk space (the installer wants 15 GiB free for the VM)
         run: |
@@ -209,6 +211,8 @@ jobs:
       COI_VM_MEMORY: "8"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install (real Homebrew, real Lima, vz)
         run: |

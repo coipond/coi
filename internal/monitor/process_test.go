@@ -294,24 +294,115 @@ func TestIsLoopbackHost(t *testing.T) {
 }
 
 // socatNetAddrRe recognizes socat address forms (including -L/-RECVFROM
-// aliases and service-name ports) but not look-alike words or URLs.
+// aliases, service-name ports and quote pairs anywhere in the host or the
+// port) but not look-alike words, URLs, mismatched quote pairs or a quoted ':'.
 func TestSocatNetAddrRe(t *testing.T) {
 	for in, want := range map[string]bool{
-		"x tcp:example.com:443":    true,
-		"x tcp4-connect:h:http":    true,
-		"x tcp-l:4444":             true,
-		"x tcp-listen:4444,fork":   true,
-		"x udp-recvfrom:53":        true,
-		"x openssl-listen:4443":    true,
-		"x ssl-l:4443":             true,
-		"x tcp6:[2001:db8::1]:443": true,
-		"tcpsocket: port: 8080":    false,
-		`rg "tcp:|exec:" src/`:     false,
-		"value: tcp://docker:2375": false,
-		"see tcp: notes":           false,
+		"x tcp:example.com:443":       true,
+		"x tcp4-connect:h:http":       true,
+		"x tcp-l:4444":                true,
+		"x tcp-listen:4444,fork":      true,
+		"x udp-recvfrom:53":           true,
+		"x openssl-listen:4443":       true,
+		"x ssl-l:4443":                true,
+		"x tcp6:[2001:db8::1]:443":    true,
+		`x tcp:"10.0.0.1":4444`:       true,
+		`x tcp:'10.0.0.1':4444`:       true,
+		`x tcp:10.0.0.1:"4444"`:       true,
+		`x tcp:"10.0.0.1":"4444"`:     true,
+		`x tcp:"[2001:db8::1]":443`:   true,
+		`x tcp-listen:"4444"`:         true,
+		`x tcp:127."0.0".1:4455`:      true,
+		`x tcp:"127.0.0."1:4455`:      true,
+		`x tcp:""127.0.0.1:4455`:      true,
+		`x tcp:127.0.0.1"":4455`:      true,
+		`x tcp:"127"'.0.0.1':4455`:    true,
+		`x tcp:"evil"x.com:4455`:      true,
+		`x tcp:127.0.0.1:"44"55`:      true,
+		`x tcp:127.0.0.1:44"55"`:      true,
+		`x tcp-listen:"44"55`:         true,
+		`x tcp6:"[::1]":4455`:         true,
+		`x tcp6:'[2001:db8::1]':4455`: true,
+		`x tcp6:""[::1]:4455`:         true,
+		`x tcp6:[::1]"":4455`:         true,
+		`x tcp6:''[2001:db8::1]:4455`: true,
+		`x tcp6:[2001:db8::1]"":4455`: true,
+		`x tcp:127.0.0.1:""4455`:      true,
+		`x tcp-l:""4455`:              true,
+		`x tcp6:"["::1]:4455`:         false,
+		`x tcp:"10.0.0.1':4444`:       false,
+		`x tcp:'10.0.0.1":4444`:       false,
+		`x tcp:"10.0.0.1:4444`:        false,
+		`x tcp:"127.0.0.1:4455"`:      false,
+		`x tcp:"127.0.0.1:4455":8080`: false,
+		`x tcp:"a b":4444`:            false,
+		`echo "tcp:" "10.0.0.1:4444"`: false,
+		"tcpsocket: port: 8080":       false,
+		`rg "tcp:|exec:" src/`:        false,
+		"value: tcp://docker:2375":    false,
+		"see tcp: notes":              false,
 	} {
 		if got := socatNetAddrRe.MatchString(in); got != want {
 			t.Errorf("socatNetAddrRe(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// TestStripSocatQuotes checks the matched-pair rule: a matched pair of either
+// quote char is dropped, an unmatched one stays so a mismatched pair survives.
+func TestStripSocatQuotes(t *testing.T) {
+	for in, want := range map[string]string{
+		`tcp:10.0.0.1:4444`:     `tcp:10.0.0.1:4444`,
+		`"tcp":10.0.0.1:4444`:   `tcp:10.0.0.1:4444`,
+		`t"cp":10.0.0.1:4444`:   `tcp:10.0.0.1:4444`,
+		`'tcp':h:p`:             `tcp:h:p`,
+		`"exec":sh`:             `exec:sh`,
+		`e"xec":sh`:             `exec:sh`,
+		`tcp:"10.0.0.1":"4444"`: `tcp:10.0.0.1:4444`,
+		`tcp:"10.0.0.1':4444`:   `tcp:"10.0.0.1':4444`,
+		`no quotes here`:        `no quotes here`,
+	} {
+		if got := stripSocatQuotes(in); got != want {
+			t.Errorf("stripSocatQuotes(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestStripSocatQuotesWords checks a quote in one word does not pair with a
+// quote in another: each word is stripped on its own, so a stray quote in argv0
+// or an option value leaves the address word intact for the pattern.
+func TestStripSocatQuotesWords(t *testing.T) {
+	for in, want := range map[string]string{
+		`x "tcp":h:p "exec":sh`:  `x tcp:h:p exec:sh`,
+		`x -lpa"b "tcp":h:p sys`: `x -lpa"b tcp:h:p sys`,
+		`/tmp/x" tcp:h:p "e":sh`: `/tmp/x" tcp:h:p e:sh`,
+		`x 'tcp':h:p e'xec':sh`:  `x tcp:h:p exec:sh`,
+		`no quotes at all`:       `no quotes at all`,
+	} {
+		if got := stripSocatQuotesWords(in); got != want {
+			t.Errorf("stripSocatQuotesWords(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// looksLikeSocat reads the address with socat's quote pairs stripped per word,
+// so a quoted net keyword marks a renamed socat; a quote in another word does
+// not hide the address; a non-socat keyword does not mark one.
+func TestLooksLikeSocatQuotedKeyword(t *testing.T) {
+	for in, want := range map[string]bool{
+		`x "tcp":10.0.0.1:4444 exec:sh`:  true,
+		`x t"cp":10.0.0.1:4444 exec:sh`:  true,
+		`x "udp":1.2.3.4:53 exec:sh`:     true,
+		`x "openssl":evil:443 system:sh`: true,
+		`x "tcp-listen":4444 exec:sh`:    true,
+		`x tcp:"10.0.0.1":4444 exec:sh`:  true,
+		`x -lpa"b "tcp":10.0.0.1:4444`:   true,
+		`x "tcpSocket":10.0.0.1:4444`:    false,
+		`x "tcp":notes`:                  false,
+		`rg "tcp:|exec:" src/`:           false,
+	} {
+		if got := looksLikeSocat(strings.ToLower(in)); got != want {
+			t.Errorf("looksLikeSocat(%q) = %v, want %v", in, got, want)
 		}
 	}
 }

@@ -22,13 +22,11 @@ import shutil
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
     calculate_container_name,
-    child_output,
     exec_in,
+    leave_session,
     session_for_container,
     session_log_path,
     spawn_coi,
@@ -75,14 +73,7 @@ def _save_session(coi_binary, workspace_dir, setup):
         rc, out = exec_in(coi_binary, container_name, setup, user=1000)
         assert rc == 0, f"setup in ~/.claude should succeed:\n{out}"
 
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        try:
-            child.expect(EOF, timeout=60)
-        except TIMEOUT:
-            pass
-        output = child_output(child)
+        output = leave_session(child, "exit", timeout=60)
     finally:
         try:
             child.close(force=False)

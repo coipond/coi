@@ -71,7 +71,7 @@ Options, disk and memory use, troubleshooting, and Colima or OrbStack instead: [
 - **Real machine, not a locked box** — Incus system containers give the agent a full OS: root, systemd, native Docker, package managers, services.
 - **Correct file ownership** — workspace edits land on the host owned by you, with no `chown` dance.
 - **Credentials stay home** — SSH keys, tokens, `.env`, and host environment variables never enter the container unless you mount or forward them, and `coi shell` lists every grant at startup.
-- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL (a persistent container is paused, not deleted). `coi shell` and `coi run` say so when a `restricted`, `allowlist` or `none` session runs without it.
+- **Active defense (opt-in)** — monitoring is off by default. Set `[monitoring] enabled = true` (and `[monitoring.nft] enabled = true` for the kernel-level network monitor) and coi catches reverse shells, C2, exfiltration, and DNS tunneling in real time, then auto-pauses on HIGH and auto-kills on CRITICAL (a container the check before the kill sees as persistent is paused, not deleted). `coi shell` and `coi run` say so when a `restricted`, `allowlist` or `none` session runs without it.
 - **Network isolation** — nftables egress control in five modes (open, learn, restricted, allowlist, none), DNS pinning, and per-host port scoping.
 - **Parallel agents** — several slots per project, each with its own home directory, isolated from one another.
 - **Persistent or ephemeral** — keep a box with its installed packages, or discard it on exit; workspace files and session history are always saved, and any session resumes with full history.
@@ -152,7 +152,7 @@ coi shutdown / coi kill   # stop or force-kill containers
 coi clean                 # remove stopped containers, not persistent ones (add --orphans for orphaned resources)
 ```
 
-Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. A `.coi` in the current directory owned by neither the current user nor root is skipped with a warning. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
+Drop a `.coi/config.toml` in any repo to auto-configure `coi` for that project, so teams share one image, network mode, and limits. A `.coi` in the current directory or in the `-w`/alias workspace owned by neither the current user nor root is skipped with a warning. Run `coi <command> --help` for any command. To run agents unattended with headless prompts and cron, see [Headless Orchestration](https://github.com/coipond/coi/wiki/Headless-Orchestration).
 
 ## Documentation
 
@@ -183,10 +183,10 @@ Incus (a modern LXD fork) gives you system containers, which behave like lightwe
 | Credential isolation | Default (never exposed) | Partial | None |
 | Real-time threat detection | Kernel-level (nftables), opt-in | No | No |
 | Reverse-shell / exfil response | Auto-kill / auto-pause, opt-in | No | No |
-| Network isolation | nftables (3 modes) | Basic | No |
-| Supply-chain protection | Git hooks / IDE configs read-only | No | No |
-| Audit logging | JSONL forensics | No | No |
-| Runs on Linux natively | Yes | microVM only on macOS/Windows | - |
+| Network isolation | nftables (3 modes) | Default-deny policy (3 presets) | No |
+| Supply-chain protection | Git hooks / IDE configs read-only | Clone mode: host repo read-only, opt-in | No |
+| Audit logging | JSONL forensics | Network policy log (sbx policy log) | No |
+| Runs on Linux natively | Yes | Yes - microVM (Ubuntu 24.04+, KVM) | - |
 
 ## Getting Help
 

@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/monitor"
 )
 
@@ -28,15 +30,33 @@ const cleanListJSON = `[` +
 
 var cleanFixedNow = time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 
+// cleanKeptStoppedJSON is a stopped-step fixture: one container the step
+// deletes (coi-old-1), one it keeps as persistent (coi-pers-1) and one it
+// keeps as used within [clean] stopped_older_than (coi-recent-1).
+const cleanKeptStoppedJSON = `[` +
+	`{"name":"coi-old-1","status":"Stopped","created_at":"2026-05-01T00:00:00Z","last_used_at":"2026-06-01T12:00:00Z"},` +
+	`{"name":"coi-pers-1","status":"Stopped","created_at":"2026-05-01T00:00:00Z","last_used_at":"2026-06-01T12:00:00Z","config":{"user.coi.persistent":"true"}},` +
+	`{"name":"coi-recent-1","status":"Stopped","created_at":"2026-05-01T00:00:00Z","last_used_at":"2026-06-09T12:00:00Z"}` +
+	`]`
+
 // fakeCleanIncus serves cleanListJSON, pins cleanNow and returns the call log.
+// The --all-projects case answers the name-only listing the lock prune asks
+// for: every listed container exists in some project.
 func fakeCleanIncus(t *testing.T) string {
 	t.Helper()
 	orig := cleanNow
 	cleanNow = func() time.Time { return cleanFixedNow }
 	t.Cleanup(func() { cleanNow = orig })
 	return fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanListJSON+`' ;;
+`+cleanRecheckStopped+`  *"list "*"--all-projects"*) printf 'coi-old-1\ncoi-recent-1\ncoi-never-1\ncoi-new-1-forensics-1781092800\ncoi-running-1\ncoi-frozen-1\n' ;;
 `)
 }
+
+// cleanRecheckStopped answers the re-check coi clean makes under the locks
+// before each delete (lockStillStopped): the named container, still stopped,
+// with no UUID.
+const cleanRecheckStopped = `  *"list ^"*"--columns=ns,volatile.uuid"*) n=$(echo "$*" | sed -n 's/.*\^\([^$]*\)\$.*/\1/p'); echo "$n,STOPPED," ;;
+`
 
 // deletedContainers returns the containers an incus call log deletes, in
 // order.
@@ -168,7 +188,7 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
-`)
+`+cleanRecheckStopped)
 			setupProfilesHome(t, nil, noSudoConfig)
 			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
 			out := captureOutput(t, &os.Stdout, func() {
@@ -207,7 +227,7 @@ const cleanForensicCopyListJSON = `[` +
 func TestCleanCommand_DeletesForensicCopyOfPersistent(t *testing.T) {
 	// A forensic copy is not persistent even when its original is.
 	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanForensicCopyListJSON+`' ;;
-`)
+`+cleanRecheckStopped)
 	setupProfilesHome(t, nil, noSudoConfig)
 	writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-pers-1", "/home/u/proj", true)
 	out := captureOutput(t, &os.Stdout, func() {
@@ -237,7 +257,7 @@ func TestCleanCommand_KeepsProtected(t *testing.T) {
 	for _, args := range [][]string{{"--force"}, {"--force", "--include-persistent"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanProtectedListJSON+`' ;;
-`)
+`+cleanRecheckStopped)
 			setupProfilesHome(t, nil, noSudoConfig)
 			out := captureOutput(t, &os.Stdout, func() {
 				if err := executeArgs(t, append([]string{"clean"}, args...)...); err != nil {
@@ -694,9 +714,198 @@ func TestPruneAuditLogs_LockedLogSkipped(t *testing.T) {
 	if err := a.WriteThreat(monitor.ThreatEvent{Timestamp: cleanFixedNow, Title: "after"}); err != nil {
 		t.Fatal(err)
 	}
-	data, _ = os.ReadFile(path)
-	if !strings.Contains(string(data), "after") {
-		t.Errorf("write to the held-open log did not land:\n%s", data)
+	paths, err := auditfile.Files(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		data, _ := os.ReadFile(p)
+		if strings.Contains(string(data), "after") {
+			return
+		}
+	}
+	t.Errorf("write to the held-open log did not land in %v", paths)
+}
+
+// coi clean deletes the day files whose whole day is older than the
+// retention and counts their entries; the day that is not fully aged stays.
+func TestPruneAuditLogs_DeletesAgedDayFiles(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aged := cleanFixedNow.Add(-31 * 24 * time.Hour).Format("2006-01-02")
+	agedDay := filepath.Join(audit, "coi-gone-1."+aged+".jsonl")
+	todayDay := filepath.Join(audit, "coi-gone-1."+cleanFixedNow.Format("2006-01-02")+".jsonl")
+	agedContent := `{"timestamp":"x","title":"a1"}` + "\n" + `{"timestamp":"x","title":"a2"}` + "\n"
+	for _, p := range []string{agedDay, todayDay} {
+		if err := os.WriteFile(p, []byte(agedContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("counted %d entries, want the 2 of the aged day file", n)
+	}
+	if _, err := os.Stat(agedDay); !os.IsNotExist(err) {
+		t.Errorf("the aged day file survived: %v", err)
+	}
+	if _, err := os.Stat(todayDay); err != nil {
+		t.Errorf("today's day file was deleted: %v", err)
+	}
+}
+
+// A day file whose log lock is held belongs to a live monitor: coi clean
+// leaves the whole log (days and legacy) for the daemon to bound.
+func TestPruneAuditLogs_LockedDaysSkipped(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(audit, "coi-held-1.jsonl")
+	agedDay := filepath.Join(audit, "coi-held-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := monitor.NewAuditLog(base) // stands in for the live daemon
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("counted %d entries from a locked log, want 0", n)
+	}
+	if _, err := os.Stat(agedDay); err != nil {
+		t.Errorf("the locked log's aged day file was deleted: %v", err)
+	}
+}
+
+// A dry run counts the aged day files without deleting them, and a dry run
+// with no sidecar yet counts without locking (taking it would create the
+// sidecar).
+func TestPruneAuditLogs_DryRunKeepsAgedDays(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agedDay := filepath.Join(audit, "coi-gone-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("dry run counted %d, want 1", n)
+	}
+	if _, err := os.Stat(agedDay); err != nil {
+		t.Errorf("the dry run deleted the aged day file: %v", err)
+	}
+	if _, err := os.Stat(monitor.AuditLockPath(filepath.Join(audit, "coi-gone-1.jsonl"))); !os.IsNotExist(err) {
+		t.Errorf("the dry run created a lock sidecar: %v", err)
+	}
+}
+
+// A legacy log a pre-lock writer may still be appending to (fresh mtime) is
+// left for a later pass, but the same container's aged day files - written
+// only by lock-taking writers - still go.
+func TestPruneAuditLogs_FreshLegacyAgedDaysGo(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(audit, "coi-mix-1.jsonl")
+	old := cleanFixedNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	content := `{"timestamp":"` + old + `","title":"old"}` + "\n"
+	if err := os.WriteFile(legacy, []byte(content), 0o644); err != nil { // fresh mtime
+		t.Fatal(err)
+	}
+	agedDay := filepath.Join(audit, "coi-mix-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("counted %d entries, want only the aged day's 1", n)
+	}
+	if _, err := os.Stat(agedDay); !os.IsNotExist(err) {
+		t.Errorf("the aged day file survived: %v", err)
+	}
+	data, _ := os.ReadFile(legacy)
+	if string(data) != content {
+		t.Errorf("the fresh legacy log was rewritten:\n%s", data)
+	}
+}
+
+// The legacy log and the day files of one container are one log: their
+// counts add up to a single total.
+func TestPruneAuditLogs_LegacyAndDaysOneCount(t *testing.T) {
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	setupProfilesHome(t, nil, noSudoConfig)
+	audit := filepath.Join(os.Getenv("HOME"), ".coi", "audit")
+	if err := os.MkdirAll(audit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(audit, "coi-gone-1.jsonl")
+	old := cleanFixedNow.Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	if err := os.WriteFile(legacy, []byte(`{"timestamp":"`+old+`","title":"old"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := cleanFixedNow.Add(-time.Hour)
+	if err := os.Chtimes(legacy, when, when); err != nil { // old enough to prune
+		t.Fatal(err)
+	}
+	agedDay := filepath.Join(audit, "coi-gone-1."+cleanFixedNow.Add(-31*24*time.Hour).Format("2006-01-02")+".jsonl")
+	if err := os.WriteFile(agedDay, []byte(`{"timestamp":"x","title":"a1"}`+"\n"+`{"timestamp":"x","title":"a2"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := pruneAuditLogs(30, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("counted %d entries, want 3 (1 legacy + 2 day)", n)
+	}
+	data, _ := os.ReadFile(legacy)
+	if len(data) != 0 {
+		t.Errorf("the legacy entry survived:\n%s", data)
+	}
+	if _, err := os.Stat(agedDay); !os.IsNotExist(err) {
+		t.Errorf("the aged day file survived: %v", err)
 	}
 }
 
@@ -924,6 +1133,8 @@ func TestPruneAuditLogs_PreLockMonitorLogsSkipped(t *testing.T) {
 		// unlisted, supervisor lock held: skipped however quiet
 		"other-abc-4-nft.jsonl": 8 * 24 * time.Hour,
 		"other-abc-4.jsonl":     time.Hour,
+		// the held supervisor covers the container's aged day files too
+		"other-abc-4.2026-05-10.jsonl": 8 * 24 * time.Hour,
 		// read as the nft log of container "x", but it is the security log
 		// of container "x-nft", whose supervisor lock is held: skipped
 		"x-nft.jsonl": 8 * 24 * time.Hour,
@@ -1059,5 +1270,380 @@ func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
 	}
 	if !strings.Contains(out, "Kept 1 delete-protected container(s)") {
 		t.Errorf("output lacks the kept-protected note:\n%s", out)
+	}
+}
+
+// coi clean lists, may wait at its prompt, then deletes: a container that a
+// launch has restarted or recreated meanwhile, or that a launch or session
+// cleanup is busy with, must be kept (#1277 follow-up). The listing has each
+// container stopped with UUID "u1"; the re-check under the locks answers
+// recheck for coi-aaaaaaaa-1, which is deleted only when it is still the
+// same stopped instance.
+func TestCleanCommand_RechecksBeforeDelete(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "coi-")
+	const listJSON = `[{"name":"coi-aaaaaaaa-1","status":"Stopped","config":{"volatile.uuid":"u1"}}]`
+	tests := []struct {
+		name       string
+		recheck    string // the re-check's CSV row; "" when Incus no longer lists it
+		lock       string // a lock file under ~/.coi/locks held during the run
+		wantDelete bool
+		wantLine   string
+	}{
+		{name: "same stopped instance", recheck: "coi-aaaaaaaa-1,STOPPED,u1", wantDelete: true, wantLine: "Deleting container coi-aaaaaaaa-1..."},
+		{name: "restarted", recheck: "coi-aaaaaaaa-1,RUNNING,u1", wantLine: "Skipping coi-aaaaaaaa-1: it is RUNNING now"},
+		{name: "recreated", recheck: "coi-aaaaaaaa-1,STOPPED,u2", wantLine: "Skipping coi-aaaaaaaa-1: it was recreated since it was listed"},
+		{name: "gone", recheck: "", wantLine: "Skipping coi-aaaaaaaa-1: it no longer exists"},
+		{name: "launch in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch or cleanup of it is in progress"},
+		{name: "cleanup in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa-1.cleanup.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch or cleanup of it is in progress"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+listJSON+`' ;;
+  *"list ^"*"--columns=ns,volatile.uuid"*) echo "`+tt.recheck+`" ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			if tt.lock != "" {
+				dir := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				held, err := flock.TryLock(filepath.Join(dir, tt.lock))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { held.Close() })
+			}
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, "clean", "--force"); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			if deleted := deletedContainers(string(calls)); (len(deleted) > 0) != tt.wantDelete {
+				t.Errorf("deleted %v, want deleted = %v; calls:\n%s", deleted, tt.wantDelete, calls)
+			}
+			if !strings.Contains(out, tt.wantLine) {
+				t.Errorf("output lacks %q:\n%s", tt.wantLine, out)
+			}
+		})
+	}
+}
+
+func TestLockOwnerExists(t *testing.T) {
+	existing := map[string]bool{"coi-abc-1": true, "other-9": true}
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"coi-abc-1.cleanup.lock", true},
+		{"coi-abc-2.cleanup.lock", false},
+		{"coi-abc.lock", true},
+		{"coi-ab.lock", false},
+		{"other.lock", true},
+		{"coi-abc-1.lock", false},
+	}
+	for _, c := range cases {
+		if got := lockOwnerExists(c.name, existing); got != c.want {
+			t.Errorf("lockOwnerExists(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPruneStaleLocks(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{
+		"coi-gone-1.cleanup.lock", // container gone
+		"coi-gone.lock",           // launch lock: no coi-gone-* container
+		"coi-busy-1.cleanup.lock", // gone, but held: skipped, never waited on
+		"coi-old-1.cleanup.lock",  // stopped container exists
+		"coi-old.lock",            // launch lock: coi-old-1 exists
+		"notes.txt",               // not a lock file
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(locks, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := flock.TryLock(filepath.Join(locks, "coi-busy-1.cleanup.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	n, err := pruneStaleLocks(map[string]bool{"coi-old-1": true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("pruned %d lock files, want 2", n)
+	}
+	for _, name := range []string{"coi-gone-1.cleanup.lock", "coi-gone.lock"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); !os.IsNotExist(err) {
+			t.Errorf("%s was not removed: %v", name, err)
+		}
+	}
+	for _, name := range []string{"coi-busy-1.cleanup.lock", "coi-old-1.cleanup.lock", "coi-old.lock", "notes.txt"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
+			t.Errorf("%s was removed: %v", name, err)
+		}
+	}
+}
+
+// A lock file replaced between taking its flock and the re-check is left
+// alone: the flock guards the orphaned inode, and the file the path names
+// now belongs to whoever replaced it.
+func TestPruneStaleLocks_ReplacedFileKept(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(locks, "coi-gone-1.cleanup.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pruneLocksSwapHook = func(p string) {
+		_ = os.Remove(p)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { pruneLocksSwapHook = nil })
+
+	n, err := pruneStaleLocks(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pruned %d, want 0: the path no longer named the locked inode", n)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "x" {
+		t.Errorf("the replacement file was removed: %v %q", err, data)
+	}
+}
+
+// The unlink must happen while the flock is held: releasing first would let
+// a taker lock this inode just before it disappears.
+func TestPruneStaleLocks_UnlinkUnderLock(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(locks, "coi-gone-1.cleanup.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var releasedBeforeUnlink bool
+	pruneLocksRemove = func(p string) error {
+		f, err := flock.TryLock(p)
+		if err == nil {
+			_ = f.Close()
+			releasedBeforeUnlink = true
+		}
+		return os.Remove(p)
+	}
+	t.Cleanup(func() { pruneLocksRemove = os.Remove })
+
+	n, err := pruneStaleLocks(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("pruned %d, want 1", n)
+	}
+	if releasedBeforeUnlink {
+		t.Error("the lock file was unlinked after its flock was released: a taker could lock that inode just before it disappears")
+	}
+}
+
+// A dry run must not create a lock file that vanished since the listing. A
+// dangling symlink is the deterministic form: without the stat pre-check the
+// dry run's TryLock creates the target through O_CREATE.
+func TestPruneStaleLocksDryRunNoCreateThroughSymlink(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target.lock")
+	if err := os.Symlink(target, filepath.Join(locks, "coi-gone-1.cleanup.lock")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := pruneStaleLocks(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("dry run counted %d, want 0: the lock file is gone", n)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Errorf("the dry run created the lock file through the dangling symlink: %v", err)
+	}
+}
+
+func TestPruneStaleLocksDryRunKeepsFiles(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(locks, "coi-gone-1.cleanup.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := pruneStaleLocks(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("dry run counted %d, want 1", n)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("dry run removed the lock file: %v", err)
+	}
+}
+
+func TestPruneStaleLocksMissingDir(t *testing.T) {
+	setupProfilesHome(t, nil, noSudoConfig)
+	n, err := pruneStaleLocks(nil, false)
+	if err != nil || n != 0 {
+		t.Errorf("pruneStaleLocks with no locks dir: n=%d err=%v, want 0 nil", n, err)
+	}
+}
+
+func TestCleanCommand_PrunesStaleLocks(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"coi-gone-1.cleanup.lock", "coi-gone.lock", "coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if err := os.WriteFile(filepath.Join(locks, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, name := range []string{"coi-gone-1.cleanup.lock", "coi-gone.lock"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); !os.IsNotExist(err) {
+			t.Errorf("%s survived coi clean: %v", name, err)
+		}
+	}
+	for _, name := range []string{"coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
+			t.Errorf("%s was removed; its container exists: %v", name, err)
+		}
+	}
+	if !strings.Contains(out, "Removed 2 stale lock file(s)") {
+		t.Errorf("output lacks the lock prune line:\n%s", out)
+	}
+	if !strings.Contains(out, "Cleaned 6 item(s)") {
+		t.Errorf("output lacks the cleaned total with the 2 lock files:\n%s", out)
+	}
+}
+
+// A dry run deletes no containers, so the locks of the stopped containers
+// the stopped step would delete must still count as stale: the dry-run
+// count must match what the real run removes.
+func TestCleanCommand_PrunesStaleLocksDryRunCountsStoppedStep(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if err := os.WriteFile(filepath.Join(locks, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Would remove 2 stale lock file(s)") {
+		t.Errorf("output lacks the lock line for the containers the stopped step would delete:\n%s", out)
+	}
+	for _, name := range []string{"coi-old-1.cleanup.lock", "coi-old.lock"} {
+		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
+			t.Errorf("the dry run removed %s: %v", name, err)
+		}
+	}
+}
+
+// The dry-run adjustment must use the stopped step's own selection: the
+// locks of stopped containers the real run keeps (persistent, or last used
+// within [clean] stopped_older_than) must not be counted.
+func TestCleanCommand_PrunesStaleLocksDryRunKeepsStoppedStep(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	orig := cleanNow
+	cleanNow = func() time.Time { return cleanFixedNow }
+	t.Cleanup(func() { cleanNow = orig })
+	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanKeptStoppedJSON+`' ;;
+  *"list "*"--all-projects"*) printf 'coi-old-1\ncoi-pers-1\ncoi-recent-1\n' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig+"[clean]\nstopped_older_than = \"7d\"\n")
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"coi-old-1.cleanup.lock", "coi-pers-1.cleanup.lock", "coi-recent-1.cleanup.lock"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(locks, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	// Only coi-old-1 goes in a real run: coi-pers-1 is persistent and
+	// coi-recent-1 was used within stopped_older_than.
+	if !strings.Contains(out, "Would remove 1 stale lock file(s)") {
+		t.Errorf("output lacks the one-lock count (kept containers' locks must not count):\n%s", out)
+	}
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(locks, name)); err != nil {
+			t.Errorf("the dry run removed %s: %v", name, err)
+		}
+	}
+}
+
+func TestCleanCommand_PrunesStaleLocksDryRun(t *testing.T) {
+	cleanAll, cleanSessions, cleanForce, cleanDryRun = false, false, false, false
+	fakeCleanIncus(t)
+	setupProfilesHome(t, nil, noSudoConfig)
+	locks := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(locks, "coi-gone-1.cleanup.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--dry-run"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Would remove 1 stale lock file(s)") {
+		t.Errorf("output lacks the dry-run lock line:\n%s", out)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the dry run removed the lock file: %v", err)
 	}
 }

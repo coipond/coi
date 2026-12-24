@@ -11,11 +11,10 @@ Tests that:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
     get_container_list,
+    leave_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -110,19 +109,7 @@ def test_list_not_persistent(coi_binary, cleanup_containers, workspace_dir):
     time.sleep(2)
 
     # Exit bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    leave_session(child, "exit", timeout=30)
 
     # Force delete the container
     subprocess.run(

@@ -345,11 +345,11 @@ func (c *Config) ApplyProfile(name string) error {
 
 	// Apply struct sections
 	if profile.Limits != nil {
-		mergeLimits(&c.Limits, profile.Limits)
+		l := *profile.Limits
+		l.Runtime = RuntimeLimits{} // merged layer by layer below
+		mergeLimits(&c.Limits, &l)
 	}
-	if profile.Monitoring != nil {
-		mergeMonitoring(&c.Monitoring, profile.Monitoring)
-	}
+	c.mergeMonitoringLayers(profile, false)
 	if profile.Tool != nil {
 		mergeToolInto(&c.Tool, profile.Tool)
 	}
@@ -553,8 +553,11 @@ func (c *Config) ReapplyProfileOverWorkspace(name string) error {
 // session limit of an explicitly requested profile. Like
 // ReapplyProfileNetwork it skips profiles whose sections are a copy of the
 // config ("default" and its children): the copy predates the overlay and
-// would erase a project's stricter values. Profiles carry no [detection]
-// section; untrusted detection directories are dropped by the sanitizer.
+// would erase a project's stricter values. The sections are re-merged layer by
+// layer, as ApplyProfile merges them: the layers copied from the config are
+// skipped and each layer from a project profile may only tighten them
+// (mergeMonitoringLayers). Profiles carry no [detection] section;
+// untrusted detection directories are dropped by the sanitizer.
 func (c *Config) reapplyProfileMonitoring(name string) error {
 	profile, err := c.LookupProfile(name)
 	if err != nil {
@@ -563,15 +566,7 @@ func (c *Config) reapplyProfileMonitoring(name string) error {
 	if profile == nil {
 		return fmt.Errorf("profile '%s' not found", name)
 	}
-	if profile.networkFromConfig {
-		return nil
-	}
-	if profile.Monitoring != nil {
-		mergeMonitoring(&c.Monitoring, profile.Monitoring)
-	}
-	if profile.Limits != nil {
-		mergeLimits(&c.Limits, &LimitsConfig{Runtime: profile.Limits.Runtime})
-	}
+	c.mergeMonitoringLayers(profile, true)
 	return nil
 }
 
@@ -747,6 +742,12 @@ func mergeProfiles(parent, child ProfileConfig) ProfileConfig {
 	}
 	result.Network = mergeStructPtr(parent.Network, result.Network, mergeNetworkInto)
 	result.Monitoring = mergeStructPtr(parent.Monitoring, result.Monitoring, mergeMonitoringInto)
+	// Judged at ApplyProfile, layer by layer: what is stricter depends on
+	// what each layer lands on.
+	result.monitoringLayers = append(append([]monitoringLayer(nil), parent.layers()...), child.layers()...)
+	if len(result.monitoringLayers) == 0 {
+		result.monitoringLayers = nil
+	}
 
 	// New extended fields: scalar and struct pointer merges
 	result.Paths = mergeStructPtr(parent.Paths, result.Paths, mergePathsInto)

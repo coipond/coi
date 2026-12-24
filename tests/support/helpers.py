@@ -711,6 +711,25 @@ def wait_for_specific_container_deletion(container_name, timeout=30, poll_interv
     return False
 
 
+def run_without_incus(coi_binary, args, tmp_path, workspace_dir):
+    """Run `coi_binary args` with a PATH that has no incus binary and a
+    throwaway HOME, so no user config is read. Incus queries must then exit
+    3 (failed check), not the 1 that answers "no". Returns the
+    CompletedProcess."""
+    empty_bin = tmp_path / "bin"
+    empty_bin.mkdir(exist_ok=True)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run(
+        [coi_binary, *args],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=workspace_dir,
+        env={"PATH": str(empty_bin), "HOME": str(home)},
+    )
+
+
 def exec_as_code_user(container_name, *argv, timeout=30, cwd=None):
     """Run a command in the container as the code user (UID/GID 1000, HOME
     /home/code), in cwd if given, and return the CompletedProcess."""
@@ -1665,6 +1684,20 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     return (int(match.group(1)) if match else None), out
 
 
+def dns_wait_script(host="archive.ubuntu.com", tries=30):
+    """Return bash that polls `getent hosts <host>` up to `tries` times, one
+    second apart, breaking as soon as it resolves.
+
+    Not ping: Azure runners drop ICMP, so each ping waits 10 s for a reply and
+    the loop outlasts the step it guards."""
+    return f"""for i in {{1..{tries}}}; do
+    if timeout 5 getent hosts {host} >/dev/null; then
+        break
+    fi
+    sleep 1
+done"""
+
+
 def import_nested_docker_image(coi_binary, container_name):
     """Wait for Docker in the container and import the image `coi-usr` offline
     (symlinks to /usr, no registry pull); run it with `-v /usr:/usr:ro`.
@@ -2182,6 +2215,19 @@ def write_profile(workspace_dir, name, content):
     profile_dir = Path(workspace_dir) / ".coi" / "profiles" / name
     profile_dir.mkdir(parents=True, exist_ok=True)
     (profile_dir / "config.toml").write_text(content)
+
+
+def write_trusted_profile(name, content):
+    """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
+    config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
+    (a project profile may not weaken [monitoring] or [limits.runtime]). Returns
+    an env dict (a copy of os.environ) for subprocess.run(..., env=env)."""
+    root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
+    profile_dir = root / "profiles" / name
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.toml").write_text(content)
+    (root / "config.toml").write_text("")
+    return {**os.environ, "COI_CONFIG": str(root / "config.toml")}
 
 
 def run_and_show_config(coi_binary, workspace_dir, env=None, extra_args=(), timeout=240):
@@ -2825,3 +2871,57 @@ stop_idle_wait = "{idle_wait}"
 stop_idle_max_wait = "{idle_max_wait}"
 """
     )
+
+
+class HostSocket:
+    """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
+    capped at ~108 bytes, too short for pytest's tmp_path)."""
+
+    def __init__(self, name):
+        self.dir = tempfile.mkdtemp(prefix="coigr")
+        self.path = os.path.join(self.dir, name)
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(1)
+
+    def close(self):
+        self.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def parse_grants_report(output):
+    """Parse the text grants report into {label: [lines]}; continuation lines
+    (blank label) belong to the label above them."""
+    assert "Effective grants:" in output, f"no grants report in output:\n{output}"
+    rows = {}
+    label = None
+    for line in output[output.index("Effective grants:") :].splitlines()[1:]:
+        if not line.startswith("  ") or not line.strip():
+            break
+        body = line[2:]
+        if body[0] != " ":
+            # Labels may hold one space ("Tool config"); the column gap is two+.
+            label, value = re.split(r"\s{2,}", body, maxsplit=1)
+            rows[label] = [value.strip()]
+        else:
+            rows[label].append(body.strip())
+    return rows
+
+
+def parse_grants_json_report(output):
+    """The --json grants report: the one stderr line holding the JSON object."""
+    for line in output.splitlines():
+        if line.startswith('{"workspace":'):
+            return json.loads(line)
+    raise AssertionError(f"no JSON grants report in output:\n{output}")
+
+
+def seed_claude_login_home(tmp_path):
+    """Create tmp_path/home holding Claude's login and state files
+    (~/.claude/.credentials.json and ~/.claude.json) and return the home.
+    Only those two, so the grants report names exactly them."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    (home / ".claude.json").write_text("{}")
+    return home

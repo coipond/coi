@@ -881,8 +881,8 @@ func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStar
 			return nil // soft forkstart error; container is up
 		}
 		// Check for deletion: stopped ephemeral containers are deleted by Incus.
-		out, err := IncusOutput("list", "^"+containerName+"$", "--format=csv", "--columns=n")
-		if err == nil && strings.TrimSpace(out) == "" {
+		_, listed, err := ListedStatus(containerName)
+		if err == nil && !listed {
 			// Incus deleted the ephemeral container after the start failure.
 			// Recreate + start fresh (preStart re-runs so raw.idmap is re-applied);
 			// initConfigureAndStart does not set security.idmap.isolated, so the
@@ -943,12 +943,11 @@ func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStar
 // fail a launch; the consumer degrades to one extra reconcile.
 var OnContainerCreated func(containerName, imageAlias string)
 
-// initAndConfigureContainer creates a container, applies the kernel-surface
-// policy and other required config flags, and runs the optional preStart hook
-// (used for start-time-only settings like raw.idmap) before the caller starts
-// the container. The policy is applied once here, before first boot, so no
-// caller needs to patch it on afterward.
-func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+// InitArgs builds the `incus init` argv for a new container: the image alias
+// and container name, the optional ephemeral flag and storage pool, the
+// managed and image-alias keys, the caller's `key=value` config pairs (each
+// passed as `-c`), and the kernel-surface policy tail.
+func InitArgs(imageAlias, containerName, pool string, ephemeral bool, config []string, policy HardeningPolicy) []string {
 	args := []string{"init", imageAlias, containerName}
 	if ephemeral {
 		args = append(args, "--ephemeral")
@@ -957,10 +956,19 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 		args = append(args, "-s", pool)
 	}
 	args = append(args, "-c", ManagedConfigKey+"=true", "-c", ImageAliasConfigKey+"="+imageAlias)
-	for _, kv := range opts.config {
+	for _, kv := range config {
 		args = append(args, "-c", kv)
 	}
-	args = append(args, InitConfigArgs(policy)...)
+	return append(args, InitConfigArgs(policy)...)
+}
+
+// initAndConfigureContainer creates a container, applies the kernel-surface
+// policy and other required config flags, and runs the optional preStart hook
+// (used for start-time-only settings like raw.idmap) before the caller starts
+// the container. The policy is applied once here, before first boot, so no
+// caller needs to patch it on afterward.
+func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	args := InitArgs(imageAlias, containerName, pool, ephemeral, opts.config, policy)
 	// A refused preBoot key creates nothing: retry the plain creation, which
 	// reports a real failure, and let preStart set the keys one by one.
 	applied := len(opts.preBoot) > 0 &&
@@ -1283,7 +1291,9 @@ func ContainerStopped(containerName string) (bool, error) {
 }
 
 // ListedStatus returns the container's Incus status and whether Incus lists
-// the container at all.
+// the container at all. Incus matches the list name filter as a
+// case-insensitive regex, so the listed names are compared with the queried
+// one.
 func ListedStatus(containerName string) (status string, listed bool, err error) {
 	return ListedStatusContext(context.Background(), containerName)
 }
@@ -1502,6 +1512,17 @@ func parseNamesCSV(output string) []string {
 		}
 	}
 	return names
+}
+
+// ListContainerNamesAllProjects lists the names of every instance in every
+// Incus project. coi's host-side directories (~/.coi/locks) span projects
+// and prefixes while ListContainerNames sees only the configured one.
+func ListContainerNamesAllProjects() ([]string, error) {
+	output, err := IncusOutputAllProjects("list", "--format=csv", "--columns=n")
+	if err != nil {
+		return nil, err
+	}
+	return parseNamesCSV(output), nil
 }
 
 // ContainerStatus is a container's name and Incus status.

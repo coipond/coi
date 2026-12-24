@@ -19,7 +19,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,15 +137,10 @@ func (m *Manager) StartLogErrors(maxLines int) []string {
 	return StartLogErrors(m.ContainerName, maxLines)
 }
 
-// Exists checks if container exists (running or stopped). Incus matches the
-// list filter case-insensitively, so the listed names are compared with the
-// queried one.
+// Exists checks if container exists (running or stopped).
 func (m *Manager) Exists() (bool, error) {
-	output, err := IncusOutput("list", "^"+regexp.QuoteMeta(m.ContainerName)+"$", "--format=csv", "--columns=n")
-	if err != nil {
-		return false, err
-	}
-	return slices.Contains(strings.Fields(output), m.ContainerName), nil
+	_, listed, err := ListedStatus(m.ContainerName)
+	return listed, err
 }
 
 // Start starts a stopped container

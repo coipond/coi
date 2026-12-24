@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -189,4 +191,37 @@ func TestPrepareLaunch_NewSessionSkipsLookup(t *testing.T) {
 // stdin, the tests inspect the same text.
 func (f *fakeDiscoveryManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
 	return f.ExecCommand(script, opts)
+}
+
+// A conversation file left under a name that is not a UUID is not resumed by
+// ID: the name would go unquoted into the launch command.
+func TestBuildCLICommand_ClaudeResumeTakesOnlyUUIDTranscripts(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	const valid = "00000000-0000-0000-0000-000000000001"
+	const base = "claude --verbose --permission-mode bypassPermissions --resume"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	cl := tool.NewClaude()
+
+	saved := func(t *testing.T, names ...string) string {
+		t.Helper()
+		sessions := t.TempDir()
+		projects := filepath.Join(sessions, "coi-id", cl.ConfigDirName(), "projects", "-workspace")
+		if err := os.MkdirAll(projects, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(projects, n+".jsonl"), []byte(message), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return sessions
+	}
+
+	odd := "x; echo MARK > marker; true"
+	if got := buildCLICommand("new-id", true, false, saved(t, odd), "coi-id", cl); got != base {
+		t.Errorf("only an odd-named transcript: %q, want %q", got, base)
+	}
+	if got := buildCLICommand("new-id", true, false, saved(t, odd, valid), "coi-id", cl); got != base+" "+valid {
+		t.Errorf("odd and valid transcripts: %q, want %q", got, base+" "+valid)
+	}
 }

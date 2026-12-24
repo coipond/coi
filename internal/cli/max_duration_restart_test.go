@@ -200,7 +200,7 @@ func savedClaudeState(t *testing.T, s *shellState, content string) {
 		t.Fatal(err)
 	}
 	if content != "" {
-		if err := os.WriteFile(filepath.Join(projects, "abc.jsonl"), []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(projects, "00000000-0000-0000-0000-000000000001.jsonl"), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
