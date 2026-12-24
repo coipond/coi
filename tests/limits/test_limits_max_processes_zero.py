@@ -3,16 +3,21 @@ Test that an explicit max_processes = 0 lifts a lower layer's process limit.
 
 Tests that:
 1. A user config limit alone reaches the container (control)
-2. A project config with max_processes = 0 lifts the user config limit
-3. A profile with max_processes = 0 lifts the user config limit
+2. A trusted config with max_processes = 0 lifts the user config limit
+3. A trusted profile with max_processes = 0 lifts the user config limit
 4. A parent profile limit alone reaches the container (control)
-5. A child profile with max_processes = 0 lifts its parent's limit
+5. A child project profile with max_processes = 0 is ignored: a project
+   profile cannot lift the limit in force
 """
 
 import os
-from pathlib import Path
 
-from support.helpers import run_and_show_config, write_profile
+from support.helpers import (
+    run_and_show_config,
+    write_profile,
+    write_trusted_coi_config,
+    write_trusted_profile,
+)
 
 
 def _write_user_config(tmp_path, content):
@@ -60,33 +65,32 @@ def test_user_config_process_limit_applied(coi_binary, workspace_dir, cleanup_co
     )
 
 
-def test_project_zero_lifts_user_process_limit(
+def test_trusted_config_zero_lifts_user_process_limit(
     coi_binary, workspace_dir, cleanup_containers, tmp_path
 ):
-    """Test that project max_processes = 0 lifts the user config limit."""
+    """Test that a trusted config's max_processes = 0 lifts the user config limit."""
     env = _write_user_config(tmp_path, USER_LIMIT_500)
-    config_dir = Path(workspace_dir) / ".coi"
-    config_dir.mkdir()
-    (config_dir / "config.toml").write_text(UNLIMITED)
+    env["COI_CONFIG"] = write_trusted_coi_config(UNLIMITED)["COI_CONFIG"]
 
     config = run_and_show_config(coi_binary, workspace_dir, env)
 
     assert "limits.processes" not in config, (
-        f"Project max_processes = 0 should lift the user limit. Config: {config}"
+        f"Trusted max_processes = 0 should lift the user limit. Config: {config}"
     )
 
 
-def test_profile_zero_lifts_user_process_limit(
+def test_trusted_profile_zero_lifts_user_process_limit(
     coi_binary, workspace_dir, cleanup_containers, tmp_path
 ):
-    """Test that profile max_processes = 0 lifts the user config limit."""
+    """Test that a trusted profile's max_processes = 0 lifts the user config limit."""
     env = _write_user_config(tmp_path, USER_LIMIT_500)
-    write_profile(workspace_dir, "unlimited", UNLIMITED)
+    trusted = write_trusted_profile("unlimited", UNLIMITED)
+    env["COI_CONFIG"] = trusted["COI_CONFIG"]
 
     config = run_and_show_config(coi_binary, workspace_dir, env, ["--profile", "unlimited"])
 
     assert "limits.processes" not in config, (
-        f"Profile max_processes = 0 should lift the user limit. Config: {config}"
+        f"Trusted profile max_processes = 0 should lift the user limit. Config: {config}"
     )
 
 
@@ -104,16 +108,17 @@ def test_parent_profile_process_limit_applied(
     )
 
 
-def test_child_profile_zero_lifts_parent_process_limit(
+def test_child_project_profile_zero_is_ignored(
     coi_binary, workspace_dir, cleanup_containers, tmp_path
 ):
-    """Test that child profile max_processes = 0 lifts its parent's limit."""
+    """Test that a child project profile's max_processes = 0 is ignored: a
+    project profile cannot lift the limit in force."""
     env = _write_user_config(tmp_path, "")
     write_profile(workspace_dir, "parent", PARENT_PROFILE_500)
     write_profile(workspace_dir, "child", 'inherits = "parent"\n' + UNLIMITED)
 
     config = run_and_show_config(coi_binary, workspace_dir, env, ["--profile", "child"])
 
-    assert "limits.processes" not in config, (
-        f"Child profile max_processes = 0 should lift the parent limit. Config: {config}"
+    assert 'limits.processes: "500"' in config, (
+        f"Child profile max_processes = 0 should be ignored. Config: {config}"
     )

@@ -10,7 +10,9 @@ import (
 const runtimeUser = `
 [limits.runtime]
 max_duration = "2h"
+max_processes = 100
 auto_stop = true
+restart_on_max_duration = false
 stop_idle_wait = "30s"
 stop_idle_max_wait = "5m"
 `
@@ -18,7 +20,9 @@ stop_idle_max_wait = "5m"
 const runtimeWeak = `
 [limits.runtime]
 max_duration = "999h"
+max_processes = 99999
 auto_stop = false
+restart_on_max_duration = true
 stop_idle_wait = "998h"
 stop_idle_max_wait = "997h"
 `
@@ -26,7 +30,9 @@ stop_idle_max_wait = "997h"
 const runtimeStrict = `
 [limits.runtime]
 max_duration = "1h"
+max_processes = 50
 auto_stop = true
+restart_on_max_duration = false
 stop_idle_wait = "10s"
 stop_idle_max_wait = "1m"
 `
@@ -36,11 +42,12 @@ var runtimeWeakRefusals = []string{
 	"limits.runtime.auto_stop",
 	"limits.runtime.stop_idle_wait=998h",
 	"limits.runtime.stop_idle_max_wait=997h",
+	"limits.runtime.max_processes=99999",
+	"limits.runtime.restart_on_max_duration",
 }
 
-// assertRuntime checks the four [limits.runtime] keys a project may only
-// tighten.
-func assertRuntime(t *testing.T, cfg *Config, maxDuration string, autoStop bool, idleWait, idleMaxWait string) {
+// assertRuntime checks the [limits.runtime] keys a project may only tighten.
+func assertRuntime(t *testing.T, cfg *Config, maxDuration string, autoStop bool, idleWait, idleMaxWait string, maxProcesses int, restart bool) {
 	t.Helper()
 	r := cfg.Limits.Runtime
 	if r.MaxDuration != maxDuration {
@@ -54,6 +61,12 @@ func assertRuntime(t *testing.T, cfg *Config, maxDuration string, autoStop bool,
 	}
 	if r.StopIdleMaxWait != idleMaxWait {
 		t.Errorf("stop_idle_max_wait = %q, want %q", r.StopIdleMaxWait, idleMaxWait)
+	}
+	if got := IntVal(r.MaxProcesses); got != maxProcesses {
+		t.Errorf("max_processes = %d, want %d", got, maxProcesses)
+	}
+	if got := r.RestartOnMaxDuration != nil && *r.RestartOnMaxDuration; got != restart {
+		t.Errorf("restart_on_max_duration = %v, want %v", got, restart)
 	}
 }
 
@@ -96,42 +109,56 @@ func TestApplyProfile_ProjectProfileRuntimeLimits(t *testing.T) {
 	}{
 		"weaker than the user config": {
 			user: runtimeUser, profile: runtimeWeak, refused: runtimeWeakRefusals,
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false) },
 		},
 		"weaker than $COI_CONFIG": {
 			env: true, user: runtimeUser, profile: runtimeWeak, refused: runtimeWeakRefusals,
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false) },
 		},
 		"idle wait between the user's wait and its cap": {
 			user: runtimeUser, profile: "[limits.runtime]\nstop_idle_wait = \"1m\"\n",
 			refused: []string{"limits.runtime.stop_idle_wait=1m"},
-			check:   func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
+			check:   func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false) },
 		},
 		// No max_duration is unlimited, so any limit is stricter; the other
-		// keys are judged against their defaults (true, 0 and 15m).
+		// keys are judged against their defaults (10000, true, false, 0 and 15m).
 		"weaker than the defaults": {
 			profile: runtimeWeak, refused: runtimeWeakRefusals[1:],
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "999h", true, "0", "15m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "999h", true, "0", "15m", 10000, false) },
 		},
 		"stricter": {
 			user: runtimeUser, profile: runtimeStrict,
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "1h", true, "10s", "1m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "1h", true, "10s", "1m", 50, false) },
 		},
 		"stricter switches auto_stop on": {
 			user: "[limits.runtime]\nauto_stop = false\n", profile: "[limits.runtime]\nauto_stop = true\n",
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "", true, "0", "15m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "", true, "0", "15m", 10000, false) },
+		},
+		"stricter switches restart_on_max_duration off": {
+			user:    "[limits.runtime]\nrestart_on_max_duration = true\n",
+			profile: "[limits.runtime]\nrestart_on_max_duration = false\n",
+			check:   func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "", true, "0", "15m", 10000, false) },
+		},
+		"max_processes lifted over the user limit": {
+			user: runtimeUser, profile: "[limits.runtime]\nmax_processes = 0\n",
+			refused: []string{"limits.runtime.max_processes=0"},
+			check:   func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false) },
+		},
+		"max_processes over the user's lifted limit": {
+			user: "[limits.runtime]\nmax_processes = 0\n", profile: "[limits.runtime]\nmax_processes = 5000\n",
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "", true, "0", "15m", 5000, false) },
 		},
 		"equal": {
 			user: runtimeUser, profile: runtimeUser,
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false) },
 		},
 		"inherits hardened": {
 			profile: "inherits = \"hardened\"\n" + runtimeWeak, refused: runtimeWeakRefusals,
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "4h", true, "0", "15m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "4h", true, "0", "15m", 10000, false) },
 		},
 		"inherits default": {
 			user: runtimeUser, profile: "inherits = \"default\"\n" + runtimeWeak, refused: runtimeWeakRefusals,
-			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m") },
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false) },
 		},
 		// The trusted parent's own weaker values are the user's choice; the
 		// project profile is judged against them.
@@ -139,17 +166,20 @@ func TestApplyProfile_ProjectProfileRuntimeLimits(t *testing.T) {
 			user:    runtimeUser,
 			trusted: "[limits.runtime]\nmax_duration = \"8h\"\nauto_stop = false\n",
 			profile: "inherits = \"trusted\"\n" + runtimeWeak,
-			refused: []string{runtimeWeakRefusals[0], runtimeWeakRefusals[2], runtimeWeakRefusals[3]},
-			check:   func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "8h", false, "30s", "5m") },
+			refused: []string{
+				runtimeWeakRefusals[0], runtimeWeakRefusals[2], runtimeWeakRefusals[3],
+				runtimeWeakRefusals[4], runtimeWeakRefusals[5],
+			},
+			check: func(t *testing.T, cfg *Config) { assertRuntime(t, cfg, "8h", false, "30s", "5m", 100, false) },
 		},
-		// The keys a project config may set freely still apply.
+		// Other limits apply freely; a stricter max_processes applies too.
 		"other limits": {
 			user:    runtimeUser,
 			profile: "[limits.cpu]\ncount = \"3\"\n[limits.runtime]\nmax_processes = 77\n",
 			check: func(t *testing.T, cfg *Config) {
-				assertRuntime(t, cfg, "2h", true, "30s", "5m")
-				if cfg.Limits.CPU.Count != "3" || IntVal(cfg.Limits.Runtime.MaxProcesses) != 77 {
-					t.Errorf("cpu.count = %q, max_processes = %d, want 3 and 77", cfg.Limits.CPU.Count, IntVal(cfg.Limits.Runtime.MaxProcesses))
+				assertRuntime(t, cfg, "2h", true, "30s", "5m", 77, false)
+				if cfg.Limits.CPU.Count != "3" {
+					t.Errorf("cpu.count = %q, want 3", cfg.Limits.CPU.Count)
 				}
 			},
 		},
@@ -183,7 +213,7 @@ func TestApplyProfile_TrustedProfileRuntimeLimitsApply(t *testing.T) {
 			writeMonConfig(t, userCoi, "config.toml", runtimeUser)
 			path := writeMonConfig(t, userCoi, "profiles/mine/config.toml", runtimeWeak)
 			cfg, stderr := loadAndApply(t, load, "mine")
-			assertRuntime(t, cfg, "999h", false, "998h", "997h")
+			assertRuntime(t, cfg, "999h", false, "998h", "997h", 99999, true)
 			assertRefusals(t, cfg, stderr, path, nil)
 		})
 	}
@@ -199,7 +229,7 @@ func TestApplyProfile_TrustedChildOfUntrustedParentRuntimeLimits(t *testing.T) {
 			parent := writeMonConfig(t, project, ".coi/profiles/repo/config.toml", runtimeWeak)
 			writeMonConfig(t, userCoi, "profiles/kid/config.toml", "inherits = \"repo\"\n[limits.runtime]\nmax_duration = \"6h\"\n")
 			cfg, stderr := loadAndApply(t, load, "kid")
-			assertRuntime(t, cfg, "6h", true, "30s", "5m")
+			assertRuntime(t, cfg, "6h", true, "30s", "5m", 100, false)
 			assertRefusals(t, cfg, stderr, parent, runtimeWeakRefusals)
 		})
 	}
@@ -292,7 +322,37 @@ func TestApplyProfile_DefaultProfileRestoresRuntimeLimits(t *testing.T) {
 	if err := cfg.ApplyProfile("default"); err != nil {
 		t.Fatal(err)
 	}
-	assertRuntime(t, cfg, "2h", true, "30s", "5m")
+	assertRuntime(t, cfg, "2h", true, "30s", "5m", 100, false)
+}
+
+// A project config's stricter process limit and restart switch are what a
+// project profile is judged against, and a re-apply after a workspace
+// overlay keeps them.
+func TestRuntimeLimits_ProjectProfileJudgedAgainstProjectConfig(t *testing.T) {
+	project, userCoi := monSetup(t)
+	writeMonConfig(t, userCoi, "config.toml", runtimeUser)
+	writeMonConfig(t, project, ".coi/config.toml",
+		"[limits.runtime]\nmax_processes = 50\nrestart_on_max_duration = false\n")
+	path := writeMonConfig(t, project, ".coi/profiles/repo/config.toml",
+		"[limits.runtime]\nmax_processes = 200\nrestart_on_max_duration = true\n")
+
+	cfg, stderr := loadAndApply(t, LoadOnDemand, "repo")
+	workspace := t.TempDir()
+	writeMonConfig(t, workspace, ".coi/config.toml", "[limits.runtime]\nmax_duration = \"30m\"\n")
+	if err := cfg.OverlayProjectConfig(workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ReapplyProfileOverWorkspace("repo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := IntVal(cfg.Limits.Runtime.MaxProcesses); got != 50 {
+		t.Errorf("max_processes = %d, want the project config's 50", got)
+	}
+	if BoolVal(cfg.Limits.Runtime.RestartOnMaxDuration) {
+		t.Error("the profile must not switch restart_on_max_duration on over the project config's false")
+	}
+	assertRefusals(t, cfg, stderr, path,
+		[]string{"limits.runtime.max_processes=200", "limits.runtime.restart_on_max_duration"})
 }
 
 // An invalid value fails the launch. A later value from the project must not

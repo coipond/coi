@@ -1179,12 +1179,13 @@ type DiskLimits struct {
 // RuntimeLimits contains time-based and process limits
 type RuntimeLimits struct {
 	MaxDuration  string `toml:"max_duration"`  // "2h", "30m", "1h30m", "" (unlimited); coi run stopped at it exits 124; a project config or profile cannot lengthen it
-	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit
+	MaxProcesses *int   `toml:"max_processes"` // default 10000, 0 = unlimited; a pointer so an explicit 0 overrides an earlier limit; a project config or profile cannot raise or lift it
 	AutoStop     *bool  `toml:"auto_stop"`     // auto-stop when limit reached, default true; a project config or profile cannot switch it off
 	StopGraceful *bool  `toml:"stop_graceful"` // graceful vs force stop
 	// RestartOnMaxDuration starts an attached coi shell stopped at
 	// max_duration again (--resume): a persistent container restarts, an
-	// ephemeral one is replaced. Default false.
+	// ephemeral one is replaced. Default false. A project config or profile
+	// cannot switch it on.
 	RestartOnMaxDuration *bool `toml:"restart_on_max_duration"`
 	// StopIdleWait delays the max_duration stop of a coi shell session until
 	// its tmux session had no user input for this long ("30s"); "" or "0"
