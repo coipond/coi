@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,8 +176,8 @@ func TestDiskSpaceTransition(t *testing.T) {
 func TestFilesystemMonitorMarksBaseline(t *testing.T) {
 	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
 	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
-	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
-		return ioStats{read: 1024}, nil
+	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
+		return ioStatsSample(1024, 0), nil
 	}
 	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
 		return 0, 0, 0, nil
@@ -196,8 +198,8 @@ func TestCollectorReportsDiskSpaceFailureOnce(t *testing.T) {
 	fakeDfIncus(t, `exit 1`)
 	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
 	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
-	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
-		return ioStats{}, nil
+	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
+		return ioStatsSample(0, 0), nil
 	}
 	diskErr := errors.New("df failed")
 	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
@@ -248,10 +250,10 @@ func TestCollectorIOStartupNotReported(t *testing.T) {
 	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
 	counters := []float64{0, 400, 400, 460}
 	call := 0
-	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
 		read := counters[call] * 1024 * 1024
 		call++
-		return ioStats{read: read}, nil
+		return ioStatsSample(read, 0), nil
 	}
 	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
 		return 0, 0, 0, nil
@@ -292,10 +294,10 @@ func TestFilesystemMonitorRatesFromIOTime(t *testing.T) {
 	collectNow = func() time.Time { return now }
 	counters := []float64{0, 12.5, 25, 37.5}
 	call := 0
-	filesystemIOStats = func(context.Context, string, string) (ioStats, error) {
+	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
 		read := counters[call] * 1024 * 1024
 		call++
-		return ioStats{read: read}, nil
+		return ioStatsSample(read, 0), nil
 	}
 	slow := map[int]bool{1: true, 3: true} // the disk-space exec of polls 1 and 3
 	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
@@ -317,13 +319,62 @@ func TestFilesystemMonitorRatesFromIOTime(t *testing.T) {
 	}
 }
 
+// writeIOStat writes an io.stat with one line per entry of devices, keyed by
+// "major:minor".
+func writeIOStat(t *testing.T, path string, devices map[string]ioStats) {
+	t.Helper()
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(devices)) {
+		fmt.Fprintf(&b, "%s rbytes=%.0f wbytes=%.0f rios=1 wios=1\n",
+			name, devices[name].read, devices[name].write)
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // writeIOStatMB writes an io.stat whose single device has cumulatively read
 // readMB and written writeMB megabytes.
 func writeIOStatMB(t *testing.T, path string, readMB, writeMB float64) {
 	t.Helper()
-	data := fmt.Sprintf("259:0 rbytes=%.0f wbytes=%.0f rios=1 wios=1\n", readMB*1024*1024, writeMB*1024*1024)
-	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+	mb := 1024.0 * 1024.0
+	writeIOStat(t, path, map[string]ioStats{
+		"259:0": {read: readMB * mb, write: writeMB * mb},
+	})
+}
+
+// ioStatsSample builds a per-device io.stat sample with one device line.
+func ioStatsSample(read, write float64) map[string]ioStats {
+	return map[string]ioStats{"259:0": {read: read, write: write}}
+}
+
+// loopFixture is a fake sysfs around a real temp file: a loop device's lower
+// device is the real st_dev of its backing file, which sysfs cannot fake. The
+// fake sysfs names that device whatever it is, so a tmpfs or overlay st_dev
+// works as well as a disk's.
+type loopFixture struct {
+	image string                 // the loop's backing file, on pool
+	pool  uint64                 // the real device holding image
+	loop  uint64                 // a loop device over image
+	dev   func(minor int) uint64 // a fake device, clear of pool's major
+}
+
+func newLoopFixture(t *testing.T) loopFixture {
+	t.Helper()
+	image := filepath.Join(t.TempDir(), "pool.img")
+	if err := os.WriteFile(image, nil, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(image, &st); err != nil {
+		t.Fatal(err)
+	}
+	major := unix.Major(st.Dev) + 1
+	return loopFixture{
+		image: image,
+		pool:  st.Dev,
+		loop:  unix.Mkdev(major, 0),
+		dev:   func(minor int) uint64 { return unix.Mkdev(major, uint32(minor)) },
 	}
 }
 
@@ -686,25 +737,26 @@ func TestFilesystemMonitorCounterResetClamps(t *testing.T) {
 func TestReadIOStatsDevice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "io.stat")
 	stat := "252:1 rbytes=1000 wbytes=2000 rios=1 wios=1\n" +
-		"259:0 rbytes=10 wbytes=20 rios=1 wios=1\n"
+		"259:0 rbytes=10 wbytes=20 rios=1 wios=1\n" +
+		"253:9 \n"
 	if err := os.WriteFile(path, []byte(stat), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		device      string
-		read, write float64
+		device string
+		want   map[string]ioStats
 	}{
-		{"", 1010, 2020},
-		{"252:1", 1000, 2000},
-		{"8:0", 0, 0},
+		{"", map[string]ioStats{"252:1": {read: 1000, write: 2000}, "259:0": {read: 10, write: 20}}},
+		{"252:1", map[string]ioStats{"252:1": {read: 1000, write: 2000}}},
+		{"8:0", map[string]ioStats{}},
 	}
 	for _, tt := range tests {
 		got, err := readIOStats(path, tt.device)
 		if err != nil {
 			t.Fatalf("readIOStats(%q): %v", tt.device, err)
 		}
-		if got.read != tt.read || got.write != tt.write {
-			t.Errorf("readIOStats(%q) = %+v, want read=%v write=%v", tt.device, got, tt.read, tt.write)
+		if !maps.Equal(got, tt.want) {
+			t.Errorf("readIOStats(%q) = %+v, want %+v", tt.device, got, tt.want)
 		}
 	}
 }
@@ -918,10 +970,10 @@ func TestFilesystemMonitorCountsWorkspaceDevice(t *testing.T) {
 	}
 	var devices []string
 	written := 0.0
-	filesystemIOStats = func(_ context.Context, _ string, device string) (ioStats, error) {
+	filesystemIOStats = func(_ context.Context, _ string, device string) (map[string]ioStats, error) {
 		devices = append(devices, device)
 		written += 100 * 1024 * 1024
-		return ioStats{write: written}, nil
+		return ioStatsSample(0, written), nil
 	}
 
 	fm := NewFilesystemMonitor(workspace)
@@ -932,5 +984,433 @@ func TestFilesystemMonitorCountsWorkspaceDevice(t *testing.T) {
 	}
 	if stats.WorkspaceDevice != want || stats.TotalWriteMB != 100 {
 		t.Errorf("stats = %+v, want device %q and 100 MB written", stats, want)
+	}
+}
+
+// countStackedOnce charges one stack of loop, dm or md lines once and adds
+// unrelated devices together. The two CI fixtures are the io.stat samples of
+// jobs 150602483977 and 140632449736.
+func TestCountStackedOnce(t *testing.T) {
+	f := newLoopFixture(t)
+	low1, low2, other := f.dev(1), f.dev(2), f.dev(3)
+	dm1, dm2 := f.dev(4), f.dev(5)
+	top, middle, lowest := f.dev(6), f.dev(7), f.dev(8)
+	goneLoop := f.dev(9)
+	cycA, cycB := f.dev(10), f.dev(11)
+	missing := f.dev(20)
+
+	loopOverDisk := map[string]fakeBlockDev{
+		deviceName(f.pool): {},
+		deviceName(f.loop): {backingFile: f.image},
+	}
+	loopOverDM := map[string]fakeBlockDev{
+		deviceName(f.pool): {slaves: []string{deviceName(low1), deviceName(low2)}},
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(low1):   {},
+		deviceName(low2):   {},
+	}
+	threeDeep := map[string]fakeBlockDev{
+		deviceName(top):    {slaves: []string{deviceName(middle)}},
+		deviceName(middle): {slaves: []string{deviceName(lowest)}},
+		deviceName(lowest): {},
+	}
+
+	tests := []struct {
+		name        string
+		devs        map[string]fakeBlockDev
+		lines       map[string]ioStats
+		read, write float64
+	}{
+		{
+			name: "loop over one disk",
+			devs: loopOverDisk,
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 505184256, write: 9961472},
+				deviceName(f.pool): {read: 583843840, write: 9961472},
+			},
+			read: 583843840, write: 9961472,
+		},
+		{
+			name: "loop over a dm spanning two disks",
+			devs: loopOverDM,
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 521052160, write: 13824000},
+				deviceName(f.pool): {read: 521068544, write: 13824000},
+				deviceName(low1):   {read: 521052160, write: 13824000},
+				deviceName(low2):   {read: 16384},
+			},
+			read: 521068544, write: 13824000,
+		},
+		{
+			name: "layers differ within one sample",
+			devs: loopOverDM,
+			lines: map[string]ioStats{
+				deviceName(f.loop): {write: 15306752},
+				deviceName(f.pool): {write: 15306752},
+				deviceName(low1):   {write: 17403904},
+			},
+			write: 17403904,
+		},
+		{
+			name: "one disk",
+			devs: map[string]fakeBlockDev{deviceName(other): {}},
+			lines: map[string]ioStats{
+				deviceName(other): {read: 100, write: 200},
+			},
+			read: 100, write: 200,
+		},
+		{
+			name: "two independent disks",
+			devs: map[string]fakeBlockDev{deviceName(f.pool): {}, deviceName(other): {}},
+			lines: map[string]ioStats{
+				deviceName(f.pool): {read: 100},
+				deviceName(other):  {read: 50},
+			},
+			read: 150,
+		},
+		{
+			name: "a stack plus an independent disk",
+			devs: map[string]fakeBlockDev{
+				deviceName(f.pool): {},
+				deviceName(f.loop): {backingFile: f.image},
+				deviceName(other):  {},
+			},
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 10},
+				deviceName(f.pool): {read: 20},
+				deviceName(other):  {read: 5},
+			},
+			read: 25,
+		},
+		{
+			name: "two dm volumes on one disk",
+			devs: map[string]fakeBlockDev{
+				deviceName(dm1):   {slaves: []string{deviceName(other)}},
+				deviceName(dm2):   {slaves: []string{deviceName(other)}},
+				deviceName(other): {},
+			},
+			lines: map[string]ioStats{
+				deviceName(dm1):   {read: 100},
+				deviceName(dm2):   {read: 50},
+				deviceName(other): {read: 120},
+			},
+			read: 150,
+		},
+		{
+			name: "two dm volumes, the disk line absent",
+			devs: map[string]fakeBlockDev{
+				deviceName(dm1):   {slaves: []string{deviceName(other)}},
+				deviceName(dm2):   {slaves: []string{deviceName(other)}},
+				deviceName(other): {},
+			},
+			lines: map[string]ioStats{
+				deviceName(dm1): {read: 100},
+				deviceName(dm2): {read: 50},
+			},
+			read: 150,
+		},
+		{
+			name: "middle line absent",
+			devs: threeDeep,
+			lines: map[string]ioStats{
+				deviceName(top):    {read: 100},
+				deviceName(lowest): {read: 120},
+			},
+			read: 120,
+		},
+		{
+			name: "only the top line",
+			devs: threeDeep,
+			lines: map[string]ioStats{
+				deviceName(top): {read: 100},
+			},
+			read: 100,
+		},
+		{
+			name: "lower line smaller than the top",
+			devs: loopOverDisk,
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 500},
+				deviceName(f.pool): {read: 100},
+			},
+			read: 500,
+		},
+		{
+			name: "read and write maxima on different layers",
+			devs: loopOverDisk,
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 500, write: 10},
+				deviceName(f.pool): {read: 100, write: 400},
+			},
+			read: 500, write: 400,
+		},
+		{
+			name: "zero lowest line does not hide a middle device",
+			devs: threeDeep,
+			lines: map[string]ioStats{
+				deviceName(top):    {read: 100},
+				deviceName(middle): {read: 300},
+				deviceName(lowest): {},
+			},
+			read: 300,
+		},
+		{
+			name: "device missing from sysfs",
+			devs: map[string]fakeBlockDev{deviceName(f.pool): {}},
+			lines: map[string]ioStats{
+				deviceName(f.pool):  {read: 100},
+				deviceName(missing): {read: 50},
+			},
+			read: 150,
+		},
+		{
+			name: "backing file gone",
+			devs: map[string]fakeBlockDev{
+				deviceName(f.pool):   {},
+				deviceName(goneLoop): {backingFile: filepath.Join(t.TempDir(), "missing.img")},
+			},
+			lines: map[string]ioStats{
+				deviceName(goneLoop): {read: 100},
+				deviceName(f.pool):   {read: 200},
+			},
+			read: 300,
+		},
+		{
+			name: "slaves cycle",
+			devs: map[string]fakeBlockDev{
+				deviceName(cycA): {slaves: []string{deviceName(cycB)}},
+				deviceName(cycB): {slaves: []string{deviceName(cycA)}},
+			},
+			lines: map[string]ioStats{
+				deviceName(cycA): {read: 100},
+				deviceName(cycB): {read: 200},
+			},
+			read: 300,
+		},
+		{
+			name: "unparseable line",
+			devs: map[string]fakeBlockDev{deviceName(f.pool): {}},
+			lines: map[string]ioStats{
+				deviceName(f.pool): {read: 100},
+				"not-a-device":     {read: 50},
+			},
+			read: 150,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeSysDevBlock(t, tt.devs)
+			got := countStackedOnce(tt.lines)
+			if got.read != tt.read || got.write != tt.write {
+				t.Errorf("countStackedOnce = read %v write %v, want read %v write %v",
+					got.read, got.write, tt.read, tt.write)
+			}
+		})
+	}
+}
+
+// Incus keeps the loop backing files of a ZFS or directory pool out of a
+// non-root coi's reach, so the stack is found through the backing file's
+// directory instead.
+func TestCountStackedOnceUnreadableBackingFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	f := newLoopFixture(t)
+	dir := filepath.Dir(f.image)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.pool): {},
+		deviceName(f.loop): {backingFile: f.image},
+	})
+	got := countStackedOnce(map[string]ioStats{
+		deviceName(f.loop): {read: 100},
+		deviceName(f.pool): {read: 250},
+	})
+	if got.read != 250 {
+		t.Errorf("countStackedOnce = %+v, want read 250 (the stack counted once)", got)
+	}
+}
+
+// An unreadable loop backing file leaves the workspace device unknown, so the
+// monitor keeps counting the whole container rather than a wrong device.
+func TestIODeviceLoopUnreadableBacking(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	f := newLoopFixture(t)
+	dir := filepath.Dir(f.image)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	other := f.dev(1)
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.pool): {},
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(other):  {},
+	})
+	if got := ioDevice(other, f.loop); got != "" {
+		t.Errorf("ioDevice = %q, want the whole container", got)
+	}
+}
+
+// A rootfs read through a loop stack is charged on every layer of it: the
+// monitor reports it once, so a benign read stays under the threshold, while
+// two independent disks still add up and trip it.
+func TestFilesystemMonitorCountsStackOnce(t *testing.T) {
+	root := fakeCgroupRoot(t)
+	dir := filepath.Join(root, "lxc.payload.c1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ioStat := filepath.Join(dir, "io.stat")
+	oldDisk := collectDiskSpace
+	t.Cleanup(func() { collectDiskSpace = oldDisk })
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+	now := fakeIOPollTime(t)
+
+	f := newLoopFixture(t)
+	low1, low2, other := f.dev(1), f.dev(2), f.dev(3)
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.pool): {slaves: []string{deviceName(low1), deviceName(low2)}},
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(low1):   {},
+		deviceName(low2):   {},
+		deviceName(other):  {},
+	})
+
+	const mb = 1024 * 1024
+	writeIOStat(t, ioStat, map[string]ioStats{})
+	fm := NewFilesystemMonitor("")
+	if stats := fm.Collect(t.Context(), "c1"); stats.TotalReadMB != 0 {
+		t.Errorf("baseline poll: TotalReadMB = %v, want 0", stats.TotalReadMB)
+	}
+
+	*now = now.Add(10 * time.Second)
+	writeIOStat(t, ioStat, map[string]ioStats{
+		deviceName(f.loop): {read: 30 * mb},
+		deviceName(f.pool): {read: 30 * mb},
+		deviceName(low1):   {read: 30 * mb},
+		deviceName(low2):   {},
+	})
+	stats := fm.Collect(t.Context(), "c1")
+	if stats.TotalReadMB != 30 {
+		t.Errorf("loop stack poll: TotalReadMB = %v, want 30 (the stack counted once)", stats.TotalReadMB)
+	}
+	if threat := DetectLargeReads(stats, 50, -1); threat != nil {
+		t.Errorf("loop stack poll: threat %+v, want none (30 MB stays under 50 MB)", threat)
+	}
+
+	*now = now.Add(10 * time.Second)
+	writeIOStat(t, ioStat, map[string]ioStats{
+		deviceName(f.loop): {read: 30 * mb},
+		deviceName(f.pool): {read: 30 * mb},
+		deviceName(low1):   {read: 60 * mb},
+		deviceName(other):  {read: 30 * mb},
+	})
+	stats = fm.Collect(t.Context(), "c1")
+	if stats.TotalReadMB != 60 {
+		t.Errorf("two disks poll: TotalReadMB = %v, want 60 (independent disks add up)", stats.TotalReadMB)
+	}
+	if threat := DetectLargeReads(stats, 50, -1); threat == nil {
+		t.Error("two disks poll: no threat, want one (60 MB over the 50 MB threshold)")
+	}
+}
+
+// Device lines appear and disappear between polls, and a container restart
+// resets one counter: the delta is per device, so the combined total follows
+// the new I/O of the interval and never the cumulative counters.
+func TestFilesystemMonitorDeviceLinesChange(t *testing.T) {
+	root := fakeCgroupRoot(t)
+	dir := filepath.Join(root, "lxc.payload.c1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ioStat := filepath.Join(dir, "io.stat")
+	oldDisk := collectDiskSpace
+	t.Cleanup(func() { collectDiskSpace = oldDisk })
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+	now := fakeIOPollTime(t)
+
+	f := newLoopFixture(t)
+	other := f.dev(1)
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.pool): {},
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(other):  {},
+	})
+
+	const mb = 1024 * 1024
+	tests := []struct {
+		name  string
+		lines map[string]ioStats
+		read  float64
+	}{
+		{
+			name:  "baseline",
+			lines: map[string]ioStats{deviceName(f.loop): {read: 1000 * mb}, deviceName(f.pool): {read: 100 * mb}},
+		},
+		{
+			name:  "only the lower disk reads",
+			lines: map[string]ioStats{deviceName(f.loop): {read: 1000 * mb}, deviceName(f.pool): {read: 130 * mb}},
+			read:  30,
+		},
+		{
+			name: "a new line counts its whole value",
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 1000 * mb},
+				deviceName(f.pool): {read: 130 * mb},
+				deviceName(other):  {read: 20 * mb},
+			},
+			read: 20,
+		},
+		{
+			name:  "a gone line contributes nothing",
+			lines: map[string]ioStats{deviceName(f.loop): {read: 1000 * mb}, deviceName(f.pool): {read: 130 * mb}},
+		},
+		{
+			name: "a returning line counts from zero",
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 1000 * mb},
+				deviceName(f.pool): {read: 130 * mb},
+				deviceName(other):  {read: 45 * mb},
+			},
+			read: 45,
+		},
+		{
+			name: "one device resets while another grows",
+			lines: map[string]ioStats{
+				deviceName(f.loop): {read: 5 * mb},
+				deviceName(f.pool): {read: 160 * mb},
+				deviceName(other):  {read: 45 * mb},
+			},
+			read: 30,
+		},
+	}
+	fm := NewFilesystemMonitor("")
+	for i, tt := range tests {
+		if i > 0 {
+			*now = now.Add(10 * time.Second)
+		}
+		writeIOStat(t, ioStat, tt.lines)
+		if got := fm.Collect(t.Context(), "c1").TotalReadMB; got != tt.read {
+			t.Errorf("%s: TotalReadMB = %v, want %v", tt.name, got, tt.read)
+		}
 	}
 }

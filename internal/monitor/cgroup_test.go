@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -337,7 +338,49 @@ func TestCollectIOStatsUnreadableIsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readable io.stat: %v", err)
 	}
-	if got.read != 100 || got.write != 200 {
-		t.Errorf("got %+v, want read=100 write=200", got)
+	if !maps.Equal(got, map[string]ioStats{"259:0": {read: 100, write: 200}}) {
+		t.Errorf("got %+v, want one 259:0 line with read=100 write=200", got)
+	}
+}
+
+// CollectResourceStats reports the container's cumulative I/O: a stack of
+// loop and dm lines counts once, not once per layer.
+func TestCollectResourceStatsCountsStackOnce(t *testing.T) {
+	root := fakeCgroupRoot(t)
+	dir := filepath.Join(root, "lxc.payload.c1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cpu := "usage_usec 1000000\nuser_usec 600000\nsystem_usec 400000\n"
+	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte(cpu), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.current"), []byte("1048576\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newLoopFixture(t)
+	low1, low2 := f.dev(1), f.dev(2)
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.pool): {slaves: []string{deviceName(low1), deviceName(low2)}},
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(low1):   {},
+		deviceName(low2):   {},
+	})
+	const mb = 1024 * 1024
+	writeIOStat(t, filepath.Join(dir, "io.stat"), map[string]ioStats{
+		deviceName(f.loop): {read: 30 * mb, write: 10 * mb},
+		deviceName(f.pool): {read: 32 * mb, write: 10 * mb},
+		deviceName(low1):   {read: 30 * mb, write: 10 * mb},
+		deviceName(low2):   {read: 2 * mb},
+	})
+
+	stats, err := CollectResourceStats(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("CollectResourceStats: %v", err)
+	}
+	if stats.IOReadMB != 32 || stats.IOWriteMB != 10 {
+		t.Errorf("I/O = %v MB read, %v MB write, want 32 and 10 (the stack counted once)",
+			stats.IOReadMB, stats.IOWriteMB)
 	}
 }

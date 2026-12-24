@@ -278,21 +278,23 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 		stats.IOReadMB = 0
 		stats.IOWriteMB = 0
 	} else {
-		stats.IOReadMB = ioStats.read / 1024.0 / 1024.0
-		stats.IOWriteMB = ioStats.write / 1024.0 / 1024.0
+		total := countStackedOnce(ioStats)
+		stats.IOReadMB = total.read / 1024.0 / 1024.0
+		stats.IOWriteMB = total.write / 1024.0 / 1024.0
 	}
 
 	return stats, nil
 }
 
-// collectIOStats reads the container's cgroup io.stat, counting only the
-// device ("major:minor") when it is set. A failed read is an error, not zero
-// counters: a zero sample would re-baseline the caller's delta, so the next
-// readable sample would report the whole cumulative counter as one interval.
-func collectIOStats(ctx context.Context, containerName, device string) (ioStats, error) {
+// collectIOStats reads the container's cgroup io.stat into per-device
+// counters, counting only the device ("major:minor") when it is set. A failed
+// read is an error, not zero counters: a zero sample would re-baseline the
+// caller's delta, so the next readable sample would report the whole cumulative
+// counter as one interval.
+func collectIOStats(ctx context.Context, containerName, device string) (map[string]ioStats, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
-		return ioStats{}, fmt.Errorf("failed to get cgroup path: %w", err)
+		return nil, fmt.Errorf("failed to get cgroup path: %w", err)
 	}
 	return readIOStats(filepath.Join(stripSystemdScopeSuffix(rawPath), "io.stat"), device)
 }
@@ -373,16 +375,16 @@ type ioStats struct {
 	write float64
 }
 
-// readIOStats sums rbytes and wbytes over io.stat, or over the line of the
-// device ("major:minor") alone when it is set.
-func readIOStats(path, device string) (ioStats, error) {
+// readIOStats reads io.stat into per-device counters keyed by "major:minor",
+// or only the line of the device when it is set.
+func readIOStats(path, device string) (map[string]ioStats, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ioStats{}, err
+		return nil, err
 	}
 	defer file.Close()
 
-	var stats ioStats
+	stats := map[string]ioStats{}
 	scanner := bufio.NewScanner(file)
 
 	for scanner.Scan() {
@@ -393,6 +395,7 @@ func readIOStats(path, device string) (ioStats, error) {
 		}
 
 		// Format: <major>:<minor> rbytes=X wbytes=Y ...
+		counters := stats[fields[0]]
 		for i := 1; i < len(fields); i++ {
 			parts := strings.Split(fields[i], "=")
 			if len(parts) != 2 {
@@ -406,15 +409,16 @@ func readIOStats(path, device string) (ioStats, error) {
 
 			switch parts[0] {
 			case "rbytes":
-				stats.read += value
+				counters.read += value
 			case "wbytes":
-				stats.write += value
+				counters.write += value
 			}
 		}
+		stats[fields[0]] = counters
 	}
 
 	if err := scanner.Err(); err != nil {
-		return ioStats{}, err
+		return nil, err
 	}
 
 	return stats, nil

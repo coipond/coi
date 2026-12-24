@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,9 +18,11 @@ import (
 
 // FilesystemMonitor tracks filesystem I/O statistics with delta calculation
 type FilesystemMonitor struct {
-	mu               sync.Mutex
-	previousSnapshot ioSnapshot
-	previousTime     time.Time
+	mu           sync.Mutex
+	previousTime time.Time
+	// previousDevices is the last good io.stat sample, one entry per device
+	// line; the next sample's delta is taken per device.
+	previousDevices  map[string]ioStats
 	diskSpaceFailing bool
 	ioFailing        bool
 	// ioMisses counts the consecutive polls whose io.stat read failed; the
@@ -29,11 +32,6 @@ type FilesystemMonitor struct {
 	// ioDevice is the io.stat device counted; "" counts the whole container.
 	ioDevice         string
 	ioDeviceResolved bool
-}
-
-type ioSnapshot struct {
-	totalReadBytes  uint64
-	totalWriteBytes uint64
 }
 
 // Collect's sources, replaced by tests.
@@ -100,25 +98,33 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	intervals := fm.ioMisses + 1
 	fm.ioMisses = 0
 
-	currentReadBytes := uint64(ioStat.read)
-	currentWriteBytes := uint64(ioStat.write)
-
 	// Calculate delta and rate
 	if !fm.previousTime.IsZero() {
 		elapsed := ioTime.Sub(fm.previousTime)
-		deltaReadBytes := counterDelta(currentReadBytes, fm.previousSnapshot.totalReadBytes)
-		deltaWriteBytes := counterDelta(currentWriteBytes, fm.previousSnapshot.totalWriteBytes)
+		// The delta is per device: the larger of two cumulative counters would
+		// hide new I/O on the smaller one until it caught up. Stacked devices
+		// are combined after it, so a line that appears or disappears between
+		// polls cannot make the total jump or go negative.
+		deltas := make(map[string]ioStats, len(ioStat))
+		for device, current := range ioStat {
+			previous := fm.previousDevices[device]
+			deltas[device] = ioStats{
+				read:  float64(counterDelta(uint64(current.read), uint64(previous.read))),
+				write: float64(counterDelta(uint64(current.write), uint64(previous.write))),
+			}
+		}
+		combined := countStackedOnce(deltas)
 
 		if elapsed.Seconds() > 0 {
-			readRateMBPerSec := float64(deltaReadBytes) / 1024 / 1024 / elapsed.Seconds()
-			writeRateMBPerSec := float64(deltaWriteBytes) / 1024 / 1024 / elapsed.Seconds()
+			readRateMBPerSec := combined.read / 1024 / 1024 / elapsed.Seconds()
+			writeRateMBPerSec := combined.write / 1024 / 1024 / elapsed.Seconds()
 
 			stats := FilesystemStats{
 				Available:         true,
 				WorkspaceDevice:   fm.ioDevice,
-				TotalReadMB:       float64(deltaReadBytes) / 1024 / 1024,
+				TotalReadMB:       combined.read / 1024 / 1024,
 				ReadRateMBPerSec:  readRateMBPerSec,
-				TotalWriteMB:      float64(deltaWriteBytes) / 1024 / 1024,
+				TotalWriteMB:      combined.write / 1024 / 1024,
 				WriteRateMBPerSec: writeRateMBPerSec,
 				TmpUsedMB:         tmpUsed,
 				TmpTotalMB:        tmpTotal,
@@ -127,9 +133,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 				intervals:         intervals,
 			}
 
-			// Update snapshot
-			fm.previousSnapshot.totalReadBytes = currentReadBytes
-			fm.previousSnapshot.totalWriteBytes = currentWriteBytes
+			fm.previousDevices = ioStat
 			fm.previousTime = ioTime
 
 			return stats
@@ -137,8 +141,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	}
 
 	// First collection, just store baseline
-	fm.previousSnapshot.totalReadBytes = currentReadBytes
-	fm.previousSnapshot.totalWriteBytes = currentWriteBytes
+	fm.previousDevices = ioStat
 	fm.previousTime = ioTime
 
 	return FilesystemStats{
@@ -186,11 +189,12 @@ const maxDeviceDepth = 8
 func ioDevice(workspaceDev, rootDev uint64) string {
 	disk, _, ok := diskOf(workspaceDev)
 	workspaceDisks, rootDisks := map[uint64]bool{}, map[uint64]bool{}
-	if !ok || !lowestDisks(workspaceDev, workspaceDisks, 0) || !lowestDisks(rootDev, rootDisks, 0) {
+	if !ok || !stackDisks(workspaceDev, workspaceDisks, 0, fileDevice) ||
+		!stackDisks(rootDev, rootDisks, 0, fileDevice) {
 		return ""
 	}
-	for d := range workspaceDisks {
-		if rootDisks[d] {
+	for d, lowest := range workspaceDisks {
+		if lowest && rootDisks[d] {
 			return ""
 		}
 	}
@@ -202,19 +206,25 @@ func deviceName(dev uint64) string {
 	return fmt.Sprintf("%d:%d", unix.Major(dev), unix.Minor(dev))
 }
 
-// readDevice reads a sysfs "dev" file ("major:minor").
-func readDevice(path string) (uint64, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	majorText, minorText, found := strings.Cut(strings.TrimSpace(string(data)), ":")
+// parseDevice reads a "major:minor" device number, as sysfs writes its "dev"
+// file and io.stat names its lines.
+func parseDevice(text string) (uint64, bool) {
+	majorText, minorText, found := strings.Cut(strings.TrimSpace(text), ":")
 	major, majorErr := strconv.ParseUint(majorText, 10, 32)
 	minor, minorErr := strconv.ParseUint(minorText, 10, 32)
 	if !found || majorErr != nil || minorErr != nil {
 		return 0, false
 	}
 	return unix.Mkdev(uint32(major), uint32(minor)), true
+}
+
+// readDevice reads a sysfs "dev" file ("major:minor").
+func readDevice(path string) (uint64, bool) {
+	data, err := os.ReadFile(path) //nolint:gosec // G703: sysfs path built from a "major:minor" number and a sysfs entry name, never a path from outside sysfs
+	if err != nil {
+		return 0, false
+	}
+	return parseDevice(string(data))
 }
 
 // diskOf returns the disk holding dev and its sysfs directory; false when
@@ -232,10 +242,12 @@ func diskOf(dev uint64) (uint64, string, bool) {
 	return disk, dir, ok
 }
 
-// lowestDisks adds the disks at the bottom of dev's stack to disks: below a
-// dm or md device its slaves, below a loop device the device of its backing
-// file. It returns false when a level is unknown.
-func lowestDisks(dev uint64, disks map[uint64]bool, depth int) bool {
+// stackDisks adds every disk of dev's stack to disks, marking the ones with
+// nothing below them true and the disks above them false: below a dm or md
+// device its slaves, below a loop device the device of its backing file. It
+// returns false when a level is unknown. backing resolves a loop backing file
+// to the device holding it.
+func stackDisks(dev uint64, disks map[uint64]bool, depth int, backing func(string) (uint64, bool)) bool {
 	if depth > maxDeviceDepth {
 		return false
 	}
@@ -243,12 +255,13 @@ func lowestDisks(dev uint64, disks map[uint64]bool, depth int) bool {
 	if !ok {
 		return false
 	}
-	if backing, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file")); err == nil {
-		var st unix.Stat_t
-		if err := unix.Stat(strings.TrimSpace(string(backing)), &st); err != nil {
+	disks[disk] = false
+	if backingPath, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file")); err == nil {
+		below, ok := backing(strings.TrimSpace(string(backingPath)))
+		if !ok {
 			return false
 		}
-		return lowestDisks(st.Dev, disks, depth+1)
+		return stackDisks(below, disks, depth+1, backing)
 	}
 	slaves, err := os.ReadDir(filepath.Join(dir, "slaves"))
 	if err != nil || len(slaves) == 0 {
@@ -257,11 +270,155 @@ func lowestDisks(dev uint64, disks map[uint64]bool, depth int) bool {
 	}
 	for _, slave := range slaves {
 		slaveDev, ok := readDevice(filepath.Join(dir, "slaves", slave.Name(), "dev"))
-		if !ok || !lowestDisks(slaveDev, disks, depth+1) {
+		if !ok || !stackDisks(slaveDev, disks, depth+1, backing) {
 			return false
 		}
 	}
 	return true
+}
+
+// fileDevice returns the device holding path.
+func fileDevice(path string) (uint64, bool) {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return 0, false
+	}
+	return st.Dev, true
+}
+
+// readableFileDevice returns the device holding path, falling back to the
+// device of its parent directory when the file itself cannot be read. Incus
+// creates /var/lib/incus/disks mode 0700, so a non-root coi cannot stat a loop
+// backing file there, but /var/lib/incus is 0711, so its directory is readable
+// and sits on the same device. Only one level: higher could cross a mount and
+// merge unrelated disks.
+func readableFileDevice(path string) (uint64, bool) {
+	var st unix.Stat_t
+	err := unix.Stat(path, &st)
+	if err == nil {
+		return st.Dev, true
+	}
+	if !errors.Is(err, syscall.EACCES) || unix.Stat(filepath.Dir(path), &st) != nil {
+		return 0, false
+	}
+	return st.Dev, true
+}
+
+// countStackedOnce combines one sample's per-device counters into the
+// container's total. The kernel charges I/O on a stacked device again on every
+// disk below it, so within one stack of loop, dm or md lines it counts once:
+// the larger of the sum over the stack's top lines and the sum over its lowest
+// ones, per counter. The top alone would miss I/O that never reaches a lower
+// line, the lowest alone would miss I/O written straight to the lower disk. A
+// RAID1 mirror's writes stay counted once per mirror disk, as the kernel
+// charges them there: subtracting them could hide real I/O. A line whose stack
+// sysfs does not describe counts on its own, so an unknown topology
+// over-counts rather than under-counts.
+func countStackedOnce(devices map[string]ioStats) ioStats {
+	if len(devices) < 2 {
+		var total ioStats
+		for _, stats := range devices {
+			total.read += stats.read
+			total.write += stats.write
+		}
+		return total
+	}
+
+	stacks := make(map[uint64]map[uint64]bool, len(devices))
+	reads := make(map[uint64]float64, len(devices))
+	writes := make(map[uint64]float64, len(devices))
+	var unknown ioStats
+	for name, stats := range devices {
+		dev, ok := parseDevice(name)
+		disks := make(map[uint64]bool, 4)
+		if !ok || !stackDisks(dev, disks, 0, readableFileDevice) {
+			unknown.read += stats.read
+			unknown.write += stats.write
+			continue
+		}
+		stacks[dev] = disks
+		reads[dev] = stats.read
+		writes[dev] = stats.write
+	}
+	return ioStats{
+		read:  stackedTotal(stacks, reads) + unknown.read,
+		write: stackedTotal(stacks, writes) + unknown.write,
+	}
+}
+
+// stackedTotal sums values over the device stacks, each stack counted once:
+// within a stack, the larger of the sum over its top lines and the sum over its
+// lowest ones. A device whose value is zero takes no part, so a zero lowest
+// line does not hide I/O seen only on a middle device.
+func stackedTotal(stacks map[uint64]map[uint64]bool, values map[uint64]float64) float64 {
+	present := make(map[uint64]bool, len(values))
+	for dev, value := range values {
+		if value > 0 {
+			present[dev] = true
+		}
+	}
+
+	var sum float64
+	counted := make(map[uint64]bool, len(present))
+	for dev := range present {
+		if counted[dev] {
+			continue
+		}
+		var group []uint64
+		queue := []uint64{dev}
+		for len(queue) > 0 {
+			line := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			if counted[line] {
+				continue
+			}
+			counted[line] = true
+			group = append(group, line)
+			for other := range present {
+				if !counted[other] && (onStack(stacks[line], other) || onStack(stacks[other], line)) {
+					queue = append(queue, other)
+				}
+			}
+		}
+		var top, lowest float64
+		for _, line := range group {
+			if !stackedAbove(stacks, present, line) {
+				top += values[line]
+			}
+			if !stackHasBelow(stacks, present, line) {
+				lowest += values[line]
+			}
+		}
+		sum += max(top, lowest)
+	}
+	return sum
+}
+
+// onStack reports whether disk is a level of stack. The value says whether the
+// level is at the bottom, so membership needs the two-value lookup.
+func onStack(stack map[uint64]bool, disk uint64) bool {
+	_, ok := stack[disk]
+	return ok
+}
+
+// stackedAbove reports whether another counted line is stacked on dev.
+func stackedAbove(stacks map[uint64]map[uint64]bool, present map[uint64]bool, dev uint64) bool {
+	for other := range present {
+		if other != dev && onStack(stacks[other], dev) {
+			return true
+		}
+	}
+	return false
+}
+
+// stackHasBelow reports whether another counted line is below dev in its stack.
+func stackHasBelow(stacks map[uint64]map[uint64]bool, present map[uint64]bool, dev uint64) bool {
+	for other := range stacks[dev] {
+		if other != dev && present[other] {
+			return true
+		}
+	}
+	return false
 }
 
 // collectContainerRootDevice returns the device number of the container's

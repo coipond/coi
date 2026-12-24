@@ -185,7 +185,7 @@ type FilesystemStats struct {
 	Available     bool   `json:"available"`
 	WorkspacePath string `json:"workspace_path,omitempty"`
 	// WorkspaceDevice is the io.stat device the I/O counts cover; "" means
-	// the whole container.
+	// the whole container, where I/O on stacked devices counts once.
 	WorkspaceDevice   string  `json:"workspace_device,omitempty"`
 	TotalReadMB       float64 `json:"total_read_mb"`
 	ReadRateMBPerSec  float64 `json:"read_rate_mb_per_sec"`
