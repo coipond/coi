@@ -288,8 +288,8 @@ func TestDotCoiTomlSymlinkToOtherUsersFileSkipped(t *testing.T) {
 	}
 }
 
-// A dangling .coi.toml symlink does not stop coi and prints no warning: there
-// is no file to migrate, as before this check existed.
+// A dangling .coi.toml symlink does not stop coi and prints no warning:
+// there is no file to migrate.
 func TestDotCoiTomlDanglingSymlinkNoStop(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("COI_CONFIG", "")
@@ -314,6 +314,67 @@ func TestNoDotCoiTomlNoWarning(t *testing.T) {
 	_, out := loadCapturing(t, Load)
 	if strings.Contains(out, "deprecated project config") {
 		t.Errorf("stderr = %q, want no deprecation warning", out)
+	}
+}
+
+// $COI_CONFIG naming a foreign .coi.toml keeps the existing $COI_CONFIG
+// contract: the named file loads as trusted and the skip prints no warning,
+// because the user pointed coi at that file.
+func TestDotCoiTomlNamedByCOIConfigNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	path := filepath.Join(ws, ".coi.toml")
+	if err := os.WriteFile(path, []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", path)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image != "foreign-image" {
+		t.Errorf("container image = %q, want the $COI_CONFIG file to load as trusted", cfg.Container.Image)
+	}
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// A command that loads the config twice (coi build --all --profile) prints
+// each foreign-owner warning once per run, not once per load.
+func TestForeignConfigWarningsPrintOncePerRun(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	coiDir := filepath.Join(ws, ".coi")
+	if err := os.MkdirAll(coiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coiDir, "config.toml"), []byte("[container]\nimage = \"other\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	fakeCurrentUID(t)
+
+	var out string
+	for range 2 {
+		_, o := loadCapturing(t, Load)
+		out += o
+	}
+	if n := strings.Count(out, "WARNING: deprecated project config "); n != 1 {
+		t.Errorf("stderr = %q, want one deprecated warning across two loads, got %d", out, n)
+	}
+	if n := strings.Count(out, "WARNING: project config "); n != 1 {
+		t.Errorf("stderr = %q, want one project config warning across two loads, got %d", out, n)
 	}
 }
 

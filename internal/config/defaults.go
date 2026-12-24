@@ -313,7 +313,8 @@ func GetProfileParentDirs() []string {
 // directory or the deprecated .coi.toml file), belongs to a user other than
 // the current one or root, and returns that owner's uid for the warning. A
 // missing path is not foreign. When path is a symlink the owners of the entry
-// and of the target both count; a dangling symlink is not foreign.
+// and of the target both count; for a dangling symlink only the link's own
+// owner counts.
 func foreignProjectDir(path string) (int, bool) {
 	info, err := os.Lstat(path) //nolint:gosec // G703: cwd + fixed ".coi" or ".coi.toml" suffix
 	if err != nil {
