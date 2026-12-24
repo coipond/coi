@@ -338,7 +338,7 @@ func TestCollectIOStatsUnreadableIsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readable io.stat: %v", err)
 	}
-	if !maps.Equal(got, map[string]ioStats{"259:0": {read: 100, write: 200}}) {
+	if !maps.Equal(got, map[string]IOCounters{"259:0": {Read: 100, Write: 200}}) {
 		t.Errorf("got %+v, want one 259:0 line with read=100 write=200", got)
 	}
 }
@@ -368,11 +368,11 @@ func TestCollectResourceStatsCountsStackOnce(t *testing.T) {
 		deviceName(low2):   {},
 	})
 	const mb = 1024 * 1024
-	writeIOStat(t, filepath.Join(dir, "io.stat"), map[string]ioStats{
-		deviceName(f.loop): {read: 30 * mb, write: 10 * mb},
-		deviceName(f.pool): {read: 32 * mb, write: 10 * mb},
-		deviceName(low1):   {read: 30 * mb, write: 10 * mb},
-		deviceName(low2):   {read: 2 * mb},
+	writeIOStat(t, filepath.Join(dir, "io.stat"), map[string]IOCounters{
+		deviceName(f.loop): {Read: 30 * mb, Write: 10 * mb},
+		deviceName(f.pool): {Read: 32 * mb, Write: 10 * mb},
+		deviceName(low1):   {Read: 30 * mb, Write: 10 * mb},
+		deviceName(low2):   {Read: 2 * mb},
 	})
 
 	stats, err := CollectResourceStats(t.Context(), "c1")
@@ -401,15 +401,19 @@ func TestIODeltaMBPerDeviceDelta(t *testing.T) {
 		deviceName(f.pool): {},
 	})
 	behind := ResourceStats{IODevices: map[string]IOCounters{
-		deviceName(f.loop): {Read: 1000 * mb},
-		deviceName(f.pool): {Read: 100 * mb},
+		deviceName(f.loop): {Read: 1000 * mb, Write: 10 * mb},
+		deviceName(f.pool): {Read: 100 * mb, Write: 20 * mb},
 	}}
 	ahead := ResourceStats{IODevices: map[string]IOCounters{
-		deviceName(f.loop): {Read: 1000 * mb},
-		deviceName(f.pool): {Read: 500 * mb},
+		deviceName(f.loop): {Read: 1000 * mb, Write: 40 * mb},
+		deviceName(f.pool): {Read: 500 * mb, Write: 50 * mb},
 	}}
-	if read, _ := IODeltaMB(behind, ahead); read != 400 {
+	read, write := IODeltaMB(behind, ahead)
+	if read != 400 {
 		t.Errorf("IODeltaMB = %v MB read, want 400 (the lower device's new I/O shows)", read)
+	}
+	if write != 30 {
+		t.Errorf("IODeltaMB = %v MB written, want 30 (a write on both layers counts once)", write)
 	}
 	if read, _ := IODeltaMB(ahead, behind); read != 0 {
 		t.Errorf("IODeltaMB backwards = %v MB read, want 0", read)
@@ -423,10 +427,10 @@ func TestIODeltaMBPerDeviceDelta(t *testing.T) {
 		deviceName(f.pool): {Read: 1000 * mb},
 	}
 	before := ResourceStats{IODevices: same}
-	before.IOReadMB = countStackedOnce(stackedCounters(same)).read / mb
+	before.IOReadMB = countStackedOnce(same).Read / mb
 	fakeSysDevBlock(t, map[string]fakeBlockDev{deviceName(f.pool): {}})
 	after := ResourceStats{IODevices: same}
-	after.IOReadMB = countStackedOnce(stackedCounters(same)).read / mb
+	after.IOReadMB = countStackedOnce(same).Read / mb
 	if read, write := IODeltaMB(before, after); read != 0 || write != 0 {
 		t.Errorf("IODeltaMB over a topology change = %v, %v, want 0 and 0", read, write)
 	}

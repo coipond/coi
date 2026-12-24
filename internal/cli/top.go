@@ -291,10 +291,8 @@ func sampleContainerRows(ctx context.Context, interval time.Duration) ([]contain
 			// it, not subtracted as two combined totals: the larger total would
 			// hide new I/O on a device whose counter is behind (IODeltaMB).
 			readMB, writeMB := monitor.IODeltaMB(r0, r1)
-			if secs > 0 {
-				row.DiskReadMBs = readMB / secs
-				row.DiskWriteMBs = writeMB / secs
-			}
+			row.DiskReadMBs = rate(0, readMB, secs)
+			row.DiskWriteMBs = rate(0, writeMB, secs)
 		}
 		rx0, tx0 := e.netBytes()
 		rx1, tx1 := net1[e.Name].netBytes()

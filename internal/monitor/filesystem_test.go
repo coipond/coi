@@ -176,7 +176,7 @@ func TestDiskSpaceTransition(t *testing.T) {
 func TestFilesystemMonitorMarksBaseline(t *testing.T) {
 	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
 	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
-	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
+	filesystemIOStats = func(context.Context, string, string) (map[string]IOCounters, error) {
 		return ioStatsSample(1024, 0), nil
 	}
 	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
@@ -198,7 +198,7 @@ func TestCollectorReportsDiskSpaceFailureOnce(t *testing.T) {
 	fakeDfIncus(t, `exit 1`)
 	oldStats, oldDisk := filesystemIOStats, collectDiskSpace
 	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
-	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
+	filesystemIOStats = func(context.Context, string, string) (map[string]IOCounters, error) {
 		return ioStatsSample(0, 0), nil
 	}
 	diskErr := errors.New("df failed")
@@ -250,7 +250,7 @@ func TestCollectorIOStartupNotReported(t *testing.T) {
 	t.Cleanup(func() { filesystemIOStats, collectDiskSpace = oldStats, oldDisk })
 	counters := []float64{0, 400, 400, 460}
 	call := 0
-	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
+	filesystemIOStats = func(context.Context, string, string) (map[string]IOCounters, error) {
 		read := counters[call] * 1024 * 1024
 		call++
 		return ioStatsSample(read, 0), nil
@@ -294,7 +294,7 @@ func TestFilesystemMonitorRatesFromIOTime(t *testing.T) {
 	collectNow = func() time.Time { return now }
 	counters := []float64{0, 12.5, 25, 37.5}
 	call := 0
-	filesystemIOStats = func(context.Context, string, string) (map[string]ioStats, error) {
+	filesystemIOStats = func(context.Context, string, string) (map[string]IOCounters, error) {
 		read := counters[call] * 1024 * 1024
 		call++
 		return ioStatsSample(read, 0), nil
@@ -321,12 +321,12 @@ func TestFilesystemMonitorRatesFromIOTime(t *testing.T) {
 
 // writeIOStat writes an io.stat with one line per entry of devices, keyed by
 // "major:minor".
-func writeIOStat(t *testing.T, path string, devices map[string]ioStats) {
+func writeIOStat(t *testing.T, path string, devices map[string]IOCounters) {
 	t.Helper()
 	var b strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(devices)) {
 		fmt.Fprintf(&b, "%s rbytes=%.0f wbytes=%.0f rios=1 wios=1\n",
-			name, devices[name].read, devices[name].write)
+			name, devices[name].Read, devices[name].Write)
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
@@ -338,14 +338,14 @@ func writeIOStat(t *testing.T, path string, devices map[string]ioStats) {
 func writeIOStatMB(t *testing.T, path string, readMB, writeMB float64) {
 	t.Helper()
 	mb := 1024.0 * 1024.0
-	writeIOStat(t, path, map[string]ioStats{
-		"259:0": {read: readMB * mb, write: writeMB * mb},
+	writeIOStat(t, path, map[string]IOCounters{
+		"259:0": {Read: readMB * mb, Write: writeMB * mb},
 	})
 }
 
 // ioStatsSample builds a per-device io.stat sample with one device line.
-func ioStatsSample(read, write float64) map[string]ioStats {
-	return map[string]ioStats{"259:0": {read: read, write: write}}
+func ioStatsSample(read, write float64) map[string]IOCounters {
+	return map[string]IOCounters{"259:0": {Read: read, Write: write}}
 }
 
 // loopFixture is a fake sysfs around a real temp file: a loop device's lower
@@ -744,11 +744,11 @@ func TestReadIOStatsDevice(t *testing.T) {
 	}
 	tests := []struct {
 		device string
-		want   map[string]ioStats
+		want   map[string]IOCounters
 	}{
-		{"", map[string]ioStats{"252:1": {read: 1000, write: 2000}, "259:0": {read: 10, write: 20}}},
-		{"252:1", map[string]ioStats{"252:1": {read: 1000, write: 2000}}},
-		{"8:0", map[string]ioStats{}},
+		{"", map[string]IOCounters{"252:1": {Read: 1000, Write: 2000}, "259:0": {Read: 10, Write: 20}}},
+		{"252:1", map[string]IOCounters{"252:1": {Read: 1000, Write: 2000}}},
+		{"8:0", map[string]IOCounters{}},
 	}
 	for _, tt := range tests {
 		got, err := readIOStats(path, tt.device)
@@ -982,7 +982,7 @@ func TestFilesystemMonitorCountsWorkspaceDevice(t *testing.T) {
 	}
 	var devices []string
 	written := 0.0
-	filesystemIOStats = func(_ context.Context, _ string, device string) (map[string]ioStats, error) {
+	filesystemIOStats = func(_ context.Context, _ string, device string) (map[string]IOCounters, error) {
 		devices = append(devices, device)
 		written += 100 * 1024 * 1024
 		return ioStatsSample(0, written), nil
@@ -1009,7 +1009,7 @@ func TestCountStackedOnce(t *testing.T) {
 	top, middle, lowest := f.dev(6), f.dev(7), f.dev(8)
 	goneLoop := f.dev(9)
 	cycA, cycB := f.dev(10), f.dev(11)
-	crypt, mdRaid5, mdRaid1 := f.dev(12), f.dev(13), f.dev(14)
+	crypt := f.dev(12)
 	missing := f.dev(20)
 
 	loopOverDisk := map[string]fakeBlockDev{
@@ -1031,53 +1031,53 @@ func TestCountStackedOnce(t *testing.T) {
 	tests := []struct {
 		name        string
 		devs        map[string]fakeBlockDev
-		lines       map[string]ioStats
+		lines       map[string]IOCounters
 		read, write float64
 	}{
 		{
 			name: "loop over one disk",
 			devs: loopOverDisk,
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 505184256, write: 9961472},
-				deviceName(f.pool): {read: 583843840, write: 9961472},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 505184256, Write: 9961472},
+				deviceName(f.pool): {Read: 583843840, Write: 9961472},
 			},
 			read: 583843840, write: 9961472,
 		},
 		{
 			name: "loop over a dm spanning two disks",
 			devs: loopOverDM,
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 521052160, write: 13824000},
-				deviceName(f.pool): {read: 521068544, write: 13824000},
-				deviceName(low1):   {read: 521052160, write: 13824000},
-				deviceName(low2):   {read: 16384},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 521052160, Write: 13824000},
+				deviceName(f.pool): {Read: 521068544, Write: 13824000},
+				deviceName(low1):   {Read: 521052160, Write: 13824000},
+				deviceName(low2):   {Read: 16384},
 			},
 			read: 521068544, write: 13824000,
 		},
 		{
 			name: "layers differ within one sample",
 			devs: loopOverDM,
-			lines: map[string]ioStats{
-				deviceName(f.loop): {write: 15306752},
-				deviceName(f.pool): {write: 15306752},
-				deviceName(low1):   {write: 17403904},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Write: 15306752},
+				deviceName(f.pool): {Write: 15306752},
+				deviceName(low1):   {Write: 17403904},
 			},
 			write: 17403904,
 		},
 		{
 			name: "one disk",
 			devs: map[string]fakeBlockDev{deviceName(other): {}},
-			lines: map[string]ioStats{
-				deviceName(other): {read: 100, write: 200},
+			lines: map[string]IOCounters{
+				deviceName(other): {Read: 100, Write: 200},
 			},
 			read: 100, write: 200,
 		},
 		{
 			name: "two independent disks",
 			devs: map[string]fakeBlockDev{deviceName(f.pool): {}, deviceName(other): {}},
-			lines: map[string]ioStats{
-				deviceName(f.pool): {read: 100},
-				deviceName(other):  {read: 50},
+			lines: map[string]IOCounters{
+				deviceName(f.pool): {Read: 100},
+				deviceName(other):  {Read: 50},
 			},
 			read: 150,
 		},
@@ -1088,10 +1088,10 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(f.loop): {backingFile: f.image},
 				deviceName(other):  {},
 			},
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 10},
-				deviceName(f.pool): {read: 20},
-				deviceName(other):  {read: 5},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 10},
+				deviceName(f.pool): {Read: 20},
+				deviceName(other):  {Read: 5},
 			},
 			read: 25,
 		},
@@ -1102,10 +1102,10 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(dm2):   {slaves: []string{deviceName(other)}},
 				deviceName(other): {},
 			},
-			lines: map[string]ioStats{
-				deviceName(dm1):   {read: 100},
-				deviceName(dm2):   {read: 50},
-				deviceName(other): {read: 120},
+			lines: map[string]IOCounters{
+				deviceName(dm1):   {Read: 100},
+				deviceName(dm2):   {Read: 50},
+				deviceName(other): {Read: 120},
 			},
 			read: 150,
 		},
@@ -1120,19 +1120,19 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(dm1):    {slaves: []string{deviceName(other)}},
 				deviceName(other):  {},
 			},
-			lines: map[string]ioStats{
-				deviceName(top):    {read: 1000},
-				deviceName(middle): {read: 1000},
-				deviceName(lowest): {read: 1000},
-				deviceName(dm1):    {read: 50},
-				deviceName(other):  {read: 1050},
+			lines: map[string]IOCounters{
+				deviceName(top):    {Read: 1000},
+				deviceName(middle): {Read: 1000},
+				deviceName(lowest): {Read: 1000},
+				deviceName(dm1):    {Read: 50},
+				deviceName(other):  {Read: 1050},
 			},
 			read: 1050,
 		},
 		{
 			name: "idle sample",
 			devs: threeDeep,
-			lines: map[string]ioStats{
+			lines: map[string]IOCounters{
 				deviceName(top):    {},
 				deviceName(middle): {},
 				deviceName(lowest): {},
@@ -1147,40 +1147,11 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(crypt): {slaves: []string{deviceName(other)}, dmUUID: "CRYPT-LUKS2-1f4c8-root"},
 				deviceName(other): {},
 			},
-			lines: map[string]ioStats{
-				deviceName(crypt): {read: 50, write: 45},
-				deviceName(other): {read: 50, write: 45},
+			lines: map[string]IOCounters{
+				deviceName(crypt): {Read: 50, Write: 45},
+				deviceName(other): {Read: 50, Write: 45},
 			},
 			read: 50, write: 90,
-		},
-		{
-			name: "md raid5 splits its writes",
-			devs: map[string]fakeBlockDev{
-				deviceName(mdRaid5): {slaves: []string{deviceName(low1), deviceName(low2)}, mdLevel: "raid5"},
-				deviceName(low1):    {},
-				deviceName(low2):    {},
-			},
-			lines: map[string]ioStats{
-				deviceName(mdRaid5): {write: 100},
-				deviceName(low1):    {write: 50},
-				deviceName(low2):    {write: 50},
-			},
-			write: 200,
-		},
-		{
-			// A mirror really does write every disk, so its writes stay folded.
-			name: "md raid1 keeps mirroring its writes",
-			devs: map[string]fakeBlockDev{
-				deviceName(mdRaid1): {slaves: []string{deviceName(low1), deviceName(low2)}, mdLevel: "raid1"},
-				deviceName(low1):    {},
-				deviceName(low2):    {},
-			},
-			lines: map[string]ioStats{
-				deviceName(mdRaid1): {write: 100},
-				deviceName(low1):    {write: 100},
-				deviceName(low2):    {write: 100},
-			},
-			write: 200,
 		},
 		{
 			// A layer can hold I/O that stops there: neither the top sum nor the
@@ -1188,20 +1159,20 @@ func TestCountStackedOnce(t *testing.T) {
 			// than its heaviest line.
 			name: "middle layer holds the most I/O",
 			devs: threeDeep,
-			lines: map[string]ioStats{
-				deviceName(top):    {write: 10},
-				deviceName(middle): {write: 110},
-				deviceName(lowest): {write: 4},
+			lines: map[string]IOCounters{
+				deviceName(top):    {Write: 10},
+				deviceName(middle): {Write: 110},
+				deviceName(lowest): {Write: 4},
 			},
 			write: 110,
 		},
 		{
 			name: "zero write line does not hide a middle device",
 			devs: threeDeep,
-			lines: map[string]ioStats{
-				deviceName(top):    {read: 5, write: 100},
-				deviceName(middle): {read: 5, write: 300},
-				deviceName(lowest): {read: 5},
+			lines: map[string]IOCounters{
+				deviceName(top):    {Read: 5, Write: 100},
+				deviceName(middle): {Read: 5, Write: 300},
+				deviceName(lowest): {Read: 5},
 			},
 			read: 5, write: 300,
 		},
@@ -1217,12 +1188,12 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(dm1):    {slaves: []string{deviceName(other)}},
 				deviceName(other):  {},
 			},
-			lines: map[string]ioStats{
-				deviceName(top):    {read: 5},
-				deviceName(middle): {read: 5},
-				deviceName(lowest): {read: 5, write: 50},
-				deviceName(dm1):    {read: 5, write: 60},
-				deviceName(other):  {read: 5},
+			lines: map[string]IOCounters{
+				deviceName(top):    {Read: 5},
+				deviceName(middle): {Read: 5},
+				deviceName(lowest): {Read: 5, Write: 50},
+				deviceName(dm1):    {Read: 5, Write: 60},
+				deviceName(other):  {Read: 5},
 			},
 			read: 5, write: 110,
 		},
@@ -1233,53 +1204,53 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(dm2):   {slaves: []string{deviceName(other)}},
 				deviceName(other): {},
 			},
-			lines: map[string]ioStats{
-				deviceName(dm1): {read: 100},
-				deviceName(dm2): {read: 50},
+			lines: map[string]IOCounters{
+				deviceName(dm1): {Read: 100},
+				deviceName(dm2): {Read: 50},
 			},
 			read: 150,
 		},
 		{
 			name: "middle line absent",
 			devs: threeDeep,
-			lines: map[string]ioStats{
-				deviceName(top):    {read: 100},
-				deviceName(lowest): {read: 120},
+			lines: map[string]IOCounters{
+				deviceName(top):    {Read: 100},
+				deviceName(lowest): {Read: 120},
 			},
 			read: 120,
 		},
 		{
 			name: "only the top line",
 			devs: threeDeep,
-			lines: map[string]ioStats{
-				deviceName(top): {read: 100},
+			lines: map[string]IOCounters{
+				deviceName(top): {Read: 100},
 			},
 			read: 100,
 		},
 		{
 			name: "lower line smaller than the top",
 			devs: loopOverDisk,
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 500},
-				deviceName(f.pool): {read: 100},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 500},
+				deviceName(f.pool): {Read: 100},
 			},
 			read: 500,
 		},
 		{
 			name: "read and write maxima on different layers",
 			devs: loopOverDisk,
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 500, write: 10},
-				deviceName(f.pool): {read: 100, write: 400},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 500, Write: 10},
+				deviceName(f.pool): {Read: 100, Write: 400},
 			},
 			read: 500, write: 400,
 		},
 		{
 			name: "zero lowest line does not hide a middle device",
 			devs: threeDeep,
-			lines: map[string]ioStats{
-				deviceName(top):    {read: 100},
-				deviceName(middle): {read: 300},
+			lines: map[string]IOCounters{
+				deviceName(top):    {Read: 100},
+				deviceName(middle): {Read: 300},
 				deviceName(lowest): {},
 			},
 			read: 300,
@@ -1287,9 +1258,9 @@ func TestCountStackedOnce(t *testing.T) {
 		{
 			name: "device missing from sysfs",
 			devs: map[string]fakeBlockDev{deviceName(f.pool): {}},
-			lines: map[string]ioStats{
-				deviceName(f.pool):  {read: 100, write: 70},
-				deviceName(missing): {read: 50, write: 30},
+			lines: map[string]IOCounters{
+				deviceName(f.pool):  {Read: 100, Write: 70},
+				deviceName(missing): {Read: 50, Write: 30},
 			},
 			read: 150, write: 100,
 		},
@@ -1299,9 +1270,9 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(f.pool):   {},
 				deviceName(goneLoop): {backingFile: filepath.Join(t.TempDir(), "missing.img")},
 			},
-			lines: map[string]ioStats{
-				deviceName(goneLoop): {read: 100, write: 60},
-				deviceName(f.pool):   {read: 200, write: 40},
+			lines: map[string]IOCounters{
+				deviceName(goneLoop): {Read: 100, Write: 60},
+				deviceName(f.pool):   {Read: 200, Write: 40},
 			},
 			read: 300, write: 100,
 		},
@@ -1311,18 +1282,18 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(cycA): {slaves: []string{deviceName(cycB)}},
 				deviceName(cycB): {slaves: []string{deviceName(cycA)}},
 			},
-			lines: map[string]ioStats{
-				deviceName(cycA): {read: 100, write: 20},
-				deviceName(cycB): {read: 200, write: 30},
+			lines: map[string]IOCounters{
+				deviceName(cycA): {Read: 100, Write: 20},
+				deviceName(cycB): {Read: 200, Write: 30},
 			},
 			read: 300, write: 50,
 		},
 		{
 			name: "unparseable line",
 			devs: map[string]fakeBlockDev{deviceName(f.pool): {}},
-			lines: map[string]ioStats{
-				deviceName(f.pool): {read: 100, write: 15},
-				"not-a-device":     {read: 50, write: 25},
+			lines: map[string]IOCounters{
+				deviceName(f.pool): {Read: 100, Write: 15},
+				"not-a-device":     {Read: 50, Write: 25},
 			},
 			read: 150, write: 40,
 		},
@@ -1331,9 +1302,40 @@ func TestCountStackedOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeSysDevBlock(t, tt.devs)
 			got := countStackedOnce(tt.lines)
-			if got.read != tt.read || got.write != tt.write {
+			if got.Read != tt.read || got.Write != tt.write {
 				t.Errorf("countStackedOnce = read %v write %v, want read %v write %v",
-					got.read, got.write, tt.read, tt.write)
+					got.Read, got.Write, tt.read, tt.write)
+			}
+		})
+	}
+}
+
+// md raid4/5/6 write from the array's own thread, so the container is charged
+// on the array only; the other levels pass the write on, charged on each disk.
+func TestCountStackedOnceMDLevels(t *testing.T) {
+	f := newLoopFixture(t)
+	array, low1, low2 := f.dev(1), f.dev(2), f.dev(3)
+	for level, want := range map[string]IOCounters{
+		"raid0":  {Read: 120, Write: 120},
+		"raid1":  {Read: 120, Write: 120},
+		"raid10": {Read: 120, Write: 120},
+		"raid4":  {Read: 120, Write: 220},
+		"raid5":  {Read: 120, Write: 220},
+		"raid6":  {Read: 120, Write: 220},
+	} {
+		t.Run(level, func(t *testing.T) {
+			fakeSysDevBlock(t, map[string]fakeBlockDev{
+				deviceName(array): {slaves: []string{deviceName(low1), deviceName(low2)}, mdLevel: level},
+				deviceName(low1):  {},
+				deviceName(low2):  {},
+			})
+			got := countStackedOnce(map[string]IOCounters{
+				deviceName(array): {Read: 100, Write: 100},
+				deviceName(low1):  {Read: 60, Write: 60},
+				deviceName(low2):  {Read: 60, Write: 60},
+			})
+			if got != want {
+				t.Errorf("countStackedOnce = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -1359,11 +1361,11 @@ func TestCountStackedOnceUnreadableBackingFile(t *testing.T) {
 		deviceName(f.pool): {},
 		deviceName(f.loop): {backingFile: f.image},
 	})
-	got := countStackedOnce(map[string]ioStats{
-		deviceName(f.loop): {read: 100},
-		deviceName(f.pool): {read: 250},
+	got := countStackedOnce(map[string]IOCounters{
+		deviceName(f.loop): {Read: 100},
+		deviceName(f.pool): {Read: 250},
 	})
-	if got.read != 250 {
+	if got.Read != 250 {
 		t.Errorf("countStackedOnce = %+v, want read 250 (the stack counted once)", got)
 	}
 }
@@ -1423,17 +1425,17 @@ func TestFilesystemMonitorCountsStackOnce(t *testing.T) {
 	})
 
 	const mb = 1024 * 1024
-	writeIOStat(t, ioStat, map[string]ioStats{})
+	writeIOStat(t, ioStat, map[string]IOCounters{})
 	fm := NewFilesystemMonitor("")
 	if stats := fm.Collect(t.Context(), "c1"); stats.TotalReadMB != 0 {
 		t.Errorf("baseline poll: TotalReadMB = %v, want 0", stats.TotalReadMB)
 	}
 
 	*now = now.Add(10 * time.Second)
-	writeIOStat(t, ioStat, map[string]ioStats{
-		deviceName(f.loop): {read: 30 * mb},
-		deviceName(f.pool): {read: 30 * mb},
-		deviceName(low1):   {read: 30 * mb},
+	writeIOStat(t, ioStat, map[string]IOCounters{
+		deviceName(f.loop): {Read: 30 * mb},
+		deviceName(f.pool): {Read: 30 * mb},
+		deviceName(low1):   {Read: 30 * mb},
 		deviceName(low2):   {},
 	})
 	stats := fm.Collect(t.Context(), "c1")
@@ -1445,11 +1447,11 @@ func TestFilesystemMonitorCountsStackOnce(t *testing.T) {
 	}
 
 	*now = now.Add(10 * time.Second)
-	writeIOStat(t, ioStat, map[string]ioStats{
-		deviceName(f.loop): {read: 30 * mb},
-		deviceName(f.pool): {read: 30 * mb},
-		deviceName(low1):   {read: 60 * mb},
-		deviceName(other):  {read: 30 * mb},
+	writeIOStat(t, ioStat, map[string]IOCounters{
+		deviceName(f.loop): {Read: 30 * mb},
+		deviceName(f.pool): {Read: 30 * mb},
+		deviceName(low1):   {Read: 60 * mb},
+		deviceName(other):  {Read: 30 * mb},
 	})
 	stats = fm.Collect(t.Context(), "c1")
 	if stats.TotalReadMB != 60 {
@@ -1486,16 +1488,16 @@ func TestFilesystemMonitorCountsSplitWrites(t *testing.T) {
 	})
 
 	const mb = 1024 * 1024
-	writeIOStat(t, ioStat, map[string]ioStats{})
+	writeIOStat(t, ioStat, map[string]IOCounters{})
 	fm := NewFilesystemMonitor("")
 	if stats := fm.Collect(t.Context(), "c1"); stats.TotalWriteMB != 0 {
 		t.Errorf("baseline poll: TotalWriteMB = %v, want 0", stats.TotalWriteMB)
 	}
 
 	*now = now.Add(10 * time.Second)
-	writeIOStat(t, ioStat, map[string]ioStats{
-		deviceName(crypt): {write: 45 * mb},
-		deviceName(disk):  {write: 45 * mb},
+	writeIOStat(t, ioStat, map[string]IOCounters{
+		deviceName(crypt): {Write: 45 * mb},
+		deviceName(disk):  {Write: 45 * mb},
 	})
 	stats := fm.Collect(t.Context(), "c1")
 	if stats.TotalWriteMB != 90 {
@@ -1535,46 +1537,46 @@ func TestFilesystemMonitorDeviceLinesChange(t *testing.T) {
 	const mb = 1024 * 1024
 	tests := []struct {
 		name  string
-		lines map[string]ioStats
+		lines map[string]IOCounters
 		read  float64
 	}{
 		{
 			name:  "baseline",
-			lines: map[string]ioStats{deviceName(f.loop): {read: 1000 * mb}, deviceName(f.pool): {read: 100 * mb}},
+			lines: map[string]IOCounters{deviceName(f.loop): {Read: 1000 * mb}, deviceName(f.pool): {Read: 100 * mb}},
 		},
 		{
 			name:  "only the lower disk reads",
-			lines: map[string]ioStats{deviceName(f.loop): {read: 1000 * mb}, deviceName(f.pool): {read: 130 * mb}},
+			lines: map[string]IOCounters{deviceName(f.loop): {Read: 1000 * mb}, deviceName(f.pool): {Read: 130 * mb}},
 			read:  30,
 		},
 		{
 			name: "a new line counts its whole value",
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 1000 * mb},
-				deviceName(f.pool): {read: 130 * mb},
-				deviceName(other):  {read: 20 * mb},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 1000 * mb},
+				deviceName(f.pool): {Read: 130 * mb},
+				deviceName(other):  {Read: 20 * mb},
 			},
 			read: 20,
 		},
 		{
 			name:  "a gone line contributes nothing",
-			lines: map[string]ioStats{deviceName(f.loop): {read: 1000 * mb}, deviceName(f.pool): {read: 130 * mb}},
+			lines: map[string]IOCounters{deviceName(f.loop): {Read: 1000 * mb}, deviceName(f.pool): {Read: 130 * mb}},
 		},
 		{
 			name: "a returning line counts from zero",
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 1000 * mb},
-				deviceName(f.pool): {read: 130 * mb},
-				deviceName(other):  {read: 45 * mb},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 1000 * mb},
+				deviceName(f.pool): {Read: 130 * mb},
+				deviceName(other):  {Read: 45 * mb},
 			},
 			read: 45,
 		},
 		{
 			name: "one device resets while another grows",
-			lines: map[string]ioStats{
-				deviceName(f.loop): {read: 5 * mb},
-				deviceName(f.pool): {read: 160 * mb},
-				deviceName(other):  {read: 45 * mb},
+			lines: map[string]IOCounters{
+				deviceName(f.loop): {Read: 5 * mb},
+				deviceName(f.pool): {Read: 160 * mb},
+				deviceName(other):  {Read: 45 * mb},
 			},
 			read: 30,
 		},

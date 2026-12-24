@@ -272,38 +272,19 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 	// climbed one level to compensate — no longer needed now that cgroupPath is
 	// already the container root. Climbing further would reach the grouping
 	// cgroup shared by every container and over-count.)
-	ioStats, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
+	devices, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
 	if err != nil {
 		// I/O stats might not be available, don't fail
 		stats.IOReadMB = 0
 		stats.IOWriteMB = 0
 	} else {
-		total := countStackedOnce(ioStats)
-		stats.IOReadMB = total.read / 1024.0 / 1024.0
-		stats.IOWriteMB = total.write / 1024.0 / 1024.0
-		stats.IODevices = ioCounters(ioStats)
+		total := countStackedOnce(devices)
+		stats.IOReadMB = total.Read / 1024.0 / 1024.0
+		stats.IOWriteMB = total.Write / 1024.0 / 1024.0
+		stats.IODevices = devices
 	}
 
 	return stats, nil
-}
-
-// ioCounters reports per-device counters in their reported form.
-func ioCounters(devices map[string]ioStats) map[string]IOCounters {
-	counters := make(map[string]IOCounters, len(devices))
-	for device, stats := range devices {
-		counters[device] = IOCounters{Read: stats.read, Write: stats.write}
-	}
-	return counters
-}
-
-// stackedCounters is ioCounters the other way: counters in the form the device
-// stacks are combined over.
-func stackedCounters(counters map[string]IOCounters) map[string]ioStats {
-	devices := make(map[string]ioStats, len(counters))
-	for device, reported := range counters {
-		devices[device] = ioStats{read: reported.Read, write: reported.Write}
-	}
-	return devices
 }
 
 // IODeltaMB reports the I/O between two cumulative samples of one container, in
@@ -317,9 +298,8 @@ func IODeltaMB(previous, current ResourceStats) (readMB, writeMB float64) {
 	if previous.IODevices == nil || current.IODevices == nil {
 		return 0, 0
 	}
-	before, now := stackedCounters(previous.IODevices), stackedCounters(current.IODevices)
-	combined := countStackedOnce(deviceDeltas(before, now))
-	return combined.read / 1024.0 / 1024.0, combined.write / 1024.0 / 1024.0
+	combined := countStackedOnce(deviceDeltas(previous.IODevices, current.IODevices))
+	return combined.Read / 1024.0 / 1024.0, combined.Write / 1024.0 / 1024.0
 }
 
 // collectIOStats reads the container's cgroup io.stat into per-device
@@ -327,7 +307,7 @@ func IODeltaMB(previous, current ResourceStats) (readMB, writeMB float64) {
 // read is an error, not zero counters: a zero sample would re-baseline the
 // caller's delta, so the next readable sample would report the whole cumulative
 // counter as one interval.
-func collectIOStats(ctx context.Context, containerName, device string) (map[string]ioStats, error) {
+func collectIOStats(ctx context.Context, containerName, device string) (map[string]IOCounters, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get cgroup path: %w", err)
@@ -406,21 +386,16 @@ func readMemoryStats(currentPath, maxPath string) (memoryStats, error) {
 	return stats, nil
 }
 
-type ioStats struct {
-	read  float64
-	write float64
-}
-
 // readIOStats reads io.stat into per-device counters keyed by "major:minor",
 // or only the line of the device when it is set.
-func readIOStats(path, device string) (map[string]ioStats, error) {
+func readIOStats(path, device string) (map[string]IOCounters, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 
-	stats := map[string]ioStats{}
+	stats := map[string]IOCounters{}
 	scanner := bufio.NewScanner(file)
 
 	for scanner.Scan() {
@@ -445,9 +420,9 @@ func readIOStats(path, device string) (map[string]ioStats, error) {
 
 			switch parts[0] {
 			case "rbytes":
-				counters.read += value
+				counters.Read += value
 			case "wbytes":
-				counters.write += value
+				counters.Write += value
 			}
 		}
 		stats[fields[0]] = counters

@@ -222,7 +222,7 @@ func TestSampleContainerRows_DiskRatePerDevice(t *testing.T) {
 	// Neither device is in sysfs here, so each line counts on its own.
 	samples := []monitor.ResourceStats{
 		{IODevices: map[string]monitor.IOCounters{"999:1": {Read: 1000 * mb}, "999:2": {}}},
-		{IODevices: map[string]monitor.IOCounters{"999:1": {Read: 900 * mb}, "999:2": {Read: 100 * mb}}},
+		{IODevices: map[string]monitor.IOCounters{"999:1": {Read: 900 * mb}, "999:2": {Read: 100 * mb, Write: 40 * mb}}},
 	}
 	call := 0
 	topCollectResources = func(context.Context, string) (monitor.ResourceStats, error) {
@@ -243,6 +243,9 @@ func TestSampleContainerRows_DiskRatePerDevice(t *testing.T) {
 	if rows[0].DiskReadMBs != 100 {
 		t.Errorf("DiskReadMBs = %.2f; want 100 (the second device's new I/O, not the difference of totals)",
 			rows[0].DiskReadMBs)
+	}
+	if rows[0].DiskWriteMBs != 40 {
+		t.Errorf("DiskWriteMBs = %.2f; want 40", rows[0].DiskWriteMBs)
 	}
 }
 
