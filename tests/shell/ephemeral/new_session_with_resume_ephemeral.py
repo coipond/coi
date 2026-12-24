@@ -19,6 +19,7 @@ from support.helpers import (
     calculate_container_name,
     child_output,
     exit_tool_and_poweroff,
+    exit_tool_to_bash,
     get_container_list,
     poweroff_session,
     send_prompt,
@@ -69,25 +70,7 @@ def test_ephemeral_session_with_resume(coi_binary, cleanup_containers, workspace
         responded = wait_for_text_in_monitor(monitor, "remember this message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
-
-    # Verify we're in bash
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((11111+22222))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        # 11111 + 22222 = 33333
-        in_bash = wait_for_text_in_monitor(monitor, "33333", timeout=20)
-        assert in_bash, "Should be in bash shell"
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     output1 = poweroff_session(child)
 
