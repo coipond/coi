@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
 )
@@ -154,24 +153,14 @@ func reclaimStaleContainerAddresses(self string, logger func(string)) {
 // unreadable creation time keeps it, so the address stays taken rather than
 // losing a conversation. Every skip is silent; a failed delete only warns.
 func reclaimStoppedContainer(name string, owner containerOwner, logger func(string)) {
-	hash, _, err := ParseContainerName(name)
+	if _, _, err := ParseContainerName(name); err != nil {
+		return
+	}
+	release, err := TryLockForDelete(name)
 	if err != nil {
 		return
 	}
-	lockPath, err := launchLockFile(GetContainerPrefix() + hash)
-	if err != nil {
-		return
-	}
-	launch, err := flock.TryLock(lockPath)
-	if err != nil {
-		return
-	}
-	defer launch.Close()
-	cleanup, err := tryCleanupLock(name)
-	if err != nil {
-		return
-	}
-	defer cleanup.Close()
+	defer release()
 
 	logf := func(msg string) {
 		if logger != nil {
