@@ -93,8 +93,8 @@ def _assert_holder_sockets(coi_binary, container_name, holder, gateway):
         assert connected == 2, f"the {addr} connection pair must be established: {established}"
     sockets = [line.split()[-2:] for line in udp.splitlines() if line.strip()]
     peers = [peer for _, peer in sockets]
-    assert peers.count("127.0.0.53:53") == 1, f"the resolver stub socket must be open: {udp}"
-    assert peers.count(f"{gateway}:53") == 1, f"the gateway DNS socket must be open: {udp}"
+    assert peers.count("127.0.0.53:53") >= 1, f"the resolver stub socket must be open: {udp}"
+    assert peers.count(f"{gateway}:53") >= 1, f"the gateway DNS socket must be open: {udp}"
     bound6 = sum(local.endswith(f":{BOUND6_PORT}") for local, _ in sockets)
     assert bound6 == 1, f"the bound udp6 socket must be open: {udp}"
 

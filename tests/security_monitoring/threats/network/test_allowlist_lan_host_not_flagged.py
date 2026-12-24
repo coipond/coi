@@ -85,10 +85,12 @@ enabled = true
             holders,
         ):
             # The configured service, on both of its ports, held open while the
-            # controls below are detected.
+            # controls below are detected. seconds must exceed the six 45 s
+            # control waits, or the re-check at the final read fails on a slow
+            # runner when nothing is wrong.
             git_holders = []
             for port in (443, 8080):
-                holder = hold_connect(container_name, "git.lan", port)
+                holder = hold_connect(container_name, "git.lan", port, seconds=330)
                 holders.append(holder)
                 git_holders.append((port, holder))
                 assert_established(container_name, holder, git_ip, port)
