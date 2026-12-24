@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/callerenv"
 )
 
 // TestReexecUnderIncusGroup_RealSudo runs the real sudo re-exec end to end:
@@ -89,15 +91,15 @@ func TestReexecUnderIncusGroup_RealSudo(t *testing.T) {
 
 // TestReexecHelperProcess is the re-executed half of
 // TestReexecUnderIncusGroup_RealSudo. It runs with the guard and the
-// env-file path: MaybeReexecUnderIncusGroup restores the environment — in
-// process unless the runner exports a startup variable, in which case the
-// helper re-execs itself once — and the helper then reports the environment
-// it sees and the command line of its parent (sudo).
+// env-file path: callerenv's init has already restored the environment
+// before main — in process unless the runner exported a startup variable,
+// in which case that init re-executed this process once — so the helper
+// only reports the environment it sees and the command line of its parent
+// (sudo).
 func TestReexecHelperProcess(t *testing.T) {
-	if os.Getenv(incusGroupReexecGuard) == "" {
+	if os.Getenv(callerenv.ReexecGuard) == "" {
 		t.Skip("re-exec helper — runs only as the re-executed child")
 	}
-	MaybeReexecUnderIncusGroup()
 	report := os.Getenv("COI_T_REPORT")
 	if report == "" {
 		t.Fatal("COI_T_REPORT missing: the saved environment was not restored")

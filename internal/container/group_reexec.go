@@ -3,26 +3,15 @@ package container
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/user"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
+
+	"github.com/coipond/coi/internal/callerenv"
 )
-
-// incusGroupReexecGuard, when set in the environment, means we have already
-// re-executed under the incus-admin group — the loop backstop so a re-exec can
-// never recurse.
-const incusGroupReexecGuard = "COI_INCUS_GROUP_REEXEC"
-
-// incusGroupReexecEnv names the variable that carries the path of the 0600
-// file the re-exec parent writes the caller's environment into. Only the path
-// goes on the sudo argv; the values stay in the file, which the re-executed
-// coi reads once and deletes.
-const incusGroupReexecEnv = "COI_INCUS_GROUP_REEXEC_ENV"
 
 // reexecProbe / reexecExec are indirections so tests can exercise the decision
 // logic without actually shelling out to sudo or replacing the process.
@@ -67,8 +56,9 @@ var (
 //
 // On a successful re-exec the process image is replaced and this never returns.
 func MaybeReexecUnderIncusGroup() {
-	if os.Getenv(incusGroupReexecGuard) != "" {
-		restoreReexecEnv()
+	if os.Getenv(callerenv.ReexecGuard) != "" {
+		// The re-executed child: callerenv's init already restored the
+		// caller's environment before any package that reads it ran.
 		return
 	}
 	if runtime.GOOS != "linux" {
@@ -199,185 +189,6 @@ func writeReexecEnvIn(dir string, environ []string) (string, error) {
 	return f.Name(), nil
 }
 
-// readReexecEnv reads the file writeReexecEnv wrote. The path arrives on
-// argv, where another user could race to replace it, so anything that is not a
-// regular file with no group or world access, owned by the current user, is
-// refused. The file is unlinked before it is read, so no later process can
-// open it again while this fd stays valid.
-func readReexecEnv(path string) ([]string, error) {
-	//nolint:gosec // G703: our own re-exec file; the checks below guard it
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read environment file: %w", err)
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, fmt.Errorf("failed to read environment file: %w", err)
-	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 {
-		f.Close()
-		return nil, fmt.Errorf("refusing environment file %s: not a private regular file", path)
-	}
-	uid := uint32(os.Getuid()) //nolint:gosec // G115: a uid always fits in uint32
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uid {
-		f.Close()
-		return nil, fmt.Errorf("refusing environment file %s: not owned by the current user", path)
-	}
-	//nolint:gosec // G703: same file, verified private and owned just above
-	if err := os.Remove(path); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("failed to remove environment file: %w", err)
-	}
-	defer f.Close()
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read environment file: %w", err)
-	}
-	var env []string
-	for _, e := range strings.Split(string(data), "\x00") {
-		if e != "" {
-			env = append(env, e)
-		}
-	}
-	return env, nil
-}
-
-// mergeReexecEnv applies saved on top of current with env(1) semantics: a
-// saved NAME=value replaces the current entry of that name in place, a new
-// name is appended, and the guard is set last so the result always carries
-// it. The env-file path variable is dropped: the file is gone, and a nested
-// coi must not try to read it again.
-func mergeReexecEnv(current, saved []string) []string {
-	merged := make([]string, 0, len(current)+len(saved)+1)
-	index := make(map[string]int, len(current)+len(saved))
-	add := func(e string) {
-		name, _, _ := strings.Cut(e, "=")
-		if name == incusGroupReexecEnv || name == incusGroupReexecGuard {
-			return
-		}
-		if i, ok := index[name]; ok {
-			merged[i] = e
-			return
-		}
-		index[name] = len(merged)
-		merged = append(merged, e)
-	}
-	for _, e := range current {
-		add(e)
-	}
-	for _, e := range saved {
-		add(e)
-	}
-	return append(merged, incusGroupReexecGuard+"=1")
-}
-
-// restoreReexecEnv rebuilds the caller's environment in the re-executed
-// coi: it reads and deletes the env file the parent named on argv
-// (incusGroupReexecEnv) and applies the merged environment in-process. A
-// variable consumed before the pre-run (needsStartupReexec) cannot be
-// applied that way: one difference forces one final re-exec of this image
-// with the merged environment; a failed exec only warns and the
-// in-process apply still runs. Best-effort: on any problem the session
-// continues, at worst with sudo's environment.
-func restoreReexecEnv() {
-	path := os.Getenv(incusGroupReexecEnv)
-	if path == "" {
-		return
-	}
-	saved, err := readReexecEnv(path)
-	if err != nil {
-		os.Unsetenv(incusGroupReexecEnv)
-		fmt.Fprintf(os.Stderr, "Warning: continuing without the caller's environment: %v\n", err)
-		return
-	}
-	merged := mergeReexecEnv(os.Environ(), saved)
-	if needsStartupReexec(merged) {
-		var execErr error
-		if exe, exeErr := os.Executable(); exeErr == nil {
-			execErr = reexecExec(exe, os.Args, merged)
-		} else {
-			execErr = exeErr
-		}
-		if execErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: continuing without the caller's startup environment: %v\n", execErr)
-		}
-	}
-	applyReexecEnv(merged)
-}
-
-// startupEnvVars lists the variables consumed before the pre-run, where
-// os.Setenv cannot change their effect; a difference forces the final
-// re-exec. Grouped by who reads them:
-//   - the Go runtime at process start: GOMAXPROCS, GOGC, GOMEMLIMIT,
-//     GOTRACEBACK; GODEBUG too — os.Setenv re-parses it but updates only
-//     the runtime-changeable settings, not the startup ones (gctrace,
-//     madvdontneed, ...);
-//   - net/http into a package variable at init: DEBUG_HTTP2_GOROUTINES;
-//   - coi's own package inits: COI_TIMING_DEBUG and COI_TIMING_DEBUG_JSON
-//     (timing), COI_NFT_DEBUG (nftmonitor);
-//   - glibc at process start: GLIBC_TUNABLES, and TZ — time.Local loads
-//     the zone on first use and nothing can tell whether it already has,
-//     so any TZ difference re-execs;
-//   - the dynamic loader and glibc malloc, by prefix: release builds are
-//     cgo, so LD_* and MALLOC_* are read at exec (startupEnvPrefixes).
-var startupEnvVars = []string{
-	"GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GOTRACEBACK", "GODEBUG",
-	"DEBUG_HTTP2_GOROUTINES",
-	"COI_TIMING_DEBUG", "COI_TIMING_DEBUG_JSON", "COI_NFT_DEBUG",
-	"GLIBC_TUNABLES", "TZ",
-}
-
-// startupEnvPrefixes lists the prefixes of startup variable families read
-// by name pattern: the dynamic loader's LD_* and glibc malloc's MALLOC_*.
-var startupEnvPrefixes = []string{"LD_", "MALLOC_"}
-
-// isStartupEnvVar reports whether name is consumed before the pre-run, so
-// only a fresh process start can apply a change to it.
-func isStartupEnvVar(name string) bool {
-	for _, n := range startupEnvVars {
-		if name == n {
-			return true
-		}
-	}
-	for _, p := range startupEnvPrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// needsStartupReexec reports whether merged differs from the current
-// environment in a startup variable. An unset current value differs from
-// any saved one (TZ unset selects the system zone, TZ= selects UTC).
-// merged only adds to or overrides the current environment, so a variable
-// sudo itself set carries its current value here and never triggers.
-func needsStartupReexec(merged []string) bool {
-	for _, e := range merged {
-		name, value, ok := strings.Cut(e, "=")
-		if !ok || !isStartupEnvVar(name) {
-			continue
-		}
-		if cur, set := os.LookupEnv(name); !set || cur != value {
-			return true
-		}
-	}
-	return false
-}
-
-// applyReexecEnv sets the merged environment in this process: os.Setenv
-// reaches every os.Getenv consumer, PATH lookups and child processes
-// included. The env-file path variable is dropped.
-func applyReexecEnv(merged []string) {
-	for _, e := range merged {
-		if name, value, ok := strings.Cut(e, "="); ok {
-			os.Setenv(name, value)
-		}
-	}
-	os.Unsetenv(incusGroupReexecEnv)
-}
-
 // buildReexecArgv assembles the sudo command line that re-runs coi under the
 // user's full group set:
 //
@@ -394,7 +205,7 @@ func applyReexecEnv(merged []string) {
 func buildReexecArgv(sudoPath, username, exe, envFile string, args []string) []string {
 	argv := []string{
 		sudoPath, "-n", "-u", username, "env",
-		incusGroupReexecGuard + "=1", incusGroupReexecEnv + "=" + envFile, exe,
+		callerenv.ReexecGuard + "=1", callerenv.ReexecEnvFile + "=" + envFile, exe,
 	}
 	return append(argv, args...)
 }
