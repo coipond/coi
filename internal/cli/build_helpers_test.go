@@ -89,18 +89,20 @@ func TestRunInlineBuild_CustomImageWithoutOwnBuildFails(t *testing.T) {
 	}
 }
 
-// With no profile selected no --profile value authors the image: the remedy is
-// a bare `coi build` in the workspace directory, where the project config the
-// launch overlaid is the one `coi build` reads.
+// With no profile selected no --profile value authors the image: the remedy
+// points at the config that sets the image and the directory `coi build` must
+// run in to read that config — the launch may have overlaid another
+// workspace's config, which `coi build` there would not see.
 func TestRunInlineBuild_NoProfileWithoutBuildFails(t *testing.T) {
 	cfg := loadOnDemandWithProfiles(t, "[container]\nimage = \"myimg\"\n", nil)
 
 	opts, _, err := captureInlineBuild(t, cfg, "", "myimg")
 	if err == nil || !strings.Contains(err.Error(), "cannot auto-build 'myimg'") ||
 		!strings.Contains(err.Error(), "top-level or project config") ||
-		!strings.Contains(err.Error(), "then run 'coi build' in the workspace directory") ||
+		!strings.Contains(err.Error(), "add a build script or commands to the config that sets this image") ||
+		!strings.Contains(err.Error(), "then run 'coi build' in that project's directory") ||
 		strings.Contains(err.Error(), "--profile") {
-		t.Fatalf("err = %v, want cannot auto-build 'myimg' pointing at the top-level or project config and a bare 'coi build' in the workspace directory", err)
+		t.Fatalf("err = %v, want cannot auto-build 'myimg' pointing at the config that sets the image and its project directory", err)
 	}
 	if opts != nil {
 		t.Error("no build must run when the config has no [container.build]")
