@@ -16,12 +16,13 @@ import (
 // stale containers' addresses by deleting them, so it must not delete one that
 // a Cleanup is saving right now, and a start that retries on a full address
 // pool must not have its target deleted between attempts. The cleanup lock is
-// taken for the whole of Cleanup, for the whole of such a retry, and, next to
-// the launch lock, by the sweep around each delete: a container whose lock is
-// held is being saved, deleted or started by someone else and the sweep skips
-// it. It is per container, so it never waits behind another container's work.
-// Only the sweep ever TryLocks, so a Cleanup that waits for the lock cannot
-// deadlock against it.
+// taken for the whole of Cleanup, for the whole of such a retry of a slot
+// name (the sweep only ever handles slot names), and, next to the launch
+// lock, by the sweep around each delete: a container whose lock is held is
+// being saved, deleted or started by someone else and the sweep skips it. It
+// is per container, so it never waits behind another container's work. Only
+// Cleanup waits for the lock: the sweep and a start retry TryLock it without
+// waiting, so a waiting Cleanup cannot deadlock against them.
 
 // cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock. Its
 // legitimate holders - a sweep or another Cleanup - save and delete one
