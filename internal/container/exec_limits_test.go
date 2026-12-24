@@ -470,9 +470,11 @@ func TestExecTimeoutScript_SurvivedSignalBacksOffHost(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	_, _, code, _ := runExecTimeoutScript(t, 30*time.Second, syscall.SIGINT,
-		"sh", "-c", `trap "" INT; : >"$READY"; exec `+sleep+` 6`)
-	if code != 0 && code != 128+int(syscall.SIGINT) {
-		t.Errorf("exit code = %d, want the command to end by itself", code)
+		"sh", "-c", `trap "" INT; : >"$READY";  `+sleep+` 6; exit 5`)
+	// uutils timeout reports the signal it forwarded, GNU timeout the
+	// command's own status.
+	if code != 5 && code != 128+int(syscall.SIGINT) {
+		t.Errorf("exit code = %d, want the command's 5 or the signal's 130", code)
 	}
 	out, err := os.ReadFile(log)
 	if err != nil {
