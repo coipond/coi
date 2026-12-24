@@ -343,9 +343,11 @@ func TestCollectIOStatsUnreadableIsError(t *testing.T) {
 	}
 }
 
-// CollectResourceStats reports the container's cumulative I/O: a stack of
-// loop and dm lines counts once, not once per layer.
-func TestCollectResourceStatsCountsStackOnce(t *testing.T) {
+// The snapshot reports the container's cumulative I/O with a stack of loop and
+// dm lines counted once, not once per layer. The sample coi top takes carries
+// only the per-device counters, so it does not pay for walking the stack.
+func TestCollectorResourcesCountStackOnce(t *testing.T) {
+	fakeDfIncus(t, `exit 1`)
 	root := fakeCgroupRoot(t)
 	dir := filepath.Join(root, "lxc.payload.c1")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -379,13 +381,22 @@ func TestCollectResourceStatsCountsStackOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectResourceStats: %v", err)
 	}
-	if stats.IOReadMB != 32 || stats.IOWriteMB != 10 {
-		t.Errorf("I/O = %v MB read, %v MB write, want 32 and 10 (the stack counted once)",
+	if stats.IOReadMB != 0 || stats.IOWriteMB != 0 {
+		t.Errorf("sample I/O totals = %v MB read, %v MB write, want them left unset",
 			stats.IOReadMB, stats.IOWriteMB)
 	}
 	if len(stats.IODevices) != 4 {
 		t.Errorf("IODevices = %d entries, want 4 (the per-device counters a caller differences)",
 			len(stats.IODevices))
+	}
+
+	snapshot, err := NewCollector("c1", "", "", nil).Collect(t.Context())
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if got := snapshot.Resources; got.IOReadMB != 32 || got.IOWriteMB != 10 {
+		t.Errorf("snapshot I/O = %v MB read, %v MB write, want 32 and 10 (the stack counted once)",
+			got.IOReadMB, got.IOWriteMB)
 	}
 }
 

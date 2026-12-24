@@ -240,8 +240,10 @@ type ResourceStats struct {
 	SysCPUSeconds  float64 `json:"sys_cpu_seconds"`
 	MemoryMB       float64 `json:"memory_mb"`
 	MemoryLimitMB  float64 `json:"memory_limit_mb,omitempty"`
-	IOReadMB       float64 `json:"io_read_mb"`
-	IOWriteMB      float64 `json:"io_write_mb"`
+	// IOReadMB and IOWriteMB are cumulative, each device stack counted once;
+	// the collector's snapshot sets them, CollectResourceStats alone does not.
+	IOReadMB  float64 `json:"io_read_mb"`
+	IOWriteMB float64 `json:"io_write_mb"`
 	// IODevices holds the sample's cumulative io.stat counters by
 	// "major:minor", so a caller comparing two samples of one container can
 	// difference them per device and combine the stacks after it (IODeltaMB).

@@ -236,7 +236,10 @@ func stripSystemdScopeSuffix(cgroupPath string) string {
 	return cgroupPath
 }
 
-// CollectResourceStats reads resource usage from cgroup
+// CollectResourceStats reads resource usage from cgroup. It leaves IOReadMB and
+// IOWriteMB to fillIOTotals: combining the device stacks reads sysfs, and coi
+// top, which samples every running container twice per refresh, needs only
+// IODevices.
 func CollectResourceStats(ctx context.Context, containerName string) (ResourceStats, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
@@ -273,18 +276,19 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 	// already the container root. Climbing further would reach the grouping
 	// cgroup shared by every container and over-count.)
 	devices, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
-	if err != nil {
-		// I/O stats might not be available, don't fail
-		stats.IOReadMB = 0
-		stats.IOWriteMB = 0
-	} else {
-		total := countStackedOnce(devices)
-		stats.IOReadMB = total.Read / 1024.0 / 1024.0
-		stats.IOWriteMB = total.Write / 1024.0 / 1024.0
+	if err == nil { // I/O stats might not be available, don't fail
 		stats.IODevices = devices
 	}
 
 	return stats, nil
+}
+
+// fillIOTotals sets IOReadMB and IOWriteMB from the per-device counters,
+// counting each device stack once.
+func (s *ResourceStats) fillIOTotals() {
+	total := countStackedOnce(s.IODevices)
+	s.IOReadMB = total.Read / 1024.0 / 1024.0
+	s.IOWriteMB = total.Write / 1024.0 / 1024.0
 }
 
 // IODeltaMB reports the I/O between two cumulative samples of one container, in
