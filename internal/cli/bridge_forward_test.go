@@ -39,6 +39,7 @@ func fakeBridgeHostNft(t *testing.T, c, net string, scriptExit int) string {
 case "$*" in
   *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","expanded_devices":{"eth0":{"type":"nic","network":"%[2]s"}},"state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
   *"profile device show default"*) printf 'eth0:\n  network: incusbr0\n' ;;
+  *"network show"*) printf 'config:\n  ipv4.address: 10.99.0.1/24\n' ;;
   *"--columns=ns"*) echo '%[1]s,RUNNING' ;;
 esac
 exit 0

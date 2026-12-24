@@ -11,35 +11,22 @@ All tests write suspicious lines directly into the container via incus exec
 (not via SSH) so the exact write time is known.
 """
 
-import hashlib
-import os
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-from support.helpers import container_prefix
-from support.monitoring import audit_log_files, read_audit_records, wait_for_container_running
+from support.monitoring import (
+    cleanup_container,
+    get_container_name_from_workspace,
+    get_threat_events,
+    wait_for_container_running,
+)
 
 # ---------------------------------------------------------------------------
-# Shared helpers (mirror tests/support/monitoring.py)
+# Local helpers
 # ---------------------------------------------------------------------------
-
-
-def get_container_name_from_workspace(workspace):
-    abs_path = os.path.abspath(workspace)
-    hash_digest = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    return f"{container_prefix()}{hash_digest}-1"
-
-
-def get_threat_events(container_name):
-    events = read_audit_records(audit_log_files(container_name))
-    return [e for e in events if "level" in e]
-
-
-def cleanup_container(name, coi_binary):
-    subprocess.run([coi_binary, "container", "delete", name, "--force"], timeout=30, check=False)
 
 
 def terminate_shell(proc):

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,10 +205,10 @@ func warnForeignProjectDir(dir string) bool {
 	return true
 }
 
-// sameDir reports whether two paths name the same directory, following
+// SameDir reports whether two paths name the same directory, following
 // symlinks: a symlinked cwd and the registry's or -w path can be two
 // spellings of one directory, so string equality is not enough.
-func sameDir(a, b string) bool {
+func SameDir(a, b string) bool {
 	ia, err := os.Stat(a)
 	if err != nil {
 		return false
@@ -235,7 +236,7 @@ func sameDir(a, b string) bool {
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
 	dir := filepath.Join(workspaceDir, ".coi")
-	if sameDir(dir, projectCoiDir()) {
+	if SameDir(dir, projectCoiDir()) {
 		// Load warned for the cwd's .coi already; skip silently here so
 		// the warning is printed once per run.
 		if _, foreign := foreignProjectDir(dir); foreign {
@@ -781,6 +782,10 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
 //     longer than the effective wait or cap (unset = 0 and 15m), which
 //     would delay the session-limit stop;
+//   - limits.runtime.max_processes: raised over the effective limit, lifted
+//     to 0 (unlimited) over one, or negative (invalid);
+//   - limits.runtime.restart_on_max_duration: true over an effective off —
+//     it restarts an attached session stopped at max_duration;
 //   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
 //     loads its rule databases from them, so they are trusted-scope only.
 //
@@ -867,6 +872,23 @@ func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(set
 		cur.StopIdleWait, 0, 0, "it would delay the session-limit stop")
 	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
 		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, 1, "it would hold the session-limit stop longer")
+
+	// An explicit 0 overrides an effective limit (mergePtr), so 0 lifts it; a
+	// raised limit delays the pids.max stop and a negative value is invalid
+	// and always weakens, as in raisedWeaker.
+	if p := r.MaxProcesses; p != nil {
+		if limit := IntVal(cur.MaxProcesses); *p < 0 || (limit != 0 && (*p == 0 || *p > limit)) {
+			refuse("limits.runtime.max_processes="+strconv.Itoa(*p), "it would raise the process limit")
+			r.MaxProcesses = nil
+		}
+	}
+	// restart_on_max_duration restarts an attached coi shell stopped at
+	// max_duration, so switching it on evades the session limit; switching it
+	// off over an effective true tightens the limit and must apply.
+	if p := r.RestartOnMaxDuration; p != nil && *p && !BoolVal(cur.RestartOnMaxDuration) {
+		refuse("limits.runtime.restart_on_max_duration", "it would restart the session past the session limit")
+		r.RestartOnMaxDuration = nil
+	}
 }
 
 // oneLinerRank orders the reverse_shell_one_liners modes: "off" flags

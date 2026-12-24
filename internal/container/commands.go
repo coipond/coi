@@ -943,12 +943,11 @@ func startEphemeralWithFallbacks(imageAlias, containerName, pool string, preStar
 // fail a launch; the consumer degrades to one extra reconcile.
 var OnContainerCreated func(containerName, imageAlias string)
 
-// initAndConfigureContainer creates a container, applies the kernel-surface
-// policy and other required config flags, and runs the optional preStart hook
-// (used for start-time-only settings like raw.idmap) before the caller starts
-// the container. The policy is applied once here, before first boot, so no
-// caller needs to patch it on afterward.
-func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+// InitArgs builds the `incus init` argv for a new container: the image alias
+// and container name, the optional ephemeral flag and storage pool, the
+// managed and image-alias keys, the caller's `key=value` config pairs (each
+// passed as `-c`), and the kernel-surface policy tail.
+func InitArgs(imageAlias, containerName, pool string, ephemeral bool, config []string, policy HardeningPolicy) []string {
 	args := []string{"init", imageAlias, containerName}
 	if ephemeral {
 		args = append(args, "--ephemeral")
@@ -957,10 +956,19 @@ func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral
 		args = append(args, "-s", pool)
 	}
 	args = append(args, "-c", ManagedConfigKey+"=true", "-c", ImageAliasConfigKey+"="+imageAlias)
-	for _, kv := range opts.config {
+	for _, kv := range config {
 		args = append(args, "-c", kv)
 	}
-	args = append(args, InitConfigArgs(policy)...)
+	return append(args, InitConfigArgs(policy)...)
+}
+
+// initAndConfigureContainer creates a container, applies the kernel-surface
+// policy and other required config flags, and runs the optional preStart hook
+// (used for start-time-only settings like raw.idmap) before the caller starts
+// the container. The policy is applied once here, before first boot, so no
+// caller needs to patch it on afterward.
+func initAndConfigureContainer(imageAlias, containerName, pool string, ephemeral bool, preStart func() error, policy HardeningPolicy, opts initOptions) error {
+	args := InitArgs(imageAlias, containerName, pool, ephemeral, opts.config, policy)
 	// A refused preBoot key creates nothing: retry the plain creation, which
 	// reports a real failure, and let preStart set the keys one by one.
 	applied := len(opts.preBoot) > 0 &&

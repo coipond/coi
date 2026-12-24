@@ -41,14 +41,14 @@ Verifies that the report:
 import json
 import os
 import re
-import shutil
-import socket
 import subprocess
-import tempfile
 import time
 
 from support.helpers import (
+    HostSocket,
     calculate_container_name,
+    parse_grants_json_report,
+    parse_grants_report,
     start_background_shell,
     write_trusted_coi_config,
     write_workspace_container_config,
@@ -65,49 +65,6 @@ def _run_shell(coi_binary, workspace_dir, env, args=("--slot", "1")):
         coi_binary, str(workspace_dir), env, debug=False, timeout=180, extra_args=args
     )
     return result
-
-
-def _report(output):
-    """Parse the report into {label: [lines]}; continuation lines (blank label)
-    belong to the label above them."""
-    assert "Effective grants:" in output, f"no grants report in output:\n{output}"
-    rows = {}
-    label = None
-    for line in output[output.index("Effective grants:") :].splitlines()[1:]:
-        if not line.startswith("  ") or not line.strip():
-            break
-        body = line[2:]
-        if body[0] != " ":
-            # Labels may hold one space ("Tool config"); the column gap is two+.
-            label, value = re.split(r"\s{2,}", body, maxsplit=1)
-            rows[label] = [value.strip()]
-        else:
-            rows[label].append(body.strip())
-    return rows
-
-
-def _json_report(output):
-    """The --json report: the one stderr line holding the JSON object."""
-    for line in output.splitlines():
-        if line.startswith('{"workspace":'):
-            return json.loads(line)
-    raise AssertionError(f"no JSON grants report in output:\n{output}")
-
-
-class _HostSocket:
-    """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
-    capped at ~108 bytes, too short for pytest's tmp_path)."""
-
-    def __init__(self, name):
-        self.dir = tempfile.mkdtemp(prefix="coigr")
-        self.path = os.path.join(self.dir, name)
-        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.srv.bind(self.path)
-        self.srv.listen(1)
-
-    def close(self):
-        self.srv.close()
-        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 def _gate_active_env():
@@ -139,7 +96,7 @@ def test_report_mounts_env_and_protected_paths(
     env["COI_GRANTS_TEST_VAR"] = SECRET_VALUE
 
     result = _run_shell(coi_binary, workspace_dir, env)
-    rows = _report(result.stderr)
+    rows = parse_grants_report(result.stderr)
 
     assert rows["Workspace"] == [f"{workspace_dir} -> /workspace (read-write)"], rows
     assert rows["Mounts"] == [f"{extra} -> /mnt/extra (read-only)"], rows
@@ -162,8 +119,8 @@ def test_report_mounts_env_and_protected_paths(
 def test_report_sockets_ports_credentials_and_limits(
     coi_binary, cleanup_containers, workspace_dir, tmp_path
 ):
-    broker = _HostSocket("broker.sock")
-    agent = _HostSocket("agent.sock")
+    broker = HostSocket("broker.sock")
+    agent = HostSocket("agent.sock")
     present = tmp_path / "present-cred"
     present.write_text("cred")
     missing = tmp_path / "missing-cred"
@@ -194,7 +151,7 @@ def test_report_sockets_ports_credentials_and_limits(
         env["SSH_AUTH_SOCK"] = agent.path
 
         result = _run_shell(coi_binary, workspace_dir, env)
-        rows = _report(result.stderr)
+        rows = parse_grants_report(result.stderr)
 
         assert f"{broker.path} -> /tmp/broker.sock (BROKER_SOCK)" in rows["Sockets"], rows
         assert f"{agent.path} -> /tmp/ssh-agent.sock (SSH_AUTH_SOCK)" in rows["Sockets"], rows
@@ -222,7 +179,7 @@ def test_report_allowlist_network(coi_binary, cleanup_containers, workspace_dir)
         "allowed_ports = [443]\n"
     )
 
-    rows = _report(_run_shell(coi_binary, workspace_dir, env).stderr)
+    rows = parse_grants_report(_run_shell(coi_binary, workspace_dir, env).stderr)
 
     assert rows["Network"][0] == "allowlist: 1.1.1.1, 8.8.8.8", rows
     assert "ports 443 only" in rows["Network"], rows
@@ -238,7 +195,7 @@ def test_report_restricted_network(coi_binary, cleanup_containers, workspace_dir
         'dns_servers = ["1.1.1.1"]\n'
     )
 
-    rows = _report(_run_shell(coi_binary, workspace_dir, env).stderr)
+    rows = parse_grants_report(_run_shell(coi_binary, workspace_dir, env).stderr)
 
     assert rows["Network"][0] == (
         "restricted: internet (LAN blocked, metadata endpoint blocked)"
@@ -251,7 +208,7 @@ def test_report_omits_untrusted_entries(coi_binary, cleanup_containers, workspac
     by trust gating, so the report must not list them."""
     outside = tmp_path / "outside"
     outside.mkdir()
-    sock = _HostSocket("gated.sock")
+    sock = HostSocket("gated.sock")
     try:
         project = os.path.join(workspace_dir, ".coi")
         os.mkdir(project)
@@ -268,7 +225,7 @@ def test_report_omits_untrusted_entries(coi_binary, cleanup_containers, workspac
         env.pop("SSH_AUTH_SOCK", None)
 
         result = _run_shell(coi_binary, workspace_dir, env)
-        rows = _report(result.stderr)
+        rows = parse_grants_report(result.stderr)
 
         assert rows["Mounts"] == ["none"], rows
         assert rows["Sockets"] == ["none"], rows
@@ -301,7 +258,7 @@ def test_report_worktree_common_dir(coi_binary, tmp_path):
     try:
         # The text report counts protected paths; --json lists them.
         args = ("--slot", "1", "--json")
-        report = _json_report(_run_shell(coi_binary, wt, dict(os.environ), args).stderr)
+        report = parse_grants_json_report(_run_shell(coi_binary, wt, dict(os.environ), args).stderr)
 
         mount = {"host_path": common, "container_path": common, "readonly": False}
         assert mount in report["mounts"], report
@@ -339,7 +296,7 @@ def test_report_reused_container_keeps_leftover_mount(
     mount_line = f"{outside} -> /mnt/outside (read-write)"
 
     # Created trusted (the suite sets COI_TRUST_ALL), so the mount is attached.
-    first = _report(_run_shell(coi_binary, workspace_dir, dict(os.environ)).stderr)
+    first = parse_grants_report(_run_shell(coi_binary, workspace_dir, dict(os.environ)).stderr)
     assert mount_line in first["Mounts"], first
 
     stop = subprocess.run(
@@ -352,7 +309,7 @@ def test_report_reused_container_keeps_leftover_mount(
     time.sleep(1)
 
     # Re-entered with the trust gate on: config drops the mount, the device stays.
-    reused = _report(
+    reused = parse_grants_report(
         _run_shell(
             coi_binary, workspace_dir, _gate_active_env(), args=("--container", container_name)
         ).stderr
@@ -373,7 +330,7 @@ def test_report_tool_config_files(coi_binary, cleanup_containers, workspace_dir,
     env = dict(os.environ)
     env["HOME"] = str(fake_home)
 
-    rows = _report(_run_shell(coi_binary, workspace_dir, dict(env)).stderr)
+    rows = parse_grants_report(_run_shell(coi_binary, workspace_dir, dict(env)).stderr)
     tool_files = rows.get("Tool config", [])
     creds_line = f"{claude_dir}/.credentials.json -> /home/code/.claude/.credentials.json"
     assert creds_line in tool_files, rows
@@ -390,7 +347,7 @@ def test_report_tool_config_files(coi_binary, cleanup_containers, workspace_dir,
     time.sleep(1)
 
     # The reused container keeps its config; the login file is still in it.
-    reused = _report(
+    reused = parse_grants_report(
         _run_shell(
             coi_binary, workspace_dir, dict(env), args=("--container", container_name)
         ).stderr
@@ -469,7 +426,7 @@ def test_report_lists_incus_profile_grants(coi_binary, cleanup_containers, works
         result = _run_shell(
             coi_binary, workspace_dir, dict(os.environ), args=("--container", container_name)
         )
-        rows = _report(result.stderr)
+        rows = parse_grants_report(result.stderr)
         assert f"{shared} -> /mnt/from-profile (read-write)" in rows["Mounts"], rows
         assert f"volume {pool}/{volume} -> /mnt/vol (read-write)" in rows["Mounts"], rows
         assert any(
@@ -530,7 +487,7 @@ def test_report_resume_lists_recopied_tool_files(
         )
     )
 
-    rows = _report(
+    rows = parse_grants_report(
         _run_shell(coi_binary, workspace_dir, dict(env), args=(f"--resume={session_id}",)).stderr
     )
     creds_line = f"{claude_dir}/.credentials.json -> /home/code/.claude/.credentials.json"
@@ -541,7 +498,7 @@ def test_report_tool_settings_env(coi_binary, cleanup_containers, workspace_dir)
     """The tool's own env from [tool] config reaches the agent, so it is named."""
     env = write_trusted_coi_config('[tool.claude]\neffort_level = "high"\nmodel = "opus"\n')
 
-    rows = _report(_run_shell(coi_binary, workspace_dir, env).stderr)
+    rows = parse_grants_report(_run_shell(coi_binary, workspace_dir, env).stderr)
 
     assert "ANTHROPIC_MODEL, CLAUDE_CODE_EFFORT_LEVEL (tool settings)" in rows["Env"], rows
 
@@ -556,11 +513,11 @@ def test_report_running_tool_keeps_its_env(coi_binary, cleanup_containers, works
     write_workspace_container_config(workspace_dir, persistent=True)
     container_name = calculate_container_name(workspace_dir, 1)
 
-    first = _report(_run_shell(coi_binary, workspace_dir, dict(env)).stderr)
+    first = parse_grants_report(_run_shell(coi_binary, workspace_dir, dict(env)).stderr)
     assert "COI_GRANTS_MINTED (env_commands)" in first["Env"], first
 
     # Still running: the second launch finds the tool's tmux session.
-    second = _report(
+    second = parse_grants_report(
         _run_shell(
             coi_binary, workspace_dir, dict(env), args=("--container", container_name)
         ).stderr
@@ -597,7 +554,7 @@ def test_report_reused_container_leftover_credentials(
     write_workspace_container_config(workspace_dir, persistent=True)
     container_name = calculate_container_name(workspace_dir, 1)
 
-    first = _report(_run_shell(coi_binary, workspace_dir, dict(env)).stderr)
+    first = parse_grants_report(_run_shell(coi_binary, workspace_dir, dict(env)).stderr)
     assert first["Credentials"] == [
         f"{present} -> /home/code/.present-cred",
         f"{edited} -> /home/code/.edited-cred",
@@ -631,7 +588,7 @@ def test_report_reused_container_leftover_credentials(
         f'host = "{missing}"\n'
         'container = "/home/code/.bashrc"\n'
     )
-    reused = _report(
+    reused = parse_grants_report(
         _run_shell(
             coi_binary, workspace_dir, dict(reuse_env), args=("--container", container_name)
         ).stderr
@@ -656,12 +613,12 @@ def test_report_reused_container_applied_limits(coi_binary, cleanup_containers, 
     container_name = calculate_container_name(workspace_dir, 1)
 
     first_env = write_trusted_coi_config('[limits.cpu]\ncount = "1"\nallowance = "50%"\n')
-    first = _report(_run_shell(coi_binary, workspace_dir, dict(first_env)).stderr)
+    first = parse_grants_report(_run_shell(coi_binary, workspace_dir, dict(first_env)).stderr)
     assert first["Limits"] == [FIRST_LIMITS], first
     _stop(coi_binary, container_name, first_env)
 
     changed_env = write_trusted_coi_config('[limits.cpu]\ncount = "2"\n')
-    reused = _report(
+    reused = parse_grants_report(
         _run_shell(
             coi_binary, workspace_dir, dict(changed_env), args=("--container", container_name)
         ).stderr
@@ -698,7 +655,7 @@ def test_report_resume_lists_restored_login(
         )
     )
 
-    rows = _report(
+    rows = parse_grants_report(
         _run_shell(coi_binary, workspace_dir, dict(env), args=(f"--resume={session_id}",)).stderr
     )
     restored = (

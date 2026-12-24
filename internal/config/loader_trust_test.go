@@ -1,7 +1,6 @@
 package config
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -445,21 +444,15 @@ func TestLoadProfileDirectories_UntrustedStripsContext(t *testing.T) {
 	}
 	root, cfgPath := writeProfile(t, "context = \"~/.ssh/id_rsa\"\n")
 
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr := os.Stderr
-	os.Stderr = w
 	cfg := GetDefaultConfig()
-	loadErr := loadProfileDirectories(cfg, root, false)
+	var loadErr error
 	var applyErr error
-	if loadErr == nil {
-		applyErr = cfg.ApplyProfile("dev")
-	}
-	os.Stderr = stderr
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
+	out := captureStderr(t, func() {
+		loadErr = loadProfileDirectories(cfg, root, false)
+		if loadErr == nil {
+			applyErr = cfg.ApplyProfile("dev")
+		}
+	})
 	if loadErr != nil || applyErr != nil {
 		t.Fatalf("load: %v, apply: %v", loadErr, applyErr)
 	}
@@ -470,10 +463,10 @@ func TestLoadProfileDirectories_UntrustedStripsContext(t *testing.T) {
 	if cfg.ProfileContextFile != "" {
 		t.Errorf("no context file may reach the container, got %q", cfg.ProfileContextFile)
 	}
-	if want := "WARNING: ignoring 'context' in project profile " + cfgPath; !strings.Contains(string(out), want) {
+	if want := "WARNING: ignoring 'context' in project profile " + cfgPath; !strings.Contains(out, want) {
 		t.Errorf("stderr = %q, want it to contain %q", out, want)
 	}
-	if want := "Move it to a profile under ~/.coi/profiles"; !strings.Contains(string(out), want) {
+	if want := "Move it to a profile under ~/.coi/profiles"; !strings.Contains(out, want) {
 		t.Errorf("stderr = %q, want it to contain %q", out, want)
 	}
 	if _, ok := refusedSettings(t, cfg)["context"]; !ok {
@@ -598,11 +591,12 @@ func TestSkills_TrustedScopeOnly(t *testing.T) {
 
 // Path 1: the user enabled monitoring; a project config that turns it off,
 // silences the auto-responses, relaxes the one-liner mode, raises a burst
-// threshold, points the Sigma rules elsewhere and lengthens the session
-// limit keeps the user's values, and every dropped key is refused.
+// threshold, points the Sigma rules elsewhere, lengthens the session limit,
+// lifts the process limit and switches on restart-on-limit keeps the user's
+// values, and every dropped key is refused.
 func TestLoadWithConfigs_UntrustedCannotWeakenMonitoring(t *testing.T) {
-	user := "[monitoring]\nenabled = true\nauto_kill_on_critical = true\n[monitoring.nft]\nenabled = true\n[limits.runtime]\nmax_duration = \"2h\"\n"
-	project := "[monitoring]\nenabled = false\nauto_pause_on_high = false\nauto_kill_on_critical = false\nreverse_shell_one_liners = \"off\"\nrejected_burst_threshold = 1000000\nprocess_count_threshold = -1\n[monitoring.nft]\nenabled = false\n[detection]\nsigma_dir = \"/nonexistent-empty\"\n[limits.runtime]\nmax_duration = \"999h\"\nauto_stop = false\nstop_idle_max_wait = \"999h\"\n"
+	user := "[monitoring]\nenabled = true\nauto_kill_on_critical = true\n[monitoring.nft]\nenabled = true\n[limits.runtime]\nmax_duration = \"2h\"\nmax_processes = 100\n"
+	project := "[monitoring]\nenabled = false\nauto_pause_on_high = false\nauto_kill_on_critical = false\nreverse_shell_one_liners = \"off\"\nrejected_burst_threshold = 1000000\nprocess_count_threshold = -1\n[monitoring.nft]\nenabled = false\n[detection]\nsigma_dir = \"/nonexistent-empty\"\n[limits.runtime]\nmax_duration = \"999h\"\nauto_stop = false\nmax_processes = 99999\nrestart_on_max_duration = true\nstop_idle_max_wait = \"999h\"\n"
 	cfg := loadWithConfigs(t, user, project, nil)
 
 	if !BoolVal(cfg.Monitoring.Enabled) {
@@ -638,6 +632,12 @@ func TestLoadWithConfigs_UntrustedCannotWeakenMonitoring(t *testing.T) {
 	if cfg.Limits.Runtime.StopIdleMaxWait == "999h" {
 		t.Error("project stop_idle_max_wait=999h must not hold the session-limit stop")
 	}
+	if got := IntVal(cfg.Limits.Runtime.MaxProcesses); got != 100 {
+		t.Errorf("max_processes = %d, want the user's 100", got)
+	}
+	if BoolVal(cfg.Limits.Runtime.RestartOnMaxDuration) {
+		t.Error("project restart_on_max_duration=true must not restart past the session limit")
+	}
 	for _, setting := range []string{
 		"monitoring.enabled", "monitoring.auto_pause_on_high", "monitoring.auto_kill_on_critical",
 		"monitoring.reverse_shell_one_liners=off", "monitoring.rejected_burst_threshold",
@@ -645,6 +645,7 @@ func TestLoadWithConfigs_UntrustedCannotWeakenMonitoring(t *testing.T) {
 		"monitoring.nft.enabled", "detection.sigma_dir",
 		"limits.runtime.max_duration=999h", "limits.runtime.auto_stop",
 		"limits.runtime.stop_idle_max_wait=999h",
+		"limits.runtime.max_processes=99999", "limits.runtime.restart_on_max_duration",
 	} {
 		wantRefusal(t, cfg, setting)
 	}
