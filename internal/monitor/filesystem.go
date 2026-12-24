@@ -101,19 +101,10 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 	// Calculate delta and rate
 	if !fm.previousTime.IsZero() {
 		elapsed := ioTime.Sub(fm.previousTime)
-		// The delta is per device: the larger of two cumulative counters would
-		// hide new I/O on the smaller one until it caught up. Stacked devices
-		// are combined after it, so a line that appears or disappears between
-		// polls cannot make the total jump or go negative.
-		deltas := make(map[string]ioStats, len(ioStat))
-		for device, current := range ioStat {
-			previous := fm.previousDevices[device]
-			deltas[device] = ioStats{
-				read:  float64(counterDelta(uint64(current.read), uint64(previous.read))),
-				write: float64(counterDelta(uint64(current.write), uint64(previous.write))),
-			}
-		}
-		combined := countStackedOnce(deltas)
+		// The delta is per device and the stacked devices are combined after
+		// it, so a line that appears or disappears between polls cannot make
+		// the total jump or go negative.
+		combined := countStackedOnce(deviceDeltas(fm.previousDevices, ioStat))
 
 		if elapsed.Seconds() > 0 {
 			readRateMBPerSec := combined.read / 1024 / 1024 / elapsed.Seconds()
@@ -190,8 +181,8 @@ func ioDevice(workspaceDev, rootDev uint64) string {
 	disk, _, ok := diskOf(workspaceDev)
 	levels := &stackLevels{backing: fileDevice, levels: map[uint64]stackLevel{}}
 	workspaceDisks, rootDisks := map[uint64]bool{}, map[uint64]bool{}
-	if !ok || !levels.collectDisks(workspaceDev, workspaceDisks, 0) ||
-		!levels.collectDisks(rootDev, rootDisks, 0) {
+	if !ok || !levels.collectDisks(workspaceDev, workspaceDisks, false, 0) ||
+		!levels.collectDisks(rootDev, rootDisks, false, 0) {
 		return ""
 	}
 	for d, lowest := range workspaceDisks {
@@ -250,6 +241,28 @@ type stackLevel struct {
 	disk  uint64
 	below []uint64
 	known bool
+	// writesSplit marks a device whose writes the kernel re-issues in its own
+	// worker, so they are charged on it and not again on the devices below.
+	writesSplit bool
+}
+
+// writesSplitBelow reports whether a write charged on the device in dir shows
+// up again on the devices below it. dm-crypt and md raid4/5/6 build the
+// outgoing bio in their own kernel thread, off the writing process, so the
+// container's cgroup sees the write on the device and not on the disk under
+// it: those writes are two amounts, not one charged twice. With dm-crypt's
+// no_write_workqueue the writes do reach the disk, and this then counts them
+// twice, which is the safe side for a threat detector.
+func writesSplitBelow(dir string) bool {
+	if uuid, err := os.ReadFile(filepath.Join(dir, "dm", "uuid")); err == nil {
+		return strings.HasPrefix(strings.TrimSpace(string(uuid)), "CRYPT-")
+	}
+	level, err := os.ReadFile(filepath.Join(dir, "md", "level"))
+	if err != nil {
+		return false
+	}
+	name := strings.TrimSpace(string(level))
+	return strings.HasPrefix(name, "raid4") || strings.HasPrefix(name, "raid5") || strings.HasPrefix(name, "raid6")
 }
 
 // stackLevels walks device stacks, resolving each device it meets once: the
@@ -279,16 +292,17 @@ func (s *stackLevels) resolve(dev uint64) stackLevel {
 // readBelow reads what sysfs puts below the device in dir: the device of a
 // loop device's backing file, else a dm or md device's slaves, else nothing.
 func (s *stackLevels) readBelow(disk uint64, dir string) stackLevel {
+	split := writesSplitBelow(dir)
 	if backingPath, err := os.ReadFile(filepath.Join(dir, "loop", "backing_file")); err == nil {
 		below, known := s.backing(strings.TrimSpace(string(backingPath)))
 		if !known {
 			return stackLevel{}
 		}
-		return stackLevel{disk: disk, below: []uint64{below}, known: true}
+		return stackLevel{disk: disk, below: []uint64{below}, known: true, writesSplit: split}
 	}
 	slaves, err := os.ReadDir(filepath.Join(dir, "slaves"))
 	if err != nil || len(slaves) == 0 {
-		return stackLevel{disk: disk, known: true}
+		return stackLevel{disk: disk, known: true, writesSplit: split}
 	}
 	below := make([]uint64, 0, len(slaves))
 	for _, slave := range slaves {
@@ -298,13 +312,14 @@ func (s *stackLevels) readBelow(disk uint64, dir string) stackLevel {
 		}
 		below = append(below, slaveDev)
 	}
-	return stackLevel{disk: disk, below: below, known: true}
+	return stackLevel{disk: disk, below: below, known: true, writesSplit: split}
 }
 
 // collectDisks adds every disk of dev's stack to disks, marking the ones with
 // nothing below them true and the disks above them false. It returns false when
-// a level is unknown.
-func (s *stackLevels) collectDisks(dev uint64, disks map[uint64]bool, depth int) bool {
+// a level is unknown. For writes (writes true) the walk stops at a device that
+// splits its writes, because what is below it is a different amount of I/O.
+func (s *stackLevels) collectDisks(dev uint64, disks map[uint64]bool, writes bool, depth int) bool {
 	if depth > maxDeviceDepth {
 		return false
 	}
@@ -312,9 +327,13 @@ func (s *stackLevels) collectDisks(dev uint64, disks map[uint64]bool, depth int)
 	if !level.known {
 		return false
 	}
-	disks[level.disk] = len(level.below) == 0
+	split := writes && level.writesSplit
+	disks[level.disk] = len(level.below) == 0 || split
+	if split {
+		return true
+	}
 	for _, below := range level.below {
-		if !s.collectDisks(below, disks, depth+1) {
+		if !s.collectDisks(below, disks, writes, depth+1) {
 			return false
 		}
 	}
@@ -349,17 +368,22 @@ func readableFileDevice(path string) (uint64, bool) {
 }
 
 // countStackedOnce combines one sample's per-device counters into the
-// container's total. The kernel charges I/O on a stacked device again on every
-// disk below it, so within one stack of loop, dm or md lines it counts once:
-// the larger of the sum over the stack's top lines and the sum over its lowest
-// ones, per counter. The top alone would miss I/O that never reaches a lower
-// line, the lowest alone would miss I/O written straight to the lower disk. A
-// RAID1 mirror's writes stay counted once per mirror disk, as the kernel
-// charges them there: subtracting them could hide real I/O. A line whose stack
-// sysfs does not describe counts on its own, so an unknown topology
-// over-counts rather than under-counts. A line that saw no I/O takes no
-// part, so an all-zero delta sample costs no sysfs read; cumulative counters
-// are walked on every call.
+// container's total. The kernel usually charges a stacked I/O again on every
+// disk below the device it was issued on, so within one stack of loop, dm or
+// md lines it counts once: the larger of the sum over the stack's top lines and
+// the sum over its lowest ones, per counter, and never less than the stack's
+// heaviest line, which can hold I/O that stops there. The top alone would miss
+// I/O that never reaches a lower line, the lowest alone would miss I/O written
+// straight to the lower disk. dm-crypt and md raid4/5/6 split their writes
+// instead of passing them down, so those writes count on their own line and not
+// as a repeat of the disk below (writesSplitBelow). A RAID1 mirror's writes
+// stay counted once per mirror disk, as the kernel charges them there:
+// subtracting them could hide real I/O. A line whose stack sysfs does not
+// describe counts on its own, so an unknown topology over-counts rather than
+// under-counts. Some samples stay ambiguous: a loop line of 50 and a disk line
+// of 50 look the same whether the loop read 50 that the disk read again or the
+// two did 50 each. A line that saw no I/O takes no part, so an all-zero delta
+// sample costs no sysfs read; cumulative counters are walked on every call.
 func countStackedOnce(devices map[string]ioStats) ioStats {
 	// One line has no stack to fold, so neither it nor an all-zero sample needs
 	// sysfs at all.
@@ -376,26 +400,32 @@ func countStackedOnce(devices map[string]ioStats) ioStats {
 		return sumCounters(lines)
 	}
 
-	stacks := make(map[uint64]map[uint64]bool, len(lines))
+	// Reads and writes fold over different stacks: a device that splits its
+	// writes passes only its reads down.
+	stacksRead := make(map[uint64]map[uint64]bool, len(lines))
+	stacksWrite := make(map[uint64]map[uint64]bool, len(lines))
 	reads := make(map[uint64]float64, len(lines))
 	writes := make(map[uint64]float64, len(lines))
 	levels := &stackLevels{backing: readableFileDevice, levels: make(map[uint64]stackLevel, len(lines))}
 	var unknown ioStats
 	for name, stats := range lines {
 		dev, ok := parseDevice(name)
-		disks := make(map[uint64]bool, 4)
-		if !ok || !levels.collectDisks(dev, disks, 0) {
+		disksRead, disksWrite := make(map[uint64]bool, 4), make(map[uint64]bool, 4)
+		known := ok && levels.collectDisks(dev, disksRead, false, 0) &&
+			levels.collectDisks(dev, disksWrite, true, 0)
+		if !known {
 			unknown.read += stats.read
 			unknown.write += stats.write
 			continue
 		}
-		stacks[dev] = disks
+		stacksRead[dev] = disksRead
+		stacksWrite[dev] = disksWrite
 		reads[dev] = stats.read
 		writes[dev] = stats.write
 	}
 	return ioStats{
-		read:  stackedTotal(stacks, reads) + unknown.read,
-		write: stackedTotal(stacks, writes) + unknown.write,
+		read:  stackedTotal(stacksRead, reads) + unknown.read,
+		write: stackedTotal(stacksWrite, writes) + unknown.write,
 	}
 }
 
@@ -409,10 +439,27 @@ func sumCounters(devices map[string]ioStats) ioStats {
 	return total
 }
 
+// deviceDeltas takes the difference of two cumulative per-device samples per
+// device: the larger of two combined totals would hide new I/O on the smaller
+// counter until it caught up. A device new to either side counts from or to
+// zero, and a counter that went backwards (a reset) counts zero.
+func deviceDeltas(previous, current map[string]ioStats) map[string]ioStats {
+	deltas := make(map[string]ioStats, len(current))
+	for device, now := range current {
+		before := previous[device]
+		deltas[device] = ioStats{
+			read:  float64(counterDelta(uint64(now.read), uint64(before.read))),
+			write: float64(counterDelta(uint64(now.write), uint64(before.write))),
+		}
+	}
+	return deltas
+}
+
 // stackedTotal sums values over the device stacks, each stack counted once:
 // within a stack, the larger of the sum over its top lines and the sum over its
-// lowest ones. A device whose value is zero takes no part, so a zero lowest
-// line does not hide I/O seen only on a middle device.
+// lowest ones, and never less than its heaviest line, which can hold I/O that
+// stops at that layer. A device whose value is zero takes no part, so a zero
+// lowest line does not hide I/O seen only on a middle device.
 func stackedTotal(stacks map[uint64]map[uint64]bool, values map[uint64]float64) float64 {
 	present := make(map[uint64]bool, len(values))
 	for dev, value := range values {
@@ -443,8 +490,9 @@ func stackedTotal(stacks map[uint64]map[uint64]bool, values map[uint64]float64) 
 				}
 			}
 		}
-		var top, lowest float64
+		var top, lowest, heaviest float64
 		for _, line := range group {
+			heaviest = max(heaviest, values[line])
 			if !stackedAbove(stacks, present, line) {
 				top += values[line]
 			}
@@ -452,7 +500,7 @@ func stackedTotal(stacks map[uint64]map[uint64]bool, values map[uint64]float64) 
 				lowest += values[line]
 			}
 		}
-		sum += max(top, lowest)
+		sum += max(max(top, lowest), heaviest)
 	}
 	return sum
 }

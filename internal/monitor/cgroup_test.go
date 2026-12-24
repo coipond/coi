@@ -383,4 +383,59 @@ func TestCollectResourceStatsCountsStackOnce(t *testing.T) {
 		t.Errorf("I/O = %v MB read, %v MB write, want 32 and 10 (the stack counted once)",
 			stats.IOReadMB, stats.IOWriteMB)
 	}
+	if len(stats.IODevices) != 4 {
+		t.Errorf("IODevices = %d entries, want 4 (the per-device counters a caller differences)",
+			len(stats.IODevices))
+	}
+}
+
+// Comparing two samples takes the delta per device and combines the stacks
+// after it, so new I/O on a device whose counter is behind is not hidden by a
+// larger device above it, and a topology that turns unreadable between the
+// samples cannot invent I/O.
+func TestIODeltaMBPerDeviceDelta(t *testing.T) {
+	f := newLoopFixture(t)
+	const mb = 1024 * 1024
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(f.pool): {},
+	})
+	behind := ResourceStats{IODevices: map[string]IOCounters{
+		deviceName(f.loop): {Read: 1000 * mb},
+		deviceName(f.pool): {Read: 100 * mb},
+	}}
+	ahead := ResourceStats{IODevices: map[string]IOCounters{
+		deviceName(f.loop): {Read: 1000 * mb},
+		deviceName(f.pool): {Read: 500 * mb},
+	}}
+	if read, _ := IODeltaMB(behind, ahead); read != 400 {
+		t.Errorf("IODeltaMB = %v MB read, want 400 (the lower device's new I/O shows)", read)
+	}
+	if read, _ := IODeltaMB(ahead, behind); read != 0 {
+		t.Errorf("IODeltaMB backwards = %v MB read, want 0", read)
+	}
+
+	// With the loop's backing file unreadable, its line stands on its own beside
+	// the disk under it. Nothing was read between the samples, so the delta is
+	// 0, where the difference of the two combined totals jumps by 1000 MB.
+	same := map[string]IOCounters{
+		deviceName(f.loop): {Read: 1000 * mb},
+		deviceName(f.pool): {Read: 1000 * mb},
+	}
+	before := ResourceStats{IODevices: same}
+	before.IOReadMB = countStackedOnce(stackedCounters(same)).read / mb
+	fakeSysDevBlock(t, map[string]fakeBlockDev{deviceName(f.pool): {}})
+	after := ResourceStats{IODevices: same}
+	after.IOReadMB = countStackedOnce(stackedCounters(same)).read / mb
+	if read, write := IODeltaMB(before, after); read != 0 || write != 0 {
+		t.Errorf("IODeltaMB over a topology change = %v, %v, want 0 and 0", read, write)
+	}
+	if after.IOReadMB-before.IOReadMB == 0 {
+		t.Error("the combined totals did not move: the test no longer covers the difference of totals")
+	}
+
+	// A sample without per-device counters (io.stat unreadable) reports none.
+	if read, write := IODeltaMB(ResourceStats{}, after); read != 0 || write != 0 {
+		t.Errorf("IODeltaMB without a baseline = %v, %v, want 0 and 0", read, write)
+	}
 }

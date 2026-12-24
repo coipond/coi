@@ -287,8 +287,14 @@ func sampleContainerRows(ctx context.Context, interval time.Duration) ([]contain
 		// an absurd multi-thousand-percent CPU spike (#707).
 		if r0, ok := res0[e.Name]; ok {
 			row.CPUPercent = rate(r0.CPUTimeSeconds, r1.CPUTimeSeconds, secs) * 100
-			row.DiskReadMBs = rate(r0.IOReadMB, r1.IOReadMB, secs)
-			row.DiskWriteMBs = rate(r0.IOWriteMB, r1.IOWriteMB, secs)
+			// Disk I/O is differenced per device and the stacks combined after
+			// it, not subtracted as two combined totals: the larger total would
+			// hide new I/O on a device whose counter is behind (IODeltaMB).
+			readMB, writeMB := monitor.IODeltaMB(r0, r1)
+			if secs > 0 {
+				row.DiskReadMBs = readMB / secs
+				row.DiskWriteMBs = writeMB / secs
+			}
 		}
 		rx0, tx0 := e.netBytes()
 		rx1, tx1 := net1[e.Name].netBytes()

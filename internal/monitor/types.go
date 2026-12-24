@@ -242,6 +242,17 @@ type ResourceStats struct {
 	MemoryLimitMB  float64 `json:"memory_limit_mb,omitempty"`
 	IOReadMB       float64 `json:"io_read_mb"`
 	IOWriteMB      float64 `json:"io_write_mb"`
+	// IODevices holds the sample's cumulative per-device io.stat counters, so a
+	// caller comparing two samples of one container can difference them per
+	// device and combine the stacks after it (IODeltaMB). Not reported.
+	IODevices map[string]IOCounters `json:"-"`
+}
+
+// IOCounters are one block device's cumulative io.stat counters, in bytes,
+// keyed by "major:minor" in ResourceStats.IODevices.
+type IOCounters struct {
+	Read  float64
+	Write float64
 }
 
 // DaemonConfig configures the security monitor

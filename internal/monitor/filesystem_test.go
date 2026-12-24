@@ -766,6 +766,8 @@ type fakeBlockDev struct {
 	partitionOf string   // the disk of a partition
 	slaves      []string // the devices below a dm or md device
 	backingFile string   // the backing file of a loop device
+	dmUUID      string   // the dm/uuid file of a device-mapper device
+	mdLevel     string   // the md/level file of an md device
 }
 
 // fakeSysDevBlock points sysDevBlock at a fake sysfs with the given devices,
@@ -800,6 +802,12 @@ func fakeSysDevBlock(t *testing.T, devs map[string]fakeBlockDev) {
 		}
 		if dev.backingFile != "" {
 			write(filepath.Join(dir, "loop", "backing_file"), dev.backingFile)
+		}
+		if dev.dmUUID != "" {
+			write(filepath.Join(dir, "dm", "uuid"), dev.dmUUID)
+		}
+		if dev.mdLevel != "" {
+			write(filepath.Join(dir, "md", "level"), dev.mdLevel)
 		}
 		if err := os.MkdirAll(filepath.Join(dir, "slaves"), 0o755); err != nil {
 			t.Fatal(err)
@@ -1001,6 +1009,7 @@ func TestCountStackedOnce(t *testing.T) {
 	top, middle, lowest := f.dev(6), f.dev(7), f.dev(8)
 	goneLoop := f.dev(9)
 	cycA, cycB := f.dev(10), f.dev(11)
+	crypt, mdRaid5, mdRaid1 := f.dev(12), f.dev(13), f.dev(14)
 	missing := f.dev(20)
 
 	loopOverDisk := map[string]fakeBlockDev{
@@ -1130,6 +1139,94 @@ func TestCountStackedOnce(t *testing.T) {
 			},
 		},
 		{
+			// dm-crypt re-issues a write in its own kernel worker, off the
+			// writing process, so the container's cgroup charges it on the
+			// crypt device and not again on the disk below: two amounts.
+			name: "dm-crypt splits its writes",
+			devs: map[string]fakeBlockDev{
+				deviceName(crypt): {slaves: []string{deviceName(other)}, dmUUID: "CRYPT-LUKS2-1f4c8-root"},
+				deviceName(other): {},
+			},
+			lines: map[string]ioStats{
+				deviceName(crypt): {read: 50, write: 45},
+				deviceName(other): {read: 50, write: 45},
+			},
+			read: 50, write: 90,
+		},
+		{
+			name: "md raid5 splits its writes",
+			devs: map[string]fakeBlockDev{
+				deviceName(mdRaid5): {slaves: []string{deviceName(low1), deviceName(low2)}, mdLevel: "raid5"},
+				deviceName(low1):    {},
+				deviceName(low2):    {},
+			},
+			lines: map[string]ioStats{
+				deviceName(mdRaid5): {write: 100},
+				deviceName(low1):    {write: 50},
+				deviceName(low2):    {write: 50},
+			},
+			write: 200,
+		},
+		{
+			// A mirror really does write every disk, so its writes stay folded.
+			name: "md raid1 keeps mirroring its writes",
+			devs: map[string]fakeBlockDev{
+				deviceName(mdRaid1): {slaves: []string{deviceName(low1), deviceName(low2)}, mdLevel: "raid1"},
+				deviceName(low1):    {},
+				deviceName(low2):    {},
+			},
+			lines: map[string]ioStats{
+				deviceName(mdRaid1): {write: 100},
+				deviceName(low1):    {write: 100},
+				deviceName(low2):    {write: 100},
+			},
+			write: 200,
+		},
+		{
+			// A layer can hold I/O that stops there: neither the top sum nor the
+			// lowest one covers the middle line, so the stack never counts less
+			// than its heaviest line.
+			name: "middle layer holds the most I/O",
+			devs: threeDeep,
+			lines: map[string]ioStats{
+				deviceName(top):    {write: 10},
+				deviceName(middle): {write: 110},
+				deviceName(lowest): {write: 4},
+			},
+			write: 110,
+		},
+		{
+			name: "zero write line does not hide a middle device",
+			devs: threeDeep,
+			lines: map[string]ioStats{
+				deviceName(top):    {read: 5, write: 100},
+				deviceName(middle): {read: 5, write: 300},
+				deviceName(lowest): {read: 5},
+			},
+			read: 5, write: 300,
+		},
+		{
+			// A line whose counter is zero takes no part in that counter, so it
+			// cannot fold two volumes into one stack: their writes are two
+			// amounts even though the disk under both shows none.
+			name: "zero line does not join two volumes",
+			devs: map[string]fakeBlockDev{
+				deviceName(top):    {slaves: []string{deviceName(middle)}},
+				deviceName(middle): {slaves: []string{deviceName(lowest), deviceName(dm1)}},
+				deviceName(lowest): {slaves: []string{deviceName(other)}},
+				deviceName(dm1):    {slaves: []string{deviceName(other)}},
+				deviceName(other):  {},
+			},
+			lines: map[string]ioStats{
+				deviceName(top):    {read: 5},
+				deviceName(middle): {read: 5},
+				deviceName(lowest): {read: 5, write: 50},
+				deviceName(dm1):    {read: 5, write: 60},
+				deviceName(other):  {read: 5},
+			},
+			read: 5, write: 110,
+		},
+		{
 			name: "two dm volumes, the disk line absent",
 			devs: map[string]fakeBlockDev{
 				deviceName(dm1):   {slaves: []string{deviceName(other)}},
@@ -1191,10 +1288,10 @@ func TestCountStackedOnce(t *testing.T) {
 			name: "device missing from sysfs",
 			devs: map[string]fakeBlockDev{deviceName(f.pool): {}},
 			lines: map[string]ioStats{
-				deviceName(f.pool):  {read: 100},
-				deviceName(missing): {read: 50},
+				deviceName(f.pool):  {read: 100, write: 70},
+				deviceName(missing): {read: 50, write: 30},
 			},
-			read: 150,
+			read: 150, write: 100,
 		},
 		{
 			name: "backing file gone",
@@ -1203,10 +1300,10 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(goneLoop): {backingFile: filepath.Join(t.TempDir(), "missing.img")},
 			},
 			lines: map[string]ioStats{
-				deviceName(goneLoop): {read: 100},
-				deviceName(f.pool):   {read: 200},
+				deviceName(goneLoop): {read: 100, write: 60},
+				deviceName(f.pool):   {read: 200, write: 40},
 			},
-			read: 300,
+			read: 300, write: 100,
 		},
 		{
 			name: "slaves cycle",
@@ -1215,19 +1312,19 @@ func TestCountStackedOnce(t *testing.T) {
 				deviceName(cycB): {slaves: []string{deviceName(cycA)}},
 			},
 			lines: map[string]ioStats{
-				deviceName(cycA): {read: 100},
-				deviceName(cycB): {read: 200},
+				deviceName(cycA): {read: 100, write: 20},
+				deviceName(cycB): {read: 200, write: 30},
 			},
-			read: 300,
+			read: 300, write: 50,
 		},
 		{
 			name: "unparseable line",
 			devs: map[string]fakeBlockDev{deviceName(f.pool): {}},
 			lines: map[string]ioStats{
-				deviceName(f.pool): {read: 100},
-				"not-a-device":     {read: 50},
+				deviceName(f.pool): {read: 100, write: 15},
+				"not-a-device":     {read: 50, write: 25},
 			},
-			read: 150,
+			read: 150, write: 40,
 		},
 	}
 	for _, tt := range tests {
@@ -1242,9 +1339,8 @@ func TestCountStackedOnce(t *testing.T) {
 	}
 }
 
-// Incus keeps the loop backing files of a ZFS or directory pool out of a
-// non-root coi's reach, so the stack is found through the backing file's
-// directory instead.
+// Incus keeps the loop backing files of a ZFS pool out of a non-root coi's
+// reach, so the stack is found through the backing file's directory instead.
 func TestCountStackedOnceUnreadableBackingFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-000 directory")
@@ -1361,6 +1457,53 @@ func TestFilesystemMonitorCountsStackOnce(t *testing.T) {
 	}
 	if threat := DetectLargeReads(stats, 50, -1); threat == nil {
 		t.Error("two disks poll: no threat, want one (60 MB over the 50 MB threshold)")
+	}
+}
+
+// A rootfs on dm-crypt and another partition of the same disk: dm-crypt
+// re-issues a write in its own kernel worker, so the container's cgroup charges
+// it on the crypt device and not again on the disk below. The two lines are two
+// amounts, and folding them would hide half of the write from the detector.
+func TestFilesystemMonitorCountsSplitWrites(t *testing.T) {
+	root := fakeCgroupRoot(t)
+	dir := filepath.Join(root, "lxc.payload.c1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ioStat := filepath.Join(dir, "io.stat")
+	oldDisk := collectDiskSpace
+	t.Cleanup(func() { collectDiskSpace = oldDisk })
+	collectDiskSpace = func(context.Context, string) (float64, float64, float64, error) {
+		return 0, 0, 0, nil
+	}
+	now := fakeIOPollTime(t)
+
+	f := newLoopFixture(t)
+	disk, crypt := f.dev(1), f.dev(2)
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(crypt): {slaves: []string{deviceName(disk)}, dmUUID: "CRYPT-LUKS2-1f4c8-root"},
+		deviceName(disk):  {},
+	})
+
+	const mb = 1024 * 1024
+	writeIOStat(t, ioStat, map[string]ioStats{})
+	fm := NewFilesystemMonitor("")
+	if stats := fm.Collect(t.Context(), "c1"); stats.TotalWriteMB != 0 {
+		t.Errorf("baseline poll: TotalWriteMB = %v, want 0", stats.TotalWriteMB)
+	}
+
+	*now = now.Add(10 * time.Second)
+	writeIOStat(t, ioStat, map[string]ioStats{
+		deviceName(crypt): {write: 45 * mb},
+		deviceName(disk):  {write: 45 * mb},
+	})
+	stats := fm.Collect(t.Context(), "c1")
+	if stats.TotalWriteMB != 90 {
+		t.Errorf("dm-crypt poll: TotalWriteMB = %v, want 90 (the crypt write is not charged below)",
+			stats.TotalWriteMB)
+	}
+	if threat := DetectLargeWrites(stats, 50, -1); threat == nil {
+		t.Error("dm-crypt poll: no threat, want one (90 MB over the 50 MB threshold)")
 	}
 }
 

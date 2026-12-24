@@ -207,6 +207,45 @@ func TestSampleContainerRows_CPUAndFilter(t *testing.T) {
 	}
 }
 
+// Disk rates difference the two samples per device and combine the device
+// stacks after it, as the monitor's poll does. Subtracting two combined totals
+// lets a device whose counter went backwards (a reset, or a line that
+// disappeared) cancel new I/O on another device.
+func TestSampleContainerRows_DiskRatePerDevice(t *testing.T) {
+	origList, origRes := topListEntries, topCollectResources
+	defer func() { topListEntries, topCollectResources = origList, origRes }()
+
+	topListEntries = func() ([]incusTopEntry, error) {
+		return []incusTopEntry{{Name: "coi-run-1", Status: "Running", Config: map[string]string{}}}, nil
+	}
+	const mb = 1024 * 1024
+	// Neither device is in sysfs here, so each line counts on its own.
+	samples := []monitor.ResourceStats{
+		{IODevices: map[string]monitor.IOCounters{"999:1": {Read: 1000 * mb}, "999:2": {}}},
+		{IODevices: map[string]monitor.IOCounters{"999:1": {Read: 900 * mb}, "999:2": {Read: 100 * mb}}},
+	}
+	call := 0
+	topCollectResources = func(context.Context, string) (monitor.ResourceStats, error) {
+		sample := samples[call]
+		if call < len(samples)-1 {
+			call++
+		}
+		return sample, nil
+	}
+
+	rows, err := sampleContainerRows(t.Context(), time.Second)
+	if err != nil {
+		t.Fatalf("sampleContainerRows: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	if rows[0].DiskReadMBs != 100 {
+		t.Errorf("DiskReadMBs = %.2f; want 100 (the second device's new I/O, not the difference of totals)",
+			rows[0].DiskReadMBs)
+	}
+}
+
 func TestSampleContainerRows_MissingBaselineStaysZero(t *testing.T) {
 	// A container whose t0 sample fails but t1 succeeds must NOT report the
 	// cumulative counter as a single-interval delta (#707): CPU%/disk stay 0.

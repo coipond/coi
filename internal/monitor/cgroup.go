@@ -281,9 +281,45 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 		total := countStackedOnce(ioStats)
 		stats.IOReadMB = total.read / 1024.0 / 1024.0
 		stats.IOWriteMB = total.write / 1024.0 / 1024.0
+		stats.IODevices = ioCounters(ioStats)
 	}
 
 	return stats, nil
+}
+
+// ioCounters reports per-device counters in their reported form.
+func ioCounters(devices map[string]ioStats) map[string]IOCounters {
+	counters := make(map[string]IOCounters, len(devices))
+	for device, stats := range devices {
+		counters[device] = IOCounters{Read: stats.read, Write: stats.write}
+	}
+	return counters
+}
+
+// stackedCounters is ioCounters the other way: counters in the form the device
+// stacks are combined over.
+func stackedCounters(counters map[string]IOCounters) map[string]ioStats {
+	devices := make(map[string]ioStats, len(counters))
+	for device, reported := range counters {
+		devices[device] = ioStats{read: reported.Read, write: reported.Write}
+	}
+	return devices
+}
+
+// IODeltaMB reports the I/O between two cumulative samples of one container, in
+// read and write MB, counting each device stack once. The delta is taken per
+// device and the stacks combined after it, exactly as the monitor's poll does:
+// subtracting two combined totals would hide new I/O on a device whose counter
+// is behind until it caught up, and a topology that turns unreadable between
+// the samples would report I/O that never happened. A sample without per-device
+// counters (io.stat unreadable) reports nothing.
+func IODeltaMB(previous, current ResourceStats) (readMB, writeMB float64) {
+	if previous.IODevices == nil || current.IODevices == nil {
+		return 0, 0
+	}
+	before, now := stackedCounters(previous.IODevices), stackedCounters(current.IODevices)
+	combined := countStackedOnce(deviceDeltas(before, now))
+	return combined.read / 1024.0 / 1024.0, combined.write / 1024.0 / 1024.0
 }
 
 // collectIOStats reads the container's cgroup io.stat into per-device
