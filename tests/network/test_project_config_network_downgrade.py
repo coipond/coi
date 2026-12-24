@@ -8,13 +8,13 @@ project scope (with a warning); only the user's ~/.coi/config.toml or an
 explicit COI_CONFIG may relax them.
 """
 
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from support.helpers import (
+    container_forward_rules,
     container_ipv4,
     start_background_shell,
     wait_for_firewall_rules,
@@ -174,15 +174,7 @@ def _metadata_reject_rules(container_name):
     """The container's metadata-block reject rules in the ip coi forward chain."""
     ip = container_ipv4(container_name)
     assert ip, f"could not resolve the IPv4 address of {container_name}"
-    r = subprocess.run(
-        ["sudo", "-n", "nft", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert r.returncode == 0, f"nft list failed: {r.stderr}"
-    src = re.compile(r"ip saddr " + re.escape(ip) + r"(?![\d.])")
-    return [ln.strip() for ln in r.stdout.splitlines() if src.search(ln) and METADATA_REJECT in ln]
+    return [text for _, text in container_forward_rules(ip) if METADATA_REJECT in text]
 
 
 @pytest.mark.parametrize(

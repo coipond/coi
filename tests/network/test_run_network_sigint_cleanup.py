@@ -14,24 +14,7 @@ import signal
 import subprocess
 import time
 
-from support.helpers import sudo_ok
-
-
-def count_nft_rules_for_ip(ip):
-    """Count rules in the ip coi forward chain tagged with comment coi-<ip>."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return 0
-        comment = f'comment "coi-{ip}"'
-        return sum(1 for line in result.stdout.splitlines() if comment in line)
-    except Exception:
-        return 0
+from support.helpers import container_forward_rule_count, sudo_ok
 
 
 def _get_nft_container_ips():
@@ -168,7 +151,7 @@ def test_run_restricted_nft_cleanup_on_sigint(coi_binary, workspace_dir, cleanup
             " — container may not have started or network isolation not applied"
         )
 
-    rules_before = count_nft_rules_for_ip(container_ip)
+    rules_before = container_forward_rule_count(container_ip)
     assert rules_before > 0, f"Expected nft rules for {container_ip} before SIGINT, found none"
 
     # Send SIGINT to simulate Ctrl+C.
@@ -185,10 +168,10 @@ def test_run_restricted_nft_cleanup_on_sigint(coi_binary, workspace_dir, cleanup
     # teardown; on loaded CI runners rule deletion may lag further behind
     # process exit.  20s gives comfortable headroom.
     deadline = time.time() + 20
-    rules_after = count_nft_rules_for_ip(container_ip)
+    rules_after = container_forward_rule_count(container_ip)
     while rules_after > 0 and time.time() < deadline:
         time.sleep(1)
-        rules_after = count_nft_rules_for_ip(container_ip)
+        rules_after = container_forward_rule_count(container_ip)
 
     if rules_after > 0:
         # Capture the chain state for diagnosis before failing.
