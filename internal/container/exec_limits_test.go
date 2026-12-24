@@ -227,7 +227,11 @@ func TestExecArgs_Timeout(t *testing.T) {
 func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (string, string, int, time.Duration) {
 	t.Helper()
 	argv := append(timeoutWords(d), command...)
-	cmd := exec.Command(argv[0], argv[1:]...)
+	// A leaked process holds the output open: bound the wait for it.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = strings.NewReader("from stdin")
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -236,7 +240,7 @@ func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (str
 	elapsed := time.Since(start)
 	var ee *exec.ExitError
 	if err != nil && !errors.As(err, &ee) {
-		t.Fatalf("run %q: %v", command, err)
+		t.Errorf("run %q: %v", command, err)
 	}
 	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), elapsed
 }
