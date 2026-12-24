@@ -22,16 +22,16 @@ func writeCodexHome(t *testing.T, dir string) {
 	}
 }
 
-// While another holder has the container's cleanup lock, Cleanup waits for
-// it; when the holder does not finish within cleanupLockTimeout, Cleanup logs
-// that and runs its path without the lock — the holder may be another
+// While another holder has the slot container's cleanup lock, Cleanup waits
+// for it; when the holder does not finish within cleanupLockTimeout, Cleanup
+// logs that and runs its path without the lock — the holder may be another
 // Cleanup, and yielding would silently lose this session.
 func TestCleanup_WaitsThenProceedsWithoutLock(t *testing.T) {
 	useTempLaunchLocks(t)
 	prev := cleanupLockTimeout
 	t.Cleanup(func() { cleanupLockTimeout = prev })
 	cleanupLockTimeout = 300 * time.Millisecond
-	name := "coi-wait-1"
+	name := "coi-aaaaaaaa-1"
 	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
 	writeCodexHome(t, filepath.Dir(logPath))
 	cl, err := tryCleanupLock(name)
@@ -67,7 +67,7 @@ func TestCleanup_WaitsForHolderToRelease(t *testing.T) {
 	prev := cleanupLockTimeout
 	t.Cleanup(func() { cleanupLockTimeout = prev })
 	cleanupLockTimeout = 10 * time.Second
-	name := "coi-wait2-1"
+	name := "coi-bbbbbbbb-1"
 	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
 	writeCodexHome(t, filepath.Dir(logPath))
 	cl, err := tryCleanupLock(name)
@@ -99,7 +99,7 @@ func TestCleanup_WaitsForHolderToRelease(t *testing.T) {
 	}
 }
 
-// Two coi processes attached to one container end together, so both run
+// Two coi processes attached to one slot container end together, so both run
 // Cleanup. The first blocks in its delete while the second runs, holding
 // the cleanup lock: the second waits, times out, and saves its own session
 // — the base behaviour that yielding to "the sweep" broke.
@@ -108,7 +108,7 @@ func TestCleanup_TwoCleanupsBothSave(t *testing.T) {
 	prev := cleanupLockTimeout
 	t.Cleanup(func() { cleanupLockTimeout = prev })
 	cleanupLockTimeout = 500 * time.Millisecond
-	name := "coi-twocl-1"
+	name := "coi-cccccccc-1"
 	cases := `  *" delete "*) if mkdir $d/first 2>/dev/null; then while [ ! -f $d/bdone ]; do sleep 0.05; done; fi ;;
 `
 	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED", cases)
@@ -146,11 +146,12 @@ func TestCleanup_TwoCleanupsBothSave(t *testing.T) {
 	}
 }
 
-// Cleanup holds the container's cleanup lock across the delete, so the sweep
-// cannot delete the same container mid-save; the lock is free once it returns.
+// Cleanup holds a slot container's cleanup lock across the delete, so the
+// sweep cannot delete the same container mid-save; the lock is free once it
+// returns.
 func TestCleanup_HoldsCleanupLock(t *testing.T) {
 	useTempLaunchLocks(t)
-	name := "coi-held-1"
+	name := "coi-dddddddd-1"
 	lockPath, err := cleanupLockFile(name)
 	if err != nil {
 		t.Fatal(err)
@@ -181,5 +182,41 @@ func TestCleanup_HoldsCleanupLock(t *testing.T) {
 		t.Errorf("cleanup lock still held after Cleanup returned: %v", err)
 	} else {
 		cf.Close()
+	}
+}
+
+// A non-slot name gets no cleanup lock: the sweep the lock guards against
+// only ever handles slot names, so a lock for any other name would guard
+// nothing and leave a file behind until coi clean. Cleanup still saves and
+// deletes.
+func TestCleanup_NoCleanupLockForNonSlotName(t *testing.T) {
+	useTempLaunchLocks(t)
+	name := "mybox"
+	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	writeCodexHome(t, filepath.Dir(logPath))
+	lockPath, err := cleanupLockFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir := t.TempDir()
+	if err := Cleanup(CleanupOptions{
+		ContainerName: name,
+		SessionID:     "s1",
+		SaveSession:   true,
+		SessionsDir:   sessionsDir,
+		Tool:          tool.NewCodex(),
+		Logger:        func(string) {},
+	}); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Errorf("Cleanup of a non-slot name must not create %s: %v", lockPath, err)
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "s1", ".codex")); err != nil {
+		t.Errorf("Cleanup must still save the session without the lock: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "delete ") {
+		t.Errorf("Cleanup must run its path without the lock; calls:\n%s", b)
 	}
 }

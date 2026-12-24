@@ -414,20 +414,25 @@ func Cleanup(opts CleanupOptions) error {
 	// The address-retry sweep saves and deletes a stopped container to free
 	// its network address; that is the same work this Cleanup does, and so is
 	// another Cleanup of the same container (two shells attached to one
-	// container end together on one poweroff). Take the container's cleanup
-	// lock so these never run at once. Do not guess who holds it: wait a
-	// bound for the holder, then run the normal path anyway. After a sweep
-	// the container is gone and the "already removed" branch below handles
-	// it; after another Cleanup this one saves its own session. The sweep
-	// only ever TryLocks, so this wait cannot deadlock against it.
-	lock, err := waitCleanupLock(opts.ContainerName)
-	switch {
-	case err == nil:
-		defer lock.Close()
-	case errors.Is(err, flock.ErrBusy):
-		opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
-	default:
-		opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
+	// container end together on one poweroff). For a slot name, take the
+	// container's cleanup lock so these never run at once. Do not guess who
+	// holds it: wait a bound for the holder, then run the normal path anyway.
+	// After a sweep the container is gone and the "already removed" branch
+	// below handles it; after another Cleanup this one saves its own session.
+	// The sweep and a start retry only TryLock, so this wait cannot deadlock
+	// against them. The sweep only ever handles slot names, so for any other
+	// name the lock would guard against no sweep and leave a lock file behind
+	// for a container no sweep can touch.
+	if _, _, err := ParseContainerName(opts.ContainerName); err == nil {
+		lock, err := waitCleanupLock(opts.ContainerName)
+		switch {
+		case err == nil:
+			defer lock.Close()
+		case errors.Is(err, flock.ErrBusy):
+			opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
+		default:
+			opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
+		}
 	}
 
 	mgr := container.NewManager(opts.ContainerName)
