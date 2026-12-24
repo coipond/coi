@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from support.helpers import (
+    assert_read_only_error,
     has_immutable_capability,
     write_trusted_coi_config,
 )
@@ -60,11 +61,7 @@ class TestGitConfigProtection:
         # Should fail because .git/config is read-only
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.git/config")
 
     def test_git_config_core_hookspath_attack_blocked(
         self, coi_binary, workspace_dir, cleanup_containers
@@ -161,11 +158,7 @@ class TestHuskyProtection:
         # Should fail because .husky is read-only
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.husky/pre-commit")
 
         # Original content should be preserved
         assert "Original hook" in pre_commit.read_text()
@@ -192,11 +185,7 @@ class TestHuskyProtection:
 
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "touch /workspace/.husky/new-hook")
 
     def test_husky_readable(self, coi_binary, workspace_dir, cleanup_containers):
         """Test that .husky files can be read from container."""
@@ -279,11 +268,7 @@ class TestVscodeProtection:
 
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.vscode/tasks.json")
 
     def test_vscode_settings_json_protected(self, coi_binary, workspace_dir, cleanup_containers):
         """Test that .vscode/settings.json cannot be modified."""
@@ -378,11 +363,7 @@ additional_protected_paths = [".tool-cfg"]
         # Should fail because .tool-cfg is now protected
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "/workspace/.tool-cfg/workspace.xml")
 
     def test_additional_paths_preserves_defaults(
         self, coi_binary, workspace_dir, cleanup_containers
@@ -727,11 +708,7 @@ writable_hooks = true
         # Should fail — .husky is still protected despite writable_hooks
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "permission denied" in combined.lower()
-        ), f"Expected read-only error, got: {combined}"
+        assert_read_only_error(combined, "touch /workspace/.husky/test")
 
 
 class TestImmutableProtection:
