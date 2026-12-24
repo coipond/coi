@@ -348,9 +348,8 @@ func (s *stackLevels) collectDisks(dev uint64, disks map[uint64]bool, writes boo
 	if !level.known {
 		return false
 	}
-	split := writes && level.writesSplit
-	disks[level.disk] = len(level.below) == 0 || split
-	if split {
+	disks[level.disk] = len(level.below) == 0
+	if writes && level.writesSplit {
 		return true
 	}
 	for _, below := range level.below {
