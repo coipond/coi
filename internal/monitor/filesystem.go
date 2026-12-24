@@ -190,8 +190,8 @@ func ioDevice(workspaceDev, rootDev uint64) string {
 	disk, _, ok := diskOf(workspaceDev)
 	levels := &stackLevels{backing: fileDevice, levels: map[uint64]stackLevel{}}
 	workspaceDisks, rootDisks := map[uint64]bool{}, map[uint64]bool{}
-	if !ok || !levels.disks(workspaceDev, workspaceDisks, 0) ||
-		!levels.disks(rootDev, rootDisks, 0) {
+	if !ok || !levels.collectDisks(workspaceDev, workspaceDisks, 0) ||
+		!levels.collectDisks(rootDev, rootDisks, 0) {
 		return ""
 	}
 	for d, lowest := range workspaceDisks {
@@ -301,10 +301,10 @@ func (s *stackLevels) readBelow(disk uint64, dir string) stackLevel {
 	return stackLevel{disk: disk, below: below, known: true}
 }
 
-// disks adds every disk of dev's stack to disks, marking the ones with nothing
-// below them true and the disks above them false. It returns false when a level
-// is unknown.
-func (s *stackLevels) disks(dev uint64, disks map[uint64]bool, depth int) bool {
+// collectDisks adds every disk of dev's stack to disks, marking the ones with
+// nothing below them true and the disks above them false. It returns false when
+// a level is unknown.
+func (s *stackLevels) collectDisks(dev uint64, disks map[uint64]bool, depth int) bool {
 	if depth > maxDeviceDepth {
 		return false
 	}
@@ -314,7 +314,7 @@ func (s *stackLevels) disks(dev uint64, disks map[uint64]bool, depth int) bool {
 	}
 	disks[level.disk] = len(level.below) == 0
 	for _, below := range level.below {
-		if !s.disks(below, disks, depth+1) {
+		if !s.collectDisks(below, disks, depth+1) {
 			return false
 		}
 	}
@@ -357,8 +357,9 @@ func readableFileDevice(path string) (uint64, bool) {
 // RAID1 mirror's writes stay counted once per mirror disk, as the kernel
 // charges them there: subtracting them could hide real I/O. A line whose stack
 // sysfs does not describe counts on its own, so an unknown topology
-// over-counts rather than under-counts. A line that saw no I/O takes no part,
-// so an idle container's sample costs no sysfs read.
+// over-counts rather than under-counts. A line that saw no I/O takes no
+// part, so an all-zero delta sample costs no sysfs read; cumulative counters
+// are walked on every call.
 func countStackedOnce(devices map[string]ioStats) ioStats {
 	// One line has no stack to fold, so neither it nor an all-zero sample needs
 	// sysfs at all.
@@ -383,7 +384,7 @@ func countStackedOnce(devices map[string]ioStats) ioStats {
 	for name, stats := range lines {
 		dev, ok := parseDevice(name)
 		disks := make(map[uint64]bool, 4)
-		if !ok || !levels.disks(dev, disks, 0) {
+		if !ok || !levels.collectDisks(dev, disks, 0) {
 			unknown.read += stats.read
 			unknown.write += stats.write
 			continue
