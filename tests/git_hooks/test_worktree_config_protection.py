@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import assert_read_only_error
+
 
 def _write_blocked(coi_binary, workspace_dir, container_path):
     """Attempt to append to container_path from inside the container; return CompletedProcess."""
@@ -40,11 +42,9 @@ def _write_blocked(coi_binary, workspace_dir, container_path):
 
 
 def _assert_blocked(result, host_file, original):
-    combined = (result.stdout + result.stderr).lower()
+    combined = result.stdout + result.stderr
     assert result.returncode != 0, f"write should have failed; got rc=0. output: {combined}"
-    assert "read-only" in combined or "read only" in combined or "permission denied" in combined, (
-        f"expected read-only/permission error, got: {combined}"
-    )
+    assert_read_only_error(combined, host_file)
     assert host_file.read_text() == original, "host file must be unchanged"
 
 

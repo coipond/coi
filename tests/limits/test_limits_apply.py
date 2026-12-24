@@ -13,7 +13,12 @@ import json
 import subprocess
 from pathlib import Path
 
-from support.helpers import calculate_container_name, container_config_get, run_and_show_config
+from support.helpers import (
+    calculate_container_name,
+    container_config_get,
+    run_and_show_config,
+    write_trusted_coi_config,
+)
 
 
 def test_cpu_limit_applied(coi_binary, workspace_dir, cleanup_containers):
@@ -280,7 +285,8 @@ def test_process_limit_follows_config_on_persistent_restart(
 ):
     """Test that a restarted persistent container gets the current max_processes.
 
-    100, then 200: the raised limit is set. Then an explicit 0: the limit is unset.
+    100, then 200: the raised limit is set. Then a trusted config with an
+    explicit 0: the limit is unset (a project config cannot lift it).
     Every launch reuses the same container (same volatile.uuid).
     """
     config_file = Path(workspace_dir) / ".coi" / "config.toml"
@@ -308,12 +314,10 @@ max_processes = {max_processes}
         """
 [container]
 persistent = true
-
-[limits.runtime]
-max_processes = 0
 """
     )
-    config = run_and_show_config(coi_binary, workspace_dir)
+    env = write_trusted_coi_config("[limits.runtime]\nmax_processes = 0\n")
+    config = run_and_show_config(coi_binary, workspace_dir, env=env)
     assert "limits.processes" not in config, (
         f"max_processes = 0 should unset the process limit. Config: {config}"
     )

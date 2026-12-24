@@ -10,7 +10,7 @@ Tests that, in a `coi run --profile hardened` session:
 
 import subprocess
 
-from support.helpers import write_profile
+from support.helpers import write_trusted_profile
 
 # Each check prints <NAME>_OPEN or <NAME>_BLOCKED. Run from a file, not
 # `python3 -c`: a command line naming socket/tcp is a reverse shell to the
@@ -65,13 +65,13 @@ def test_hardened_blocks_dns_and_reverse_shell(coi_binary, cleanup_containers, w
     Test that the hardened profile blocks DNS and non-listed egress.
 
     Flow:
-    1. Write the probe and a profile inheriting hardened (auto-pause off)
+    1. Write the probe and a profile inheriting hardened (auto-pause off) in trusted scope
     2. Run the probe with coi run --profile
     3. Verify DNS and non-listed connects failed, the listed host worked
     """
     with open(f"{workspace_dir}/probe.py", "w") as f:
         f.write(PROBE)
-    write_profile(workspace_dir, "hardened-probe", PROFILE)
+    env = write_trusted_profile("hardened-probe", PROFILE)
 
     result = subprocess.run(
         [
@@ -89,6 +89,7 @@ def test_hardened_blocks_dns_and_reverse_shell(coi_binary, cleanup_containers, w
         text=True,
         timeout=300,
         cwd=workspace_dir,
+        env=env,
     )
 
     combined_output = result.stdout + result.stderr

@@ -152,11 +152,6 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 	}
 
 	if imageName == image.CoiAlias {
-		coiBaseImage := image.BaseImage
-		if cfg.Container.Build.Base != "" {
-			coiBaseImage = cfg.Container.Build.Base
-		}
-
 		// Validate the agent selection (#454) and warn if the image would be built
 		// without the tool the user runs — same as `coi build`. cfg is already
 		// resolved (profile applied), so there is no separate profile to consult.
@@ -164,17 +159,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 			return err
 		}
 
-		opts := image.BuildOptions{
-			Force:       false,
-			ImageType:   "coi",
-			BaseImage:   coiBaseImage,
-			AliasName:   image.CoiAlias,
-			Description: "coi image (Docker + build tools + AI agents + GitHub CLI)",
-			StoragePool: buildPool,
-			Agents:      cfg.Container.Build.Agents,
-			CloudInit:   cfg.Container.Build.IsCloudInitEnabled(),
-			Logger:      stderrLogFn,
-		}
+		opts := coiImageBuildOptions(&cfg.Container.Build, false, buildPool, stderrLogFn)
 		fmt.Fprintf(os.Stderr, "Building image '%s'...\n", imageName)
 		result := buildImage(opts)
 		if result.Error != nil {
@@ -185,7 +170,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 			return nil
 		}
 		fmt.Fprintf(os.Stderr, "\nImage '%s' built successfully!\n", imageName)
-		recordBuildAndPrune(cfg, imageName, coiBaseImage)
+		recordBuildAndPrune(cfg, imageName, opts.BaseImage)
 		return nil
 	}
 
@@ -199,7 +184,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 		if profileName != "" {
 			return fmt.Errorf("cannot auto-build '%s': profile '%s' has no [container.build] section — add a build script or commands to the profile, then run 'coi build --profile %s'", imageName, profileName, profileName)
 		}
-		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in config — add a build script or commands, then run 'coi build --profile <profile>'", imageName)
+		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in the top-level or project config — add a build script or commands to the config that sets this image, then run 'coi build' in that project's directory", imageName)
 	}
 
 	opts, cleanup, err := customImageBuildOptions(b, imageName, false, buildPool, stderrLogFn)

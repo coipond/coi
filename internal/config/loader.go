@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,9 +28,10 @@ import (
 // There are no env-var config overrides: config-shaped settings live in
 // config files and profiles only.
 //
-// A project .coi (<cwd>/.coi) owned by neither the current user nor root is
-// skipped with one warning naming its path and owner: another user's config
-// must not load, e.g. from a shared directory such as /tmp.
+// A project .coi (<cwd>/.coi, or the .coi of a workspace named with -w or an
+// alias) owned by neither the current user nor root is skipped with one
+// warning naming its path and owner: another user's config must not load,
+// e.g. from a shared directory such as /tmp.
 //
 // Profile directories are scanned independently from config files.
 // See GetProfileParentDirs() for the full list of scanned locations.
@@ -92,16 +94,7 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	if _, err := UserDir(); err != nil {
 		fmt.Fprintf(os.Stderr, "WARNING: user config and profiles not loaded: %v\n", err)
 	}
-	projectDir := projectCoiDir()
-	// No warning when $COI_CONFIG names a file inside the directory: the
-	// user pointed coi at that config, so the skip is no surprise.
-	if uid, foreign := foreignProjectDir(projectDir); foreign && !envConfigInDir(projectDir) {
-		// The Get* functions skip the directory silently: internal/health
-		// calls GetConfigPaths and must not warn, and load calls both, so
-		// printing in either would emit this line twice per load.
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
-			projectDir, describeUID(uid))
-	}
+	warnForeignProjectDir(projectCoiDir())
 
 	// Start with defaults
 	cfg := GetDefaultConfig()
@@ -193,6 +186,40 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// warnForeignProjectDir reports whether dir, a project .coi location, belongs
+// to another user, printing the skip warning naming its path and owner. No
+// warning when $COI_CONFIG names a file inside the directory: the user
+// pointed coi at that config, so the skip is no surprise.
+func warnForeignProjectDir(dir string) bool {
+	uid, foreign := foreignProjectDir(dir)
+	if !foreign {
+		return false
+	}
+	// The Get* functions skip the directory silently: internal/health
+	// calls GetConfigPaths and must not warn, and load calls both, so
+	// printing in either would emit this line twice per load.
+	if !envConfigInDir(dir) {
+		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+			dir, describeUID(uid))
+	}
+	return true
+}
+
+// sameDir reports whether two paths name the same directory, following
+// symlinks: a symlinked cwd and the registry's or -w path can be two
+// spellings of one directory, so string equality is not enough.
+func sameDir(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ia, ib)
+}
+
 // OverlayProjectConfig loads the project config from the given workspace directory
 // and merges it into cfg. This is used when launching via alias from a different
 // directory, so the resolved workspace's .coi/config.toml is applied.
@@ -201,10 +228,24 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 // untrusted (it may be supplied by a cloned repo or planted by an in-container
 // agent), so it is loaded with trusted=false and sanitized.
 //
+// A workspace .coi owned by neither the current user nor root is skipped with
+// the same warning as Load, except when it is the cwd's .coi: Load already
+// reported it.
+//
 // A missing file is not an error. Any other failure is a *ConfigError, like a
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
-	path := filepath.Join(workspaceDir, ".coi", "config.toml")
+	dir := filepath.Join(workspaceDir, ".coi")
+	if sameDir(dir, projectCoiDir()) {
+		// Load warned for the cwd's .coi already; skip silently here so
+		// the warning is printed once per run.
+		if _, foreign := foreignProjectDir(dir); foreign {
+			return nil
+		}
+	} else if warnForeignProjectDir(dir) {
+		return nil
+	}
+	path := filepath.Join(dir, "config.toml")
 	if err := loadConfigFileScoped(c, path, false); err != nil && !os.IsNotExist(err) {
 		return &ConfigError{Err: fmt.Errorf("failed to load project config from %s: %w", workspaceDir, err)}
 	}
@@ -629,55 +670,21 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 	c.StoppedOlderThan = ""
 }
 
-// sanitizeUntrustedMonitoring drops [monitoring], [limits.runtime]
-// max_duration and [detection] rule-directory settings from an untrusted
-// source that would make security monitoring weaker than the config merged
-// so far. A project config may only tighten monitoring: turn it on, switch
-// the auto-responses on, lower an alert threshold, pick a stricter
-// one-liner mode, shorten the session limit or keep audit evidence longer.
-// Weaker values are dropped so the user's own settings stay in force:
-//   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
-//     nft.enabled, nft.log_dns_queries: false over an effective true;
-//   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
-//     process_count_threshold, rejected_burst_threshold,
-//     nft.dns_query_threshold: raised over the effective value, or negative
-//     (a negative poll interval panics the monitor's ticker, a negative
-//     threshold switches a detector off);
-//   - process_spawn_rate_threshold: disabled, raised, or negative;
-//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
-//     negative;
-//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
-//     a negative value prunes nothing, like 0, and is kept);
-//   - nft.lima_host: any value, it points the nft monitor at a host of the
-//     project's choice;
-//   - limits.runtime.max_duration: longer than the effective one ("" =
-//     unlimited, so any set value tightens it);
-//   - limits.runtime.auto_stop: false over an effective true — the session
-//     limit only stops the container when auto_stop is on;
-//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
-//     longer than the effective wait or cap (unset = 0 and 15m), which
-//     would delay the session-limit stop;
-//   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
-//     loads its rule databases from them, so they are trusted-scope only.
-//
-// An unparsable max_duration is left in place: session setup refuses the
-// whole launch on it. A nil src.cfg compares against the zero values.
-func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
-	m := &fileCfg.Monitoring
-	cur := MonitoringConfig{}
-	curRuntime := RuntimeLimits{}
-	if src.cfg != nil {
-		cur = src.cfg.Monitoring
-		curRuntime = src.cfg.Limits.Runtime
-	}
-	refuse := func(setting, why string) {
-		src.refuse(setting, why)
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
-				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
-				"COI_CONFIG to apply it.\n", setting, src.path, why)
-	}
+// warnUntrustedMonitoring prints that an untrusted source's monitoring
+// setting was ignored.
+func warnUntrustedMonitoring(setting, why, path string) {
+	fmt.Fprintf(os.Stderr,
+		"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
+			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+			"COI_CONFIG to apply it.\n", setting, path, why)
+}
+
+// sanitizeMonitoringSection drops from m, the [monitoring] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [monitoring] layer of
+// a project profile (mergeMonitoringLayers).
+func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse func(setting, why string)) {
 	dropFalse := func(setting string, v **bool, on bool) {
 		if *v != nil && !**v && on {
 			refuse(setting, "it would turn off a monitoring protection")
@@ -744,28 +751,104 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
 		m.NFT.LimaHost = ""
 	}
+}
 
-	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
+// sanitizeUntrustedMonitoring drops [monitoring], [limits.runtime]
+// max_duration and [detection] rule-directory settings from an untrusted
+// source that would make security monitoring weaker than the config merged
+// so far. A project config may only tighten monitoring: turn it on, switch
+// the auto-responses on, lower an alert threshold, pick a stricter
+// one-liner mode, shorten the session limit or keep audit evidence longer.
+// Weaker values are dropped so the user's own settings stay in force:
+//   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
+//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//   - reverse_shell_one_liners: a mode ranked below the effective one;
+//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//     process_count_threshold, rejected_burst_threshold,
+//     nft.dns_query_threshold: raised over the effective value, or negative
+//     (a negative poll interval panics the monitor's ticker, a negative
+//     threshold switches a detector off);
+//   - process_spawn_rate_threshold: disabled, raised, or negative;
+//   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
+//     negative;
+//   - audit_log_retention_days: shortened (0 = keep everything is strictest;
+//     a negative value prunes nothing, like 0, and is kept);
+//   - nft.lima_host: any value, it points the nft monitor at a host of the
+//     project's choice;
+//   - limits.runtime.max_duration: longer than the effective one ("" =
+//     unlimited, so any set value tightens it);
+//   - limits.runtime.auto_stop: false over an effective true — the session
+//     limit only stops the container when auto_stop is on;
+//   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
+//     longer than the effective wait or cap (unset = 0 and 15m), which
+//     would delay the session-limit stop;
+//   - limits.runtime.max_processes: raised over the effective limit, lifted
+//     to 0 (unlimited) over one, or negative (invalid);
+//   - limits.runtime.restart_on_max_duration: true over an effective off —
+//     it restarts an attached session stopped at max_duration;
+//   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
+//     loads its rule databases from them, so they are trusted-scope only.
+//
+// An unparsable duration is left in place, and no later untrusted value
+// replaces it: session setup refuses a launch that uses it. A nil src.cfg
+// compares against the zero values.
+func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
+	cur := MonitoringConfig{}
+	curRuntime := RuntimeLimits{}
+	if src.cfg != nil {
+		cur = src.cfg.Monitoring
+		curRuntime = src.cfg.Limits.Runtime
+	}
+	refuse := func(setting, why string) {
+		src.refuse(setting, why)
+		warnUntrustedMonitoring(setting, why, src.path)
+	}
+	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
+
+	sanitizeRuntimeSection(&fileCfg.Limits.Runtime, curRuntime, refuse)
+
+	if fileCfg.Detection.GTFOBinsDir != "" {
+		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
+		fileCfg.Detection.GTFOBinsDir = ""
+	}
+	if fileCfg.Detection.SigmaDir != "" {
+		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
+		fileCfg.Detection.SigmaDir = ""
+	}
+}
+
+// sanitizeRuntimeSection drops from r, the [limits.runtime] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [limits.runtime] layer
+// of a project profile (mergeMonitoringLayers).
+func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(setting, why string)) {
+	const invalidInForce = "the value in force is not a valid duration"
+	if d := r.MaxDuration; d != "" && cur.MaxDuration != "" {
 		if want, err := limits.ParseDuration(d); err == nil {
-			if over, err2 := limits.ParseDuration(curRuntime.MaxDuration); err2 == nil && want > over {
+			over, err := limits.ParseDuration(cur.MaxDuration)
+			if err != nil {
+				refuse("limits.runtime.max_duration="+d, invalidInForce)
+				r.MaxDuration = ""
+			} else if want > over {
 				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
-				fileCfg.Limits.Runtime.MaxDuration = ""
+				r.MaxDuration = ""
 			}
 		}
 	}
 
 	// The session limit only stops the container when auto_stop is on, and
 	// an unset auto_stop is true (see the run timeout monitor).
-	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
-		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
+	if p := r.AutoStop; p != nil && !*p &&
+		(cur.AutoStop == nil || *cur.AutoStop) {
 		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
-		fileCfg.Limits.Runtime.AutoStop = nil
+		r.AutoStop = nil
 	}
 	// stop_idle_wait delays the max_duration stop until the session was idle
 	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
 	// value on either holds the stop longer than the user's config allows.
-	// Unparsable durations are left in place: session setup refuses them.
-	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
+	// least is the shortest value StopIdleWaits accepts.
+	dropLongerWait := func(setting string, v *string, under string, def, least time.Duration, why string) {
 		if *v == "" {
 			return
 		}
@@ -775,27 +858,36 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 		}
 		over := def
 		if under != "" {
-			if d, err := time.ParseDuration(under); err == nil {
-				over = d
-			}
+			over, err = time.ParseDuration(under)
 		}
-		if want > over {
+		if err != nil || over < least {
+			refuse(setting+"="+*v, invalidInForce)
+			*v = ""
+		} else if want > over {
 			refuse(setting+"="+*v, why)
 			*v = ""
 		}
 	}
-	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
-		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
-	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
-		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
+	dropLongerWait("limits.runtime.stop_idle_wait", &r.StopIdleWait,
+		cur.StopIdleWait, 0, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
+		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, 1, "it would hold the session-limit stop longer")
 
-	if fileCfg.Detection.GTFOBinsDir != "" {
-		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
-		fileCfg.Detection.GTFOBinsDir = ""
+	// An explicit 0 overrides an effective limit (mergePtr), so 0 lifts it; a
+	// raised limit delays the pids.max stop and a negative value is invalid
+	// and always weakens, as in raisedWeaker.
+	if p := r.MaxProcesses; p != nil {
+		if limit := IntVal(cur.MaxProcesses); *p < 0 || (limit != 0 && (*p == 0 || *p > limit)) {
+			refuse("limits.runtime.max_processes="+strconv.Itoa(*p), "it would raise the process limit")
+			r.MaxProcesses = nil
+		}
 	}
-	if fileCfg.Detection.SigmaDir != "" {
-		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
-		fileCfg.Detection.SigmaDir = ""
+	// restart_on_max_duration restarts an attached coi shell stopped at
+	// max_duration, so switching it on evades the session limit; switching it
+	// off over an effective true tightens the limit and must apply.
+	if p := r.RestartOnMaxDuration; p != nil && *p && !BoolVal(cur.RestartOnMaxDuration) {
+		refuse("limits.runtime.restart_on_max_duration", "it would restart the session past the session limit")
+		r.RestartOnMaxDuration = nil
 	}
 }
 

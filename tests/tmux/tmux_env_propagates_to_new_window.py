@@ -16,36 +16,13 @@ Tests that:
 3. Verify the forwarded variable is available in the new window
 """
 
-import json
 import os
 import subprocess
 import time
 from pathlib import Path
 
 from support.helpers import calculate_container_name
-
-
-def _get_container_state(name):
-    """Get container state via incus."""
-    result = subprocess.run(
-        ["incus", "list", name, "--format=json"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        return "Unknown"
-    containers = json.loads(result.stdout)
-    return containers[0].get("status", "Unknown") if containers else "Unknown"
-
-
-def _wait_for_container_running(name, timeout=60):
-    """Wait for container to reach Running state."""
-    for _ in range(timeout):
-        if _get_container_state(name) == "Running":
-            return True
-        time.sleep(1)
-    return False
+from support.monitoring import wait_for_container_running
 
 
 def test_forwarded_env_available_in_new_tmux_window(coi_binary, cleanup_containers, workspace_dir):
@@ -120,7 +97,7 @@ forward_env = ["COI_PROPAGATE_VAR"]
 
     # === Phase 3: Wait for container to be running ===
 
-    assert _wait_for_container_running(container_name, timeout=60), (
+    assert wait_for_container_running(container_name, timeout=60), (
         f"Container {container_name} never reached Running state"
     )
 

@@ -399,23 +399,22 @@ func (a *App) startSupervisedMonitoring(ctx context.Context, state supervisorSta
 // returned rather than read as "gone": stopping the monitor on a transient
 // failure would leave the container unwatched.
 func containerGone(name string) (gone bool, why string, err error) {
-	out, err := container.IncusOutput("list", "^"+name+"$", "--format=csv", "--columns=s")
+	status, listed, err := container.ListedStatus(name)
 	if err != nil {
 		return false, "", err
 	}
-	gone, why = containerGoneFromStatus(out)
+	gone, why = containerGoneFromStatus(status, listed)
 	return gone, why, nil
 }
 
-// containerGoneFromStatus interprets `incus list --columns=s` output for one
-// container (split out so it can be tested without incus).
-func containerGoneFromStatus(out string) (bool, string) {
-	switch strings.ToUpper(strings.TrimSpace(out)) {
-	case "":
+// containerGoneFromStatus interprets one container's listed status and
+// whether Incus lists it at all (split out so it can be tested without incus).
+func containerGoneFromStatus(status string, listed bool) (bool, string) {
+	if !listed {
 		return true, "was deleted"
-	case "STOPPED":
-		return true, "stopped"
-	default: // RUNNING, FROZEN, and transitional states
-		return false, ""
 	}
+	if container.StatusIsStopped(status) {
+		return true, "stopped"
+	}
+	return false, ""
 }

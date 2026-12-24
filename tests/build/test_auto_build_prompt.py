@@ -131,8 +131,8 @@ def test_prompt_empty_enter_treated_as_no(coi_binary, workspace_dir):
 def test_prompt_yes_triggers_build_attempt_for_custom_image(coi_binary, workspace_dir):
     """
     Answering 'y' for a custom image with no build config should trigger the
-    build path and exit with an informative error about needing a profile —
-    not the generic 'image not found' message.
+    build path and exit with an informative error about the missing
+    [container.build] section — not the generic 'image not found' message.
     """
     # Write a minimal config that declares the custom image name but provides
     # no [container.build] section — so HasBuildConfig() returns false.

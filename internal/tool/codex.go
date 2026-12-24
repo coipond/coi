@@ -48,7 +48,7 @@ func (c *CodexTool) SessionsDirName() string { return "sessions-codex" }
 
 // rolloutSessionFile matches codex session files
 // (sessions/YYYY/MM/DD/rollout-<timestamp>-<uuid>.jsonl) and captures the UUID.
-var rolloutSessionFile = regexp.MustCompile(`^rollout-.*-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$`)
+var rolloutSessionFile = regexp.MustCompile(`^rollout-.*-(` + uuidPattern + `)\.jsonl$`)
 
 // codexSafeFlagValue is the set of values accepted for codex launch knobs.
 // BuildCommand's argv is joined into a shell command string by the CLI layer

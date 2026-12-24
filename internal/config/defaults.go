@@ -151,9 +151,12 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 		Timezone:    &timezone,
 		Clean:       &clean,
 		Source:      "(built-in)",
+		Trusted:     true,
 
 		mountsFromConfig:  true,
 		networkFromConfig: true,
+		// The copy predates a workspace overlay: ReapplyProfileMonitoring skips it.
+		monitoringLayers: []monitoringLayer{{cfg: &monitoring, runtime: &limits.Runtime, source: "(built-in)", fromConfig: true}},
 	}
 	return p
 }
@@ -177,6 +180,7 @@ func synthesizeHardenedProfile() ProfileConfig {
 	t, f := true, false
 	return ProfileConfig{
 		Source:             "(built-in)",
+		Trusted:            true,
 		addsToolAPIDomains: true,
 		// Ephemeral: nothing from a risky session persists. Docker/nesting is
 		// left off by reduce_kernel_surface below (the single hardening switch),

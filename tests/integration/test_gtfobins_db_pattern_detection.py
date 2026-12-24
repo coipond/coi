@@ -20,7 +20,7 @@ import time
 import pytest
 
 from support.helpers import container_prefix
-from support.monitoring import audit_log_path, read_audit_records
+from support.monitoring import audit_log_files, read_audit_records
 
 # Minimal GTFOBins YAML for a fictional binary "frobnicator".
 # The token "--frobsocket" is the only distinctive keyword: "attacker.com" is
@@ -69,7 +69,7 @@ def test_gtfobins_db_pattern_loaded_and_detected(tmp_path, coi_binary):
     3. Start coi shell with HOME=<tmp_home> so the daemon reads from the fake clone
     4. Exec a process with argv[0]="frobnicator --frobsocket" in the container
        — arg0 prefix matches "frobnicator"; keyword "--frobsocket" appears in cmdline
-    5. Poll <tmp_home>/.coi/audit/<container>.jsonl for a HIGH threat event whose
+    5. Poll the container's audit log under <tmp_home> for a HIGH threat event whose
        description contains the DB-derived pattern name "frobnicator-reverse-shell"
     """
     fake_home = tmp_path / "home"
@@ -151,7 +151,6 @@ process_spawn_rate_threshold = 9999
 
     fire()
 
-    log_path = audit_log_path(container_name, home=fake_home)
     detected = False
     for i in range(40):
         time.sleep(1)
@@ -160,7 +159,7 @@ process_spawn_rate_threshold = 9999
         # Each launch is a fresh execve, guaranteeing one fires after subscription.
         if i % 3 == 2:
             fire()
-        for ev in read_audit_records([log_path]):
+        for ev in read_audit_records(audit_log_files(container_name, home=fake_home)):
             if "level" not in ev:
                 continue
             text = ev.get("description", "") + ev.get("title", "")
@@ -179,5 +178,5 @@ process_spawn_rate_threshold = 9999
 
     assert detected, (
         "No threat event referencing 'frobnicator-reverse-shell' found in "
-        f"{log_path} — the GTFOBins DB pattern was not loaded or not matched"
+        f"the audit log of {container_name} — the GTFOBins DB pattern was not loaded or not matched"
     )

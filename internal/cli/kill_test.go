@@ -118,7 +118,7 @@ func TestKill_TargetNotKilledFails(t *testing.T) {
 		{
 			"delete fails and the container stays",
 			`  *"delete "*) exit 1 ;;
-  *"--columns=n") echo coi-abc12345-1 ;;`,
+  *"--columns=ns") echo coi-abc12345-1,Running ;;`,
 			[]string{"kill", "--force", "coi-abc12345-1"},
 			"failed to kill 1 of 1 container(s): coi-abc12345-1",
 		},
