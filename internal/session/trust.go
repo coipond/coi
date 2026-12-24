@@ -290,6 +290,96 @@ func shiftFingerprint(shift *bool) string {
 	return "false"
 }
 
+// sameSourceFile reports whether two trust-store keys name one project's
+// config file. The project directory is compared as a directory (config.
+// SameDir: a symlinked cwd, an alias path, or a bind mount of one project is
+// one directory) and the path below its .coi dir as text, so one approval
+// covers every spelling of one project's config. A repo that symlinks its
+// .coi — or a single config file — into another project is a different
+// project: resolving the file itself would let it inherit that project's
+// approvals, so the file is never resolved here, only the project directory.
+// Paths with no .coi component (not project configs) fall back to resolving.
+func sameSourceFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	pa, sa, okA := splitProjectConfig(a)
+	pb, sb, okB := splitProjectConfig(b)
+	if !okA || !okB {
+		return realPath(a) == realPath(b)
+	}
+	return sa == sb && config.SameDir(pa, pb)
+}
+
+// splitProjectConfig splits a config source path into the project directory
+// and the path below the project's .coi dir. A profile config lives at
+// <project>/.coi/profiles/<name>/config.toml — the only file the loader
+// reads from a profile dir — and belongs to the project owning the .coi dir
+// even when the profile dir is itself named .coi, so that shape is split
+// before the last-.coi rule: there the "project" would become the profiles
+// dir, which a repo can replace with a symlink into an approved project.
+// The shape is matched only at the end of the path, so a workspace nested
+// below a profiles dir stays its own project. ok is false when the path has
+// no .coi component (or nothing below it).
+func splitProjectConfig(p string) (proj, sub string, ok bool) {
+	sep := string(filepath.Separator)
+	segs := strings.Split(filepath.Clean(p), sep)
+	if i := len(segs) - 4; i >= 1 && segs[i] == ".coi" && segs[i+1] == "profiles" && segs[i+3] == "config.toml" {
+		return joinProject(segs[:i], sep), strings.Join(segs[i+1:], sep), true
+	}
+	for i := len(segs) - 1; i > 0; i-- {
+		if segs[i] != ".coi" {
+			continue
+		}
+		sub = strings.Join(segs[i+1:], sep)
+		if sub == "" {
+			return "", "", false
+		}
+		return joinProject(segs[:i], sep), sub, true
+	}
+	return "", "", false
+}
+
+// joinProject re-joins split path segments into a project directory, mapping
+// the empty prefix of an absolute path to the root.
+func joinProject(segs []string, sep string) string {
+	if proj := strings.Join(segs, sep); proj != "" {
+		return proj
+	}
+	return sep
+}
+
+// putApproval records src's fingerprint, first dropping any entry stored
+// under another spelling of the same file: the latest approval is the only
+// one that counts, so a stale fingerprint under one spelling cannot outlive a
+// newer approval under another.
+func putApproval(store map[string]string, src, fp string) {
+	for k := range store {
+		if k != src && sameSourceFile(k, src) {
+			delete(store, k)
+		}
+	}
+	store[src] = fp
+}
+
+// storeApproves reports whether store records fp for src or for another
+// spelling of the same config file. The exact key answers first: only a
+// miss pays for resolving the stored keys.
+func storeApproves(store map[string]string, src, fp string) bool {
+	if fp == "" {
+		return false
+	}
+	if store[src] == fp {
+		return true
+	}
+	for k, v := range store {
+		if v == fp && sameSourceFile(k, src) {
+			return true
+		}
+	}
+	return false
+}
+
 // trustedSources computes, per source path, whether the source's gated
 // mounts, sockets, and ad-hoc credentials are all approved (combined
 // fingerprint matches the store).
@@ -340,7 +430,8 @@ func trustedSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc 
 	}
 	out := map[string]bool{}
 	for src := range srcs {
-		out[src] = store[src] != "" && store[src] == sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		fp := sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		out[src] = storeApproves(store, src, fp)
 	}
 	return out
 }
@@ -514,7 +605,7 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 	}
 	out := make([]string, 0, len(srcs))
 	for src := range srcs {
-		store[src] = sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		putApproval(store, src, sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src]))
 		out = append(out, src)
 	}
 	sort.Strings(out)
@@ -525,8 +616,9 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 }
 
 // UntrustSources removes trust entries for the given source paths, the
-// mount/socket approval and the allowed_domains approval of each. Returns the
-// number of sources that had an entry removed.
+// mount/socket approval and the allowed_domains approval of each, and for any
+// other spelling of the same config file. Returns the number of store entries
+// removed.
 func UntrustSources(sources []string) (int, error) {
 	ts, err := readTrustStore()
 	if err != nil {
@@ -534,12 +626,17 @@ func UntrustSources(sources []string) (int, error) {
 	}
 	n := 0
 	for _, s := range sources {
-		_, inApprovals := ts.Approvals[s]
-		_, inDomains := ts.Domains[s]
-		delete(ts.Approvals, s)
-		delete(ts.Domains, s)
-		if inApprovals || inDomains {
-			n++
+		for k := range ts.Approvals {
+			if sameSourceFile(k, s) {
+				delete(ts.Approvals, k)
+				n++
+			}
+		}
+		for k := range ts.Domains {
+			if sameSourceFile(k, s) {
+				delete(ts.Domains, k)
+				n++
+			}
 		}
 	}
 	if n > 0 {

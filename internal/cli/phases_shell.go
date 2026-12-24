@@ -67,7 +67,7 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 			// differs from CWD (config.Load only reads from CWD).
 			if s.aliasArg == "" {
 				if cwd, err := os.Getwd(); err == nil {
-					if absCWD, err := filepath.Abs(cwd); err == nil && absWorkspace != absCWD {
+					if absCWD, err := filepath.Abs(cwd); err == nil && !config.SameDir(absWorkspace, absCWD) {
 						if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
 							return nil, err
 						}

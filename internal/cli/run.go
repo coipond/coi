@@ -556,7 +556,7 @@ func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
 	if err != nil {
 		return fmt.Errorf("failed to resolve working directory: %w", err)
 	}
-	if absWorkspace == absCWD {
+	if config.SameDir(absWorkspace, absCWD) {
 		return nil
 	}
 	if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
