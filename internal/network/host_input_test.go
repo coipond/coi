@@ -95,11 +95,11 @@ func TestAllowlistHostAccepts(t *testing.T) {
 		t.Errorf("got %+v want %+v", got, want)
 	}
 	if len(closed) != 0 {
-		t.Errorf("every entry has ports, got closed %q", closed)
+		t.Errorf("every entry has ports, got closed %+v", closed)
 	}
 	got, closed = allowlistHostAccepts(tuples[1:], nil, host)
-	if len(got) != 0 || !reflect.DeepEqual(closed, []string{"192.168.1.5"}) {
-		t.Errorf("an entry without ports opens nothing on the host, got %+v, closed %q", got, closed)
+	if len(got) != 0 || !reflect.DeepEqual(closed, tuples[1:2]) {
+		t.Errorf("an entry without ports opens nothing on the host, got %+v, closed %+v", got, closed)
 	}
 }
 
@@ -109,12 +109,16 @@ func TestEntryWarnings_ClosedHostAddress(t *testing.T) {
 	const pub, priv = "203.0.113.9", "192.168.77.1"
 	stubHostAddrs(t, pub, priv)
 	domainWarning := func(ip string) string {
-		return "Warning: allowed_domains entry " + ip + " is an address of this host and opens no port on it; " +
-			"give it ports other than 53 and 853 (or set network.allowed_ports), or set network.allow_host_access = true"
+		return "Warning: allowed_domains entry " + ip + " names an address of this host and opens no port on it; " +
+			"give it ports other than 53 and 853 (or list them in network.allowed_ports), or set network.allow_host_access = true"
+	}
+	dnsPortWarning := func(entry string) string {
+		return "Warning: allowed_domains entry " + entry + " names an address of this host and opens no port on it; " +
+			"allowlist mode keeps 53 and 853 closed: give it other ports, or set network.allow_host_access = true (53 stays closed)"
 	}
 	hostsWarning := func(ip, ports string) string {
-		return "Warning: [[network.hosts]] entry " + ip + " is an address of this host and opens no port on it; " +
-			"give it " + ports + " (or set network.allowed_ports), or set network.allow_host_access = true"
+		return "Warning: [[network.hosts]] entry " + ip + " names an address of this host and opens no port on it; " +
+			"give it " + ports + " (or list them in network.allowed_ports), or set network.allow_host_access = true"
 	}
 	on := true
 	hosts := func(ip string, ports ...int) []config.HostEntry {
@@ -133,9 +137,20 @@ func TestEntryWarnings_ClosedHostAddress(t *testing.T) {
 		{"restricted, allow_host_access", config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts(priv), AllowHostAccess: &on}, nil},
 		{
 			"allowlist, both settings",
-			config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv, pub + ":53", pub + ":853", "1.2.3.4"}, Hosts: hosts(pub)},
-			[]string{domainWarning(priv), domainWarning(pub), hostsWarning(pub, "ports other than 53 and 853")},
+			config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv, priv, "1.2.3.4"}, Hosts: hosts(pub)},
+			[]string{domainWarning(priv), hostsWarning(pub, "ports other than 53 and 853")},
 		},
+		{
+			"allowlist, entries for 53 and 853 only, allowed_ports set",
+			config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{pub + ":53", pub + ":53", pub + ":853,53"}, AllowedPorts: []int{443}},
+			[]string{dnsPortWarning(pub + ":53"), dnsPortWarning(pub + ":53,853")},
+		},
+		{
+			"allowlist, the same address on another port",
+			config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{pub + ":53", pub + ":8080"}},
+			[]string{dnsPortWarning(pub + ":53")},
+		},
+		{"allowlist, allowed_ports 53 only", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{pub}, AllowedPorts: []int{53}}, []string{domainWarning(pub)}},
 		{"allowlist, entries with ports", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv + ":8080"}, Hosts: hosts(pub, 8080)}, nil},
 		{"allowlist, allowed_ports", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv}, AllowedPorts: []int{443}}, nil},
 		{"allowlist, allow_host_access", config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{priv}, AllowHostAccess: &on}, nil},

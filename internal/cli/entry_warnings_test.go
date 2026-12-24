@@ -13,7 +13,7 @@ import (
 // coi run and coi container start/launch print, once and on stderr, an entry
 // that names a host address and opens no port on it.
 func TestNetworkSetup_WarnsClosedHostAddress(t *testing.T) {
-	const want = "is an address of this host and opens no port on it"
+	const want = "names an address of this host and opens no port on it"
 	for _, tc := range []struct {
 		name, entry string
 		cfg         config.NetworkConfig

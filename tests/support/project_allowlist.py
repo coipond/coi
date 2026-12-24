@@ -113,7 +113,7 @@ def host_gateway():
     return addr.split("/")[0]
 
 
-CLOSED_HOST_TEXT = "is an address of this host and opens no port on it"
+CLOSED_HOST_TEXT = "names an address of this host and opens no port on it"
 
 
 def assert_one_closed_host_warning(output, setting, addr, prefix=""):

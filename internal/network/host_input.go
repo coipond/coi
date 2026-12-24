@@ -35,13 +35,6 @@ var hostIPv4Addrs = func() map[string]bool {
 	return addrs
 }
 
-// The settings whose entries can name a host address, as closedHostWarning
-// prints them.
-const (
-	allowedDomainsSetting = "allowed_domains"
-	networkHostsSetting   = "[[network.hosts]]"
-)
-
 // hostPortAccept opens one host address to the container on the given ports.
 type hostPortAccept struct {
 	IP    string
@@ -144,8 +137,8 @@ func splitOutPorts(r portRange, ports ...uint16) []portRange {
 
 // allowlistHostAccepts returns the allowed_domains literal entries that name a
 // host address, each on its own ports (else the global allowed_ports). An
-// entry with neither opens nothing on the host: its address is in closed.
-func allowlistHostAccepts(tuples []staticTuple, globalPorts []portRange, hostAddrs map[string]bool) (accepts []hostPortAccept, closed []string) {
+// entry that opens no port on the host is in closed.
+func allowlistHostAccepts(tuples []staticTuple, globalPorts []portRange, hostAddrs map[string]bool) (accepts []hostPortAccept, closed []staticTuple) {
 	for _, t := range tuples {
 		ip := strings.TrimSuffix(t.CIDR, "/32")
 		if !hostAddrs[ip] {
@@ -157,7 +150,7 @@ func allowlistHostAccepts(tuples []staticTuple, globalPorts []portRange, hostAdd
 		}
 		ports = hostAcceptPorts(config.NetworkModeAllowlist, ports)
 		if len(ports) == 0 {
-			closed = append(closed, ip)
+			closed = append(closed, t)
 			continue
 		}
 		accepts = append(accepts, hostPortAccept{IP: ip, Ports: ports})
@@ -165,21 +158,50 @@ func allowlistHostAccepts(tuples []staticTuple, globalPorts []portRange, hostAdd
 	return accepts, closed
 }
 
-// closedHostWarning is the warning for a setting's entry that names the host
-// address ip but opens no port on it.
-func closedHostWarning(setting string, mode config.NetworkMode, ip string) string {
-	ports := "ports"
-	if mode.IsAllowlist() {
-		ports = "ports other than 53 and 853" // see hostAcceptPorts
-	}
-	return fmt.Sprintf("Warning: %s entry %s is an address of this host and opens no port on it; "+
-		"give it %s (or set network.allowed_ports), or set network.allow_host_access = true", setting, ip, ports)
+// closedHostWarning is the warning for an entry that names an address of this
+// host but opens no port on it; remedy says how to give it one.
+func closedHostWarning(entry, remedy string) string {
+	return fmt.Sprintf("Warning: %s names an address of this host and opens no port on it; "+
+		"%s, or set network.allow_host_access = true", entry, remedy)
 }
 
-// closedHostWarnings returns one warning per allowed_domains or
-// [[network.hosts]] address that is an address of this host and whose entry
-// opens no port on it. None with allow_host_access, which opens the host
-// whatever the entries say.
+// portlessEntryRemedy is the closedHostWarning remedy for an entry without
+// ports of its own, which allowed_ports can open.
+func portlessEntryRemedy(mode config.NetworkMode) string {
+	if mode.IsAllowlist() {
+		return "give it ports other than 53 and 853 (or list them in network.allowed_ports)"
+	}
+	return "give it ports (or list them in network.allowed_ports)"
+}
+
+// closedDomainWarning is the closedHostWarning for an allowlist mode
+// allowed_domains entry.
+// One with ports of its own names only 53 and 853 (see hostAcceptPorts), and
+// allowed_ports does not apply to it.
+func closedDomainWarning(t staticTuple) string {
+	entry := "allowed_domains entry " + strings.TrimSuffix(t.CIDR, "/32")
+	if len(t.Ports) == 0 {
+		return closedHostWarning(entry, portlessEntryRemedy(config.NetworkModeAllowlist))
+	}
+	ports := make([]string, 0, len(t.Ports))
+	for _, r := range t.Ports {
+		ports = append(ports, r.nftValue())
+	}
+	return closedHostWarning(entry+":"+strings.Join(ports, ","),
+		"allowlist mode keeps 53 and 853 closed: give it other ports") + " (53 stays closed)"
+}
+
+// closedHostsEntryWarning is the closedHostWarning for a [[network.hosts]]
+// entry. Allowlist setup refuses ports 53 and 853 there, so the entry has no
+// ports.
+func closedHostsEntryWarning(mode config.NetworkMode, ip string) string {
+	return closedHostWarning("[[network.hosts]] entry "+ip, portlessEntryRemedy(mode))
+}
+
+// closedHostWarnings returns one warning per distinct allowed_domains or
+// [[network.hosts]] entry that names an address of this host and opens no
+// port on it. None with allow_host_access, which opens the host whatever the
+// entries say.
 func closedHostWarnings(cfg *config.NetworkConfig) []string {
 	if config.BoolVal(cfg.AllowHostAccess) || (cfg.Mode != config.NetworkModeRestricted && !cfg.Mode.IsAllowlist()) {
 		return nil
@@ -187,8 +209,8 @@ func closedHostWarnings(cfg *config.NetworkConfig) []string {
 	hostAddrs := hostIPv4Addrs()
 	globalPorts := intsToPortRanges(cfg.AllowedPorts)
 	var warnings []string
-	add := func(setting, ip string) {
-		if w := closedHostWarning(setting, cfg.Mode, ip); !slices.Contains(warnings, w) {
+	add := func(w string) {
+		if !slices.Contains(warnings, w) {
 			warnings = append(warnings, w)
 		}
 	}
@@ -198,8 +220,8 @@ func closedHostWarnings(cfg *config.NetworkConfig) []string {
 			return nil // setupAllowlist reports it
 		}
 		_, closed := allowlistHostAccepts(policy.staticTuples(), globalPorts, hostAddrs)
-		for _, ip := range closed {
-			add(allowedDomainsSetting, ip)
+		for _, t := range closed {
+			add(closedDomainWarning(t))
 		}
 	}
 	for _, h := range cfg.Hosts {
@@ -208,7 +230,7 @@ func closedHostWarnings(cfg *config.NetworkConfig) []string {
 			ports = globalPorts
 		}
 		if hostAddrs[h.IP] && len(hostAcceptPorts(cfg.Mode, ports)) == 0 {
-			add(networkHostsSetting, h.IP)
+			add(closedHostsEntryWarning(cfg.Mode, h.IP))
 		}
 	}
 	return warnings

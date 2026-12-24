@@ -12,7 +12,7 @@ import (
 // coi shell shows, once, an entry that names a host address and opens no port
 // on it, and its session log has it too. ConfigureContainer shows it as well.
 func TestNetworkSetup_WarnsClosedHostAddress(t *testing.T) {
-	const want = "is an address of this host and opens no port on it"
+	const want = "names an address of this host and opens no port on it"
 	for _, tc := range []struct {
 		name, entry string
 		cfg         config.NetworkConfig
