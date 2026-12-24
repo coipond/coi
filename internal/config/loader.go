@@ -219,10 +219,10 @@ func warnForeignProjectDir(dir string) bool {
 	return true
 }
 
-// sameDir reports whether two paths name the same directory, following
-// symlinks: a symlinked cwd and the registry's or -w path can be two
-// spellings of one directory, so string equality is not enough.
-func sameDir(a, b string) bool {
+// samePath reports whether two paths name the same file or directory,
+// following symlinks: a symlinked cwd and the registry's, -w or COI_CONFIG
+// path can be spellings of one location, so string equality is not enough.
+func samePath(a, b string) bool {
 	ia, err := os.Stat(a)
 	if err != nil {
 		return false
@@ -250,7 +250,7 @@ func sameDir(a, b string) bool {
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
 	dir := filepath.Join(workspaceDir, ".coi")
-	if sameDir(dir, projectCoiDir()) {
+	if samePath(dir, projectCoiDir()) {
 		// Load warned for the cwd's .coi already; skip silently here so
 		// the warning is printed once per run.
 		if _, foreign := foreignProjectDir(dir); foreign {
@@ -1705,8 +1705,9 @@ func checkDeprecatedConfig() error {
 	if uid, foreign := foreignProjectDir(oldPath); foreign {
 		// $COI_CONFIG naming this file: the user pointed coi at it, so it
 		// loads as trusted and the skip is no surprise, as for a file
-		// inside a foreign project .coi.
-		if envConfigPath() != oldPath {
+		// inside a foreign project .coi. The paths are compared as files:
+		// cwd and $COI_CONFIG can spell one file through symlinks.
+		if !samePath(envConfigPath(), oldPath) {
 			warnForeign(oldPath, "WARNING: deprecated project config %s ignored: it belongs to %s, not to the current user or root\n",
 				oldPath, describeUID(uid))
 		}

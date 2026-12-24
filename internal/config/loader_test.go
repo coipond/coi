@@ -343,6 +343,89 @@ func TestDotCoiTomlNamedByCOIConfigNoWarning(t *testing.T) {
 	}
 }
 
+// $COI_CONFIG naming a foreign .coi.toml through a symlink is the same file:
+// the paths are compared as files, so the skip prints no warning.
+func TestDotCoiTomlNamedByCOIConfigSymlinkNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "named.toml")
+	if err := os.Symlink(filepath.Join(ws, ".coi.toml"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", link)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image != "foreign-image" {
+		t.Errorf("container image = %q, want the $COI_CONFIG file to load as trusted", cfg.Container.Image)
+	}
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// A cwd reached through a symlink and $COI_CONFIG naming the file by its
+// real path are one file: the skip prints no warning. os.Getwd prefers the
+// shell's PWD, which keeps the symlink spelling, so the two paths differ.
+func TestDotCoiTomlNamedByCOIConfigSymlinkedCwdNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, ".coi.toml"), []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	t.Setenv("COI_CONFIG", filepath.Join(target, ".coi.toml"))
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image != "foreign-image" {
+		t.Errorf("container image = %q, want the $COI_CONFIG file to load as trusted", cfg.Container.Image)
+	}
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// $COI_CONFIG naming another file does not suppress the warning: the skip
+// of the foreign .coi.toml is still reported once.
+func TestLoadCOIConfigOtherFileForeignDotCoiTomlStillWarns(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(t.TempDir(), "my.toml")
+	if err := os.WriteFile(named, []byte("# user config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", named)
+	uid := fakeCurrentUID(t)
+
+	_, out := loadCapturing(t, Load)
+	want := "WARNING: deprecated project config " + filepath.Join(ws, ".coi.toml") + " ignored: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
 // A command that loads the config twice (coi build --all --profile) prints
 // each foreign-owner warning once per run, not once per load.
 func TestForeignConfigWarningsPrintOncePerRun(t *testing.T) {
