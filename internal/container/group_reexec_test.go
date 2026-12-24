@@ -42,9 +42,8 @@ func captureStderr(t *testing.T, fn func()) string {
 func TestMaybeReexec_GuardShortCircuits(t *testing.T) {
 	t.Setenv(callerenv.ReexecGuard, "1")
 	t.Setenv(callerenv.ReexecEnvFile, "")
-	// Make the rest of the pipeline look re-execable (an incus on PATH that
-	// answers "not reachable") so the test proves the guard itself stops
-	// the function, not some later bail-out.
+	// An incus that answers "not reachable" passes the first gate; whether
+	// the incus-admin gates pass depends on the host.
 	fakeBin := t.TempDir()
 	fakeIncus := filepath.Join(fakeBin, "incus")
 	if err := os.WriteFile(fakeIncus, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {

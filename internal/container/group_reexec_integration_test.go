@@ -89,11 +89,34 @@ func TestReexecUnderIncusGroup_RealSudo(t *testing.T) {
 	}
 }
 
-// TestMaybeReexecUnderIncusGroup_RealSudo starts from the entry point, so it
-// covers what that passes on: the process's own environment and arguments. A
-// private mount namespace provides the state the gates look for — the user is
-// in incus-admin in /etc/group, but the process does not hold the group.
+// The entry point passes on the process's own environment and arguments.
 func TestMaybeReexecUnderIncusGroup_RealSudo(t *testing.T) {
+	report := runWithInactiveGroup(t, "COI_T_SECRET="+execEnvSecret)
+	for _, want := range []string{
+		"COI_T_SECRET=" + execEnvSecret + "\n",
+		"\n-test.run=^TestReexecHelperProcess$\n-test.v\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("child report lacks %q:\n%s", want, report)
+		}
+	}
+}
+
+// The guard alone stops the entry point: every other gate would let this
+// process re-execute.
+func TestMaybeReexecUnderIncusGroup_RealSudoGuardStops(t *testing.T) {
+	report := runWithInactiveGroup(t, callerenv.ReexecGuard+"=1")
+	if strings.Contains(report, callerenv.ReexecEnvFile) {
+		t.Errorf("guard set, but the process re-executed through sudo:\n%s", report)
+	}
+}
+
+// runWithInactiveGroup runs TestReexecHelperProcess with extraEnv and returns
+// its report. A private mount namespace provides the state the entry point
+// looks for: the user is in incus-admin in /etc/group, but the process does
+// not hold the group.
+func runWithInactiveGroup(t *testing.T, extraEnv string) string {
+	t.Helper()
 	if os.Getenv(callerenv.ReexecGuard) != "" {
 		t.Skip("already re-executed: the guard stops the entry point")
 	}
@@ -133,37 +156,28 @@ func TestMaybeReexecUnderIncusGroup_RealSudo(t *testing.T) {
 		`mount --bind "$1" /etc/group && shift && exec "$@"`, "sh", fakeGroup,
 		"setpriv", "--reuid", cur.Uid, "--regid", cur.Gid, "--clear-groups",
 		"env", "PATH="+tmp+":"+os.Getenv("PATH"), "TMPDIR="+tmp,
-		"COI_T_REPORT="+report, "COI_T_SECRET="+execEnvSecret,
+		"COI_T_REPORT="+report, extraEnv,
 		exe, "-test.run=^TestReexecHelperProcess$", "-test.v")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("re-exec chain: %v\n%s", err, out)
+		t.Fatalf("helper failed: %v\n%s", err, out)
 	}
-
 	data, err := os.ReadFile(report)
 	if err != nil {
-		t.Fatalf("the re-executed child never reported: %v", err)
+		t.Fatalf("helper never reported: %v", err)
 	}
-	for _, want := range []string{
-		"COI_T_SECRET=" + execEnvSecret + "\n",
-		"\n-test.run=^TestReexecHelperProcess$\n-test.v\n",
-	} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("child report lacks %q:\n%s", want, data)
-		}
-	}
+	return string(data)
 }
 
-// TestReexecHelperProcess is the child of the RealSudo tests. Without the
-// guard it calls the entry point, which replaces the process. With it, the
-// process is the re-executed one, whose environment callerenv's init has
-// restored: the helper reports that environment and the command line of its
-// parent (sudo).
+// TestReexecHelperProcess is the child of the RealSudo tests. It calls the
+// entry point, which replaces a process without the guard and returns in one
+// with it, then reports the environment callerenv's init has restored and the
+// command line of its parent (sudo in a re-executed process).
 func TestReexecHelperProcess(t *testing.T) {
+	if os.Getenv(callerenv.ReexecGuard) == "" && os.Getenv("COI_T_REPORT") == "" {
+		t.Skip("re-exec helper — runs only as the child of the RealSudo tests")
+	}
+	MaybeReexecUnderIncusGroup()
 	if os.Getenv(callerenv.ReexecGuard) == "" {
-		if os.Getenv("COI_T_REPORT") == "" {
-			t.Skip("re-exec helper — runs only as the child of the RealSudo tests")
-		}
-		MaybeReexecUnderIncusGroup()
 		t.Fatal("the entry point did not re-execute")
 	}
 	report := os.Getenv("COI_T_REPORT")
