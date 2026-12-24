@@ -1822,12 +1822,20 @@ class TestNetworkDetectorClassification:
         workspace, env = detector_workspace
         proc, name, _ = _start_monitored_shell(coi_binary, workspace, env, slot=65)
         try:
-            _send_udp(name, PUBLIC_RESOLVER, 53)
-            events = _wait_for_events(
-                name, lambda e: e.get("title") == "DNS query to non-standard server"
+            # One datagram has no retry: lost anywhere between the socket
+            # and the audit log, the warning never appears. Repeat the
+            # query on every poll; the poll returns on the first match,
+            # so the count stays under dns_query_threshold.
+            hits = wait_for_threats(
+                name,
+                lambda e: e.get("title") == "DNS query to non-standard server",
+                max_wait=30,
+                nft=True,
+                action=lambda: _send_udp(name, PUBLIC_RESOLVER, 53),
             )
-            hits = [e for e in events if e.get("title") == "DNS query to non-standard server"]
-            assert hits, f"expected a non-standard DNS warning. Events: {events}"
+            assert hits, (
+                f"expected a non-standard DNS warning. Events: {get_nft_threat_events(name)}"
+            )
             assert all(e.get("level") == "warning" for e in hits), hits
             assert _remote_host(hits[0]) == PUBLIC_RESOLVER, hits[0]
             state = get_container_state(name)
