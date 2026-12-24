@@ -1757,15 +1757,17 @@ def wait_for_firewall_rules(container_name, timeout=30, poll_interval=0.5, match
 
 def container_forward_rules(container_ip):
     """Return (handle, text) for each ip coi forward rule whose source is
-    container_ip, in chain order; text is the rule without its handle."""
+    container_ip, in chain order; text is the rule without its handle.
+
+    A failed nft listing raises: an empty list means the container has no
+    rules, never that the listing could not be read."""
     result = subprocess.run(
         ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
         capture_output=True,
         text=True,
         timeout=10,
     )
-    if result.returncode != 0:
-        return []
+    assert result.returncode == 0, f"nft list chain ip coi forward failed: {result.stderr}"
     src_re = re.compile(r"\bip saddr " + re.escape(container_ip) + r"(?![\d.])")
     rules = []
     for line in result.stdout.splitlines():
@@ -1773,6 +1775,14 @@ def container_forward_rules(container_ip):
         if m and src_re.search(m.group(1)):
             rules.append((int(m.group(2)), m.group(1)))
     return rules
+
+
+def container_forward_rule_count(container_ip):
+    """Number of forward rules of container_ip (see container_forward_rules).
+    A failed nft listing raises there, so a "rules are gone" check cannot
+    pass without having looked; an empty IP raises for the same reason."""
+    assert container_ip, "no container IP: capture it while the container runs"
+    return len(container_forward_rules(container_ip))
 
 
 def forward_accept_rules(container_ip, dest_ip):

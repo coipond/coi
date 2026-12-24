@@ -21,7 +21,12 @@ import time
 
 import pytest
 
-from support.helpers import calculate_container_name, netdev_coi, sudo_ok
+from support.helpers import (
+    calculate_container_name,
+    container_forward_rule_count,
+    netdev_coi,
+    sudo_ok,
+)
 
 
 def _skip_unless_ready():
@@ -54,19 +59,6 @@ def _get_container_ip(coi_binary, name):
     return parts[0] if parts else None
 
 
-def _count_rules_for_ip(ip):
-    r = subprocess.run(
-        ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if r.returncode != 0:
-        return 0
-    marker = f'comment "coi-{ip}"'
-    return sum(1 for line in r.stdout.splitlines() if marker in line)
-
-
 def _count_monitor_rules_for_ip(ip):
     r = subprocess.run(
         ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "filter", "FORWARD"],
@@ -74,8 +66,9 @@ def _count_monitor_rules_for_ip(ip):
         text=True,
         timeout=10,
     )
-    if r.returncode != 0:
-        return 0
+    # A failed listing must not read as "no rules", or a cleanup check
+    # passes without having looked.
+    assert r.returncode == 0, f"nft list chain ip filter FORWARD failed: {r.stderr}"
     tokens = (f"NFT_COI[{ip}]", f"NFT_DNS[{ip}]", f"NFT_SUSPICIOUS[{ip}]")
     return sum(1 for line in r.stdout.splitlines() if any(t in line for t in tokens))
 
@@ -87,7 +80,7 @@ def _wait_for_rules_for_ip(coi_binary, name, timeout=20):
         if not ip:
             ip = _get_container_ip(coi_binary, name) or ""
         if ip:
-            count = _count_rules_for_ip(ip)
+            count = container_forward_rule_count(ip)
             if count > 0:
                 return ip, count
         time.sleep(0.5)
@@ -152,7 +145,7 @@ def test_container_delete_removes_all_firewall_artifacts(
         )
         assert dele.returncode == 0, f"container delete failed: {dele.stderr}"
 
-        assert _poll_until(lambda: _count_rules_for_ip(ip) == 0), (
+        assert _poll_until(lambda: container_forward_rule_count(ip) == 0), (
             f"coi-{ip} IPv4 rules still present after delete"
         )
         assert _poll_until(lambda: comment not in netdev_coi()), (

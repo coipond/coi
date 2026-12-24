@@ -32,6 +32,7 @@ import pytest
 from support.helpers import (
     calculate_container_name,
     container_config_get,
+    container_forward_rule_count,
     incus_status,
     netdev_coi,
     start_background_shell,
@@ -67,20 +68,6 @@ def _get_container_ip(coi_binary, name):
             return ip
     parts = stdout.split()
     return parts[0] if parts else None
-
-
-def _count_rules_for_ip(ip):
-    r = subprocess.run(
-        ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    # A failed listing must not read as "no rules", or a cleanup check passes
-    # without having looked.
-    assert r.returncode == 0, f"nft list chain ip coi forward failed: {r.stderr}"
-    marker = f'comment "coi-{ip}"'
-    return sum(1 for line in r.stdout.splitlines() if marker in line)
 
 
 def _ip6_block_veths(name):
@@ -136,7 +123,7 @@ def _wait_for_rules_for_ip(coi_binary, name, timeout=20):
         if not ip:
             ip = _get_container_ip(coi_binary, name) or ""
         if ip:
-            count = _count_rules_for_ip(ip)
+            count = container_forward_rule_count(ip)
             if count > 0:
                 return ip, count
         time.sleep(0.5)
@@ -174,7 +161,7 @@ def test_container_stop_removes_firewall_artifacts_and_start_restores_them(
 
         _coi_stop(coi_binary, name)
 
-        assert _poll_until(lambda: _count_rules_for_ip(ip) == 0), (
+        assert _poll_until(lambda: container_forward_rule_count(ip) == 0), (
             f"coi-{ip} IPv4 rules still present after stop"
         )
         assert _poll_until(lambda: comment not in netdev_coi()), (
@@ -210,7 +197,7 @@ def test_container_start_after_stop_reapplies_firewall(
         assert count > 0, f"precondition: expected coi-{ip} rules while running"
 
         _coi_stop(coi_binary, name)
-        assert _count_rules_for_ip(ip) == 0, f"coi-{ip} rules should be gone after stop"
+        assert container_forward_rule_count(ip) == 0, f"coi-{ip} rules should be gone after stop"
         assert _ip6_block_veths(name) == [], "coi6 block should be gone after stop"
 
         start = subprocess.run(
@@ -325,7 +312,9 @@ def test_container_start_after_stop_restores_open_mode_accept_rule(
         assert count > 0, f"precondition: expected the coi-{ip} accept rule in open mode"
 
         _coi_stop(coi_binary, name)
-        assert _count_rules_for_ip(ip) == 0, f"coi-{ip} accept rule should be gone after stop"
+        assert container_forward_rule_count(ip) == 0, (
+            f"coi-{ip} accept rule should be gone after stop"
+        )
 
         start = subprocess.run(
             [coi_binary, "container", "start", name],
