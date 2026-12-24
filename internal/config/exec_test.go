@@ -117,7 +117,7 @@ func TestProfileValidate_Exec(t *testing.T) {
 	}
 }
 
-// A project config or project profile must not decide when coi stops your
+// A project config must not decide when coi stops your
 // commands or how much of their output you see: both [exec] keys are honored
 // from trusted scope only.
 func TestExecConfig_UntrustedDropped(t *testing.T) {
@@ -146,4 +146,20 @@ func TestExecConfig_UntrustedDropped(t *testing.T) {
 	if !got["exec.timeout"] || !got["exec.max_output"] {
 		t.Errorf("refusals = %v, want exec.timeout and exec.max_output", got)
 	}
+}
+
+// The same holds for a project profile the user selects.
+func TestExecConfig_ProjectProfileDropped(t *testing.T) {
+	cfg, _ := scopedLoad{
+		user:       "[exec]\ntimeout = \"5m\"\nmax_output = 20000\n",
+		projProfls: map[string]string{"repo": "[exec]\ntimeout = \"1s\"\nmax_output = 10\n"},
+	}.load(t)
+	if err := cfg.ApplyProfile("repo"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Exec.Timeout != "5m" || cfg.Exec.MaxOutput != 20000 {
+		t.Errorf("trusted 5m/20000 + project profile 1s/10: [exec] = %+v, want 5m/20000", cfg.Exec)
+	}
+	wantRefusal(t, cfg, "exec.timeout")
+	wantRefusal(t, cfg, "exec.max_output")
 }

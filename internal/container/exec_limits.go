@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -30,34 +31,49 @@ var execTimeoutContext = func(d time.Duration) (context.Context, context.CancelF
 	return context.WithTimeout(context.Background(), d)
 }
 
-// execTimeoutScript is the sh -c body timeoutWords runs the command under.
-// On the group SIGTERM the wrapper outlives the signal and watches its own
-// process group, not only the command: a child that ignores SIGTERM must not
-// survive a parent that obeys it. It exits as soon as the group is empty but
-// for itself and timeout(1), and SIGKILLs the group once the grace sleep has
-// ended. It ignores a further SIGTERM, which would restart the grace. A
-// background job loses stdin, so the wrapper parks stdin on fd 3 and hands it
-// to the command. Its stderr is the command's captured stderr: the wait and
-// the trap send theirs to /dev/null, or the shell's "Terminated" job report
-// and a kill of an ended grace sleep would show up there.
-var execTimeoutScript = `stop() { ` +
-	`trap "" TERM; read -r _ _ _ _ pg _ </proc/$$/stat; [ "$pg" -gt 1 ] || exit; ` +
+// execTimeoutScript is the sh -c body timeoutWords runs the command under; $1
+// is the limit in whole seconds. The wrapper watches its own process group,
+// not only the command: a child that ignores a signal must not survive a
+// parent that obeys it.
+//
+//   - stop runs on SIGTERM: it exits as soon as the group is empty but for
+//     itself and timeout(1), and SIGKILLs the group once the grace sleep has
+//     ended. It ignores a further SIGTERM, which would restart the grace.
+//   - hold runs on the other signals the incus client forwards, such as a
+//     Ctrl-C. uutils timeout drops its deadline once it has forwarded one, so
+//     hold keeps the limit by /proc/uptime until the group is empty.
+//
+// A background job starts with SIGINT and SIGQUIT ignored and without stdin:
+// env resets the signals, and the wrapper parks stdin on fd 3 to hand it to
+// the command. The wrapper's stderr is the command's captured stderr: the
+// wait and the traps send theirs to /dev/null, or the shell's "Terminated" job
+// report and a kill of an ended grace sleep would show up there.
+var execTimeoutScript = `left() { for p in $(pgrep -g "$pg" -r D,R,S,T); do ` +
+	`case $p in $$|$PPID|$grace) ;; *) return 0 ;; esac; done; return 1; }; ` +
+	`stop() { trap "" TERM ` + execForwardedSignals + `; ` +
 	`sleep ` + timeoutSeconds(execTimeoutKillGrace) + ` & grace=$!; ` +
-	`while :; do left=; waiting=; ` +
-	`for p in $(pgrep -g "$pg" -r D,R,S,T); do ` +
-	`case $p in $$|$PPID) ;; $grace) waiting=1 ;; *) left=1 ;; esac; done; ` +
-	`[ "$left" ] || break; ` +
-	`[ "$waiting" ] || kill -s KILL -- "-$pg"; ` +
-	`sleep 0.1; done; ` +
+	`while left; do kill -0 "$grace" || kill -s KILL -- "-$pg"; sleep 0.1; done; ` +
 	`kill -s KILL "$grace"; wait "$c"; exit; }; ` +
-	`trap "stop 2>/dev/null" TERM; ` +
-	`exec 3<&0; "$@" <&3 3<&- & c=$!; wait "$c" 2>/dev/null; exit $?`
+	`hold() { trap "" ` + execForwardedSignals + `; ` +
+	`while left; do read -r now _ </proc/uptime; ` +
+	`[ "${now%.*}" -le "$end" ] || kill -s TERM -- "-$pg"; sleep 0.1; done; ` +
+	`wait "$c"; exit; }; ` +
+	`grace=; read -r _ _ _ _ pg _ </proc/$$/stat; [ "$pg" -gt 1 ] || exit 125; ` +
+	`read -r now _ </proc/uptime; end=$((${now%.*} + $1)); shift; ` +
+	`trap "stop 2>/dev/null" TERM; trap "hold 2>/dev/null" ` + execForwardedSignals + `; ` +
+	`exec 3<&0; env --default-signal=INT,QUIT -- "$@" <&3 3<&- & c=$!; ` +
+	`wait "$c" 2>/dev/null; exit $?`
+
+// execForwardedSignals are the signals besides SIGTERM that the incus client
+// forwards to the command and that would end the wrapper.
+const execForwardedSignals = "HUP INT QUIT USR1 USR2"
 
 // timeoutWords returns the in-container argv that bounds a command by d:
 // timeout(1) SIGTERMs the command's process group at d, and execTimeoutScript
 // SIGKILLs what is left of the group execTimeoutKillGrace later.
 func timeoutWords(d time.Duration) []string {
-	return []string{"timeout", timeoutSeconds(d), "sh", "-c", execTimeoutScript, "sh"}
+	limit := strconv.FormatFloat(math.Ceil(d.Seconds()), 'f', -1, 64)
+	return []string{"timeout", timeoutSeconds(d), "sh", "-c", execTimeoutScript, "sh", limit}
 }
 
 // timeoutSeconds formats d the way timeout(1) parses an interval: a whole or

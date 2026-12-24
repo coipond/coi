@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -162,9 +164,9 @@ func TestExecArgsCaptureResult_Timeout(t *testing.T) {
 		t.Errorf("the incus client got %v, want SIGTERM (TERM report: %q)", err, term)
 	}
 	calls := incusCalls(t, log)
-	if len(calls) != 1 || !strings.Contains(calls[0], "-- timeout 30s sh -c stop() {") ||
+	if len(calls) != 1 || !strings.Contains(calls[0], "-- timeout 30s sh -c left() {") ||
 		!strings.Contains(calls[0], "sleep 5s") ||
-		!strings.HasSuffix(calls[0], "exit $? sh sh -c x") {
+		!strings.HasSuffix(calls[0], "exit $? sh 30 sh -c x") {
 		t.Errorf("incus calls = %q, want the timeout words before the command", calls)
 	}
 }
@@ -188,14 +190,40 @@ func TestExecArgsCaptureResult_EarlyExitWithTimeout(t *testing.T) {
 	}
 }
 
+// The incus client outlives the deadline long enough for the command's own
+// cleanup, whose output is kept.
+func TestExecArgsCaptureResult_KeepsOutputAfterTimeout(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DIR", dir)
+	fakeIncusScript(t, `trap 'sleep 2; echo cleaned; exit 143' TERM; : > "$DIR/ready"; while :; do sleep 0.05; done`)
+	fireExecTimeoutOnReady(t, dir)
+
+	capture, err := NewManager("c1").ExecArgsCaptureResult([]string{"sh", "-c", "x"}, ExecCommandOptions{Timeout: 30 * time.Second})
+	if !errors.Is(err, ErrExecTimedOut) {
+		t.Fatalf("err = %v, want ErrExecTimedOut", err)
+	}
+	if capture.Stdout != "cleaned\n" {
+		t.Errorf("Stdout = %q, want the output written 2s after SIGTERM", capture.Stdout)
+	}
+}
+
+// The limit argument is whole seconds for shell arithmetic, rounded up so the
+// wrapper never stops a command before timeout(1) does.
+func TestTimeoutWords_FractionalLimit(t *testing.T) {
+	words := timeoutWords(1500 * time.Millisecond)
+	if got := words[1] + " " + words[len(words)-1]; got != "1.5s 2" {
+		t.Errorf("timeout and wrapper limit = %q, want 1.5s 2", got)
+	}
+}
+
 func TestExecArgs_Timeout(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
 		want string
 	}{
-		{"no env", nil, "-- timeout 30s sh -c stop() {"},
-		{"env", map[string]string{"A": "b"}, `exec "$@" sh timeout 30s sh -c stop() {`},
+		{"no env", nil, "-- timeout 30s sh -c left() {"},
+		{"env", map[string]string{"A": "b"}, `exec "$@" sh timeout 30s sh -c left() {`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -215,16 +243,32 @@ func TestExecArgs_Timeout(t *testing.T) {
 			calls := incusCalls(t, log)
 			if len(calls) != 1 || !strings.Contains(calls[0], tt.want) ||
 				!strings.Contains(calls[0], "sleep 5s") ||
-				!strings.HasSuffix(calls[0], "exit $? sh sh -c x") {
+				!strings.HasSuffix(calls[0], "exit $? sh 30 sh -c x") {
 				t.Errorf("incus calls = %q, want %q", calls, tt.want)
 			}
 		})
 	}
 }
 
+// requireExecTimeoutTools skips a test that runs execTimeoutScript on a host
+// without the guest tools it calls.
+func requireExecTimeoutTools(t *testing.T) {
+	t.Helper()
+	for _, bin := range []string{"timeout", "pgrep"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("no %s on this host", bin)
+		}
+	}
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no /proc on this host")
+	}
+}
+
 // runExecTimeoutScript runs command under the real timeout words on the test
-// host and returns its stdout, stderr, exit code and run time.
-func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (string, string, int, time.Duration) {
+// host and returns its stdout, stderr, exit code and run time. A sig other
+// than 0 goes to timeout(1), as the incus client forwards it, once the command
+// has created the file $READY.
+func runExecTimeoutScript(t *testing.T, d time.Duration, sig syscall.Signal, command ...string) (string, string, int, time.Duration) {
 	t.Helper()
 	argv := append(timeoutWords(d), command...)
 	// A leaked process holds the output open: bound the wait for it.
@@ -235,8 +279,24 @@ func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (str
 	cmd.Stdin = strings.NewReader("from stdin")
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd.Env = append(os.Environ(), "READY="+ready)
 	start := time.Now()
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if sig != 0 {
+		for _, err := os.Stat(ready); err != nil; _, err = os.Stat(ready) {
+			if ctx.Err() != nil {
+				t.Fatal("the command never got ready")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := cmd.Wait()
 	elapsed := time.Since(start)
 	var ee *exec.ExitError
 	if err != nil && !errors.As(err, &ee) {
@@ -245,17 +305,20 @@ func runExecTimeoutScript(t *testing.T, d time.Duration, command ...string) (str
 	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), elapsed
 }
 
-// The fake incus never runs the guest argv, so only this test executes
+// wantNoProcess fails when a process whose command line matches pattern is
+// left on the host, and kills it.
+func wantNoProcess(t *testing.T, pattern string) {
+	t.Helper()
+	if pids, _ := exec.Command("pgrep", "-f", pattern).Output(); len(pids) > 0 {
+		t.Errorf("processes survived: %s", strings.Fields(string(pids)))
+		_ = exec.Command("pkill", "-KILL", "-f", pattern).Run()
+	}
+}
+
+// The fake incus never runs the guest argv, so only the _Host tests execute
 // execTimeoutScript.
 func TestExecTimeoutScript_Host(t *testing.T) {
-	for _, bin := range []string{"timeout", "pgrep"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("no %s on this host", bin)
-		}
-	}
-	if _, err := os.Stat("/proc/self/stat"); err != nil {
-		t.Skip("no /proc on this host")
-	}
+	requireExecTimeoutTools(t)
 
 	const deadline = time.Second
 	tests := []struct {
@@ -305,7 +368,7 @@ func TestExecTimeoutScript_Host(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			stdout, stderr, code, elapsed := runExecTimeoutScript(t, tt.timeout, "sh", "-c", tt.command)
+			stdout, stderr, code, elapsed := runExecTimeoutScript(t, tt.timeout, 0, "sh", "-c", tt.command)
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
 			}
@@ -315,13 +378,77 @@ func TestExecTimeoutScript_Host(t *testing.T) {
 			if elapsed < tt.min || elapsed > tt.max {
 				t.Errorf("the run took %v, want %v to %v", elapsed, tt.min, tt.max)
 			}
-			if tt.left == "" {
-				return
-			}
-			if pids, _ := exec.Command("pgrep", "-f", tt.left).Output(); len(pids) > 0 {
-				t.Errorf("processes survived the timeout: %s", strings.Fields(string(pids)))
-				_ = exec.Command("pkill", "-KILL", "-f", tt.left).Run()
+			if tt.left != "" {
+				wantNoProcess(t, tt.left)
 			}
 		})
 	}
+}
+
+// A signal the incus client forwards, such as a Ctrl-C, reaches the command
+// as it does without a limit, and one that does not end the command does not
+// lift the limit.
+func TestExecTimeoutScript_ForwardedSignalHost(t *testing.T) {
+	requireExecTimeoutTools(t)
+
+	signals := []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{"HUP", syscall.SIGHUP},
+		{"INT", syscall.SIGINT},
+		{"QUIT", syscall.SIGQUIT},
+		{"USR1", syscall.SIGUSR1},
+		{"USR2", syscall.SIGUSR2},
+	}
+	version, _ := exec.Command("timeout", "--version").Output()
+	for i, tt := range signals {
+		// GNU timeout, unlike the uutils one in the coi image, dies from these
+		// instead of forwarding them.
+		if strings.Contains(string(version), "GNU") && (tt.sig == syscall.SIGUSR1 || tt.sig == syscall.SIGUSR2) {
+			continue
+		}
+		t.Run(tt.name+" ends the command", func(t *testing.T) {
+			t.Parallel()
+			sleep := "sleep " + strconv.Itoa(9201+i)
+			_, stderr, code, elapsed := runExecTimeoutScript(t, 30*time.Second, tt.sig,
+				"sh", "-c", `: >"$READY"; exec `+sleep)
+			if want := 128 + int(tt.sig); code != want || stderr != "" {
+				t.Errorf("exit code = %d, stderr = %q, want %d and no stderr", code, stderr, want)
+			}
+			if elapsed > 10*time.Second {
+				t.Errorf("the run took %v, want it to end at the signal", elapsed)
+			}
+			wantNoProcess(t, "^"+sleep+"$")
+		})
+		t.Run(tt.name+" handled by the command keeps the limit", func(t *testing.T) {
+			t.Parallel()
+			sleep := "sleep " + strconv.Itoa(9211+i)
+			stdout, _, _, elapsed := runExecTimeoutScript(t, 2*time.Second, tt.sig, "sh", "-c",
+				`trap "echo handled" `+tt.name+`; trap "echo stopped; exit" TERM; `+
+					`(trap "" `+tt.name+`; exec `+sleep+`) & : >"$READY"; while :; do sleep 0.1; done`)
+			if stdout != "handled\nstopped\n" {
+				t.Errorf("stdout = %q, want one handled signal and one SIGTERM", stdout)
+			}
+			if elapsed < 2*time.Second || elapsed > 5*time.Second {
+				t.Errorf("the run took %v, want the 2s limit", elapsed)
+			}
+			wantNoProcess(t, "^"+sleep+"$")
+		})
+	}
+
+	t.Run("no signal is ignored at the start", func(t *testing.T) {
+		t.Parallel()
+		stdout, _, _, _ := runExecTimeoutScript(t, 30*time.Second, 0, "grep", "SigIgn", "/proc/self/status")
+		_, mask, _ := strings.Cut(strings.TrimSpace(stdout), "\t")
+		ignored, err := strconv.ParseUint(mask, 16, 64)
+		if err != nil {
+			t.Fatalf("SigIgn line %q: %v", stdout, err)
+		}
+		for _, tt := range signals {
+			if ignored&(1<<(tt.sig-1)) != 0 {
+				t.Errorf("the command starts with SIG%s ignored", tt.name)
+			}
+		}
+	})
 }
