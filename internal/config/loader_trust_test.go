@@ -1,7 +1,6 @@
 package config
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -445,21 +444,15 @@ func TestLoadProfileDirectories_UntrustedStripsContext(t *testing.T) {
 	}
 	root, cfgPath := writeProfile(t, "context = \"~/.ssh/id_rsa\"\n")
 
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr := os.Stderr
-	os.Stderr = w
 	cfg := GetDefaultConfig()
-	loadErr := loadProfileDirectories(cfg, root, false)
+	var loadErr error
 	var applyErr error
-	if loadErr == nil {
-		applyErr = cfg.ApplyProfile("dev")
-	}
-	os.Stderr = stderr
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
+	out := captureStderr(t, func() {
+		loadErr = loadProfileDirectories(cfg, root, false)
+		if loadErr == nil {
+			applyErr = cfg.ApplyProfile("dev")
+		}
+	})
 	if loadErr != nil || applyErr != nil {
 		t.Fatalf("load: %v, apply: %v", loadErr, applyErr)
 	}
@@ -470,10 +463,10 @@ func TestLoadProfileDirectories_UntrustedStripsContext(t *testing.T) {
 	if cfg.ProfileContextFile != "" {
 		t.Errorf("no context file may reach the container, got %q", cfg.ProfileContextFile)
 	}
-	if want := "WARNING: ignoring 'context' in project profile " + cfgPath; !strings.Contains(string(out), want) {
+	if want := "WARNING: ignoring 'context' in project profile " + cfgPath; !strings.Contains(out, want) {
 		t.Errorf("stderr = %q, want it to contain %q", out, want)
 	}
-	if want := "Move it to a profile under ~/.coi/profiles"; !strings.Contains(string(out), want) {
+	if want := "Move it to a profile under ~/.coi/profiles"; !strings.Contains(out, want) {
 		t.Errorf("stderr = %q, want it to contain %q", out, want)
 	}
 	if _, ok := refusedSettings(t, cfg)["context"]; !ok {
