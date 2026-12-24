@@ -443,6 +443,221 @@ func TestHostAuditTail_FollowStopsOnCancelWithPausedReader(t *testing.T) {
 	})
 }
 
+// gatedWriter stands in for a slow but live reader: every Write puts half
+// its bytes out and blocks until release is closed, then completes the
+// rest. entered is closed when the first Write blocks.
+type gatedWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// Write emits half of p, waits for release, then emits the rest.
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	half := len(p) / 2
+	w.mu.Lock()
+	w.buf.Write(p[:half])
+	w.mu.Unlock()
+	w.once.Do(func() { close(w.entered) })
+	<-w.release
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p[half:])
+	return len(p), nil
+}
+
+func (w *gatedWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+// A stop while a record is mid-write must not cut it in half for a reader
+// that keeps consuming: the command waits for the write in flight and then
+// starts no new record, so the reader receives whole records only. Only a
+// reader that stays paused may get a cut record (see runUntil).
+func TestStopWithLiveReaderGetsWholeRecords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coi-test.jsonl")
+	record := `{"id":"r","pad":"` + strings.Repeat("x", 64*1024) + `"}`
+	var sb strings.Builder
+	for i := 0; i < 20; i++ {
+		sb.WriteString(record + "\n")
+	}
+	if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []struct {
+		name string
+		fn   func(ctx context.Context, out io.Writer) error
+	}{
+		{"--file", func(ctx context.Context, out io.Writer) error { return HostAuditTail(ctx, path, false, "", "", out) }},
+		{"dump", func(ctx context.Context, out io.Writer) error { return HostAuditDump(ctx, []string{path}, "", "", out) }},
+		{"--follow", func(ctx context.Context, out io.Writer) error { return HostAuditTail(ctx, path, true, "", "", out) }},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			w := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- mode.fn(ctx, w) }()
+
+			<-w.entered // half of the first record is out, the reader is slow
+			cancel()
+			select {
+			case err := <-done:
+				t.Fatalf("%s returned %v while the record in flight was still unwritten", mode.name, err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(w.release) // the reader catches up
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("%s after cancel: %v", mode.name, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s did not return after the reader caught up", mode.name)
+			}
+			got := strings.Split(strings.TrimSuffix(w.String(), "\n"), "\n")
+			if len(got) != 1 || got[0] != record {
+				t.Fatalf("%s printed %d record(s), want exactly the whole first one (last cut: %d bytes)",
+					mode.name, len(got), len(got[len(got)-1]))
+			}
+		})
+	}
+}
+
+// readerFunc adapts a function to io.Reader.
+type readerFunc func(p []byte) (int, error)
+
+// Read calls the adapted function.
+func (fn readerFunc) Read(p []byte) (int, error) { return fn(p) }
+
+// A stop that lands while a record is being read, not blocked in a write,
+// must still print nothing: emit checks ctx just before the write, so the
+// record read across the stop is dropped.
+func TestCopyHostAuditLines_NoWriteAfterStopDuringRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const line = `{"id":"a"}` + "\n"
+	r := readerFunc(func(p []byte) (int, error) {
+		cancel() // the stop lands mid-read
+		return copy(p, line), nil
+	})
+	var out bytes.Buffer
+	if err := copyHostAuditLines(ctx, r, "", "", &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("%d bytes printed after the stop, want none: %q", out.Len(), out.String())
+	}
+}
+
+// A stop mid-dump must print no further record, from the file being printed
+// or from any later file: every file's copier carries the dump's ctx.
+func TestHostAuditDump_NoRecordsAfterCancel(t *testing.T) {
+	dir := t.TempDir()
+	var sb strings.Builder
+	for i := 0; i < 25; i++ {
+		sb.WriteString(`{"id":"r"}` + "\n")
+	}
+	day1 := filepath.Join(dir, "c.2026-12-09.jsonl")
+	day2 := filepath.Join(dir, "c.2026-12-10.jsonl")
+	for _, p := range []string{day1, day2} {
+		if err := os.WriteFile(p, []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var writes int
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		writes++
+		first := writes == 1
+		mu.Unlock()
+		if first {
+			cancel()
+		}
+		return len(p), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- HostAuditDump(ctx, []string{day1, day2}, "", "", w) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("HostAuditDump after cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("HostAuditDump did not return after the context was cancelled")
+	}
+	// The abandoned loop could print the rest of both files within
+	// microseconds: give it a generous window to prove it prints none.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := writes
+		mu.Unlock()
+		if n > 1 {
+			t.Fatalf("%d records printed after the stop, want only the one in flight", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A stop while the follow prints the next day's file must end it there: the
+// copier of the new day carries the follow's ctx, not a fresh one.
+func TestHostAuditTail_FollowNoRecordsAfterCancelInNextDay(t *testing.T) {
+	dir := t.TempDir()
+	day1 := auditfile.DayPath(filepath.Join(dir, "c.jsonl"), time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
+	day2 := auditfile.DayPath(filepath.Join(dir, "c.jsonl"), time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC))
+	appendAudit(t, day1, `{"id":"d1"}`+"\n")
+	var sb strings.Builder
+	for i := 0; i < 25; i++ {
+		sb.WriteString(`{"id":"d2"}` + "\n")
+	}
+	appendAudit(t, day2, sb.String())
+
+	var mu sync.Mutex
+	var d2Writes int
+	ctx, cancel := context.WithCancel(t.Context())
+	w := writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		d2 := strings.Contains(string(p), `"d2"`)
+		if d2 {
+			d2Writes++
+		}
+		first := d2 && d2Writes == 1
+		mu.Unlock()
+		if first {
+			cancel()
+		}
+		return len(p), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- HostAuditTail(ctx, day1, true, "", "", w) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("HostAuditTail after cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("HostAuditTail --follow did not return after the context was cancelled")
+	}
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := d2Writes
+		mu.Unlock()
+		if n > 1 {
+			t.Fatalf("%d next-day records printed after the stop, want only the one in flight", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // appendAudit appends text to the audit file at path, creating it if needed.
 func appendAudit(t *testing.T, path, text string) {
 	t.Helper()

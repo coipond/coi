@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 //go:embed agent/agent.sh
@@ -100,10 +101,8 @@ func HostAuditTail(ctx context.Context, path string, follow bool, sessionID, con
 			// pending in c until the writer finishes it.
 			return tailFollow(ctx, c)
 		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		// A dump prints a final record even when it has no trailing newline.
+		// A dump prints a final record even when it has no trailing newline;
+		// after a stop emit drops it, as every other pending record.
 		return c.flush()
 	})
 }
@@ -147,9 +146,6 @@ func copyHostAuditLines(ctx context.Context, r io.Reader, sessionID, container s
 	c := newHostAuditCopier(ctx, r, sessionID, container, out)
 	if err := c.drain(); err != nil {
 		return err
-	}
-	if ctx.Err() != nil {
-		return nil
 	}
 	return c.flush()
 }
@@ -243,6 +239,11 @@ func (c *hostAuditCopier) flush() error {
 }
 
 func (c *hostAuditCopier) emit(raw []byte) error {
+	// The check covers every write path (drain and every flush call site)
+	// and lands even when the stop arrives between a read and its write.
+	if c.ctx.Err() != nil {
+		return nil
+	}
 	line := strings.TrimSpace(string(raw))
 	if line != "" {
 		c.last = []byte(line)
@@ -265,12 +266,19 @@ func (c *hostAuditCopier) emit(raw []byte) error {
 	return nil
 }
 
+// writeGrace bounds how long runUntil waits, once ctx is done, for the copy
+// loop to finish the write already in flight.
+const writeGrace = 500 * time.Millisecond
+
 // runUntil runs the copy loop fn on a goroutine and returns its error, or
-// nil as soon as ctx is done: a write blocked by a paused reader (a `coi
+// nil once ctx is done: a write blocked by a paused reader (a `coi
 // audit ... | less` that stopped consuming) cannot outlive the command, so
-// a signal ends the print at any point. The abandoned loop may still finish
-// the write already in flight; it checks ctx before every record, so after
-// the stop it starts no new write and fn is the loop's only writer.
+// a signal ends the print at any point. fn checks ctx before every write, so
+// after the stop it starts no new record; the brief wait lets a slow but
+// live reader finish receiving the record already in flight, whole. A
+// reader that stays paused past the grace gets that one record cut in half
+// — abandoning is then the only way to end the command. fn is the loop's
+// only writer either way.
 func runUntil(ctx context.Context, fn func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
@@ -278,6 +286,10 @@ func runUntil(ctx context.Context, fn func() error) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		return nil
 	}
+	select {
+	case <-done:
+	case <-time.After(writeGrace):
+	}
+	return nil
 }
