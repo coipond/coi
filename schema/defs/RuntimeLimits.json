@@ -10,7 +10,7 @@
     "max_processes": {
       "type": "integer",
       "minimum": 0,
-      "description": "Maximum number of processes and threads (default 10000; 0 means unlimited). From a project config or a project profile, a value above the effective limit, 0 over an effective limit, or a negative value is ignored."
+      "description": "Maximum number of processes and threads (default 10000; 0 means unlimited). From a project config or a project profile, a value above the effective limit, or 0 over an effective limit, is ignored. A negative value is ignored in a project config and fails validation in a profile."
     },
     "auto_stop": {
       "type": "boolean",

@@ -2,6 +2,8 @@ package config
 
 import (
 	"cmp"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -474,5 +476,25 @@ func TestRuntimeLimits_ProjectConfigOverInvalidUserValue(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "; the value in force is not a valid duration. ") {
 		t.Errorf("no warning with the reason:\n%s", stderr)
+	}
+}
+
+// A negative max_processes is not a valid profile value at all: the JSON
+// schema (minimum 0) rejects the profile before the sanitizer runs, so the
+// load fails instead of the value being ignored. Only a project config
+// reaches the sanitizer's negative check.
+func TestProfile_NegativeMaxProcessesFailsValidation(t *testing.T) {
+	dir := t.TempDir()
+	profileDir := filepath.Join(dir, "profiles", "neg")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "config.toml"),
+		[]byte("[limits.runtime]\nmax_processes = -1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := loadProfileDirectories(GetDefaultConfig(), dir, false)
+	if err == nil || !strings.Contains(err.Error(), "schema validation") || !strings.Contains(err.Error(), "max_processes") {
+		t.Errorf("want schema validation error naming max_processes, got %v", err)
 	}
 }
