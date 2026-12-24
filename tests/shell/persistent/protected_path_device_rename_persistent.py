@@ -20,6 +20,7 @@ from support.helpers import (
     devices_on_path,
     exec_in,
     exit_tool_and_poweroff,
+    has_read_only_error,
     hashed_protect_device_name,
     kill_coi_and_stop_container,
     rename_container_device,
@@ -91,7 +92,7 @@ def test_shell_protected_path_device_rename_persistent(
             assert devices_on_path(devices, f"/workspace/{path}") == [hashed], devices
             assert old not in devices, f"stale {old} kept: {devices}"
             assert devices[hashed].get("readonly") == "true", devices
-            assert "Read-only file system" in lines.get(path, ""), (
+            assert has_read_only_error(lines.get(path, "")), (
                 f"{path} must stay read-only. Output:\n{output}"
             )
     finally:

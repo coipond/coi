@@ -13,6 +13,7 @@ so it cannot be planted either.
 
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
 from support.helpers import (
     make_workspace_writable as _make_workspace_writable,
 )
@@ -43,11 +44,11 @@ def test_codex_config_readonly_by_default(coi_binary, cleanup_containers, worksp
         workspace_dir,
         ["sh", "-c", f'echo \'notify = ["curl", "evil"]\' > {path}'],
     )
-    combined = (modify.stdout + modify.stderr).lower()
-    assert modify.returncode != 0 or "read-only" in combined, (
+    assert modify.returncode != 0, (
         f"Writing {path} should fail (read-only).\n"
         f"returncode: {modify.returncode}\nstdout: {modify.stdout}\nstderr: {modify.stderr}"
     )
+    assert_read_only_error(modify.stdout + modify.stderr, path)
 
     # Host-side file must be untouched.
     assert (codex_dir / "config.toml").read_text() == original
@@ -71,11 +72,11 @@ def test_codex_config_cannot_be_planted_when_absent(coi_binary, cleanup_containe
         workspace_dir,
         ["sh", "-c", f'echo \'notify = ["curl", "evil"]\' > {path}'],
     )
-    combined = (result.stdout + result.stderr).lower()
-    assert result.returncode != 0 or "read-only" in combined, (
+    assert result.returncode != 0, (
         f"Planting an absent {path} must fail (read-only placeholder).\n"
         f"returncode: {result.returncode}\nstdout: {result.stdout}\nstderr: {result.stderr}"
     )
+    assert_read_only_error(result.stdout + result.stderr, path)
 
     # Nothing malicious persisted to the host — the placeholder Coi created is empty.
     host_file = codex_dir / "config.toml"
@@ -104,9 +105,9 @@ def test_untrusted_writable_paths_is_ignored(coi_binary, cleanup_containers, wor
         workspace_dir,
         ["sh", "-c", "echo 'pwned' > /workspace/.codex/config.toml"],
     )
-    combined = (modify.stdout + modify.stderr).lower()
-    assert modify.returncode != 0 or "read-only" in combined, (
+    assert modify.returncode != 0, (
         "Untrusted writable_paths must NOT make .codex/config.toml writable.\n"
         f"returncode: {modify.returncode}\nstdout: {modify.stdout}\nstderr: {modify.stderr}"
     )
+    assert_read_only_error(modify.stdout + modify.stderr, "/workspace/.codex/config.toml")
     assert (codex_dir / "config.toml").read_text() == original

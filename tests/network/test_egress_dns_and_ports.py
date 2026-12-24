@@ -26,44 +26,23 @@ import re
 import subprocess
 
 from support.helpers import (
+    container_forward_rules,
     container_ipv4,
     fake_lan,
+    forward_accept_rules,
     start_background_shell,
     wait_for_firewall_rules,
     write_trusted_coi_config,
 )
 
 
-def _container_rule_lines(container_ip):
-    """Return the ip coi forward-chain rule lines whose source is this container."""
-    result = subprocess.run(
-        ["sudo", "-n", "nft", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        return []
-    src_re = re.compile(r"ip saddr " + re.escape(container_ip) + r"\b")
-    return [ln for ln in result.stdout.splitlines() if src_re.search(ln)]
-
-
 def _lan_accept_lines(container_ip):
     """The container's RFC1918 (local-access) accept rules."""
     return [
-        ln
-        for ln in _container_rule_lines(container_ip)
-        if "accept" in ln
-        and any(c in ln for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-    ]
-
-
-def _host_accept_lines(container_ip, host_ip):
-    """The container's targeted accept rule(s) for a specific [[network.hosts]]
-    destination IP. Restricted mode inserts one at the head of the forward chain."""
-    dst_re = re.compile(r"ip daddr " + re.escape(host_ip) + r"\b")
-    return [
-        ln for ln in _container_rule_lines(container_ip) if "accept" in ln and dst_re.search(ln)
+        text
+        for _, text in container_forward_rules(container_ip)
+        if "accept" in text
+        and any(c in text for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
     ]
 
 
@@ -275,7 +254,7 @@ def test_restricted_host_entry_respects_port_cap(coi_binary, workspace_dir, clea
     ip = container_ipv4(name)
     assert ip, f"should resolve container IP for {name}"
 
-    host_accepts = _host_accept_lines(ip, host_ip)
+    host_accepts = forward_accept_rules(ip, host_ip)
     assert host_accepts, f"expected a targeted accept rule for host entry {host_ip}; found none"
     for ln in host_accepts:
         assert "dport" in ln and re.search(r"\b443\b", ln), (
@@ -301,7 +280,7 @@ def test_restricted_host_entry_without_cap_is_blanket(
     ip = container_ipv4(name)
     assert ip, f"should resolve container IP for {name}"
 
-    host_accepts = _host_accept_lines(ip, host_ip)
+    host_accepts = forward_accept_rules(ip, host_ip)
     assert host_accepts, f"expected a targeted accept rule for host entry {host_ip}; found none"
     for ln in host_accepts:
         assert "dport" not in ln, (
@@ -334,7 +313,7 @@ def test_restricted_host_entry_per_entry_ports_decouple(
     ip = container_ipv4(name)
     assert ip, f"should resolve container IP for {name}"
 
-    host_accepts = _host_accept_lines(ip, host_ip)
+    host_accepts = forward_accept_rules(ip, host_ip)
     assert host_accepts, f"expected a targeted accept rule for host entry {host_ip}; found none"
     for ln in host_accepts:
         assert "dport" in ln and re.search(r"\b443\b", ln), (
@@ -343,14 +322,11 @@ def test_restricted_host_entry_per_entry_ports_decouple(
 
     # The internet egress must NOT be capped: a blanket accept for this container
     # (no daddr, no dport) must still be present alongside the scoped host rule.
-    blanket = [
-        ln
-        for ln in _container_rule_lines(ip)
-        if "accept" in ln and "daddr" not in ln and "dport" not in ln
-    ]
+    rules = [text for _, text in container_forward_rules(ip)]
+    blanket = [ln for ln in rules if "accept" in ln and "daddr" not in ln and "dport" not in ln]
     assert blanket, (
         "internet egress must stay all-ports open while the LAN host is scoped — "
-        "per-entry ports must not cap the internet:\n" + "\n".join(_container_rule_lines(ip))
+        "per-entry ports must not cap the internet:\n" + "\n".join(rules)
     )
 
 
@@ -373,9 +349,9 @@ def test_allowlist_private_host_entry_scoped(coi_binary, workspace_dir, cleanup_
     name = _start_firewalled_shell(coi_binary, workspace_dir, env)
     ip = container_ipv4(name)
     assert ip, f"should resolve container IP for {name}"
-    lines = _container_rule_lines(ip)
+    lines = [text for _, text in container_forward_rules(ip)]
 
-    host_accepts = _host_accept_lines(ip, host_ip)
+    host_accepts = forward_accept_rules(ip, host_ip)
     assert host_accepts, f"expected a targeted accept for {host_ip}:\n" + "\n".join(lines)
     for ln in host_accepts:
         assert "dport" in ln and re.search(r"\b443\b", ln) and not re.search(r"\b53\b", ln), (

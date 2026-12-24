@@ -11,9 +11,8 @@ with tmpfs_size=256MiB, writes the in-container /tmp size to a workspace file
 import time
 from pathlib import Path
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
+    leave_session,
     make_workspace_writable,
     spawn_coi,
     wait_for_container_ready,
@@ -54,13 +53,7 @@ def test_shell_honors_tmpfs_size_ephemeral(coi_binary, cleanup_containers, works
         child.send("\x0d")
         time.sleep(3)
 
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        try:
-            child.expect(EOF, timeout=30)
-        except TIMEOUT:
-            pass
+        leave_session(child, "exit", timeout=30)
     finally:
         try:
             child.close(force=True)

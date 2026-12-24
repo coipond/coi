@@ -10,6 +10,7 @@ Issue #494.
 
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
 from support.helpers import run_coi_in_workspace as _run
 
 SECRET_ENV = "API_TOKEN=topsecret-do-not-leak"
@@ -72,11 +73,11 @@ def test_secret_paths_readonly(coi_binary, cleanup_containers, workspace_dir):
         workspace_dir,
         ["sh", "-c", "echo 'pwned' > /workspace/.env"],
     )
-    combined = (modify.stdout + modify.stderr).lower()
-    assert modify.returncode != 0 or "read-only" in combined, (
+    assert modify.returncode != 0, (
         f"writing a masked secret should fail (read-only).\n"
         f"returncode: {modify.returncode}\nstdout: {modify.stdout}\nstderr: {modify.stderr}"
     )
+    assert_read_only_error(modify.stdout + modify.stderr, "/workspace/.env")
 
 
 def test_secret_paths_host_file_untouched(coi_binary, cleanup_containers, workspace_dir):
