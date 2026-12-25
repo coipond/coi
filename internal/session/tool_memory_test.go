@@ -367,6 +367,88 @@ func TestPhaseResumeRestore_FreshClearsBeforeRestore(t *testing.T) {
 	}
 }
 
+// A saved session can hold no tool data when coi was killed before its first
+// cleanup wrote any: the container then holds the only copy of the
+// conversation, so a fresh resume keeps it and warns instead of clearing it.
+func TestPhaseResumeRestore_FreshNoSavedDataKeepsMemory(t *testing.T) {
+	sessions := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sessions, "s1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessions, "s1", "metadata.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle"}
+	st := &setupState{
+		skipLaunch: true,
+		result:     &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"},
+	}
+	st.opts.FreshToolMemory = true
+	st.opts.Persistent = true
+	st.opts.Tool = mustTool(t, "claude")
+	st.opts.ResumeFromID = "s1"
+	st.opts.SessionsDir = sessions
+	st.opts.Logger = func(s string) { logs = append(logs, s) }
+
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	for _, e := range m.log {
+		if strings.HasPrefix(e, "rm -rf -- ") {
+			t.Errorf("the container's memory must not be removed without saved data to replace it: %q", m.log)
+		}
+	}
+	if len(m.pushed) != 0 {
+		t.Errorf("nothing to restore, but pushed: %q", m.pushed)
+	}
+	want := "Warning: No saved memory found for session s1; keeping the memory already in the container"
+	found := false
+	for _, l := range logs {
+		if l == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("want the warning %q, got %q", want, logs)
+	}
+}
+
+// A tool without memory paths has no memory to clear or restore, so a fresh
+// resume stays silent even when the saved session holds no config dir.
+func TestPhaseResumeRestore_FreshNoMemoryPathsStaysSilent(t *testing.T) {
+	sessions := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sessions, "s1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle"}
+	st := &setupState{
+		skipLaunch: true,
+		result:     &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"},
+	}
+	st.opts.FreshToolMemory = true
+	st.opts.Persistent = true
+	st.opts.Tool = mustTool(t, "pi")
+	st.opts.ResumeFromID = "s1"
+	st.opts.SessionsDir = sessions
+	st.opts.Logger = func(s string) { logs = append(logs, s) }
+
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	for _, e := range m.execs {
+		if strings.HasPrefix(e, "rm -rf -- ") {
+			t.Errorf("a tool without memory paths must not have memory removed: %q", m.execs)
+		}
+	}
+	for _, l := range logs {
+		if strings.Contains(l, "keeping the memory") {
+			t.Errorf("no memory warning for a tool without memory paths, got %q", logs)
+		}
+	}
+}
+
 func TestPhaseSetupCLIConfig_FreshClearsOnNewSession(t *testing.T) {
 	cases := []struct {
 		name     string
