@@ -94,9 +94,9 @@ func EnsureContainerAddress(ctx context.Context, name string, opts AddressWaitOp
 	}
 	if m := opts.Network.Mode; m != "" && !m.IsOpen() {
 		// Missing FORWARD rules for the container's bridge block DHCP itself,
-		// and the network setup that normally adds them now runs after this
-		// wait. A warning is enough: the setup repeats the call and fails
-		// closed there if it is still needed.
+		// and the network setup that normally adds them runs after this wait.
+		// A warning is enough: the setup repeats the call and fails closed
+		// there if it is still needed.
 		if _, _, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
 			logf(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
 		}
@@ -240,8 +240,8 @@ func lockForAddressRestart(ctx context.Context, name string, logf func(string)) 
 	}
 }
 
-// logAddressFailure logs the cause the old bare timeout left out: the
-// guest's view of eth0 and the DHCP leases of the network it is attached to.
+// logAddressFailure logs why no address came: the guest's view of eth0 and
+// the DHCP leases of the network it is attached to.
 func logAddressFailure(ctx context.Context, name string, logf func(string)) {
 	state, err := guestEth0State(ctx, name)
 	switch {
