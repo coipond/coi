@@ -79,7 +79,7 @@ def test_custom_mount_ephemeral(coi_binary, cleanup_containers, workspace_dir, t
     # Also verify we can list the directory
     with with_live_screen(child) as monitor:
         time.sleep(1)
-        child.send("ls -la /workspace/ && echo DIR_LISTED_$((90+9))")
+        child.send("ls -la /workspace/ | grep mount_test.txt && echo DIR_LISTED_$((90+9))")
         time.sleep(0.5)
         child.send("\x0d")
         time.sleep(2)
