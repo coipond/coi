@@ -39,11 +39,17 @@ func TestMonitorRulesPresentForIP(t *testing.T) {
 	}
 }
 
-// A single prefix present (e.g. only NFT_DNS) still counts as "present" so the
-// guard never re-inserts on top of a partial set.
+// A single prefix present (any one of the three) still counts as "present"
+// so the guard never re-inserts on top of a partial set.
 func TestMonitorRulesPresentForIP_SinglePrefix(t *testing.T) {
-	text := `ip saddr 10.1.2.3 udp dport 53 log prefix "NFT_DNS[10.1.2.3]: " # handle 5`
-	if !monitorRulesPresentForIP(text, "10.1.2.3") {
-		t.Errorf("expected a lone NFT_DNS[ip] rule to count as present")
+	tests := []struct{ kind, text string }{
+		{"NFT_COI", `ip saddr 10.1.2.3 limit rate 10/second log prefix "NFT_COI[10.1.2.3]: " # handle 5`},
+		{"NFT_DNS", `ip saddr 10.1.2.3 udp dport 53 log prefix "NFT_DNS[10.1.2.3]: " # handle 5`},
+		{"NFT_SUSPICIOUS", `ip saddr 10.1.2.3 ip daddr 169.254.169.254 log prefix "NFT_SUSPICIOUS[10.1.2.3]: " # handle 5`},
+	}
+	for _, tt := range tests {
+		if !monitorRulesPresentForIP(tt.text, "10.1.2.3") {
+			t.Errorf("expected a lone %s[ip] rule to count as present", tt.kind)
+		}
 	}
 }
