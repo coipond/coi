@@ -189,6 +189,9 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	for _, w := range network.EntryWarnings(&netCfg) {
 		fmt.Fprintln(os.Stderr, w)
 	}
+	for _, w := range nm.ResolvedHostWarnings() {
+		fmt.Fprintln(os.Stderr, w)
+	}
 	return nil
 }
 
