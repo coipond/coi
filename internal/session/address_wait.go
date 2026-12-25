@@ -22,11 +22,12 @@ import (
 // container once where that is allowed, and then fails with
 // container.ErrNoIPv4Address after logging the cause. It runs after the setup
 // steps that write to disk or to the Incus config — they survive a restart
-// and overlap with a slow-but-healthy DHCP — and before the credentials copy,
-// the forwarded sockets, published ports and timeout monitor, because a
-// restart clears the guest's /tmp and /run, where credential targets and the
-// forwarded socket listeners live, so those steps must land on the final
-// boot.
+// and overlap with a slow-but-healthy DHCP — and before the forwarded
+// sockets, published ports and timeout monitor, because a restart clears the
+// guest's /tmp and /run, where the forwarded socket listeners live, so those
+// steps must land on the final boot. The run path copies credentials before
+// the wait, with the other overlapping steps, and repeats the copy after a
+// restart for the same reason.
 
 // AddressWaitOptions configures EnsureContainerAddress.
 type AddressWaitOptions struct {
