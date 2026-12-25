@@ -28,19 +28,30 @@ var (
 	// reexecExec runs argv to completion and returns the error from waiting
 	// for it: nil when it exited 0, *exec.ExitError when it ran and failed,
 	// any other error when it could not be started at all. While it waits
-	// it forwards the signals aimed at this process to argv's process.
+	// it forwards the signals aimed at this process to argv's process,
+	// except those this process started out ignoring.
 	// Overridable in tests.
 	reexecExec = func(path string, argv []string, env []string) error {
 		cmd := exec.Command(path, argv[1:]...)
 		cmd.Env = env
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		// These signals reached sudo directly while this process was
-		// sudo; as a waiter it must pass them on. Catch them, never
-		// ignore them: an ignored disposition survives execve, sudo
-		// keeps it, and the re-executed coi would shrug off Ctrl+C and
-		// kill for its whole session.
+		// sudo; as a waiter it must pass them on. Catch only the ones
+		// the caller did not start out ignoring: catching a signal
+		// resets it to default in the child, which would strip
+		// nohup's protection from the re-executed coi, and an ignored
+		// signal cannot end this process anyway, so there is nothing
+		// to forward.
 		sigs := make(chan os.Signal, 1)
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+		var caught []os.Signal
+		for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
+			if !signal.Ignored(sig) {
+				caught = append(caught, sig)
+			}
+		}
+		if len(caught) > 0 {
+			signal.Notify(sigs, caught...)
+		}
 		defer signal.Stop(sigs)
 		if err := cmd.Start(); err != nil {
 			return err
