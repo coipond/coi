@@ -2,7 +2,6 @@ package audit
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,10 +11,10 @@ import (
 	"github.com/coipond/coi/internal/auditfile"
 )
 
-// tailFollow polls c's file for new content until ctx is done, emitting each
-// newly completed line through c. It returns nil when ctx is done, and an
-// error on a hard read error or a write error (EOF is slept through; a partial
-// line waits in c until completed).
+// tailFollow polls c's file for new content until c's ctx is done, emitting
+// each newly completed line through c. It returns nil when ctx is done, and
+// an error on a hard read error or a write error (EOF is slept through; a
+// partial line waits in c until completed).
 //
 // Implementation is a 1-second poll loop — fsnotify would be more efficient
 // but pulls in a dependency. Audit logs are low-frequency (1 record per
@@ -34,7 +33,8 @@ import (
 // one, so a record can land in an earlier day after a later file exists.
 // Until the next change of file, the follow therefore still reads the file
 // it left and looks for the files of the days it skipped.
-func tailFollow(ctx context.Context, c *hostAuditCopier) error {
+func tailFollow(c *hostAuditCopier) error {
+	ctx := c.ctx
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	open := []*hostAuditCopier{c} // the last one is the newest day
@@ -116,7 +116,7 @@ func (c *hostAuditCopier) openDayAfter(left string, open []*hostAuditCopier) (*h
 		if err != nil {
 			return nil, fmt.Errorf("open audit log: %w", err)
 		}
-		next := newHostAuditCopier(f, c.sessionID, c.container, c.out)
+		next := newHostAuditCopier(c.ctx, f, c.sessionID, c.container, c.out)
 		next.path, next.f = path, f
 		return next, nil
 	}
