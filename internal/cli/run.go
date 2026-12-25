@@ -818,7 +818,8 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		// covers open; coi run short-circuits here, so apply them explicitly.)
 		// With no entries configured the call reconciles a block a previous
 		// session may have left.
-		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
+		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess),
+			config.BoolVal(networkConfig.AllowHostAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
 			return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 		}
 		var block *network.OpenMetadataBlock
@@ -845,6 +846,9 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 	}
 	fmt.Fprintf(os.Stderr, "Network isolation applied: %s\n", networkConfig.Mode)
 	for _, w := range network.EntryWarnings(&networkConfig) {
+		fmt.Fprintln(os.Stderr, w)
+	}
+	for _, w := range nm.ResolvedHostWarnings() {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nm, nil

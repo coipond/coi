@@ -161,8 +161,9 @@ func checkHostAddressPorts(mode config.NetworkMode, entry config.HostEntry, allo
 // refused entry aborts before any /etc/hosts or firewall change. Works on a
 // running container. An empty slice reconciles a leftover managed block (see
 // clearRuntimeUserHosts); writing entries marks the block dirty for a later
-// entry-free setup.
-func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNetworkAccess bool, entries []config.HostEntry, allowedPorts []int) error {
+// entry-free setup. allowHostAccess (network.allow_host_access) says the rules
+// being applied open the host whatever the entries say.
+func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNetworkAccess, allowHostAccess bool, entries []config.HostEntry, allowedPorts []int) error {
 	if len(entries) == 0 {
 		return clearRuntimeUserHosts(containerName)
 	}
@@ -188,7 +189,7 @@ func ApplyUserHosts(containerName string, mode config.NetworkMode, allowLocalNet
 			return fmt.Errorf("failed to get container IP for host reachability: %w", err)
 		}
 		for _, e := range entries {
-			if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, e, allowedPorts); err != nil {
+			if err := applyHostFirewall(mode, allowLocalNetworkAccess, allowHostAccess, containerIP, e, allowedPorts); err != nil {
 				return err
 			}
 		}
@@ -303,7 +304,9 @@ func parseUserHostsBlock(hostsFile string) []config.HostEntry {
 // AddUserHost adds (or, for an existing IP, extends the hostnames of) one host
 // entry on a running container: it applies firewall reachability for the address
 // under the active mode, then merges the entry into the /etc/hosts user block.
-func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetworkAccess bool, entry config.HostEntry, allowedPorts []int) error {
+// allowHostAccess is the caller's network.allow_host_access, overridden by what
+// the container's rules actually enforce (see containerHostAccessOpen).
+func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetworkAccess, allowHostAccess bool, entry config.HostEntry, allowedPorts []int) error {
 	if err := config.ValidateNetworkHosts([]config.HostEntry{entry}); err != nil {
 		return err
 	}
@@ -346,7 +349,14 @@ func AddUserHost(containerName string, mode config.NetworkMode, allowLocalNetwor
 	// relative to the container's launch config, but scoping to the caller's
 	// allowed_ports is strictly tighter than the previous all-ports hole.
 	if mode == config.NetworkModeRestricted || mode.IsAllowlist() {
-		if err := applyHostFirewall(mode, allowLocalNetworkAccess, containerIP, entry, allowedPorts); err != nil {
+		// Whether the host stands open whatever the entries say decides if a
+		// closed-entry warning is true. Read it from the container's rules, like
+		// mode and local access above: a caller's stale "on" would silence a
+		// true warning, a stale "off" would print a false one.
+		if open, ok := containerHostAccessOpen(containerIP); ok {
+			allowHostAccess = open
+		}
+		if err := applyHostFirewall(mode, allowLocalNetworkAccess, allowHostAccess, containerIP, entry, allowedPorts); err != nil {
 			return err
 		}
 	}
@@ -409,6 +419,28 @@ func effectiveContainerMode(containerIP string, configMode config.NetworkMode) c
 		}
 	}
 	return configMode
+}
+
+// containerHostAccessOpen reports whether the container reaches the host on
+// every port: its coi input chain holds no reject. Setup installs no input
+// rules with allow_host_access (addHostInputRules), and a container predating
+// the input chain has none either — in both cases the host really is open.
+// ok is false when the chain cannot be read; the caller then keeps its own
+// config's value.
+func containerHostAccessOpen(containerIP string) (open, ok bool) {
+	output, err := runNFTCommand("-a", "list", "chain", "ip", "coi", "input")
+	if err != nil {
+		if strings.Contains(err.Error(), "No such file or directory") {
+			return true, true
+		}
+		return false, false
+	}
+	for _, r := range parseChainRules(string(output), "coi-"+containerIP) {
+		if strings.Contains(r.text, " reject ") {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // RemoveUserHost drops the given hostnames from the container's user-hosts block
@@ -482,8 +514,10 @@ func mergeHostEntry(entries []config.HostEntry, add config.HostEntry) []config.H
 
 // applyHostFirewall applies reachability for a single entry under an enforcing
 // mode (caller ensures mode is restricted/allowlist and the entry passed
-// checkHostReachable and checkHostPortsEnforceable).
-func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, containerIP string, entry config.HostEntry, allowedPorts []int) error {
+// checkHostReachable and checkHostPortsEnforceable). allowHostAccess says the
+// host stands open whatever the entries say, which makes a closed-entry
+// warning false; it changes no rule.
+func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess, allowHostAccess bool, containerIP string, entry config.HostEntry, allowedPorts []int) error {
 	class := classifyHostIP(entry.IP)
 	// This entry's own ports scope its reachability (e.g. git on 443 only);
 	// with none configured it inherits the global allowed_ports (else all ports).
@@ -511,7 +545,7 @@ func applyHostFirewall(mode config.NetworkMode, allowLocalNetworkAccess bool, co
 			if err := insertHostAccept(containerIP, hostPortAccept{IP: entry.IP, Ports: ports}); err != nil {
 				return fmt.Errorf("failed to allow host address %s in %s mode: %w", entry.IP, mode, err)
 			}
-		} else {
+		} else if !allowHostAccess {
 			logWarnf("%s", closedHostsEntryWarning(mode, entry.IP))
 		}
 	}

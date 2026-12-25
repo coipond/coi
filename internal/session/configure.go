@@ -116,6 +116,9 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 		for _, w := range network.EntryWarnings(opts.NetworkConfig) {
 			opts.Logger(w)
 		}
+		for _, w := range nm.ResolvedHostWarnings() {
+			opts.Logger(w)
+		}
 	}
 
 	// Detect code user to determine home directory

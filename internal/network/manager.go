@@ -95,6 +95,11 @@ type Manager struct {
 	// addresses, already warned about (see warnResolvedHostAddrs).
 	hostAddrWarned map[string]bool
 
+	// resolvedHostWarnings holds the host-address warnings produced while
+	// resolving the allowlist during setup, for the caller to show (see
+	// ResolvedHostWarnings). Written only on the setup goroutine.
+	resolvedHostWarnings []string
+
 	// metadataBlocked: open mode's metadata reject is in place.
 	metadataBlocked bool
 }
@@ -259,7 +264,8 @@ func RecordPolicy(warn func(string), containerName string, cfg *config.NetworkCo
 // entry fails the session closed rather than leaving a half-applied firewall
 // rule.
 func (m *Manager) applyUserHosts(containerName string) error {
-	if err := ApplyUserHosts(containerName, m.config.Mode, config.BoolVal(m.config.AllowLocalNetworkAccess), m.config.Hosts, m.config.AllowedPorts); err != nil {
+	if err := ApplyUserHosts(containerName, m.config.Mode, config.BoolVal(m.config.AllowLocalNetworkAccess),
+		config.BoolVal(m.config.AllowHostAccess), m.config.Hosts, m.config.AllowedPorts); err != nil {
 		return fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 	}
 	if len(m.config.Hosts) > 0 {
@@ -791,7 +797,7 @@ func (m *Manager) installNames(containerName string) error {
 		return fmt.Errorf("failed to resolve any allowlisted hostname: %w", err)
 	}
 
-	if err := m.syncResolved(domainIPs); err != nil {
+	if err := m.syncResolved(domainIPs, true); err != nil {
 		return err
 	}
 
@@ -804,8 +810,9 @@ func (m *Manager) installNames(containerName string) error {
 
 // syncResolved installs resolved addresses into the firewall and then into the
 // container's /etc/hosts, keeping the two in lockstep. Firewall first — see
-// installNames.
-func (m *Manager) syncResolved(domainIPs map[string][]string) error {
+// installNames. show says the caller is the initial install and reports the
+// host-address warnings it produces (see ResolvedHostWarnings).
+func (m *Manager) syncResolved(domainIPs map[string][]string, show bool) error {
 	allower := m.nftSetAllower()
 	refreshInterval := m.dynamicElementLifetimeInterval()
 	// The global allowed_ports a name inherits when it named no port of its own.
@@ -828,7 +835,7 @@ func (m *Manager) syncResolved(domainIPs map[string][]string) error {
 		m.logger.Printf("  %s -> %v", domain, ips)
 	}
 
-	m.warnResolvedHostAddrs(domainIPs)
+	m.warnResolvedHostAddrs(domainIPs, show)
 
 	if m.containerName == "" {
 		return nil // no container to write to (unit tests)
@@ -842,7 +849,10 @@ func (m *Manager) syncResolved(domainIPs map[string][]string) error {
 // warnResolvedHostAddrs warns, once per address, when an allowlisted name
 // resolves to an address of the host itself. The input chain opens only
 // literal allowed_domains entries on the host, so such a name stays closed.
-func (m *Manager) warnResolvedHostAddrs(domainIPs map[string][]string) {
+// show adds the warnings to those SetupForContainer reports (see
+// ResolvedHostWarnings): the package logger is a session log file or
+// discarded, so a caller that shows nothing hides the warning.
+func (m *Manager) warnResolvedHostAddrs(domainIPs map[string][]string, show bool) {
 	if config.BoolVal(m.config.AllowHostAccess) {
 		return
 	}
@@ -856,10 +866,22 @@ func (m *Manager) warnResolvedHostAddrs(domainIPs map[string][]string) {
 				m.hostAddrWarned = make(map[string]bool)
 			}
 			m.hostAddrWarned[ip] = true
-			m.logger.Errorf("Warning: allowed_domains name %s resolves to %s, an address of this host, which stays closed; "+
+			w := fmt.Sprintf("Warning: allowed_domains name %s resolves to %s, an address of this host, which stays closed; "+
 				"list the address itself with ports (e.g. %s:443), or set network.allow_host_access", domain, ip, ip)
+			m.logger.Errorf("%s", w)
+			if show {
+				m.resolvedHostWarnings = append(m.resolvedHostWarnings, w)
+			}
 		}
 	}
+}
+
+// ResolvedHostWarnings returns the warnings the initial allowlist resolution
+// produced during SetupForContainer, for the caller to show. It is empty
+// before setup, with allow_host_access on, and for warnings a later refresh
+// finds: those reach only the logger.
+func (m *Manager) ResolvedHostWarnings() []string {
+	return m.resolvedHostWarnings
 }
 
 // nftSetAllower exposes the nft manager's set writer. Falls back to a no-op when
@@ -1003,7 +1025,7 @@ func (m *Manager) refreshAllowedIPs() (uint32, error) {
 		return 0, fmt.Errorf("failed to resolve any domains")
 	}
 
-	if err := m.syncResolved(newIPs); err != nil {
+	if err := m.syncResolved(newIPs, false); err != nil {
 		return 0, err
 	}
 

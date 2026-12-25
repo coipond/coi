@@ -364,7 +364,7 @@ func TestAddUserHost_MarksBlock(t *testing.T) {
 	SetSudoAllowed(false)
 	t.Cleanup(func() { SetSudoAllowed(prev) })
 	entry := config.HostEntry{IP: "8.8.8.8", Hostnames: []string{"dns.test"}}
-	if err := AddUserHost("c1", config.NetworkModeOpen, false, entry, nil); err != nil {
+	if err := AddUserHost("c1", config.NetworkModeOpen, false, false, entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	if dirty, err := defaultCacheManager().HasHostsDirty("c1"); err != nil || !dirty {
@@ -413,5 +413,130 @@ func TestUserHostsMayBePresent(t *testing.T) {
 	}
 	if may, err := UserHostsMayBePresent("c-dirty"); err != nil || !may {
 		t.Errorf("dirty must say the block may be present (may=%v err=%v)", may, err)
+	}
+}
+
+// containerHostAccessOpen reads the host's openness from the container's
+// input chain: a reject closes it, no rules (allow_host_access at setup, or a
+// container predating the chain) opens it, and an unreadable chain is no
+// answer at all.
+func TestContainerHostAccessOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		input      string
+		fail       nftFakeFailures
+		wantOpen   bool
+		wantAnswer bool
+	}{
+		{"reject closes", staleInputListing, nftFakeFailures{}, false, true},
+		{"accepts only opens", openInputListing, nftFakeFailures{}, true, true},
+		{"no chain opens", "", nftFakeFailures{}, true, true},
+		{"unreadable is no answer", "", nftFakeFailures{list: true}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.fail == (nftFakeFailures{}) {
+				fakeNftSudo(t, "", tc.input)
+			} else {
+				fakeNftSudoFailing(t, tc.fail)
+			}
+			open, ok := containerHostAccessOpen("10.0.0.2")
+			if open != tc.wantOpen || ok != tc.wantAnswer {
+				t.Errorf("open=%v ok=%v, want open=%v ok=%v", open, ok, tc.wantOpen, tc.wantAnswer)
+			}
+		})
+	}
+}
+
+// `coi hosts add` judges a closed host address by the container's rules, not
+// the caller's config: the rules say whether the warning is true.
+func TestAddUserHost_ClosedHostWarning(t *testing.T) {
+	c := "coi-uh-closed"
+	fakeRecordEnv(t)
+	stubHostAddrs(t, "203.0.113.9")
+	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete(c) })
+	entry := config.HostEntry{IP: "203.0.113.9", Hostnames: []string{"h"}}
+	const closed = "names an address of this host and opens no port on it"
+
+	fakeNftSudo(t, "", staleInputListing)
+	warnings := captureNetWarnings(t)
+	if err := AddUserHost(c, config.NetworkModeAllowlist, false, false, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); !strings.Contains(w, closed) {
+		t.Errorf("a closed host address must be warned about:\n%s", w)
+	}
+
+	// The container was launched with allow_host_access (no reject in its
+	// chain): the warning would be false, even with a caller config that
+	// still says off.
+	fakeNftSudo(t, "", openInputListing)
+	warnings = captureNetWarnings(t)
+	if err := AddUserHost(c, config.NetworkModeAllowlist, false, false, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); strings.Contains(w, closed) {
+		t.Errorf("the container's rules open the host, the warning is false:\n%s", w)
+	}
+
+	// The reverse: a caller config that says on must not hide the true
+	// warning of a container whose rules keep the host closed.
+	fakeNftSudo(t, "", staleInputListing)
+	warnings = captureNetWarnings(t)
+	if err := AddUserHost(c, config.NetworkModeAllowlist, false, true, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); !strings.Contains(w, closed) {
+		t.Errorf("a stale allow_host_access must not hide a true warning:\n%s", w)
+	}
+
+	// The chain cannot be read (broken nft): the caller's config decides.
+	fakeNftSudoFailing(t, nftFakeFailures{list: true})
+	warnings = captureNetWarnings(t)
+	if err := AddUserHost(c, config.NetworkModeAllowlist, false, false, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); !strings.Contains(w, closed) {
+		t.Errorf("with no answer from the rules the caller's off must warn:\n%s", w)
+	}
+	fakeNftSudoFailing(t, nftFakeFailures{list: true})
+	warnings = captureNetWarnings(t)
+	if err := AddUserHost(c, config.NetworkModeAllowlist, false, true, entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); strings.Contains(w, closed) {
+		t.Errorf("with no answer from the rules the caller's on must not warn:\n%s", w)
+	}
+}
+
+// Setup hands its own allow_host_access to the entry firewall: with it on the
+// closed-entry warning is false and must not reach the session log.
+func TestApplyUserHosts_HostAccessWarning(t *testing.T) {
+	c := "coi-uh-access"
+	fakeRecordEnv(t)
+	stubHostAddrs(t, "203.0.113.9")
+	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete(c) })
+	fakeNftSudo(t, "", "")
+	hosts := []config.HostEntry{{IP: "203.0.113.9", Hostnames: []string{"h"}}}
+	const closed = "names an address of this host and opens no port on it"
+
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted, Hosts: hosts}, logger.NewDiscard())
+	warnings := captureNetWarnings(t)
+	if err := m.applyUserHosts(c); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); !strings.Contains(w, closed) {
+		t.Errorf("a closed host address must be warned about:\n%s", w)
+	}
+
+	on := true
+	m = NewManager(&config.NetworkConfig{Mode: config.NetworkModeRestricted, AllowHostAccess: &on, Hosts: hosts}, logger.NewDiscard())
+	warnings = captureNetWarnings(t)
+	if err := m.applyUserHosts(c); err != nil {
+		t.Fatal(err)
+	}
+	if w := warnings(); strings.Contains(w, closed) {
+		t.Errorf("allow_host_access opens the host, the warning is false:\n%s", w)
 	}
 }
