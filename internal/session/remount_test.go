@@ -59,6 +59,28 @@ func TestRemountMovedWorkspace(t *testing.T) {
 		}
 	})
 
+	t.Run("symlinked spelling of the source is a no-op", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(ws, link); err != nil {
+			t.Fatal(err)
+		}
+		f := &fakeRemounter{source: link}
+		if _, moved, err := RemountMovedWorkspace(f, ws, false, nil, true, nil); err != nil || moved {
+			t.Fatalf("a symlinked spelling of the mounted source must not remount: moved=%v err=%v", moved, err)
+		}
+	})
+
+	t.Run("temporarily missing source equal to the workspace is a no-op", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "gone")
+		f := &fakeRemounter{source: missing}
+		if _, moved, err := RemountMovedWorkspace(f, missing, false, nil, true, nil); err != nil || moved {
+			t.Fatalf("a workspace path that is temporarily gone must not remount: moved=%v err=%v", moved, err)
+		}
+		if len(f.ops) != 0 {
+			t.Errorf("no device ops expected, got %v", f.ops)
+		}
+	})
+
 	t.Run("unknown source is a no-op (fail open)", func(t *testing.T) {
 		f := &fakeRemounter{source: ""}
 		if _, moved, err := RemountMovedWorkspace(f, ws, false, nil, true, nil); err != nil || moved {
@@ -155,30 +177,6 @@ func TestIdentity(t *testing.T) {
 	}
 }
 
-// TestSameDir pins the symlink-aware comparison: an aliased path
-// to the same directory is NOT a move (a spurious remount would churn devices
-// on every launch), while genuinely different directories are.
-func TestSameDir(t *testing.T) {
-	realDir := t.TempDir()
-	link := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(realDir, link); err != nil {
-		t.Fatal(err)
-	}
-	if !SameDir(realDir, link) {
-		t.Error("a symlink alias of the same directory must not count as moved")
-	}
-	if !SameDir(realDir, realDir+string(filepath.Separator)) {
-		t.Error("trailing separator must not count as moved")
-	}
-	if SameDir(realDir, t.TempDir()) {
-		t.Error("different directories must count as moved")
-	}
-	// Nonexistent paths fall back to a lexical comparison rather than erroring.
-	if !SameDir("/no/such/a", "/no/such/a") {
-		t.Error("identical nonexistent paths should compare equal lexically")
-	}
-}
-
 // TestNamedIdentityKeysPorts pins that port allocation follows the SAME
 // identity as container naming: a refactor that ignored sessionName in
 // AllocateHostPort while honoring it in ContainerName would give a moved
@@ -211,4 +209,39 @@ func TestPhaseReconcileExisting_RunningOtherWorkspace(t *testing.T) {
 		!strings.Contains(err.Error(), "coi container stop c1") {
 		t.Errorf("want a refusal naming the other workspace and coi container stop, got %v", err)
 	}
+}
+
+// A running container whose workspace device names the current workspace
+// through a symlink, or whose workspace path is temporarily missing, holds
+// the same workspace: the launch must attach, not refuse.
+func TestPhaseReconcileExisting_RunningSameWorkspaceAttaches(t *testing.T) {
+	fakeLimitsIncus(t, "c1", "config: {}\ndevices: {}\n")
+	newState := func(source, workspace string) *setupState {
+		return &setupState{
+			opts: SetupOptions{
+				Persistent:    true,
+				WorkspacePath: workspace,
+				Logger:        func(string) {},
+			},
+			result: &SetupResult{Manager: runningSourceFake{source: source}, ContainerName: "c1"},
+		}
+	}
+
+	t.Run("symlinked spelling of the workspace", func(t *testing.T) {
+		ws := t.TempDir()
+		link := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(ws, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newState(link, ws).phaseReconcileExisting(context.Background()); err != nil {
+			t.Errorf("a symlinked spelling of the mounted workspace must attach, got %v", err)
+		}
+	})
+
+	t.Run("workspace path temporarily missing", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "gone")
+		if _, err := newState(missing, missing).phaseReconcileExisting(context.Background()); err != nil {
+			t.Errorf("a workspace path equal to the mounted source must attach even when missing, got %v", err)
+		}
+	})
 }

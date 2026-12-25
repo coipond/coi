@@ -506,7 +506,7 @@ func TestCleanup_ShutdownWaitsOutStopHookRunning(t *testing.T) {
 			probe:      "stopping",
 			wantLog:    "Container kept (stopped)",
 			wantAbsent: []string{"Container kept running", "delete coi-stop-hook-persistent", "stop coi-stop-hook-persistent"},
-			reads:      7,
+			reads:      8,
 		},
 		{
 			name:       "keep_on_failed_save",
@@ -515,7 +515,7 @@ func TestCleanup_ShutdownWaitsOutStopHookRunning(t *testing.T) {
 			probe:      "stopping",
 			wantLog:    "Container kept (stopped) - session data could NOT be saved",
 			wantAbsent: []string{"Container kept running", "delete coi-stop-hook-keep-on-failed-save"},
-			reads:      7,
+			reads:      8,
 		},
 		{
 			name:       "stopping_and_error_tail",
@@ -601,9 +601,9 @@ func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 			if !strings.Contains(logs, "Container kept (stopped)") {
 				t.Errorf("want the kept (stopped) message; log:\n%s", logs)
 			}
-			if got := statusReads(t, logPath); got != 6 {
+			if got := statusReads(t, logPath); got != 7 {
 				b, _ := os.ReadFile(logPath)
-				t.Errorf("status reads = %d, want 6\ncalls:\n%s", got, b)
+				t.Errorf("status reads = %d, want 7 (the kept-report's gone re-check reads once more)\ncalls:\n%s", got, b)
 			}
 		})
 	}
@@ -623,8 +623,8 @@ func TestCleanup_NotRunningWaitsForConfirmedStop(t *testing.T) {
 		if !strings.Contains(logs, "Container kept (stopped)") {
 			t.Errorf("want the kept (stopped) message; log:\n%s", logs)
 		}
-		if got := statusReads(t, logPath); got != 3 {
-			t.Errorf("status reads = %d, want 3: the stop must be confirmed even without a RUNNING tail", got)
+		if got := statusReads(t, logPath); got != 4 {
+			t.Errorf("status reads = %d, want 4 (the kept-report's gone re-check reads once more): the stop must be confirmed even without a RUNNING tail", got)
 		}
 	})
 }

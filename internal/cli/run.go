@@ -548,15 +548,7 @@ func applyContainerAlias(effectiveAlias, containerName, absWorkspace string) err
 // config.Load() already loads <CWD>/.coi/config.toml, so skipping the overlay
 // when they match avoids doubling entries like AdditionalProtectedPaths.
 func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("failed to get working directory: %w", err)
-	}
-	absCWD, err := filepath.Abs(cwd)
-	if err != nil {
-		return fmt.Errorf("failed to resolve working directory: %w", err)
-	}
-	if config.SameDir(absWorkspace, absCWD) {
+	if sameDirAsCwd(absWorkspace) {
 		return nil
 	}
 	if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
