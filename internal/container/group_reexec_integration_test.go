@@ -3,6 +3,7 @@
 package container
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"os/user"
@@ -96,11 +97,38 @@ func TestMaybeReexecUnderIncusGroup_RealSudoGuardStops(t *testing.T) {
 	}
 }
 
+// The entry point exits with the re-executed coi's non-zero code and does
+// not continue the command: the re-exec already ran it.
+func TestMaybeReexecUnderIncusGroup_RealSudoExitCode(t *testing.T) {
+	cmd, _ := inactiveGroupCmd(t, "COI_T_EXIT_HELPER=1", "^TestReexecExitHelperProcess$")
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 5 {
+		t.Fatalf("entry point exit: got %v, want exit code 5\n%s", err, out)
+	}
+}
+
 // runWithInactiveGroup runs TestReexecHelperProcess with extraEnv and returns
-// its report. A private mount namespace provides the state the entry point
-// looks for: the user is in incus-admin in /etc/group, but the process does
-// not hold the group.
+// its report.
 func runWithInactiveGroup(t *testing.T, extraEnv string) string {
+	t.Helper()
+	cmd, report := inactiveGroupCmd(t, extraEnv, "^TestReexecHelperProcess$")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatalf("helper never reported: %v", err)
+	}
+	return string(data)
+}
+
+// inactiveGroupCmd builds the test binary running testRegex with extraEnv
+// inside a private mount namespace that provides the state the entry point
+// looks for: the user is in incus-admin in /etc/group, but the process does
+// not hold the group. The second result is the report path the helper
+// receives as COI_T_REPORT.
+func inactiveGroupCmd(t *testing.T, extraEnv, testRegex string) (*exec.Cmd, string) {
 	t.Helper()
 	if os.Getenv(callerenv.ReexecGuard) != "" {
 		t.Skip("already re-executed: the guard stops the entry point")
@@ -142,21 +170,15 @@ func runWithInactiveGroup(t *testing.T, extraEnv string) string {
 		"setpriv", "--reuid", cur.Uid, "--regid", cur.Gid, "--clear-groups",
 		"env", "PATH="+tmp+":"+os.Getenv("PATH"), "TMPDIR="+tmp,
 		"COI_T_REPORT="+report, extraEnv,
-		exe, "-test.run=^TestReexecHelperProcess$", "-test.v")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("helper failed: %v\n%s", err, out)
-	}
-	data, err := os.ReadFile(report)
-	if err != nil {
-		t.Fatalf("helper never reported: %v", err)
-	}
-	return string(data)
+		exe, "-test.run="+testRegex, "-test.v")
+	return cmd, report
 }
 
 // TestReexecHelperProcess is the child of the RealSudo tests. It calls the
-// entry point, which replaces a process without the guard and returns in one
-// with it, then reports the environment callerenv's init has restored and the
-// command line of its parent (sudo in a re-executed process).
+// entry point, which waits and exits in a process without the guard and
+// returns in one with it, then reports the environment callerenv's init has
+// restored and the command line of its parent (sudo in a re-executed
+// process).
 func TestReexecHelperProcess(t *testing.T) {
 	if os.Getenv(callerenv.ReexecGuard) == "" && os.Getenv("COI_T_REPORT") == "" {
 		t.Skip("re-exec helper — runs only as the child of the RealSudo tests")
@@ -178,4 +200,18 @@ func TestReexecHelperProcess(t *testing.T) {
 	if err := os.WriteFile(report, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestReexecExitHelperProcess is the child of
+// TestMaybeReexecUnderIncusGroup_RealSudoExitCode. The re-executed half
+// exits 5; the half that ran the re-exec must carry that code out.
+func TestReexecExitHelperProcess(t *testing.T) {
+	if os.Getenv("COI_T_EXIT_HELPER") == "" {
+		t.Skip("re-exec exit-code helper — runs only when started by the ExitCode test")
+	}
+	MaybeReexecUnderIncusGroup()
+	if os.Getenv(callerenv.ReexecGuard) == "" {
+		t.Fatal("the entry point did not re-execute")
+	}
+	os.Exit(5)
 }

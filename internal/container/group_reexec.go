@@ -27,13 +27,34 @@ var (
 	}
 	// reexecExec runs argv to completion and returns the error from waiting
 	// for it: nil when it exited 0, *exec.ExitError when it ran and failed,
-	// any other error when it could not be started at all. Overridable in
-	// tests.
+	// any other error when it could not be started at all. While it waits
+	// it forwards the signals aimed at this process to argv's process.
+	// Overridable in tests.
 	reexecExec = func(path string, argv []string, env []string) error {
 		cmd := exec.Command(path, argv[1:]...)
 		cmd.Env = env
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return cmd.Run()
+		// These signals reached sudo directly while this process was
+		// sudo; as a waiter it must pass them on. Catch them, never
+		// ignore them: an ignored disposition survives execve, sudo
+		// keeps it, and the re-executed coi would shrug off Ctrl+C and
+		// kill for its whole session.
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+		defer signal.Stop(sigs)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- cmd.Wait() }()
+		for {
+			select {
+			case sig := <-sigs:
+				_ = cmd.Process.Signal(sig)
+			case err := <-waited:
+				return err
+			}
+		}
 	}
 )
 
@@ -152,15 +173,10 @@ func reexecUnderIncusGroup(sudoPath, username, exe string, environ, args []strin
 		return 0, false
 	}
 	argv := buildReexecArgv(sudoPath, username, exe, envFile, args)
-	// The terminal sends SIGINT to the whole foreground process group, and
-	// sudo may fail before the re-executed coi unlinks the file: this
-	// process must survive the wait to remove it.
-	signal.Ignore(syscall.SIGINT, syscall.SIGTERM)
 	err = reexecExec(sudoPath, argv, environ)
-	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
 	// The re-executed coi unlinks the file when it starts; when sudo fails
-	// first — a policy denial after the probe, a vanished exe — nothing
-	// else removes it.
+	// first — a policy denial after the probe, a vanished exe, a signal
+	// that ended the wait — nothing else removes it.
 	os.Remove(envFile)
 	var ee *exec.ExitError
 	switch {

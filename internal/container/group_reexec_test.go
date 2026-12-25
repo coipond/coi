@@ -352,7 +352,6 @@ func TestReexecUnderIncusGroup_SudoOutcomes(t *testing.T) {
 	}{
 		{"success", "exit 0", 0, true},
 		{"killed by a signal", "kill -KILL $$", 137, true},
-		{"interrupted during the wait", "kill -INT $PPID\nexit 7", 7, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -367,6 +366,121 @@ func TestReexecUnderIncusGroup_SudoOutcomes(t *testing.T) {
 			}
 			assertNoReexecEnvFile(t, tmp)
 		})
+	}
+}
+
+// A signal aimed at the waiting parent must reach sudo: the parent forwards
+// it and survives to remove the env file, reporting sudo's exit code. The
+// fake sudo signals the parent and then waits to be forwarded the same
+// signal back (`wait` lets the trap run at once); without forwarding it runs
+// to the sleep's end and exits 0.
+func TestReexecUnderIncusGroup_SignalsToParent(t *testing.T) {
+	for _, sig := range []string{"INT", "TERM", "HUP", "QUIT"} {
+		t.Run("SIG"+sig, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			fakeSudo := fakeSudoScript(t, "trap 'exit 9' "+sig+"\nkill -"+sig+
+				" $PPID\nsleep 3 &\nwait\nexit 0")
+
+			code, ran := reexecUnderIncusGroup(fakeSudo, "me", "/opt/coi", []string{"A=1"}, nil)
+
+			if !ran || code != 9 {
+				t.Errorf("got code %d ran %v, want 9 true (the forwarded signal ended sudo)", code, ran)
+			}
+			assertNoReexecEnvFile(t, tmp)
+		})
+	}
+}
+
+// The child must start with default dispositions for the signals the waiter
+// catches: an ignored disposition survives execve, sudo keeps it, and the
+// re-executed coi would shrug off Ctrl+C and kill for its whole session.
+func TestReexecExec_ChildSignalDisposition(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "sigign")
+	fakeSudo := fakeSudoScript(t, "grep SigIgn /proc/self/status > "+report)
+
+	err := reexecExec(fakeSudo, []string{fakeSudo}, []string{"PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		t.Fatalf("no SigIgn line: %q", data)
+	}
+	mask, err := strconv.ParseUint(fields[1], 16, 64)
+	if err != nil {
+		t.Fatalf("bad SigIgn: %q", data)
+	}
+	// SIGHUP, SIGINT, SIGQUIT (bits 0-2) and SIGTERM (bit 14).
+	const caught = 1<<0 | 1<<1 | 1<<2 | 1<<14
+	if mask&caught != 0 {
+		t.Errorf("the child inherited ignored signals (SigIgn=%s): the waiter must catch, not ignore", fields[1])
+	}
+}
+
+// The child runs on this process's own stdin, stdout and stderr and with
+// the given environment: the re-executed coi must see the user's terminal
+// and environment, as when this process was sudo.
+func TestReexecExec_ChildStdioAndEnv(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in")
+	out := filepath.Join(dir, "out")
+	errFile := filepath.Join(dir, "err")
+	if err := os.WriteFile(in, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{out, errFile} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fin, err := os.Open(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fout, err := os.OpenFile(out, os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ferr, err := os.OpenFile(errFile, os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origIn, origOut, origErr := os.Stdin, os.Stdout, os.Stderr
+	os.Stdin, os.Stdout, os.Stderr = fin, fout, ferr
+	defer func() {
+		os.Stdin, os.Stdout, os.Stderr = origIn, origOut, origErr
+		fin.Close()
+		fout.Close()
+		ferr.Close()
+	}()
+
+	fakeSudo := fakeSudoScript(t, "read -r line\n"+
+		"printf 'out:%s\\n' \"$line\"\n"+
+		"printf 'err:%s\\n' \"$line\" >&2\n"+
+		"printf 'env:%s\\n' \"$COI_T_MARK\"")
+	err = reexecExec(fakeSudo, []string{fakeSudo}, []string{"PATH=/usr/bin:/bin", "COI_T_MARK=xyz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotOut, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOut) != "out:hello\nenv:xyz\n" {
+		t.Errorf("stdout/env: got %q, want the stdin line and the env value echoed back", gotOut)
+	}
+	gotErr, err := os.ReadFile(errFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotErr) != "err:hello\n" {
+		t.Errorf("stderr: got %q, want the stdin line echoed back", gotErr)
 	}
 }
 
