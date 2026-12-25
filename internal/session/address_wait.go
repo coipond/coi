@@ -112,11 +112,11 @@ func EnsureContainerAddress(ctx context.Context, name string, opts AddressWaitOp
 			fmt.Sprintf("container %s got no IPv4 address from DHCP after a lease renewal", name))
 	}
 
-	logf(fmt.Sprintf("Container %s still has no IPv4 address: restarting it once", name))
-	release, err := lockForAddressRestart(ctx, name)
+	release, err := lockForAddressRestart(ctx, name, logf)
 	if err != nil {
 		return err
 	}
+	logf(fmt.Sprintf("Container %s still has no IPv4 address: restarting it once", name))
 	restartErr := container.RestartContainer(name)
 	// The restart is not bound to ctx (Incus has no cancellable restart): a
 	// Ctrl+C during it lands here, on a container that may have come up with
@@ -213,8 +213,10 @@ func renewGuestLease(ctx context.Context, name string, waited time.Duration, log
 // its slot. TryLockForDelete takes the launch lock only for slot names, which
 // is exactly the set the sweep and the launch allocator can touch. A busy
 // lock means another coi operation owns the container: wait for it up to
-// addressLockWait, then give up on the restart.
-func lockForAddressRestart(ctx context.Context, name string) (func(), error) {
+// addressLockWait, then give up on the restart — with the failure cause
+// logged, because the container keeps running without an address and exit 7
+// alone would not say why.
+func lockForAddressRestart(ctx context.Context, name string, logf func(string)) (func(), error) {
 	deadline := time.Now().Add(addressLockWait)
 	for {
 		release, err := TryLockForDelete(name)
@@ -225,6 +227,7 @@ func lockForAddressRestart(ctx context.Context, name string) (func(), error) {
 			return nil, err
 		}
 		if !time.Now().Add(addressLockPoll).Before(deadline) {
+			logAddressFailure(ctx, name, logf)
 			return nil, container.SentinelError(container.ErrNoIPv4Address,
 				fmt.Sprintf("container %s got no IPv4 address and cannot be restarted while %v", name, err))
 		}

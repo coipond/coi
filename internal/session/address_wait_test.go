@@ -40,6 +40,14 @@ func fastAddressTimings(t *testing.T) {
 // renew/restart marker is appended to the returned log.
 func addressFakeIncus(t *testing.T, name, fix string) string {
 	t.Helper()
+	return addressFakeIncusVeth(t, name, fix, "veth"+name)
+}
+
+// addressFakeIncusVeth is addressFakeIncus with a chosen host veth name -
+// "lo" exists on the host, which is what makes the nft boot-block path run
+// for real in a test.
+func addressFakeIncusVeth(t *testing.T, name, fix, veth string) string {
+	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "incus.log")
 	statePath := filepath.Join(dir, "state")
@@ -54,9 +62,9 @@ case "$*" in
   *"query /1.0/instances/%[2]s?"*)
     if [ "%[4]s" = fail ]; then exit 1; fi
     if [ -f %[3]q ]; then
-      echo '{"name":"%[2]s","expanded_devices":{"eth0":{"type":"nic","network":"incusbr0"}},"state":{"network":{"eth0":{"host_name":"veth%[2]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}'
+      echo '{"name":"%[2]s","expanded_devices":{"eth0":{"type":"nic","network":"incusbr0"}},"state":{"network":{"eth0":{"host_name":"%[5]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}'
     else
-      echo '{"name":"%[2]s","expanded_devices":{"eth0":{"type":"nic","network":"incusbr0"}},"state":{"network":{"eth0":{"host_name":"veth%[2]s","addresses":[]}}}}'
+      echo '{"name":"%[2]s","expanded_devices":{"eth0":{"type":"nic","network":"incusbr0"}},"state":{"network":{"eth0":{"host_name":"%[5]s","addresses":[]}}}}'
     fi ;;
   *"exec %[2]s -- networkctl reconfigure"*)
     echo renew >> %[1]q
@@ -74,12 +82,18 @@ case "$*" in
   *"exec %[2]s -- bash"*) exit 0 ;;
 esac
 exit 0
-`, logPath, name, statePath, fix)
+`, logPath, name, statePath, fix, veth)
 	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sudo := "#!/bin/sh\necho \"sudo $*\" >> " + logPath + "\nexit 0\n"
+	// sudo logs its call; an iptables -C answers "rule missing" so the
+	// FORWARD rule insertion the slow path performs is visible in the log.
+	sudo := "#!/bin/sh\necho \"sudo $*\" >> " + logPath +
+		"\ncase \"$*\" in *\"iptables -C\"*) exit 1 ;; esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(sudo), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	iptables := "#!/bin/sh\necho 'iptables v1.8.10 (nf_tables)'\n"
@@ -193,6 +207,15 @@ func TestEnsureContainerAddress_RenewalFixes(t *testing.T) {
 	}
 	if strings.Contains(log, "restart") {
 		t.Errorf("no restart expected:\n%s", log)
+	}
+	// The slow path must ensure FORWARD rules for the container's bridge:
+	// without them the bridge itself blocks the DHCP exchange being waited
+	// on. The fake sudo answers iptables -C with "missing", so the insert
+	// lands in the log.
+	for _, want := range []string{"iptables -I FORWARD -i incusbr0", "iptables -I FORWARD -o incusbr0"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %q in log:\n%s", want, log)
+		}
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "asking eth0 for a new DHCP lease") {
 		t.Errorf("no renewal log line: %v", lines)
@@ -367,8 +390,10 @@ func TestEnsureContainerAddress_BusyLockGivesUpRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
+	var lines []string
 	err = EnsureContainerAddress(context.Background(), "coi-aaaa000c-1", AddressWaitOptions{
 		Network: restrictedNet(), MayRestart: true, Isolate: func() error { return nil },
+		Logger: func(m string) { lines = append(lines, m) },
 	})
 	if !errors.Is(err, container.ErrNoIPv4Address) {
 		t.Fatalf("err = %v, want the no-address sentinel", err)
@@ -378,6 +403,18 @@ func TestEnsureContainerAddress_BusyLockGivesUpRestart(t *testing.T) {
 	}
 	if log := addressLog(t, logPath); strings.Contains(log, "restart") {
 		t.Errorf("no restart under a busy lock:\n%s", log)
+	}
+	// The container keeps running without an address: the exit code alone
+	// would not say why, so the cause must be in the log - and no restart
+	// may be announced before the lock is actually held.
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"eth0 state:", "leases:"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no %q in log lines:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "restarting it once") {
+		t.Errorf("a restart was announced although the lock stayed busy:\n%s", joined)
 	}
 }
 
@@ -571,5 +608,62 @@ func TestPhaseWaitAddress_OptionsAndError(t *testing.T) {
 	err := (&Pipeline{}).Run(context.Background(), phase("wait-address", st.phaseWaitAddress))
 	if !errors.Is(err, container.ErrNoIPv4Address) {
 		t.Errorf("sentinel lost through the pipeline: %v", err)
+	}
+}
+
+// addressRequired decides whether a launch waits for an address at all:
+// every non-open mode keys its rules by it, open mode needs it only under
+// block_metadata_endpoint, and an unset mode counts as open.
+func TestAddressRequired(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name string
+		cfg  *config.NetworkConfig
+		want bool
+	}{
+		{"nil config", nil, false},
+		{"unset mode", &config.NetworkConfig{}, false},
+		{"unset mode metadata block", &config.NetworkConfig{BlockMetadataEndpoint: &on}, true},
+		{"open", &config.NetworkConfig{Mode: config.NetworkModeOpen}, false},
+		{"open metadata block", &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}, true},
+		{"open no metadata block", &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &off}, false},
+		{"restricted", &config.NetworkConfig{Mode: config.NetworkModeRestricted}, true},
+		{"restricted no metadata block", &config.NetworkConfig{Mode: config.NetworkModeRestricted, BlockMetadataEndpoint: &off}, true},
+		{"allowlist", &config.NetworkConfig{Mode: config.NetworkModeAllowlist}, true},
+		{"learn", &config.NetworkConfig{Mode: config.NetworkModeLearn}, false},
+		{"learn metadata block", &config.NetworkConfig{Mode: config.NetworkModeLearn, BlockMetadataEndpoint: &on}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := addressRequired(tc.cfg); got != tc.want {
+				t.Errorf("addressRequired = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The shell launch phase must hand the wait a real Isolate: after the one
+// restart the container sits on a new veth and the boot block has to be back
+// on it before the second wait window. A no-op Isolate would leave the
+// restarted container running unfiltered. The fake answers the veth lookup
+// with "lo", which exists on the host, so the nft boot-block path runs.
+func TestPhaseWaitAddress_IsolateRebindsBootBlock(t *testing.T) {
+	fastAddressTimings(t)
+	useTempLaunchLocks(t)
+	logPath := addressFakeIncusVeth(t, "coi-aaaa0011-1", "restart", "lo")
+	st := &setupState{
+		opts: SetupOptions{
+			Logger:  func(string) {},
+			Network: NetworkOptions{Config: restrictedNet()},
+		},
+		result:           &SetupResult{ContainerName: "coi-aaaa0011-1", Manager: container.NewManager("coi-aaaa0011-1")},
+		containerStarted: true,
+	}
+	if _, err := st.phaseWaitAddress(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	log := addressLog(t, logPath)
+	ri, bi := strings.Index(log, "\nrestart\n"), strings.Index(log, "coi-boot-coi-aaaa0011-1")
+	if ri < 0 || bi < 0 || ri > bi {
+		t.Errorf("the boot block must be applied after the restart:\n%s", log)
 	}
 }

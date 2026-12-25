@@ -38,6 +38,7 @@ def _coi(coi_binary, env, *args):
         capture_output=True,
         text=True,
         timeout=240,
+        env=env,
     )
 
 
@@ -70,9 +71,9 @@ def test_start_no_ipv4_address(coi_binary, workspace_dir, cleanup_containers):
     )
     assert created.returncode == 0, f"could not create the no-DHCP network: {created.stderr}"
     try:
-        moved = _incus(
-            "config", "device", "override", container_name, "eth0", f"network={NODHCP_NET}"
-        )
+        # coi's launch already overrode eth0 (the anti-spoofing keys), so the
+        # network move is a plain set on the existing device.
+        moved = _incus("config", "device", "set", container_name, "eth0", f"network={NODHCP_NET}")
         assert moved.returncode == 0, f"could not move eth0: {moved.stderr}"
 
         started = _coi(coi_binary, env, "start", container_name)

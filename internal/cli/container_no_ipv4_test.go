@@ -2,13 +2,18 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -151,4 +156,146 @@ func TestSetupContainerPhase_NoIPv4Exits7(t *testing.T) {
 	if got := ExitCodeFor(err); got != 7 {
 		t.Fatalf("setup-container with no address = %v, exit code %d, want 7", err, got)
 	}
+}
+
+// fakeBootSudo puts a logging sudo and a no-op nft and iptables on PATH, so
+// the boot block the wait's Isolate applies is visible in a log instead of
+// the host's firewall. Returns the log path.
+func fakeBootSudo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	sudoLog := filepath.Join(dir, "sudo.log")
+	if err := os.WriteFile(sudoLog, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scripts := map[string]string{
+		"sudo":     "#!/bin/sh\necho \"$*\" >> " + sudoLog + "\nexit 0\n",
+		"nft":      "#!/bin/sh\nexit 0\n",
+		"iptables": "#!/bin/sh\necho 'iptables v1.8.10 (nf_tables)'\n",
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Earlier tests may have left the global sudo gate off; the boot block
+	// needs it on. Restore what we found.
+	prev := network.SudoEnabled()
+	network.SetSudoAllowed(true)
+	t.Cleanup(func() { network.SetSudoAllowed(prev) })
+	return sudoLog
+}
+
+// The shell path must hand the wait a real Isolate: after the one restart the
+// container sits on a new veth and the boot block has to be back on it before
+// the second wait window. A nil or no-op Isolate would leave the restarted
+// container running unfiltered.
+func TestIsolateStartedContainer_WaitGetsBootBlock(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-br-10", "incusbr0")
+	// The boot block needs the global sudo gate on; an earlier test may
+	// have left it off. Restore what we found.
+	prev := network.SudoEnabled()
+	network.SetSudoAllowed(true)
+	t.Cleanup(func() { network.SetSudoAllowed(prev) })
+	var got session.AddressWaitOptions
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(_ context.Context, _ string, o session.AddressWaitOptions) error {
+		got = o
+		return fmt.Errorf("container x got no IPv4 address from DHCP after a lease renewal and one restart: %w",
+			container.ErrNoIPv4Address)
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	err := restrictedApp().isolateStartedContainer(cmd, "coi-br-10", true)
+	if got := ExitCodeFor(err); got != 7 {
+		t.Fatalf("no-address start = %v, exit code %d, want 7", err, got)
+	}
+	if got.Isolate == nil {
+		t.Fatal("the shell path passed Isolate: nil: a restarted container would run with no boot block")
+	}
+	// The pre-wait boot block and the failure cleanup already ran; what
+	// follows must come from the wait's callback alone.
+	if err := os.Truncate(sudoLog, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.Isolate(); err != nil {
+		t.Fatalf("the wait's Isolate failed: %v", err)
+	}
+	data, _ := os.ReadFile(sudoLog)
+	if !strings.Contains(string(data), "coi-boot-coi-br-10") {
+		t.Errorf("the wait's Isolate applied no boot block; sudo calls:\n%s", data)
+	}
+}
+
+// The run path must hand the wait the same real Isolate.
+func TestConfigureContainerRunPhase_WaitGetsBootBlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	// The boot block needs the container's host veth; answer the volatile
+	// lookup with "lo", which exists on the host.
+	cases := `  *"config get run-boot volatile.eth0.host_name"*) echo lo ;;
+`
+	fakeIncusCases(t, "run-boot", "config: {}\ndevices: {}\n", "RUNNING", cases)
+	sudoLog := fakeBootSudo(t)
+	var opts session.AddressWaitOptions
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(_ context.Context, _ string, o session.AddressWaitOptions) error {
+		opts = o
+		return fmt.Errorf("container x got no IPv4 address from DHCP after a lease renewal and one restart: %w",
+			container.ErrNoIPv4Address)
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: t.TempDir(), containerName: "run-boot", mgr: container.NewManager("run-boot")}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.configureContainerRunPhase(s).Run(context.Background()) })
+	if got := ExitCodeFor(err); got != 7 {
+		t.Fatalf("configure-container with no address = %v, exit code %d, want 7", err, got)
+	}
+	if opts.Isolate == nil {
+		t.Fatal("the run path passed Isolate: nil: a restarted container would run with no boot block")
+	}
+	if err := os.Truncate(sudoLog, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := opts.Isolate(); err != nil {
+		t.Fatalf("the wait's Isolate failed: %v", err)
+	}
+	data, _ := os.ReadFile(sudoLog)
+	if !strings.Contains(string(data), "coi-boot-run-boot") {
+		t.Errorf("the wait's Isolate applied no boot block; sudo calls:\n%s", data)
+	}
+}
+
+// A failed isolation stops the container it could not protect; one the
+// failure already left stopped is not stopped again.
+func TestStopUnisolated(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		logPath := fakeIncusCases(t, "coi-abc12345-b", "config: {}\ndevices: {}\n", "RUNNING", "")
+		fakeBootSudo(t)
+		err := stopUnisolated("coi-abc12345-b", errors.New("isolation failed"))
+		if err == nil || !strings.Contains(err.Error(), "container stopped") || !strings.Contains(err.Error(), "isolation failed") {
+			t.Errorf("err = %v, want the cause wrapped under a container-stopped message", err)
+		}
+		b, _ := os.ReadFile(logPath)
+		if !strings.Contains(string(b), "stop coi-abc12345-b --force") {
+			t.Errorf("the running container was not stopped:\n%s", b)
+		}
+	})
+	t.Run("already stopped", func(t *testing.T) {
+		logPath := fakeIncusCases(t, "coi-abc12345-c", "config: {}\ndevices: {}\n", "STOPPED", "")
+		fakeBootSudo(t)
+		err := stopUnisolated("coi-abc12345-c", errors.New("isolation failed"))
+		if err == nil || !strings.Contains(err.Error(), "container stopped") {
+			t.Errorf("err = %v", err)
+		}
+		b, _ := os.ReadFile(logPath)
+		if strings.Contains(string(b), "stop coi-abc12345-c") {
+			t.Errorf("an already stopped container was stopped again:\n%s", b)
+		}
+	})
 }

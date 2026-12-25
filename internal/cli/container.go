@@ -201,19 +201,22 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestar
 	}
 	// cmd.Context() is not signal-aware here, so Ctrl+C would kill coi mid-
 	// restart and leave the container running with no boot block on its new
-	// veth. A signal-aware ctx only for this call makes the wait, the renewal
-	// and the restart stoppable; the stop-on-cancel inside keeps the
-	// container from surviving the interrupt unblocked.
+	// veth. A signal-aware ctx makes the wait, the renewal and the restart
+	// stoppable; the stop-on-cancel inside keeps the container from surviving
+	// the interrupt unblocked. stop() must run before SetupForContainer, not
+	// at return: a NotifyContext still installed would swallow the next
+	// Ctrl+C for as long as the network setup runs, with nobody watching.
 	actx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := ensureContainerAddress(actx, name, session.AddressWaitOptions{
+	waitErr := ensureContainerAddress(actx, name, session.AddressWaitOptions{
 		Network:      &netCfg,
 		MayRestart:   mayRestart,
 		Isolate:      isolate,
 		ReadyTimeout: 30,
 		Logger:       func(m string) { fmt.Fprintln(os.Stderr, m) },
-	}); err != nil {
-		return err
+	})
+	stop()
+	if waitErr != nil {
+		return waitErr
 	}
 	nm := network.NewManager(&netCfg, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, name); err != nil {
