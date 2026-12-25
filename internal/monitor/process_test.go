@@ -350,7 +350,10 @@ func TestSocatNetAddrRe(t *testing.T) {
 
 // TestStripSocatEscapes checks the matched-pair and backslash rules: a matched
 // pair of either quote char is dropped, an unmatched one stays so a mismatched
-// pair survives, and a backslash drops itself while keeping the byte behind it.
+// pair survives, and a backslash drops itself while keeping the byte behind
+// it. The strip drops every backslash on purpose: socat decodes \t to a TAB,
+// but the line is read lower-cased, where \t cannot be told from the working
+// \T, so sys\tem: strips to system:sh as an accepted over-match.
 func TestStripSocatEscapes(t *testing.T) {
 	for in, want := range map[string]string{
 		`tcp:10.0.0.1:4444`:     `tcp:10.0.0.1:4444`,
