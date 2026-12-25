@@ -371,16 +371,16 @@ func TestIsolateStartedContainer_SignalDuringWaitIsNotLost(t *testing.T) {
 }
 
 // The run path copies the credentials before the address wait, so a
-// slow-but-healthy DHCP overlaps with them (performance review round 3). A
-// restart clears /tmp and /run, where a credential may live, so the wait's
-// Isolate callback marks the restart and the phase copies them again — only
-// then. runCredPhase runs the phase with one [[credentials]] entry under /run
-// and a fake wait; duringWait runs in the wait's place and sees the fake
-// incus log and the wait options.
-func runCredPhase(t *testing.T, duringWait func(logPath string, opts session.AddressWaitOptions)) string {
+// slow-but-healthy DHCP overlaps with them. A restart clears /tmp and /run,
+// where a credential may live, so the wait's Isolate callback marks the
+// restart and the phase copies them again — only then. runCredPhase runs the
+// phase with one [[credentials]] entry under /run and a fake wait; cases
+// adds fake-incus case lines tried first; duringWait runs in the wait's
+// place and sees the fake incus log, the wait options and the phase error.
+func runCredPhase(t *testing.T, cases string, duringWait func(logPath string, opts session.AddressWaitOptions)) (string, error) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	logPath := fakeIncusCases(t, "run-cred", "config: {}\ndevices: {}\n", "RUNNING", "")
+	logPath := fakeIncusCases(t, "run-cred", "config: {}\ndevices: {}\n", "RUNNING", cases)
 	hostFile := filepath.Join(t.TempDir(), "cred")
 	if err := os.WriteFile(hostFile, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -405,10 +405,7 @@ func runCredPhase(t *testing.T, duringWait func(logPath string, opts session.Add
 	}
 	var err error
 	captureOutput(t, &os.Stderr, func() { _, err = a.configureContainerRunPhase(s).Run(context.Background()) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	return logPath
+	return logPath, err
 }
 
 // credPushCount counts the fake incus log's pushes of the /run/coi-cred file.
@@ -427,7 +424,7 @@ func credPushCount(logPath string) int {
 // Docker step and the credential push run before the wait so a slow DHCP
 // overlaps with them, and nothing is copied twice.
 func TestConfigureContainerRunPhase_CredentialsOverlapWait(t *testing.T) {
-	logPath := runCredPhase(t, func(lp string, _ session.AddressWaitOptions) {
+	logPath, err := runCredPhase(t, "", func(lp string, _ session.AddressWaitOptions) {
 		b, _ := os.ReadFile(lp)
 		log := string(b)
 		if !strings.Contains(log, "daemon.json") {
@@ -437,18 +434,20 @@ func TestConfigureContainerRunPhase_CredentialsOverlapWait(t *testing.T) {
 			t.Errorf("the credential was not copied before the wait (a slow DHCP must overlap with it):\n%s", log)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n := credPushCount(logPath); n != 1 {
 		b, _ := os.ReadFile(logPath)
 		t.Errorf("without a restart the credential was pushed %d times, want 1:\n%s", n, b)
 	}
 }
 
-// The wait's Isolate runs only right before the one restart, so its callback
-// marks the restart and the credentials are copied again after the wait —
-// the restart cleared /run. Not during the wait itself, and not before the
-// restart has actually happened.
+// The wait's Isolate runs only after the one restart, so its callback marks
+// it and the copy is repeated once the wait returns: the restart cleared
+// /run. Not during the wait itself, and not when no restart happened.
 func TestConfigureContainerRunPhase_CredentialsRecopiedAfterRestart(t *testing.T) {
-	logPath := runCredPhase(t, func(lp string, opts session.AddressWaitOptions) {
+	logPath, err := runCredPhase(t, "", func(lp string, opts session.AddressWaitOptions) {
 		if err := opts.Isolate(); err != nil {
 			t.Errorf("Isolate: %v", err)
 		}
@@ -456,8 +455,37 @@ func TestConfigureContainerRunPhase_CredentialsRecopiedAfterRestart(t *testing.T
 			t.Errorf("the credential was pushed %d times during the wait, want 1 (the re-copy belongs after it)", n)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n := credPushCount(logPath); n != 2 {
 		b, _ := os.ReadFile(logPath)
 		t.Errorf("after a restart the credential was pushed %d times, want 2:\n%s", n, b)
+	}
+}
+
+// The re-copy after a restart must fail the launch like the first copy: a
+// command that runs without a credential it asked for is worse than one that
+// stops. Only a failed directory exec makes SetupCredentials return an error;
+// a failed file push does not, so the fake fails the exec whose script comes
+// on stdin (`bash -s`), gated on a flag the test creates during the wait: the
+// first copy passes, only the re-copy fails.
+func TestConfigureContainerRunPhase_RecopyErrorFailsLaunch(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "recopy-fails")
+	cases := fmt.Sprintf(`*"exec run-cred"*"bash -s"*) [ -f %s ] && exit 1 ;;`, flag)
+	logPath, err := runCredPhase(t, cases, func(lp string, opts session.AddressWaitOptions) {
+		if err := opts.Isolate(); err != nil {
+			t.Errorf("Isolate: %v", err)
+		}
+		if err := os.WriteFile(flag, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "failed to set up credentials") {
+		t.Fatalf("err = %v, want it to contain \"failed to set up credentials\"", err)
+	}
+	if n := credPushCount(logPath); n != 1 {
+		b, _ := os.ReadFile(logPath)
+		t.Errorf("the failed re-copy pushed the credential %d times, want 1 (only the first copy pushed):\n%s", n, b)
 	}
 }
