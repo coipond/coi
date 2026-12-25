@@ -14,8 +14,8 @@ import (
 	"github.com/coipond/coi/internal/callerenv"
 )
 
-// reexecProbe / reexecExec are indirections so tests can exercise the decision
-// logic without actually shelling out to sudo or replacing the process.
+// reexecProbe / reexecExec are indirections so tests can exercise the
+// decision logic without actually shelling out to sudo.
 var (
 	// reexecProbe reports whether `sudo -n -u <user> env true` succeeds — i.e.
 	// the sudo re-exec would be seamless (passwordless). It probes via `env`,

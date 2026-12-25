@@ -292,32 +292,6 @@ func TestReexecUnderIncusGroup_BrokenTmpdirFallsBack(t *testing.T) {
 	}
 }
 
-// When the exec fails, the parent removes the env file: nothing holding the
-// environment is left behind.
-func TestReexecUnderIncusGroup_ExecFailureRemovesFile(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	var envFile string
-	origExec := reexecExec
-	reexecExec = func(_ string, argv, _ []string) error {
-		for _, a := range argv {
-			if v, ok := strings.CutPrefix(a, callerenv.ReexecEnvFile+"="); ok {
-				envFile = v
-			}
-		}
-		return errors.New("exec failed")
-	}
-	t.Cleanup(func() { reexecExec = origExec })
-
-	reexecUnderIncusGroup("/usr/bin/sudo", "me", "/opt/coi", []string{"A=1"}, nil)
-
-	if envFile == "" {
-		t.Fatal("argv does not name the env file")
-	}
-	if _, err := os.Stat(envFile); !os.IsNotExist(err) {
-		t.Errorf("env file left behind after exec failure: %v", err)
-	}
-}
-
 // assertNoReexecEnvFile fails when dir holds a re-exec env file.
 func assertNoReexecEnvFile(t *testing.T, dir string) {
 	t.Helper()
@@ -345,8 +319,8 @@ func fakeSudoScript(t *testing.T, body string) string {
 }
 
 // A sudo whose probe passes but whose real call fails must not leave the
-// env file behind: the parent waits for sudo instead of being replaced by
-// it, removes the file, and reports sudo's exit code.
+// env file behind: the parent waits for sudo, removes the file, and
+// reports sudo's exit code.
 func TestReexecUnderIncusGroup_FailedSudoRemovesFile(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
