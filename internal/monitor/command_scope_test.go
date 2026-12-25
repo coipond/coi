@@ -156,8 +156,8 @@ func TestStripSocatEscapesShell(t *testing.T) {
 	}
 }
 
-// TestEscapeArgv0 pins the escaped argv0 for plain, spaced, quoted and
-// backslashed names.
+// TestEscapeArgv0 pins the escaped argv0 for plain, spaced, quoted,
+// backslashed and whitespace-carrying names.
 func TestEscapeArgv0(t *testing.T) {
 	for in, want := range map[string]string{
 		`/tmp/x`:        `/tmp/x`,
@@ -166,6 +166,8 @@ func TestEscapeArgv0(t *testing.T) {
 		`/tmp/x'`:       `/tmp/x\'`,
 		`/tmp/x\`:       `/tmp/x\\`,
 		`/tmp/my socat`: `/tmp/my\ socat`,
+		"/tmp/my\ttool": "/tmp/my\\\ttool",
+		"/tmp/my\ntool": "/tmp/my\\\ntool",
 	} {
 		if got := escapeArgv0(in); got != want {
 			t.Errorf("escapeArgv0(%q) = %q, want %q", in, got, want)

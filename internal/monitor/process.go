@@ -498,16 +498,21 @@ var socatNetAddrRe = regexp.MustCompile(
 		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+`)
 
 // stripSocatEscapes removes the quoting and escape characters socat strips
-// from an address: every backslash escape — socat reads t\cp:host:port and
-// e\xec:sh as tcp: and exec: — and matched "..." or '...' pairs from anywhere
-// in the address: "tcp":host:port, t"cp":... and "exec":sh reach the same
-// endpoint as the bare form. A backslash drops itself and keeps the byte
-// behind it as itself, so an escaped quote stays in the word and does not
-// pair. Quote pairs are taken left to right per quote character, so an
-// unmatched quote is left in place and a mismatched pair still matches
-// nothing. The keyword and exec checks run on the stripped form because a
-// fixed keyword cannot carry a quote pair or an escape in the pattern the way
-// the free-form host and port parts do.
+// from an address: matched "..." or '...' pairs from anywhere in the address
+// ("tcp":host:port, t"cp":... and "exec":sh reach the same endpoint as the
+// bare form) and backslash escapes. A backslash drops itself and keeps the
+// byte behind it, so an escaped quote stays in the word and does not pair.
+// socat decodes \t, \n and friends to one control byte and keeps any other
+// escaped byte as itself, but the monitor reads the line lower-cased, where
+// \T — which socat runs as a plain T — cannot be told from \t, so every
+// backslash is dropped here: spellings socat refuses, such as \tcp: or
+// sys\tem:, alert along with the working \TCP: and s\ystem: forms, because a
+// missed reverse shell costs more than an alert on a command socat refuses.
+// Quote pairs are taken left to right per quote character, so an unmatched
+// quote is left in place and a mismatched pair still matches nothing. The
+// keyword and exec checks run on the stripped form because a fixed keyword
+// cannot carry a quote pair or an escape in the pattern the way the
+// free-form host and port parts do.
 func stripSocatEscapes(s string) string {
 	if !strings.ContainsAny(s, "\"'\\") {
 		return s
