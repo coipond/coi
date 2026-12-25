@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
 )
@@ -57,7 +58,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				if st.opts.ContainerName == "" {
 					if src := st.result.Manager.GetWorkspaceSource(); src == "" {
 						st.opts.Logger("Warning: could not determine the running container's workspace source; skipping the workspace-match check")
-					} else if !SameDir(src, st.opts.WorkspacePath) {
+					} else if !config.SameDir(src, st.opts.WorkspacePath) {
 						return nil, fmt.Errorf(
 							"container %s is running with a different workspace mounted (%s); "+
 								"stop that session first (coi container stop %s) or launch from that workspace",

@@ -37,7 +37,12 @@ import time
 
 import pytest
 
-from support.helpers import calculate_container_name, container_ipv4, sudo_ok
+from support.helpers import (
+    calculate_container_name,
+    container_forward_rules,
+    container_ipv4,
+    sudo_ok,
+)
 
 # RFC 5737 TEST-NET-3 — never a real resolved/allowlisted address, so a clean
 # restricted setup never produces a rule referencing it.
@@ -45,14 +50,11 @@ FINGERPRINT = "203.0.113.7"
 NET_APPLIED_MARKER = "Network isolation applied"
 
 
-def chain_text():
-    result = subprocess.run(
-        ["sudo", "-n", "nft", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    return result.stdout if result.returncode == 0 else ""
+def fingerprint_rules(container_ip):
+    """The ip coi forward rules of container_ip referencing FINGERPRINT. A
+    failed nft listing raises (container_forward_rules), so a "rule is gone"
+    check cannot pass without having looked."""
+    return [text for _, text in container_forward_rules(container_ip) if FINGERPRINT in text]
 
 
 def start_run(coi_binary, workspace_dir, stderr_file):
@@ -151,7 +153,7 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
 
         container_ip = container_ipv4(container_name)
         assert container_ip, "should resolve the container IP after first setup"
-        assert FINGERPRINT not in chain_text(), "fingerprint must not pre-exist"
+        assert not fingerprint_rules(container_ip), "fingerprint must not pre-exist"
 
         # SIGINT: teardown removes the rules; persistent mode keeps the container.
         stop_run(proc1)
@@ -187,7 +189,7 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
         assert inject.returncode == 0, (
             f"injecting stale rule should succeed. stderr: {inject.stderr}"
         )
-        assert FINGERPRINT in chain_text(), "precondition: injected stale rule must be present"
+        assert fingerprint_rules(container_ip), "precondition: injected stale rule must be present"
 
         # === Phase 3: restart the same persistent container -> setup re-runs ===
         proc2 = start_run(coi_binary, workspace_dir, fh2)
@@ -206,10 +208,10 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
 
             # Setup has completed (purge + apply) and the run is still live (no
             # teardown). The stale rule must be gone — proving setup purged it.
-            current = chain_text()
-            assert FINGERPRINT not in current, (
+            remaining = fingerprint_rules(container_ip)
+            assert not remaining, (
                 f"stale coi-{container_ip} rule ({FINGERPRINT}) survived restart — "
-                f"DHCP-reuse inheritance was not purged by setup.\nchain:\n{current}"
+                f"DHCP-reuse inheritance was not purged by setup.\nrules:\n" + "\n".join(remaining)
             )
         finally:
             stop_run(proc2)

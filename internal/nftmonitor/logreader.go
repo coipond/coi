@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/coipond/coi/internal/network"
 )
 
 // debugf is defined in journalctl.go
@@ -132,7 +134,7 @@ func (lr *LogReader) Close() error {
 // nftLogPrefix returns the first nft log prefix the line contains, or "" if
 // it carries none.
 func nftLogPrefix(line string) string {
-	for _, prefix := range LogPrefixes {
+	for _, prefix := range network.LogPrefixes {
 		if strings.Contains(line, prefix) {
 			return prefix
 		}

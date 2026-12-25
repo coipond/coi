@@ -75,14 +75,15 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	}
 
 	if !auditFollow {
-		return runAuditDump(containerName)
+		return runAuditDump(ctx, containerName)
 	}
 	return runAuditFollow(ctx, containerName)
 }
 
 // runAuditDump prints the existing host-side audit log for a container: its
 // legacy single file and its day files, oldest first (see auditfile.Files).
-func runAuditDump(containerName string) error {
+// It returns nil once ctx is done, also mid-print.
+func runAuditDump(ctx context.Context, containerName string) error {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("get home directory: %w", err)
@@ -95,7 +96,7 @@ func runAuditDump(containerName string) error {
 	if len(paths) == 0 {
 		return fmt.Errorf("no audit log found for container %s (coi writes it when it sets up the container's session or network; use --follow for live in-container events)", containerName)
 	}
-	return audit.HostAuditDump(paths, containerName, containerName, os.Stdout)
+	return audit.HostAuditDump(ctx, paths, containerName, containerName, os.Stdout)
 }
 
 // runAuditFollow pushes the agent script into the container and streams its
