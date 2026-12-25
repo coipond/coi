@@ -265,7 +265,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
-			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
+			if err := CheckAndReportStaleBase(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			// Validate the configured storage pool up front (matching coi run),
