@@ -483,10 +483,11 @@ var reverseShellNeedsSocat = map[string]bool{
 // a matched quote pair anywhere in the address, so a renamed binary using
 // tcp:"h":'p', tcp:127."0.0".1:p or "tcp":h:p must alert like the bare form;
 // a mismatched pair matches nothing. The host and port carry their quote pairs
-// in the pattern; the keyword is read after stripSocatQuotes, at the call
-// sites and per word, because a fixed keyword cannot. A quoted part carries no
-// ':' outside brackets: socat reads a quoted ':' as host data, which leaves the
-// address without a port and connects nothing. The address shape keeps it off
+// in the pattern; the keyword is read after stripSocatEscapes, at the call
+// sites and per word, because a fixed keyword cannot carry a quote pair or a
+// backslash escape. A quoted part carries no ':' outside brackets: socat
+// reads a quoted ':' as host data, which leaves the address without a port
+// and connects nothing. The address shape keeps it off
 // look-alike words — a Kubernetes `tcpSocket:` key, `rg "tcp:|exec:"`, or a URL
 // such as tcp://docker:2375 (socat addresses never contain "//").
 var socatNetAddrRe = regexp.MustCompile(
@@ -496,22 +497,36 @@ var socatNetAddrRe = regexp.MustCompile(
 		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):` +
 		`(?:[a-z0-9-]|"[a-z0-9-]*"|'[a-z0-9-]*')+`)
 
-// stripSocatQuotes removes matched quote pairs from s the way socat strips a
-// "..." or '...' pair from anywhere in an address: "tcp":host:port, t"cp":...
-// and "exec":sh reach the same endpoint as the bare form. Pairs are taken left
-// to right per quote character, so an unmatched quote is left in place and a
-// mismatched pair still matches nothing. The keyword and exec checks run on the
-// stripped form because a fixed keyword cannot carry a quote pair in the
-// pattern the way the free-form host and port parts do.
-func stripSocatQuotes(s string) string {
-	if !strings.ContainsAny(s, "\"'") {
+// stripSocatEscapes removes the quoting and escape characters socat strips
+// from an address: every backslash escape — socat reads t\cp:host:port and
+// e\xec:sh as tcp: and exec: — and matched "..." or '...' pairs from anywhere
+// in the address: "tcp":host:port, t"cp":... and "exec":sh reach the same
+// endpoint as the bare form. A backslash drops itself and keeps the byte
+// behind it as itself, so an escaped quote stays in the word and does not
+// pair. Quote pairs are taken left to right per quote character, so an
+// unmatched quote is left in place and a mismatched pair still matches
+// nothing. The keyword and exec checks run on the stripped form because a
+// fixed keyword cannot carry a quote pair or an escape in the pattern the way
+// the free-form host and port parts do.
+func stripSocatEscapes(s string) string {
+	if !strings.ContainsAny(s, "\"'\\") {
 		return s
 	}
 	drop := make([]bool, len(s))
+	esc := make([]bool, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			drop[i] = true
+			if i+1 < len(s) {
+				esc[i+1] = true
+				i++
+			}
+		}
+	}
 	for _, q := range []byte{'"', '\''} {
 		start := -1
 		for i := 0; i < len(s); i++ {
-			if s[i] != q {
+			if s[i] != q || esc[i] {
 				continue
 			}
 			if start < 0 {
@@ -531,18 +546,19 @@ func stripSocatQuotes(s string) string {
 	return b.String()
 }
 
-// stripSocatQuotesWords strips matched quote pairs from each whitespace-word of
-// a command line separately, the way socat strips them within one address
-// argument. Stripping per word, not over the whole line, keeps a quote in
-// another word — argv0, an option value — from pairing with an address quote
-// across the word boundary and mangling the address out of recognition.
-func stripSocatQuotesWords(s string) string {
-	if !strings.ContainsAny(s, "\"'") {
+// stripSocatEscapesWords strips socat's quote pairs and backslash escapes from
+// each whitespace-word of a command line separately, the way socat strips them
+// within one address argument. Stripping per word, not over the whole line,
+// keeps a quote in another word — argv0, an option value — from pairing with
+// an address quote across the word boundary and mangling the address out of
+// recognition.
+func stripSocatEscapesWords(s string) string {
+	if !strings.ContainsAny(s, "\"'\\") {
 		return s
 	}
 	words := strings.Fields(s)
 	for i, w := range words {
-		words[i] = stripSocatQuotes(w)
+		words[i] = stripSocatEscapes(w)
 	}
 	return strings.Join(words, " ")
 }
@@ -550,11 +566,12 @@ func stripSocatQuotesWords(s string) string {
 // looksLikeSocat reports whether cmdLower is a socat invocation: the socat
 // binary by name, or — for a copied/renamed binary (`/tmp/x tcp:h:p exec:sh`)
 // — a socat network address alongside the EXEC:/SYSTEM: address. The address
-// is read with socat's quote pairs stripped per word, so a quoted keyword
-// matches and a quote elsewhere in the line does not hide the address.
+// is read with socat's quote pairs and backslash escapes stripped per word, so
+// a quoted or escaped keyword matches and a quote elsewhere in the line does
+// not hide the address.
 func looksLikeSocat(cmdLower string) bool {
 	return containsAtTokenStart(cmdLower, "socat") ||
-		socatNetAddrRe.MatchString(stripSocatQuotesWords(cmdLower))
+		socatNetAddrRe.MatchString(stripSocatEscapesWords(cmdLower))
 }
 
 // reverseShellRefine narrows patterns whose literal text is also common in
