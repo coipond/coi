@@ -108,8 +108,12 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
             holders,
         ),
     ):
-        holders.append(hold_connect(container_name, _service(mode, lan_host), 443))
-        assert_established(container_name, holders[-1], lan_host, 443)
+        # seconds must exceed the setup proof, the four 30 s exec_in timeouts
+        # and the 15 s settle, or the re-check at the read fails on a slow
+        # runner when nothing is wrong.
+        service_holder = hold_connect(container_name, _service(mode, lan_host), 443, seconds=210)
+        holders.append(service_holder)
+        assert_established(container_name, service_holder, lan_host, 443)
         for cmd in (
             "bash /workspace/build.sh",
             "cat /workspace/data.txt",
@@ -134,6 +138,9 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
         assert state == "Running", (
             f"{mode}: container should stay Running, got {state}. Events:\n{listing}"
         )
+        # The LAN connection was proven open at the start only: prove it again
+        # at the read, or the assert below passes vacuously on a dead holder.
+        assert_established(container_name, service_holder, lan_host, 443)
         flagged = [e for e in events if e.get("level") in ("high", "critical")]
         assert not flagged, f"{mode}: benign workloads were flagged:\n{listing}"
 
@@ -169,8 +176,12 @@ def test_positive_controls(test_workspace, coi_binary, mode, slot):
             holders,
         ),
     ):
-        holders.append(hold_connect(container_name, _service(mode, hosts[0]), 443))
-        assert_established(container_name, holders[-1], hosts[0], 443)
+        # seconds must exceed the setup proof and the three 45 s control
+        # waits, or the re-check at the final read fails on a slow runner when
+        # nothing is wrong.
+        service_holder = hold_connect(container_name, _service(mode, hosts[0]), 443, seconds=210)
+        holders.append(service_holder)
+        assert_established(container_name, service_holder, hosts[0], 443)
         checks = {}
         for name in controls:
             sockets, match = CONTROLS[name](hosts)
@@ -187,6 +198,10 @@ def test_positive_controls(test_workspace, coi_binary, mode, slot):
             for e in get_threat_events(container_name, nft=True)
             if f"{hosts[0]}:443" in e.get("description", "")
         ]
+        # The service connection was proven open at the start only: prove it
+        # again at the read, or the assert below passes vacuously on a dead
+        # holder.
+        assert_established(container_name, service_holder, hosts[0], 443)
         assert not benign, f"{mode}: the LAN service was flagged: {benign}"
 
 
