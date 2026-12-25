@@ -417,9 +417,10 @@ func TestUserHostsMayBePresent(t *testing.T) {
 }
 
 // containerHostAccessOpen reads the host's openness from the container's
-// input chain: a reject closes it, no rules (allow_host_access at setup, or a
-// container predating the chain) opens it, and an unreadable chain is no
-// answer at all.
+// input chain: a catch-all reject closes it, port-matched rejects (the DNS
+// block), other containers' rules, and no rules at all (allow_host_access at
+// setup, or a container predating the chain) leave it open, and an unreadable
+// chain is no answer at all.
 func TestContainerHostAccessOpen(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -429,7 +430,10 @@ func TestContainerHostAccessOpen(t *testing.T) {
 		wantAnswer bool
 	}{
 		{"reject closes", staleInputListing, nftFakeFailures{}, false, true},
+		{"catch-all after DNS rejects closes", closedAllowlistInputListing, nftFakeFailures{}, false, true},
 		{"accepts only opens", openInputListing, nftFakeFailures{}, true, true},
+		{"DNS rejects do not close", dnsRejectsInputListing, nftFakeFailures{}, true, true},
+		{"another container's reject is none", otherContainerInputListing, nftFakeFailures{}, true, true},
 		{"no chain opens", "", nftFakeFailures{}, true, true},
 		{"unreadable is no answer", "", nftFakeFailures{list: true}, false, false},
 	} {
@@ -458,7 +462,7 @@ func TestAddUserHost_ClosedHostWarning(t *testing.T) {
 	entry := config.HostEntry{IP: "203.0.113.9", Hostnames: []string{"h"}}
 	const closed = "names an address of this host and opens no port on it"
 
-	fakeNftSudo(t, "", staleInputListing)
+	fakeNftSudo(t, "", closedAllowlistInputListing)
 	warnings := captureNetWarnings(t)
 	if err := AddUserHost(c, config.NetworkModeAllowlist, false, false, entry, nil); err != nil {
 		t.Fatal(err)
@@ -467,10 +471,10 @@ func TestAddUserHost_ClosedHostWarning(t *testing.T) {
 		t.Errorf("a closed host address must be warned about:\n%s", w)
 	}
 
-	// The container was launched with allow_host_access (no reject in its
-	// chain): the warning would be false, even with a caller config that
-	// still says off.
-	fakeNftSudo(t, "", openInputListing)
+	// The container was launched with allow_host_access: its chain holds only
+	// blockDNS's port-53 rejects, which do not close the host. The warning
+	// would be false, even with a caller config that still says off.
+	fakeNftSudo(t, "", dnsRejectsInputListing)
 	warnings = captureNetWarnings(t)
 	if err := AddUserHost(c, config.NetworkModeAllowlist, false, false, entry, nil); err != nil {
 		t.Fatal(err)
@@ -481,7 +485,7 @@ func TestAddUserHost_ClosedHostWarning(t *testing.T) {
 
 	// The reverse: a caller config that says on must not hide the true
 	// warning of a container whose rules keep the host closed.
-	fakeNftSudo(t, "", staleInputListing)
+	fakeNftSudo(t, "", closedAllowlistInputListing)
 	warnings = captureNetWarnings(t)
 	if err := AddUserHost(c, config.NetworkModeAllowlist, false, true, entry, nil); err != nil {
 		t.Fatal(err)

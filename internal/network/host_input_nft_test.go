@@ -138,6 +138,33 @@ const (
 		ip saddr 10.0.0.2 ip daddr 10.0.0.1 meta l4proto { tcp, udp } th dport { 8080 } accept comment "coi-10.0.0.2" # handle 7
 	}
 }`
+	// The real allowlist chain with allow_host_access on: blockDNS keeps its
+	// port-53 rejects, but no catch-all reject closes the host.
+	dnsRejectsInputListing = `table ip coi {
+	chain input { # handle 3
+		type filter hook input priority filter; policy accept;
+		ip saddr 10.0.0.2 meta l4proto { tcp, udp } th dport 53 reject with tcp reset comment "coi-10.0.0.2" # handle 5
+		ip saddr 10.0.0.2 meta l4proto { tcp, udp } th dport 53 reject comment "coi-10.0.0.2" # handle 6
+	}
+}`
+	// The same allowlist chain with allow_host_access off: the DNS rejects
+	// plus the catch-all rejects that close the host.
+	closedAllowlistInputListing = `table ip coi {
+	chain input { # handle 3
+		type filter hook input priority filter; policy accept;
+		ip saddr 10.0.0.2 meta l4proto { tcp, udp } th dport 53 reject with tcp reset comment "coi-10.0.0.2" # handle 5
+		ip saddr 10.0.0.2 meta l4proto { tcp, udp } th dport 53 reject comment "coi-10.0.0.2" # handle 6
+		ip saddr 10.0.0.2 meta l4proto tcp reject with tcp reset comment "coi-10.0.0.2" # handle 7
+		ip saddr 10.0.0.2 reject comment "coi-10.0.0.2" # handle 8
+	}
+}`
+	// A chain holding only another container's reject: no answer for this one.
+	otherContainerInputListing = `table ip coi {
+	chain input { # handle 3
+		type filter hook input priority filter; policy accept;
+		ip saddr 10.0.0.9 reject comment "coi-10.0.0.9" # handle 4
+	}
+}`
 )
 
 // A restart replaces the old input rules (a host accept from an earlier
@@ -389,5 +416,43 @@ func TestApplyRestrictedReplacing_AddsMissingInputChain(t *testing.T) {
 	}
 	if strings.Contains(calls, "-a list table") {
 		t.Errorf("must not list the rules of the whole table:\n%s", calls)
+	}
+}
+
+// The resolved-name warning is false when a literal allowed_domains entry or
+// a [[network.hosts]] entry already opens the address the name resolves to:
+// the address does not stay closed. An entry that opens no port keeps the
+// warning true.
+func TestWarnResolvedHostAddrs_EntryOpensTheAddress(t *testing.T) {
+	stubHostAddrs(t, "10.0.0.1")
+	dom := map[string][]string{"svc.test": {"10.0.0.1"}}
+
+	policy, err := NewAllowPolicy([]string{"svc.test", "10.0.0.1:443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeAllowlist}, logger.NewDiscard())
+	m.policy = policy
+	m.warnResolvedHostAddrs(dom, true)
+	if len(m.ResolvedHostWarnings()) != 0 {
+		t.Errorf("a literal entry opens the address, the warning is false: %q", m.ResolvedHostWarnings())
+	}
+
+	m = NewManager(&config.NetworkConfig{
+		Mode:  config.NetworkModeAllowlist,
+		Hosts: []config.HostEntry{{IP: "10.0.0.1", Hostnames: []string{"h"}, Ports: []int{8080}}},
+	}, logger.NewDiscard())
+	m.warnResolvedHostAddrs(dom, true)
+	if len(m.ResolvedHostWarnings()) != 0 {
+		t.Errorf("a [[network.hosts]] entry opens the address, the warning is false: %q", m.ResolvedHostWarnings())
+	}
+
+	m = NewManager(&config.NetworkConfig{
+		Mode:  config.NetworkModeAllowlist,
+		Hosts: []config.HostEntry{{IP: "10.0.0.1", Hostnames: []string{"h"}}},
+	}, logger.NewDiscard())
+	m.warnResolvedHostAddrs(dom, true)
+	if len(m.ResolvedHostWarnings()) != 1 {
+		t.Errorf("an entry without ports keeps the address closed: %q", m.ResolvedHostWarnings())
 	}
 }

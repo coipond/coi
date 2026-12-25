@@ -422,9 +422,11 @@ func effectiveContainerMode(containerIP string, configMode config.NetworkMode) c
 }
 
 // containerHostAccessOpen reports whether the container reaches the host on
-// every port: its coi input chain holds no reject. Setup installs no input
-// rules with allow_host_access (addHostInputRules), and a container predating
+// every port: its coi input chain holds no catch-all reject. Setup installs
+// none with allow_host_access (addHostInputRules), and a container predating
 // the input chain has none either — in both cases the host really is open.
+// Allowlist mode keeps rejecting DNS to the host with allow_host_access on
+// (blockDNS), so a reject that matches specific ports does not close the host.
 // ok is false when the chain cannot be read; the caller then keeps its own
 // config's value.
 func containerHostAccessOpen(containerIP string) (open, ok bool) {
@@ -436,7 +438,7 @@ func containerHostAccessOpen(containerIP string) (open, ok bool) {
 		return false, false
 	}
 	for _, r := range parseChainRules(string(output), "coi-"+containerIP) {
-		if strings.Contains(r.text, " reject ") {
+		if strings.Contains(r.text, " reject ") && !strings.Contains(r.text, " th dport ") {
 			return false, true
 		}
 	}

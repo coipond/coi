@@ -848,8 +848,9 @@ func (m *Manager) syncResolved(domainIPs map[string][]string, show bool) error {
 
 // warnResolvedHostAddrs warns, once per address, when an allowlisted name
 // resolves to an address of the host itself. The input chain opens only
-// literal allowed_domains entries on the host, so such a name stays closed.
-// show adds the warnings to those SetupForContainer reports (see
+// literal allowed_domains entries on the host, so such a name stays closed —
+// unless another entry already opens that address, which makes the warning
+// false. show adds the warnings to those SetupForContainer reports (see
 // ResolvedHostWarnings): the package logger is a session log file or
 // discarded, so a caller that shows nothing hides the warning.
 func (m *Manager) warnResolvedHostAddrs(domainIPs map[string][]string, show bool) {
@@ -857,9 +858,10 @@ func (m *Manager) warnResolvedHostAddrs(domainIPs map[string][]string, show bool
 		return
 	}
 	host := hostIPv4Addrs()
+	opened := m.openedHostAddrs(host)
 	for domain, ips := range domainIPs {
 		for _, ip := range ips {
-			if !host[ip] || m.hostAddrWarned[ip] {
+			if !host[ip] || opened[ip] || m.hostAddrWarned[ip] {
 				continue
 			}
 			if m.hostAddrWarned == nil {
@@ -874,6 +876,33 @@ func (m *Manager) warnResolvedHostAddrs(domainIPs map[string][]string, show bool
 			}
 		}
 	}
+}
+
+// openedHostAddrs returns the host addresses that a literal allowed_domains
+// entry or a [[network.hosts]] entry opens on at least one port: for such an
+// address the resolved-name warning would claim it stays closed while the
+// rules say otherwise. A literal entry counts only for its exact address
+// (or its /32), never for a wider CIDR containing it — the same rule the
+// closed-entry warnings use (see allowlistHostAccepts).
+func (m *Manager) openedHostAddrs(host map[string]bool) map[string]bool {
+	opened := make(map[string]bool)
+	globalPorts := intsToPortRanges(m.config.AllowedPorts)
+	if m.policy != nil {
+		accepts, _ := allowlistHostAccepts(m.policy.staticTuples(), globalPorts, host)
+		for _, a := range accepts {
+			opened[a.IP] = true
+		}
+	}
+	for _, h := range m.config.Hosts {
+		ports := intsToPortRanges(h.Ports)
+		if len(ports) == 0 {
+			ports = globalPorts
+		}
+		if host[h.IP] && len(hostAcceptPorts(m.config.Mode, ports)) > 0 {
+			opened[h.IP] = true
+		}
+	}
+	return opened
 }
 
 // ResolvedHostWarnings returns the warnings the initial allowlist resolution
