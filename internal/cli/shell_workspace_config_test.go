@@ -3,11 +3,13 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
 	"github.com/coipond/coi/internal/alias"
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -55,6 +57,68 @@ func TestResolveWorkspacePhase_BadProjectConfigExitsConfig(t *testing.T) {
 		if got := ExitCodeFor(err); got != ExitConfig {
 			t.Errorf("exit code = %d, want %d (ExitConfig); err: %v", got, ExitConfig, err)
 		}
+	})
+}
+
+// A symlinked cwd and -w naming the real directory are one directory: the
+// resolve-workspace phase must not load the project config a second time, so
+// each allowed_domains entry is listed once.
+func TestResolveWorkspacePhase_SymlinkedCwdLoadsProjectConfigOnce(t *testing.T) {
+	a := loadFromSymlinkedCwd(t)
+	cmd := &cobra.Command{Use: "shell"}
+	cmd.Flags().StringVar(&a.profile, "profile", "", "")
+	if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{})); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+		t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+	}
+}
+
+// The resolve-workspace phase must keep an approval given under one spelling
+// of the project path counting when the config loads under the other.
+func TestResolveWorkspacePhase_TrustCountsUnderEitherSpelling(t *testing.T) {
+	launch := func(t *testing.T, cfg *config.Config, proj string) *App {
+		t.Helper()
+		a := &App{workspace: proj, cfg: cfg}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{})); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	t.Run("approved in the real dir, launched from the link with -w", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(proj)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustSpellings(t, cfg, proj)
+		t.Chdir(link)
+		cfg2, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSpellingsApproved(t, launch(t, cfg2, proj))
+	})
+
+	t.Run("approved from the link with -w, launched with -w from elsewhere", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(link)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustSpellings(t, launch(t, cfg, proj).cfg, proj)
+		t.Chdir(t.TempDir())
+		cfg2, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSpellingsApproved(t, launch(t, cfg2, proj))
 	})
 }
 
@@ -113,5 +177,175 @@ func TestResolveWorkspacePhase_ProfileMonitoringWinsOverWorkspace(t *testing.T) 
 			t.Fatalf("unexpected error: %v", err)
 		}
 		assertHardenedMonitoring(t, a.cfg)
+	})
+}
+
+// coi shell <alias> run from inside the alias's own project must not overlay
+// the project config a second time: the double merge doubled list settings,
+// and one [[mounts.default]] entry then conflicted with its own copy.
+func TestResolveWorkspacePhase_AliasInOwnProjectLoadsProjectConfigOnce(t *testing.T) {
+	registerAlias := func(t *testing.T, ws string) {
+		t.Helper()
+		reg, err := alias.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register("proj", ws, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch := func(t *testing.T, ws string) *App {
+		t.Helper()
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &App{workspace: ws, cfg: cfg}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{aliasArg: "proj"})); err != nil {
+			t.Fatalf("resolve-workspace: %v", err)
+		}
+		return a
+	}
+
+	t.Run("cwd is the alias workspace", func(t *testing.T) {
+		proj, _, _ := spellingsProject(t)
+		registerAlias(t, proj)
+		t.Chdir(proj)
+		a := launch(t, proj)
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+		}
+	})
+
+	t.Run("cwd is a symlink to the alias workspace", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		registerAlias(t, proj)
+		t.Chdir(link)
+		a := launch(t, proj)
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1: the project config loaded twice", got)
+		}
+	})
+
+	t.Run("launched from elsewhere the alias workspace config still applies", func(t *testing.T) {
+		proj, _, _ := spellingsProject(t)
+		registerAlias(t, proj)
+		t.Chdir(t.TempDir())
+		a := launch(t, proj)
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1 from the alias workspace overlay", got)
+		}
+	})
+}
+
+// -w naming the alias workspace through a symlink is the same directory: the
+// launch must not warn that -w was ignored.
+func TestResolveWorkspacePhase_WorkspaceFlagSpellingOfAliasWorkspaceNoWarning(t *testing.T) {
+	launch := func(t *testing.T, proj, flagWorkspace string) string {
+		t.Helper()
+		reg, err := alias.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register("proj", proj, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &App{cfg: cfg}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		cmd.Flags().StringVar(&a.workspace, "workspace", "", "")
+		if err := cmd.Flags().Set("workspace", flagWorkspace); err != nil {
+			t.Fatal(err)
+		}
+		return captureOutput(t, &os.Stderr, func() {
+			if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{aliasArg: "proj"})); err != nil {
+				t.Errorf("resolve-workspace: %v", err)
+			}
+		})
+	}
+
+	t.Run("symlinked spelling of the alias workspace", func(t *testing.T) {
+		proj, link, _ := spellingsProject(t)
+		t.Chdir(t.TempDir())
+		if out := launch(t, proj, link); strings.Contains(out, "ignoring -w") {
+			t.Errorf("a -w spelling of the alias workspace warned: %q", out)
+		}
+	})
+
+	t.Run("another directory still warns", func(t *testing.T) {
+		proj, _, outside := spellingsProject(t)
+		t.Chdir(t.TempDir())
+		if out := launch(t, proj, outside); !strings.Contains(out, "ignoring -w") {
+			t.Errorf("a -w naming another directory must warn: %q", out)
+		}
+	})
+}
+
+// From a deleted working directory (a removed worktree), an absolute -w
+// still names a readable workspace: the launch must apply its project
+// config once instead of failing on the unreadable cwd. config.Load read
+// no project config there, so the overlay cannot load the same file twice.
+func TestResolveWorkspacePhase_DeletedCwdStillAppliesProjectConfig(t *testing.T) {
+	deletedCwd := func(t *testing.T) {
+		t.Helper()
+		del := t.TempDir()
+		t.Chdir(del)
+		if err := os.Remove(del); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch := func(t *testing.T, proj, aliasArg string) *App {
+		t.Helper()
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &App{workspace: proj, cfg: cfg}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{aliasArg: aliasArg})); err != nil {
+			t.Fatalf("resolve-workspace: %v", err)
+		}
+		return a
+	}
+
+	t.Run("alias with -w", func(t *testing.T) {
+		proj, _, _ := spellingsProject(t)
+		reg, err := alias.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register("proj", proj, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		deletedCwd(t)
+		a := launch(t, proj, "proj")
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1 from the alias workspace overlay", got)
+		}
+	})
+
+	t.Run("no alias with -w", func(t *testing.T) {
+		proj, _, _ := spellingsProject(t)
+		deletedCwd(t)
+		a := launch(t, proj, "")
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1 from the workspace overlay", got)
+		}
 	})
 }

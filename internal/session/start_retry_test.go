@@ -142,33 +142,39 @@ func TestStartWithAddressRetry_CtxCancelStopsWait(t *testing.T) {
 	}
 }
 
-// The retry holds the target's cleanup lock across its start whatever the
-// name: the sweep only handles slot names, but Cleanup can be pointed at any
-// name (coi shell --container X, coi container start X) and waits for this
-// lock — up to cleanupLockTimeout, then it proceeds without it — so a
-// concurrent Cleanup does not save and delete the container between attempts.
-func TestStartWithAddressRetry_HoldsCleanupLockForAnyName(t *testing.T) {
+// The retry holds the target's cleanup lock across its start only for a slot
+// name: the sweep the lock guards against only ever handles slot names, and a
+// lock taken for any other name would leave a lock file behind for a
+// container no sweep can touch.
+func TestStartWithAddressRetry_HoldsCleanupLockOnlyForSlotNames(t *testing.T) {
 	useTempLaunchLocks(t)
 	stubPrefixInstances(t, nil, nil)
 	stubAddressRetry(t)
 
-	for _, name := range []string{"coi-aaaaaaaa-1", "mybox"} {
-		t.Run(name, func(t *testing.T) {
-			held := false
-			if err := StartWithAddressRetry(context.Background(), name, func(string) error {
-				lock, err := tryCleanupLock(name)
-				if err == nil {
-					lock.Close()
-				}
-				held = err != nil
-				return nil
-			}, nil); err != nil {
-				t.Fatal(err)
-			}
-			if !held {
-				t.Errorf("the retry of %s must hold its cleanup lock during the start", name)
-			}
-		})
+	held := false
+	if err := StartWithAddressRetry(context.Background(), "coi-aaaaaaaa-1", func(string) error {
+		lock, err := tryCleanupLock("coi-aaaaaaaa-1")
+		if err == nil {
+			lock.Close()
+		}
+		held = err != nil
+		return nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		t.Error("the retry of a slot-named container must hold its cleanup lock during the start")
+	}
+
+	if err := StartWithAddressRetry(context.Background(), "mybox", func(string) error { return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	path, err := cleanupLockFile("mybox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("a start of a non-slot name must leave no cleanup lock file (stat: %v)", err)
 	}
 }
 

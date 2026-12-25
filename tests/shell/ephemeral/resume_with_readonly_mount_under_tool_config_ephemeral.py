@@ -17,12 +17,12 @@ both files are back and the mount still holds the host's content, read-only.
 
 import shutil
 import subprocess
-import time
 
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
     calculate_container_name,
     exec_in,
+    exit_tool_to_bash,
     leave_session,
     session_for_container,
     spawn_coi,
@@ -62,10 +62,7 @@ readonly = true
     try:
         wait_for_container_ready(child, timeout=60)
         wait_for_prompt(child, timeout=90)
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(3)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         rc, out = exec_in(
             coi_binary,

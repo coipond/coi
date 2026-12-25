@@ -369,6 +369,280 @@ func TestUntrustSources(t *testing.T) {
 	}
 }
 
+// An approval recorded under one spelling of the config file must be revoked
+// when untrust names the file through another spelling.
+func TestUntrustSources_RevokesOtherSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(ws, ".coi", "config.toml")
+	if err := os.WriteFile(src, []byte("[container]\nimage = \"x\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, ws); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(link, ".coi", "config.toml")
+	n, err := UntrustSources([]string{linkSrc})
+	if err != nil || n != 1 {
+		t.Fatalf("UntrustSources = %d, %v; want 1", n, err)
+	}
+	if _, dropped := filterMounts(mc, ws); len(dropped) != 1 {
+		t.Fatal("the approval survived untrust through the symlinked spelling")
+	}
+}
+
+// A store written by an older coi can hold the same approval under two
+// spellings; untrust revokes every one of them and reports each entry it
+// removed.
+func TestUntrustSources_CountsEverySpelling(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	src := filepath.Join(proj, ".coi", "config.toml")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(link, ".coi", "config.toml")
+	if err := writeTrustStore(trustStore{Approvals: map[string]string{src: "fp", linkSrc: "fp"}}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := UntrustSources([]string{src})
+	if err != nil || n != 2 {
+		t.Fatalf("UntrustSources = %d, %v; want 2", n, err)
+	}
+	store, err := loadTrustStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store) != 0 {
+		t.Fatalf("spellings left in the store: %v", store)
+	}
+}
+
+// A repo that symlinks its .coi dir into an approved project is a different
+// project: it must not inherit that project's approval, even though the two
+// config paths resolve to one file.
+func TestFilterTrusted_SymlinkedCoiDirDoesNotInheritApproval(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	outside := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+
+	evil := t.TempDir()
+	if err := os.Symlink(filepath.Join(proj, ".coi"), filepath.Join(evil, ".coi")); err != nil {
+		t.Fatal(err)
+	}
+	evilMc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, filepath.Join(evil, ".coi", "config.toml"))}}
+	if _, dropped := filterMounts(evilMc, evil); len(dropped) != 1 {
+		t.Fatal("a symlinked .coi dir inherited the approval of the project it points into")
+	}
+}
+
+// The same for a single config file symlinked out of the approved project.
+func TestFilterTrusted_SymlinkedConfigFileDoesNotInheritApproval(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	outside := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+
+	evil := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(evil, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, filepath.Join(evil, ".coi", "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	evilMc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, filepath.Join(evil, ".coi", "config.toml"))}}
+	if _, dropped := filterMounts(evilMc, evil); len(dropped) != 1 {
+		t.Fatal("a symlinked config file inherited the approval of the project it points into")
+	}
+}
+
+// A profile dir named .coi, reached through a profiles dir symlinked into an
+// approved project, does not inherit that project's approval either: a
+// profile belongs to the project that owns the .coi dir it is under.
+func TestFilterTrusted_ProfileNamedCoiDoesNotInheritApproval(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	outside := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+
+	evil := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(evil, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(proj, filepath.Join(evil, ".coi", "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	profSrc := filepath.Join(evil, ".coi", "profiles", ".coi", "config.toml")
+	evilMc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, profSrc)}}
+	if _, dropped := filterMounts(evilMc, evil); len(dropped) != 1 {
+		t.Fatal("a profile named .coi inherited the approval of the project its path resolves into")
+	}
+}
+
+// A workspace nested below a profiles dir is its own project: an approval
+// recorded in its real dir counts when it loads through a symlinked
+// spelling of itself.
+func TestTrustSources_WorkspaceUnderProfilesDirKeepsApprovalUnderSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	host := t.TempDir()
+	proj := filepath.Join(host, ".coi", "profiles", "foo")
+	if err := os.MkdirAll(filepath.Join(proj, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(proj, ".coi", "config.toml")
+	outside := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, src)}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	linkMc := &MountConfig{Mounts: []MountEntry{tm(outside, "/c", false, true, filepath.Join(link, ".coi", "config.toml"))}}
+	if _, dropped := filterMounts(linkMc, link); len(dropped) != 0 {
+		t.Fatal("the approval did not carry to the symlinked spelling of a workspace under a profiles dir")
+	}
+}
+
+// A project config and one of its profiles are different sources: approving
+// both keeps both entries, and untrust of one leaves the other.
+func TestTrustSources_ProfileAndProjectConfigAreSeparateSources(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	src := filepath.Join(proj, ".coi", "config.toml")
+	profSrc := filepath.Join(proj, ".coi", "profiles", "dev", "config.toml")
+	outside1, outside2 := t.TempDir(), t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{
+		tm(outside1, "/c1", false, true, src),
+		tm(outside2, "/c2", false, true, profSrc),
+	}}
+	if _, err := TrustSources(mc, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+	store, err := loadTrustStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store) != 2 {
+		t.Fatalf("approving the profile dropped the project config's approval: %v", store)
+	}
+	if n, err := UntrustSources([]string{src}); err != nil || n != 1 {
+		t.Fatalf("UntrustSources = %d, %v; want 1", n, err)
+	}
+	if store, err = loadTrustStore(); err != nil {
+		t.Fatal(err)
+	}
+	if len(store) != 1 || store[profSrc] == "" {
+		t.Fatalf("untrust of the project config took the profile's approval: %v", store)
+	}
+}
+
+// Re-approving under another spelling replaces the approval stored under the
+// first one: a stale fingerprint under one spelling must not outlive a newer
+// approval under another.
+func TestTrustSources_ReApprovalReplacesOtherSpellings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	proj := t.TempDir()
+	src := filepath.Join(proj, ".coi", "config.toml")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(link, ".coi", "config.toml")
+	outside := t.TempDir()
+
+	v1 := &MountConfig{Mounts: []MountEntry{tm(outside, "/c1", false, true, src)}}
+	if _, err := TrustSources(v1, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+	// The config changes (v2) and is re-approved through the symlinked spelling.
+	v2 := &MountConfig{Mounts: []MountEntry{tm(outside, "/c2", false, true, linkSrc)}}
+	if _, err := TrustSources(v2, nil, nil, nil, proj); err != nil {
+		t.Fatal(err)
+	}
+	store, err := loadTrustStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store) != 1 {
+		t.Fatalf("the stale approval survived re-approval: %v", store)
+	}
+	// The file goes back to v1: neither spelling may apply the superseded v1.
+	if _, dropped := filterMounts(v1, proj); len(dropped) != 1 {
+		t.Error("the superseded v1 approval applied under the real spelling")
+	}
+	v1Link := &MountConfig{Mounts: []MountEntry{tm(outside, "/c1", false, true, linkSrc)}}
+	if _, dropped := filterMounts(v1Link, proj); len(dropped) != 1 {
+		t.Error("the superseded v1 approval applied under the symlinked spelling")
+	}
+}
+
+func TestSplitProjectConfig(t *testing.T) {
+	tests := []struct {
+		p, proj, sub string
+		ok           bool
+	}{
+		{"/home/u/proj/.coi/config.toml", "/home/u/proj", "config.toml", true},
+		{"/home/u/proj/.coi/configs/extra.toml", "/home/u/proj", "configs/extra.toml", true},
+		{"/home/u/proj/.coi/profiles/dev/config.toml", "/home/u/proj", "profiles/dev/config.toml", true},
+		{"/evil3/.coi/profiles/.coi/config.toml", "/evil3", "profiles/.coi/config.toml", true},
+		{"/home/u/proj/.coi/profiles/foo/.coi/config.toml", "/home/u/proj/.coi/profiles/foo", "config.toml", true},
+		{"/home/u/profiles/.coi/config.toml", "/home/u/profiles", "config.toml", true},
+		{"/home/u/.coi/proj/.coi/config.toml", "/home/u/.coi/proj", "config.toml", true},
+		{"/.coi/config.toml", "/", "config.toml", true},
+		{"/home/u/proj/config.toml", "", "", false},
+		{"/home/u/proj/.coi", "", "", false},
+	}
+	for _, tc := range tests {
+		proj, sub, ok := splitProjectConfig(tc.p)
+		if proj != tc.proj || sub != tc.sub || ok != tc.ok {
+			t.Errorf("splitProjectConfig(%q) = %q, %q, %v; want %q, %q, %v",
+				tc.p, proj, sub, ok, tc.proj, tc.sub, tc.ok)
+		}
+	}
+}
+
 func TestHostEscapesWorkspace_Symlinks(t *testing.T) {
 	ws := t.TempDir()
 	outside := t.TempDir()

@@ -17,6 +17,7 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -50,14 +51,7 @@ def test_persist_running_session(coi_binary, cleanup_containers, workspace_dir):
     wait_for_container_ready(child, timeout=90)
     wait_for_prompt(child, timeout=90)
 
-    # Exit to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Create a test file
     with with_live_screen(child) as monitor:

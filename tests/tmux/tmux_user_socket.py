@@ -13,7 +13,7 @@ Covers:
 1. Default code user (uid 1000 in coi-default)
 2. A remapped code user (uid 501 — the [incus] code_uid / raw.idmap family
    from the issue report, simulated with usermod like
-   remapContainerUserIfNeeded does)
+   session.RemapContainerUser does)
 3. That the helpers create no root tmux socket as a side effect
 """
 
@@ -108,11 +108,11 @@ def test_tmux_helpers_target_code_user_session(coi_binary, cleanup_containers, w
 def test_tmux_helpers_target_remapped_uid_session(coi_binary, cleanup_containers, workspace_dir):
     """capture/send/list when the code user was remapped to a non-default UID
     (the issue reporter's environment: host uid 501 -> usermod, as
-    remapContainerUserIfNeeded does for [incus] code_uid)."""
+    session.RemapContainerUser does for [incus] code_uid)."""
     container_name = calculate_container_name(workspace_dir, 2)
     launch_container(coi_binary, container_name)
 
-    # Remap exactly like internal/cli/run.go remapContainerUserIfNeeded
+    # Remap exactly like session.RemapContainerUser (internal/session/setup.go)
     result = run_coi(
         coi_binary,
         [

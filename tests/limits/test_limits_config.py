@@ -11,7 +11,11 @@ Tests that:
 import os
 from pathlib import Path
 
-from support.helpers import run_and_show_config, write_workspace_container_config
+from support.helpers import (
+    run_and_show_config,
+    write_trusted_coi_config,
+    write_workspace_container_config,
+)
 
 
 def test_config_file_limits_loaded(coi_binary, workspace_dir, cleanup_containers):
@@ -124,16 +128,18 @@ def test_default_limits_applied(coi_binary, workspace_dir, cleanup_containers):
 
 
 def test_lifted_default_limits(coi_binary, workspace_dir, cleanup_containers):
-    """A config can lift the default limits: "100%" and max_processes = 0."""
+    """A config can lift the default limits: "100%" from the project config,
+    max_processes = 0 from a trusted one (a project config cannot lift the
+    process limit)."""
     write_workspace_container_config(workspace_dir, persistent=True)
     config_file = Path(workspace_dir) / ".coi" / "config.toml"
     config_file.write_text(
         config_file.read_text()
         + '\n[limits.cpu]\nallowance = "100%"\n\n[limits.memory]\nlimit = "100%"\n'
-        + "\n[limits.runtime]\nmax_processes = 0\n"
     )
+    env = write_trusted_coi_config("[limits.runtime]\nmax_processes = 0\n")
 
-    config_output = run_and_show_config(coi_binary, workspace_dir)
+    config_output = run_and_show_config(coi_binary, workspace_dir, env=env)
 
     assert "limits.cpu.allowance: 100%" in config_output, config_output
     assert "limits.memory: 100%" in config_output, config_output
