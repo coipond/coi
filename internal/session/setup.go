@@ -636,19 +636,28 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	// planted startup scripts (systemd units, cron jobs, shell hooks) that
 	// would otherwise phone home during the boot window before
 	// SetupForContainer installs proper isolation rules.
-	if opts.Network.Config != nil {
-		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
-			// Fail closed in restricted/allowlist mode: rather than let
-			// the container run unblocked during the boot window, stop it
-			// and abort. Open mode opts into unrestricted egress.
-			if !opts.Network.Config.Mode.IsOpen() {
-				_ = result.Manager.Stop(true)
-				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
-			}
-			opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
-		} else {
-			opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
+	return applyBootIsolation(result, opts)
+}
+
+// applyBootIsolation blocks the container's network right after its start,
+// until SetupForContainer installs the real isolation rules: a malicious
+// base image runs something on init, and a previous session may have planted
+// startup scripts that run at every boot. Fail closed in restricted/allowlist
+// mode — stop the just-started container rather than leave an unprotected
+// boot window. Open mode opts into unrestricted egress, so a failure there
+// only warns.
+func applyBootIsolation(result *SetupResult, opts *SetupOptions) error {
+	if opts.Network.Config == nil {
+		return nil
+	}
+	if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
+		if !opts.Network.Config.Mode.IsOpen() {
+			_ = result.Manager.Stop(true)
+			return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
 		}
+		opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
+	} else {
+		opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
 	}
 	return nil
 }
@@ -876,21 +885,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	}
 	// Block network immediately after first boot as well: defence-in-depth
 	// against a malicious base image that runs something on init.
-	if opts.Network.Config != nil {
-		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
-			// Fail closed in restricted/allowlist mode: stop the just-started
-			// container and abort rather than leave an unprotected boot window.
-			// Open mode opts into unrestricted egress.
-			if !opts.Network.Config.Mode.IsOpen() {
-				_ = result.Manager.Stop(true)
-				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
-			}
-			opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
-		} else {
-			opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
-		}
-	}
-	return nil
+	return applyBootIsolation(result, opts)
 }
 
 // injectSandboxContext builds the tool.ContextInfo from the resolved session
@@ -1165,6 +1160,7 @@ func (st *setupState) phases() []Phase {
 		phase("create-container", st.phaseCreateContainer),
 		phase("container-up", st.phaseContainerUp),
 		phase("wait-ready", st.phaseWaitReady),
+		phase("wait-address", st.phaseWaitAddress),
 		phase("configure-docker-bridge", st.phaseConfigureDockerBridge),
 		phase("size-tmpfs", st.phaseSizeTmpfs),
 		phase("detect-user", st.phaseDetectUser),

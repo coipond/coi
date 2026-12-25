@@ -34,7 +34,7 @@ func TestNetworkSetup_WarnsClosedHostAddress(t *testing.T) {
 				"coi container start": func(a *App) error {
 					cmd := &cobra.Command{}
 					cmd.SetContext(t.Context())
-					return a.isolateStartedContainer(cmd, "coi-warn-1")
+					return a.isolateStartedContainer(cmd, "coi-warn-1", false)
 				},
 			} {
 				fakeBridgeHost(t, "coi-warn-1", "incusbr0")

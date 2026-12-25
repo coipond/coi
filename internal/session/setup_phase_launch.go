@@ -53,6 +53,7 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 		if err := createAndStartContainer(ctx, st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
 			return teardown, err
 		}
+		st.containerStarted = true
 	}
 
 	// Set/update alias metadata on container (for running-container lookup).
@@ -121,6 +122,24 @@ func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 // this launch created that is not delete-protected (launchTeardown).
 func (st *setupState) removesOnFailure() bool {
 	return !st.skipLaunch && !st.opts.DeleteProtection
+}
+
+// 6.05 Wait for the container's IPv4 address, renewing DHCP and restarting
+// the container once if it never arrives (see address_wait.go). Runs right
+// after wait-ready so a restart happens before any guest-side step that a
+// boot would clear.
+func (st *setupState) phaseWaitAddress(ctx context.Context) (Teardown, error) {
+	err := ensureContainerAddress(ctx, st.result.ContainerName, AddressWaitOptions{
+		Network:      st.opts.Network.Config,
+		MayRestart:   st.containerStarted,
+		Isolate:      func() error { return applyBootIsolation(st.result, &st.opts) },
+		ReadyTimeout: st.opts.ReadyTimeout,
+		Logger:       st.opts.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.

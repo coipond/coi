@@ -221,6 +221,48 @@ func TestApplyBootIsolation(t *testing.T) {
 	}
 }
 
+// After a restart the container has a new veth and both chains are still
+// bound to the old one: ApplyBootIsolation must replace both, or the new veth
+// carries neither the boot block nor the bridge isolation.
+func TestApplyBootIsolation_RebindsOldVethChains(t *testing.T) {
+	if !hostInterfaceExists("lo") {
+		t.Skip("no /sys/class/net/lo")
+	}
+	const c = "coi-iso-rebind-1"
+	isoChain := bridgeIsolationChain(c)
+	bootChain := bootBlockComment(c)
+	dir := t.TempDir()
+	bootPath := filepath.Join(dir, "boot.txt")
+	bootListing := fmt.Sprintf(`table netdev coi {
+	chain %[1]s {
+		type filter hook ingress device "vethold" priority -500; policy accept;
+	}
+}
+`, bootChain)
+	if err := os.WriteFile(bootPath, []byte(bootListing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", network: "incusbr0", at: time.Now()})
+	t.Cleanup(func() { instanceNetCache.Delete(c) })
+	logPath := fakeBridgeNft(t, isoChain, bridgeChainListing(isoChain, "vethold"),
+		fmt.Sprintf(`"list chain netdev coi %s") cat %q ;;`, bootChain, bootPath))
+
+	if err := ApplyBootIsolation(c, config.NetworkModeRestricted); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, logPath)
+	for _, want := range []string{
+		"delete chain netdev coi " + bootChain,
+		"delete chain bridge coi " + isoChain,
+		`hook ingress device "lo"`,
+		`iifname "lo" counter drop`,
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("no %q in script:\n%s", want, calls)
+		}
+	}
+}
+
 // Removing the chain tolerates a chain (or table) that is not there.
 func TestRemoveBridgeIsolation(t *testing.T) {
 	const c = "coi-iso-test-rm"

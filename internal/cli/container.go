@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -61,8 +63,9 @@ var containerLaunchCmd = &cobra.Command{
 
 		// Launch starts the container, so it gets the same isolation as a start
 		// (see isolateStartedContainer); without it the container ran with no
-		// firewall at all, whatever network.mode said.
-		if err := app.isolateStartedContainer(cmd, name); err != nil {
+		// firewall at all, whatever network.mode said. The launch started the
+		// container, so the address wait may restart it.
+		if err := app.isolateStartedContainer(cmd, name, true); err != nil {
 			return stopUnisolated(name, err)
 		}
 
@@ -73,6 +76,9 @@ var containerLaunchCmd = &cobra.Command{
 
 // startWithAddressRetry is session.StartWithAddressRetry; tests replace it.
 var startWithAddressRetry = session.StartWithAddressRetry
+
+// ensureContainerAddress is session.EnsureContainerAddress; tests replace it.
+var ensureContainerAddress = session.EnsureContainerAddress
 
 // addressStartRetry returns the Manager.StartRetry wrapper for a launch: the
 // session address retry on this ctx, logging each attempt to stderr. It reads
@@ -134,7 +140,9 @@ var containerStartCmd = &cobra.Command{
 		// and a veth that the next start replaces), so a bare start must put them
 		// back, as `coi shell` and `coi run` do. Fail closed: a coi container that
 		// cannot be isolated is stopped rather than left running unfiltered.
-		if err := app.isolateStartedContainer(cmd, name); err != nil {
+		// Only a container this command started from a stopped state may be
+		// restarted by the address wait; one that was already running must not be.
+		if err := app.isolateStartedContainer(cmd, name, stopped); err != nil {
 			return stopUnisolated(name, err)
 		}
 		if isCoiContainerName(name) {
@@ -152,11 +160,13 @@ var containerStartCmd = &cobra.Command{
 // container that `coi container start` or `coi container launch` just started,
 // the way `coi shell` does: the [defaults] profile's network config, a boot
 // block first (non-open modes), a wait until the guest is ready (setup execs
-// into it), then SetupForContainer for every mode, which also lifts the boot
-// block and, in open mode, re-adds the accept rule a stop removed.
+// into it), the address wait (a container this command started gets a DHCP
+// renewal and one restart if it never gets an address; mayRestart says
+// whether it may), then SetupForContainer for every mode, which also lifts
+// the boot block and, in open mode, re-adds the accept rule a stop removed.
 // Containers outside coi's naming scheme are left alone: these commands can
 // start any Incus container, and firewalling someone else's would be a surprise.
-func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
+func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestart bool) error {
 	if a.cfg == nil || !isCoiContainerName(name) {
 		return nil
 	}
@@ -168,10 +178,18 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	unapprovedDomains := a.gateNetworkDomains()
 	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
 	netCfg := a.cfg.Network
-	if m := netCfg.Mode; m != "" && !m.IsOpen() {
-		if err := network.ApplyBootIsolation(name, m); err != nil {
-			return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
+	isolate := func() error {
+		if m := netCfg.Mode; m != "" && !m.IsOpen() {
+			if err := network.ApplyBootIsolation(name, m); err != nil {
+				return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
+			}
 		}
+		return nil
+	}
+	if err := isolate(); err != nil {
+		return err
+	}
+	if m := netCfg.Mode; m != "" && !m.IsOpen() {
 		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
 		} else if changed {
@@ -179,6 +197,22 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		}
 	}
 	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
+		return err
+	}
+	// cmd.Context() is not signal-aware here, so Ctrl+C would kill coi mid-
+	// restart and leave the container running with no boot block on its new
+	// veth. A signal-aware ctx only for this call makes the wait, the renewal
+	// and the restart stoppable; the stop-on-cancel inside keeps the
+	// container from surviving the interrupt unblocked.
+	actx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := ensureContainerAddress(actx, name, session.AddressWaitOptions{
+		Network:      &netCfg,
+		MayRestart:   mayRestart,
+		Isolate:      isolate,
+		ReadyTimeout: 30,
+		Logger:       func(m string) { fmt.Fprintln(os.Stderr, m) },
+	}); err != nil {
 		return err
 	}
 	nm := network.NewManager(&netCfg, logger.NewDiscard())
@@ -237,14 +271,18 @@ func isCoiContainerName(name string) bool {
 // stopUnisolated stops a container whose network isolation could not be
 // applied, so it never keeps running unfiltered, removes whatever part of the
 // isolation did get installed (it is keyed by an IP the stopped container no
-// longer reports), and returns the error to report.
+// longer reports), and returns the error to report. A container an isolation
+// step already stopped or removed (a fail-closed boot block, an ephemeral
+// stop) is not stopped again; its firewall is cleaned either way.
 func stopUnisolated(name string, isolateErr error) error {
 	containerIP, _ := network.GetContainerIPFast(name)
-	if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
-		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %v", isolateErr, stopErr)
+	if stopped, err := container.ContainerStopped(name); !stopped || err != nil {
+		if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
+			return fmt.Errorf("failed to apply network isolation (%w), and failed to stop the container: %v", isolateErr, stopErr)
+		}
 	}
 	cleanupContainerFirewall(name, containerIP)
-	return fmt.Errorf("failed to apply network isolation, container stopped: %v", isolateErr)
+	return fmt.Errorf("failed to apply network isolation, container stopped: %w", isolateErr)
 }
 
 // containerStopCmd stops a running container

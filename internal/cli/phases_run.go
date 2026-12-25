@@ -480,10 +480,8 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// (applyNetworkIsolation's open path, also ApplyOpenMetadataBlock),
 			// so installing one there would strand the container with no
 			// network. Fail closed.
-			if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
-				if err := network.ApplyBootIsolation(s.containerName, m); err != nil {
-					return teardown, fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
-				}
+			if err := a.applyRunBootIsolation(s.containerName); err != nil {
+				return teardown, err
 			}
 
 			if err := applyContainerAlias(s.effectiveAlias, s.containerName, s.absWorkspace); err != nil {
@@ -493,6 +491,21 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			return teardown, nil
 		},
 	}
+}
+
+// applyRunBootIsolation blocks the container's egress right after boot until
+// apply-network installs the real rules (see launchContainerRunPhase). Open
+// mode is a no-op: nothing on the run path removes a boot block there, so
+// installing one would strand the container with no network.
+func (a *App) applyRunBootIsolation(containerName string) error {
+	m := a.cfg.Network.Mode
+	if m == "" || m.IsOpen() {
+		return nil
+	}
+	if err := network.ApplyBootIsolation(containerName, m); err != nil {
+		return fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
+	}
+	return nil
 }
 
 // configureContainerRunPhase waits for the container to be ready and remaps
@@ -512,6 +525,22 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// out the window against a container teardown already deleted.
 			if err := session.WaitForReady(ctx, s.mgr, a.cfg.Container.ReadyTimeoutSeconds(), logFn); err != nil {
 				return nil, session.AnnotateReadyTimeout(err, &a.cfg.Limits)
+			}
+
+			// The container needs its IPv4 address before the steps below: a
+			// lost DHCP exchange is renewed here, and the container restarted
+			// once if that fails — while nothing guest-side has run yet that a
+			// boot would clear, and the boot block is all that is on its veth.
+			// run refuses a running container, so this command started it and
+			// may restart it.
+			if err := ensureContainerAddress(ctx, s.containerName, session.AddressWaitOptions{
+				Network:      &a.cfg.Network,
+				MayRestart:   true,
+				Isolate:      func() error { return a.applyRunBootIsolation(s.containerName) },
+				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
+				Logger:       logFn,
+			}); err != nil {
+				return nil, err
 			}
 
 			// Configure the Docker bridge CIDR whenever Docker is enabled — on

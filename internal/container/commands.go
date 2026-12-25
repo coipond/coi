@@ -1264,6 +1264,28 @@ func StopContainerQuiet(ctx context.Context, containerName string, force bool) (
 	return IncusOutputContext(ctx, args...)
 }
 
+// RestartContainer force-restarts a container through Incus' restart, never
+// stop+start: a coi run or launch --ephemeral container is deleted when it
+// stops, and Incus' restart keeps one alive across the restart (it clears
+// the ephemeral flag, restarts, and sets it back — Incus 6.1 and 7.0.2).
+// On an error that is not a network-device start failure, the container may
+// still have come up: some hosts report a soft start error, so it is polled
+// like a failed start before the error is returned.
+func RestartContainer(containerName string) error {
+	err := IncusExecQuiet("restart", containerName, "--force")
+	if err == nil || IsNetworkDeviceStartFailure(err) {
+		return err
+	}
+	deadline := time.Now().Add(startSettleTimeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(startSettleInterval)
+		if cameUpAnyway(containerName) {
+			return nil
+		}
+	}
+	return err
+}
+
 // DeleteContainer deletes a container forcefully
 func DeleteContainer(containerName string) error {
 	return IncusExecQuiet("delete", containerName, "--force")

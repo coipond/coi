@@ -143,6 +143,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				}
 				st.skipLaunch = true
 				st.restarted = st.opts.ContainerName == ""
+				st.containerStarted = true
 				return teardown, nil
 			} else {
 				// A protected container is never deleted as a leftover, even
