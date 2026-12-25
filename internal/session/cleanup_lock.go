@@ -18,11 +18,12 @@ import (
 // pool must not have its target deleted between attempts. The sweep only ever
 // handles slot names, so Cleanup and the start retry take the lock only for
 // them: for any other name it would guard against no sweep and leave a lock
-// file behind for a container no sweep can touch. The lock is held for the
-// whole of such a Cleanup and such a retry, and, next to the launch lock, by
-// the sweep around each delete: a container whose lock is held is being
-// saved, deleted or started by someone else and the sweep skips it. It is
-// per container, so it never waits behind another container's work. Only
+// file behind for a container no sweep can touch. The accepted cost: `coi
+// clean` can delete a non-slot container during its save. The lock is held
+// for the whole of such a Cleanup and such a retry, and, next to the launch
+// lock, by the sweep around each delete: a container whose lock is held is
+// being saved, deleted or started by someone else and the sweep skips it. It
+// is per container, so it never waits behind another container's work. Only
 // Cleanup waits for the lock: the sweep and a start retry TryLock it without
 // waiting, so a waiting Cleanup cannot deadlock against them.
 

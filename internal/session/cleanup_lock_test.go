@@ -185,9 +185,10 @@ func TestCleanup_HoldsCleanupLock(t *testing.T) {
 	}
 }
 
-// A non-slot name gets no cleanup lock: the sweep the lock guards against
-// only ever handles slot names, so a lock for any other name would guard
-// nothing and leave a file behind until coi clean. Cleanup still saves and
+// A non-slot name gets no cleanup lock: the sweep only ever handles slot
+// names, and the accepted cost is that `coi clean` can delete a non-slot
+// container during its save (Cleanup then reports the loss). A lock for any
+// other name would only linger until coi clean. Cleanup still saves and
 // deletes.
 func TestCleanup_NoCleanupLockForNonSlotName(t *testing.T) {
 	useTempLaunchLocks(t)

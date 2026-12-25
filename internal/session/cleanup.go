@@ -422,7 +422,8 @@ func Cleanup(opts CleanupOptions) error {
 	// The sweep and a start retry only TryLock, so this wait cannot deadlock
 	// against them. The sweep only ever handles slot names, so for any other
 	// name the lock would guard against no sweep and leave a lock file behind
-	// for a container no sweep can touch.
+	// for a container no sweep can touch. The accepted cost: `coi clean` can
+	// delete a non-slot container during its save.
 	if _, _, err := ParseContainerName(opts.ContainerName); err == nil {
 		lock, err := waitCleanupLock(opts.ContainerName)
 		switch {
@@ -582,11 +583,7 @@ func Cleanup(opts CleanupOptions) error {
 						opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
 					}
 				}
-				keptState := "stopped"
-				if frozen {
-					keptState = "frozen"
-				}
-				opts.Logger(fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, opts.SessionID, opts.ContainerName))
+				opts.Logger(keptAfterFailedSaveReport(opts, saveErr, frozen))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
 				// pre-check the delete below would stop the container, get
@@ -642,6 +639,26 @@ func Cleanup(opts CleanupOptions) error {
 	closeSessionLogger(opts)
 
 	return nil
+}
+
+// keptAfterFailedSaveReport decides the keep-on-failed-save message. `coi
+// clean` can delete a non-slot container during the save (the cleanup lock
+// guards slot names only), so a stopped container is re-checked before it
+// is reported kept: one missing from the listing was removed and its
+// conversation since the last saved copy is lost. A frozen container is
+// never deleted by clean, so it is not re-checked; an unreadable answer
+// proves nothing and the kept-report stands.
+func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) string {
+	if !frozen {
+		if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
+			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
+		}
+	}
+	keptState := "stopped"
+	if frozen {
+		keptState = "frozen"
+	}
+	return fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, opts.SessionID, opts.ContainerName)
 }
 
 // sessionDebug returns a debug sink that writes to the session log, if any

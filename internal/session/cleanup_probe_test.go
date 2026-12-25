@@ -515,7 +515,7 @@ func TestCleanup_ShutdownWaitsOutStopHookRunning(t *testing.T) {
 			probe:      "stopping",
 			wantLog:    "Container kept (stopped) - session data could NOT be saved",
 			wantAbsent: []string{"Container kept running", "delete coi-stop-hook-keep-on-failed-save"},
-			reads:      7,
+			reads:      8,
 		},
 		{
 			name:       "stopping_and_error_tail",
