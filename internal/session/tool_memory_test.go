@@ -463,6 +463,20 @@ func TestPhaseResumeRestore_FreshNoSavedMemoryKeepsMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"memory path unreadable", func(t *testing.T, session string) {
+			dir := filepath.Join(session, ".claude")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "history.jsonl"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// A stat error that is not not-exist (ELOOP, for any user):
+			// the save cannot be confirmed, so nothing may be removed.
+			if err := os.Symlink("projects", filepath.Join(dir, "projects")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

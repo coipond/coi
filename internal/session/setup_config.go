@@ -316,9 +316,6 @@ func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string,
 		return nil, ""
 	}
 	dir := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return paths, ""
-	}
 	for _, p := range paths {
 		_, err := os.Stat(filepath.Join(dir, p))
 		if err == nil {
