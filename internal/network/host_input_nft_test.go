@@ -158,7 +158,8 @@ const (
 		ip saddr 10.0.0.2 reject comment "coi-10.0.0.2" # handle 8
 	}
 }`
-	// A chain holding only another container's reject: no answer for this one.
+	// A chain holding only another container's reject: this container's host
+	// stands open.
 	otherContainerInputListing = `table ip coi {
 	chain input { # handle 3
 		type filter hook input priority filter; policy accept;
@@ -454,5 +455,38 @@ func TestWarnResolvedHostAddrs_EntryOpensTheAddress(t *testing.T) {
 	m.warnResolvedHostAddrs(dom, true)
 	if len(m.ResolvedHostWarnings()) != 1 {
 		t.Errorf("an entry without ports keeps the address closed: %q", m.ResolvedHostWarnings())
+	}
+
+	// An entry without ports of its own inherits the global allowed_ports,
+	// which opens the address and makes the warning false again.
+	policy, err = NewAllowPolicy([]string{"svc.test", "10.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = NewManager(&config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedPorts: []int{443}}, logger.NewDiscard())
+	m.policy = policy
+	m.warnResolvedHostAddrs(dom, true)
+	if len(m.ResolvedHostWarnings()) != 0 {
+		t.Errorf("allowed_ports opens a portless literal entry, the warning is false: %q", m.ResolvedHostWarnings())
+	}
+
+	m = NewManager(&config.NetworkConfig{
+		Mode:         config.NetworkModeAllowlist,
+		AllowedPorts: []int{443},
+		Hosts:        []config.HostEntry{{IP: "10.0.0.1", Hostnames: []string{"h"}}},
+	}, logger.NewDiscard())
+	m.warnResolvedHostAddrs(dom, true)
+	if len(m.ResolvedHostWarnings()) != 0 {
+		t.Errorf("allowed_ports opens a portless [[network.hosts]] entry, the warning is false: %q", m.ResolvedHostWarnings())
+	}
+
+	// Only the host's own addresses count: an entry for another machine must
+	// not mark its address opened, whatever the caller does with the set.
+	m = NewManager(&config.NetworkConfig{
+		Mode:  config.NetworkModeAllowlist,
+		Hosts: []config.HostEntry{{IP: "192.0.2.7", Hostnames: []string{"lan"}, Ports: []int{443}}},
+	}, logger.NewDiscard())
+	if m.openedHostAddrs(hostIPv4Addrs())["192.0.2.7"] {
+		t.Error("a non-host entry must not appear in the opened set")
 	}
 }
