@@ -18,6 +18,7 @@ from support.helpers import (
     calculate_container_name,
     container_devices,
     devices_on_path,
+    has_read_only_error,
     hashed_protect_device_name,
     make_workspace_writable,
     rename_container_device,
@@ -104,7 +105,7 @@ def test_run_protected_path_device_rename_reuse(coi_binary, cleanup_containers, 
     lines = touch_probe_results(combined)
     devices = container_devices(container_name)
     for path, old in OLD_NAMES.items():
-        assert "Read-only file system" in lines.get(path, ""), (
+        assert has_read_only_error(lines.get(path, "")), (
             f"{path} must stay read-only. Output:\n{combined}"
         )
         assert devices_on_path(devices, f"/workspace/{path}") == [

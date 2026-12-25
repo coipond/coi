@@ -238,7 +238,10 @@ var applyStartedIsolation = func(cmd *cobra.Command, name string, cfg *config.Co
 		return fmt.Errorf("failed to setup network isolation: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Network isolation applied: %s\n", netCfg.Mode)
-	for _, w := range network.AllowlistPrivateWarnings(&netCfg) {
+	for _, w := range network.EntryWarnings(&netCfg) {
+		fmt.Fprintln(os.Stderr, w)
+	}
+	for _, w := range nm.ResolvedHostWarnings() {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nil

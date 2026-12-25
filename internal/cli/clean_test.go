@@ -48,9 +48,15 @@ func fakeCleanIncus(t *testing.T) string {
 	cleanNow = func() time.Time { return cleanFixedNow }
 	t.Cleanup(func() { cleanNow = orig })
 	return fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanListJSON+`' ;;
-  *"list "*"--all-projects"*) printf 'coi-old-1\ncoi-recent-1\ncoi-never-1\ncoi-new-1-forensics-1781092800\ncoi-running-1\ncoi-frozen-1\n' ;;
+`+cleanRecheckStopped+`  *"list "*"--all-projects"*) printf 'coi-old-1\ncoi-recent-1\ncoi-never-1\ncoi-new-1-forensics-1781092800\ncoi-running-1\ncoi-frozen-1\n' ;;
 `)
 }
+
+// cleanRecheckStopped answers the re-check coi clean makes under the locks
+// before each delete (lockStillStopped): the named container, still stopped,
+// with no UUID.
+const cleanRecheckStopped = `  *"list ^"*"--columns=ns,volatile.uuid"*) n=$(echo "$*" | sed -n 's/.*\^\([^$]*\)\$.*/\1/p'); echo "$n,STOPPED," ;;
+`
 
 // deletedContainers returns the containers an incus call log deletes, in
 // order.
@@ -182,7 +188,7 @@ func TestCleanCommand_KeepsPersistent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanPersistentListJSON+`' ;;
-`)
+`+cleanRecheckStopped)
 			setupProfilesHome(t, nil, noSudoConfig)
 			writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-legacy-1", "/home/u/proj", true)
 			out := captureOutput(t, &os.Stdout, func() {
@@ -221,7 +227,7 @@ const cleanForensicCopyListJSON = `[` +
 func TestCleanCommand_DeletesForensicCopyOfPersistent(t *testing.T) {
 	// A forensic copy is not persistent even when its original is.
 	logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanForensicCopyListJSON+`' ;;
-`)
+`+cleanRecheckStopped)
 	setupProfilesHome(t, nil, noSudoConfig)
 	writeSavedSession(t, filepath.Join(os.Getenv("HOME"), ".coi", "sessions-claude"), "s1", "coi-pers-1", "/home/u/proj", true)
 	out := captureOutput(t, &os.Stdout, func() {
@@ -251,7 +257,7 @@ func TestCleanCommand_KeepsProtected(t *testing.T) {
 	for _, args := range [][]string{{"--force"}, {"--force", "--include-persistent"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+cleanProtectedListJSON+`' ;;
-`)
+`+cleanRecheckStopped)
 			setupProfilesHome(t, nil, noSudoConfig)
 			out := captureOutput(t, &os.Stdout, func() {
 				if err := executeArgs(t, append([]string{"clean"}, args...)...); err != nil {
@@ -1264,6 +1270,62 @@ func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
 	}
 	if !strings.Contains(out, "Kept 1 delete-protected container(s)") {
 		t.Errorf("output lacks the kept-protected note:\n%s", out)
+	}
+}
+
+// coi clean lists, may wait at its prompt, then deletes: a container that a
+// launch has restarted or recreated meanwhile, or that a launch or session
+// cleanup is busy with, must be kept (#1277 follow-up). The listing has each
+// container stopped with UUID "u1"; the re-check under the locks answers
+// recheck for coi-aaaaaaaa-1, which is deleted only when it is still the
+// same stopped instance.
+func TestCleanCommand_RechecksBeforeDelete(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "coi-")
+	const listJSON = `[{"name":"coi-aaaaaaaa-1","status":"Stopped","config":{"volatile.uuid":"u1"}}]`
+	tests := []struct {
+		name       string
+		recheck    string // the re-check's CSV row; "" when Incus no longer lists it
+		lock       string // a lock file under ~/.coi/locks held during the run
+		wantDelete bool
+		wantLine   string
+	}{
+		{name: "same stopped instance", recheck: "coi-aaaaaaaa-1,STOPPED,u1", wantDelete: true, wantLine: "Deleting container coi-aaaaaaaa-1..."},
+		{name: "restarted", recheck: "coi-aaaaaaaa-1,RUNNING,u1", wantLine: "Skipping coi-aaaaaaaa-1: it is RUNNING now"},
+		{name: "recreated", recheck: "coi-aaaaaaaa-1,STOPPED,u2", wantLine: "Skipping coi-aaaaaaaa-1: it was recreated since it was listed"},
+		{name: "gone", recheck: "", wantLine: "Skipping coi-aaaaaaaa-1: it no longer exists"},
+		{name: "launch in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch or cleanup of it is in progress"},
+		{name: "cleanup in progress", recheck: "coi-aaaaaaaa-1,STOPPED,u1", lock: "coi-aaaaaaaa-1.cleanup.lock", wantLine: "Skipping coi-aaaaaaaa-1: a coi launch or cleanup of it is in progress"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '`+listJSON+`' ;;
+  *"list ^"*"--columns=ns,volatile.uuid"*) echo "`+tt.recheck+`" ;;
+`)
+			setupProfilesHome(t, nil, noSudoConfig)
+			if tt.lock != "" {
+				dir := filepath.Join(os.Getenv("HOME"), ".coi", "locks")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				held, err := flock.TryLock(filepath.Join(dir, tt.lock))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { held.Close() })
+			}
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, "clean", "--force"); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			if deleted := deletedContainers(string(calls)); (len(deleted) > 0) != tt.wantDelete {
+				t.Errorf("deleted %v, want deleted = %v; calls:\n%s", deleted, tt.wantDelete, calls)
+			}
+			if !strings.Contains(out, tt.wantLine) {
+				t.Errorf("output lacks %q:\n%s", tt.wantLine, out)
+			}
+		})
 	}
 }
 

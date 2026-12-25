@@ -91,7 +91,8 @@ func (a *App) hostsAddCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	entry := config.HostEntry{IP: args[1], Hostnames: args[2:], Ports: ports}
-	if err := network.AddUserHost(name, a.cfg.Network.Mode, config.BoolVal(a.cfg.Network.AllowLocalNetworkAccess), entry, a.cfg.Network.AllowedPorts); err != nil {
+	if err := network.AddUserHost(name, a.cfg.Network.Mode, config.BoolVal(a.cfg.Network.AllowLocalNetworkAccess),
+		config.BoolVal(a.cfg.Network.AllowHostAccess), entry, a.cfg.Network.AllowedPorts); err != nil {
 		return err
 	}
 	scope := ""

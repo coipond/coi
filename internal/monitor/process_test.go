@@ -348,6 +348,77 @@ func TestSocatNetAddrRe(t *testing.T) {
 	}
 }
 
+// TestStripSocatEscapes checks the matched-pair and backslash rules: a matched
+// pair of either quote char is dropped, an unmatched one stays so a mismatched
+// pair survives, and a backslash drops itself while keeping the byte behind
+// it. The strip drops every backslash on purpose: socat decodes \t to a TAB,
+// but the line is read lower-cased, where \t cannot be told from the working
+// \T, so sys\tem: strips to system:sh as an accepted over-match.
+func TestStripSocatEscapes(t *testing.T) {
+	for in, want := range map[string]string{
+		`tcp:10.0.0.1:4444`:     `tcp:10.0.0.1:4444`,
+		`"tcp":10.0.0.1:4444`:   `tcp:10.0.0.1:4444`,
+		`t"cp":10.0.0.1:4444`:   `tcp:10.0.0.1:4444`,
+		`'tcp':h:p`:             `tcp:h:p`,
+		`"exec":sh`:             `exec:sh`,
+		`e"xec":sh`:             `exec:sh`,
+		`tcp:"10.0.0.1":"4444"`: `tcp:10.0.0.1:4444`,
+		`tcp:"10.0.0.1':4444`:   `tcp:"10.0.0.1':4444`,
+		`no quotes here`:        `no quotes here`,
+		`t\cp:10.0.0.1:4444`:    `tcp:10.0.0.1:4444`,
+		`e\xec:sh`:              `exec:sh`,
+		`sys\tem:sh`:            `system:sh`,
+		`u\dp:1.2.3.4:53`:       `udp:1.2.3.4:53`,
+		`tcp:10.0.0.\1:4444`:    `tcp:10.0.0.1:4444`,
+		`t\\cp:10.0.0.1:4444`:   `t\cp:10.0.0.1:4444`,
+		`t\"cp\":h:p`:           `t"cp":h:p`,
+	} {
+		if got := stripSocatEscapes(in); got != want {
+			t.Errorf("stripSocatEscapes(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestStripSocatEscapesWords checks a quote in one word does not pair with a
+// quote in another: each word is stripped on its own, so a stray quote in argv0
+// or an option value leaves the address word intact for the pattern.
+func TestStripSocatEscapesWords(t *testing.T) {
+	for in, want := range map[string]string{
+		`x "tcp":h:p "exec":sh`:  `x tcp:h:p exec:sh`,
+		`x -lpa"b "tcp":h:p sys`: `x -lpa"b tcp:h:p sys`,
+		`/tmp/x" tcp:h:p "e":sh`: `/tmp/x" tcp:h:p e:sh`,
+		`x 'tcp':h:p e'xec':sh`:  `x tcp:h:p exec:sh`,
+		`no quotes at all`:       `no quotes at all`,
+		`x t\cp:h:p e\xec:sh`:    `x tcp:h:p exec:sh`,
+	} {
+		if got := stripSocatEscapesWords(in); got != want {
+			t.Errorf("stripSocatEscapesWords(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// looksLikeSocat reads the address with socat's quote pairs stripped per word,
+// so a quoted net keyword marks a renamed socat; a quote in another word does
+// not hide the address; a non-socat keyword does not mark one.
+func TestLooksLikeSocatQuotedKeyword(t *testing.T) {
+	for in, want := range map[string]bool{
+		`x "tcp":10.0.0.1:4444 exec:sh`:  true,
+		`x t"cp":10.0.0.1:4444 exec:sh`:  true,
+		`x "udp":1.2.3.4:53 exec:sh`:     true,
+		`x "openssl":evil:443 system:sh`: true,
+		`x "tcp-listen":4444 exec:sh`:    true,
+		`x tcp:"10.0.0.1":4444 exec:sh`:  true,
+		`x -lpa"b "tcp":10.0.0.1:4444`:   true,
+		`x "tcpSocket":10.0.0.1:4444`:    false,
+		`x "tcp":notes`:                  false,
+		`rg "tcp:|exec:" src/`:           false,
+	} {
+		if got := looksLikeSocat(strings.ToLower(in)); got != want {
+			t.Errorf("looksLikeSocat(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 // isShellProcess must not rely on argv[0] alone: the process sets argv[0]
 // itself, while Name (/proc/<pid>/status, from the executable) comes from the
 // kernel. Login shells ("-bash") and leading whitespace are normalized.

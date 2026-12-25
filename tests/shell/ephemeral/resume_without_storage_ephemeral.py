@@ -15,6 +15,7 @@ import time
 from support.helpers import (
     calculate_container_name,
     child_output,
+    exit_tool_to_bash,
     poweroff_session,
     send_prompt,
     spawn_coi,
@@ -65,11 +66,7 @@ def test_resume_does_not_persist_home_files(coi_binary, cleanup_containers, work
         responded = wait_for_text_in_monitor(monitor, "init session-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Create a test file in home directory
     with with_live_screen(child) as monitor:
@@ -132,11 +129,7 @@ def test_resume_does_not_persist_home_files(coi_binary, cleanup_containers, work
         pass  # Continue anyway to check file
 
     time.sleep(2)
-    # Exit CLI to bash
-    child2.send("exit")
-    time.sleep(1)
-    child2.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child2), "the tool should exit to bash"
 
     # Check that file does NOT exist
     with with_live_screen(child2) as monitor:

@@ -113,6 +113,18 @@ def host_gateway():
     return addr.split("/")[0]
 
 
+CLOSED_HOST_TEXT = "names an address of this host and opens no port on it"
+
+RESOLVED_HOST_TEXT = "resolves to 127.0.0.1, an address of this host"
+
+
+def assert_one_closed_host_warning(output, setting, addr, prefix=""):
+    """Assert that output warns once, about the setting's entry for host address addr."""
+    warning = f"{prefix}Warning: {setting} entry {addr} {CLOSED_HOST_TEXT}"
+    assert warning in output, f"Should contain {warning!r}. Got:\n{output}"
+    assert output.count(CLOSED_HOST_TEXT) == 1, f"Should warn once. Got:\n{output}"
+
+
 @contextlib.contextmanager
 def host_listener(addr, port):
     """An HTTP listener on addr:port on the host."""

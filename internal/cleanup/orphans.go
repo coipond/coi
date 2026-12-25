@@ -286,7 +286,7 @@ func CleanupOrphanedNftRules(rules []string, logger func(string)) (int, error) {
 // match is exact (10.47.6.2 is never confused with 10.47.6.20). Pure/text-only
 // so it is unit-testable without nft.
 func monitorRuleIP(line string) string {
-	for _, prefix := range []string{"NFT_COI[", "NFT_DNS[", "NFT_SUSPICIOUS["} {
+	for _, prefix := range network.LogPrefixes {
 		start := strings.Index(line, prefix)
 		if start == -1 {
 			continue

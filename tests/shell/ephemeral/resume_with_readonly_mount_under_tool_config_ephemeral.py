@@ -17,15 +17,13 @@ both files are back and the mount still holds the host's content, read-only.
 
 import shutil
 import subprocess
-import time
-
-from pexpect import EOF, TIMEOUT
 
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
     calculate_container_name,
-    child_output,
     exec_in,
+    exit_tool_to_bash,
+    leave_session,
     session_for_container,
     spawn_coi,
     start_background_shell,
@@ -64,10 +62,7 @@ readonly = true
     try:
         wait_for_container_ready(child, timeout=60)
         wait_for_prompt(child, timeout=90)
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(3)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         rc, out = exec_in(
             coi_binary,
@@ -78,14 +73,7 @@ readonly = true
         )
         assert rc == 0, f"writing history in ~/.claude should succeed:\n{out}"
 
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        try:
-            child.expect(EOF, timeout=60)
-        except TIMEOUT:
-            pass
-        out1 = child_output(child)
+        out1 = leave_session(child, "exit", timeout=60)
     finally:
         try:
             child.close(force=False)

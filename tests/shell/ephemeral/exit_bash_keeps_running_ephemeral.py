@@ -18,12 +18,11 @@ Expected:
 import subprocess
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
+    exit_tool_to_bash,
     get_container_list,
+    leave_session,
     send_prompt,
     spawn_coi,
     wait_for_container_ready,
@@ -71,43 +70,10 @@ def test_exit_bash_keeps_container_running(coi_binary, cleanup_containers, works
         responded = wait_for_text_in_monitor(monitor, "test message-BACK", timeout=30)
         assert responded, "Dummy CLI should respond"
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
-
-    # Verify we're in bash
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((99+1))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        in_bash = wait_for_text_in_monitor(monitor, "100", timeout=20)
-        assert in_bash, "Should be in bash shell"
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Exit bash (not poweroff) - container should stay running
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    # Wait for coi shell to exit
-    try:
-        child.expect(EOF, timeout=30)
-    except TIMEOUT:
-        pass
-
-    # Get output for verification
-    output1 = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output1 = leave_session(child, "exit", timeout=30)
 
     # === Phase 2: Verify container is still running ===
 
@@ -145,19 +111,7 @@ def test_exit_bash_keeps_container_running(coi_binary, cleanup_containers, works
         assert attached, "Should be able to interact after attaching"
 
     # Exit the attached session
-    child2.send("exit")
-    time.sleep(0.3)
-    child2.send("\x0d")
-
-    try:
-        child2.expect(EOF, timeout=10)
-    except TIMEOUT:
-        pass
-
-    try:
-        child2.close(force=False)
-    except Exception:
-        child2.close(force=True)
+    leave_session(child2, "exit", timeout=10)
 
     # === Phase 4: Cleanup - kill the container ===
 
