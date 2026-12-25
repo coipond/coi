@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -301,8 +302,9 @@ func toolSessionLive(mgr containerCommandRunner, containerName, homeDir string, 
 // session holds its config in. paths is empty when the tool declares none, so
 // there is nothing to clear or restore; saved is empty when the saved session
 // holds none of the memory paths: no config dir, a save stopped before the
-// tool wrote memory, or a save that cannot be read. A stat error other than
-// not-exist counts as holding none, so a failed check never leads to a
+// tool wrote memory, or a save that cannot be read. Every path is checked
+// before the answer, and one that cannot be opened for any reason other than
+// not existing counts as holding none, so a failed check never leads to a
 // removal. restoreToolMemory and the resume phase share this rule: the phase
 // must not clear the container's memory before knowing the saved session
 // holds data to put back.
@@ -316,14 +318,21 @@ func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string,
 		return nil, ""
 	}
 	dir := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())
+	found := false
 	for _, p := range paths {
-		_, err := os.Stat(filepath.Join(dir, p))
-		if err == nil {
-			return paths, dir
-		}
-		if !os.IsNotExist(err) {
+		// O_NONBLOCK: a FIFO in a damaged save would block a plain open.
+		f, err := os.OpenFile(filepath.Join(dir, p), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		switch {
+		case err == nil:
+			f.Close()
+			found = true
+		case os.IsNotExist(err):
+		default:
 			return paths, ""
 		}
+	}
+	if found {
+		return paths, dir
 	}
 	return paths, ""
 }

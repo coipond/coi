@@ -367,8 +367,48 @@ func TestPhaseResumeRestore_FreshClearsBeforeRestore(t *testing.T) {
 	}
 }
 
+// A save that holds only a later memory path (claude's history.jsonl, not
+// its first path projects/) is saved memory too: the check must find it and
+// the resume must clear the container and restore it.
+func TestPhaseResumeRestore_FreshRestoresLaterPathOnly(t *testing.T) {
+	sessions := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sessions, "s1", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessions, "s1", ".claude", "history.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{probe: "idle"}
+	st := &setupState{
+		skipLaunch: true,
+		result:     &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"},
+	}
+	st.opts.FreshToolMemory = true
+	st.opts.Persistent = true
+	st.opts.Tool = mustTool(t, "claude")
+	st.opts.ResumeFromID = "s1"
+	st.opts.SessionsDir = sessions
+	st.opts.Logger = func(string) {}
+
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	rm, push := -1, -1
+	for i, e := range m.log {
+		if rm < 0 && strings.HasPrefix(e, "rm -rf -- ") && strings.Contains(e, "/home/code/.claude/projects") {
+			rm = i
+		}
+		if push < 0 && e == "push /home/code/.claude/history.jsonl" {
+			push = i
+		}
+	}
+	if rm < 0 || push < 0 || rm > push {
+		t.Errorf("want the memory removed, then the saved history.jsonl pushed; calls: %q", m.log)
+	}
+}
+
 // A saved session can hold no tool data when coi was killed before its first
-// cleanup wrote any: the container then holds the only copy of the
+// cleanup wrote any: the container may hold the only copy of the
 // conversation, so a fresh resume keeps it and warns instead of clearing it.
 func TestPhaseResumeRestore_FreshNoSavedDataKeepsMemory(t *testing.T) {
 	sessions := t.TempDir()
@@ -471,11 +511,38 @@ func TestPhaseResumeRestore_FreshNoSavedMemoryKeepsMemory(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "history.jsonl"), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			// A stat error that is not not-exist (ELOOP, for any user):
+			// An open error that is not not-exist (ELOOP, for any user):
 			// the save cannot be confirmed, so nothing may be removed.
 			if err := os.Symlink("projects", filepath.Join(dir, "projects")); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{"later path unreadable", func(t *testing.T, session string) {
+			dir := filepath.Join(session, ".claude")
+			if err := os.MkdirAll(filepath.Join(dir, "projects"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The first path opens, so a check that stops at the first
+			// found path would clear the container and lose this one.
+			if err := os.Symlink("history.jsonl", filepath.Join(dir, "history.jsonl")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"memory dir unreadable", func(t *testing.T, session string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads any mode")
+			}
+			dir := filepath.Join(session, ".claude", "projects")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "memory.md"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(dir, 0o755) })
 		}},
 	}
 	for _, c := range cases {
