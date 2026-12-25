@@ -147,7 +147,7 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
-			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
+			if err := CheckAndReportStaleBase(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			if err := container.ValidateStoragePool(a.cfg.Container.StoragePool); err != nil {

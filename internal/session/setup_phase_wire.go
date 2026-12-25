@@ -138,8 +138,9 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 				st.opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s", bridgeName))
 			}
 		}
-		st.result.NetworkManager = network.NewManager(st.opts.Network.Config, st.result.Logger)
-		if err := st.result.NetworkManager.SetupForContainer(ctx, st.result.ContainerName); err != nil {
+		nm := network.NewManager(st.opts.Network.Config, st.result.Logger)
+		st.result.NetworkManager = nm
+		if err := nm.SetupForContainer(ctx, st.result.ContainerName); err != nil {
 			if st.opts.Network.Config.Mode.IsOpen() {
 				// Open mode's boot block is best effort, so it may not hold
 				// the container (block_metadata_endpoint without usable nft).
@@ -148,6 +149,9 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 			return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 		}
 		for _, w := range network.EntryWarnings(st.opts.Network.Config) {
+			st.opts.Logger(w)
+		}
+		for _, w := range nm.ResolvedHostWarnings() {
 			st.opts.Logger(w)
 		}
 	}
