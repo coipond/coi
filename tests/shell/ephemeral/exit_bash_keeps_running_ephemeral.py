@@ -103,11 +103,11 @@ def test_exit_bash_keeps_container_running(coi_binary, cleanup_containers, works
 
     # Verify we can interact in bash
     with with_live_screen(child2) as monitor:
-        child2.send("echo attached-successfully")
+        child2.send("echo attached-successfully-$((100+1))")
         time.sleep(0.3)
         child2.send("\x0d")
         time.sleep(1)
-        attached = wait_for_text_in_monitor(monitor, "attached-successfully", timeout=10)
+        attached = wait_for_text_in_monitor(monitor, "attached-successfully-101", timeout=10)
         assert attached, "Should be able to interact after attaching"
 
     # Exit the attached session

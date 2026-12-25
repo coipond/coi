@@ -49,11 +49,11 @@ def test_ephemeral_resume_restores_session_content(coi_binary, cleanup_container
     with with_live_screen(child) as monitor:
         time.sleep(1)
         child.send(
-            f"mkdir -p $HOME/.claude && echo {SENTINEL} > {SENTINEL_PATH} && echo WROTE_OK_9f"
+            f"mkdir -p $HOME/.claude && echo {SENTINEL} > {SENTINEL_PATH} && echo WROTE_OK_$((90+9))"
         )
         time.sleep(0.5)
         child.send("\x0d")
-        assert wait_for_text_in_monitor(monitor, "WROTE_OK_9f", timeout=20), (
+        assert wait_for_text_in_monitor(monitor, "WROTE_OK_99", timeout=20), (
             "the sentinel write inside the container should complete"
         )
 

@@ -62,7 +62,7 @@ def test_workspace_files_persist_ephemeral(coi_binary, cleanup_containers, works
 
     with with_live_screen(child) as monitor:
         time.sleep(1)
-        child.send(f"echo '{test_content}' > /workspace/{test_filename}")
+        child.send(f'echo "EPHEMERAL_WORKSPACE_DATA_$((50000+4321))" > /workspace/{test_filename}')
         time.sleep(0.3)
         child.send("\x0d")
         time.sleep(1)
