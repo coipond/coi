@@ -1278,8 +1278,8 @@ func TestApplyProfileWithoutContextLeavesEmpty(t *testing.T) {
 }
 
 // TestSameDir pins the shared same-directory comparison: symlinked spellings
-// of one directory are one directory, while a path that cannot be stat'ed is
-// never one.
+// of one directory are one directory, equal paths are one directory even
+// when the path is missing, and a missing path is not one with any other.
 func TestSameDir(t *testing.T) {
 	realDir := t.TempDir()
 	link := filepath.Join(t.TempDir(), "alias")
@@ -1295,7 +1295,12 @@ func TestSameDir(t *testing.T) {
 	if SameDir(realDir, t.TempDir()) {
 		t.Error("different directories must compare unequal")
 	}
-	if SameDir("/no/such/a", "/no/such/a") {
-		t.Error("a nonexistent path is not the same directory as anything")
+	// Nonexistent paths fall back to a lexical comparison rather than erroring:
+	// a workspace whose path is temporarily gone must not look moved from itself.
+	if !SameDir("/no/such/a", "/no/such/a") {
+		t.Error("identical nonexistent paths must compare equal")
+	}
+	if SameDir("/no/such/a", "/no/such/b") {
+		t.Error("different nonexistent paths must compare unequal")
 	}
 }

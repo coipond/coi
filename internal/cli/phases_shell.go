@@ -52,16 +52,16 @@ type shellState struct {
 // config.Load has then already read that directory's project config, and
 // overlaying it again would merge the same file a second time, doubling list
 // settings such as [[mounts]] entries that then conflict with themselves.
-func sameDirAsCwd(absPath string) bool {
+func sameDirAsCwd(absPath string) (bool, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return false
+		return false, err
 	}
 	absCWD, err := filepath.Abs(cwd)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return config.SameDir(absPath, absCWD)
+	return config.SameDir(absPath, absCWD), nil
 }
 
 // resolveWorkspacePhase resolves the absolute workspace path from --workspace
@@ -81,11 +81,17 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 
 			// When no alias is given, overlay the workspace's project config when it
 			// differs from CWD (config.Load only reads from CWD).
-			if s.aliasArg == "" && !sameDirAsCwd(absWorkspace) {
-				if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
-					return nil, err
+			if s.aliasArg == "" {
+				sameCwd, err := sameDirAsCwd(absWorkspace)
+				if err != nil {
+					return nil, fmt.Errorf("failed to get working directory: %w", err)
 				}
-				container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
+				if !sameCwd {
+					if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
+						return nil, err
+					}
+					container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
+				}
 			}
 
 			// Alias resolution overrides workspace and may apply a saved profile/slot.
@@ -99,7 +105,11 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 				}
 				absWorkspace = resolved.Workspace
 
-				if !sameDirAsCwd(absWorkspace) {
+				sameCwd, err := sameDirAsCwd(absWorkspace)
+				if err != nil {
+					return nil, fmt.Errorf("failed to get working directory: %w", err)
+				}
+				if !sameCwd {
 					if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
 						return nil, err
 					}
