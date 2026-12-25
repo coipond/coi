@@ -292,3 +292,60 @@ func TestResolveWorkspacePhase_WorkspaceFlagSpellingOfAliasWorkspaceNoWarning(t 
 		}
 	})
 }
+
+// From a deleted working directory (a removed worktree), an absolute -w
+// still names a readable workspace: the launch must apply its project
+// config once instead of failing on the unreadable cwd. config.Load read
+// no project config there, so the overlay cannot load the same file twice.
+func TestResolveWorkspacePhase_DeletedCwdStillAppliesProjectConfig(t *testing.T) {
+	deletedCwd := func(t *testing.T) {
+		t.Helper()
+		del := t.TempDir()
+		t.Chdir(del)
+		if err := os.Remove(del); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch := func(t *testing.T, proj, aliasArg string) *App {
+		t.Helper()
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := &App{workspace: proj, cfg: cfg}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(cmd, &shellState{aliasArg: aliasArg})); err != nil {
+			t.Fatalf("resolve-workspace: %v", err)
+		}
+		return a
+	}
+
+	t.Run("alias with -w", func(t *testing.T) {
+		proj, _, _ := spellingsProject(t)
+		reg, err := alias.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register("proj", proj, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		deletedCwd(t)
+		a := launch(t, proj, "proj")
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1 from the alias workspace overlay", got)
+		}
+	})
+
+	t.Run("no alias with -w", func(t *testing.T) {
+		proj, _, _ := spellingsProject(t)
+		deletedCwd(t)
+		a := launch(t, proj, "")
+		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+			t.Errorf("9.9.9.9:443 listed %d times, want 1 from the workspace overlay", got)
+		}
+	})
+}
