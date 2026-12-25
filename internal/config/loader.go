@@ -206,8 +206,9 @@ func warnForeignProjectDir(dir string) bool {
 }
 
 // SameDir reports whether two paths name the same directory, following
-// symlinks: a symlinked cwd and the registry's or -w path can be two
-// spellings of one directory, so string equality is not enough.
+// symlinks: a symlinked cwd, an alias path or a bind mount can be two
+// spellings of one directory, so string equality is not enough. A path that
+// cannot be stat'ed is never the same directory as another.
 func SameDir(a, b string) bool {
 	ia, err := os.Stat(a)
 	if err != nil {

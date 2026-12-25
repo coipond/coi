@@ -48,6 +48,22 @@ type shellState struct {
 	restartAtMaxDuration bool
 }
 
+// sameDirAsCwd reports whether absPath names the current working directory.
+// config.Load has then already read that directory's project config, and
+// overlaying it again would merge the same file a second time, doubling list
+// settings such as [[mounts]] entries that then conflict with themselves.
+func sameDirAsCwd(absPath string) bool {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	absCWD, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	return config.SameDir(absPath, absCWD)
+}
+
 // resolveWorkspacePhase resolves the absolute workspace path from --workspace
 // or alias, overlays the workspace's project config, and applies any alias
 // profile/slot inherited from the registry.
@@ -65,15 +81,11 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 
 			// When no alias is given, overlay the workspace's project config when it
 			// differs from CWD (config.Load only reads from CWD).
-			if s.aliasArg == "" {
-				if cwd, err := os.Getwd(); err == nil {
-					if absCWD, err := filepath.Abs(cwd); err == nil && !config.SameDir(absWorkspace, absCWD) {
-						if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
-							return nil, err
-						}
-						container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
-					}
+			if s.aliasArg == "" && !sameDirAsCwd(absWorkspace) {
+				if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
+					return nil, err
 				}
+				container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
 			}
 
 			// Alias resolution overrides workspace and may apply a saved profile/slot.
@@ -82,13 +94,15 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 				if err != nil {
 					return nil, err
 				}
-				if cmd.Flags().Changed("workspace") && absWorkspace != resolved.Workspace {
+				if cmd.Flags().Changed("workspace") && !config.SameDir(absWorkspace, resolved.Workspace) {
 					fmt.Fprintf(os.Stderr, "Warning: alias '%s' uses workspace %s; ignoring -w %s\n", s.aliasArg, resolved.Workspace, a.workspace)
 				}
 				absWorkspace = resolved.Workspace
 
-				if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
-					return nil, err
+				if !sameDirAsCwd(absWorkspace) {
+					if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
+						return nil, err
+					}
 				}
 
 				if resolved.Profile != "" && !cmd.Flags().Changed("profile") {

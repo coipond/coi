@@ -59,6 +59,17 @@ func TestRemountMovedWorkspace(t *testing.T) {
 		}
 	})
 
+	t.Run("symlinked spelling of the source is a no-op", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(ws, link); err != nil {
+			t.Fatal(err)
+		}
+		f := &fakeRemounter{source: link}
+		if _, moved, err := RemountMovedWorkspace(f, ws, false, nil, true, nil); err != nil || moved {
+			t.Fatalf("a symlinked spelling of the mounted source must not remount: moved=%v err=%v", moved, err)
+		}
+	})
+
 	t.Run("unknown source is a no-op (fail open)", func(t *testing.T) {
 		f := &fakeRemounter{source: ""}
 		if _, moved, err := RemountMovedWorkspace(f, ws, false, nil, true, nil); err != nil || moved {
@@ -152,30 +163,6 @@ func TestIdentity(t *testing.T) {
 	}
 	if ContainerName("/a", "proj", 1) != ContainerName("/b", "proj", 1) {
 		t.Error("container names for a named session must match across workspaces")
-	}
-}
-
-// TestSameDir pins the symlink-aware comparison: an aliased path
-// to the same directory is NOT a move (a spurious remount would churn devices
-// on every launch), while genuinely different directories are.
-func TestSameDir(t *testing.T) {
-	realDir := t.TempDir()
-	link := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(realDir, link); err != nil {
-		t.Fatal(err)
-	}
-	if !SameDir(realDir, link) {
-		t.Error("a symlink alias of the same directory must not count as moved")
-	}
-	if !SameDir(realDir, realDir+string(filepath.Separator)) {
-		t.Error("trailing separator must not count as moved")
-	}
-	if SameDir(realDir, t.TempDir()) {
-		t.Error("different directories must count as moved")
-	}
-	// Nonexistent paths fall back to a lexical comparison rather than erroring.
-	if !SameDir("/no/such/a", "/no/such/a") {
-		t.Error("identical nonexistent paths should compare equal lexically")
 	}
 }
 
