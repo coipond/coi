@@ -414,6 +414,102 @@ func TestPhaseResumeRestore_FreshNoSavedDataKeepsMemory(t *testing.T) {
 	}
 }
 
+// The saved session can hold none of the tool's memory files in several ways
+// (a save stopped before the tool wrote memory, an unreadable save, a file
+// where the config dir should be): the container may hold the only copy of
+// the conversation, so a fresh resume keeps it and warns instead of clearing
+// it. A save that cannot be read must not lead to a removal either.
+func TestPhaseResumeRestore_FreshNoSavedMemoryKeepsMemory(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, session string)
+	}{
+		{"settings only", func(t *testing.T, session string) {
+			dir := filepath.Join(session, ".claude")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unreadable config dir", func(t *testing.T, session string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads any mode")
+			}
+			dir := filepath.Join(session, ".claude")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "history.jsonl"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(dir, 0o755) })
+		}},
+		{"unreadable session dir", func(t *testing.T, session string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads any mode")
+			}
+			if err := os.Chmod(session, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(session, 0o755) })
+		}},
+		{"config path is a file", func(t *testing.T, session string) {
+			if err := os.WriteFile(filepath.Join(session, ".claude"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessions := t.TempDir()
+			session := filepath.Join(sessions, "s1")
+			if err := os.MkdirAll(session, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.setup(t, session)
+			var logs []string
+			m := &memoryManager{probe: "idle"}
+			st := &setupState{
+				skipLaunch: true,
+				result:     &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"},
+			}
+			st.opts.FreshToolMemory = true
+			st.opts.Persistent = true
+			st.opts.Tool = mustTool(t, "claude")
+			st.opts.ResumeFromID = "s1"
+			st.opts.SessionsDir = sessions
+			st.opts.Logger = func(s string) { logs = append(logs, s) }
+
+			if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+				t.Fatalf("phaseResumeRestore: %v", err)
+			}
+			for _, e := range m.log {
+				if strings.HasPrefix(e, "rm -rf -- ") {
+					t.Errorf("the container's memory must not be removed when the saved session holds none: %q", m.log)
+				}
+			}
+			if len(m.pushed) != 0 {
+				t.Errorf("nothing to restore, but pushed: %q", m.pushed)
+			}
+			want := "Warning: No saved memory found for session s1; keeping the memory already in the container"
+			found := false
+			for _, l := range logs {
+				if l == want {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("want the warning %q, got %q", want, logs)
+			}
+		})
+	}
+}
+
 // A tool without memory paths has no memory to clear or restore, so a fresh
 // resume stays silent even when the saved session holds no config dir.
 func TestPhaseResumeRestore_FreshNoMemoryPathsStaysSilent(t *testing.T) {

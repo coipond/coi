@@ -32,9 +32,10 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 			// the config dir stays as the later sessions left it.
 			if paths, saved := savedToolMemory(st.opts.SessionsDir, st.opts.ResumeFromID, st.opts.Tool); len(paths) > 0 {
 				if saved == "" {
-					// The saved session holds no tool data (coi was killed
-					// before its first cleanup wrote any): the container then
-					// holds the only copy of the conversation, so keep it and
+					// The saved session holds none of the tool's memory
+					// files (coi was killed before its first cleanup wrote
+					// any, or the save cannot be read): the container may
+					// hold the only copy of the conversation, so keep it and
 					// say so instead of clearing it.
 					st.opts.Logger(fmt.Sprintf("Warning: No saved memory found for session %s; keeping the memory already in the container", st.opts.ResumeFromID))
 				} else {

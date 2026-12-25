@@ -300,9 +300,12 @@ func toolSessionLive(mgr containerCommandRunner, containerName, homeDir string, 
 // savedToolMemory returns the tool's memory paths and the directory the saved
 // session holds its config in. paths is empty when the tool declares none, so
 // there is nothing to clear or restore; saved is empty when the saved session
-// holds no tool data (no such directory). restoreToolMemory and the resume
-// phase share this rule: the phase must not clear the container's memory
-// before knowing the saved session holds data to put back.
+// holds none of the memory paths: no config dir, a save stopped before the
+// tool wrote memory, or a save that cannot be read. A stat error other than
+// not-exist counts as holding none, so a failed check never leads to a
+// removal. restoreToolMemory and the resume phase share this rule: the phase
+// must not clear the container's memory before knowing the saved session
+// holds data to put back.
 func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string, saved string) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
@@ -312,11 +315,20 @@ func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string,
 	if len(paths) == 0 {
 		return nil, ""
 	}
-	saved = filepath.Join(sessionsDir, resumeID, t.ConfigDirName())
-	if info, err := os.Stat(saved); err != nil || !info.IsDir() {
+	dir := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return paths, ""
 	}
-	return paths, saved
+	for _, p := range paths {
+		_, err := os.Stat(filepath.Join(dir, p))
+		if err == nil {
+			return paths, dir
+		}
+		if !os.IsNotExist(err) {
+			return paths, ""
+		}
+	}
+	return paths, ""
 }
 
 // restoreToolMemory pushes the tool's memory paths (tool.ToolWithMemoryPaths)
