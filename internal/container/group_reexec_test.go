@@ -630,8 +630,11 @@ func TestReexecStartFailureHelperProcess(t *testing.T) {
 	time.Sleep(30 * time.Second)
 }
 
-// reexecHelperMarker marks the helper process of
-// TestRestoreReexecEnv_RealProcess.
+// reexecHelperMarker marks a re-exec helper process: a child the test
+// binary re-runs itself to exercise one half of the re-exec in a real
+// process. It gates TestRestoreReexecHelperProcess,
+// TestReexecIgnoredSignalHelperProcess and
+// TestReexecStartFailureHelperProcess; each skips unless it is set.
 const reexecHelperMarker = "COI_T_REEXEC_HELPER"
 
 // TestRestoreReexecEnv_RealProcess runs the child side of the re-exec in a
