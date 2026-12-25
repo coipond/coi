@@ -130,13 +130,15 @@ func imageNotFoundError(imageName, profileName string) error {
 	if imageName == image.CoiAlias {
 		return fmt.Errorf("image '%s' not found — run 'coi build' first", imageName)
 	}
-	return fmt.Errorf("image '%s' not found — run '%s' first", imageName, buildCommandFor(profileName))
+	if profileName != "" {
+		return fmt.Errorf("image '%s' not found — run '%s' first", imageName, buildCommandFor(profileName))
+	}
+	return fmt.Errorf("image '%s' not found — run '%s' in the project directory whose config sets this image: that config's [container.build] builds it", imageName, buildCommandFor(profileName))
 }
 
-// stdinIsTerminal reports whether os.Stdin is connected to a real terminal.
-func stdinIsTerminal() bool {
-	return container.StdinIsTerminal()
-}
+// stdinIsTerminal reports whether os.Stdin is connected to a real terminal;
+// tests replace it to answer the build prompt.
+var stdinIsTerminal = container.StdinIsTerminal
 
 // promptYesNo prints prompt and reads a single line from stdin.
 // Returns true only if the user types "y" or "Y".
@@ -307,13 +309,23 @@ func CheckAndReportStaleBase(cfg *config.Config, profileName, imageName string) 
 		return nil
 	}
 
+	// The check only fires for an existing image and `coi build` skips one
+	// unless told to force, so the remedy carries --force; a bare build also
+	// reads the config of the directory it runs in, so the no-profile remedy
+	// names the project that authors the image.
+	rebuild := fmt.Sprintf("%s --force", buildCommandFor(profileName))
+	remedy := fmt.Sprintf("run '%s' to rebuild", rebuild)
+	if profileName == "" {
+		remedy = fmt.Sprintf("run '%s' in the project directory whose config sets this image to rebuild it from that config's [container.build]", rebuild)
+	}
+
 	msg := fmt.Sprintf(
-		"image '%s' (built %s) is older than its base '%s' (rebuilt %s) — run '%s' to rebuild",
+		"image '%s' (built %s) is older than its base '%s' (rebuilt %s) — %s",
 		result.ChildAlias,
 		result.ChildBuiltAt.Format("2006-01-02 15:04 UTC"),
 		result.BaseAlias,
 		result.BaseBuiltAt.Format("2006-01-02 15:04 UTC"),
-		buildCommandFor(profileName),
+		remedy,
 	)
 
 	switch cfg.Container.StaleBaseCheck {
