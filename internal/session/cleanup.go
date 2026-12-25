@@ -563,7 +563,7 @@ func Cleanup(opts CleanupOptions) error {
 		case frozen:
 			opts.Logger(fmt.Sprintf("Container kept (frozen) - run 'coi unfreeze %s' to resume it", opts.ContainerName))
 		default:
-			opts.Logger("Container kept (stopped) - run 'coi shell' in this workspace to start it again")
+			opts.Logger(persistentStoppedReport(opts, saveErr))
 		}
 	} else {
 		// Non-persistent mode: behavior depends on how user exited.
@@ -659,6 +659,25 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 		keptState = "frozen"
 	}
 	return fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, opts.SessionID, opts.ContainerName)
+}
+
+// persistentStoppedReport decides what a stopped persistent container is
+// reported as when the session ends. `coi clean --include-persistent` can
+// delete it between the save and this report (the cleanup lock guards slot
+// names only), so the listing is re-checked: a container that is gone is
+// reported as removed, not kept, and the save outcome says whether the
+// conversation survived. A frozen container never reaches this helper: clean
+// without --pools does not delete a frozen one, so its kept-report stands.
+// An unreadable re-check keeps the kept-report rather than claiming a
+// removal it did not see.
+func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
+	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
+		if saveErr != nil {
+			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
+		}
+		return "Container was removed during the session - session data saved for --resume"
+	}
+	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
 
 // sessionDebug returns a debug sink that writes to the session log, if any
