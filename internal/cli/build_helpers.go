@@ -124,6 +124,11 @@ func buildCommandFor(profileName string) string {
 	return "coi build"
 }
 
+// projectDirClause names where a bare `coi build` authors the launch image:
+// the command reads the config of the directory it runs in, so a no-profile
+// remedy must name the project whose config sets the image.
+const projectDirClause = " in the project directory whose config sets this image"
+
 // imageNotFoundError returns the standard actionable error for a missing image.
 // profileName is the profile the launch resolved, "" when none was selected.
 func imageNotFoundError(imageName, profileName string) error {
@@ -133,7 +138,7 @@ func imageNotFoundError(imageName, profileName string) error {
 	if profileName != "" {
 		return fmt.Errorf("image '%s' not found — run '%s' first", imageName, buildCommandFor(profileName))
 	}
-	return fmt.Errorf("image '%s' not found — run '%s' in the project directory whose config sets this image: that config's [container.build] builds it", imageName, buildCommandFor(profileName))
+	return fmt.Errorf("image '%s' not found — run '%s'%s: that config's [container.build] builds it", imageName, buildCommandFor(profileName), projectDirClause)
 }
 
 // stdinIsTerminal reports whether os.Stdin is connected to a real terminal;
@@ -310,13 +315,11 @@ func CheckAndReportStaleBase(cfg *config.Config, profileName, imageName string) 
 	}
 
 	// The check only fires for an existing image and `coi build` skips one
-	// unless told to force, so the remedy carries --force; a bare build also
-	// reads the config of the directory it runs in, so the no-profile remedy
-	// names the project that authors the image.
+	// unless told to force, so the rebuild carries --force.
 	rebuild := fmt.Sprintf("%s --force", buildCommandFor(profileName))
 	remedy := fmt.Sprintf("run '%s' to rebuild", rebuild)
 	if profileName == "" {
-		remedy = fmt.Sprintf("run '%s' in the project directory whose config sets this image to rebuild it from that config's [container.build]", rebuild)
+		remedy = fmt.Sprintf("run '%s'%s to rebuild it from that config's [container.build]", rebuild, projectDirClause)
 	}
 
 	msg := fmt.Sprintf(
