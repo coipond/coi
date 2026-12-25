@@ -6,9 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/image"
+	"github.com/coipond/coi/internal/session"
 )
 
 // captureInlineBuild runs runInlineBuild with a stub buildImage and returns
@@ -409,5 +413,146 @@ func TestAutoBuildProfileExplicitProfile(t *testing.T) {
 
 	if got := a.autoBuildProfile(); got != "work" {
 		t.Errorf("autoBuildProfile = %q, want work", got)
+	}
+}
+
+// With no profile selected no --profile value authors the image: the remedy
+// for a missing image is a bare `coi build`, which builds it from the config
+// that declares it.
+func TestImageNotFoundErrorNoProfileNamesBareBuild(t *testing.T) {
+	err := imageNotFoundError("myimg", "")
+	if msg := err.Error(); !strings.Contains(msg, "image 'myimg' not found — run 'coi build' first") ||
+		strings.Contains(msg, "--profile") {
+		t.Fatalf("err = %v, want a bare 'coi build' remedy with no --profile", err)
+	}
+}
+
+// With a profile in use the remedy names it: the profile authors the image.
+func TestImageNotFoundErrorProfileNamesItsBuild(t *testing.T) {
+	err := imageNotFoundError("myimg", "rust")
+	if msg := err.Error(); !strings.Contains(msg, "image 'myimg' not found — run 'coi build --profile rust' first") {
+		t.Fatalf("err = %v, want the remedy to name 'coi build --profile rust'", err)
+	}
+}
+
+// coi-default is built by a bare `coi build` whatever the profile.
+func TestImageNotFoundErrorCoiDefaultNamesBareBuild(t *testing.T) {
+	err := imageNotFoundError(image.CoiAlias, "rust")
+	if msg := err.Error(); !strings.Contains(msg, "run 'coi build' first") ||
+		strings.Contains(msg, "--profile") {
+		t.Fatalf("err = %v, want a bare 'coi build' remedy with no --profile", err)
+	}
+}
+
+// The launch's missing-image error carries the launch's profile: a bare
+// `coi build` with none, the profile's own command with one.
+func TestAutoBuildIfNeededMissingImageRemedyFollowsProfile(t *testing.T) {
+	fakeIncusCases(t, "no-such", "", "", "*\"image list\"*) echo '[]' ;;\n")
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origStdin := os.Stdin
+	os.Stdin = devNull
+	t.Cleanup(func() { os.Stdin = origStdin; devNull.Close() })
+
+	cfg := loadOnDemandWithProfiles(t, "[container]\nimage = \"myimg\"\n", nil)
+	if err := AutoBuildIfNeeded(cfg, "", "myimg"); err == nil ||
+		!strings.Contains(err.Error(), "image 'myimg' not found — run 'coi build' first") ||
+		strings.Contains(err.Error(), "--profile") {
+		t.Errorf("no-profile err = %v, want a bare 'coi build' remedy with no --profile", err)
+	}
+	if err := AutoBuildIfNeeded(cfg, "rust", "myimg"); err == nil ||
+		!strings.Contains(err.Error(), "image 'myimg' not found — run 'coi build --profile rust' first") {
+		t.Errorf("profile err = %v, want the remedy to name 'coi build --profile rust'", err)
+	}
+}
+
+// writeStaleBaseMeta records myimg as built on images:base before the base
+// was last rebuilt, so the stale-base check fires.
+func writeStaleBaseMeta(t *testing.T) {
+	t.Helper()
+	dir, err := coiDataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	meta := map[string]image.BuildMeta{
+		"myimg":       {BuiltAt: now.Add(-2 * time.Hour), BaseImage: "images:base"},
+		"images:base": {BuiltAt: now.Add(-time.Hour)},
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "image-meta.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The stale-base remedy follows the launch's profile: a bare `coi build`
+// with none, the profile's own command with one.
+func TestCheckAndReportStaleBaseRemedyFollowsProfile(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t, "[container]\nstale_base_check = \"error\"\n", nil)
+	writeStaleBaseMeta(t)
+
+	if err := CheckAndReportStaleBase(cfg, "", "myimg"); err == nil ||
+		!strings.Contains(err.Error(), "run 'coi build' to rebuild") ||
+		strings.Contains(err.Error(), "--profile") {
+		t.Errorf("no-profile err = %v, want a bare 'coi build' remedy with no --profile", err)
+	}
+	if err := CheckAndReportStaleBase(cfg, "rust", "myimg"); err == nil ||
+		!strings.Contains(err.Error(), "run 'coi build --profile rust' to rebuild") {
+		t.Errorf("profile err = %v, want the remedy to name 'coi build --profile rust'", err)
+	}
+}
+
+// The launch's stale-base error carries the launch's profile: a bare
+// `coi build` with none, the profile's own command with one.
+func TestValidateEnvRunStaleBaseRemedyFollowsProfile(t *testing.T) {
+	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"myimg"}]}]' ;;
+`)
+	cfg := loadOnDemandWithProfiles(t, "[container]\nimage = \"myimg\"\nstale_base_check = \"error\"\n", nil)
+	writeStaleBaseMeta(t)
+
+	for _, tt := range []struct{ profile, want string }{
+		{"", "run 'coi build' to rebuild"},
+		{"rust", "run 'coi build --profile rust' to rebuild"},
+	} {
+		a := &App{cfg: cfg, profile: tt.profile}
+		err := (&session.Pipeline{}).Run(t.Context(), a.validateEnvRunPhase(&runState{absWorkspace: t.TempDir()}))
+		if err == nil || !strings.Contains(err.Error(), tt.want) ||
+			(tt.profile == "" && strings.Contains(err.Error(), "--profile")) {
+			t.Errorf("profile %q err = %v, want %q", tt.profile, err, tt.want)
+		}
+	}
+}
+
+// The `coi shell` launch resolves the stale-base remedy the same way.
+func TestConfigureSessionShellStaleBaseRemedyFollowsProfile(t *testing.T) {
+	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"myimg"}]}]' ;;
+`)
+	cfg := loadOnDemandWithProfiles(t, "[container]\nimage = \"myimg\"\nstale_base_check = \"error\"\n", nil)
+	writeStaleBaseMeta(t)
+
+	for _, tt := range []struct{ profile, want string }{
+		{"", "run 'coi build' to rebuild"},
+		{"rust", "run 'coi build --profile rust' to rebuild"},
+	} {
+		a := &App{cfg: cfg, profile: tt.profile}
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", tt.profile, "")
+		cmd.Flags().StringVar(&a.resume, "resume", "", "")
+		cmd.Flags().StringVar(&a.continueSession, "continue", "", "")
+		cmd.Flags().IntVar(&a.slot, "slot", 0, "")
+		err := (&session.Pipeline{}).Run(t.Context(), a.configureSessionPhase(cmd, &shellState{absWorkspace: t.TempDir()}))
+		if err == nil || !strings.Contains(err.Error(), tt.want) ||
+			(tt.profile == "" && strings.Contains(err.Error(), "--profile")) {
+			t.Errorf("profile %q err = %v, want %q", tt.profile, err, tt.want)
+		}
 	}
 }

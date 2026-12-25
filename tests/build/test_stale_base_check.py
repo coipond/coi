@@ -108,6 +108,12 @@ def test_stale_base_check_error(coi_binary, tmp_path):
         assert "older than its base" in result.stderr, (
             f"Error message should mention stale base. stderr: {result.stderr}"
         )
+        assert "run 'coi build' to rebuild" in result.stderr, (
+            f"Error should name a bare coi build: no profile is in use. stderr: {result.stderr}"
+        )
+        assert "--profile" not in result.stderr, (
+            f"Error should not suggest --profile: no profile is in use. stderr: {result.stderr}"
+        )
     finally:
         _remove_meta_entries(image_name, "coi-default")
         subprocess.run(
