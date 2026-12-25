@@ -1802,7 +1802,7 @@ def container_forward_rule_count(container_ip, missing_chain_ok=False):
     return len(container_forward_rules(container_ip, missing_chain_ok=missing_chain_ok))
 
 
-def get_container_ip(coi_binary, container_name):
+def _get_container_ip(coi_binary, container_name):
     """The container's IPv4 read inside the container: `hostname -I` through
     `coi container exec --capture`; the first 10.x address, else the first
     one; None when the exec fails or no address is assigned yet."""
@@ -1835,7 +1835,7 @@ def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
     ip, count = "", 0
     while time.time() < deadline:
         if not ip:
-            ip = get_container_ip(coi_binary, container_name) or ""
+            ip = _get_container_ip(coi_binary, container_name) or ""
         if ip:
             count = container_forward_rule_count(ip, missing_chain_ok=True)
             if count > 0:
