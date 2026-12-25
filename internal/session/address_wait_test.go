@@ -75,15 +75,15 @@ case "$*" in
 esac
 exit 0
 `, logPath, name, statePath, fix)
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	sudo := "#!/bin/sh\necho \"sudo $*\" >> " + logPath + "\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(sudo), 0o700); err != nil { //nolint:gosec // test fake must be executable
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(sudo), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	iptables := "#!/bin/sh\necho 'iptables v1.8.10 (nf_tables)'\n"
-	if err := os.WriteFile(filepath.Join(dir, "iptables"), []byte(iptables), 0o700); err != nil { //nolint:gosec // test fake must be executable
+	if err := os.WriteFile(filepath.Join(dir, "iptables"), []byte(iptables), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -103,8 +103,6 @@ func addressLog(t *testing.T, logPath string) string {
 	return string(b)
 }
 
-func countOccurrences(s, sub string) int { return strings.Count(s, sub) }
-
 // restrictedNet is a network config that always needs the container address.
 func restrictedNet() *config.NetworkConfig {
 	return &config.NetworkConfig{Mode: config.NetworkModeRestricted}
@@ -121,7 +119,7 @@ func TestEnsureContainerAddress_FastPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := addressLog(t, logPath)
-	if n := countOccurrences(log, "query /1.0/instances/"); n != 1 {
+	if n := strings.Count(log, "query /1.0/instances/"); n != 1 {
 		t.Errorf("instance queries = %d, want 1:\n%s", n, log)
 	}
 	if strings.Contains(log, "networkctl") {
@@ -168,7 +166,7 @@ func TestEnsureContainerAddress_NftUnusableReturnsEarly(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := addressLog(t, logPath)
-	if n := countOccurrences(log, "query /1.0/instances/"); n != 1 {
+	if n := strings.Count(log, "query /1.0/instances/"); n != 1 {
 		t.Errorf("instance queries = %d, want 1:\n%s", n, log)
 	}
 	if strings.Contains(log, "renew") || strings.Contains(log, "restart") {
@@ -190,7 +188,7 @@ func TestEnsureContainerAddress_RenewalFixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := addressLog(t, logPath)
-	if n := countOccurrences(log, "\nrenew\n"); n != 1 {
+	if n := strings.Count(log, "\nrenew\n"); n != 1 {
 		t.Errorf("renewals = %d, want 1:\n%s", n, log)
 	}
 	if strings.Contains(log, "restart") {
@@ -225,7 +223,7 @@ func TestEnsureContainerAddress_RestartFixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := addressLog(t, logPath)
-	if n := countOccurrences(log, "\nrestart\n"); n != 1 {
+	if n := strings.Count(log, "\nrestart\n"); n != 1 {
 		t.Errorf("restarts = %d, want 1:\n%s", n, log)
 	}
 	ri, ii, bi := strings.Index(log, "\nrestart\n"), strings.Index(log, "\nisolate\n"), strings.Index(log, "exec coi-aaaa0005-1 -- bash")
@@ -258,10 +256,10 @@ func TestEnsureContainerAddress_NeverGetsAddress(t *testing.T) {
 		t.Errorf("message = %v", err)
 	}
 	log := addressLog(t, logPath)
-	if n := countOccurrences(log, "\nrenew\n"); n != 2 {
+	if n := strings.Count(log, "\nrenew\n"); n != 2 {
 		t.Errorf("renewals = %d, want 2 (one per boot):\n%s", n, log)
 	}
-	if n := countOccurrences(log, "\nrestart\n"); n != 1 {
+	if n := strings.Count(log, "\nrestart\n"); n != 1 {
 		t.Errorf("restarts = %d, want 1:\n%s", n, log)
 	}
 	joined := strings.Join(lines, "\n")
@@ -306,7 +304,7 @@ func TestEnsureContainerAddress_IncusFailurePassthrough(t *testing.T) {
 		t.Errorf("want the Incus failure, not the sentinel: %v", err)
 	}
 	log := addressLog(t, logPath)
-	if n := countOccurrences(log, "query /1.0/instances/"); n != 1 {
+	if n := strings.Count(log, "query /1.0/instances/"); n != 1 {
 		t.Errorf("instance queries = %d, want 1:\n%s", n, log)
 	}
 	if strings.Contains(log, "renew") || strings.Contains(log, "restart") {
@@ -420,7 +418,7 @@ func TestEnsureContainerAddress_ReadyFailsAfterRestart(t *testing.T) {
 	if broken == string(b) {
 		t.Fatal("fake not patched")
 	}
-	if err := os.WriteFile(fake, []byte(broken), 0o700); err != nil { //nolint:gosec // test fake must be executable
+	if err := os.WriteFile(fake, []byte(broken), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	err = EnsureContainerAddress(context.Background(), "coi-aaaa000e-1", AddressWaitOptions{
@@ -450,7 +448,7 @@ func TestEnsureContainerAddress_RestartFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "restarting container") || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("message = %v", err)
 	}
-	if n := countOccurrences(addressLog(t, logPath), "\nrestart\n"); n != 1 {
+	if n := strings.Count(addressLog(t, logPath), "\nrestart\n"); n != 1 {
 		t.Errorf("restarts = %d, want 1", n)
 	}
 	if release, err := TryLockForDelete("coi-aaaa000f-1"); err != nil {
