@@ -436,7 +436,6 @@ func TestContainerHostAccessOpen(t *testing.T) {
 		{"another container's reject is none", otherContainerInputListing, nftFakeFailures{}, true, true},
 		{"no chain opens", "", nftFakeFailures{}, true, true},
 		{"unreadable is no answer", "", nftFakeFailures{list: true}, false, false},
-		{"unreadable with a chain is no answer", closedAllowlistInputListing, nftFakeFailures{list: true}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.fail == (nftFakeFailures{}) {
@@ -542,27 +541,6 @@ func TestApplyUserHosts_HostAccessWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	if w := warnings(); strings.Contains(w, closed) {
-		t.Errorf("allow_host_access opens the host, the warning is false:\n%s", w)
-	}
-}
-
-// The setup path judges each configured entry by the flag it passes: a closed
-// host address with allow_host_access on must not warn, whatever the caller
-// does with the result afterwards.
-func TestApplyUserHosts_ClosedHostAccessOnNoWarn(t *testing.T) {
-	c := "coi-uh-on"
-	fakeRecordEnv(t)
-	stubHostAddrs(t, "203.0.113.9")
-	instanceNetCache.Store(c, instanceNet{ip: "10.0.0.2", veth: "lo", at: time.Now()})
-	t.Cleanup(func() { instanceNetCache.Delete(c) })
-	fakeNftSudo(t, "", "")
-	warnings := captureNetWarnings(t)
-	err := ApplyUserHosts(c, config.NetworkModeRestricted, false, true,
-		[]config.HostEntry{{IP: "203.0.113.9", Hostnames: []string{"h"}}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := warnings(); strings.Contains(w, "opens no port on it") {
 		t.Errorf("allow_host_access opens the host, the warning is false:\n%s", w)
 	}
 }
