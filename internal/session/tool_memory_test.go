@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
@@ -456,9 +457,10 @@ func TestPhaseResumeRestore_FreshNoSavedDataKeepsMemory(t *testing.T) {
 
 // The saved session can hold none of the tool's memory files in several ways
 // (a save stopped before the tool wrote memory, an unreadable save, a file
-// where the config dir should be): the container may hold the only copy of
-// the conversation, so a fresh resume keeps it and warns instead of clearing
-// it. A save that cannot be read must not lead to a removal either.
+// where the config dir should be, a FIFO the restore could not read back):
+// the container may hold the only copy of the conversation, so a fresh
+// resume keeps it and warns instead of clearing it. A save that cannot be
+// read must not lead to a removal either.
 func TestPhaseResumeRestore_FreshNoSavedMemoryKeepsMemory(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -543,6 +545,15 @@ func TestPhaseResumeRestore_FreshNoSavedMemoryKeepsMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.Chmod(dir, 0o755) })
+		}},
+		{"memory path is a fifo", func(t *testing.T, session string) {
+			dir := filepath.Join(session, ".claude")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(dir, "projects"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}},
 	}
 	for _, c := range cases {

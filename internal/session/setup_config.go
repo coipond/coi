@@ -303,11 +303,11 @@ func toolSessionLive(mgr containerCommandRunner, containerName, homeDir string, 
 // there is nothing to clear or restore; saved is empty when the saved session
 // holds none of the memory paths: no config dir, a save stopped before the
 // tool wrote memory, or a save that cannot be read. Every path is checked
-// before the answer, and one that cannot be opened for any reason other than
-// not existing counts as holding none, so a failed check never leads to a
-// removal. restoreToolMemory and the resume phase share this rule: the phase
-// must not clear the container's memory before knowing the saved session
-// holds data to put back.
+// before the answer: one that cannot be opened for any reason other than not
+// existing, or that is neither a regular file nor a directory, counts as
+// holding none, so a failed check never leads to a removal. restoreToolMemory
+// and the resume phase share this rule: the phase must not clear the
+// container's memory before knowing the saved session holds data to put back.
 func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string, saved string) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
@@ -322,14 +322,20 @@ func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string,
 	for _, p := range paths {
 		// O_NONBLOCK: a FIFO in a damaged save would block a plain open.
 		f, err := os.OpenFile(filepath.Join(dir, p), os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		switch {
-		case err == nil:
-			f.Close()
-			found = true
-		case os.IsNotExist(err):
-		default:
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
 			return paths, ""
 		}
+		info, serr := f.Stat()
+		f.Close()
+		// Only what the restore's push can read back: it opens its source
+		// plainly, so a FIFO would block it after the container is cleared.
+		if serr != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
+			return paths, ""
+		}
+		found = true
 	}
 	if found {
 		return paths, dir
