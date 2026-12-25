@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/network"
 )
 
 // WorkspaceConfigKey records the host workspace on the container, so `coi top`
@@ -138,9 +139,37 @@ func (st *setupState) phaseWaitAddress(ctx context.Context) (Teardown, error) {
 		Logger:       st.opts.Logger,
 	})
 	if err != nil {
-		return nil, err
+		return nil, st.unwindAddressWait(err)
 	}
 	return nil, nil
+}
+
+// unwindAddressWait lifts the boot isolation when the wait fails or is
+// interrupted: the wait is the first step that can fail after the boot block
+// went on, and launchTeardown only cleans network state once setup-network
+// has installed its manager, so the chains would be left behind. Open mode
+// also loses the container, as stopOpenUnisolated does for a failed
+// setup-network: its boot block is best effort and nothing else lifts it.
+// The restart path may have stopped the container already, so only a running
+// one is stopped here.
+func (st *setupState) unwindAddressWait(waitErr error) error {
+	cfg := st.opts.Network.Config
+	if cfg == nil {
+		return waitErr
+	}
+	name := st.result.ContainerName
+	if cfg.Mode.IsOpen() {
+		stopped, err := st.result.Manager.Stopped()
+		if err == nil && !stopped {
+			if stopErr := st.result.Manager.Stop(true); stopErr != nil {
+				return fmt.Errorf("%w (and stopping the container failed: %v)", waitErr, stopErr)
+			}
+		}
+	}
+	if err := network.RemoveBootIsolation(name); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: failed to lift the boot isolation for %s: %v", name, err))
+	}
+	return waitErr
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.

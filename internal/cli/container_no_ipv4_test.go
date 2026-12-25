@@ -489,3 +489,36 @@ func TestConfigureContainerRunPhase_RecopyErrorFailsLaunch(t *testing.T) {
 		t.Errorf("the failed re-copy pushed the credential %d times, want 1 (only the first copy pushed):\n%s", n, b)
 	}
 }
+
+// The run path's wait failure must not leave the boot isolation behind:
+// apply-network would have lifted it and the bridge chain on its way out,
+// and the wait is now the first step that can fail after they went on.
+func TestConfigureContainerRunPhase_WaitFailureLiftsBootIsolation(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-boot", "incusbr0")
+	fakeIncusCases(t, "run-boot", "config: {}\ndevices: {}\n", "RUNNING", "")
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(context.Context, string, session.AddressWaitOptions) error {
+		return fmt.Errorf("no IPv4 address: %w", container.ErrNoIPv4Address)
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: t.TempDir(), containerName: "run-boot", mgr: container.NewManager("run-boot")}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.configureContainerRunPhase(s).Run(context.Background()) })
+	if !errors.Is(err, container.ErrNoIPv4Address) {
+		t.Fatalf("err = %v, want the sentinel", err)
+	}
+	b, _ := os.ReadFile(sudoLog)
+	log := string(b)
+	for _, want := range []string{
+		"nft delete chain netdev coi coi-boot-run-boot",
+		"nft delete chain bridge coi coi-iso-run-boot",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the wait failure left %q behind; sudo calls:\n%s", want, log)
+		}
+	}
+}

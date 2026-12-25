@@ -626,6 +626,12 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
 				Logger:       logFn,
 			}); err != nil {
+				// The wait is the first step that can fail after the boot
+				// block went on; apply-network would have lifted it and the
+				// bridge chain on its way out, so lift them here.
+				if rmErr := network.RemoveBootIsolation(s.containerName); rmErr != nil {
+					logFn(fmt.Sprintf("Warning: failed to lift the boot isolation: %v", rmErr))
+				}
 				return nil, err
 			}
 			if restarted {
