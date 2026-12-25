@@ -124,10 +124,11 @@ func (st *setupState) removesOnFailure() bool {
 	return !st.skipLaunch && !st.opts.DeleteProtection
 }
 
-// 6.05 Wait for the container's IPv4 address, renewing DHCP and restarting
-// the container once if it never arrives (see address_wait.go). Runs right
-// after wait-ready so a restart happens before any guest-side step that a
-// boot would clear.
+// Wait for the container's IPv4 address, renewing DHCP and restarting
+// the container once if it never arrives (see address_wait.go). Runs after
+// the disk/config steps that survive a restart — so a slow-but-healthy DHCP
+// overlaps with them — and right before the first step a restart would
+// undo: the forwarded sockets.
 func (st *setupState) phaseWaitAddress(ctx context.Context) (Teardown, error) {
 	err := ensureContainerAddress(ctx, st.result.ContainerName, AddressWaitOptions{
 		Network:      st.opts.Network.Config,

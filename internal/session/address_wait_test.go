@@ -494,9 +494,11 @@ func TestSanitizeGuestOutput(t *testing.T) {
 	}
 }
 
-// The address wait runs right after wait-ready and before forward-sockets:
-// a restart clears the guest's /tmp, so the socket, port and monitor steps
-// must land on the final boot.
+// The address wait runs after the setup steps that survive a restart (they
+// write to disk or the Incus config, so a slow-but-healthy DHCP overlaps
+// with them) and before every step a restart would undo: the forwarded
+// sockets (a restart clears the guest's /tmp), the published ports, the
+// timeout monitor and the network setup that keys its rules by the address.
 func TestSetupPhases_AddressWaitOrder(t *testing.T) {
 	st := &setupState{}
 	pos := map[string]int{}
@@ -507,11 +509,15 @@ func TestSetupPhases_AddressWaitOrder(t *testing.T) {
 	if !ok {
 		t.Fatal("Setup must run the wait-address phase")
 	}
-	if aw != pos["wait-ready"]+1 {
-		t.Errorf("wait-address = %d, want directly after wait-ready (%d)", aw, pos["wait-ready"])
+	for _, before := range []string{"configure-docker-bridge", "size-tmpfs", "remap-uid", "sudo-policy", "configure-git", "configure-timezone"} {
+		if aw <= pos[before] {
+			t.Errorf("wait-address must run after %s (survives a restart, overlaps DHCP)", before)
+		}
 	}
-	if aw > pos["forward-sockets"] {
-		t.Errorf("wait-address must run before forward-sockets")
+	for _, after := range []string{"forward-sockets", "publish-ports", "start-timeout-monitor", "setup-network"} {
+		if aw >= pos[after] {
+			t.Errorf("wait-address must run before %s (a restart would undo it)", after)
+		}
 	}
 }
 

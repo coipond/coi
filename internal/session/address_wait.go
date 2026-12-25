@@ -20,10 +20,12 @@ import (
 // exchange is lost and systemd-networkd keeps waiting on the link that never
 // answers. The wait here asks eth0 for a new lease once, restarts the
 // container once where that is allowed, and then fails with
-// container.ErrNoIPv4Address after logging the cause. It runs directly after
-// wait-ready — before the forwarded sockets, published ports and timeout
-// monitor — because a restart clears the guest's /tmp, where the forwarded
-// socket listeners live, so those steps must land on the final boot.
+// container.ErrNoIPv4Address after logging the cause. It runs after the setup
+// steps that write to disk or to the Incus config — they survive a restart
+// and overlap with a slow-but-healthy DHCP — and before the forwarded
+// sockets, published ports and timeout monitor, because a restart clears the
+// guest's /tmp, where the forwarded socket listeners live, so those steps
+// must land on the final boot.
 
 // AddressWaitOptions configures EnsureContainerAddress.
 type AddressWaitOptions struct {

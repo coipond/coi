@@ -527,22 +527,6 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 				return nil, session.AnnotateReadyTimeout(err, &a.cfg.Limits)
 			}
 
-			// The container needs its IPv4 address before the steps below: a
-			// lost DHCP exchange is renewed here, and the container restarted
-			// once if that fails — while nothing guest-side has run yet that a
-			// boot would clear, and the boot block is all that is on its veth.
-			// run refuses a running container, so this command started it and
-			// may restart it.
-			if err := ensureContainerAddress(ctx, s.containerName, session.AddressWaitOptions{
-				Network:      &a.cfg.Network,
-				MayRestart:   true,
-				Isolate:      func() error { return a.applyRunBootIsolation(s.containerName) },
-				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
-				Logger:       logFn,
-			}); err != nil {
-				return nil, err
-			}
-
 			// Configure the Docker bridge CIDR whenever Docker is enabled — on
 			// reuse too, not only fresh launches: a persistent container flipped
 			// from docker=false to docker=true has no daemon.json yet, so gating
@@ -634,6 +618,22 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// s.containerWorkspace (including the moved-workspace remount) and
 			// re-applied the security devices; re-reading the device here would
 			// only mask a half-failed remount behind the "/workspace" fallback.
+
+			// The container needs its IPv4 address before the steps below: a
+			// lost DHCP exchange is renewed here, and the container restarted
+			// once if that fails. Everything above writes to disk or to the
+			// Incus config, so a restart keeps it; the boot block is all that
+			// is on the veth. run refuses a running container, so this command
+			// started it and may restart it.
+			if err := ensureContainerAddress(ctx, s.containerName, session.AddressWaitOptions{
+				Network:      &a.cfg.Network,
+				MayRestart:   true,
+				Isolate:      func() error { return a.applyRunBootIsolation(s.containerName) },
+				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
+				Logger:       logFn,
+			}); err != nil {
+				return nil, err
+			}
 
 			// No teardown: the immutable-flag removal moved to the launch phase's
 			// teardown, alongside the pre-start hook that now applies them —
