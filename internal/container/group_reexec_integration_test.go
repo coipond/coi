@@ -39,22 +39,15 @@ func TestReexecUnderIncusGroup_RealSudo(t *testing.T) {
 	// it, so the helper reporting proves the restore ran and merged the file.
 	environ := append(os.Environ(), "COI_T_SECRET="+execEnvSecret, "COI_T_REPORT="+report)
 
-	origExec := reexecExec
-	reexecExec = func(path string, argv, env []string) error {
-		cmd := exec.Command(path, argv...)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		t.Logf("sudo re-exec: %v\n%s", err, out)
-		return err
-	}
-	t.Cleanup(func() { reexecExec = origExec })
-
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	reexecUnderIncusGroup(sudoPath, cur.Username, exe, environ,
+	code, ran := reexecUnderIncusGroup(sudoPath, cur.Username, exe, environ,
 		[]string{"-test.run=^TestReexecHelperProcess$", "-test.v"})
+	if !ran || code != 0 {
+		t.Fatalf("sudo re-exec: got code %d ran %v, want 0 true", code, ran)
+	}
 
 	data, err := os.ReadFile(report)
 	if err != nil {
@@ -78,15 +71,7 @@ func TestReexecUnderIncusGroup_RealSudo(t *testing.T) {
 	if strings.Contains(cmdlinePart, "COI_T_SECRET") || strings.Contains(cmdlinePart, "COI_T_REPORT") {
 		t.Errorf("forwarded variable on sudo's command line:\n%s", cmdlinePart)
 	}
-	entries, err := os.ReadDir(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "coi-reexec-env-") {
-			t.Errorf("env file left behind: %s", e.Name())
-		}
-	}
+	assertNoReexecEnvFile(t, tmp)
 }
 
 // The entry point passes on the process's own environment and arguments.

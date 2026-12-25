@@ -318,6 +318,99 @@ func TestReexecUnderIncusGroup_ExecFailureRemovesFile(t *testing.T) {
 	}
 }
 
+// assertNoReexecEnvFile fails when dir holds a re-exec env file.
+func assertNoReexecEnvFile(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "coi-reexec-env-") {
+			t.Errorf("env file left behind: %s", e.Name())
+		}
+	}
+}
+
+// fakeSudoScript writes a sudo stand-in: the probe call (`-n -u <user> env
+// true`) succeeds, any other call runs body.
+func fakeSudoScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sudo")
+	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = true ] && exit 0; done\n" + body + "\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A sudo whose probe passes but whose real call fails must not leave the
+// env file behind: the parent waits for sudo instead of being replaced by
+// it, removes the file, and reports sudo's exit code.
+func TestReexecUnderIncusGroup_FailedSudoRemovesFile(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	fakeSudo := fakeSudoScript(t, "exit 3")
+	if !reexecProbe(fakeSudo, "me") {
+		t.Fatal("the fake sudo's probe call must pass: the case is a probe that passes")
+	}
+
+	code, ran := reexecUnderIncusGroup(fakeSudo, "me", "/opt/coi",
+		[]string{"COI_T_SECRET=" + execEnvSecret}, nil)
+
+	if !ran {
+		t.Error("sudo ran and failed: the re-exec must count as run")
+	}
+	if code != 3 {
+		t.Errorf("exit code: got %d, want 3 (sudo's)", code)
+	}
+	assertNoReexecEnvFile(t, tmp)
+}
+
+// The parent waits for sudo, removes the env file however sudo ends, and
+// maps sudo's outcome to the exit code the caller must exit with.
+func TestReexecUnderIncusGroup_SudoOutcomes(t *testing.T) {
+	cases := []struct {
+		name string
+		body string // the fake sudo's real call
+		code int    // wanted exit code
+		ran  bool
+	}{
+		{"success", "exit 0", 0, true},
+		{"killed by a signal", "kill -KILL $$", 137, true},
+		{"interrupted during the wait", "kill -INT $PPID\nexit 7", 7, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			fakeSudo := fakeSudoScript(t, tc.body)
+
+			code, ran := reexecUnderIncusGroup(fakeSudo, "me", "/opt/coi", []string{"A=1"}, nil)
+
+			if ran != tc.ran || code != tc.code {
+				t.Errorf("got code %d ran %v, want %d %v", code, ran, tc.code, tc.ran)
+			}
+			assertNoReexecEnvFile(t, tmp)
+		})
+	}
+}
+
+// When sudo cannot be started at all, the file is removed and the caller
+// proceeds with its own environment.
+func TestReexecUnderIncusGroup_SudoStartFailureRemovesFile(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	code, ran := reexecUnderIncusGroup(filepath.Join(t.TempDir(), "no-sudo"), "me", "/opt/coi",
+		[]string{"A=1"}, nil)
+
+	if ran || code != 0 {
+		t.Errorf("sudo missing: got code %d ran %v, want 0 false", code, ran)
+	}
+	assertNoReexecEnvFile(t, tmp)
+}
+
 // reexecHelperMarker marks the helper process of
 // TestRestoreReexecEnv_RealProcess.
 const reexecHelperMarker = "COI_T_REEXEC_HELPER"
