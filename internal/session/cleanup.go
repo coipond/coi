@@ -646,8 +646,9 @@ func Cleanup(opts CleanupOptions) error {
 // guards slot names only), so a stopped container is re-checked before it
 // is reported kept: one missing from the listing was removed and its
 // conversation since the last saved copy is lost. A frozen container is
-// never deleted by clean, so it is not re-checked; an unreadable answer
-// proves nothing and the kept-report stands.
+// not re-checked: clean without --pools does not delete a frozen one, so
+// its kept-report stands; an unreadable answer proves nothing and the
+// kept-report stands too.
 func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) string {
 	if !frozen {
 		if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
@@ -675,7 +676,7 @@ func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 		if saveErr != nil {
 			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
 		}
-		return "Container was removed during the session - session data saved for --resume"
+		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
 	}
 	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }

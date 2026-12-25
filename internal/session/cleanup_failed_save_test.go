@@ -275,7 +275,7 @@ func TestCleanup_PersistentContainerGoneAfterSave(t *testing.T) {
 		t.Errorf("must not claim a container deleted after the save was kept:\n%s", out)
 	}
 	for _, want := range []string{
-		"Container was removed during the session - session data saved for --resume",
+		"Container was removed during the session - session data was saved for --resume or there was nothing to save",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
