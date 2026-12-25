@@ -161,26 +161,15 @@ func TestStartWithIsolationFallback_AddressFailureKeepsIsolation(t *testing.T) {
 // success), `list` with status, and the came-up probe exec with execRC.
 func fakeRestartIncus(t *testing.T, restartErr, status, execRC string) (logPath string) {
 	t.Helper()
-	dir := t.TempDir()
-	logPath = filepath.Join(dir, "calls")
-	script := `#!/bin/sh
-echo "$*" >> ` + logPath + `
-case "$*" in
-  *" restart c1 --force"*)`
+	restart := "exit 0"
 	if restartErr != "" {
-		script += ` echo '` + restartErr + `' >&2; exit 1 ;;`
-	} else {
-		script += ` exit 0 ;;`
+		restart = `echo '` + restartErr + `' >&2; exit 1`
 	}
-	script += `
-  *" list ^c1"*) [ -n "` + status + `" ] && echo "c1,` + status + `" ;;
-  *" exec c1 -- true"*) exit ` + execRC + ` ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logPath = fakeIncusScript(t, `case "$*" in
+  *" restart c1 --force"*) `+restart+` ;;
+  *" list ^c1"*) [ -n "`+status+`" ] && echo "c1,`+status+`" ;;
+  *" exec c1 -- true"*) exit `+execRC+` ;;
+esac`)
 	timeout, interval := startSettleTimeout, startSettleInterval
 	startSettleTimeout, startSettleInterval = 60*time.Millisecond, 10*time.Millisecond
 	t.Cleanup(func() { startSettleTimeout, startSettleInterval = timeout, interval })
@@ -197,7 +186,9 @@ func TestRestartContainer_SoftErrorCameUpAnyway(t *testing.T) {
 }
 
 // A restart that failed and left the container stopped returns the error
-// after the poll, and a network-device failure returns at once.
+// after the poll, and a network-device failure returns at once: the fake
+// answers the poll with a container that came up anyway, so only the
+// at-once return can produce the network-device error.
 func TestRestartContainer_FailedRestartReturnsError(t *testing.T) {
 	logPath := fakeRestartIncus(t, "Error: Failed to run: forklxc: exit status 1", "STOPPED", "1")
 	if err := RestartContainer("c1"); err == nil {
@@ -206,7 +197,7 @@ func TestRestartContainer_FailedRestartReturnsError(t *testing.T) {
 	if n := countCalls(t, logPath, " restart c1 --force"); n != 1 {
 		t.Errorf("restarts = %d, want 1", n)
 	}
-	fakeRestartIncus(t, addressErr, "STOPPED", "1")
+	fakeRestartIncus(t, addressErr, "RUNNING", "0")
 	if err := RestartContainer("c1"); err == nil || !IsNetworkDeviceStartFailure(err) {
 		t.Fatalf("the network-device error must come back unchanged: %v", err)
 	}

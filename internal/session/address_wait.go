@@ -22,10 +22,11 @@ import (
 // container once where that is allowed, and then fails with
 // container.ErrNoIPv4Address after logging the cause. It runs after the setup
 // steps that write to disk or to the Incus config — they survive a restart
-// and overlap with a slow-but-healthy DHCP — and before the forwarded
-// sockets, published ports and timeout monitor, because a restart clears the
-// guest's /tmp, where the forwarded socket listeners live, so those steps
-// must land on the final boot.
+// and overlap with a slow-but-healthy DHCP — and before the credentials copy,
+// the forwarded sockets, published ports and timeout monitor, because a
+// restart clears the guest's /tmp and /run, where credential targets and the
+// forwarded socket listeners live, so those steps must land on the final
+// boot.
 
 // AddressWaitOptions configures EnsureContainerAddress.
 type AddressWaitOptions struct {
@@ -128,6 +129,7 @@ func EnsureContainerAddress(ctx context.Context, name string, opts AddressWaitOp
 	}
 	if restartErr != nil {
 		release()
+		logAddressFailure(ctx, name, logf)
 		return fmt.Errorf("%w: restarting container %s for a new DHCP lease failed: %w",
 			container.ErrNoIPv4Address, name, restartErr)
 	}
@@ -209,13 +211,14 @@ func renewGuestLease(ctx context.Context, name string, waited time.Duration, log
 
 // lockForAddressRestart holds the container's launch and cleanup locks across
 // the restart: between the stop and the start the container is briefly
-// STOPPED, and the address sweep could delete it or another launch could take
-// its slot. TryLockForDelete takes the launch lock only for slot names, which
-// is exactly the set the sweep and the launch allocator can touch. A busy
-// lock means another coi operation owns the container: wait for it up to
+// STOPPED, and the address sweep could delete it, another launch could take
+// its slot, or `coi clean` could delete it (clean takes the same lock pair
+// before deleting a stopped container, for any name). A busy lock means
+// another coi operation owns the container: wait for it up to
 // addressLockWait, then give up on the restart — with the failure cause
 // logged, because the container keeps running without an address and exit 7
-// alone would not say why.
+// alone would not say why. A lock error that is not busy (an unwritable lock
+// dir, say) ends the same way at once: no polling can fix it.
 func lockForAddressRestart(ctx context.Context, name string, logf func(string)) (func(), error) {
 	deadline := time.Now().Add(addressLockWait)
 	for {
@@ -223,13 +226,10 @@ func lockForAddressRestart(ctx context.Context, name string, logf func(string)) 
 		if err == nil {
 			return release, nil
 		}
-		if !errors.Is(err, flock.ErrBusy) {
-			return nil, err
-		}
-		if !time.Now().Add(addressLockPoll).Before(deadline) {
+		if !errors.Is(err, flock.ErrBusy) || !time.Now().Add(addressLockPoll).Before(deadline) {
 			logAddressFailure(ctx, name, logf)
 			return nil, container.SentinelError(container.ErrNoIPv4Address,
-				fmt.Sprintf("container %s got no IPv4 address and cannot be restarted while %v", name, err))
+				fmt.Sprintf("container %s got no IPv4 address and cannot be restarted: %v", name, err))
 		}
 		select {
 		case <-ctx.Done():

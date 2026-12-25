@@ -398,7 +398,7 @@ func TestEnsureContainerAddress_BusyLockGivesUpRestart(t *testing.T) {
 	if !errors.Is(err, container.ErrNoIPv4Address) {
 		t.Fatalf("err = %v, want the no-address sentinel", err)
 	}
-	if !strings.Contains(err.Error(), "cannot be restarted while") {
+	if !strings.Contains(err.Error(), "cannot be restarted:") {
 		t.Errorf("message = %v", err)
 	}
 	if log := addressLog(t, logPath); strings.Contains(log, "restart") {
@@ -471,13 +471,16 @@ func TestEnsureContainerAddress_ReadyFailsAfterRestart(t *testing.T) {
 }
 
 // A restart that fails on the network device fails with the sentinel and the
-// restart's own error, and releases the locks it took.
+// restart's own error, releases the locks it took, and logs the cause: the
+// container is still up without an address and exit 7 alone would not say why.
 func TestEnsureContainerAddress_RestartFails(t *testing.T) {
 	fastAddressTimings(t)
 	useTempLaunchLocks(t)
 	logPath := addressFakeIncus(t, "coi-aaaa000f-1", "restart-fails")
+	var lines []string
 	err := EnsureContainerAddress(context.Background(), "coi-aaaa000f-1", AddressWaitOptions{
 		Network: restrictedNet(), MayRestart: true, Isolate: func() error { return nil },
+		Logger: func(m string) { lines = append(lines, m) },
 	})
 	if !errors.Is(err, container.ErrNoIPv4Address) {
 		t.Fatalf("err = %v, want the no-address sentinel", err)
@@ -488,10 +491,82 @@ func TestEnsureContainerAddress_RestartFails(t *testing.T) {
 	if n := strings.Count(addressLog(t, logPath), "\nrestart\n"); n != 1 {
 		t.Errorf("restarts = %d, want 1", n)
 	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"eth0 state:", "leases:"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no %q in log lines:\n%s", want, joined)
+		}
+	}
 	if release, err := TryLockForDelete("coi-aaaa000f-1"); err != nil {
 		t.Errorf("restart locks not released: %v", err)
 	} else {
 		release()
+	}
+}
+
+// A lock that cannot be taken at all (an unwritable lock dir) ends the same
+// way as a busy one past the deadline: cause logged, sentinel, no restart.
+func TestEnsureContainerAddress_LockErrorGivesUpRestart(t *testing.T) {
+	fastAddressTimings(t)
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := launchLocksDir
+	launchLocksDir = func() (string, error) { return filepath.Join(blocker, "locks"), nil }
+	t.Cleanup(func() { launchLocksDir = prev })
+	logPath := addressFakeIncus(t, "coi-aaaa0012-1", "restart")
+	var lines []string
+	err := EnsureContainerAddress(context.Background(), "coi-aaaa0012-1", AddressWaitOptions{
+		Network: restrictedNet(), MayRestart: true, Isolate: func() error { return nil },
+		Logger: func(m string) { lines = append(lines, m) },
+	})
+	if !errors.Is(err, container.ErrNoIPv4Address) {
+		t.Fatalf("err = %v, want the no-address sentinel", err)
+	}
+	if !strings.Contains(err.Error(), "cannot be restarted:") {
+		t.Errorf("message = %v", err)
+	}
+	if log := addressLog(t, logPath); strings.Contains(log, "restart") {
+		t.Errorf("no restart expected:\n%s", log)
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"eth0 state:", "leases:"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no %q in log lines:\n%s", want, joined)
+		}
+	}
+}
+
+// Ctrl+C while waiting for the restart locks stops the wait at once: the poll
+// checks ctx between attempts, so the deadline never has to expire first.
+func TestEnsureContainerAddress_CancelDuringLockWait(t *testing.T) {
+	fastAddressTimings(t)
+	useTempLaunchLocks(t)
+	addressLockWait = 30 * time.Second // only the cancellation can end the wait
+	logPath := addressFakeIncus(t, "coi-aaaa0013-1", "restart")
+	release, err := TryLockForDelete("coi-aaaa0013-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prev := launchLocksDir
+	launchLocksDir = func() (string, error) {
+		cancel()
+		return prev()
+	}
+	t.Cleanup(func() { launchLocksDir = prev })
+	err = EnsureContainerAddress(ctx, "coi-aaaa0013-1", AddressWaitOptions{
+		Network: restrictedNet(), MayRestart: true, Isolate: func() error { return nil },
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if log := addressLog(t, logPath); strings.Contains(log, "restart") {
+		t.Errorf("no restart expected:\n%s", log)
 	}
 }
 
@@ -534,7 +609,8 @@ func TestSanitizeGuestOutput(t *testing.T) {
 // The address wait runs after the setup steps that survive a restart (they
 // write to disk or the Incus config, so a slow-but-healthy DHCP overlaps
 // with them) and before every step a restart would undo: the forwarded
-// sockets (a restart clears the guest's /tmp), the published ports, the
+// sockets and the files resume-restore and setup-credentials push in (a
+// restart clears the guest's /tmp and /run), the published ports, the
 // timeout monitor and the network setup that keys its rules by the address.
 func TestSetupPhases_AddressWaitOrder(t *testing.T) {
 	st := &setupState{}
@@ -551,7 +627,7 @@ func TestSetupPhases_AddressWaitOrder(t *testing.T) {
 			t.Errorf("wait-address must run after %s (survives a restart, overlaps DHCP)", before)
 		}
 	}
-	for _, after := range []string{"forward-sockets", "publish-ports", "start-timeout-monitor", "setup-network"} {
+	for _, after := range []string{"forward-sockets", "publish-ports", "start-timeout-monitor", "setup-network", "resume-restore", "setup-credentials"} {
 		if aw >= pos[after] {
 			t.Errorf("wait-address must run before %s (a restart would undo it)", after)
 		}

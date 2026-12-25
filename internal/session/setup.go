@@ -1103,7 +1103,7 @@ func RemapContainerUser(mgr container.ContainerExecution, logger func(string), w
 // configureGitIdentity locks the commit identity read-only when git.readonly
 // is set with a complete identity (fail-closed), otherwise installs the
 // useConfigOnly guard and writes the identity. Extracted verbatim from Setup
-// (§6.6.1). Also installs the [git] strip_attribution hook (#788): on the
+// (§6.6). Also installs the [git] strip_attribution hook (#788): on the
 // readonly path core.hooksPath rides inside the mounted gitconfig (a live
 // `git config --global` would fail read-only), on the writable path the hook
 // setup writes it itself.

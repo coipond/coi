@@ -214,6 +214,12 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestar
 		ReadyTimeout: 30,
 		Logger:       func(m string) { fmt.Fprintln(os.Stderr, m) },
 	})
+	// A signal that lands while the wait is finishing can leave it returning
+	// nil with actx already cancelled: read the cancellation here, before
+	// stop() cancels actx itself and the two become indistinguishable.
+	if waitErr == nil {
+		waitErr = actx.Err()
+	}
 	stop()
 	if waitErr != nil {
 		return waitErr

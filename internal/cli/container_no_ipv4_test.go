@@ -7,13 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -158,46 +159,12 @@ func TestSetupContainerPhase_NoIPv4Exits7(t *testing.T) {
 	}
 }
 
-// fakeBootSudo puts a logging sudo and a no-op nft and iptables on PATH, so
-// the boot block the wait's Isolate applies is visible in a log instead of
-// the host's firewall. Returns the log path.
-func fakeBootSudo(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	sudoLog := filepath.Join(dir, "sudo.log")
-	if err := os.WriteFile(sudoLog, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	scripts := map[string]string{
-		"sudo":     "#!/bin/sh\necho \"$*\" >> " + sudoLog + "\nexit 0\n",
-		"nft":      "#!/bin/sh\nexit 0\n",
-		"iptables": "#!/bin/sh\necho 'iptables v1.8.10 (nf_tables)'\n",
-	}
-	for name, script := range scripts {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// Earlier tests may have left the global sudo gate off; the boot block
-	// needs it on. Restore what we found.
-	prev := network.SudoEnabled()
-	network.SetSudoAllowed(true)
-	t.Cleanup(func() { network.SetSudoAllowed(prev) })
-	return sudoLog
-}
-
-// The shell path must hand the wait a real Isolate: after the one restart the
-// container sits on a new veth and the boot block has to be back on it before
-// the second wait window. A nil or no-op Isolate would leave the restarted
-// container running unfiltered.
+// `coi container start`/`launch` must hand the wait a real Isolate: after
+// the one restart the container sits on a new veth and the boot block has to
+// be back on it before the second wait window. A nil or no-op Isolate would
+// leave the restarted container running unfiltered.
 func TestIsolateStartedContainer_WaitGetsBootBlock(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-10", "incusbr0")
-	// The boot block needs the global sudo gate on; an earlier test may
-	// have left it off. Restore what we found.
-	prev := network.SudoEnabled()
-	network.SetSudoAllowed(true)
-	t.Cleanup(func() { network.SetSudoAllowed(prev) })
 	var got session.AddressWaitOptions
 	orig := ensureContainerAddress
 	ensureContainerAddress = func(_ context.Context, _ string, o session.AddressWaitOptions) error {
@@ -213,7 +180,7 @@ func TestIsolateStartedContainer_WaitGetsBootBlock(t *testing.T) {
 		t.Fatalf("no-address start = %v, exit code %d, want 7", err, got)
 	}
 	if got.Isolate == nil {
-		t.Fatal("the shell path passed Isolate: nil: a restarted container would run with no boot block")
+		t.Fatal("start/launch passed Isolate: nil: a restarted container would run with no boot block")
 	}
 	// The pre-wait boot block and the failure cleanup already ran; what
 	// follows must come from the wait's callback alone.
@@ -231,13 +198,14 @@ func TestIsolateStartedContainer_WaitGetsBootBlock(t *testing.T) {
 
 // The run path must hand the wait the same real Isolate.
 func TestConfigureContainerRunPhase_WaitGetsBootBlock(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	// The boot block needs the container's host veth; answer the volatile
-	// lookup with "lo", which exists on the host.
+	// fakeBridgeHost brings the logging sudo; fakeIncusCases goes on PATH
+	// after it, so its incus answers win for the run phase. The boot block
+	// needs the container's host veth; answer the volatile lookup with "lo",
+	// which exists on the host.
+	sudoLog := fakeBridgeHost(t, "run-boot", "incusbr0")
 	cases := `  *"config get run-boot volatile.eth0.host_name"*) echo lo ;;
 `
 	fakeIncusCases(t, "run-boot", "config: {}\ndevices: {}\n", "RUNNING", cases)
-	sudoLog := fakeBootSudo(t)
 	var opts session.AddressWaitOptions
 	orig := ensureContainerAddress
 	ensureContainerAddress = func(_ context.Context, _ string, o session.AddressWaitOptions) error {
@@ -259,7 +227,9 @@ func TestConfigureContainerRunPhase_WaitGetsBootBlock(t *testing.T) {
 	if opts.Isolate == nil {
 		t.Fatal("the run path passed Isolate: nil: a restarted container would run with no boot block")
 	}
-	if err := os.Truncate(sudoLog, 0); err != nil {
+	// The run phase makes no host firewall call before the wait; what the
+	// log holds from here on comes from the wait's callback alone.
+	if err := os.WriteFile(sudoLog, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := opts.Isolate(); err != nil {
@@ -275,8 +245,8 @@ func TestConfigureContainerRunPhase_WaitGetsBootBlock(t *testing.T) {
 // failure already left stopped is not stopped again.
 func TestStopUnisolated(t *testing.T) {
 	t.Run("running", func(t *testing.T) {
+		fakeBridgeHost(t, "coi-abc12345-b", "incusbr0")
 		logPath := fakeIncusCases(t, "coi-abc12345-b", "config: {}\ndevices: {}\n", "RUNNING", "")
-		fakeBootSudo(t)
 		err := stopUnisolated("coi-abc12345-b", errors.New("isolation failed"))
 		if err == nil || !strings.Contains(err.Error(), "container stopped") || !strings.Contains(err.Error(), "isolation failed") {
 			t.Errorf("err = %v, want the cause wrapped under a container-stopped message", err)
@@ -287,8 +257,8 @@ func TestStopUnisolated(t *testing.T) {
 		}
 	})
 	t.Run("already stopped", func(t *testing.T) {
+		fakeBridgeHost(t, "coi-abc12345-c", "incusbr0")
 		logPath := fakeIncusCases(t, "coi-abc12345-c", "config: {}\ndevices: {}\n", "STOPPED", "")
-		fakeBootSudo(t)
 		err := stopUnisolated("coi-abc12345-c", errors.New("isolation failed"))
 		if err == nil || !strings.Contains(err.Error(), "container stopped") {
 			t.Errorf("err = %v", err)
@@ -298,4 +268,151 @@ func TestStopUnisolated(t *testing.T) {
 			t.Errorf("an already stopped container was stopped again:\n%s", b)
 		}
 	})
+}
+
+// stop() must run right after the wait, not when isolateStartedContainer
+// returns: a NotifyContext still installed while the network setup runs
+// swallows the next Ctrl+C with nobody watching it. The sudo wrapper blocks
+// the setup's first sudo call until the test releases it, so the test can
+// inspect the ctx the wait was given while the setup is mid-flight: it must
+// already be cancelled, which only stop() does.
+func TestIsolateStartedContainer_SignalHandlerReleasedBeforeSetup(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-sig-1", "incusbr0")
+	dir := t.TempDir()
+	waited := filepath.Join(dir, "waited")
+	inSetup := filepath.Join(dir, "in-setup")
+	release := filepath.Join(dir, "go")
+	wrapper := filepath.Join(dir, "bin")
+	if err := os.Mkdir(wrapper, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sudoScript := `#!/bin/sh
+if [ -f ` + waited + ` ]; then
+  touch ` + inSetup + `
+  i=0
+  while [ ! -f ` + release + ` ] && [ $i -lt 2000 ]; do sleep 0.005; i=$((i+1)); done
+fi
+exec ` + filepath.Join(filepath.Dir(sudoLog), "sudo") + ` "$@"
+`
+	if err := os.WriteFile(filepath.Join(wrapper, "sudo"), []byte(sudoScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Always release a blocked sudo, even when an assert below fails.
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
+
+	gotCtx := make(chan context.Context, 1)
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(ctx context.Context, _ string, _ session.AddressWaitOptions) error {
+		gotCtx <- ctx
+		if err := os.WriteFile(waited, nil, 0o600); err != nil {
+			t.Errorf("creating the waited marker: %v", err)
+		}
+		return nil
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- restrictedApp().isolateStartedContainer(cmd, "coi-sig-1", true) }()
+
+	var waitCtx context.Context
+	select {
+	case waitCtx = <-gotCtx:
+	case err := <-done:
+		t.Fatalf("isolateStartedContainer returned before the wait ran: %v", err)
+	}
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	deadline := time.Now().Add(10 * time.Second)
+	for !exists(inSetup) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !exists(inSetup) {
+		t.Fatal("the network setup never reached a sudo call")
+	}
+	if waitCtx.Err() == nil {
+		t.Error("the wait's signal ctx was still live while the network setup ran: stop() had not run yet")
+	}
+	os.WriteFile(release, nil, 0o600)
+	if err := <-done; err != nil {
+		t.Fatalf("isolateStartedContainer: %v", err)
+	}
+}
+
+// A Ctrl+C that lands while the wait is finishing must not be lost: the wait
+// can return nil (the lease arrived at the same moment), but the cancelled
+// signal ctx is read before stop() unwinds it, so the command aborts instead
+// of running the network setup of an interrupted launch.
+func TestIsolateStartedContainer_SignalDuringWaitIsNotLost(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-sig-2", "incusbr0")
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(ctx context.Context, _ string, _ session.AddressWaitOptions) error {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Errorf("sending SIGINT: %v", err)
+		}
+		<-ctx.Done()
+		// Only the network setup may log to sudo after this point.
+		if err := os.Truncate(sudoLog, 0); err != nil {
+			t.Errorf("truncating the sudo log: %v", err)
+		}
+		return nil
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	err := restrictedApp().isolateStartedContainer(cmd, "coi-sig-2", true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if b, _ := os.ReadFile(sudoLog); len(b) != 0 {
+		t.Errorf("the network setup ran after the interrupted wait:\n%s", b)
+	}
+}
+
+// The run path's wait must run before the credentials are copied: a
+// [[credentials]] container path may be under /tmp or /run, which the one
+// restart clears, and the slow disk/config steps before the wait must still
+// overlap with a slow-but-healthy DHCP.
+func TestConfigureContainerRunPhase_WaitBeforeCredentials(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeIncusCases(t, "run-cred", "config: {}\ndevices: {}\n", "RUNNING", "")
+	hostFile := filepath.Join(t.TempDir(), "cred")
+	if err := os.WriteFile(hostFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orig := ensureContainerAddress
+	ensureContainerAddress = func(_ context.Context, _ string, _ session.AddressWaitOptions) error {
+		b, _ := os.ReadFile(logPath)
+		log := string(b)
+		if !strings.Contains(log, "daemon.json") {
+			t.Errorf("the Docker step did not run before the wait (a slow DHCP must overlap with it):\n%s", log)
+		}
+		if strings.Contains(log, "/run/coi-cred") {
+			t.Errorf("credentials were copied before the wait; the restart clears /run:\n%s", log)
+		}
+		return nil
+	}
+	t.Cleanup(func() { ensureContainerAddress = orig })
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{
+		absWorkspace:  t.TempDir(),
+		containerName: "run-cred",
+		mgr:           container.NewManager("run-cred"),
+		credentialConfig: &session.CredentialConfig{Entries: []session.CredentialEntry{
+			{HostPath: hostFile, ContainerPath: "/run/coi-cred"},
+		}},
+	}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.configureContainerRunPhase(s).Run(context.Background()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "/run/coi-cred") {
+		t.Errorf("the credential was not copied after the wait:\n%s", b)
+	}
 }

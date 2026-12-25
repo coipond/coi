@@ -124,7 +124,7 @@ func (st *setupState) removesOnFailure() bool {
 	return !st.skipLaunch && !st.opts.DeleteProtection
 }
 
-// Wait for the container's IPv4 address, renewing DHCP and restarting
+// 6.8 Wait for the container's IPv4 address, renewing DHCP and restarting
 // the container once if it never arrives (see address_wait.go). Runs after
 // the disk/config steps that survive a restart — so a slow-but-healthy DHCP
 // overlaps with them — and right before the first step a restart would
