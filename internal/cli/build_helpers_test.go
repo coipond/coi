@@ -427,7 +427,7 @@ func TestImageNotFoundErrorNoProfileNamesBareBuild(t *testing.T) {
 	}
 }
 
-// With a profile in use the remedy names it: the profile authors the image.
+// The profile authors the image.
 func TestImageNotFoundErrorProfileNamesItsBuild(t *testing.T) {
 	err := imageNotFoundError("myimg", "rust")
 	if msg := err.Error(); !strings.Contains(msg, "image 'myimg' not found — run 'coi build --profile rust' first") {
@@ -444,8 +444,8 @@ func TestImageNotFoundErrorCoiDefaultNamesBareBuild(t *testing.T) {
 	}
 }
 
-// The launch's missing-image error carries the launch's profile: a bare
-// `coi build` with none, the profile's own command with one.
+// Wiring: proves AutoBuildIfNeeded passes its profile into the error; the
+// direct helper tests stay green without that call.
 func TestAutoBuildIfNeededMissingImageRemedyFollowsProfile(t *testing.T) {
 	fakeIncusCases(t, "no-such", "", "", "*\"image list\"*) echo '[]' ;;\n")
 	devNull, err := os.Open(os.DevNull)
@@ -490,8 +490,8 @@ func writeStaleBaseMeta(t *testing.T) {
 	}
 }
 
-// The stale-base remedy follows the launch's profile: a bare `coi build`
-// with none, the profile's own command with one.
+// The command that rebuilds the image depends on its author: the profile,
+// or the config that declares the image when no profile does.
 func TestCheckAndReportStaleBaseRemedyFollowsProfile(t *testing.T) {
 	cfg := loadOnDemandWithProfiles(t, "[container]\nstale_base_check = \"error\"\n", nil)
 	writeStaleBaseMeta(t)
@@ -507,8 +507,8 @@ func TestCheckAndReportStaleBaseRemedyFollowsProfile(t *testing.T) {
 	}
 }
 
-// The launch's stale-base error carries the launch's profile: a bare
-// `coi build` with none, the profile's own command with one.
+// Wiring: proves the run phase passes the launch's profile to the
+// stale-base check; the direct tests stay green without that call.
 func TestValidateEnvRunStaleBaseRemedyFollowsProfile(t *testing.T) {
 	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
   *"info"*) exit 0 ;;
@@ -530,7 +530,8 @@ func TestValidateEnvRunStaleBaseRemedyFollowsProfile(t *testing.T) {
 	}
 }
 
-// The `coi shell` launch resolves the stale-base remedy the same way.
+// Wiring: proves the shell phase passes the launch's profile to the
+// stale-base check.
 func TestConfigureSessionShellStaleBaseRemedyFollowsProfile(t *testing.T) {
 	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
   *"info"*) exit 0 ;;
