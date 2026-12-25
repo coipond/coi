@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	rundbg "runtime/debug"
 	"strconv"
@@ -504,23 +503,20 @@ func TestReexecUnderIncusGroup_SudoStartFailureRemovesFile(t *testing.T) {
 // The nohup case: a process started with SIGHUP ignored must hand the child
 // SIGHUP ignored too — nohup's protection survives the re-exec. Go reads
 // the inherited disposition at process start, so the waiter runs in a
-// fresh helper process started with SIGHUP ignored (an ignored disposition
-// is inherited across fork+exec). Without the signal.Ignored guard the
-// waiter takes SIGHUP over, the child gets the default action, and this
-// fails.
+// fresh helper process. A shell sets the ignore for it: signal.Reset does
+// not undo signal.Ignore, so ignoring SIGHUP in the test process would
+// leak into every later test.
 func TestReexecExec_InheritedIgnoredSignal(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "sigign")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	signal.Ignore(syscall.SIGHUP)
-	cmd := exec.Command(exe, "-test.run=^TestReexecIgnoredSignalHelperProcess$", "-test.v")
+	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" "$@"`,
+		exe, "-test.run=^TestReexecIgnoredSignalHelperProcess$", "-test.v")
 	cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
-	runErr := cmd.Run()
-	signal.Reset(syscall.SIGHUP)
-	if runErr != nil {
-		t.Fatalf("helper failed: %v", runErr)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper failed: %v\n%s", err, out)
 	}
 	data, err := os.ReadFile(report)
 	if err != nil {
