@@ -13,76 +13,16 @@ nft rules live in the `ip coi forward` chain and are identified by handle.
 `DeleteCOIFilterRulesForIP(ip)` deletes rules by handle.
 """
 
-import json
 import subprocess
 import time
 from pathlib import Path
 
-from support.helpers import extract_container_name, sudo_ok
-
-
-def get_container_ip(coi_binary, container_name):
-    """Get container IP using coi container exec with --capture."""
-    result = subprocess.run(
-        [coi_binary, "container", "exec", container_name, "--capture", "--", "hostname", "-I"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-    if result.returncode != 0:
-        return None
-
-    try:
-        # --capture outputs JSON with stdout/stderr fields
-        data = json.loads(result.stdout)
-        stdout = data.get("stdout", "").strip()
-        if stdout:
-            # hostname -I returns space-separated IPs, get the container IP (usually 10.x.x.x)
-            ips = stdout.split()
-            for ip in ips:
-                if ip.startswith("10."):
-                    return ip
-            # Fallback to first IP
-            return ips[0] if ips else None
-    except json.JSONDecodeError:
-        # Fallback: try parsing stdout directly
-        if result.stdout.strip():
-            return result.stdout.strip().split()[0]
-
-    return None
-
-
-def get_nft_rules_for_ip(ip):
-    """Get nft rules in the ip coi forward chain tagged for a specific container IP.
-
-    Matches the full ``comment "coi-<ip>"`` token (including the closing quote)
-    rather than a bare substring of the IP. A substring test is wrong here: every
-    rule for container 10.0.0.2 contains "10.0.0.2", but so does every rule for
-    10.0.0.20 / 10.0.0.25 — so `ip in line` reports a phantom orphan for .2
-    whenever a sibling container with a prefix-overlapping IP still has rules,
-    which is exactly the intermittent failure this test hit. The container's own
-    rules all carry the `coi-<ip>` comment, so the exact token is precise.
-    """
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return []
-
-        marker = f'comment "coi-{ip}"'
-        return [line.strip() for line in result.stdout.splitlines() if marker in line]
-    except Exception:
-        return []
-
-
-def count_rules_for_ip(ip):
-    """Count nft rules in the ip coi forward chain that reference a specific IP."""
-    return len(get_nft_rules_for_ip(ip))
+from support.helpers import (
+    container_forward_rule_count,
+    extract_container_name,
+    sudo_ok,
+    wait_for_rules_for_ip,
+)
 
 
 def wait_for_no_rules_for_ip(ip, timeout=15):
@@ -92,33 +32,11 @@ def wait_for_no_rules_for_ip(ip, timeout=15):
     runners, so poll rather than asserting once after a fixed sleep.
     """
     deadline = time.time() + timeout
-    count = count_rules_for_ip(ip)
+    count = container_forward_rule_count(ip)
     while count > 0 and time.time() < deadline:
         time.sleep(1)
-        count = count_rules_for_ip(ip)
+        count = container_forward_rule_count(ip)
     return count
-
-
-def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
-    """Poll until the container has a DHCP IP and >=1 nft rule references it.
-
-    Replaces a fixed `sleep(N)` before asserting rules exist: both the IP lease
-    and the rule install are asynchronous, so poll for the end state instead of
-    guessing a duration. Returns (ip, count); ip is "" if none was assigned in
-    time (callers keep their existing `if ip:` guard).
-    """
-    deadline = time.time() + timeout
-    ip = ""
-    count = 0
-    while time.time() < deadline:
-        if not ip:
-            ip = get_container_ip(coi_binary, container_name) or ""
-        if ip:
-            count = count_rules_for_ip(ip)  # counted once — no TOCTOU between guard and return
-            if count > 0:
-                return ip, count
-        time.sleep(0.5)
-    return ip, count
 
 
 def test_open_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containers):
@@ -349,7 +267,7 @@ mode = "open"
     while True:
         total_orphaned = 0
         for ip in collected_ips:
-            orphaned = count_rules_for_ip(ip)
+            orphaned = container_forward_rule_count(ip)
             if orphaned > 0:
                 total_orphaned += orphaned
         if total_orphaned == 0 or time.time() >= deadline:
