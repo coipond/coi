@@ -601,28 +601,38 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			if a.cfg.Tool.Name == "claude" {
 				session.SetupClaudeManagedSettings(s.mgr, false, stripAttribution, logFn)
 			}
-			// The container needs its IPv4 address before the steps below: a
-			// lost DHCP exchange is renewed here, and the container restarted
-			// once if that fails. Everything above writes to disk or to the
-			// Incus config, so a restart keeps it; credentials must stay
-			// below the wait: their container paths may be under /tmp or
-			// /run, which a restart clears. The boot block is all that is on
-			// the veth. run refuses a running container, so this command
-			// started it and may restart it.
-			if err := ensureContainerAddress(ctx, s.containerName, session.AddressWaitOptions{
-				Network:      &a.cfg.Network,
-				MayRestart:   true,
-				Isolate:      func() error { return a.applyRunBootIsolation(s.containerName) },
-				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
-				Logger:       logFn,
-			}); err != nil {
-				return nil, err
-			}
+			// Credentials are copied before the wait so a slow-but-healthy DHCP
+			// overlaps with them, like the disk/config steps above.
 			copied, err := session.SetupCredentials(s.mgr, homeDir, s.credentialConfig, logFn)
 			if err != nil {
 				return nil, fmt.Errorf("failed to set up credentials: %w", err)
 			}
 			s.copiedCredentials = copied
+			// The container needs its IPv4 address before the steps below: a
+			// lost DHCP exchange is renewed here, and the container restarted
+			// once if that fails. The steps above overlap with a slow DHCP. A
+			// restart keeps what they wrote to disk or to the Incus config, but
+			// clears /tmp and /run, where a credential may live, so the
+			// credentials are copied again after a restart. run refuses a
+			// running container, so this command started it and may restart it.
+			restarted := false
+			if err := ensureContainerAddress(ctx, s.containerName, session.AddressWaitOptions{
+				Network:    &a.cfg.Network,
+				MayRestart: true,
+				Isolate: func() error {
+					restarted = true
+					return a.applyRunBootIsolation(s.containerName)
+				},
+				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
+				Logger:       logFn,
+			}); err != nil {
+				return nil, err
+			}
+			if restarted {
+				if s.copiedCredentials, err = session.SetupCredentials(s.mgr, homeDir, s.credentialConfig, logFn); err != nil {
+					return nil, fmt.Errorf("failed to set up credentials: %w", err)
+				}
+			}
 
 			// Disk devices (workspace, additional mounts, security + secret masks)
 			// and the UID mapping were applied by the launch phase's pre-start
