@@ -485,11 +485,11 @@ var reverseShellNeedsSocat = map[string]bool{
 // a mismatched pair matches nothing. The host and port carry their quote pairs
 // in the pattern; the keyword is read after stripSocatEscapes, at the call
 // sites and per word, because a fixed keyword cannot carry a quote pair or a
-// backslash escape. A quoted part carries no ':' outside brackets: socat
-// reads a quoted ':' as host data, which leaves the address without a port
-// and connects nothing. The address shape keeps it off
-// look-alike words — a Kubernetes `tcpSocket:` key, `rg "tcp:|exec:"`, or a URL
-// such as tcp://docker:2375 (socat addresses never contain "//").
+// backslash escape. A quoted part carries no ':' outside brackets: socat reads
+// a quoted ':' as host data, which leaves the address without a port and
+// connects nothing. The address shape keeps it off look-alike words — a
+// Kubernetes `tcpSocket:` key, `rg "tcp:|exec:"`, or a URL such as
+// tcp://docker:2375 (socat addresses never contain "//").
 var socatNetAddrRe = regexp.MustCompile(
 	`(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?(?:-connect|-sendto|-datagram)?|openssl(?:-connect)?|ssl):` +
 		`(?:(?:\[[^\]]+\]|"\[[^\]]+\]"|'\[[^\]]+\]'|[^\s:,'"\[/]|"[^\s:,'"\[/]*"|'[^:,'"\[/\s]*')+):` +
