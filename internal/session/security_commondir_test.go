@@ -882,3 +882,20 @@ func TestApplySessionSecurity_CommonDirMountFailureAbortsStart(t *testing.T) {
 		t.Fatalf("want ErrProtectFailed naming the common-dir hooks, got %v", err)
 	}
 }
+
+// A workspace reached through a symlink whose commondir names the git dir
+// itself is one git dir: the commondir check must not report it foreign.
+func TestForeignCommonDir_SymlinkedWorkspaceNamesItself(t *testing.T) {
+	proj := t.TempDir()
+	mkGitDir(t, proj, ".git")
+	if err := os.WriteFile(filepath.Join(proj, ".git", "commondir"), []byte(".\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "ws")
+	if err := os.Symlink(proj, link); err != nil {
+		t.Fatal(err)
+	}
+	if target, foreign := foreignCommonDir(filepath.Join(link, ".git")); foreign {
+		t.Errorf("commondir . through a symlinked workspace must not be foreign, got %q", target)
+	}
+}

@@ -348,9 +348,13 @@ func TestSocatNetAddrRe(t *testing.T) {
 	}
 }
 
-// TestStripSocatQuotes checks the matched-pair rule: a matched pair of either
-// quote char is dropped, an unmatched one stays so a mismatched pair survives.
-func TestStripSocatQuotes(t *testing.T) {
+// TestStripSocatEscapes checks the matched-pair and backslash rules: a matched
+// pair of either quote char is dropped, an unmatched one stays so a mismatched
+// pair survives, and a backslash drops itself while keeping the byte behind
+// it. The strip drops every backslash on purpose: socat decodes \t to a TAB,
+// but the line is read lower-cased, where \t cannot be told from the working
+// \T, so sys\tem: strips to system:sh as an accepted over-match.
+func TestStripSocatEscapes(t *testing.T) {
 	for in, want := range map[string]string{
 		`tcp:10.0.0.1:4444`:     `tcp:10.0.0.1:4444`,
 		`"tcp":10.0.0.1:4444`:   `tcp:10.0.0.1:4444`,
@@ -361,26 +365,34 @@ func TestStripSocatQuotes(t *testing.T) {
 		`tcp:"10.0.0.1":"4444"`: `tcp:10.0.0.1:4444`,
 		`tcp:"10.0.0.1':4444`:   `tcp:"10.0.0.1':4444`,
 		`no quotes here`:        `no quotes here`,
+		`t\cp:10.0.0.1:4444`:    `tcp:10.0.0.1:4444`,
+		`e\xec:sh`:              `exec:sh`,
+		`sys\tem:sh`:            `system:sh`,
+		`u\dp:1.2.3.4:53`:       `udp:1.2.3.4:53`,
+		`tcp:10.0.0.\1:4444`:    `tcp:10.0.0.1:4444`,
+		`t\\cp:10.0.0.1:4444`:   `t\cp:10.0.0.1:4444`,
+		`t\"cp\":h:p`:           `t"cp":h:p`,
 	} {
-		if got := stripSocatQuotes(in); got != want {
-			t.Errorf("stripSocatQuotes(%q) = %q, want %q", in, got, want)
+		if got := stripSocatEscapes(in); got != want {
+			t.Errorf("stripSocatEscapes(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
 
-// TestStripSocatQuotesWords checks a quote in one word does not pair with a
+// TestStripSocatEscapesWords checks a quote in one word does not pair with a
 // quote in another: each word is stripped on its own, so a stray quote in argv0
 // or an option value leaves the address word intact for the pattern.
-func TestStripSocatQuotesWords(t *testing.T) {
+func TestStripSocatEscapesWords(t *testing.T) {
 	for in, want := range map[string]string{
 		`x "tcp":h:p "exec":sh`:  `x tcp:h:p exec:sh`,
 		`x -lpa"b "tcp":h:p sys`: `x -lpa"b tcp:h:p sys`,
 		`/tmp/x" tcp:h:p "e":sh`: `/tmp/x" tcp:h:p e:sh`,
 		`x 'tcp':h:p e'xec':sh`:  `x tcp:h:p exec:sh`,
 		`no quotes at all`:       `no quotes at all`,
+		`x t\cp:h:p e\xec:sh`:    `x tcp:h:p exec:sh`,
 	} {
-		if got := stripSocatQuotesWords(in); got != want {
-			t.Errorf("stripSocatQuotesWords(%q) = %q, want %q", in, got, want)
+		if got := stripSocatEscapesWords(in); got != want {
+			t.Errorf("stripSocatEscapesWords(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

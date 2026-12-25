@@ -130,7 +130,8 @@ const (
 		ip saddr 10.0.0.2 reject comment "coi-10.0.0.2" # handle 8
 	}
 }`
-	// The same chain with the reject gone: the host stands open (allow_host_access).
+	// The same chain with the reject gone: the host stands open
+	// (allow_host_access).
 	openInputListing = `table ip coi {
 	chain input { # handle 3
 		type filter hook input priority filter; policy accept;

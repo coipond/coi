@@ -889,3 +889,25 @@ func TestLaunchContainerRunPhase_FreshLaunchAddressRetryHonorsCtx(t *testing.T) 
 		t.Errorf("start calls = %d, want 1", n)
 	}
 }
+
+// coi run -w <abs> from a deleted working directory applies the workspace's
+// project config once instead of failing on the unreadable cwd.
+func TestOverlayWorkspaceConfig_DeletedCwdAppliesProjectConfig(t *testing.T) {
+	proj, _, _ := spellingsProject(t)
+	del := t.TempDir()
+	t.Chdir(del)
+	if err := os.Remove(del); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg}
+	if err := a.overlayWorkspaceConfig(proj); err != nil {
+		t.Fatalf("overlayWorkspaceConfig: %v", err)
+	}
+	if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
+		t.Errorf("9.9.9.9:443 listed %d times, want 1 from the workspace overlay", got)
+	}
+}

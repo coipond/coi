@@ -2,8 +2,7 @@
 Test for coi run - warning for an allowed_domains name that resolves to the host.
 
 Allowlist mode opens an address of the coi host only for a literal entry, so
-a name that resolves to one stays closed. The warning about it used to go only
-to the session log file, which coi run discards.
+a name that resolves to one stays closed and coi warns about it, on stderr.
 
 Tests that:
 1. coi run prints one warning on stderr for a name resolving to a host address
@@ -11,8 +10,7 @@ Tests that:
 """
 
 from support.helpers import run_coi_in_workspace, write_trusted_coi_config
-
-RESOLVED_TEXT = "resolves to 127.0.0.1, an address of this host"
+from support.project_allowlist import RESOLVED_HOST_TEXT
 
 
 def test_run_warns_resolved_host_address(coi_binary, workspace_dir, cleanup_containers):
@@ -29,17 +27,19 @@ def test_run_warns_resolved_host_address(coi_binary, workspace_dir, cleanup_cont
         )
         assert result.returncode == 0, f"coi run should succeed. stderr: {result.stderr}"
         assert "Network isolation applied" in result.stderr, result.stderr
-        assert RESOLVED_TEXT not in result.stdout, f"stdout is the command's. Got: {result.stdout}"
+        assert RESOLVED_HOST_TEXT not in result.stdout, (
+            f"stdout is the command's. Got: {result.stdout}"
+        )
         return result.stderr
 
     # === Phase 1: the name resolves to a host address: one warning ===
     stderr = run('mode = "allowlist"\nallowed_domains = ["localhost"]\n')
-    warning = f"Warning: allowed_domains name localhost {RESOLVED_TEXT}"
+    warning = f"Warning: allowed_domains name localhost {RESOLVED_HOST_TEXT}"
     assert warning in stderr, f"Should warn about localhost. stderr:\n{stderr}"
-    assert stderr.count(RESOLVED_TEXT) == 1, f"Should warn once. stderr:\n{stderr}"
+    assert stderr.count(RESOLVED_HOST_TEXT) == 1, f"Should warn once. stderr:\n{stderr}"
 
     # === Phase 2: allow_host_access opens the host: no warning ===
     stderr = run('mode = "allowlist"\nallowed_domains = ["localhost"]\nallow_host_access = true\n')
-    assert RESOLVED_TEXT not in stderr, (
+    assert RESOLVED_HOST_TEXT not in stderr, (
         f"allow_host_access opens the host, nothing should be printed. stderr:\n{stderr}"
     )
