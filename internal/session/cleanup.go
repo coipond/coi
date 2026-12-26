@@ -474,7 +474,7 @@ func Cleanup(opts CleanupOptions) error {
 	// `coi persist` may have converted the session since launch: the
 	// container key decides whether it is kept and what the metadata records.
 	persistent := opts.Persistent
-	if exists && !persistent && ContainerMarkedPersistent(opts.ContainerName) {
+	if exists && !persistent && container.IsPersistent(context.Background(), opts.ContainerName) {
 		persistent = true
 	}
 
