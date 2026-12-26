@@ -38,6 +38,16 @@ func TestClassifyIncusErr_IncusUnavailable(t *testing.T) {
 		{"executable file not found text", errors.New(`exec: "incus": executable file not found in $PATH`), ""},
 		{"daemon unreachable", errors.New("exit status 1"), "Error: Cannot connect to Incus: is the daemon running?"},
 		{"connection refused", errors.New("exit status 1: dial unix: connection refused"), ""},
+		// The incus client's own texts for a dead or unusable local socket
+		// (shared/cliconfig/remote.go).
+		{
+			"daemon not started", errors.New("exit status 1"),
+			"Error: The incus daemon doesn't appear to be started (socket path: /var/lib/incus/unix.socket)",
+		},
+		{
+			"daemon socket not usable", errors.New("exit status 1"),
+			"Error: You don't have the needed permissions to talk to the incus daemon (socket path: /var/lib/incus/unix.socket)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,4 +144,43 @@ func TestIsDeleteProtectedErr(t *testing.T) {
 	if IsDeleteProtectedErr(nil) {
 		t.Error("nil is not a protection refusal")
 	}
+}
+
+func TestClassifyKeepText(t *testing.T) {
+	t.Run("classifies while keeping the text", func(t *testing.T) {
+		orig := errors.New("exit status 1")
+		stderr := "Error: The incus daemon doesn't appear to be started (socket path: /x)"
+		got := classifyKeepText(orig, stderr)
+		if !errors.Is(got, ErrIncusUnavailable) {
+			t.Errorf("want ErrIncusUnavailable, got %v", got)
+		}
+		if got.Error() != orig.Error() {
+			t.Errorf("Error() = %q, want the original %q", got, orig)
+		}
+	})
+
+	t.Run("keeps the ExitError reachable", func(t *testing.T) {
+		exitErr := &ExitError{ExitCode: 1, Err: errors.New("boom"), Stderr: "Error: Instance not found"}
+		got := classifyKeepText(exitErr, exitErr.Stderr)
+		if !errors.Is(got, ErrContainerNotFound) {
+			t.Error("want ErrContainerNotFound")
+		}
+		var target *ExitError
+		if !errors.As(got, &target) || target != exitErr {
+			t.Error("the *ExitError must stay reachable with errors.As")
+		}
+		if got.Error() != exitErr.Error() {
+			t.Errorf("Error() = %q, want %q", got, exitErr)
+		}
+	})
+
+	t.Run("unrecognized and nil pass through", func(t *testing.T) {
+		orig := errors.New("exit status 1: some other failure")
+		if classifyKeepText(orig, "") != orig {
+			t.Error("unrecognized error must be returned unchanged")
+		}
+		if classifyKeepText(nil, "") != nil {
+			t.Error("nil in must be nil out")
+		}
+	})
 }
