@@ -1336,7 +1336,7 @@ func TestCleanCommand_PoolsRechecksBeforeDelete(t *testing.T) {
 	const listJSON = `[{"name":"coi-eph-1","status":"Stopped","config":{"volatile.uuid":"u1"},"expanded_devices":{"root":{"pool":"old"}}}]`
 	tests := []struct {
 		name       string
-		recheck    string // the re-check's CSV row; "" when Incus no longer lists it
+		recheck    string // the re-check's CSV row; "" when Incus does not list it
 		fail       bool   // the re-check's Incus call fails
 		wantDelete bool
 		wantLine   string
