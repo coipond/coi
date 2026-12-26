@@ -171,7 +171,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "launch-container",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
-			ensureBridgeTrustedZone()
+			network.EnsureBridgeInTrustedZone(stderrLogFn)
 			fmt.Fprintf(os.Stderr, "Launching container %s from image %s...\n", s.containerName, s.img)
 
 			mgr := container.NewManager(s.containerName)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,6 +90,27 @@ func restrictedApp() *App {
 	cfg := config.GetDefaultConfig()
 	cfg.Network.Mode = config.NetworkModeRestricted
 	return &App{cfg: cfg}
+}
+
+// coi run's launch phase ensures the default profile's bridge before the
+// container is launched: a fresh container gets its IP via DHCP there. The
+// phase then fails on the fake's RUNNING container — the ensure runs first.
+func TestLaunchContainerRunPhase_DefaultBridge(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-br-launch", "incusbr0")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: t.TempDir(), containerName: "coi-br-launch", img: "coi-default", slot: 1}
+	stderr := captureOutput(t, &os.Stderr, func() {
+		_, _ = a.launchContainerRunPhase(s).Run(context.Background())
+	})
+	const want = "Added iptables FORWARD rules for incusbr0 (was missing — containers could not get IPs)"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	}
+	assertBridgeRules(t, sudoLog, "incusbr0")
 }
 
 // coi run adds the FORWARD rules for the network the container is on.

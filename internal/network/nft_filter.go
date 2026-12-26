@@ -1189,19 +1189,28 @@ func BridgeInTrustedZone() (bool, string, error) {
 }
 
 // EnsureBridgeInTrustedZone ensures the Incus bridge has iptables FORWARD ACCEPT
-// rules so containers can obtain IPs via DHCP even when the FORWARD policy is DROP.
-// When sudo refuses iptables, it asks for nothing if the FORWARD chain already
-// accepts the bridge's traffic. It acts once per process and bridge: later
-// calls return (false, bridgeName, nil).
+// rules so containers can obtain IPs via DHCP even when the FORWARD policy is
+// DROP, and reports the outcome to log: a warning when the rules could not be
+// checked or added, a notice when they were missing and were added. When sudo
+// refuses iptables, it asks for nothing if the FORWARD chain already accepts
+// the bridge's traffic. It acts once per process and bridge: later calls
+// report nothing.
 // The bridge is the default profile's, which a container launched next gets;
 // once the container exists, use EnsureContainerBridgeInTrustedZone.
-// Returns (changed, bridgeName, error).
-func EnsureBridgeInTrustedZone() (bool, string, error) {
+func EnsureBridgeInTrustedZone(log func(string)) {
 	bridgeName, err := GetIncusBridgeName()
 	if err != nil {
-		return false, "", fmt.Errorf("could not determine bridge name: %w", err)
+		err = fmt.Errorf("could not determine bridge name: %w", err)
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+		return
 	}
-	return ensureBridgeForwardOnce(bridgeName)
+	changed, _, err := ensureBridgeForwardOnce(bridgeName)
+	switch {
+	case err != nil:
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+	case changed:
+		log(fmt.Sprintf("Added iptables FORWARD rules for %s (was missing — containers could not get IPs)", bridgeName))
+	}
 }
 
 // EnsureContainerBridgeInTrustedZone is EnsureBridgeInTrustedZone for the

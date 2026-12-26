@@ -87,11 +87,7 @@ func (st *setupState) phaseValidateBedrock(_ context.Context) (Teardown, error) 
 // any container is started. Without them, containers cannot get IPs via DHCP
 // when the FORWARD chain policy is DROP (e.g. when Docker is running).
 func (st *setupState) phaseEnsureBridge(_ context.Context) (Teardown, error) {
-	if changed, bridgeName, err := network.EnsureBridgeInTrustedZone(); err != nil {
-		st.opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
-	} else if changed {
-		st.opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s (was missing — containers could not get IPs)", bridgeName))
-	}
+	network.EnsureBridgeInTrustedZone(st.opts.Logger)
 	return nil, nil
 }
 
