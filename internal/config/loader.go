@@ -376,6 +376,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedExec(&fileCfg.Exec, src)
 	sanitizeUntrustedMonitoring(fileCfg, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
@@ -689,6 +690,33 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
 			"COI_CONFIG to apply it.\n", src.path)
 	c.StoppedOlderThan = ""
+}
+
+// sanitizeUntrustedExec drops `[exec] timeout` and `[exec] max_output` from
+// an untrusted source: a cloned repo must not decide when coi stops your
+// commands or how much of their output you see. nil is a no-op.
+func sanitizeUntrustedExec(e *ExecConfig, src untrustedSource) {
+	if e == nil {
+		return
+	}
+	if e.Timeout != "" {
+		src.refuse("exec.timeout", "it changes when coi container exec stops a command")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring '[exec] timeout' in project config %s; it changes "+
+				"when coi container exec stops a command. Move it to "+
+				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+				"COI_CONFIG to apply it.\n", src.path)
+		e.Timeout = ""
+	}
+	if e.MaxOutput != 0 {
+		src.refuse("exec.max_output", "it changes how much command output coi container exec keeps")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring '[exec] max_output' in project config %s; it changes "+
+				"how much command output coi container exec keeps. Move it to "+
+				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+				"COI_CONFIG to apply it.\n", src.path)
+		e.MaxOutput = 0
+	}
 }
 
 // warnUntrustedMonitoring prints that an untrusted source's monitoring
@@ -1607,6 +1635,7 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		sanitizeUntrustedClean(profileCfg.Clean, src)
+		sanitizeUntrustedExec(profileCfg.Exec, src)
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)

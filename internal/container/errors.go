@@ -27,6 +27,10 @@ var (
 	// ErrAddressPoolExhausted means the container's incus network had no free
 	// address to hand it and every start retry failed the same way.
 	ErrAddressPoolExhausted = errors.New("incus network address pool exhausted")
+
+	// ErrExecTimedOut means a container command ran past its [exec] timeout
+	// and coi stopped it.
+	ErrExecTimedOut = errors.New("command timed out")
 )
 
 // ClassifyIncusErr wraps err with a sentinel (ErrContainerNotFound or

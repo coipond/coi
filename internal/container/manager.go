@@ -810,6 +810,9 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 	}
 	args = append(args, "--")
 	args = append(args, envArgs...)
+	if !opts.Interactive && opts.Timeout > 0 {
+		args = append(args, timeoutWords(opts.Timeout)...)
+	}
 	args = append(args, commandArgs...)
 
 	// Support interactive mode
@@ -817,6 +820,13 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 		return IncusExecInteractive(args...)
 	}
 
+	if opts.Timeout > 0 {
+		timedOut, err := runExecLimited(envIn, os.Stderr, os.Stderr, opts.Timeout, args...)
+		if timedOut {
+			return SentinelError(ErrExecTimedOut, "command timed out after "+opts.Timeout.String())
+		}
+		return err
+	}
 	return incusExecInput(context.Background(), envIn, args...)
 }
 
@@ -829,15 +839,54 @@ func (m *Manager) ExecArgsCapture(commandArgs []string, opts ExecCommandOptions)
 // ExecArgsCaptureStreams is ExecArgsCapture that also returns the command's
 // stderr, not trimmed, on success and on failure.
 func (m *Manager) ExecArgsCaptureStreams(commandArgs []string, opts ExecCommandOptions) (string, string, error) {
+	capture, err := m.ExecArgsCaptureResult(commandArgs, opts)
+	return capture.Stdout, capture.Stderr, err
+}
+
+// ExecArgsCaptureResult runs the command and returns its captured streams
+// with the byte totals [exec] max_output counts: without a limit the totals
+// are the lengths of the kept text. On a [exec] timeout the error matches
+// ErrExecTimedOut and the output produced before the stop is kept.
+func (m *Manager) ExecArgsCaptureResult(commandArgs []string, opts ExecCommandOptions) (ExecCapture, error) {
 	envArgs, envIn, err := envFromStdin(opts.Env)
 	if err != nil {
-		return "", "", err
+		return ExecCapture{}, err
 	}
 	args := appendExecOpts([]string{"exec", m.ContainerName}, opts)
 	args = append(args, "--")
 	args = append(args, envArgs...)
+	if opts.Timeout > 0 {
+		args = append(args, timeoutWords(opts.Timeout)...)
+	}
 	args = append(args, commandArgs...)
-	return incusOutputStreamsInput(context.Background(), envIn, args...)
+
+	if opts.Timeout == 0 && opts.MaxOutput == 0 {
+		stdout, stderr, err := incusOutputStreamsInput(context.Background(), envIn, args...)
+		return ExecCapture{
+			Stdout:      stdout,
+			Stderr:      stderr,
+			StdoutTotal: int64(len(stdout)),
+			StderrTotal: int64(len(stderr)),
+		}, err
+	}
+
+	var stdout, stderr headTail
+	stdout.max = opts.MaxOutput
+	stderr.max = opts.MaxOutput
+	timedOut, err := runExecLimited(envIn, &stdout, &stderr, opts.Timeout, args...)
+	capture := ExecCapture{
+		Stdout:      stdout.String(),
+		Stderr:      stderr.String(),
+		StdoutTotal: stdout.Total,
+		StderrTotal: stderr.Total,
+	}
+	if timedOut {
+		return capture, SentinelError(ErrExecTimedOut, "command timed out after "+opts.Timeout.String())
+	}
+	if err != nil {
+		return capture, toExitError(err, strings.TrimSpace(stderr.String()))
+	}
+	return capture, nil
 }
 
 // ExecCommandOptions holds options for executing commands
@@ -850,6 +899,13 @@ type ExecCommandOptions struct {
 	Interactive bool // Attach stdin/stdout/stderr for interactive sessions
 	// Stdin is the command's input; used only with Capture.
 	Stdin io.Reader
+	// Timeout bounds the command's run; on expiry the command is stopped and
+	// the error matches ErrExecTimedOut. Ignored with Interactive: killing an
+	// attached exec would leave the caller's terminal in raw mode. 0 = no limit.
+	Timeout time.Duration
+	// MaxOutput caps the bytes kept per captured stream, head and tail
+	// preserved; used only on the capture paths. 0 = keep everything.
+	MaxOutput int
 }
 
 // execEnv returns the argv words that set opts.Env for the command, and the
