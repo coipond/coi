@@ -1273,6 +1273,118 @@ func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
 	}
 }
 
+// cleanPoolsLiveIncusCases answers with a stopped ephemeral container, a
+// running one, a frozen one and a running persistent one, all with root
+// disks in pool "old", which no profile references.
+const cleanPoolsLiveIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[` +
+	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-run-1","status":"Running","expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-frz-1","status":"Frozen","expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-prun-1","status":"Running","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}}` +
+	`]' ;;
+` + cleanRecheckStopped
+
+func TestCleanCommand_PoolsKeepRunningFrozen(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"pools", []string{"--pools", "--force"}},
+		{"all", []string{"--all", "--force"}},
+		{"include-persistent", []string{"--pools", "--force", "--include-persistent"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath := fakeIncusCases(t, "none", "", "", cleanPoolsLiveIncusCases)
+			setupProfilesHome(t, nil, noSudoConfig)
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, append([]string{"clean"}, tt.args...)...); err != nil {
+					t.Error(err)
+				}
+			})
+			calls, _ := os.ReadFile(logPath)
+			// The stopped-container step runs first with --all: count the
+			// pools step only.
+			_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+			if deleted := deletedContainers(poolCalls); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+				t.Errorf("deleted %v, want only the stopped container; calls:\n%s", deleted, poolCalls)
+			}
+			if strings.Contains(poolCalls, "stop ") {
+				t.Errorf("the pools step stopped a container:\n%s", poolCalls)
+			}
+			if !strings.Contains(out, "Kept 3 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
+				t.Errorf("output lacks the kept running-or-frozen line:\n%s", out)
+			}
+			for _, name := range []string{"coi-run-1", "coi-frz-1", "coi-prun-1"} {
+				if strings.Contains(out, "Deleting container "+name) || strings.Contains(out, "    - "+name) {
+					t.Errorf("%s was listed or deleted:\n%s", name, out)
+				}
+			}
+		})
+	}
+}
+
+// TestCleanCommand_PoolsRechecksBeforeDelete: the pools step reads the state
+// again under the locks just before each delete; a container that started,
+// froze, vanished, was recreated or whose state cannot be read since the
+// listing is kept.
+func TestCleanCommand_PoolsRechecksBeforeDelete(t *testing.T) {
+	const listJSON = `[{"name":"coi-eph-1","status":"Stopped","config":{"volatile.uuid":"u1"},"expanded_devices":{"root":{"pool":"old"}}}]`
+	tests := []struct {
+		name       string
+		recheck    string // the re-check's CSV row; "" when Incus no longer lists it
+		fail       bool   // the re-check's Incus call fails
+		wantDelete bool
+		wantLine   string
+	}{
+		{name: "same stopped instance", recheck: "coi-eph-1,STOPPED,u1", wantDelete: true, wantLine: "Deleting container coi-eph-1 (pool old)..."},
+		{name: "started since the listing", recheck: "coi-eph-1,RUNNING,u1", wantLine: "Skipping coi-eph-1: it is RUNNING now"},
+		{name: "frozen since the listing", recheck: "coi-eph-1,FROZEN,u1", wantLine: "Skipping coi-eph-1: it is FROZEN now"},
+		{name: "gone", recheck: "", wantLine: "Skipping coi-eph-1: it no longer exists"},
+		{name: "recreated", recheck: "coi-eph-1,STOPPED,u2", wantLine: "Skipping coi-eph-1: it was recreated since it was listed"},
+		{name: "state unreadable", fail: true, wantLine: "Warning: Skipping coi-eph-1: could not check it again before deleting"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recheckCase := `  *"list ^"*"--columns=ns,volatile.uuid"*) echo "` + tt.recheck + `" ;;
+`
+			if tt.fail {
+				recheckCase = `  *"list ^"*"--columns=ns,volatile.uuid"*) exit 1 ;;
+`
+			}
+			logPath := fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '`+listJSON+`' ;;
+`+recheckCase)
+			setupProfilesHome(t, nil, noSudoConfig)
+			var stderr string
+			stdout := captureOutput(t, &os.Stdout, func() {
+				stderr = captureOutput(t, &os.Stderr, func() {
+					if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+			out := stdout + stderr
+			calls, _ := os.ReadFile(logPath)
+			_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+			deleted := deletedContainers(poolCalls)
+			if tt.wantDelete != (len(deleted) > 0) {
+				t.Errorf("deleted %v, want deleted = %v; calls:\n%s", deleted, tt.wantDelete, poolCalls)
+			}
+			if !strings.Contains(out, tt.wantLine) {
+				t.Errorf("output lacks %q:\n%s", tt.wantLine, out)
+			}
+		})
+	}
+}
+
 // coi clean lists, may wait at its prompt, then deletes: a container that a
 // launch has restarted or recreated meanwhile, or that a launch or session
 // cleanup is busy with, must be kept (#1277 follow-up). The listing has each
