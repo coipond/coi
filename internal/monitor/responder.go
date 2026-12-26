@@ -12,7 +12,6 @@ import (
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/network"
-	"github.com/coipond/coi/internal/session"
 )
 
 // Responder handles automated responses to threats
@@ -202,7 +201,7 @@ func (r *Responder) containerFrozen(ctx context.Context) bool {
 // whether it is frozen now, from one listing. A failed lookup reports
 // neither, so the caller keeps the kill.
 func (r *Responder) persistentState(ctx context.Context) (persistent, frozen bool) {
-	statuses, err := container.ListContainerStatusesKeyContext(ctx, "^"+regexp.QuoteMeta(r.containerName)+"$", session.PersistentConfigKey)
+	statuses, err := container.ListContainerPersistence(ctx, "^"+regexp.QuoteMeta(r.containerName)+"$")
 	if err != nil {
 		return false, false
 	}
@@ -299,10 +298,11 @@ func (r *Responder) killContainer(ctx context.Context) error {
 		// keeps instance config, so a protected original would carry its
 		// keys over and pruneForensicCopies could never delete the copy,
 		// and a persistent one would make `coi clean` keep the copy too.
-		if _, err := container.IncusOutputContext(ctx, "copy", r.containerName, name,
-			"-c", container.IncusDeleteProtectionConfigKey+"=false",
-			"-c", session.DeleteProtectionConfigKey+"=false",
-			"-c", session.PersistentConfigKey+"=false"); err != nil {
+		copyArgs := []string{"copy", r.containerName, name}
+		for _, kv := range container.ProtectionClearConfig() {
+			copyArgs = append(copyArgs, "-c", kv)
+		}
+		if _, err := container.IncusOutputContext(ctx, copyArgs...); err != nil {
 			r.reportError(fmt.Errorf("failed to create forensic copy (continuing with kill): %w", err))
 		} else {
 			forensicName = name

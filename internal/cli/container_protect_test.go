@@ -66,6 +66,18 @@ func TestContainerUnprotect_ClearsBothKeys(t *testing.T) {
 	}
 }
 
+// The first unset failing stops the pair: the error names exactly the key
+// that failed and the second key is not attempted.
+func TestContainerUnprotect_UnsetFailure(t *testing.T) {
+	fakeDeleteIncus(t, existsN+`  *"config get coi-abc12345-1 security.protection.delete"*) echo true ;;
+  *"config unset coi-abc12345-1 security.protection.delete"*) exit 1 ;;
+`)
+	err := executeWithProfiles(t, nil, noSudoConfig, "container", "unprotect", "coi-abc12345-1")
+	if err == nil || err.Error() != "failed to clear security.protection.delete: exit status 1" {
+		t.Fatalf("err = %v, want exactly the first key's clear failure", err)
+	}
+}
+
 func TestContainerProtect_MissingContainer(t *testing.T) {
 	fakeDeleteIncus(t, "")
 	err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-missing-9")

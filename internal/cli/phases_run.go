@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/coipond/coi/internal/config"
@@ -101,7 +100,7 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 // container still up, or whose state cannot be read, keeps its isolation.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
 	down := false
-	if !a.persistent && !session.ContainerMarkedPersistent(containerName) {
+	if !a.persistent && !container.IsPersistent(context.Background(), containerName) {
 		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
 		down = mgr.Delete(true) == nil
 	} else if running, _ := mgr.Running(); running {
@@ -208,15 +207,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 
 			mgr := container.NewManager(s.containerName)
 			mgr.StartRetry = addressStartRetry(ctx)
-			mgr.InitConfig = []string{
-				session.WorkspaceConfigKey + "=" + s.absWorkspace,
-				session.PersistentConfigKey + "=" + strconv.FormatBool(a.persistent),
-			}
-			if a.cfg.Container.IsDeleteProtectionEnabled() {
-				mgr.InitConfig = append(mgr.InitConfig,
-					container.IncusDeleteProtectionConfigKey+"=true",
-					session.DeleteProtectionConfigKey+"=true")
-			}
+			mgr.InitConfig = append(
+				[]string{session.WorkspaceConfigKey + "=" + s.absWorkspace},
+				container.ProtectionInitConfig(a.persistent, a.cfg.Container.IsDeleteProtectionEnabled())...)
 			containerExists, err := mgr.Exists()
 			if err != nil {
 				return nil, fmt.Errorf("failed to check if container exists: %w", err)
@@ -405,13 +398,13 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				if _, err := container.ConfigSetIfChanged(context.Background(), s.containerName, session.WorkspaceConfigKey, s.absWorkspace); err != nil {
 					logFn(fmt.Sprintf("Warning: Failed to set workspace metadata: %v", err))
 				}
-				if _, err := container.ConfigSetIfChanged(context.Background(), s.containerName, session.PersistentConfigKey, "true"); err != nil {
+				if err := container.SetPersistent(context.Background(), s.containerName, true); err != nil {
 					logFn(fmt.Sprintf("Warning: Failed to set persistence metadata: %v", err))
 				}
 				// Reconcile only turns protection ON (see the shell reuse path):
 				// a config edit back to false never silently unprotects.
 				if a.cfg.Container.IsDeleteProtectionEnabled() {
-					if err := session.SetDeleteProtection(context.Background(), s.containerName); err != nil {
+					if err := container.SetDeleteProtection(context.Background(), s.containerName, true); err != nil {
 						logFn(fmt.Sprintf("Warning: Failed to set delete protection: %v", err))
 					}
 				} else if container.DeleteProtectedLocal(context.Background(), s.containerName) {
