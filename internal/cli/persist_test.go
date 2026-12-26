@@ -296,7 +296,7 @@ func TestEndRunContainer(t *testing.T) {
 			mgr := &endRunManager{stopFails: tt.stopFails, alreadyStopped: tt.alreadyStopped, stoppedErr: tt.stoppedErr}
 			a := &App{cfg: &config.Config{}, persistent: tt.persistent}
 			out := captureOutput(t, &os.Stderr, func() {
-				a.endRunContainer(mgr, "coi-run-1")
+				a.endRunContainer(mgr, "coi-run-1", true)
 			})
 			if mgr.deleted != tt.wantDelete || mgr.stopped != tt.wantStopped || mgr.stopForce != tt.wantForce {
 				t.Errorf("deleted %v, stopped %v (force %v); want deleted %v, stopped %v (force %v)",

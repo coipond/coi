@@ -20,6 +20,7 @@ const (
 	ExitContainerNotFound    = 4   // targeted container does not exist
 	ExitConfig               = 5   // configuration could not be loaded/parsed/validated
 	ExitAddressPoolExhausted = 6   // incus network had no free address for the container
+	ExitNoIPv4Address        = 7   // started container never got an IPv4 address despite a DHCP renewal and one restart
 	ExitMaxDuration          = 124 // coi run stopped at max_duration, as timeout(1)
 )
 
@@ -105,6 +106,8 @@ func ExitCodeFor(err error) int {
 		return ExitContainerNotFound
 	case errors.Is(err, container.ErrAddressPoolExhausted):
 		return ExitAddressPoolExhausted
+	case errors.Is(err, container.ErrNoIPv4Address):
+		return ExitNoIPv4Address
 	}
 	// cobra and pflag report an unknown command or an unknown flag as a plain
 	// formatted error with no typed sentinel to match on, so recognise them by
