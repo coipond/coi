@@ -4,9 +4,8 @@ Test for coi clean --pools - keeps a delete-protected and a running container.
 A STOPPED protected container in an unreferenced pool must be left alone
 entirely: the protection check happens before any delete. A RUNNING container
 must be left alone too: coi clean never stops or deletes running containers,
-whatever the flags (the protection check no longer even applies to them: they
-are kept as running). clean_pools_removes_unreferenced.py covers the
-unprotected stopped case in the same code path.
+whatever the flags. clean_pools_removes_unreferenced.py covers the unprotected
+stopped case in the same code path.
 
 Tests that:
 1. A stopped container in an unreferenced pool is protected with coi container protect
@@ -126,7 +125,6 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
             )
 
             # === Phase 3: both containers are untouched ===
-            # The point of the design: neither is stopped nor deleted.
             assert incus_status(container_name) == "STOPPED", (
                 "A protected stopped container must not be deleted by clean --pools"
             )
