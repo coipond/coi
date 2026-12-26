@@ -95,20 +95,24 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 // endRunContainer deletes the run's container, or stops it when the run is
 // persistent or `coi persist` marked it since launch. A mark that cannot be
 // read stops the container instead of deleting it: deleting could destroy a
-// kept one, and leaving it running would leave it without the run's firewall
-// rules (the network teardown runs first). The stop keeps only a container
-// `coi persist` marked — it cleared the ephemeral property; Incus deletes one
-// that was never persisted — and the warning says so.
+// kept one, and leaving it up would leave it without the run's firewall
+// rules (the network teardown runs first). Only a container positively
+// stopped is skipped — Frozen, Error or Stopping still hold processes, and
+// a frozen one would resume without those rules on a later unfreeze — and
+// the stop is forced: a plain stop unfreezes a frozen container first. The
+// stop keeps only a container `coi persist` marked — it cleared the
+// ephemeral property; Incus deletes one that was never persisted — and the
+// warning says so.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
 	if !a.persistent {
 		persistent, err := container.IsPersistent(context.Background(), containerName)
 		if err != nil {
-			if running, runErr := mgr.Running(); runErr == nil && !running {
+			if stopped, sErr := mgr.Stopped(); sErr == nil && stopped {
 				fmt.Fprintf(os.Stderr, "Warning: %v; the container is stopped; it is kept only if 'coi persist' marked it\n", err)
 				return
 			}
-			if stopErr := mgr.Stop(false); stopErr != nil {
-				fmt.Fprintf(os.Stderr, "Warning: %v; the container is still running and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
+			if stopErr := mgr.Stop(true); stopErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container may still be running and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
 				return
 			}
 			fmt.Fprintf(os.Stderr, "Warning: %v; the container was stopped; it is kept only if 'coi persist' marked it\n", err)
