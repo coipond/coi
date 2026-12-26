@@ -107,7 +107,6 @@ def test_run_restricted_nft_cleanup_on_sigint(
         rules_after = container_forward_rule_count(container_ip)
 
     if rules_after > 0:
-        # Capture the container's own rules for diagnosis before failing.
         orphaned = "\n".join(text for _, text in container_forward_rules(container_ip))
         coi_stdout = proc.stdout.read() if proc.stdout else ""
         pytest.fail(
