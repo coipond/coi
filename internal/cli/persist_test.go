@@ -249,16 +249,16 @@ func (m *endRunManager) Running() (bool, error) {
 // already done.
 func TestEndRunContainer(t *testing.T) {
 	for _, tt := range []struct {
-		name        string
-		persistent  bool
-		key         string
-		stopFails   bool
-		alreadyStpd bool
-		runningErr  bool
-		wantDelete  bool
-		wantStopped bool
-		wantWarn    string
-		deny        string
+		name           string
+		persistent     bool
+		key            string
+		stopFails      bool
+		alreadyStopped bool
+		runningErr     bool
+		wantDelete     bool
+		wantStopped    bool
+		wantWarn       string
+		deny           string
 	}{
 		{name: "ephemeral run", key: "false", wantDelete: true},
 		{name: "persisted during the run", key: "true", wantStopped: true},
@@ -273,7 +273,7 @@ func TestEndRunContainer(t *testing.T) {
 			deny:     "was stopped",
 		},
 		{
-			name: "mark unreadable, already stopped", key: "ERR", alreadyStpd: true,
+			name: "mark unreadable, already stopped", key: "ERR", alreadyStopped: true,
 			wantWarn: "the container is stopped; it is kept only if 'coi persist' marked it",
 			deny:     "could not be stopped",
 		},
@@ -285,7 +285,7 @@ func TestEndRunContainer(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeSlotIncus(t, "coi-run-1,RUNNING,"+tt.key+"\n")
-			mgr := &endRunManager{stopFails: tt.stopFails, alreadyStopped: tt.alreadyStpd, runningErr: tt.runningErr}
+			mgr := &endRunManager{stopFails: tt.stopFails, alreadyStopped: tt.alreadyStopped, runningErr: tt.runningErr}
 			a := &App{cfg: &config.Config{}, persistent: tt.persistent}
 			out := captureOutput(t, &os.Stderr, func() {
 				a.endRunContainer(mgr, "coi-run-1")
