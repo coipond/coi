@@ -257,10 +257,11 @@ func readOrEmpty(path string) string {
 	return string(b)
 }
 
-// The teardown lifts the boot isolation after it deleted or stopped the
-// container — the chains are host state keyed by name and would outlive it —
-// and keeps them when it could not stop or delete the container: running
-// without isolation is the worse failure.
+// The teardown lifts the boot isolation once the container is gone or
+// positively stopped — by it or by an interrupted wait restart before it —
+// the chains are host state keyed by name and would outlive it. It keeps
+// them when it could not stop or delete the container: running without
+// isolation is the worse failure.
 func TestLaunchTeardown(t *testing.T) {
 	for _, tc := range []struct {
 		name, status                 string
@@ -273,8 +274,8 @@ func TestLaunchTeardown(t *testing.T) {
 		{"created delete-protected is stopped and kept", "RUNNING", true, true, true, []string{"stop lt-1 --force"}, false, true},
 		{"restarted persistent is stopped and kept", "RUNNING", false, true, false, []string{"stop lt-1 --force"}, false, true},
 		{"restarted --container is stopped and kept", "RUNNING", false, false, false, []string{"stop lt-1 --force"}, false, true},
-		{"stopped persistent is left alone", "STOPPED", false, true, false, nil, false, false},
-		{"absent container is left alone", "", true, false, false, nil, false, false},
+		{"stopped persistent is left alone and unchained", "STOPPED", false, true, false, nil, false, true},
+		{"absent container is left alone and unchained", "", true, false, false, nil, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -318,6 +319,28 @@ func TestLaunchTeardown_StopFailureKeepsIsolation(t *testing.T) {
 	}
 	if bootIsolationLifted(t, sudoLog, "lt-2") {
 		t.Errorf("the boot isolation was lifted after a failed stop; sudo calls:\n%s", readOrEmpty(sudoLog))
+	}
+}
+
+// A container the teardown could not delete keeps its boot isolation too:
+// the failed delete may have left it running.
+func TestLaunchTeardown_DeleteFailureKeepsIsolation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeLimitsIncusCases(t, "lt-4", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *" delete "* ) echo "Error: delete failed" >&2; exit 1 ;;
+`)
+	sudoLog := fakeLiftSudo(t)
+	var logs []string
+	st := &setupState{
+		opts:   SetupOptions{Logger: func(s string) { logs = append(logs, s) }},
+		result: &SetupResult{ContainerName: "lt-4", Manager: container.NewManager("lt-4")},
+	}
+	st.launchTeardown(context.Background(), true)()
+	if !slices.Contains(logs, "Warning: Failed to delete container: exit status 1: Error: delete failed") {
+		t.Errorf("no failed-delete warning; logs:\n%s", strings.Join(logs, "\n"))
+	}
+	if bootIsolationLifted(t, sudoLog, "lt-4") {
+		t.Errorf("the boot isolation was lifted after a failed delete; sudo calls:\n%s", readOrEmpty(sudoLog))
 	}
 }
 

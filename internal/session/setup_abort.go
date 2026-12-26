@@ -46,7 +46,10 @@ func runSetupPipeline(ctx context.Context, phases []Phase, result *SetupResult) 
 // (ctx cancelled) launch. A container this launch created is removed unless
 // it is delete-protected; a protected one, or an existing container this
 // launch restarted, is stopped and kept. The boot isolation applied at start
-// is lifted after the container is gone or stopped, in both branches.
+// is lifted once the container is gone or positively stopped — by this
+// teardown or by an interrupted restart before it — so no launch leaves
+// stale chains; a container still up, or whose state cannot be read, keeps
+// them.
 func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown {
 	return func() {
 		how := "failed"
@@ -62,6 +65,9 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 			return
 		}
 		if !exists {
+			// Gone: the chains are host state keyed by name and would
+			// outlive it.
+			liftBootIsolation(st.opts.Logger, name)
 			return
 		}
 		if created && !st.opts.DeleteProtection {
@@ -84,6 +90,14 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 			return
 		}
 		if !running {
+			// The container is already down — an interrupted wait restart
+			// stops it before unwinding — so there is nothing to stop, but
+			// the chains still key its name. Lift once Incus positively
+			// says stopped: a Stopping or Error state can still come back
+			// up, and a failed check cannot tell — both keep the chains.
+			if stopped, err := retryCheck(mgr.Stopped); err == nil && stopped {
+				liftBootIsolation(st.opts.Logger, name)
+			}
 			return
 		}
 		st.opts.Logger(fmt.Sprintf("Launch %s, stopping the container (kept)...", how))

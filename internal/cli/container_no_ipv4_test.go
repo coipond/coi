@@ -490,6 +490,93 @@ func TestConfigureContainerRunPhase_RecopyErrorFailsLaunch(t *testing.T) {
 	}
 }
 
+// A persistent container the run teardown could not stop keeps its isolation:
+// the failed stop may have left it running.
+func TestEndRunContainer_StopFailureKeepsIsolation(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-sf", "incusbr0")
+	fakeIncusCases(t, "run-sf", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *" stop "* ) echo "Error: stop failed" >&2; exit 1 ;;
+`)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg, persistent: true}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-sf"), "run-sf", true)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	if strings.Contains(string(b), "nft delete chain") {
+		t.Errorf("the boot isolation was lifted after a failed stop; sudo calls:\n%s", b)
+	}
+}
+
+// An ephemeral container the run teardown could not delete keeps its
+// isolation: the failed delete may have left it running.
+func TestEndRunContainer_DeleteFailureKeepsIsolation(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-df", "incusbr0")
+	fakeIncusCases(t, "run-df", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *" delete "* ) echo "Error: delete failed" >&2; exit 1 ;;
+`)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-df"), "run-df", true)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	if strings.Contains(string(b), "nft delete chain") {
+		t.Errorf("the boot isolation was lifted after a failed delete; sudo calls:\n%s", b)
+	}
+}
+
+// A stop that fails because the container stopped in the meantime still
+// lifts: the teardown re-checks the state and Incus says stopped. The fake
+// answers RUNNING once (the Running check), then STOPPED (the re-check).
+func TestEndRunContainer_StopFailureAlreadyStoppedLifts(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-as", "incusbr0")
+	flag := filepath.Join(t.TempDir(), "asked")
+	cases := fmt.Sprintf(`  *"--columns=ns"*) if [ -f %[1]s ]; then echo run-as,STOPPED; else touch %[1]s; echo run-as,RUNNING; fi ;;
+  *" stop "* ) echo "Error: The container is already stopped" >&2; exit 1 ;;
+`, flag)
+	fakeIncusCases(t, "run-as", "config: {}\ndevices: {}\n", "RUNNING", cases)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg, persistent: true}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-as"), "run-as", true)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	if !strings.Contains(string(b), "nft delete chain netdev coi coi-boot-run-as") {
+		t.Errorf("the already-stopped container kept its boot block; sudo calls:\n%s", b)
+	}
+}
+
+// A persistent container that is already stopped — an interrupted wait
+// restart stops it before unwinding — still gets its chains lifted, so a
+// failed run leaves no stale chains.
+func TestEndRunContainer_StoppedContainerLifts(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-st", "incusbr0")
+	fakeIncusCases(t, "run-st", "config: {}\ndevices: {}\n", "STOPPED", "")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg, persistent: true}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-st"), "run-st", true)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	for _, want := range []string{
+		"nft delete chain netdev coi coi-boot-run-st",
+		"nft delete chain bridge coi coi-iso-run-st",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the stopped container left %q behind; sudo calls:\n%s", want, b)
+		}
+	}
+}
+
 // The stop branch obeys the same flag: a clean end of a persistent run stops
 // the container and deletes no nft chain.
 func TestEndRunContainer_CleanPersistentRunDoesNotLift(t *testing.T) {

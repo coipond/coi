@@ -24,10 +24,6 @@ import (
 // runState is the mutable state accumulated across run pipeline phases.
 // Each phase reads its inputs from state and writes its outputs back.
 type runState struct {
-	// networkApplied: apply-network replaced the boot isolation, so the
-	// teardown has nothing to lift.
-	networkApplied bool
-
 	// After resolve-workspace
 	absWorkspace string
 	// nestedGitScan is the nested git walk started before the launch,
@@ -78,6 +74,9 @@ type runState struct {
 	// After apply-network
 	socketEnv map[string]string
 	tz        string
+	// networkApplied is set once apply-network replaced the boot isolation,
+	// so the launch teardown has nothing left to lift.
+	networkApplied bool
 
 	// After start-monitoring
 	monitorDaemon monitor.MonitorDaemon
@@ -97,7 +96,9 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 
 // endRunContainer deletes the run's container, or stops it when the run is
 // persistent or `coi persist` marked it since launch, and lifts the boot
-// isolation after it.
+// isolation once the container is gone or positively stopped — by this
+// teardown or by an interrupted address-wait restart before it. A container
+// still up, or whose state cannot be read, keeps its isolation.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
 	if !a.persistent && !session.ContainerMarkedPersistent(containerName) {
 		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
@@ -108,9 +109,25 @@ func (a *App) endRunContainer(mgr container.ContainerManager, containerName stri
 	}
 	if running, _ := mgr.Running(); running {
 		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		if err := mgr.Stop(false); err == nil && liftIsolation {
+		if err := mgr.Stop(false); err != nil {
+			// The stop failed: keep the chains unless Incus still says the
+			// container is down (it stopped on its own, or was already
+			// stopped when the stop ran).
+			if stopped, _ := mgr.Stopped(); stopped && liftIsolation {
+				liftRunBootIsolation(containerName)
+			}
+			return
+		}
+		if liftIsolation {
 			liftRunBootIsolation(containerName)
 		}
+		return
+	}
+	// Already down — an interrupted wait restart stops the container before
+	// unwinding. Lift once Incus positively says stopped, never on a failed
+	// check.
+	if stopped, _ := mgr.Stopped(); stopped && liftIsolation {
+		liftRunBootIsolation(containerName)
 	}
 }
 
