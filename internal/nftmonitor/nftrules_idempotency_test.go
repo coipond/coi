@@ -15,6 +15,18 @@ const forwardChainWith0005 = `table ip filter {
 	}
 }`
 
+// Same chain shape as forwardChainWith0005 with the IP roles swapped: a full
+// per-IP LOG rule set for 10.0.0.50 only.
+const forwardChainWith0050 = `table ip filter {
+	chain FORWARD {
+		type filter hook forward priority filter; policy accept;
+		ip saddr 10.0.0.50 ip daddr 169.254.169.254 log prefix "NFT_SUSPICIOUS[10.0.0.50]: " # handle 51
+		ip saddr 10.0.0.50 udp dport 53 log prefix "NFT_DNS[10.0.0.50]: " # handle 52
+		ip saddr 10.0.0.50 limit rate 10/second log prefix "NFT_COI[10.0.0.50]: " # handle 53
+		ip saddr 10.0.0.9 tcp dport 22 accept # handle 7
+	}
+}`
+
 func TestMonitorRulesPresentForIP(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -23,8 +35,11 @@ func TestMonitorRulesPresentForIP(t *testing.T) {
 		want      bool
 	}{
 		{"exact ip present", forwardChainWith0005, "10.0.0.5", true},
-		// Prefix-overlap guard: 10.0.0.50 must NOT match a rule for 10.0.0.5.
+		// Prefix-overlap guard, both directions: neither IP may match the
+		// other's bracketed rules.
 		{"prefix-overlap ip absent", forwardChainWith0005, "10.0.0.50", false},
+		{"exact ip present in swapped chain", forwardChainWith0050, "10.0.0.50", true},
+		{"prefix-overlap ip absent in swapped chain", forwardChainWith0050, "10.0.0.5", false},
 		{"unrelated ip absent", forwardChainWith0005, "10.0.0.9", false},
 		{"empty ip", forwardChainWith0005, "", false},
 		{"empty chain", "", "10.0.0.5", false},
