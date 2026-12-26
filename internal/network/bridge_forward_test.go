@@ -129,8 +129,8 @@ const (
 // assert the mechanism, not what the user is told.
 func quietLog(string) {}
 
-// addedRulesNotice is the line EnsureBridgeInTrustedZone reports when it put
-// the rules in: users pin this text.
+// addedRulesNotice is the user-visible line EnsureBridgeInTrustedZone reports
+// when it put the rules in.
 const addedRulesNotice = "Added iptables FORWARD rules for incusbr0 (was missing — containers could not get IPs)"
 
 const coiRulesListed = `"iptables -S FORWARD") printf -- '-P FORWARD DROP\n-A FORWARD -o incusbr0 -m comment --comment coi-bridge-forward -j ACCEPT\n-A FORWARD -i incusbr0 -m comment --comment coi-bridge-forward -j ACCEPT\n' ;;`
@@ -288,7 +288,7 @@ func TestEnsureBridgeInTrustedZone_ReportsOncePerProcess(t *testing.T) {
 }
 
 // A host whose Incus default profile cannot be read: the one warning says
-// the bridge name could not be determined, and no sudo runs.
+// the bridge name could not be determined.
 func TestEnsureBridgeInTrustedZone_NoBridgeNameWarns(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
