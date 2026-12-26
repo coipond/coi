@@ -317,7 +317,11 @@ func TestEnsureBridgeInTrustedZone_SudoDisabledRunsNoSudo(t *testing.T) {
 	logPath := fakeForwardHost(t, nftIptables, "")
 	SetSudoAllowed(false)
 
-	EnsureBridgeInTrustedZone(quietLog)
+	var logged []string
+	EnsureBridgeInTrustedZone(func(m string) { logged = append(logged, m) })
+	if len(logged) != 0 {
+		t.Errorf("use_sudo=false must report nothing, got %q", logged)
+	}
 	if calls := sudoCalls(t, logPath); calls != nil {
 		t.Errorf("use_sudo=false must not invoke sudo, ran %q", calls)
 	}

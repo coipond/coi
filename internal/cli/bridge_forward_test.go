@@ -107,8 +107,9 @@ func TestLaunchContainerRunPhase_DefaultBridge(t *testing.T) {
 		_, _ = a.launchContainerRunPhase(s).Run(context.Background())
 	})
 	const want = "Added iptables FORWARD rules for incusbr0 (was missing — containers could not get IPs)"
-	if !strings.Contains(stderr, want) {
-		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	notice, launch := strings.Index(stderr, want), strings.Index(stderr, "Launching container")
+	if notice < 0 || launch < 0 || notice > launch {
+		t.Errorf("the bridge notice must reach stderr before the container launch; stderr:\n%s", stderr)
 	}
 	assertBridgeRules(t, sudoLog, "incusbr0")
 }

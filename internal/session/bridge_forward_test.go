@@ -96,6 +96,23 @@ func TestPhaseEnsureBridge_DefaultBridge(t *testing.T) {
 	assertBridgeRules(t, sudoLog, "incusbr0")
 }
 
+// The bridge ensure must run before the container is created and started:
+// without the FORWARD rules a fresh container never gets an IP.
+func TestSetupPhases_BridgeBeforeContainer(t *testing.T) {
+	st := &setupState{}
+	pos := map[string]int{}
+	for i, p := range st.phases() {
+		pos[p.Name()] = i
+	}
+	bridge, ok := pos["ensure-bridge"]
+	if !ok {
+		t.Fatal("Setup must run the ensure-bridge phase")
+	}
+	if bridge > pos["create-container"] || bridge > pos["container-up"] {
+		t.Error("ensure-bridge must run before create-container and container-up")
+	}
+}
+
 // coi shell adds the FORWARD rules for the network a reused container is on.
 func TestPhaseSetupNetwork_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-1", "coinetshell")

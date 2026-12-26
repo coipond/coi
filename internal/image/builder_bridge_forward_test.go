@@ -1,6 +1,7 @@
 package image
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -8,10 +9,10 @@ import (
 )
 
 // The build container's launch must ensure the default bridge's FORWARD rules
-// before the start: on a host whose FORWARD policy is DROP the container
-// would never get an IP. The rules themselves are specified in
-// internal/network; this pins the launch call site and that its report
-// reaches the build log.
+// before the container starts: on a host whose FORWARD policy is DROP the
+// container would never get an IP. The rules themselves are specified in
+// internal/network; this pins the launch call site, that its report reaches
+// the build log, and that it runs before the start.
 func TestLaunchBuildContainer_EnsuresBridgeTrustedZone(t *testing.T) {
 	origBridge := ensureBridgeInTrustedZone
 	origOpen := ensureOpenConnectivity
@@ -19,11 +20,14 @@ func TestLaunchBuildContainer_EnsuresBridgeTrustedZone(t *testing.T) {
 		ensureBridgeInTrustedZone = origBridge
 		ensureOpenConnectivity = origOpen
 	})
+	logPath := fakeIncusCases(t, "")
+	var startedBeforeEnsure bool
 	ensureBridgeInTrustedZone = func(log func(string)) {
 		log("bridge trusted-zone ensured")
+		calls, _ := os.ReadFile(logPath)
+		startedBeforeEnsure = startedBeforeEnsure || strings.Contains(string(calls), "start "+BuildContainer)
 	}
 	ensureOpenConnectivity = func(string, *logger.SessionLogger) (func(), bool) { return func() {}, true }
-	fakeIncusCases(t, `*"launch"*) exit 0 ;;`)
 
 	var logged []string
 	b := NewBuilder(BuildOptions{BaseImage: "coi-base", Logger: func(m string) { logged = append(logged, m) }})
@@ -32,5 +36,8 @@ func TestLaunchBuildContainer_EnsuresBridgeTrustedZone(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(logged, "\n"), "bridge trusted-zone ensured") {
 		t.Errorf("launch did not ensure the bridge trusted zone through the build log; logged %q", logged)
+	}
+	if startedBeforeEnsure {
+		t.Error("the bridge ensure must run before the container starts")
 	}
 }
