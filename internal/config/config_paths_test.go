@@ -378,6 +378,12 @@ func TestLoadProjectConfigOwnedByOtherUserSkipped(t *testing.T) {
 		"LoadWithoutProfiles": LoadWithoutProfiles,
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Each variant is a separate command run, and the warning
+			// is once per run: clear the cache between them.
+			foreignWarned.Range(func(k, _ any) bool {
+				foreignWarned.Delete(k)
+				return true
+			})
 			cfg, out := loadCapturing(t, load)
 			if len(cfg.Mounts.Default) != 0 {
 				t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)

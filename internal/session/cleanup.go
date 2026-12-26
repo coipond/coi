@@ -433,20 +433,26 @@ func Cleanup(opts CleanupOptions) error {
 	// The address-retry sweep saves and deletes a stopped container to free
 	// its network address; that is the same work this Cleanup does, and so is
 	// another Cleanup of the same container (two shells attached to one
-	// container end together on one poweroff). Take the container's cleanup
-	// lock so these never run at once. Do not guess who holds it: wait a
-	// bound for the holder, then run the normal path anyway. After a sweep
-	// the container is gone and the "already removed" branch below handles
-	// it; after another Cleanup this one saves its own session. The sweep
-	// only ever TryLocks, so this wait cannot deadlock against it.
-	lock, err := waitCleanupLock(opts.ContainerName)
-	switch {
-	case err == nil:
-		defer lock.Close()
-	case errors.Is(err, flock.ErrBusy):
-		opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
-	default:
-		opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
+	// container end together on one poweroff). For a slot name, take the
+	// container's cleanup lock so these never run at once. Do not guess who
+	// holds it: wait a bound for the holder, then run the normal path anyway.
+	// After a sweep the container is gone and the "already removed" branch
+	// below handles it; after another Cleanup this one saves its own session.
+	// The sweep and a start retry only TryLock, so this wait cannot deadlock
+	// against them. The sweep only ever handles slot names, so for any other
+	// name the lock would guard against no sweep and leave a lock file behind
+	// for a container no sweep can touch. The accepted cost: `coi clean` can
+	// delete a non-slot container during its save.
+	if _, _, err := ParseContainerName(opts.ContainerName); err == nil {
+		lock, err := waitCleanupLock(opts.ContainerName)
+		switch {
+		case err == nil:
+			defer lock.Close()
+		case errors.Is(err, flock.ErrBusy):
+			opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
+		default:
+			opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
+		}
 	}
 
 	mgr := container.NewManager(opts.ContainerName)
@@ -576,7 +582,7 @@ func Cleanup(opts CleanupOptions) error {
 		case frozen:
 			opts.Logger(fmt.Sprintf("Container kept (frozen) - run 'coi unfreeze %s' to resume it", opts.ContainerName))
 		default:
-			opts.Logger("Container kept (stopped) - run 'coi shell' in this workspace to start it again")
+			opts.Logger(persistentStoppedReport(opts, saveErr))
 		}
 	} else {
 		// Non-persistent mode: behavior depends on how user exited.
@@ -596,12 +602,7 @@ func Cleanup(opts CleanupOptions) error {
 						opts.Logger(fmt.Sprintf("Warning: Failed to cleanup network: %v", err))
 					}
 				}
-				keptState := "stopped"
-				if frozen {
-					keptState = "frozen"
-				}
-				resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
-				opts.Logger(fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run '%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, resumeCommand, opts.ContainerName))
+				opts.Logger(keptAfterFailedSaveReport(opts, saveErr, frozen))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
 				// pre-check the delete below would stop the container, get
@@ -657,6 +658,47 @@ func Cleanup(opts CleanupOptions) error {
 	closeSessionLogger(opts)
 
 	return nil
+}
+
+// keptAfterFailedSaveReport decides the keep-on-failed-save message. `coi
+// clean` can delete a non-slot container during the save (the cleanup lock
+// guards slot names only), so a stopped container is re-checked before it
+// is reported kept: one missing from the listing was removed and its
+// conversation since the last saved copy is lost. A frozen container is
+// not re-checked: clean without --pools does not delete a frozen one, so
+// its kept-report stands; an unreadable answer proves nothing and the
+// kept-report stands too.
+func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) string {
+	if !frozen {
+		if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
+			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
+		}
+	}
+	keptState := "stopped"
+	if frozen {
+		keptState = "frozen"
+	}
+	resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
+	return fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run '%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, resumeCommand, opts.ContainerName)
+}
+
+// persistentStoppedReport decides what a stopped persistent container is
+// reported as when the session ends. `coi clean --include-persistent` can
+// delete it between the save and this report (the cleanup lock guards slot
+// names only), so the listing is re-checked: a container that is gone is
+// reported as removed, not kept, and the save outcome says whether the
+// conversation survived. A frozen container never reaches this helper: clean
+// without --pools does not delete a frozen one, so its kept-report stands.
+// An unreadable re-check keeps the kept-report rather than claiming a
+// removal it did not see.
+func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
+	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
+		if saveErr != nil {
+			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
+		}
+		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
+	}
+	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
 
 // sessionDebug returns a debug sink that writes to the session log, if any

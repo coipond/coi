@@ -1673,10 +1673,11 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     in the container: 0 when it resolves, 2 when it does not, None when the
     command did not run at all.
 
-    coi container exec does not pass the command's exit code through — a
-    working exec of a failing command exits 1 — so the command echoes its own
-    status and the caller reads that. The echoed marker, not coi's exit code,
-    is what proves the command ran."""
+    coi container exec passes the command's exit code through, but the command
+    here is a bash -c whose last word is the echo, so it exits 0 whatever
+    getent returned; the command echoes its own status and the caller reads
+    that. The echoed marker, not coi's exit code, is what proves the command
+    ran."""
     _, out = exec_in(
         coi_binary, container_name, f"getent hosts {host}; echo getent_rc=$?", timeout=timeout
     )
@@ -1800,6 +1801,48 @@ def container_forward_rule_count(container_ip, missing_chain_ok=False):
     Pass missing_chain_ok=True only in waits for the rules to appear."""
     assert container_ip, "no container IP: capture it while the container runs"
     return len(container_forward_rules(container_ip, missing_chain_ok=missing_chain_ok))
+
+
+def _get_container_ip(coi_binary, container_name):
+    """The container's IPv4 read inside the container: `hostname -I` through
+    `coi container exec --capture`; the first 10.x address, else the first
+    one; None when the exec fails or no address is assigned yet."""
+    r = subprocess.run(
+        [coi_binary, "container", "exec", container_name, "--capture", "--", "hostname", "-I"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if r.returncode != 0:
+        return None
+    try:
+        stdout = json.loads(r.stdout).get("stdout", "").strip()
+    except json.JSONDecodeError:
+        stdout = r.stdout.strip()
+    for ip in stdout.split():
+        if ip.startswith("10."):
+            return ip
+    parts = stdout.split()
+    return parts[0] if parts else None
+
+
+def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
+    """Poll until the container has a DHCP IP and >=1 ip coi forward rule
+    references it; return (ip, count). ip is "" when none was assigned in
+    time, so callers guard on it. The chain may not exist yet when the wait
+    starts, so a missing chain keeps the poll going; any other failed nft
+    listing raises (see container_forward_rule_count)."""
+    deadline = time.time() + timeout
+    ip, count = "", 0
+    while time.time() < deadline:
+        if not ip:
+            ip = _get_container_ip(coi_binary, container_name) or ""
+        if ip:
+            count = container_forward_rule_count(ip, missing_chain_ok=True)
+            if count > 0:
+                return ip, count
+        time.sleep(0.5)
+    return ip, count
 
 
 def forward_accept_rules(container_ip, dest_ip):

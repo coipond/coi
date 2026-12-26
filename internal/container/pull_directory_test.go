@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,5 +19,18 @@ func TestPullDirectory_RelativePathKeepsInstance(t *testing.T) {
 	got := strings.Join(calls(t, log), "\n")
 	if !strings.Contains(got, " c1/workspace/x ") {
 		t.Fatalf("incus calls = %q, want source c1/workspace/x", got)
+	}
+}
+
+// A failed recursive pull classifies a recognized Incus failure with a
+// sentinel while keeping the stderr-prefixed error text.
+func TestPullDirectory_ClassifiesIncusFailure(t *testing.T) {
+	fakeIncusScript(t, `echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1`)
+	err := NewManager("c1").PullDirectory("/d", filepath.Join(t.TempDir(), "out"))
+	if !errors.Is(err, ErrIncusUnavailable) {
+		t.Errorf("want ErrIncusUnavailable, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "doesn't appear to be started") {
+		t.Errorf("error text = %q, want the incus message kept", err)
 	}
 }

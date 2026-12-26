@@ -20,7 +20,6 @@ it as installed and leave the new veth with no IPv6 block. The tests below check
 the chain hooks the container's current veth, not just that it exists.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -37,6 +36,7 @@ from support.helpers import (
     netdev_coi,
     start_background_shell,
     sudo_ok,
+    wait_for_rules_for_ip,
 )
 
 
@@ -48,26 +48,6 @@ def _skip_unless_ready():
     if not sudo_ok("nft", "list", "tables"):
         return "nft sudo not available"
     return None
-
-
-def _get_container_ip(coi_binary, name):
-    r = subprocess.run(
-        [coi_binary, "container", "exec", name, "--capture", "--", "hostname", "-I"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if r.returncode != 0:
-        return None
-    try:
-        stdout = json.loads(r.stdout).get("stdout", "").strip()
-    except json.JSONDecodeError:
-        stdout = r.stdout.strip()
-    for ip in stdout.split():
-        if ip.startswith("10."):
-            return ip
-    parts = stdout.split()
-    return parts[0] if parts else None
 
 
 def _ip6_block_veths(name):
@@ -116,20 +96,6 @@ def _write_config(mode="restricted"):
         return f.name
 
 
-def _wait_for_rules_for_ip(coi_binary, name, timeout=20):
-    deadline = time.time() + timeout
-    ip, count = "", 0
-    while time.time() < deadline:
-        if not ip:
-            ip = _get_container_ip(coi_binary, name) or ""
-        if ip:
-            count = container_forward_rule_count(ip, missing_chain_ok=True)
-            if count > 0:
-                return ip, count
-        time.sleep(0.5)
-    return ip, count
-
-
 def _poll_until(fn, timeout=15):
     deadline = time.time() + timeout
     val = fn()
@@ -152,7 +118,7 @@ def test_container_stop_removes_firewall_artifacts_and_start_restores_them(
         env["COI_CONFIG"] = config_file
         name, _ = start_background_shell(coi_binary, workspace_dir, env, debug=False)
 
-        ip, count = _wait_for_rules_for_ip(coi_binary, name)
+        ip, count = wait_for_rules_for_ip(coi_binary, name)
         if not ip:
             pytest.skip("container never got a DHCP IP; cannot assert rule cleanup")
         assert count > 0, f"precondition: expected coi-{ip} rules while running"
@@ -171,7 +137,7 @@ def test_container_stop_removes_firewall_artifacts_and_start_restores_them(
         # Restart: the same persistent container comes back with its rules re-applied.
         again, _ = start_background_shell(coi_binary, workspace_dir, env, debug=False)
         assert again == name, f"expected the persistent container {name} to be reused, got {again}"
-        new_ip, new_count = _wait_for_rules_for_ip(coi_binary, name)
+        new_ip, new_count = wait_for_rules_for_ip(coi_binary, name)
         assert new_ip and new_count > 0, f"rules should be re-applied on restart (ip={new_ip!r})"
         _assert_ip6_block_on_current_veth(name)
     finally:
@@ -191,7 +157,7 @@ def test_container_start_after_stop_reapplies_firewall(
         env = os.environ.copy()
         env["COI_CONFIG"] = config_file
         name, _ = start_background_shell(coi_binary, workspace_dir, env, debug=False)
-        ip, count = _wait_for_rules_for_ip(coi_binary, name)
+        ip, count = wait_for_rules_for_ip(coi_binary, name)
         if not ip:
             pytest.skip("container never got a DHCP IP; cannot assert rule cleanup")
         assert count > 0, f"precondition: expected coi-{ip} rules while running"
@@ -210,7 +176,7 @@ def test_container_start_after_stop_reapplies_firewall(
         assert start.returncode == 0, f"container start failed: {start.stderr}"
         assert incus_status(name) == "RUNNING", "start should leave the container running"
 
-        new_ip, new_count = _wait_for_rules_for_ip(coi_binary, name)
+        new_ip, new_count = wait_for_rules_for_ip(coi_binary, name)
         assert new_ip and new_count > 0, (
             f"coi container start should re-apply the coi-<ip> rules (ip={new_ip!r})"
         )
@@ -282,7 +248,7 @@ def test_container_launch_applies_firewall(coi_binary, workspace_dir, cleanup_co
         assert launch.returncode == 0, f"container launch failed: {launch.stderr}"
         assert incus_status(name) == "RUNNING", "launch should leave the container running"
 
-        ip, count = _wait_for_rules_for_ip(coi_binary, name)
+        ip, count = wait_for_rules_for_ip(coi_binary, name)
         assert ip and count > 0, f"coi container launch should apply the coi-<ip> rules (ip={ip!r})"
         _assert_ip6_block_on_current_veth(name)
         boot_block = f"chain coi-boot-{name} {{"
@@ -306,7 +272,7 @@ def test_container_start_after_stop_restores_open_mode_accept_rule(
         env = os.environ.copy()
         env["COI_CONFIG"] = config_file
         name, _ = start_background_shell(coi_binary, workspace_dir, env, debug=False)
-        ip, count = _wait_for_rules_for_ip(coi_binary, name)
+        ip, count = wait_for_rules_for_ip(coi_binary, name)
         if not ip:
             pytest.skip("container never got a DHCP IP; cannot assert rule cleanup")
         assert count > 0, f"precondition: expected the coi-{ip} accept rule in open mode"
@@ -324,7 +290,7 @@ def test_container_start_after_stop_restores_open_mode_accept_rule(
             env=env,
         )
         assert start.returncode == 0, f"container start failed: {start.stderr}"
-        new_ip, new_count = _wait_for_rules_for_ip(coi_binary, name)
+        new_ip, new_count = wait_for_rules_for_ip(coi_binary, name)
         assert new_ip and new_count > 0, (
             f"coi container start should re-add the open-mode accept rule (ip={new_ip!r})"
         )
