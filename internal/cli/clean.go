@@ -95,10 +95,10 @@ Orphaned resources include:
 
 The --pools flag detects Coi containers in storage pools that are not
 referenced by any profile loaded in the current directory and offers to
-remove them (persistent ones only with --include-persistent). The pool itself
-is never deleted. Note that Coi can only see profiles in ~/.coi/ and the
-current ./.coi/ — pools may still be in use by other projects on this
-machine.
+remove the stopped ones (persistent ones only with --include-persistent).
+The pool itself is never deleted. Note that Coi can only see profiles in
+~/.coi/ and the current ./.coi/ — pools may still be in use by other
+projects on this machine.
 
 Examples:
   coi clean                    # Clean stopped containers, keep persistent ones
@@ -121,7 +121,7 @@ func init() {
 	cleanCmd.Flags().BoolVar(&cleanOrphans, "orphans", false, "Clean orphaned veths and nft rules")
 	cleanCmd.Flags().BoolVar(&cleanPools, "pools", false, "Clean Coi containers in unreferenced storage pools")
 	cleanCmd.Flags().BoolVar(&cleanDryRun, "dry-run", false, "Show what would be cleaned without making changes")
-	cleanCmd.Flags().BoolVar(&cleanIncludePersistent, "include-persistent", false, "Also delete persistent containers (stopped ones, and with --pools any in an unreferenced pool)")
+	cleanCmd.Flags().BoolVar(&cleanIncludePersistent, "include-persistent", false, "Also delete persistent containers (stopped ones, and with --pools stopped ones in an unreferenced pool)")
 }
 
 func (a *App) cleanCommand(cmd *cobra.Command, args []string) error {
@@ -775,6 +775,14 @@ func printKeptProtected(kept int) {
 	}
 }
 
+// printKeptLive says how many running or frozen containers coi clean kept in
+// unreferenced pools: clean never deletes those, whatever the flags.
+func printKeptLive(kept int) {
+	if kept > 0 {
+		fmt.Printf("Kept %d running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n", kept)
+	}
+}
+
 // markSessionPersistent sets the persistence key on the containers only a
 // saved session marks persistent, so they stay persistent once that session
 // is deleted (coi clean --sessions).
@@ -979,8 +987,10 @@ func doCleanOrphanedResources(orphans *cleanup.OrphanedResources) int {
 
 // cleanUnreferencedPools detects Coi containers in storage pools that are not
 // referenced by any profile loaded in the current context, and offers to remove
-// the containers. The pool itself is never deleted. Containers that
-// persistent maps to true are kept unless --include-persistent.
+// the stopped ones. The pool itself is never deleted. Running and frozen
+// containers are never deleted, whatever the flags: they are kept and counted,
+// like on the other clean steps. Containers that persistent maps to true are
+// kept unless --include-persistent.
 //
 // "Coi containers" are identified by name prefix (the configured container
 // prefix, default "coi-") AND verified via the container's expanded_devices
@@ -1018,6 +1028,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	var plans []poolPlan
 	kept := 0
 	protected := 0
+	live := 0
 
 	for _, p := range pools {
 		// Skip pools the user's loaded config references.
@@ -1041,6 +1052,13 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 				protected++
 				continue
 			}
+			// Only a confirmed stopped container may be deleted: a running
+			// or frozen one is kept whatever the flags, and the state is
+			// read again under the locks before the delete.
+			if !container.StatusIsStopped(c.Status) {
+				live++
+				continue
+			}
 			if persistent[c.Name] && !cleanIncludePersistent {
 				kept++
 				continue
@@ -1055,13 +1073,14 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 
 	if len(plans) == 0 {
-		if kept > 0 || protected > 0 {
+		if kept > 0 || protected > 0 || live > 0 {
 			fmt.Println("  (no Coi containers to delete in unreferenced pools)")
 		} else {
 			fmt.Println("  (no unreferenced pools contain Coi containers)")
 		}
 		printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
 		printKeptProtected(protected)
+		printKeptLive(live)
 		return 0, false, nil
 	}
 
@@ -1086,6 +1105,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 	printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
 	printKeptProtected(protected)
+	printKeptLive(live)
 
 	if cleanDryRun {
 		return 0, false, nil
@@ -1098,27 +1118,34 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 		}
 	}
 
+	listedUUID := make(map[string]string, len(allContainers))
+	for _, c := range allContainers {
+		listedUUID[c.Name] = c.UUID
+	}
 	cleaned := 0
 	for _, plan := range plans {
 		for _, name := range plan.containers {
-			fmt.Printf("Deleting container %s (pool %s)...\n", name, plan.pool)
-			// Resolve the IP BEFORE stopping — a stopped container reports none —
-			// then reclaim its firewall artefacts before delete (#696 item 4). If
-			// the IP is unresolvable the name-keyed coi6-<name> block is still
-			// removed and the orphan sweep remains the backstop for the IP-keyed
-			// rules.
-			mgr := container.NewManager(name)
-			state, ip, err := stateAndFirewallIP(mgr)
-			if err != nil || state.Running {
-				// Best-effort stop; ignore errors.
-				_ = mgr.Stop(true)
+			// The listing may be old (the prompt can take any time): delete
+			// only under the launch and cleanup locks, and only when the
+			// state read again under them is still the same stopped
+			// instance.
+			release, ok := lockStillStopped(name, listedUUID[name])
+			if !ok {
+				continue
 			}
-			cleanupContainerFirewall(name, ip)
+			fmt.Printf("Deleting container %s (pool %s)...\n", name, plan.pool)
+			// The re-check confirmed the container is stopped, so it reports
+			// no IP: reclaim the name-keyed coi6-<name> block and leave the
+			// IP-keyed rules to the orphan sweep, as the default step does.
+			cleanupContainerFirewall(name, "")
+			mgr := container.NewManager(name)
 			if err := mgr.Delete(true); err != nil {
+				release()
 				fmt.Fprintf(os.Stderr, "Warning: Failed to delete %s: %v\n", name, err)
 				continue
 			}
 			cleaned++
+			release()
 		}
 	}
 
@@ -1167,9 +1194,16 @@ func incusDefaultPool() string {
 // pool-aware cleanup planning.
 type containerWithPool struct {
 	Name string
+	// Status is the Incus status at listing time: only a stopped container
+	// is ever deleted (see cleanUnreferencedPools).
+	Status string
+	// UUID is the instance's volatile.uuid at listing time, for the state
+	// re-check before the delete (lockStillStopped). "" when Incus reports
+	// none.
+	UUID string
 	Pool string
-	// Protected is Incus' expanded security.protection.delete: --pools must
-	// skip these before the stop, not just before the delete.
+	// Protected is Incus' expanded security.protection.delete: --pools
+	// skips these at listing time, not just before the delete.
 	Protected bool
 }
 
@@ -1191,10 +1225,15 @@ func listAllContainersWithPool() ([]containerWithPool, error) {
 		if name == "" {
 			continue
 		}
+		status, _ := c["status"].(string)
+		config, _ := c["config"].(map[string]interface{})
+		uuid, _ := config[uuidConfigKey].(string)
 		expanded, _ := c["expanded_config"].(map[string]interface{})
 		protected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		result = append(result, containerWithPool{
 			Name:      name,
+			Status:    status,
+			UUID:      uuid,
 			Pool:      extractRootPool(c),
 			Protected: protected == "true",
 		})

@@ -422,7 +422,7 @@ const cleanPoolsIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"na
 	`{"name":"coi-eph-1","status":"Stopped","config":{"user.coi.persistent":"false"},"expanded_devices":{"root":{"pool":"old"}}},` +
 	`{"name":"coi-legacy-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}` +
 	`]' ;;
-`
+` + cleanRecheckStopped
 
 func TestCleanCommand_PoolsKeepPersistent(t *testing.T) {
 	tests := []struct {
@@ -483,7 +483,7 @@ func TestCleanCommand_PoolsKeepPersistent(t *testing.T) {
 
 func TestCleanCommand_PoolsOnlyPersistent(t *testing.T) {
 	logPath := fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"old"}]' ;;
-  *"list "*"--format=json"*) echo '[{"name":"coi-pers-1","status":"Running","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}}]' ;;
+  *"list "*"--format=json"*) echo '[{"name":"coi-pers-1","status":"Stopped","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}}]' ;;
 `)
 	out := captureOutput(t, &os.Stdout, func() {
 		if err := executeWithProfiles(t, nil, noSudoConfig, "clean", "--pools", "--force"); err != nil {
@@ -1250,7 +1250,7 @@ const cleanPoolsProtectedIncusCases = `  *"storage list"*) echo '[{"name":"defau
 	`{"name":"coi-prot-1","status":"Stopped","expanded_config":{"security.protection.delete":"true"},"expanded_devices":{"root":{"pool":"old"}}},` +
 	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}` +
 	`]' ;;
-`
+` + cleanRecheckStopped
 
 func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
 	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsProtectedIncusCases)
