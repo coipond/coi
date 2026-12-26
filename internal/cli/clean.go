@@ -783,7 +783,7 @@ func markSessionPersistent(containers []ContainerInfo, persistent map[string]boo
 		if c.PersistentSet || !persistent[c.Name] {
 			continue
 		}
-		if err := container.SetPersistent(context.Background(), c.Name, true); err != nil {
+		if err := container.MarkPersistent(context.Background(), c.Name); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to mark %s persistent: %v\n", c.Name, err)
 		}
 	}

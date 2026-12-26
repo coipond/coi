@@ -33,6 +33,14 @@ func SetPersistent(ctx context.Context, containerName string, on bool) error {
 	return err
 }
 
+// MarkPersistent marks the container kept with one unconditional write and
+// no read first: for callers whose listing already showed the key absent,
+// a read would be one more Incus process per container and could never
+// skip the write.
+func MarkPersistent(ctx context.Context, containerName string) error {
+	return ConfigSet(ctx, containerName, persistentConfigKey, "true")
+}
+
 // IsPersistent reports whether the container's persistence key is "true",
 // so session ends and later launches read it instead of trusting the
 // persistence decided at launch. The read always goes to Incus, never the

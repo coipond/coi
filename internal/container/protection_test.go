@@ -65,6 +65,18 @@ func TestSetPersistent(t *testing.T) {
 	}
 }
 
+func TestMarkPersistent(t *testing.T) {
+	invalidateConfigCache()
+	logPath := fakeIncusScript(t, "exit 0")
+	if err := MarkPersistent(context.Background(), "c1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"config set c1 user.coi.persistent=true"}
+	if calls := incusCalls(t, logPath); !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls = %q, want %q", calls, want)
+	}
+}
+
 func TestIsPersistent(t *testing.T) {
 	for _, tt := range []struct {
 		answer string
