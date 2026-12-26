@@ -185,7 +185,7 @@ type FilesystemStats struct {
 	Available     bool   `json:"available"`
 	WorkspacePath string `json:"workspace_path,omitempty"`
 	// WorkspaceDevice is the io.stat device the I/O counts cover; "" means
-	// the whole container.
+	// the whole container, where I/O on stacked devices counts once.
 	WorkspaceDevice   string  `json:"workspace_device,omitempty"`
 	TotalReadMB       float64 `json:"total_read_mb"`
 	ReadRateMBPerSec  float64 `json:"read_rate_mb_per_sec"`
@@ -240,8 +240,22 @@ type ResourceStats struct {
 	SysCPUSeconds  float64 `json:"sys_cpu_seconds"`
 	MemoryMB       float64 `json:"memory_mb"`
 	MemoryLimitMB  float64 `json:"memory_limit_mb,omitempty"`
-	IOReadMB       float64 `json:"io_read_mb"`
-	IOWriteMB      float64 `json:"io_write_mb"`
+	// IOReadMB and IOWriteMB are cumulative, each device stack counted once;
+	// the collector's snapshot sets them, CollectResourceStats alone does not.
+	IOReadMB  float64 `json:"io_read_mb"`
+	IOWriteMB float64 `json:"io_write_mb"`
+	// IODevices holds the sample's cumulative io.stat counters by
+	// "major:minor", so a caller comparing two samples of one container can
+	// difference them per device and combine the stacks after it (IODeltaMB).
+	// Not reported.
+	IODevices map[string]IOCounters `json:"-"`
+}
+
+// IOCounters are the bytes read and written on one block device, or on several
+// combined.
+type IOCounters struct {
+	Read  float64
+	Write float64
 }
 
 // DaemonConfig configures the security monitor

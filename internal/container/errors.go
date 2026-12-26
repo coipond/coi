@@ -64,11 +64,46 @@ func ClassifyIncusErr(err error, stderr string) error {
 		strings.Contains(haystack, "executable file not found"),
 		strings.Contains(haystack, "connect to incus"), // "cannot connect to incus", "failed to connect to incusd"
 		strings.Contains(haystack, "connection refused"),
-		strings.Contains(haystack, "is the daemon running"):
+		strings.Contains(haystack, "is the daemon running"),
+		// The two texts the incus client prints when the local unix socket
+		// connect fails (incus shared/cliconfig/remote.go, v6.1.0 through
+		// main): a stopped daemon (refused or missing socket) and a socket
+		// the user may not open. Matched up to the socket path, which
+		// differs per host.
+		strings.Contains(haystack, "the incus daemon doesn't appear to be started"),
+		strings.Contains(haystack, "permissions to talk to the incus daemon"):
 		return wrap(ErrIncusUnavailable, err)
 	}
 	return err
 }
+
+// classifyKeepText is ClassifyIncusErr for callers that must keep the error's
+// own text (streamed-output paths, where the incus message already reached the
+// terminal and the error is only a status). The result matches the recognized
+// sentinel with errors.Is and the underlying *ExitError with errors.As, while
+// Error() still returns err's original message. Errors ClassifyIncusErr does
+// not recognize, and nil, are returned unchanged.
+func classifyKeepText(err error, stderr string) error {
+	classified := ClassifyIncusErr(err, stderr)
+	if classified == err {
+		return err
+	}
+	return &classifiedError{orig: err, classified: classified}
+}
+
+// classifiedError matches a sentinel while keeping another error's text.
+type classifiedError struct {
+	orig       error
+	classified error
+}
+
+// Error returns the original error's text, so classifying never changes what
+// a caller prints.
+func (e *classifiedError) Error() string { return e.orig.Error() }
+
+// Unwrap exposes the classified error, so errors.Is matches the sentinel and
+// errors.As still reaches the underlying *ExitError.
+func (e *classifiedError) Unwrap() error { return e.classified }
 
 // SentinelError is an error with its own message that matches a sentinel with
 // errors.Is, for failures coi detects itself (not from incus stderr): the user
