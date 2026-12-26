@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/coipond/coi/internal/container"
@@ -244,7 +245,7 @@ func isCoiContainerName(name string) bool {
 func stopUnisolated(name string, isolateErr error) error {
 	containerIP, _ := network.GetContainerIPFast(name)
 	if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
-		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %v", isolateErr, stopErr)
+		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %w", isolateErr, stopErr)
 	}
 	cleanupContainerFirewall(name, containerIP)
 	return fmt.Errorf("failed to apply network isolation, container stopped: %v", isolateErr)
@@ -276,7 +277,7 @@ var containerStopCmd = &cobra.Command{
 		}
 
 		if err := mgr.Stop(force); err != nil {
-			return fmt.Errorf("failed to stop container: %v", err)
+			return fmt.Errorf("failed to stop container: %w", err)
 		}
 
 		if coiContainer {
@@ -324,7 +325,7 @@ var containerDeleteCmd = &cobra.Command{
 		cleanupContainerFirewall(name, containerIP)
 
 		if err := mgr.Delete(force); err != nil {
-			return fmt.Errorf("failed to delete container: %v", err)
+			return fmt.Errorf("failed to delete container: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Container %s deleted\n", name)
@@ -417,7 +418,8 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					return &ExitCodeError{Code: captureExitCode(err)}
+					saw := strings.TrimSpace(stderr) != ""
+					return &ExitCodeError{Code: execExitCode(containerName, err, &saw)}
 				}
 				return nil
 			}
@@ -460,9 +462,29 @@ Examples:
 			opts.Group = &groupFlag
 		}
 
-		err := mgr.ExecArgs(commandArgs, opts)
+		// A non-TTY exec watches its streamed stderr for any output so an
+		// exit 1 can be read without an extra Incus call; a TTY exec streams
+		// straight to the terminal and always probes an exit 1.
+		var saw bool
+		var err error
+		if tty {
+			err = mgr.ExecArgs(commandArgs, opts)
+		} else {
+			saw, err = mgr.ExecArgsStreamed(commandArgs, opts)
+		}
 		if err != nil {
-			return fmt.Errorf("command failed: %v", err)
+			// A TTY exec does not watch its stderr: pass nil so an exit 1
+			// probes.
+			var sawStderr *bool
+			if !tty {
+				sawStderr = &saw
+			}
+			// main prints an ExitCodeError's Message bare, so it carries the
+			// "Error: " prefix a plain error would have gotten.
+			return &ExitCodeError{
+				Code:    execExitCode(containerName, err, sawStderr),
+				Message: "Error: command failed: " + err.Error(),
+			}
 		}
 
 		return nil
@@ -548,7 +570,7 @@ Example:
 
 		mgr := container.NewManager(name)
 		if err := mgr.MountDisk(deviceName, source, path, shift, readonly); err != nil {
-			return fmt.Errorf("failed to mount disk: %v", err)
+			return fmt.Errorf("failed to mount disk: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Disk mounted: %s -> %s:%s\n", source, name, path)
@@ -593,7 +615,7 @@ Examples:
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to list containers: %v", err)
+			return fmt.Errorf("failed to list containers: %w", err)
 		}
 
 		fmt.Print(output)
@@ -626,12 +648,56 @@ var containerInfoCmd = &cobra.Command{
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to get container info: %v", err)
+			return fmt.Errorf("failed to get container info: %w", err)
 		}
 
 		fmt.Print(output)
 		return nil
 	},
+}
+
+// execExitCode maps a failed `incus exec` to a process exit code. Incus
+// exits 1 for its own failures and otherwise passes the command's code
+// through, so only 1 is ambiguous — and from client v7.8 a failure without a
+// command status exits 255 instead of 1 (cmd/incus/exec.go, run), so 255 is
+// ambiguous the same way. The exec's stderr decides how to read them:
+// the incus client prints its own error there before it exits, so an empty
+// stderr means the 1 or 255 is the command's own code (`test -f`, `grep -q`
+// and `pgrep` exit 1 as their normal "no") and no extra Incus call runs. A
+// non-empty stderr probes instead: ask Incus whether the container is
+// listed. A failed check exits with its own code (3 when Incus is down), a
+// container that is not listed exits 4, and a listed one keeps the code.
+// The stderr's content is never classified: it carries the command's own
+// output, where "connection refused" can mean curl, not Incus. A nil
+// sawStderr is a TTY exec, whose stderr streams to the terminal without
+// being watched: every ambiguous exit there is probed. An error with no exit
+// status at all (the incus binary is missing) never ran the client, so it
+// classifies directly. A captured failure (raw format) is a
+// *container.ExitError that unwraps to the same *exec.ExitError, so one
+// match covers both paths.
+func execExitCode(name string, err error, sawStderr *bool) int {
+	code := -1
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+		code = exitErr.ExitCode()
+	}
+	if code < 0 {
+		return ExitCodeFor(container.ClassifyIncusErr(err, ""))
+	}
+	if code != 1 && code != 255 {
+		return code
+	}
+	if sawStderr != nil && !*sawStderr {
+		return code
+	}
+	listed, perr := container.NewManager(name).Exists()
+	if perr != nil {
+		return ExitCodeFor(perr)
+	}
+	if !listed {
+		return ExitContainerNotFound
+	}
+	return code
 }
 
 // captureExitCode maps an ExecArgsCaptureStreams error to the reported exit

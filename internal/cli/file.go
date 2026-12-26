@@ -62,10 +62,16 @@ Examples:
 			}
 			target, err := resolvePushDestination(localPath, remotePath, mgr.PathKind)
 			if err != nil {
+				// The destination check can fail on Incus itself (daemon
+				// down, container gone); that error carries its own exit
+				// code, so only a plain refusal keeps the usage code 2.
+				if ExitCodeFor(err) != ExitGeneric {
+					return err
+				}
 				return &ExitCodeError{Code: 2, Message: err.Error()}
 			}
 			if err := mgr.PushDirectory(localPath, target); err != nil {
-				return fmt.Errorf("failed to push directory: %v", err)
+				return fmt.Errorf("failed to push directory: %w", err)
 			}
 			fmt.Fprintf(os.Stderr, "Pushed directory %s -> %s:%s\n", localPath, containerName, target)
 		} else {
@@ -73,7 +79,7 @@ Examples:
 				return &ExitCodeError{Code: 2, Message: "destination path is empty, use 'container:path'"}
 			}
 			if err := mgr.PushFile(localPath, remotePath); err != nil {
-				return fmt.Errorf("failed to push file: %v", err)
+				return fmt.Errorf("failed to push file: %w", err)
 			}
 			fmt.Fprintf(os.Stderr, "Pushed file %s -> %s:%s\n", localPath, containerName, remotePath)
 		}
@@ -125,7 +131,7 @@ Examples:
 
 		if recursive {
 			if err := mgr.PullDirectory(remotePath, target); err != nil {
-				return fmt.Errorf("failed to pull directory: %v", err)
+				return fmt.Errorf("failed to pull directory: %w", err)
 			}
 			fmt.Fprintf(os.Stderr, "Pulled directory %s:%s -> %s\n", containerName, remotePath, target)
 		} else {
@@ -133,7 +139,7 @@ Examples:
 				if errors.Is(err, container.ErrRemoteIsDirectory) {
 					return fmt.Errorf("failed to pull file: %v (to pull a directory, use -r)", err)
 				}
-				return fmt.Errorf("failed to pull file: %v", err)
+				return fmt.Errorf("failed to pull file: %w", err)
 			}
 			fmt.Fprintf(os.Stderr, "Pulled file %s:%s -> %s\n", containerName, remotePath, target)
 		}
