@@ -11,17 +11,25 @@ import (
 
 // cleanupStoppedSession runs an ephemeral session's Cleanup on a stopped
 // container whose user.coi.persistent key is key, saving a codex session.
-// It returns the logged incus calls, Cleanup's log lines, the network
-// teardown count and the saved metadata.
+// The key ERR fails the mark read as an unreachable daemon does instead of
+// answering from the keys file. It returns the logged incus calls, Cleanup's
+// log lines, the network teardown count and the saved metadata.
 func cleanupStoppedSession(t *testing.T, key string) (calls, logs string, teardowns int, md *SessionMetadata) {
 	t.Helper()
 	name := "coi-persisted-cleanup-1"
-	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	files := map[string]string{filepath.Join("home", ".codex", "config.toml"): "x"}
+	var logPath string
+	if key == "ERR" {
+		logPath = fakeLimitsIncusCases(t, name, "", "STOPPED",
+			`  *"config get "*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
+`)
+	} else {
+		logPath = fakeLimitsIncusStatus(t, name, "", "STOPPED")
+		files[filepath.Join("keys", "user.coi.persistent")] = key
+	}
 	dir := filepath.Dir(logPath)
-	for path, content := range map[string]string{
-		filepath.Join(dir, "keys", "user.coi.persistent"):   key,
-		filepath.Join(dir, "home", ".codex", "config.toml"): "x",
-	} {
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -90,50 +98,19 @@ func TestCleanup_RemovesStoppedEphemeralContainer(t *testing.T) {
 // container is kept with a warning naming it, while the session save still
 // runs and nothing is deleted.
 func TestCleanup_KeepsContainerWhenMarkUnreadable(t *testing.T) {
-	name := "coi-mark-unreadable-1"
-	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED",
-		`  *"config get "*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
-`)
-	dir := filepath.Dir(logPath)
-	for path, content := range map[string]string{
-		filepath.Join(dir, "home", ".codex", "config.toml"): "x",
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	calls, logs, teardowns, md := cleanupStoppedSession(t, "ERR")
+	if strings.Contains(calls, "delete ") {
+		t.Errorf("container deleted on an unreadable mark; calls:\n%s", calls)
 	}
-	sessionsDir := t.TempDir()
-	fake := &fakeNetworkManager{}
-	var lines []string
-	if err := Cleanup(CleanupOptions{
-		ContainerName:  name,
-		SessionID:      "s1",
-		Persistent:     false,
-		SaveSession:    true,
-		SessionsDir:    sessionsDir,
-		Tool:           tool.NewCodex(),
-		NetworkManager: fake,
-		Logger:         func(msg string) { lines = append(lines, msg) },
-	}); err != nil {
-		t.Fatalf("Cleanup: %v", err)
+	if teardowns != 0 {
+		t.Errorf("network torn down %d times for a kept container", teardowns)
 	}
-	b, _ := os.ReadFile(logPath)
-	if strings.Contains(string(b), "delete ") {
-		t.Errorf("container deleted on an unreadable mark; calls:\n%s", b)
-	}
-	if fake.teardownCalls != 0 {
-		t.Errorf("network torn down %d times for a kept container", fake.teardownCalls)
-	}
-	logs := strings.Join(lines, "\n")
-	if !strings.Contains(logs, "cannot read the persistent mark of container "+name) ||
+	if !strings.Contains(logs, "cannot read the persistent mark of container coi-persisted-cleanup-1") ||
 		!strings.Contains(logs, "keeping the container") {
 		t.Errorf("want a warning naming the container; log:\n%s", logs)
 	}
-	if _, err := os.Stat(filepath.Join(sessionsDir, "s1", "metadata.json")); err != nil {
-		t.Errorf("session save was skipped: %v", err)
+	if md.Persistent {
+		t.Error("saved metadata persistent = true; want the launch mode false")
 	}
 }
 
