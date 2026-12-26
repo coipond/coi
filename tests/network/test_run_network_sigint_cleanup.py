@@ -19,6 +19,7 @@ from support.helpers import (
     container_forward_rule_count,
     container_forward_rules,
     sudo_ok,
+    wait_for_marker,
     wait_for_rules_for_ip,
 )
 
@@ -43,8 +44,8 @@ def test_run_restricted_nft_cleanup_on_sigint(
     config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text('[network]\nmode = "restricted"\n')
 
-    # coi run names its container in the launch log line; stderr goes to a file
-    # so the line can be read while the run is still in flight.
+    # coi run logs its launch and the applied network isolation to stderr;
+    # the file is read while the run is in flight.
     run_stderr = tmp_path / "coi-run-stderr.log"
     with run_stderr.open("w") as err_file:
         proc = subprocess.Popen(
@@ -61,41 +62,51 @@ def test_run_restricted_nft_cleanup_on_sigint(
             text=True,
         )
 
-    # Poll the launch log for "Launching container <name> ..." — the launch
-    # phase prints it before network isolation applies. A fixed sleep is not
-    # used because container startup time varies widely across CI runners.
-    container_name = None
-    deadline = time.time() + 60
-    while container_name is None:
-        match = re.search(r"Launching container (\S+) from image", run_stderr.read_text())
-        if match:
-            container_name = match.group(1)
-        elif proc.poll() is not None or time.time() >= deadline:
-            break
-        time.sleep(0.5)
-
-    stderr_text = run_stderr.read_text()
-    assert container_name, (
-        f"coi run never reported a container (exit {proc.poll()}).\nstderr:\n{stderr_text}"
-    )
-
-    # The container's own IP and rule count, read while it runs: the IP comes
-    # from the container itself, so rules of other containers are never
-    # mistaken for this run's. A failed nft listing raises out of the wait;
-    # only a chain that does not exist yet keeps it polling.
-    container_ip, rules_before = wait_for_rules_for_ip(coi_binary, container_name, timeout=60)
-    assert container_ip, f"Container {container_name} never got an IP.\nstderr:\n{stderr_text}"
-    assert rules_before > 0, f"Expected nft rules for {container_ip} before SIGINT, found none"
-
-    # Send SIGINT to simulate Ctrl+C.
-    proc.send_signal(signal.SIGINT)
-
     try:
-        proc.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-        pytest.fail("coi run did not exit within 30s after SIGINT")
+        # Wait for the isolation marker before reading any rule: the container
+        # IP is readable before apply-network runs, so a rule a previous
+        # container left on a recycled IP would otherwise be counted as this
+        # run's own, and a SIGINT before apply-network leaves that rule behind.
+        assert wait_for_marker(run_stderr, proc), (
+            f"network isolation was not applied (exit {proc.poll()}).\n"
+            f"stderr:\n{run_stderr.read_text()}"
+        )
+        match = re.search(r"Launching container (\S+) from image", run_stderr.read_text())
+        assert match, f"launch log lacks the container name.\nstderr:\n{run_stderr.read_text()}"
+        container_name = match.group(1)
+
+        # The container's own IP and rule count, read while it runs: the IP
+        # comes from the container itself, so rules of other containers are
+        # never mistaken for this run's. A failed nft listing raises out of
+        # the wait.
+        container_ip, rules_before = wait_for_rules_for_ip(coi_binary, container_name)
+        assert container_ip, (
+            f"Container {container_name} never got an IP (exit {proc.poll()}).\n"
+            f"stderr:\n{run_stderr.read_text()}"
+        )
+        assert rules_before > 0, (
+            f"Expected nft rules for {container_ip} before SIGINT, found none "
+            f"(exit {proc.poll()}).\nstderr:\n{run_stderr.read_text()}"
+        )
+
+        # Send SIGINT to simulate Ctrl+C.
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            pytest.fail("coi run did not exit within 30s after SIGINT")
+    finally:
+        # Stop the run on every path: a failed check above must not leave
+        # coi run alive while the fixture deletes its container.
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
     # Retry for up to 20s: the scan-delete loop in Go can take up to ~2s per
     # teardown; on loaded CI runners rule deletion may lag further behind

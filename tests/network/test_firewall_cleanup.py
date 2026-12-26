@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from support.helpers import (
+    calculate_container_name,
     container_forward_rule_count,
     extract_container_name,
     sudo_ok,
@@ -240,24 +241,27 @@ mode = "open"
             f"Iteration {i}: container should start. stderr: {result.stderr}"
         )
 
-        # Extract container name
-        container_name = extract_container_name(result)
-
-        assert container_name, f"Iteration {i}: should find container name. stderr: {result.stderr}"
-
-        # Poll for the container's IP and rule count while it runs (so the
-        # orphan check after kill is meaningful — the container must actually
-        # have had rules to leak). A failed nft listing raises out of the wait.
-        container_ip, rules = wait_for_rules_for_ip(coi_binary, container_name)
-
-        # Kill before the asserts: a failed check must not leave the container
-        # running (the iter workspaces are outside the cleanup_containers scope).
-        subprocess.run(
-            [coi_binary, "kill", container_name],
-            capture_output=True,
-            timeout=30,
-            check=False,
+        # A missing name must not skip the cleanup: fall back to the expected
+        # name so the finally below always kills the container.
+        container_name = extract_container_name(result) or calculate_container_name(
+            iter_workspace, 1
         )
+        try:
+            # Poll the IP and rule count while the container runs (so the
+            # orphan check after kill is meaningful — the container must
+            # actually have had rules to leak). A failed nft listing raises
+            # out of the wait.
+            container_ip, rules = wait_for_rules_for_ip(coi_binary, container_name)
+        finally:
+            # Kill in a finally: a failed wait or check must not leave the
+            # container running (the iter workspaces are outside the
+            # cleanup_containers scope).
+            subprocess.run(
+                [coi_binary, "kill", container_name],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
         assert container_ip, f"Iteration {i}: container {container_name} never got an IP"
         assert rules > 0, f"Iteration {i}: open mode created no nft rules for {container_ip}"
         collected_ips.append(container_ip)
