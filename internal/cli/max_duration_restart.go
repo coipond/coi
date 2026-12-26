@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -45,7 +46,8 @@ func stoppedForRestart(ctx context.Context, s *shellState) bool {
 // tool would refuse the resume and leave a bash prompt.
 func restartShellSession(s *shellState) error {
 	if !waitSupervisorExit(s.result.ContainerName, supervisorExitTimeout) {
-		return fmt.Errorf("max_duration restart: the supervisor of %s did not exit; start the session again with: coi shell --resume=%s", s.result.ContainerName, s.sessionID)
+		resumeCommand := session.ResumeCommand(s.sessionID, app.profile, app.profileFromDefault, app.profileFromResume)
+		return fmt.Errorf("max_duration restart: the supervisor of %s did not exit; start the session again with: %s", s.result.ContainerName, resumeCommand)
 	}
 	exe, err := os.Executable()
 	if err != nil {

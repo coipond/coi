@@ -479,6 +479,7 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 		// same budget graceful shutdowns get everywhere else.
 		ShutdownTimeout:    a.cfg.Container.ShutdownTimeoutSeconds(),
 		ProfileFromDefault: a.profileFromDefault,
+		ProfileFromResume:  a.profileFromResume,
 		KeepOnFailedSave:   a.cfg.Container.IsKeepOnFailedSaveEnabled(),
 	}
 }
@@ -847,6 +848,7 @@ func (a *App) resolveResumeAndProfile(cmd *cobra.Command, sessionsDir, absWorksp
 	if a.profile == "" && !cmd.Flags().Changed("profile") && metadata != nil && metadata.ProfileName != "" {
 		a.profile = metadata.ProfileName
 		a.profileFromDefault = metadata.ProfileFromDefault
+		a.profileFromResume = true
 		if err := a.cfg.ApplyProfile(a.profile); err != nil {
 			return "", nil, fmt.Errorf("failed to apply saved profile '%s': %w", a.profile, err)
 		}
