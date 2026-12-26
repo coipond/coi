@@ -968,28 +968,43 @@ func GetContainerIPFast(containerName string) (string, error) {
 }
 
 // GetContainerIPWithRetries retrieves the IPv4 address, waiting up to
-// maxRetries seconds for DHCP. It polls every ipPollInterval rather than once
-// a second: on a just-(re)started container the lease usually lands a few
-// hundred ms after start, and a 1 s step turned that into a full extra second
-// of every launch.
+// maxRetries seconds for DHCP.
 func GetContainerIPWithRetries(containerName string, maxRetries int) (string, error) {
-	deadline := time.Now().Add(time.Duration(maxRetries) * time.Second)
+	return GetContainerIPContext(context.Background(), containerName, time.Duration(maxRetries)*time.Second)
+}
+
+// GetContainerIPContext retrieves the IPv4 address, waiting up to timeout for
+// DHCP and returning ctx.Err() as soon as ctx is done. It polls every
+// ipPollInterval rather than once a second: on a just-(re)started container
+// the lease usually lands a few hundred ms after start, and a 1 s step turned
+// that into a full extra second of every launch. A container that stays
+// without a lease fails with container.ErrNoIPv4Address; an Incus failure is
+// returned unchanged.
+func GetContainerIPContext(ctx context.Context, containerName string, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		ip, err := getContainerIPOnce(containerName)
 		if err == nil {
 			return ip, nil
 		}
 		lastErr = err
-		if maxRetries <= 1 || !time.Now().Add(ipPollInterval).Before(deadline) {
+		if timeout <= time.Second || !time.Now().Add(ipPollInterval).Before(deadline) {
 			break
 		}
-		time.Sleep(ipPollInterval)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(ipPollInterval):
+		}
 	}
-	return "", fmt.Errorf("timeout waiting for container IP after %d seconds: %w", maxRetries, lastErr)
+	return "", fmt.Errorf("timeout waiting for container IP after %d seconds: %w", int(timeout/time.Second), lastErr)
 }
 
-// ipPollInterval is how often GetContainerIPWithRetries re-checks for a lease.
+// ipPollInterval is how often GetContainerIPContext re-checks for a lease.
 const ipPollInterval = 200 * time.Millisecond
 
 func getContainerIPOnce(containerName string) (string, error) {
@@ -998,7 +1013,8 @@ func getContainerIPOnce(containerName string) (string, error) {
 		return "", err
 	}
 	if n.ip == "" {
-		return "", fmt.Errorf("no IPv4 address found for container %s", containerName)
+		return "", container.SentinelError(container.ErrNoIPv4Address,
+			fmt.Sprintf("no IPv4 address found for container %s", containerName))
 	}
 	return n.ip, nil
 }

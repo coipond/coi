@@ -22,6 +22,11 @@ type setupState struct {
 	// restarted is set when a stopped persistent container was started again
 	// (not for a running reuse or an explicit --container attach).
 	restarted bool
+	// containerStarted is set when this launch started the container —
+	// created it, or restarted a stopped one (an explicit --container
+	// included) — so the address wait may restart it once. A running reuse
+	// leaves it false: that container was not started by this command.
+	containerStarted bool
 	// freshMemoryReuse caches freshMemory (it may probe the container once).
 	freshMemoryChecked bool
 	freshMemoryReuse   bool

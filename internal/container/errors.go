@@ -27,6 +27,11 @@ var (
 	// ErrAddressPoolExhausted means the container's incus network had no free
 	// address to hand it and every start retry failed the same way.
 	ErrAddressPoolExhausted = errors.New("incus network address pool exhausted")
+
+	// ErrNoIPv4Address means a running container had no IPv4 address: the
+	// address wait asked for a new DHCP lease (and restarted the container
+	// once, where that was allowed) and the address still never arrived.
+	ErrNoIPv4Address = errors.New("container has no IPv4 address")
 )
 
 // ClassifyIncusErr wraps err with a sentinel (ErrContainerNotFound or

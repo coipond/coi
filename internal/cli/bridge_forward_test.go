@@ -103,7 +103,7 @@ func TestIsolateStartedContainer_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-4", "coinetstart")
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	_ = restrictedApp().isolateStartedContainer(cmd, "coi-br-4")
+	_ = restrictedApp().isolateStartedContainer(cmd, "coi-br-4", false)
 	assertBridgeRules(t, sudoLog, "coinetstart")
 }
 

@@ -118,6 +118,15 @@ func RemoveBridgeIsolation(containerName string) error {
 	return deleteBridgeChain(bridgeIsolationChain(containerName))
 }
 
+// RemoveBootIsolation lifts what ApplyBootIsolation installed: the boot
+// block and the bridge isolation chain. Safe when nothing was installed.
+func RemoveBootIsolation(containerName string) error {
+	if err := RemoveBootBlockRule(containerName); err != nil {
+		return err
+	}
+	return RemoveBridgeIsolation(containerName)
+}
+
 // deleteBridgeChain deletes chain from the bridge coi table. A missing chain
 // (or table) is not an error.
 func deleteBridgeChain(chain string) error {
