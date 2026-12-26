@@ -184,8 +184,8 @@ DOWNLOAD_ERROR = re.compile(
 )
 
 
-# `coi container exec` reports the step timeout's exit code as rc 1 with this
-# text.
+# The step timeout's text in the exec error, for when the code did not reach
+# rc; `coi container exec` also exits with the timeout's own code (124, 137).
 STEP_TIMED_OUT = re.compile(r"\bexit status (?:124|137)\b")
 
 

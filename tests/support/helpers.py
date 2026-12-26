@@ -1673,10 +1673,11 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     in the container: 0 when it resolves, 2 when it does not, None when the
     command did not run at all.
 
-    coi container exec does not pass the command's exit code through — a
-    working exec of a failing command exits 1 — so the command echoes its own
-    status and the caller reads that. The echoed marker, not coi's exit code,
-    is what proves the command ran."""
+    coi container exec passes the command's exit code through, but the command
+    here is a bash -c whose last word is the echo, so it exits 0 whatever
+    getent returned; the command echoes its own status and the caller reads
+    that. The echoed marker, not coi's exit code, is what proves the command
+    ran."""
     _, out = exec_in(
         coi_binary, container_name, f"getent hosts {host}; echo getent_rc=$?", timeout=timeout
     )

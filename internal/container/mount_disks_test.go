@@ -2,6 +2,7 @@ package container
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -143,5 +144,18 @@ func TestMountDisk_ErrorCarriesIncusMessage(t *testing.T) {
 	err := (&Manager{ContainerName: "c1"}).MountDisk("protect-vscode", "/ws/.vscode", "/workspace/.vscode", false, true)
 	if err == nil || !strings.Contains(err.Error(), "The device already exists") {
 		t.Fatalf("want an error with the Incus message, got %v", err)
+	}
+}
+
+// A recognized failure additionally matches its sentinel, so `coi container
+// mount` can exit 3 or 4; the message keeps the Incus text.
+func TestMountDisk_ClassifiesRecognizedFailure(t *testing.T) {
+	fakeIncusScript(t, `echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1`)
+	err := (&Manager{ContainerName: "c1"}).MountDisk("m", "/ws", "/workspace/m", false, false)
+	if !errors.Is(err, ErrIncusUnavailable) {
+		t.Fatalf("want ErrIncusUnavailable, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "doesn't appear to be started") {
+		t.Errorf("error text = %q, want the Incus message", err)
 	}
 }
