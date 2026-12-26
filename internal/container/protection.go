@@ -22,7 +22,7 @@ const persistentConfigKey = "user.coi.persistent"
 // deleteProtectionConfigKey marks a container protected from deletion by
 // coi's [container] delete_protection ("true"), alongside Incus' own
 // security.protection.delete. The coi marker tells protected containers set
-// by coi from ones protected by hand, and `coi list` shows it.
+// by coi from ones protected by hand; `coi list` reads Incus' own key.
 const deleteProtectionConfigKey = "user.coi.delete_protection"
 
 // SetPersistent records whether the container is kept after its session
