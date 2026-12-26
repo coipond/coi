@@ -783,7 +783,7 @@ func markSessionPersistent(containers []ContainerInfo, persistent map[string]boo
 		if c.PersistentSet || !persistent[c.Name] {
 			continue
 		}
-		if err := container.ConfigSet(context.Background(), c.Name, session.PersistentConfigKey, "true"); err != nil {
+		if err := container.SetPersistent(context.Background(), c.Name, true); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to mark %s persistent: %v\n", c.Name, err)
 		}
 	}
@@ -1192,11 +1192,10 @@ func listAllContainersWithPool() ([]containerWithPool, error) {
 			continue
 		}
 		expanded, _ := c["expanded_config"].(map[string]interface{})
-		protected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
 		result = append(result, containerWithPool{
 			Name:      name,
 			Pool:      extractRootPool(c),
-			Protected: protected == "true",
+			Protected: container.DeleteProtectedFromConfig(expanded),
 		})
 	}
 	return result, nil
