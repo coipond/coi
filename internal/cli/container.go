@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -152,33 +153,84 @@ var containerStartCmd = &cobra.Command{
 // isolateStartedContainer applies the configured network isolation to a coi
 // container that `coi container start` or `coi container launch` just started,
 // the way `coi shell` does: the [defaults] profile's network config, a boot
-// block first (non-open modes), a wait until the guest is ready (setup execs
-// into it), then SetupForContainer for every mode, which also lifts the boot
-// block and, in open mode, re-adds the accept rule a stop removed.
-// Containers outside coi's naming scheme are left alone: these commands can
-// start any Incus container, and firewalling someone else's would be a surprise.
+// block first (every mode that needs host rules), a wait until the guest is
+// ready (setup execs into it), then SetupForContainer for every mode, which
+// also lifts the boot block and, in open mode, re-adds the accept rule a stop
+// removed. Containers outside coi's naming scheme are left alone: these
+// commands can start any Incus container, and firewalling someone else's
+// would be a surprise.
 func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	if a.cfg == nil || !isCoiContainerName(name) {
 		return nil
 	}
-	ctx := cmd.Context()
 	// no-op if the caller already applied it
 	if err := a.applyDefaultProfileForOps(cmd); err != nil {
 		return err
 	}
-	unapprovedDomains := a.gateNetworkDomains()
+	if err := preStartIsolation(a, cmd, name, a.cfg, false); err != nil {
+		return err
+	}
+	if err := applyStartedIsolation(cmd, name, a.cfg); err != nil {
+		return err
+	}
+	// Record the applied policy as the container's saved policy: `coi unfreeze`
+	// rebuilds from it. Failing to write it must not stop a container whose
+	// policy is applied (a full disk is a normal cause) — warn instead.
+	if err := writeSavedPolicy(a.cfg, name); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not save the container's network policy for coi unfreeze: %v\n", err)
+	}
+	return nil
+}
+
+// networkPolicyNeeded reports whether cfg's mode must not run without its
+// host rules enforced: every mode except open and learn without the metadata
+// block, which (when nft is usable) are still rebuilt after a teardown —
+// their accept and learn rules are what a DROP-forward host needs — but
+// which cannot be enforced without nft and do not need it to run.
+func networkPolicyNeeded(cfg *config.NetworkConfig) bool {
+	return !cfg.Mode.IsOpen() || config.BoolVal(cfg.BlockMetadataEndpoint)
+}
+
+// applyBootIsolation is the boot-block step of preStartIsolation. A package
+// var so tests can observe and stub it (the real one resolves the container's
+// host-side veth, which a unit-test host does not have).
+var applyBootIsolation = network.ApplyBootIsolation
+
+// preStartIsolation installs what must be in place before a coi container
+// runs: the domain approvals, and the boot block — in the enforcing modes
+// always, and in open or learn mode only on a resume (resume=true, where a
+// torn-down policy must not even let the metadata endpoint through before
+// setup), plus the bridge trusted-zone rules in the enforcing modes. Every
+// step is host-side (keyed by the veth, which a frozen container still has),
+// so it also runs while the container is frozen, before a resume. Idempotent.
+// Package vars so tests can observe and stub the steps.
+var preStartIsolation = func(a *App, cmd *cobra.Command, name string, cfg *config.Config, resume bool) error {
+	netCfg := cfg.Network
+	unapprovedDomains := a.gateNetworkDomains(cfg)
 	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
-	netCfg := a.cfg.Network
-	if m := netCfg.Mode; m != "" && !m.IsOpen() {
-		if err := network.ApplyBootIsolation(name, m); err != nil {
-			return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
+	block := netCfg.Mode != "" && (!netCfg.Mode.IsOpen() || (resume && config.BoolVal(netCfg.BlockMetadataEndpoint)))
+	if block {
+		if err := applyBootIsolation(name, netCfg.Mode); err != nil {
+			return fmt.Errorf("boot network block failed in %s mode: %w", netCfg.Mode, err)
 		}
-		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-		} else if changed {
-			fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
+		if !netCfg.Mode.IsOpen() {
+			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
+			} else if changed {
+				fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
+			}
 		}
 	}
+	return nil
+}
+
+// applyStartedIsolation installs the container's full network policy on a
+// running coi container: a wait until the guest is ready (setup execs into
+// it), then SetupForContainer, which also lifts the boot block installed by
+// preStartIsolation and, in open mode, re-adds the accept rule a stop removed.
+var applyStartedIsolation = func(cmd *cobra.Command, name string, cfg *config.Config) error {
+	ctx := cmd.Context()
+	netCfg := cfg.Network
 	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
 		return err
 	}

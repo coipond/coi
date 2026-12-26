@@ -189,33 +189,46 @@ func (a *App) ownConfig() *config.Config {
 	return &cfg
 }
 
-// monitoredSessionConfig returns the config coi monitor checks containerName
-// with: cfg with the [network] and [monitoring] sections `coi shell` saved for
-// the container's supervisor, as the session monitor runs with them. Without
-// that state (a `coi run` container, or a session with neither monitoring nor
-// a runtime limit) it is a's own config. The state file outlives its session,
-// so one written before the container's current start is not used.
-func (a *App) monitoredSessionConfig(containerName string) *config.Config {
+// sessionSavedNetwork returns a copy of a's config carrying the [network]
+// section the container's session saved, and whether that state is present
+// and fresh. The state file outlives its session, so one written before the
+// container's current start is stale and not used. A policy-only state (no
+// supervisor) keeps the caller's [monitoring]: only a supervisor's state
+// overrides it.
+func (a *App) sessionSavedNetwork(containerName string) (*config.Config, bool) {
 	statePath, _, err := supervisorPaths(containerName)
 	if err != nil {
-		return a.ownConfig()
+		return nil, false
 	}
 	info, err := os.Stat(statePath)
 	if err != nil {
-		return a.ownConfig()
+		return nil, false
 	}
 	started, err := containerStartedAt(containerName)
 	if err != nil || info.ModTime().Before(started) {
-		return a.ownConfig()
+		return nil, false
 	}
 	state, err := readSupervisorState(statePath)
 	if err != nil {
-		return a.ownConfig()
+		return nil, false
 	}
 	cfg := *a.cfg
 	cfg.Network = state.Network
-	cfg.Monitoring = state.Monitoring
-	return &cfg
+	if !state.PolicyOnly {
+		cfg.Monitoring = state.Monitoring
+	}
+	return &cfg, true
+}
+
+// monitoredSessionConfig returns the config coi monitor checks containerName
+// with: cfg with the [network] and [monitoring] sections `coi shell` saved
+// for the container's supervisor, as the session monitor runs with them.
+// Without that fresh state it is a's own config (see sessionSavedNetwork).
+func (a *App) monitoredSessionConfig(containerName string) *config.Config {
+	if cfg, ok := a.sessionSavedNetwork(containerName); ok {
+		return cfg
+	}
+	return a.ownConfig()
 }
 
 // newMonitorDetector builds the detector of coi monitor from cfg's

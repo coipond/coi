@@ -67,7 +67,7 @@ func TestTrust_ApprovesProjectDomainsAddedToTheUsersList(t *testing.T) {
 	a, _ := projectApp(t, userAllowlistToml, "[network]\nallowed_domains = [\"9.9.9.9:443\"]\n")
 
 	// Before approval: only the user's list, one warning naming the source.
-	out := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains() })
+	out := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains(a.cfg) })
 	if !slices.Equal(a.cfg.Network.AllowedDomains, []string{"1.1.1.1:443"}) {
 		t.Errorf("before: allowed_domains = %v", a.cfg.Network.AllowedDomains)
 	}
@@ -85,7 +85,7 @@ func TestTrust_ApprovesProjectDomainsAddedToTheUsersList(t *testing.T) {
 	}
 
 	reload(t, a)
-	if warn := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains() }); warn != "" {
+	if warn := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains(a.cfg) }); warn != "" {
 		t.Errorf("approved list warned: %q", warn)
 	}
 	if want := []string{"1.1.1.1:443", "9.9.9.9:443"}; !slices.Equal(a.cfg.Network.AllowedDomains, want) {
@@ -102,7 +102,7 @@ func TestTrust_ChangedListIsBlockedAgainAndWarns(t *testing.T) {
 	})
 	rewriteProject(t, project, "[network]\nallowed_domains = [\"9.9.9.9:443\", \"8.8.8.8:443\"]\n")
 	reload(t, a)
-	out := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains() })
+	out := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains(a.cfg) })
 	if !slices.Equal(a.cfg.Network.AllowedDomains, []string{"1.1.1.1:443"}) {
 		t.Errorf("allowed_domains = %v: the changed list was applied", a.cfg.Network.AllowedDomains)
 	}
@@ -113,14 +113,14 @@ func TestTrust_ChangedListIsBlockedAgainAndWarns(t *testing.T) {
 
 func TestGateNetworkDomains_WarnsOnceAndOnlyInAllowlistMode(t *testing.T) {
 	a, _ := projectApp(t, userAllowlistToml, "[network]\nallowed_domains = [\"9.9.9.9:443\"]\n")
-	first := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains() })
-	second := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains() })
+	first := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains(a.cfg) })
+	second := captureOutput(t, &os.Stderr, func() { a.gateNetworkDomains(a.cfg) })
 	if strings.Count(first, "ignoring") != 1 || second != "" {
 		t.Errorf("first = %q, second = %q: want one warning in all", first, second)
 	}
 
 	restricted, _ := projectApp(t, "[network]\nmode = \"restricted\"\n", "[network]\nallowed_domains = [\"9.9.9.9:443\"]\n")
-	if out := captureOutput(t, &os.Stderr, func() { restricted.gateNetworkDomains() }); out != "" {
+	if out := captureOutput(t, &os.Stderr, func() { restricted.gateNetworkDomains(restricted.cfg) }); out != "" {
 		t.Errorf("restricted mode warned about a list it does not use: %q", out)
 	}
 }
