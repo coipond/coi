@@ -65,15 +65,17 @@ def test_docker_in_container(coi_binary, cleanup_containers, workspace_dir):
 
     with with_live_screen(child) as monitor:
         time.sleep(1)
-        child.send("docker ps 2>&1 && echo DOCKER_PS_OK || echo DOCKER_PS_FAILED")
+        child.send(
+            "docker ps 2>&1 && echo DOCKER_PS_OK_$((90+9)) || echo DOCKER_PS_FAILED_$((90+9))"
+        )
         time.sleep(0.3)
         child.send("\x0d")
         time.sleep(3)
         # Either docker ps works or we see an error - capture both
-        docker_works = wait_for_text_in_monitor(monitor, "DOCKER_PS_OK", timeout=10)
+        docker_works = wait_for_text_in_monitor(monitor, "DOCKER_PS_OK_99", timeout=10)
         if not docker_works:
             # Check if it's a permission or daemon issue
-            wait_for_text_in_monitor(monitor, "DOCKER_PS_FAILED", timeout=5)
+            wait_for_text_in_monitor(monitor, "DOCKER_PS_FAILED_99", timeout=5)
 
     # === Phase 4: Cleanup ===
 
