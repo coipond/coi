@@ -9,88 +9,23 @@ during setup, while the teardown always uses a fresh context.Background()
 so firewall rules are removed even after SIGINT.
 """
 
-import pathlib
+import re
 import signal
 import subprocess
 import time
+from pathlib import Path
 
-from support.helpers import container_forward_rule_count, sudo_ok
-
-
-def _get_nft_container_ips():
-    """Return the set of container IPs from coi comments in the nft forward chain.
-
-    Extracts IPs from comment "coi-<IP>" tags rather than scanning raw IP
-    fields, so gateway IPs that appear only in daddr rules are not mistaken
-    for container IPs.
-    """
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        ips = set()
-        if result.returncode == 0:
-            prefix = 'comment "coi-'
-            for line in result.stdout.splitlines():
-                if prefix not in line:
-                    continue
-                start = line.index(prefix) + len(prefix)
-                end = line.index('"', start)
-                ip = line[start:end]
-                if ip != "base" and "." in ip:
-                    ips.add(ip)
-        return ips
-    except Exception:
-        return set()
+from support.helpers import (
+    container_forward_rule_count,
+    container_forward_rules,
+    sudo_ok,
+    wait_for_rules_for_ip,
+)
 
 
-def get_container_ip(coi_binary, workspace_dir):
-    """Start a container, fetch its IP, then stop it — used for setup only."""
-    result = subprocess.run(
-        [coi_binary, "shell", "--workspace", str(workspace_dir), "--background"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if result.returncode != 0:
-        return None, None
-
-    container_name = None
-    for line in result.stderr.splitlines():
-        if "Container name:" in line:
-            container_name = line.split("Container name:")[-1].strip()
-            break
-
-    if not container_name:
-        return None, None
-
-    time.sleep(3)
-
-    ip_result = subprocess.run(
-        [coi_binary, "container", "exec", container_name, "--", "hostname", "-I"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    ip = None
-    if ip_result.returncode == 0:
-        parts = ip_result.stdout.strip().split()
-        if parts:
-            ip = parts[0]
-
-    subprocess.run(
-        [coi_binary, "kill", container_name],
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    return container_name, ip
-
-
-def test_run_restricted_nft_cleanup_on_sigint(coi_binary, workspace_dir, cleanup_containers):
+def test_run_restricted_nft_cleanup_on_sigint(
+    coi_binary, workspace_dir, cleanup_containers, tmp_path
+):
     """
     coi run with restricted mode should remove nft rules even when SIGINT is
     sent while the command is running.
@@ -104,54 +39,52 @@ def test_run_restricted_nft_cleanup_on_sigint(coi_binary, workspace_dir, cleanup
     if not sudo_ok("nft", "list", "ruleset"):
         pytest.skip("nft not available")
 
-    config_dir = pathlib.Path(workspace_dir) / ".coi"
+    config_dir = Path(workspace_dir) / ".coi"
     config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text('[network]\nmode = "restricted"\n')
 
-    # Snapshot IPs already in the chain before we start coi run. Previous tests
-    # may have left behind rules (e.g. same IP reused by Incus), and we must not
-    # mistake those for rules created by this test.
-    pre_existing_ips = _get_nft_container_ips()
-
-    # Start a long-running `coi run` in the background so we can interrupt it.
-    proc = subprocess.Popen(
-        [
-            coi_binary,
-            "run",
-            "--workspace",
-            str(workspace_dir),
-            "sleep",
-            "60",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-    # Poll until a NEW IP (one not present before we started) appears in the
-    # nft chain. This confirms applyNetworkIsolation has run and registered its
-    # teardown. A fixed sleep is not used because container startup time varies
-    # widely across CI runners.
-    deadline = time.time() + 60
-    container_ip = None
-    while time.time() < deadline:
-        new_ips = _get_nft_container_ips() - pre_existing_ips
-        if new_ips:
-            container_ip = next(iter(new_ips))
-            break
-        if proc.poll() is not None:
-            break
-        time.sleep(1)
-
-    if not container_ip:
-        proc.send_signal(signal.SIGINT)
-        proc.wait(timeout=30)
-        pytest.skip(
-            "Could not find a new container IP in nft chain within 60s"
-            " — container may not have started or network isolation not applied"
+    # coi run names its container in the launch log line; stderr goes to a file
+    # so the line can be read while the run is still in flight.
+    run_stderr = tmp_path / "coi-run-stderr.log"
+    with run_stderr.open("w") as err_file:
+        proc = subprocess.Popen(
+            [
+                coi_binary,
+                "run",
+                "--workspace",
+                str(workspace_dir),
+                "sleep",
+                "60",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=err_file,
+            text=True,
         )
 
-    rules_before = container_forward_rule_count(container_ip)
+    # Poll the launch log for "Launching container <name> ..." — the launch
+    # phase prints it before network isolation applies. A fixed sleep is not
+    # used because container startup time varies widely across CI runners.
+    container_name = None
+    deadline = time.time() + 60
+    while container_name is None:
+        match = re.search(r"Launching container (\S+) from image", run_stderr.read_text())
+        if match:
+            container_name = match.group(1)
+        elif proc.poll() is not None or time.time() >= deadline:
+            break
+        time.sleep(0.5)
+
+    stderr_text = run_stderr.read_text()
+    assert container_name, (
+        f"coi run never reported a container (exit {proc.poll()}).\nstderr:\n{stderr_text}"
+    )
+
+    # The container's own IP and rule count, read while it runs: the IP comes
+    # from the container itself, so rules of other containers are never
+    # mistaken for this run's. A failed nft listing raises out of the wait;
+    # only a chain that does not exist yet keeps it polling.
+    container_ip, rules_before = wait_for_rules_for_ip(coi_binary, container_name, timeout=60)
+    assert container_ip, f"Container {container_name} never got an IP.\nstderr:\n{stderr_text}"
     assert rules_before > 0, f"Expected nft rules for {container_ip} before SIGINT, found none"
 
     # Send SIGINT to simulate Ctrl+C.
@@ -174,18 +107,12 @@ def test_run_restricted_nft_cleanup_on_sigint(coi_binary, workspace_dir, cleanup
         rules_after = container_forward_rule_count(container_ip)
 
     if rules_after > 0:
-        # Capture the chain state for diagnosis before failing.
-        chain_dump = subprocess.run(
-            ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        # Capture the container's own rules for diagnosis before failing.
+        orphaned = "\n".join(text for _, text in container_forward_rules(container_ip))
         coi_stdout = proc.stdout.read() if proc.stdout else ""
-        coi_stderr = proc.stderr.read() if proc.stderr else ""
         pytest.fail(
             f"Found {rules_after} orphaned nft rules for {container_ip} after SIGINT.\n"
-            f"nft chain:\n{chain_dump.stdout}\n"
+            f"container rules:\n{orphaned}\n"
             f"coi stdout:\n{coi_stdout}\n"
-            f"coi stderr:\n{coi_stderr}"
+            f"coi stderr:\n{run_stderr.read_text()}"
         )
