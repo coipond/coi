@@ -287,6 +287,32 @@ func TestEnsureBridgeInTrustedZone_ReportsOncePerProcess(t *testing.T) {
 	}
 }
 
+// A host whose Incus default profile cannot be read: the one warning says
+// the bridge name could not be determined, and no sudo runs.
+func TestEnsureBridgeInTrustedZone_NoBridgeNameWarns(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	bridgeNameMu.Lock()
+	prev := bridgeName
+	bridgeName = ""
+	bridgeNameMu.Unlock()
+	t.Cleanup(func() {
+		bridgeNameMu.Lock()
+		bridgeName = prev
+		bridgeNameMu.Unlock()
+	})
+
+	var logged []string
+	EnsureBridgeInTrustedZone(func(m string) { logged = append(logged, m) })
+	const want = "Warning: could not ensure bridge forwarding rules: could not determine bridge name: "
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], want) {
+		t.Errorf("want the bridge-name warning, got %q", logged)
+	}
+}
+
 func TestEnsureBridgeInTrustedZone_SudoDisabledRunsNoSudo(t *testing.T) {
 	logPath := fakeForwardHost(t, nftIptables, "")
 	SetSudoAllowed(false)
