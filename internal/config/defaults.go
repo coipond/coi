@@ -156,7 +156,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 		mountsFromConfig:  true,
 		networkFromConfig: true,
 		// The copy predates a workspace overlay: ReapplyProfileMonitoring skips it.
-		monitoringLayers: []monitoringLayer{{cfg: &monitoring, source: "(built-in)", fromConfig: true}},
+		monitoringLayers: []monitoringLayer{{cfg: &monitoring, runtime: &limits.Runtime, source: "(built-in)", fromConfig: true}},
 	}
 	return p
 }
@@ -309,19 +309,20 @@ func GetProfileParentDirs() []string {
 	return uniquePaths(dirs)
 }
 
-// foreignProjectDir reports whether dir, a project's .coi location, belongs
-// to a user other than the current one or root, and returns that owner's uid
-// for the warning. A missing dir is not foreign. When dir is a symlink the
-// owners of the entry and of the target both count; a dangling symlink is not
-// foreign.
-func foreignProjectDir(dir string) (int, bool) {
-	info, err := os.Lstat(dir) //nolint:gosec // G703: cwd + fixed ".coi" suffix
+// foreignProjectDir reports whether path, a project config location (the .coi
+// directory or the deprecated .coi.toml file), belongs to a user other than
+// the current one or root, and returns that owner's uid for the warning. A
+// missing path is not foreign. When path is a symlink the owners of the entry
+// and of the target both count; for a dangling symlink only the link's own
+// owner counts.
+func foreignProjectDir(path string) (int, bool) {
+	info, err := os.Lstat(path) //nolint:gosec // G703: cwd + fixed ".coi" or ".coi.toml" suffix
 	if err != nil {
 		return 0, false
 	}
 	infos := []os.FileInfo{info}
 	if info.Mode()&os.ModeSymlink != 0 {
-		if target, err := os.Stat(dir); err == nil { //nolint:gosec // G703: same path
+		if target, err := os.Stat(path); err == nil { //nolint:gosec // G703: same path
 			infos = append(infos, target)
 		}
 	}

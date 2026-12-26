@@ -19,12 +19,11 @@ unit stops) keeps the container shutting down for ~30s.
 
 import time
 
-from pexpect import EOF, TIMEOUT
-
 from support.helpers import (
     calculate_container_name,
-    child_output,
+    exit_tool_to_bash,
     get_container_list,
+    leave_session,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -58,22 +57,10 @@ def test_slow_shutdown_removes_ephemeral(coi_binary, cleanup_containers, workspa
 
     container_name = calculate_container_name(workspace_dir, 1)
 
-    # Exit the dummy tool to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(3)
-
     # Verify we actually reached bash before typing power commands into it:
     # a slow dummy exit would otherwise swallow the command and the failure
     # would masquerade as a shutdown-detection bug.
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((12345+54321))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        in_bash = wait_for_text_in_monitor(monitor, "66666", timeout=20)
-        assert in_bash, "Should be in bash shell after exiting the dummy tool"
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # A transient unit whose stop takes ~30s: this holds the whole (non-forced)
     # shutdown in "stopping" well past cleanup's old fixed polling window.
@@ -103,21 +90,7 @@ def test_slow_shutdown_removes_ephemeral(coi_binary, cleanup_containers, workspa
     # session otherwise survives deep into the shutdown and cleanup would
     # find the container already stopped — no in-flight window to test.
     time.sleep(1)
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-
-    try:
-        child.expect(EOF, timeout=90)
-    except TIMEOUT:
-        pass
-
-    output = child_output(child)
-
-    try:
-        child.close(force=False)
-    except Exception:
-        child.close(force=True)
+    output = leave_session(child, "exit", timeout=90)
 
     # The user powered the container off: however slow the guest shutdown is,
     # the ephemeral container must be recognized as stopped and removed.

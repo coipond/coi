@@ -1735,7 +1735,9 @@ def wait_for_firewall_rules(container_name, timeout=30, poll_interval=0.5, match
 
     Queries ``sudo nft -a list chain ip coi forward`` and looks for a rule
     whose source matches the container's IP (and, with match, contains it).
-    Returns ``True`` once the rule appears, or ``False`` on timeout.
+    Returns ``True`` once the rule appears, or ``False`` on timeout. A chain
+    that does not exist yet reads as no rules and keeps the wait polling;
+    any other failed nft listing raises (see container_forward_rules).
 
     Args:
         container_name: Incus container name (used to look up the IP).
@@ -1749,16 +1751,30 @@ def wait_for_firewall_rules(container_name, timeout=30, poll_interval=0.5, match
 
     start = time.time()
     while time.time() - start < timeout:
-        if any(match is None or match in text for _, text in container_forward_rules(container_ip)):
+        if any(
+            match is None or match in text
+            for _, text in container_forward_rules(container_ip, missing_chain_ok=True)
+        ):
             return True
         time.sleep(poll_interval)
 
     return False
 
 
-def container_forward_rules(container_ip):
+def nft_chain_absent(stderr):
+    """True when nft failed because the table or chain does not exist yet:
+    the state a wait sees before coi (or the monitor) creates it."""
+    return "No such file or directory" in stderr
+
+
+def container_forward_rules(container_ip, missing_chain_ok=False):
     """Return (handle, text) for each ip coi forward rule whose source is
-    container_ip, in chain order; text is the rule without its handle."""
+    container_ip, in chain order; text is the rule without its handle.
+
+    A failed nft listing raises: an empty list means the container has no
+    rules, never that the listing could not be read. missing_chain_ok=True
+    is for waits that can start before the chain is created: a missing
+    chain then reads as no rules; every other nft error still raises."""
     result = subprocess.run(
         ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
         capture_output=True,
@@ -1766,7 +1782,9 @@ def container_forward_rules(container_ip):
         timeout=10,
     )
     if result.returncode != 0:
-        return []
+        if missing_chain_ok and nft_chain_absent(result.stderr):
+            return []
+        raise AssertionError(f"nft list chain ip coi forward failed: {result.stderr}")
     src_re = re.compile(r"\bip saddr " + re.escape(container_ip) + r"(?![\d.])")
     rules = []
     for line in result.stdout.splitlines():
@@ -1774,6 +1792,57 @@ def container_forward_rules(container_ip):
         if m and src_re.search(m.group(1)):
             rules.append((int(m.group(2)), m.group(1)))
     return rules
+
+
+def container_forward_rule_count(container_ip, missing_chain_ok=False):
+    """Number of forward rules of container_ip (see container_forward_rules).
+    A failed nft listing raises there, so a "rules are gone" check cannot
+    pass without having looked; an empty IP raises for the same reason.
+    Pass missing_chain_ok=True only in waits for the rules to appear."""
+    assert container_ip, "no container IP: capture it while the container runs"
+    return len(container_forward_rules(container_ip, missing_chain_ok=missing_chain_ok))
+
+
+def _get_container_ip(coi_binary, container_name):
+    """The container's IPv4 read inside the container: `hostname -I` through
+    `coi container exec --capture`; the first 10.x address, else the first
+    one; None when the exec fails or no address is assigned yet."""
+    r = subprocess.run(
+        [coi_binary, "container", "exec", container_name, "--capture", "--", "hostname", "-I"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if r.returncode != 0:
+        return None
+    try:
+        stdout = json.loads(r.stdout).get("stdout", "").strip()
+    except json.JSONDecodeError:
+        stdout = r.stdout.strip()
+    for ip in stdout.split():
+        if ip.startswith("10."):
+            return ip
+    parts = stdout.split()
+    return parts[0] if parts else None
+
+
+def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
+    """Poll until the container has a DHCP IP and >=1 ip coi forward rule
+    references it; return (ip, count). ip is "" when none was assigned in
+    time, so callers guard on it. The chain may not exist yet when the wait
+    starts, so a missing chain keeps the poll going; any other failed nft
+    listing raises (see container_forward_rule_count)."""
+    deadline = time.time() + timeout
+    ip, count = "", 0
+    while time.time() < deadline:
+        if not ip:
+            ip = _get_container_ip(coi_binary, container_name) or ""
+        if ip:
+            count = container_forward_rule_count(ip, missing_chain_ok=True)
+            if count > 0:
+                return ip, count
+        time.sleep(0.5)
+    return ip, count
 
 
 def forward_accept_rules(container_ip, dest_ip):
@@ -2221,8 +2290,8 @@ def write_profile(workspace_dir, name, content):
 def write_trusted_profile(name, content):
     """Write a profile to <dir>/profiles/<name>/config.toml of a temp dir whose
     config.toml COI_CONFIG points at, so the profile is read in TRUSTED scope
-    (a project profile may not weaken [monitoring]). Returns an env dict (a copy
-    of os.environ) for subprocess.run(..., env=env)."""
+    (a project profile may not weaken [monitoring] or [limits.runtime]). Returns
+    an env dict (a copy of os.environ) for subprocess.run(..., env=env)."""
     root = Path(tempfile.mkdtemp(prefix="coi-trusted-profile-"))
     profile_dir = root / "profiles" / name
     profile_dir.mkdir(parents=True)
@@ -2872,3 +2941,57 @@ stop_idle_wait = "{idle_wait}"
 stop_idle_max_wait = "{idle_max_wait}"
 """
     )
+
+
+class HostSocket:
+    """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
+    capped at ~108 bytes, too short for pytest's tmp_path)."""
+
+    def __init__(self, name):
+        self.dir = tempfile.mkdtemp(prefix="coigr")
+        self.path = os.path.join(self.dir, name)
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(1)
+
+    def close(self):
+        self.srv.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def parse_grants_report(output):
+    """Parse the text grants report into {label: [lines]}; continuation lines
+    (blank label) belong to the label above them."""
+    assert "Effective grants:" in output, f"no grants report in output:\n{output}"
+    rows = {}
+    label = None
+    for line in output[output.index("Effective grants:") :].splitlines()[1:]:
+        if not line.startswith("  ") or not line.strip():
+            break
+        body = line[2:]
+        if body[0] != " ":
+            # Labels may hold one space ("Tool config"); the column gap is two+.
+            label, value = re.split(r"\s{2,}", body, maxsplit=1)
+            rows[label] = [value.strip()]
+        else:
+            rows[label].append(body.strip())
+    return rows
+
+
+def parse_grants_json_report(output):
+    """The --json grants report: the one stderr line holding the JSON object."""
+    for line in output.splitlines():
+        if line.startswith('{"workspace":'):
+            return json.loads(line)
+    raise AssertionError(f"no JSON grants report in output:\n{output}")
+
+
+def seed_claude_login_home(tmp_path):
+    """Create tmp_path/home holding Claude's login and state files
+    (~/.claude/.credentials.json and ~/.claude.json) and return the home.
+    Only those two, so the grants report names exactly them."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    (home / ".claude.json").write_text("{}")
+    return home

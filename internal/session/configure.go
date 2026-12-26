@@ -113,7 +113,10 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 		networkManager = nm
 		networkApplied = string(opts.NetworkConfig.Mode)
 		opts.Logger(fmt.Sprintf("Network isolation applied: %s", opts.NetworkConfig.Mode))
-		for _, w := range network.AllowlistPrivateWarnings(opts.NetworkConfig) {
+		for _, w := range network.EntryWarnings(opts.NetworkConfig) {
+			opts.Logger(w)
+		}
+		for _, w := range nm.ResolvedHostWarnings() {
 			opts.Logger(w)
 		}
 	}

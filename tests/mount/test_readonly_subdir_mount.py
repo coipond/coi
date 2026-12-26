@@ -10,6 +10,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from support.helpers import assert_read_only_error
+
 
 def test_readonly_subdir_inside_writable_parent_read(
     coi_binary, cleanup_containers, workspace_dir, tmp_path
@@ -120,12 +122,14 @@ readonly = true
         cwd=workspace_dir,
     )
 
-    combined = write_result.stdout + write_result.stderr
-    assert write_result.returncode != 0 or "read-only" in combined.lower(), (
+    assert write_result.returncode != 0, (
         f"Write to readonly subdir mount should have failed.\n"
         f"returncode: {write_result.returncode}\n"
         f"stdout: {write_result.stdout}\n"
         f"stderr: {write_result.stderr}"
+    )
+    assert_read_only_error(
+        write_result.stdout + write_result.stderr, "/home/code/.testclaude/skills/malicious.md"
     )
 
     # Verify host files were not modified
@@ -199,12 +203,14 @@ readonly = true
         cwd=workspace_dir,
     )
 
-    combined = ro_result.stdout + ro_result.stderr
-    assert ro_result.returncode != 0 or "read-only" in combined.lower(), (
+    assert ro_result.returncode != 0, (
         f"Write to readonly subdir should still fail.\n"
         f"returncode: {ro_result.returncode}\n"
         f"stdout: {ro_result.stdout}\n"
         f"stderr: {ro_result.stderr}"
+    )
+    assert_read_only_error(
+        ro_result.stdout + ro_result.stderr, "/home/code/.testclaude/skills/injected.md"
     )
     assert not (skills_dir / "injected.md").exists()
 

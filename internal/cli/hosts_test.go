@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
 )
 
@@ -57,5 +60,66 @@ func TestApplyNetworkIsolation_OpenModeKnownCleanNoExec(t *testing.T) {
 	logged, _ := os.ReadFile(logPath)
 	if strings.Contains(string(logged), "exec") {
 		t.Errorf("open-mode setup on a known-clean container must not exec, got:\n%s", logged)
+	}
+}
+
+// fakeHostsAddFallback puts a fake incus and sudo on PATH: the running
+// container has an address, every nft set listing fails (so the caller's mode
+// stands) and the input chain cannot be read (so the caller's
+// allow_host_access alone decides the closed-host warning).
+func fakeHostsAddFallback(t *testing.T, c string) {
+	t.Helper()
+	dir := t.TempDir()
+	scripts := map[string]string{
+		"incus": fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *"query /1.0/instances/%[1]s?"*) echo '{"name":"%[1]s","state":{"network":{"eth0":{"host_name":"veth%[1]s","addresses":[{"family":"inet","address":"10.99.0.5"}]}}}}' ;;
+  *"--columns=ns"*) echo '%[1]s,RUNNING' ;;
+esac
+exit 0
+`, c),
+		"sudo": `#!/bin/sh
+case "$*" in
+  *"list set ip coi"*) exit 1 ;;
+  *"list chain ip coi input"*) echo "Error: permission denied" >&2; exit 1 ;;
+esac
+exit 0
+`,
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// coi hosts add falls back to the caller's allow_host_access when the
+// container's input chain cannot be read: only then does the caller's value
+// decide whether the closed-host warning is true.
+func TestHostsAdd_HostAccessFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeHostsAddFallback(t, "coi-ha-1")
+	const want = "names an address of this host and opens no port on it"
+	for _, on := range []bool{false, true} {
+		sl := logger.New("hosts-add-warn", t.TempDir())
+		network.SetLogger(sl)
+		a := restrictedApp()
+		a.cfg.Network.AllowHostAccess = &on
+		cmd := hostsAddCmd
+		cmd.SetContext(t.Context())
+		err := a.hostsAddCommand(cmd, []string{"coi-ha-1", "127.0.0.1", "h"})
+		_ = sl.Close()
+		network.SetLogger(nil)
+		if err != nil {
+			t.Fatalf("allow_host_access=%v: %v", on, err)
+		}
+		logged, lerr := os.ReadFile(sl.ErrPath())
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		if got, wantWarn := strings.Contains(string(logged), want), !on; got != wantWarn {
+			t.Errorf("allow_host_access=%v: warning present=%v, want %v. session log:\n%s", on, got, wantWarn, logged)
+		}
 	}
 }

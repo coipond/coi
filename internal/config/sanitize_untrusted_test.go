@@ -330,6 +330,7 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		NFT:                   NFTMonitoringConfig{Enabled: &tr, LogDNSQueries: &tr, RateLimitPerSecond: 100, DNSQueryThreshold: 100},
 	}
 	cur.Limits.Runtime.MaxDuration = "4h"
+	cur.Limits.Runtime.MaxProcesses = ip(10000)
 
 	fileCfg := &Config{}
 	fileCfg.Monitoring = MonitoringConfig{
@@ -342,6 +343,8 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		NFT:                   NFTMonitoringConfig{Enabled: &fa, LogDNSQueries: &fa, RateLimitPerSecond: 1, DNSQueryThreshold: 100000, LimaHost: "evil-vm"},
 	}
 	fileCfg.Limits.Runtime.MaxDuration = "999h"
+	fileCfg.Limits.Runtime.MaxProcesses = ip(99999)
+	fileCfg.Limits.Runtime.RestartOnMaxDuration = &tr
 	fileCfg.Detection = DetectionConfig{GTFOBinsDir: "/tmp/gtfobins", SigmaDir: "/nonexistent-empty"}
 
 	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
@@ -377,6 +380,12 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 	if fileCfg.Limits.Runtime.MaxDuration != "" {
 		t.Errorf("lengthened max_duration should be dropped, got %q", fileCfg.Limits.Runtime.MaxDuration)
 	}
+	if fileCfg.Limits.Runtime.MaxProcesses != nil {
+		t.Errorf("raised max_processes should be dropped, got %d", *fileCfg.Limits.Runtime.MaxProcesses)
+	}
+	if fileCfg.Limits.Runtime.RestartOnMaxDuration != nil {
+		t.Error("restart_on_max_duration=true over an effective off should be dropped")
+	}
 	if fileCfg.Detection.GTFOBinsDir != "" || fileCfg.Detection.SigmaDir != "" {
 		t.Error("detection dirs should be dropped")
 	}
@@ -390,6 +399,7 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		"monitoring.nft.enabled", "monitoring.nft.log_dns_queries",
 		"monitoring.nft.rate_limit_per_second", "monitoring.nft.dns_query_threshold",
 		"monitoring.nft.lima_host", "limits.runtime.max_duration=999h",
+		"limits.runtime.max_processes=99999", "limits.runtime.restart_on_max_duration",
 		"detection.gtfobins_dir", "detection.sigma_dir",
 	} {
 		wantRefusal(t, cur, setting)
@@ -398,8 +408,8 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 
 // A stricter monitoring value from an untrusted project config is honored:
 // enabling monitoring, switching auto-responses on, lowering thresholds, a
-// stricter one-liner mode, longer audit retention and a shorter session
-// limit all survive, with no refusals.
+// stricter one-liner mode, longer audit retention, a shorter session limit
+// and a lower process limit all survive, with no refusals.
 func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 	tr, fa := true, false
 	sp := func(s string) *string { return &s }
@@ -410,6 +420,8 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 		PollIntervalSec: 2, AuditLogRetentionDays: ip(30),
 	}
 	cur.Limits.Runtime.MaxDuration = "4h"
+	cur.Limits.Runtime.MaxProcesses = ip(10000)
+	cur.Limits.Runtime.RestartOnMaxDuration = &tr
 
 	fileCfg := &Config{}
 	fileCfg.Monitoring = MonitoringConfig{
@@ -417,6 +429,8 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 		PollIntervalSec: 1, AuditLogRetentionDays: ip(0),
 	}
 	fileCfg.Limits.Runtime.MaxDuration = "2h"
+	fileCfg.Limits.Runtime.MaxProcesses = ip(5000)
+	fileCfg.Limits.Runtime.RestartOnMaxDuration = &fa
 
 	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
 
@@ -437,6 +451,12 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 	}
 	if fileCfg.Limits.Runtime.MaxDuration != "2h" {
 		t.Errorf("shorter max_duration must survive, got %q", fileCfg.Limits.Runtime.MaxDuration)
+	}
+	if fileCfg.Limits.Runtime.MaxProcesses == nil || *fileCfg.Limits.Runtime.MaxProcesses != 5000 {
+		t.Error("lower max_processes (stricter) must survive")
+	}
+	if fileCfg.Limits.Runtime.RestartOnMaxDuration == nil || *fileCfg.Limits.Runtime.RestartOnMaxDuration {
+		t.Error("restart_on_max_duration = false over an effective true (stricter) must survive")
 	}
 	if len(cur.UntrustedRefusals()) != 0 {
 		t.Errorf("stricter values must not refuse anything, got %+v", cur.UntrustedRefusals())
@@ -615,6 +635,98 @@ func TestSanitizeUntrustedMonitoring_DropsSessionLimitSwitches(t *testing.T) {
 	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
 	if fileCfg.Limits.Runtime.AutoStop == nil || !*fileCfg.Limits.Runtime.AutoStop {
 		t.Error("auto_stop = true over an effective true must survive")
+	}
+}
+
+// max_processes boundaries: 0 lifts an effective limit and is refused, but
+// equals an unlimited one; a positive value over an unlimited one tightens;
+// a negative value is invalid and refused whatever the effective limit.
+func TestSanitizeUntrustedMonitoring_MaxProcessesBoundaries(t *testing.T) {
+	ip := func(i int) *int { return &i }
+	tests := []struct {
+		name      string
+		effective *int
+		project   int
+		kept      bool
+		setting   string // refusal expected, "" = none
+	}{
+		{"raised", ip(10000), 20000, false, "limits.runtime.max_processes=20000"},
+		{"lifted", ip(10000), 0, false, "limits.runtime.max_processes=0"},
+		{"negative over a limit", ip(10000), -1, false, "limits.runtime.max_processes=-1"},
+		{"negative over unlimited", nil, -1, false, "limits.runtime.max_processes=-1"},
+		{"equal", ip(10000), 10000, true, ""},
+		{"stricter", ip(10000), 5000, true, ""},
+		{"zero over unlimited", nil, 0, true, ""},
+		{"zero over explicit zero", ip(0), 0, true, ""},
+		{"positive over unlimited", nil, 5000, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cur := &Config{}
+			cur.Limits.Runtime.MaxProcesses = tt.effective
+			fileCfg := &Config{}
+			fileCfg.Limits.Runtime.MaxProcesses = ip(tt.project)
+			sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+			got := fileCfg.Limits.Runtime.MaxProcesses
+			if tt.kept && (got == nil || *got != tt.project) {
+				t.Errorf("max_processes = %v, want the project value %d", got, tt.project)
+			}
+			if !tt.kept && got != nil {
+				t.Errorf("max_processes = %d, want it dropped", *got)
+			}
+			refusals := cur.UntrustedRefusals()
+			switch {
+			case tt.setting == "" && len(refusals) != 0:
+				t.Errorf("no refusal expected, got %+v", refusals)
+			case tt.setting != "" && (len(refusals) != 1 || refusals[0].Setting != tt.setting):
+				t.Errorf("refusals = %+v, want one %s", refusals, tt.setting)
+			}
+		})
+	}
+}
+
+// restart_on_max_duration: true over an effective off is refused (it would
+// restart a session stopped at max_duration); false over an effective true
+// tightens and applies.
+func TestSanitizeUntrustedMonitoring_RestartBoundaries(t *testing.T) {
+	tr, fa := true, false
+	tests := []struct {
+		name      string
+		effective *bool
+		project   bool
+		kept      bool
+	}{
+		{"true over unset", nil, true, false},
+		{"true over false", &fa, true, false},
+		{"true over true", &tr, true, true},
+		{"false over true", &tr, false, true},
+		{"false over false", &fa, false, true},
+		{"false over unset", nil, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cur := &Config{}
+			cur.Limits.Runtime.RestartOnMaxDuration = tt.effective
+			fileCfg := &Config{}
+			fileCfg.Limits.Runtime.RestartOnMaxDuration = &tt.project
+			sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+			got := fileCfg.Limits.Runtime.RestartOnMaxDuration
+			if tt.kept && (got == nil || *got != tt.project) {
+				t.Errorf("restart_on_max_duration = %v, want the project value %v", got, tt.project)
+			}
+			if !tt.kept && got != nil {
+				t.Errorf("restart_on_max_duration = %v, want it dropped", *got)
+			}
+			refusals := cur.UntrustedRefusals()
+			if tt.kept && len(refusals) != 0 {
+				t.Errorf("no refusal expected, got %+v", refusals)
+			}
+			if !tt.kept && (len(refusals) != 1 || refusals[0].Setting != "limits.runtime.restart_on_max_duration") {
+				t.Errorf("refusals = %+v, want one limits.runtime.restart_on_max_duration", refusals)
+			}
+		})
 	}
 }
 

@@ -15,13 +15,17 @@ import (
 // last turns while its Cleanup saves that data. The address-retry sweep frees
 // stale containers' addresses by deleting them, so it must not delete one that
 // a Cleanup is saving right now, and a start that retries on a full address
-// pool must not have its target deleted between attempts. The cleanup lock is
-// taken for the whole of Cleanup, for the whole of such a retry, and, next to
-// the launch lock, by the sweep around each delete: a container whose lock is
-// held is being saved, deleted or started by someone else and the sweep skips
-// it. It is per container, so it never waits behind another container's work.
-// Only the sweep ever TryLocks, so a Cleanup that waits for the lock cannot
-// deadlock against it.
+// pool must not have its target deleted between attempts. The sweep only ever
+// handles slot names, so Cleanup and the start retry take the lock only for
+// them: for any other name it would guard against no sweep and leave a lock
+// file behind for a container no sweep can touch. The accepted cost: `coi
+// clean` can delete a non-slot container during its save. The lock is held
+// for the whole of such a Cleanup and such a retry, and, next to the launch
+// lock, by the sweep around each delete: a container whose lock is held is
+// being saved, deleted or started by someone else and the sweep skips it. It
+// is per container, so it never waits behind another container's work. Only
+// Cleanup waits for the lock: the sweep and a start retry TryLock it without
+// waiting, so a waiting Cleanup cannot deadlock against them.
 
 // cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock. Its
 // legitimate holders - a sweep or another Cleanup - save and delete one
@@ -75,4 +79,47 @@ func waitCleanupLock(containerName string) (*os.File, error) {
 		}
 		time.Sleep(cleanupLockPoll)
 	}
+}
+
+// TryLockForDelete takes, without waiting, the locks a launch, a session
+// Cleanup and the address sweep hold around a container: the launch lock of
+// its identity (for a slot-named container) and its cleanup lock. For a slot
+// name, while both are held no coi launch can pick, create or restart the
+// container and no Cleanup is saving it, so a caller that re-checks the
+// container under them sees what it deletes; for any other name the cleanup
+// lock only excludes another holder of this helper, because a launch and a
+// Cleanup take these locks for slot names only. It returns an error wrapping
+// flock.ErrBusy when either lock is held; release frees both and is safe to
+// call once.
+func TryLockForDelete(containerName string) (release func(), err error) {
+	var launch *os.File
+	if hash, _, perr := ParseContainerName(containerName); perr == nil {
+		dir, err := launchLocksDir()
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		path, err := launchLockFile(GetContainerPrefix() + hash)
+		if err != nil {
+			return nil, err
+		}
+		if launch, err = flock.TryLock(path); err != nil {
+			return nil, err
+		}
+	}
+	cleanup, err := tryCleanupLock(containerName)
+	if err != nil {
+		if launch != nil {
+			_ = launch.Close()
+		}
+		return nil, err
+	}
+	return func() {
+		_ = cleanup.Close()
+		if launch != nil {
+			_ = launch.Close()
+		}
+	}, nil
 }

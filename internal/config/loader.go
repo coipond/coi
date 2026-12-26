@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -185,6 +187,20 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// foreignWarned remembers the foreign config locations already reported, so
+// a command that loads the config a second time (coi build --all --profile)
+// prints each warning once per run, not once per load.
+var foreignWarned sync.Map
+
+// warnForeign prints one foreign-owner warning line for path, at most once
+// per run.
+func warnForeign(path, format string, args ...any) {
+	if _, dup := foreignWarned.LoadOrStore(path, true); dup {
+		return
+	}
+	fmt.Fprintf(os.Stderr, format, args...)
+}
+
 // warnForeignProjectDir reports whether dir, a project .coi location, belongs
 // to another user, printing the skip warning naming its path and owner. No
 // warning when $COI_CONFIG names a file inside the directory: the user
@@ -198,16 +214,22 @@ func warnForeignProjectDir(dir string) bool {
 	// calls GetConfigPaths and must not warn, and load calls both, so
 	// printing in either would emit this line twice per load.
 	if !envConfigInDir(dir) {
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+		warnForeign(dir, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
 			dir, describeUID(uid))
 	}
 	return true
 }
 
-// sameDir reports whether two paths name the same directory, following
-// symlinks: a symlinked cwd and the registry's or -w path can be two
-// spellings of one directory, so string equality is not enough.
-func sameDir(a, b string) bool {
+// SameDir reports whether two paths name the same directory, following
+// symlinks: a symlinked cwd, an alias path or a bind mount can be two
+// spellings of one directory, so string equality is not enough. Paths equal
+// after cleaning are one directory without touching the disk, so a
+// temporarily missing path (an unmounted disk, a moved checkout) never looks
+// like a different one; any other pair must both exist and be one directory.
+func SameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
 	ia, err := os.Stat(a)
 	if err != nil {
 		return false
@@ -235,7 +257,7 @@ func sameDir(a, b string) bool {
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
 	dir := filepath.Join(workspaceDir, ".coi")
-	if sameDir(dir, projectCoiDir()) {
+	if SameDir(dir, projectCoiDir()) {
 		// Load warned for the cwd's .coi already; skip silently here so
 		// the warning is printed once per run.
 		if _, foreign := foreignProjectDir(dir); foreign {
@@ -781,11 +803,16 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
 //     longer than the effective wait or cap (unset = 0 and 15m), which
 //     would delay the session-limit stop;
+//   - limits.runtime.max_processes: raised over the effective limit, lifted
+//     to 0 (unlimited) over one, or negative (invalid);
+//   - limits.runtime.restart_on_max_duration: true over an effective off —
+//     it restarts an attached session stopped at max_duration;
 //   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
 //     loads its rule databases from them, so they are trusted-scope only.
 //
-// An unparsable max_duration is left in place: session setup refuses the
-// whole launch on it. A nil src.cfg compares against the zero values.
+// An unparsable duration is left in place, and no later untrusted value
+// replaces it: session setup refuses a launch that uses it. A nil src.cfg
+// compares against the zero values.
 func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	cur := MonitoringConfig{}
 	curRuntime := RuntimeLimits{}
@@ -799,27 +826,50 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	}
 	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
-	if d := fileCfg.Limits.Runtime.MaxDuration; d != "" && curRuntime.MaxDuration != "" {
+	sanitizeRuntimeSection(&fileCfg.Limits.Runtime, curRuntime, refuse)
+
+	if fileCfg.Detection.GTFOBinsDir != "" {
+		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
+		fileCfg.Detection.GTFOBinsDir = ""
+	}
+	if fileCfg.Detection.SigmaDir != "" {
+		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
+		fileCfg.Detection.SigmaDir = ""
+	}
+}
+
+// sanitizeRuntimeSection drops from r, the [limits.runtime] section of an
+// untrusted source, each value weaker than cur, the section it is merged
+// onto, and reports each through refuse (see sanitizeUntrustedMonitoring for
+// the rules). It serves both a project config and each [limits.runtime] layer
+// of a project profile (mergeMonitoringLayers).
+func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(setting, why string)) {
+	const invalidInForce = "the value in force is not a valid duration"
+	if d := r.MaxDuration; d != "" && cur.MaxDuration != "" {
 		if want, err := limits.ParseDuration(d); err == nil {
-			if over, err2 := limits.ParseDuration(curRuntime.MaxDuration); err2 == nil && want > over {
+			over, err := limits.ParseDuration(cur.MaxDuration)
+			if err != nil {
+				refuse("limits.runtime.max_duration="+d, invalidInForce)
+				r.MaxDuration = ""
+			} else if want > over {
 				refuse("limits.runtime.max_duration="+d, "it would lengthen the session limit")
-				fileCfg.Limits.Runtime.MaxDuration = ""
+				r.MaxDuration = ""
 			}
 		}
 	}
 
 	// The session limit only stops the container when auto_stop is on, and
 	// an unset auto_stop is true (see the run timeout monitor).
-	if p := fileCfg.Limits.Runtime.AutoStop; p != nil && !*p &&
-		(curRuntime.AutoStop == nil || *curRuntime.AutoStop) {
+	if p := r.AutoStop; p != nil && !*p &&
+		(cur.AutoStop == nil || *cur.AutoStop) {
 		refuse("limits.runtime.auto_stop", "it would switch off the session-limit stop")
-		fileCfg.Limits.Runtime.AutoStop = nil
+		r.AutoStop = nil
 	}
 	// stop_idle_wait delays the max_duration stop until the session was idle
 	// that long; stop_idle_max_wait caps the delay (unset = 15m). A longer
 	// value on either holds the stop longer than the user's config allows.
-	// Unparsable durations are left in place: session setup refuses them.
-	dropLongerWait := func(setting string, v *string, under string, def time.Duration, why string) {
+	// least is the shortest value StopIdleWaits accepts.
+	dropLongerWait := func(setting string, v *string, under string, def, least time.Duration, why string) {
 		if *v == "" {
 			return
 		}
@@ -829,27 +879,36 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 		}
 		over := def
 		if under != "" {
-			if d, err := time.ParseDuration(under); err == nil {
-				over = d
-			}
+			over, err = time.ParseDuration(under)
 		}
-		if want > over {
+		if err != nil || over < least {
+			refuse(setting+"="+*v, invalidInForce)
+			*v = ""
+		} else if want > over {
 			refuse(setting+"="+*v, why)
 			*v = ""
 		}
 	}
-	dropLongerWait("limits.runtime.stop_idle_wait", &fileCfg.Limits.Runtime.StopIdleWait,
-		curRuntime.StopIdleWait, 0, "it would delay the session-limit stop")
-	dropLongerWait("limits.runtime.stop_idle_max_wait", &fileCfg.Limits.Runtime.StopIdleMaxWait,
-		curRuntime.StopIdleMaxWait, DefaultStopIdleMaxWait, "it would hold the session-limit stop longer")
+	dropLongerWait("limits.runtime.stop_idle_wait", &r.StopIdleWait,
+		cur.StopIdleWait, 0, 0, "it would delay the session-limit stop")
+	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
+		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, 1, "it would hold the session-limit stop longer")
 
-	if fileCfg.Detection.GTFOBinsDir != "" {
-		refuse("detection.gtfobins_dir", "the monitor loads its GTFOBins rule database from it")
-		fileCfg.Detection.GTFOBinsDir = ""
+	// An explicit 0 overrides an effective limit (mergePtr), so 0 lifts it; a
+	// raised limit delays the pids.max stop and a negative value is invalid
+	// and always weakens, as in raisedWeaker.
+	if p := r.MaxProcesses; p != nil {
+		if limit := IntVal(cur.MaxProcesses); *p < 0 || (limit != 0 && (*p == 0 || *p > limit)) {
+			refuse("limits.runtime.max_processes="+strconv.Itoa(*p), "it would raise the process limit")
+			r.MaxProcesses = nil
+		}
 	}
-	if fileCfg.Detection.SigmaDir != "" {
-		refuse("detection.sigma_dir", "the monitor loads its Sigma rule database from it")
-		fileCfg.Detection.SigmaDir = ""
+	// restart_on_max_duration restarts an attached coi shell stopped at
+	// max_duration, so switching it on evades the session limit; switching it
+	// off over an effective true tightens the limit and must apply.
+	if p := r.RestartOnMaxDuration; p != nil && *p && !BoolVal(cur.RestartOnMaxDuration) {
+		refuse("limits.runtime.restart_on_max_duration", "it would restart the session past the session limit")
+		r.RestartOnMaxDuration = nil
 	}
 }
 
@@ -1657,7 +1716,10 @@ func ensureDirectories(cfg *Config) error {
 }
 
 // checkDeprecatedConfig checks for the deprecated .coi.toml file in the current directory.
-// Returns an error with migration instructions if found.
+// Returns an error with migration instructions if found. One owned by neither
+// the current user nor root is skipped with a warning: the caller cannot act
+// on the migration instructions for another user's file, and in a shared
+// directory such as /tmp that error would stop coi for everyone.
 func checkDeprecatedConfig() error {
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -1665,14 +1727,24 @@ func checkDeprecatedConfig() error {
 	}
 
 	oldPath := filepath.Join(workDir, ".coi.toml")
-	if _, err := os.Stat(oldPath); err == nil {
-		return fmt.Errorf(
-			"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
-				"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
-		)
+	if _, err := os.Stat(oldPath); err != nil {
+		return nil
 	}
-
-	return nil
+	if uid, foreign := foreignProjectDir(oldPath); foreign {
+		// $COI_CONFIG naming this file: the user pointed coi at it, so it
+		// loads as trusted and the skip is no surprise, as for a file
+		// inside a foreign project .coi. The paths are compared as files:
+		// cwd and $COI_CONFIG can spell one file through symlinks.
+		if !SameDir(envConfigPath(), oldPath) {
+			warnForeign(oldPath, "WARNING: deprecated project config %s ignored: it belongs to %s, not to the current user or root\n",
+				oldPath, describeUID(uid))
+		}
+		return nil
+	}
+	return fmt.Errorf(
+		"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
+			"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
+	)
 }
 
 // resolveRelativePath resolves a path relative to a base directory.

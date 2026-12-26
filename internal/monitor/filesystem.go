@@ -21,7 +21,11 @@ type FilesystemMonitor struct {
 	previousSnapshot ioSnapshot
 	previousTime     time.Time
 	diskSpaceFailing bool
-	workspacePath    string
+	ioFailing        bool
+	// ioMisses counts the consecutive polls whose io.stat read failed; the
+	// next good sample's delta covers ioMisses+1 poll intervals.
+	ioMisses      int
+	workspacePath string
 	// ioDevice is the io.stat device counted; "" counts the whole container.
 	ioDevice         string
 	ioDeviceResolved bool
@@ -52,8 +56,11 @@ func NewFilesystemMonitor(workspacePath string) *FilesystemMonitor {
 	return &FilesystemMonitor{workspacePath: workspacePath}
 }
 
-// Collect gathers filesystem statistics and calculates read/write rates
-func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) (FilesystemStats, error) {
+// Collect gathers filesystem statistics and calculates read/write rates. A
+// failed io.stat read is a missed I/O sample: the poll keeps its disk-space
+// data, the last good baseline is kept, and the next readable sample counts
+// the I/O since then.
+func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) FilesystemStats {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
 
@@ -64,22 +71,37 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 		fm.ioDeviceResolved = true
 	}
 
-	ioStat, err := filesystemIOStats(ctx, containerName, fm.ioDevice)
-	if err != nil {
-		return FilesystemStats{Available: false}, err
-	}
+	ioStat, ioStatErr := filesystemIOStats(ctx, containerName, fm.ioDevice)
 	// Stamp the interval at the io.stat read: the disk-space exec below
 	// varies in duration, and a slow one on the previous poll would shrink
 	// the next interval and inflate the rate (a benign 6 MB/s read reported
 	// at 31 MB/s).
 	ioTime := collectNow()
 
-	currentReadBytes := uint64(ioStat.read)
-	currentWriteBytes := uint64(ioStat.write)
-
 	// Collect disk space stats (non-fatal if fails)
 	tmpUsed, tmpTotal, tmpPercent, diskErr := collectDiskSpace(ctx, containerName)
 	diskSpaceErr := fm.diskSpaceTransition(diskErr)
+	// ioTransition runs on every poll: a good poll clears the state, so a
+	// later failure is reported again.
+	ioErr := fm.ioTransition(ioStatErr)
+
+	if ioStatErr != nil {
+		fm.ioMisses++
+		return FilesystemStats{
+			Available:       false,
+			WorkspaceDevice: fm.ioDevice,
+			TmpUsedMB:       tmpUsed,
+			TmpTotalMB:      tmpTotal,
+			TmpUsedPercent:  tmpPercent,
+			diskSpaceErr:    diskSpaceErr,
+			ioErr:           ioErr,
+		}
+	}
+	intervals := fm.ioMisses + 1
+	fm.ioMisses = 0
+
+	currentReadBytes := uint64(ioStat.read)
+	currentWriteBytes := uint64(ioStat.write)
 
 	// Calculate delta and rate
 	if !fm.previousTime.IsZero() {
@@ -102,6 +124,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 				TmpTotalMB:        tmpTotal,
 				TmpUsedPercent:    tmpPercent,
 				diskSpaceErr:      diskSpaceErr,
+				intervals:         intervals,
 			}
 
 			// Update snapshot
@@ -109,7 +132,7 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 			fm.previousSnapshot.totalWriteBytes = currentWriteBytes
 			fm.previousTime = ioTime
 
-			return stats, nil
+			return stats
 		}
 	}
 
@@ -130,7 +153,8 @@ func (fm *FilesystemMonitor) Collect(ctx context.Context, containerName string) 
 		TmpTotalMB:        tmpTotal,
 		TmpUsedPercent:    tmpPercent,
 		diskSpaceErr:      diskSpaceErr,
-	}, nil
+		intervals:         intervals,
+	}
 }
 
 // workspaceIODevice returns the io.stat device ("major:minor") of the block
@@ -252,25 +276,35 @@ func collectContainerRootDevice(ctx context.Context, containerName string) (uint
 	return strconv.ParseUint(strings.TrimSpace(output), 10, 64)
 }
 
-// diskSpaceTransition returns err only when disk space collection starts
-// failing, so a persistent failure is reported once, not on every poll.
-func (fm *FilesystemMonitor) diskSpaceTransition(err error) error {
-	wasFailing := fm.diskSpaceFailing
-	fm.diskSpaceFailing = err != nil
+// transitionFailing returns err only when a source starts failing, so a
+// persistent failure is reported once, not on every poll. It tracks the
+// state in failing.
+func transitionFailing(failing *bool, err error) error {
+	wasFailing := *failing
+	*failing = err != nil
 	if err == nil || wasFailing {
 		return nil
 	}
 	return err
 }
 
+// diskSpaceTransition returns err only when disk space collection starts
+// failing, so a persistent failure is reported once, not on every poll.
+func (fm *FilesystemMonitor) diskSpaceTransition(err error) error {
+	return transitionFailing(&fm.diskSpaceFailing, err)
+}
+
+// ioTransition returns err only when I/O collection starts failing.
+func (fm *FilesystemMonitor) ioTransition(err error) error {
+	return transitionFailing(&fm.ioFailing, err)
+}
+
 // counterDelta returns current - previous for a monotonic cumulative counter,
-// clamped to 0 when the counter appears to have gone backwards. A cgroup io
-// counter reads lower than the prior sample when CollectResourceStats hits its
-// io-error branch (IOReadMB/IOWriteMB fall back to 0 while the rest of the
-// sample is valid) or when the container's cgroup is momentarily
-// unavailable/reset. Without this clamp the unsigned subtraction underflows to
-// ~2^64, yielding a spurious multi-terabyte "read"/"write" in a single interval
-// that trips DetectLargeReads and freezes a perfectly healthy container. Mirrors
+// clamped to 0 when the counter appears to have gone backwards. A container's
+// cgroup I/O counters restart at 0 when it restarts, below the monitor's last
+// sample. Without this clamp the unsigned subtraction underflows to ~2^64,
+// yielding a spurious multi-terabyte "read"/"write" in a single interval that
+// trips DetectLargeReads and freezes a perfectly healthy container. Mirrors
 // the negative-delta clamp used for the `coi top` rate counters.
 func counterDelta(current, previous uint64) uint64 {
 	if current < previous {
@@ -279,15 +313,27 @@ func counterDelta(current, previous uint64) uint64 {
 	return current - previous
 }
 
+// ioIntervalLabel names the span a read or write delta covers, for the
+// threat text.
+func ioIntervalLabel(intervals int) string {
+	if intervals > 1 {
+		return fmt.Sprintf("%d poll intervals", intervals)
+	}
+	return "current interval"
+}
+
 // DetectLargeReads checks if filesystem read activity exceeds thresholds
 func DetectLargeReads(stats FilesystemStats, thresholdMB float64, rateThresholdMBPerSec float64) *FilesystemThreat {
-	// Check if read amount exceeds threshold
-	if stats.TotalReadMB > thresholdMB {
+	// The amount threshold is per poll interval; after a missed sample the
+	// delta spans several intervals, so judge it against the threshold
+	// scaled to that span.
+	intervals := max(1, stats.intervals)
+	if stats.TotalReadMB > thresholdMB*float64(intervals) {
 		return &FilesystemThreat{
 			ReadBytesMB: stats.TotalReadMB,
 			ReadRate:    stats.ReadRateMBPerSec,
 			Threshold:   thresholdMB,
-			Duration:    "current interval",
+			Duration:    ioIntervalLabel(intervals),
 		}
 	}
 
@@ -315,13 +361,16 @@ type FilesystemWriteThreat struct {
 // DetectLargeWrites checks if filesystem write activity exceeds thresholds
 // Large writes can indicate data exfiltration (tar, dd, cp of sensitive data)
 func DetectLargeWrites(stats FilesystemStats, thresholdMB float64, rateThresholdMBPerSec float64) *FilesystemWriteThreat {
-	// Check if write amount exceeds threshold
-	if stats.TotalWriteMB > thresholdMB {
+	// The amount threshold is per poll interval; after a missed sample the
+	// delta spans several intervals, so judge it against the threshold
+	// scaled to that span.
+	intervals := max(1, stats.intervals)
+	if stats.TotalWriteMB > thresholdMB*float64(intervals) {
 		return &FilesystemWriteThreat{
 			WriteBytesMB: stats.TotalWriteMB,
 			WriteRate:    stats.WriteRateMBPerSec,
 			Threshold:    thresholdMB,
-			Duration:     "current interval",
+			Duration:     ioIntervalLabel(intervals),
 		}
 	}
 

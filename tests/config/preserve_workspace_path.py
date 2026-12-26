@@ -10,6 +10,7 @@ import os
 import time
 
 from support.helpers import (
+    exit_tool_to_bash,
     poweroff_session,
     spawn_coi,
     wait_for_container_ready,
@@ -54,11 +55,7 @@ preserve_workspace_path = true
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Check that workspace is mounted at host path
     with with_live_screen(child) as monitor:
@@ -99,11 +96,7 @@ def test_preserve_workspace_path_disabled_default(coi_binary, cleanup_containers
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Check that workspace is mounted at /workspace
     with with_live_screen(child) as monitor:

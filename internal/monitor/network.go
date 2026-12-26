@@ -460,8 +460,9 @@ func tcpStateFromHex(hexState string) string {
 const reasonNotInAllowlist = "IP not in network allowlist"
 
 // checkSuspicious determines if a connection is suspicious. permitted (may be
-// nil) reports destinations the firewall deliberately accepts; those are exempt
-// from the private-network and allowlist checks, but not from the others.
+// nil) reports destinations the firewall deliberately accepts and the
+// container's own address; those are exempt from the private-network and
+// allowlist checks, but not from the others.
 // portPermitted (may be nil) reports an explicit permit for that exact port
 // (see network.ExplicitPortPermits); only it exempts a suspicious port.
 // gateway (may be nil) returns the container's bridge gateway, asked only for a
@@ -490,9 +491,10 @@ func checkSuspicious(conn Connection, mode config.NetworkMode, allowedCIDRs []st
 	}
 
 	// A destination the firewall accepts on this port (a [[network.hosts]] LAN
-	// service) is neither a private-network leak nor an allowlist violation. The
-	// match is port-aware, so a probe of another port on that host still counts.
-	// Only asked once a check would otherwise fire.
+	// service, or the container's own address) is neither a private-network leak
+	// nor an allowlist violation. The match is port-aware, so a probe of another
+	// port on that host still counts. Only asked once a check would otherwise
+	// fire.
 	firewallPermits := func() bool { return permitted != nil && permitted(conn.Protocol, remoteIP, port) }
 
 	// The firewall blocks private destinations in every mode except open, which

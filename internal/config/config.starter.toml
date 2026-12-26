@@ -232,6 +232,9 @@
 # tmp_max_size = "4GiB"          # above this, the least recently used files in /tmp are removed; "0" = off
 # tmp_max_age = "7d"             # files in /tmp unused this long are removed ("12h", "30d"); "0" = off
 
+# From a project ./.coi/config.toml or project profile a longer max_duration, auto_stop = false, a raised
+# or lifted max_processes, restart_on_max_duration = true or a longer stop_idle_wait / stop_idle_max_wait
+# is ignored with a warning when it weakens the value in force.
 [limits.runtime]
 # max_duration = ""              # "2h", "30m", "1h30m" ("" = unlimited)
 # max_processes = 10000          # processes and threads; 0 = unlimited
