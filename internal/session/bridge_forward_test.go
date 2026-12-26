@@ -80,6 +80,22 @@ func assertBridgeRules(t *testing.T, sudoLog, bridge string) {
 	}
 }
 
+// coi shell's prepare phase ensures the default profile's bridge before any
+// container starts: a fresh container gets its IP via DHCP there.
+func TestPhaseEnsureBridge_DefaultBridge(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-br-prep", "incusbr0")
+	var logged []string
+	st := &setupState{opts: SetupOptions{Logger: func(msg string) { logged = append(logged, msg) }}}
+	if _, err := st.phaseEnsureBridge(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Added iptables FORWARD rules for incusbr0 (was missing — containers could not get IPs)"
+	if len(logged) != 1 || logged[0] != want {
+		t.Errorf("want %q, logged %q", want, logged)
+	}
+	assertBridgeRules(t, sudoLog, "incusbr0")
+}
+
 // coi shell adds the FORWARD rules for the network a reused container is on.
 func TestPhaseSetupNetwork_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-1", "coinetshell")

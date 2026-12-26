@@ -411,17 +411,6 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 	return nil
 }
 
-// ensureBridgeTrustedZone ensures the Incus bridge has iptables FORWARD ACCEPT
-// rules before launching a container. Without this, DHCP replies are dropped and
-// the container never gets an IP when the FORWARD policy is DROP.
-func ensureBridgeTrustedZone() {
-	if changed, bridgeName, err := network.EnsureBridgeInTrustedZone(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s (was missing — containers could not get IPs)\n", bridgeName)
-	}
-}
-
 // runEnv returns the environment of a coi run exec: config environment and
 // forward_env over the baseline identity.
 // tz is the resolved timezone name (may be empty).
