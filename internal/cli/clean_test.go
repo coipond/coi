@@ -1328,6 +1328,25 @@ func TestCleanCommand_PoolsKeepRunningFrozen(t *testing.T) {
 	}
 }
 
+// TestCleanCommand_PoolsOnlyRunning: a pool whose only Coi containers run
+// yields no plan at all, and the kept running-or-frozen line names them.
+func TestCleanCommand_PoolsOnlyRunning(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"old"}]' ;;
+  *"list "*"--format=json"*) echo '[{"name":"coi-run-1","status":"Running","expanded_devices":{"root":{"pool":"old"}}}]' ;;
+`)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "  (no Coi containers to delete in unreferenced pools)\nKept 1 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
+		t.Errorf("output lacks the kept line:\n%s", out)
+	}
+	if calls, _ := os.ReadFile(logPath); strings.Contains(string(calls), "delete") || strings.Contains(string(calls), "stop") {
+		t.Errorf("a running container was stopped or deleted:\n%s", calls)
+	}
+}
+
 // TestCleanCommand_PoolsRechecksBeforeDelete: the pools step reads the state
 // again under the locks just before each delete; a container that started,
 // froze, vanished, was recreated or whose state cannot be read since the
