@@ -595,6 +595,33 @@ func TestEndRunContainer_CleanPersistentRunDoesNotLift(t *testing.T) {
 	}
 }
 
+// With nothing to lift, the run teardown asks Incus for the state once: a
+// second query for a container that is already down (max_duration stopped it)
+// or whose stop failed would be paid for an answer nobody uses.
+func TestEndRunContainer_NothingToLiftQueriesStatusOnce(t *testing.T) {
+	for _, tc := range []struct{ desc, name, status, cases string }{
+		{"already down", "run-q1", "STOPPED", ""},
+		{"stop failed", "run-q2", "RUNNING", `  *" stop "* ) echo "Error: stop failed" >&2; exit 1 ;;
+`},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			sudoLog := fakeBridgeHost(t, tc.name, "incusbr0")
+			logPath := fakeIncusCases(t, tc.name, "config: {}\ndevices: {}\n", tc.status, tc.cases)
+			a := &App{cfg: config.GetDefaultConfig(), persistent: true}
+			captureOutput(t, &os.Stderr, func() {
+				a.endRunContainer(container.NewManager(tc.name), tc.name, false)
+			})
+			calls, _ := os.ReadFile(logPath)
+			if n := strings.Count(string(calls), "--columns=ns"); n != 1 {
+				t.Errorf("the teardown made %d status queries, want 1:\n%s", n, calls)
+			}
+			if b, _ := os.ReadFile(sudoLog); strings.Contains(string(b), "nft delete chain") {
+				t.Errorf("the teardown deleted nft chains with nothing to lift; sudo calls:\n%s", b)
+			}
+		})
+	}
+}
+
 // apply-network marks the run state so the launch teardown knows the chains
 // are now owned by the network teardown: once it succeeds, the teardown must
 // not lift.
