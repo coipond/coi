@@ -29,7 +29,6 @@ import pytest
 
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
-    EOF,
     TIMEOUT,
     calculate_container_name,
     child_output,
@@ -93,14 +92,15 @@ def test_unfreeze_kept_after_failed_save(coi_binary, cleanup_containers, workspa
         assert result.returncode == 0, f"coi freeze failed: {result.stderr}"
         assert incus_status(name) == "FROZEN"
 
+        # coi does not exit after the cleanup: the attached exec of the frozen
+        # container never ends, so the wait is for the keep report, not EOF.
         os.kill(child.pid, signal.SIGTERM)
         try:
-            child.expect(EOF, timeout=90)
+            child.expect(r"Container kept \(frozen\)", timeout=90)
         except TIMEOUT:
-            pytest.fail("coi shell did not exit after SIGTERM")
+            pytest.fail("coi shell did not report the kept frozen container after SIGTERM")
         output = child_output(child)
         assert "could NOT be saved" in output, f"the save should fail. Output:\n{output}"
-        assert "Container kept (frozen)" in output, output
         assert incus_status(name) == "FROZEN"
     finally:
         child.close(force=True)
