@@ -17,6 +17,8 @@ const maxShellNesting = 4
 // to an agent) are left out: they are text, not code the process runs. A
 // command that a shell payload runs is also a process of its own, so a pattern
 // this scope misses in the payload is matched in that child's command line.
+// A command that only reaches literal loopback addresses (see loopback.go) is
+// left out whole: it is local tooling, not a reverse shell.
 type commandScope struct {
 	// heads holds "<program> <first argument>" of each command: the program as
 	// its base name, and also as the kernel process name when that differs.
@@ -215,6 +217,12 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 		interp, isInterp = interpreterFor(name)
 	}
 
+	// A command that only reaches loopback addresses is local tooling: it
+	// contributes no head and no body, so no pattern can match it.
+	if isLoopbackOnlyCommand(cmd, pos, prog, name, interp, isInterp, fromCode, depth) {
+		return
+	}
+
 	arg1, _, _, _ := nextShellWord(cmd, pos)
 	arg1 = foldHeadArg(arg1, interp)
 	s.heads = append(s.heads, prog+" "+arg1)
@@ -327,13 +335,24 @@ func shellPayload(cmd string, pos int) (string, bool) {
 }
 
 // hasCodeOption reports whether the interpreter options after pos include the
-// inline-code option (python -c, perl -le, php -r). The options end at the
-// first other word: the script, whose own arguments are not code.
+// inline-code option (python -c, perl -le, php -r).
 func hasCodeOption(cmd string, pos int, o interpreterOptions) bool {
+	_, ok := codeOption(cmd, pos, o)
+	return ok
+}
+
+// codeOption returns the code the interpreter options after pos run, and ok
+// when they carry the inline-code option (python -c, perl -le, php -r). code
+// is empty when a second code option follows: the interpreter reads the
+// first code and passes the rest as its arguments, and this package does not
+// read what the first code does with them, so a caller must not treat one
+// code string as the command's only code. The options end at the first other
+// word: the script, whose own arguments are not code.
+func codeOption(cmd string, pos int, o interpreterOptions) (string, bool) {
 	for {
 		w, _, end, ok := nextShellWord(cmd, pos)
 		if !ok || w == "--" || len(w) < 2 || w[0] != '-' {
-			return false
+			return "", false
 		}
 		pos = end
 		if w[1] == '-' {
@@ -345,9 +364,25 @@ func hasCodeOption(cmd string, pos int, o interpreterOptions) bool {
 		for i := 1; i < len(w); i++ {
 			switch c := w[i]; {
 			case strings.IndexByte(o.code, c) >= 0:
-				return true
+				var code string
+				if i < len(w)-1 {
+					code = w[i+1:] // glued code: -c<code>
+				} else {
+					code, _, pos, _ = nextShellWord(cmd, pos)
+				}
+				for {
+					w2, _, end2, ok := nextShellWord(cmd, pos)
+					if !ok || w2 == "--" || len(w2) < 2 || w2[0] != '-' {
+						break
+					}
+					pos = end2
+					if w2[1] != '-' && strings.ContainsAny(w2[1:], o.code) {
+						return "", true
+					}
+				}
+				return code, true
 			case strings.IndexByte(o.stop, c) >= 0:
-				return false
+				return "", false
 			case strings.IndexByte(o.value, c) >= 0:
 				if i == len(w)-1 {
 					_, _, pos, _ = nextShellWord(cmd, pos)
