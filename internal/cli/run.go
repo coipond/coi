@@ -548,15 +548,7 @@ func applyContainerAlias(effectiveAlias, containerName, absWorkspace string) err
 // config.Load() already loads <CWD>/.coi/config.toml, so skipping the overlay
 // when they match avoids doubling entries like AdditionalProtectedPaths.
 func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("failed to get working directory: %w", err)
-	}
-	absCWD, err := filepath.Abs(cwd)
-	if err != nil {
-		return fmt.Errorf("failed to resolve working directory: %w", err)
-	}
-	if config.SameDir(absWorkspace, absCWD) {
+	if sameDirAsCwd(absWorkspace) {
 		return nil
 	}
 	if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
@@ -818,7 +810,8 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		// covers open; coi run short-circuits here, so apply them explicitly.)
 		// With no entries configured the call reconciles a block a previous
 		// session may have left.
-		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
+		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess),
+			config.BoolVal(networkConfig.AllowHostAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
 			return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 		}
 		var block *network.OpenMetadataBlock
@@ -845,6 +838,9 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 	}
 	fmt.Fprintf(os.Stderr, "Network isolation applied: %s\n", networkConfig.Mode)
 	for _, w := range network.EntryWarnings(&networkConfig) {
+		fmt.Fprintln(os.Stderr, w)
+	}
+	for _, w := range nm.ResolvedHostWarnings() {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nm, nil

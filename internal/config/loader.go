@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -186,6 +187,20 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// foreignWarned remembers the foreign config locations already reported, so
+// a command that loads the config a second time (coi build --all --profile)
+// prints each warning once per run, not once per load.
+var foreignWarned sync.Map
+
+// warnForeign prints one foreign-owner warning line for path, at most once
+// per run.
+func warnForeign(path, format string, args ...any) {
+	if _, dup := foreignWarned.LoadOrStore(path, true); dup {
+		return
+	}
+	fmt.Fprintf(os.Stderr, format, args...)
+}
+
 // warnForeignProjectDir reports whether dir, a project .coi location, belongs
 // to another user, printing the skip warning naming its path and owner. No
 // warning when $COI_CONFIG names a file inside the directory: the user
@@ -199,16 +214,22 @@ func warnForeignProjectDir(dir string) bool {
 	// calls GetConfigPaths and must not warn, and load calls both, so
 	// printing in either would emit this line twice per load.
 	if !envConfigInDir(dir) {
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+		warnForeign(dir, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
 			dir, describeUID(uid))
 	}
 	return true
 }
 
 // SameDir reports whether two paths name the same directory, following
-// symlinks: a symlinked cwd and the registry's or -w path can be two
-// spellings of one directory, so string equality is not enough.
+// symlinks: a symlinked cwd, an alias path or a bind mount can be two
+// spellings of one directory, so string equality is not enough. Paths equal
+// after cleaning are one directory without touching the disk, so a
+// temporarily missing path (an unmounted disk, a moved checkout) never looks
+// like a different one; any other pair must both exist and be one directory.
 func SameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
 	ia, err := os.Stat(a)
 	if err != nil {
 		return false
@@ -1695,7 +1716,10 @@ func ensureDirectories(cfg *Config) error {
 }
 
 // checkDeprecatedConfig checks for the deprecated .coi.toml file in the current directory.
-// Returns an error with migration instructions if found.
+// Returns an error with migration instructions if found. One owned by neither
+// the current user nor root is skipped with a warning: the caller cannot act
+// on the migration instructions for another user's file, and in a shared
+// directory such as /tmp that error would stop coi for everyone.
 func checkDeprecatedConfig() error {
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -1703,14 +1727,24 @@ func checkDeprecatedConfig() error {
 	}
 
 	oldPath := filepath.Join(workDir, ".coi.toml")
-	if _, err := os.Stat(oldPath); err == nil {
-		return fmt.Errorf(
-			"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
-				"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
-		)
+	if _, err := os.Stat(oldPath); err != nil {
+		return nil
 	}
-
-	return nil
+	if uid, foreign := foreignProjectDir(oldPath); foreign {
+		// $COI_CONFIG naming this file: the user pointed coi at it, so it
+		// loads as trusted and the skip is no surprise, as for a file
+		// inside a foreign project .coi. The paths are compared as files:
+		// cwd and $COI_CONFIG can spell one file through symlinks.
+		if !SameDir(envConfigPath(), oldPath) {
+			warnForeign(oldPath, "WARNING: deprecated project config %s ignored: it belongs to %s, not to the current user or root\n",
+				oldPath, describeUID(uid))
+		}
+		return nil
+	}
+	return fmt.Errorf(
+		"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
+			"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
+	)
 }
 
 // resolveRelativePath resolves a path relative to a base directory.

@@ -92,12 +92,14 @@ class TestGitConfigProtection:
         # Should fail because .git/config is read-only
         assert result.returncode != 0
         combined = result.stdout + result.stderr
-        assert (
-            "read-only" in combined.lower()
-            or "read only" in combined.lower()
-            or "could not lock" in combined.lower()
-            or "unable to create" in combined.lower()
-        ), f"Expected config lock error, got: {combined}"
+        # git writes config via lock-file + rename: the rename over the
+        # .git/config mount fails with EBUSY, or EPERM where the host immutable
+        # bit is set (CI). Match git's own error line — coi's banner always
+        # carries "read-only", so that substring alone proves nothing.
+        lowered = combined.lower()
+        assert "could not write config file" in lowered and (
+            "device or resource busy" in lowered or "operation not permitted" in lowered
+        ), f"Expected git config write error, got: {combined}"
 
     def test_git_config_readable(self, coi_binary, workspace_dir, cleanup_containers):
         """Test that .git/config can be read from container."""

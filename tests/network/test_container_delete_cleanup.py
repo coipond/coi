@@ -13,7 +13,6 @@ polls (nft cleanup is async and CI runners are loaded); it never assumes an
 empty global chain.
 """
 
-import json
 import os
 import subprocess
 import tempfile
@@ -27,6 +26,7 @@ from support.helpers import (
     netdev_coi,
     nft_chain_absent,
     sudo_ok,
+    wait_for_rules_for_ip,
 )
 
 
@@ -38,26 +38,6 @@ def _skip_unless_ready():
     if not sudo_ok("nft", "list", "tables"):
         return "nft sudo not available"
     return None
-
-
-def _get_container_ip(coi_binary, name):
-    r = subprocess.run(
-        [coi_binary, "container", "exec", name, "--capture", "--", "hostname", "-I"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if r.returncode != 0:
-        return None
-    try:
-        stdout = json.loads(r.stdout).get("stdout", "").strip()
-    except json.JSONDecodeError:
-        stdout = r.stdout.strip()
-    for ip in stdout.split():
-        if ip.startswith("10."):
-            return ip
-    parts = stdout.split()
-    return parts[0] if parts else None
 
 
 def _count_monitor_rules_for_ip(ip, missing_ok=False):
@@ -76,20 +56,6 @@ def _count_monitor_rules_for_ip(ip, missing_ok=False):
         raise AssertionError(f"nft list chain ip filter FORWARD failed: {r.stderr}")
     tokens = (f"NFT_COI[{ip}]", f"NFT_DNS[{ip}]", f"NFT_SUSPICIOUS[{ip}]")
     return sum(1 for line in r.stdout.splitlines() if any(t in line for t in tokens))
-
-
-def _wait_for_rules_for_ip(coi_binary, name, timeout=20):
-    deadline = time.time() + timeout
-    ip, count = "", 0
-    while time.time() < deadline:
-        if not ip:
-            ip = _get_container_ip(coi_binary, name) or ""
-        if ip:
-            count = container_forward_rule_count(ip, missing_chain_ok=True)
-            if count > 0:
-                return ip, count
-        time.sleep(0.5)
-    return ip, count
 
 
 def _poll_until(fn, timeout=15):
@@ -131,7 +97,7 @@ def test_container_delete_removes_all_firewall_artifacts(
                 break
         assert name, f"no container name: {result.stdout + result.stderr}"
 
-        ip, count = _wait_for_rules_for_ip(coi_binary, name)
+        ip, count = wait_for_rules_for_ip(coi_binary, name)
         if not ip:
             pytest.skip("container never got a DHCP IP; cannot assert rule cleanup")
         assert count > 0, f"precondition: expected coi-{ip} rules while running"
@@ -219,7 +185,7 @@ def test_container_delete_removes_monitoring_log_rules(
             env=env,
         )
 
-        ip, _count = _wait_for_rules_for_ip(coi_binary, name, timeout=90)
+        ip, _count = wait_for_rules_for_ip(coi_binary, name, timeout=90)
         assert ip, f"{name} never got a DHCP IP"
 
         # The nft network monitor installs the LOG rules asynchronously; require
