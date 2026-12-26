@@ -221,7 +221,7 @@ func TestChooseSlot_InheritsMarkedContainer(t *testing.T) {
 // endRunManager records how the run teardown ends the container.
 type endRunManager struct {
 	container.ContainerManager
-	deleted, stopped, stopFails bool
+	deleted, stopped, stopFails, alreadyStopped, runningErr bool
 }
 
 func (m *endRunManager) Delete(bool) error { m.deleted = true; return nil }
@@ -232,18 +232,29 @@ func (m *endRunManager) Stop(bool) error {
 	m.stopped = true
 	return nil
 }
-func (m *endRunManager) Running() (bool, error) { return true, nil }
+
+func (m *endRunManager) Running() (bool, error) {
+	if m.runningErr {
+		return false, errors.New("incus: daemon unreachable")
+	}
+	return !m.alreadyStopped, nil
+}
 
 // The run teardown keeps a container `coi persist` marked during the run.
 // One whose mark cannot be read is stopped, not deleted: deleting on an
 // unreadable mark could destroy a kept container, and leaving it running
-// would leave it without the run's firewall rules.
+// would leave it without the run's firewall rules. The warning says the
+// stop keeps it only if `coi persist` marked it — Incus deletes an
+// ephemeral one on stop — and never claims a stop that failed or was
+// already done.
 func TestEndRunContainer(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		persistent  bool
 		key         string
 		stopFails   bool
+		alreadyStpd bool
+		runningErr  bool
 		wantDelete  bool
 		wantStopped bool
 		wantWarn    string
@@ -254,17 +265,27 @@ func TestEndRunContainer(t *testing.T) {
 		{name: "persistent run", persistent: true, key: "true", wantStopped: true},
 		{
 			name: "mark unreadable", key: "ERR", wantStopped: true,
-			wantWarn: "the container was stopped, not deleted",
+			wantWarn: "the container was stopped; it is kept only if 'coi persist' marked it",
 		},
 		{
 			name: "mark unreadable, stop fails", key: "ERR", stopFails: true,
-			wantWarn: "the container was not deleted and could not be stopped (incus: daemon unreachable); stop it with 'coi container stop coi-run-1'",
-			deny:     "was stopped, not deleted",
+			wantWarn: "the container is still running and could not be stopped (incus: daemon unreachable); stop it with 'coi container stop coi-run-1'",
+			deny:     "was stopped",
+		},
+		{
+			name: "mark unreadable, already stopped", key: "ERR", alreadyStpd: true,
+			wantWarn: "the container is stopped; it is kept only if 'coi persist' marked it",
+			deny:     "could not be stopped",
+		},
+		{
+			name: "mark unreadable, daemon down", key: "ERR", runningErr: true, stopFails: true,
+			wantWarn: "is still running and could not be stopped",
+			deny:     "is stopped",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeSlotIncus(t, "coi-run-1,RUNNING,"+tt.key+"\n")
-			mgr := &endRunManager{stopFails: tt.stopFails}
+			mgr := &endRunManager{stopFails: tt.stopFails, alreadyStopped: tt.alreadyStpd, runningErr: tt.runningErr}
 			a := &App{cfg: &config.Config{}, persistent: tt.persistent}
 			out := captureOutput(t, &os.Stderr, func() {
 				a.endRunContainer(mgr, "coi-run-1")

@@ -96,18 +96,22 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 // persistent or `coi persist` marked it since launch. A mark that cannot be
 // read stops the container instead of deleting it: deleting could destroy a
 // kept one, and leaving it running would leave it without the run's firewall
-// rules (the network teardown runs first). A container kept by `coi persist`
-// survives the stop — it cleared the ephemeral property — and Incus deletes
-// one that was never persisted.
+// rules (the network teardown runs first). The stop keeps only a container
+// `coi persist` marked — it cleared the ephemeral property; Incus deletes one
+// that was never persisted — and the warning says so.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
 	if !a.persistent {
 		persistent, err := container.IsPersistent(context.Background(), containerName)
 		if err != nil {
-			if stopErr := mgr.Stop(false); stopErr != nil {
-				fmt.Fprintf(os.Stderr, "Warning: %v; the container was not deleted and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
+			if running, runErr := mgr.Running(); runErr == nil && !running {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container is stopped; it is kept only if 'coi persist' marked it\n", err)
 				return
 			}
-			fmt.Fprintf(os.Stderr, "Warning: %v; the container was stopped, not deleted\n", err)
+			if stopErr := mgr.Stop(false); stopErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container is still running and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
+				return
+			}
+			fmt.Fprintf(os.Stderr, "Warning: %v; the container was stopped; it is kept only if 'coi persist' marked it\n", err)
 			return
 		}
 		if !persistent {

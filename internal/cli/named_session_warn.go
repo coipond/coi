@@ -18,8 +18,10 @@ import (
 // false, neither --slot N nor --resume reuses a stopped container — the
 // launch deletes it as a leftover (after saving the session) — so the remedy
 // for one must not name the slot and must not offer --resume as reuse.
+// A launch that names a container with --container attaches to that container
+// instead of forking, so it gets no warning.
 func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, persistent *bool) {
-	if sessionName == "" {
+	if sessionName == "" || containerName != "" {
 		return
 	}
 	others, err := session.ListWorkspaceSessions(workspacePath, sessionName)
@@ -34,7 +36,7 @@ func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, 
 		state := "a stopped"
 		remedy := fmt.Sprintf("reuse it with --slot %d or --resume", slot)
 		if persistent != nil && !*persistent {
-			remedy = fmt.Sprintf("restart it with 'coi shell --container %s' or remove [container] persistent = false", name)
+			remedy = fmt.Sprintf("restart it with 'coi shell --container %s'", name)
 		}
 		if running, err := container.ContainerRunning(name); err == nil && running {
 			state = "a RUNNING"
