@@ -223,38 +223,41 @@ def test_no_nft_rule_accumulation(coi_binary, workspace_dir, cleanup_containers)
 mode = "open"
 """)
 
-        # Start container with open mode
-        result = subprocess.run(
-            [
-                coi_binary,
-                "shell",
-                "--workspace",
-                iter_workspace,
-                "--background",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-
-        assert result.returncode == 0, (
-            f"Iteration {i}: container should start. stderr: {result.stderr}"
-        )
-
-        # A missing name must not skip the cleanup: fall back to the expected
-        # name so the finally below always kills the container.
-        container_name = extract_container_name(result) or calculate_container_name(
-            iter_workspace, 1
-        )
+        # The expected name is known before the launch: a launch that fails
+        # after the container was created (non-zero exit, timeout) still gets
+        # killed in the finally below — coi keeps a running container when a
+        # phase after setup fails.
+        container_name = calculate_container_name(iter_workspace, 1)
         try:
+            # Start container with open mode
+            result = subprocess.run(
+                [
+                    coi_binary,
+                    "shell",
+                    "--workspace",
+                    iter_workspace,
+                    "--background",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+            assert result.returncode == 0, (
+                f"Iteration {i}: container should start. stderr: {result.stderr}"
+            )
+
+            # The name from the launch output wins over the calculated one.
+            container_name = extract_container_name(result) or container_name
+
             # Poll the IP and rule count while the container runs (so the
             # orphan check after kill is meaningful — the container must
             # actually have had rules to leak). A failed nft listing raises
             # out of the wait.
             container_ip, rules = wait_for_rules_for_ip(coi_binary, container_name)
         finally:
-            # Kill in a finally: a failed wait or check must not leave the
-            # container running (the iter workspaces are outside the
+            # Kill in a finally: a failed launch, wait or check must not leave
+            # the container running (the iter workspaces are outside the
             # cleanup_containers scope).
             subprocess.run(
                 [coi_binary, "kill", container_name],
