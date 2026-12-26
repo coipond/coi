@@ -2,7 +2,6 @@ package session
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/coipond/coi/internal/container"
@@ -42,30 +41,5 @@ func TestAllocateSlotPreferPersisted(t *testing.T) {
 				t.Errorf("want no incus calls besides the listing, got:\n%s", calls)
 			}
 		})
-	}
-}
-
-func TestContainerMarkedPersistent(t *testing.T) {
-	for _, tt := range []struct {
-		key  string
-		want bool
-	}{{"true", true}, {"false", false}, {"", false}} {
-		logPath := fakeLimitsIncus(t, "coi-marked-1", "")
-		keys := filepath.Join(filepath.Dir(logPath), "keys")
-		if err := os.MkdirAll(keys, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if tt.key != "" {
-			if err := os.WriteFile(filepath.Join(keys, PersistentConfigKey), []byte(tt.key), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if got := ContainerMarkedPersistent("coi-marked-1"); got != tt.want {
-			t.Errorf("key %q: ContainerMarkedPersistent() = %v, want %v", tt.key, got, tt.want)
-		}
-	}
-	fakeUnreachableIncus(t)
-	if ContainerMarkedPersistent("coi-marked-1") {
-		t.Error("unreachable incus: want false")
 	}
 }

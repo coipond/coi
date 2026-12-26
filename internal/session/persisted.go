@@ -1,21 +1,10 @@
 package session
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/coipond/coi/internal/container"
 )
-
-// ContainerMarkedPersistent reports whether the container's
-// user.coi.persistent key is "true". Persistent launches set it, and
-// `coi persist` sets it while a session runs, so session ends and later
-// launches read it instead of trusting the persistence decided at launch.
-// false when Incus cannot answer.
-func ContainerMarkedPersistent(name string) bool {
-	v, err := container.ConfigGetUncached(context.Background(), name, PersistentConfigKey)
-	return err == nil && v == "true"
-}
 
 // AllocateSlotPreferPersisted is AllocateSlot that first returns the lowest
 // slot whose container for the identity is stopped and marked persistent

@@ -98,13 +98,13 @@ func StartWithAddressRetry(ctx context.Context, containerName string, start func
 	return lastErr
 }
 
-// listPrefixInstances lists the names, statuses and PersistentConfigKey of
+// listPrefixInstances lists the names, statuses and persistence key of
 // every instance whose name starts with the coi container prefix, across all
 // session identities: the address sweep looks past this identity's slots.
 // Name and status columns only (CSV), like listSlotInstances. A variable so
 // tests can stub Incus.
 var listPrefixInstances = func() ([]container.ContainerStatus, error) {
-	return container.ListContainerStatusesKey("^"+regexp.QuoteMeta(GetContainerPrefix()), PersistentConfigKey)
+	return container.ListContainerPersistence(context.Background(), "^"+regexp.QuoteMeta(GetContainerPrefix()))
 }
 
 // reclaimStaleContainerAddresses frees the network addresses of stopped coi

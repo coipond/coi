@@ -497,7 +497,7 @@ func TestFindReusablePersistentSlot(t *testing.T) {
 		t.Errorf("FindReusablePersistentSlot() = %d, %v; want 2, true", slot, ok)
 	}
 	b, _ := os.ReadFile(logPath)
-	if call := strings.TrimSpace(string(b)); call != "--project default list ^"+prefix+`\d+$ --format=csv --columns=ns,`+PersistentConfigKey {
+	if call := strings.TrimSpace(string(b)); call != "--project default list ^"+prefix+`\d+$ --format=csv --columns=ns,user.coi.persistent` {
 		t.Errorf("incus call = %q", call)
 	}
 }
@@ -558,7 +558,7 @@ func TestSlotListings_FilterToTheIdentity(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, got, want)
 		}
 		b, _ := os.ReadFile(logPath)
-		if c := strings.TrimSpace(string(b)); c != "--project default list "+wantFilter+" --format=csv --columns=ns,"+PersistentConfigKey {
+		if c := strings.TrimSpace(string(b)); c != "--project default list "+wantFilter+" --format=csv --columns=ns,user.coi.persistent" {
 			t.Errorf("%s: incus call = %q, want the identity filter", name, c)
 		}
 	}

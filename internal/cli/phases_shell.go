@@ -479,6 +479,7 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 		// same budget graceful shutdowns get everywhere else.
 		ShutdownTimeout:    a.cfg.Container.ShutdownTimeoutSeconds(),
 		ProfileFromDefault: a.profileFromDefault,
+		ProfileFromResume:  a.profileFromResume,
 		KeepOnFailedSave:   a.cfg.Container.IsKeepOnFailedSaveEnabled(),
 	}
 }
@@ -604,7 +605,7 @@ func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err erro
 // `coi persist` or a persistent launch), so the launch restarts the container
 // instead of deleting it as a leftover.
 func (a *App) inheritPersistedContainer(containerName string) {
-	if a.persistent || a.cfg.Container.Persistent != nil || !session.ContainerMarkedPersistent(containerName) {
+	if a.persistent || a.cfg.Container.Persistent != nil || !container.IsPersistent(context.Background(), containerName) {
 		return
 	}
 	a.persistent = true
@@ -847,6 +848,7 @@ func (a *App) resolveResumeAndProfile(cmd *cobra.Command, sessionsDir, absWorksp
 	if a.profile == "" && !cmd.Flags().Changed("profile") && metadata != nil && metadata.ProfileName != "" {
 		a.profile = metadata.ProfileName
 		a.profileFromDefault = metadata.ProfileFromDefault
+		a.profileFromResume = true
 		if err := a.cfg.ApplyProfile(a.profile); err != nil {
 			return "", nil, fmt.Errorf("failed to apply saved profile '%s': %w", a.profile, err)
 		}

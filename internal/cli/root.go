@@ -36,7 +36,11 @@ type App struct {
 	// profileFromDefault is set when profile came only from [defaults]
 	// profile; such a profile is not saved into the alias registry.
 	profileFromDefault bool
-	cfg                *config.Config
+	// profileFromResume is set when profile came only from the resumed
+	// session's metadata; a later resume re-derives it, so printed resume
+	// commands leave it out.
+	profileFromResume bool
+	cfg               *config.Config
 	// warnedDomains holds the sources whose unapproved allowed_domains
 	// warning was printed, so a command that gates twice warns once.
 	warnedDomains map[string]bool

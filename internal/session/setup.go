@@ -658,12 +658,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 // workspace, persistence and mount-source keys ride on init, so a launch pays
 // no extra Incus call for them.
 func containerInitConfig(opts *SetupOptions) []string {
-	config := []string{PersistentConfigKey + "=" + strconv.FormatBool(opts.Persistent)}
-	if opts.DeleteProtection {
-		config = append(config,
-			container.IncusDeleteProtectionConfigKey+"=true",
-			DeleteProtectionConfigKey+"=true")
-	}
+	config := container.ProtectionInitConfig(opts.Persistent, opts.DeleteProtection)
 	if opts.WorkspacePath != "" {
 		config = append(config, WorkspaceConfigKey+"="+opts.WorkspacePath)
 	}
