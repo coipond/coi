@@ -24,6 +24,10 @@ import (
 // runState is the mutable state accumulated across run pipeline phases.
 // Each phase reads its inputs from state and writes its outputs back.
 type runState struct {
+	// networkApplied: apply-network replaced the boot isolation, so the
+	// teardown has nothing to lift.
+	networkApplied bool
+
 	// After resolve-workspace
 	absWorkspace string
 	// nestedGitScan is the nested git walk started before the launch,
@@ -94,17 +98,17 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 // endRunContainer deletes the run's container, or stops it when the run is
 // persistent or `coi persist` marked it since launch, and lifts the boot
 // isolation after it.
-func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
+func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
 	if !a.persistent && !session.ContainerMarkedPersistent(containerName) {
 		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		if err := mgr.Delete(true); err == nil {
+		if err := mgr.Delete(true); err == nil && liftIsolation {
 			liftRunBootIsolation(containerName)
 		}
 		return
 	}
 	if running, _ := mgr.Running(); running {
 		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		if err := mgr.Stop(false); err == nil {
+		if err := mgr.Stop(false); err == nil && liftIsolation {
 			liftRunBootIsolation(containerName)
 		}
 	}
@@ -114,8 +118,10 @@ func (a *App) endRunContainer(mgr container.ContainerManager, containerName stri
 // after endRunContainer deleted or stopped the container: they are host nft
 // state keyed by name and outlive it. A container the teardown could not
 // stop or delete keeps them — running without isolation is the worse
-// failure. On a clean run end the network setup has already replaced them,
-// so lifting is a no-op.
+// failure. endRunContainer lifts only when apply-network never ran
+// (runState.networkApplied): once apply-network succeeded, its own teardown
+// owns the chains, and lifting here again would cost two nft deletes per
+// clean run to remove nothing.
 func liftRunBootIsolation(containerName string) {
 	if err := network.RemoveBootIsolation(containerName); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to lift the boot isolation for %s: %v\n", containerName, err)
@@ -462,7 +468,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			teardown := func() {
 				logFn := stderrLogFn
 				session.RemoveImmutable(s.containerName, logFn)
-				a.endRunContainer(s.mgr, s.containerName)
+				a.endRunContainer(s.mgr, s.containerName, !s.networkApplied)
 			}
 
 			stopLaunch := timing.Start(timing.CatStep, "launch-or-reuse")
@@ -701,6 +707,7 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 			if err != nil {
 				return nil, err
 			}
+			s.networkApplied = true
 
 			// Timezone ("" = UTC, resetting a reused container) and workspace
 			// mise trust in one exec.

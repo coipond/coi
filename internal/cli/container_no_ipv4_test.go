@@ -490,6 +490,89 @@ func TestConfigureContainerRunPhase_RecopyErrorFailsLaunch(t *testing.T) {
 	}
 }
 
+// The stop branch obeys the same flag: a clean end of a persistent run stops
+// the container and deletes no nft chain.
+func TestEndRunContainer_CleanPersistentRunDoesNotLift(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-clean", "incusbr0")
+	fakeIncusCases(t, "run-clean", "config: {}\ndevices: {}\n", "RUNNING", "")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg, persistent: true}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-clean"), "run-clean", false)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	if strings.Contains(string(b), "nft delete chain") {
+		t.Errorf("a clean persistent run end deleted nft chains; sudo calls:\n%s", b)
+	}
+}
+
+// apply-network marks the run state so the launch teardown knows the chains
+// are now owned by the network teardown: once it succeeds, the teardown must
+// not lift.
+func TestApplyNetworkRunPhase_MarksNetworkApplied(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeBridgeHost(t, "run-net1", "incusbr0")
+	fakeIncusCases(t, "run-net1", "config: {}\ndevices: {}\n", "RUNNING", "")
+	off := false
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Network.BlockMetadataEndpoint = &off
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: t.TempDir(), containerName: "run-net1", mgr: container.NewManager("run-net1")}
+	var err error
+	captureOutput(t, &os.Stderr, func() { _, err = a.applyNetworkRunPhase(s).Run(context.Background()) })
+	if err != nil {
+		t.Fatalf("apply-network: %v", err)
+	}
+	if !s.networkApplied {
+		t.Error("apply-network succeeded without marking networkApplied")
+	}
+}
+
+// The launch phase's teardown lifts the boot isolation only when apply-network
+// never ran: a launch that failed before apply-network must not leak the
+// chains, while a clean run end has them owned by the network teardown and
+// must not spend nft deletes to remove nothing.
+func TestLaunchContainerRunPhase_TeardownLiftsOnlyBeforeApplyNetwork(t *testing.T) {
+	for _, networkApplied := range []bool{false, true} {
+		name := "launch failed before apply-network"
+		if networkApplied {
+			name = "clean run end"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			sudoLog := fakeBridgeHost(t, "run-lift1", "incusbr0")
+			fakeIncusCases(t, "run-lift1", "config: {}\ndevices: {}\n", "", "")
+			orig := startWithAddressRetry
+			startWithAddressRetry = func(_ context.Context, name string, start func(string) error, _ func(string)) error {
+				return start(name)
+			}
+			t.Cleanup(func() { startWithAddressRetry = orig })
+			cfg := config.GetDefaultConfig()
+			cfg.Network.Mode = config.NetworkModeOpen
+			cfg.Security.DisableProtection = true
+			cfg.Limits = config.LimitsConfig{}
+			a := &App{cfg: cfg}
+			s := &runState{absWorkspace: t.TempDir(), containerName: "run-lift1", img: "coi-default", slot: 1, networkApplied: networkApplied}
+			var td session.Teardown
+			var err error
+			captureOutput(t, &os.Stderr, func() { td, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+			if err != nil {
+				t.Fatalf("launch: %v", err)
+			}
+			captureOutput(t, &os.Stderr, func() { td() })
+			b, _ := os.ReadFile(sudoLog)
+			lifted := strings.Contains(string(b), "nft delete chain netdev coi coi-boot-run-lift1")
+			if lifted == networkApplied {
+				t.Errorf("boot isolation lifted = %v, want %v; sudo calls:\n%s", lifted, !networkApplied, b)
+			}
+		})
+	}
+}
+
 // The run path's wait failure leaves the cleanup to the launch phase's
 // teardown: the wait phase only returns the error — the container is still
 // running and must keep its isolation — and endRunContainer lifts the boot
@@ -522,7 +605,7 @@ func TestConfigureContainerRunPhase_WaitFailureEndsInTeardown(t *testing.T) {
 			if strings.Contains(string(b), "nft delete chain") {
 				t.Errorf("the wait phase lifted the isolation of a running container; sudo calls:\n%s", b)
 			}
-			captureOutput(t, &os.Stderr, func() { a.endRunContainer(s.mgr, s.containerName) })
+			captureOutput(t, &os.Stderr, func() { a.endRunContainer(s.mgr, s.containerName, true) })
 			b, _ = os.ReadFile(sudoLog)
 			log := string(b)
 			for _, want := range []string{
