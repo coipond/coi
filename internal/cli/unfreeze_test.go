@@ -84,14 +84,14 @@ func writeUnfreezeState(t *testing.T, name string, net config.NetworkConfig) {
 // modes the checks asked for, so a test can pin which policy was requested.
 func stubPolicyIntact(t *testing.T, intact, known bool) *[]config.NetworkMode {
 	t.Helper()
-	asked := new([]config.NetworkMode)
+	var asked []config.NetworkMode
 	prev := policyIntact
 	policyIntact = func(_ string, mode config.NetworkMode) (bool, bool) {
-		*asked = append(*asked, mode)
+		asked = append(asked, mode)
 		return intact, known
 	}
 	t.Cleanup(func() { policyIntact = prev })
-	return asked
+	return &asked
 }
 
 // stubNftUsable pins whether nft can enforce a policy.

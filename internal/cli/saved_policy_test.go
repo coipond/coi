@@ -203,7 +203,7 @@ func TestUnfreezeContainer_NoSavedFileResumesOnlyWithCompletePolicy(t *testing.T
 		{name: "complete policy resumes", intact: true},
 		{
 			name: "incomplete policy refuses with the way out", intact: false,
-			wantErrs: []string{"coi container stop --force", "coi container start", "coi kill"},
+			wantErrs: []string{"coi container stop --force", "coi container start", "coi persist", "coi kill"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,8 +231,6 @@ func TestUnfreezeContainer_NoSavedFileResumesOnlyWithCompletePolicy(t *testing.T
 					t.Errorf("err = %v, want %q", err, want)
 				}
 			}
-			// The stop must come first: starting a frozen container resumes
-			// its frozen processes before any rule is in place.
 			if err != nil && strings.Index(err.Error(), "coi container stop --force") > strings.Index(err.Error(), "coi container start") {
 				t.Errorf("the remedy must stop the frozen container before starting it: %v", err)
 			}

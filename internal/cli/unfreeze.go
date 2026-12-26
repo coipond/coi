@@ -146,7 +146,7 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 // first: `coi container start` resumes a frozen container before any rule is
 // in place, so the frozen processes must be gone before it runs.
 func unfreezeNoPolicyRemedy(name string) string {
-	return fmt.Sprintf("run 'coi container stop --force %s' and then 'coi container start %s' to start it with your configured policy, or 'coi kill %s' to remove it", name, name, name)
+	return fmt.Sprintf("run 'coi container stop --force %s' and then 'coi container start %s' to start it with your configured policy (Incus deletes an ephemeral container when it stops: run 'coi persist %s' before the stop to keep it), or 'coi kill %s' to remove it", name, name, name, name)
 }
 
 // unfreezeAllFrozen resumes every frozen coi container. A container that

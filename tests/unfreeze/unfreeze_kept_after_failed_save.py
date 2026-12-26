@@ -96,7 +96,7 @@ def test_unfreeze_kept_after_failed_save(coi_binary, cleanup_containers, workspa
         # container never ends, so the wait is for the keep report, not EOF.
         os.kill(child.pid, signal.SIGTERM)
         try:
-            child.expect(r"Container kept \(frozen\)", timeout=90)
+            child.expect(r"Container kept \(frozen\) - session data could NOT be saved", timeout=90)
         except TIMEOUT:
             pytest.fail("coi shell did not report the kept frozen container after SIGTERM")
         output = child_output(child)
