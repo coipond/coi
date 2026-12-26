@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,12 +80,18 @@ func writeUnfreezeState(t *testing.T, name string, net config.NetworkConfig) {
 	t.Cleanup(func() { containerStartedAt = prevStarted })
 }
 
-// stubPolicyIntact pins the answer of the intact-policy check.
-func stubPolicyIntact(t *testing.T, intact, known bool) {
+// stubPolicyIntact pins the answer of the intact-policy check and returns the
+// modes the checks asked for, so a test can pin which policy was requested.
+func stubPolicyIntact(t *testing.T, intact, known bool) *[]config.NetworkMode {
 	t.Helper()
+	asked := new([]config.NetworkMode)
 	prev := policyIntact
-	policyIntact = func(string, config.NetworkMode) (bool, bool) { return intact, known }
+	policyIntact = func(_ string, mode config.NetworkMode) (bool, bool) {
+		*asked = append(*asked, mode)
+		return intact, known
+	}
 	t.Cleanup(func() { policyIntact = prev })
+	return asked
 }
 
 // stubNftUsable pins whether nft can enforce a policy.
@@ -167,10 +174,13 @@ func TestUnfreezeContainer_IntactPolicyIsLeftAlone(t *testing.T) {
 	setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
 	logPath := fakeIncusCases(t, name, nicBareConfig, "FROZEN", "")
 	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
-	stubPolicyIntact(t, true, true)
+	asked := stubPolicyIntact(t, true, true)
 
 	if err := executeArgs(t, "unfreeze", name); err != nil {
 		t.Fatalf("err = %v, want success", err)
+	}
+	if want := []config.NetworkMode{config.NetworkModeRestricted}; !slices.Equal(*asked, want) {
+		t.Errorf("intact check asked for %v, want the saved %v", *asked, want)
 	}
 	b, _ := os.ReadFile(logPath)
 	log := string(b)
@@ -190,7 +200,7 @@ func TestUnfreezeContainer_RebuildsTheSessionPolicy(t *testing.T) {
 	setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
 	fakeIncusCases(t, name, nicBareConfig, "FROZEN", "")
 	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeAllowlist})
-	stubPolicyIntact(t, false, true)
+	asked := stubPolicyIntact(t, false, true)
 	stubNftUsable(t, true)
 
 	var preMode, applyMode config.NetworkMode
@@ -207,6 +217,9 @@ func TestUnfreezeContainer_RebuildsTheSessionPolicy(t *testing.T) {
 
 	if err := executeArgs(t, "unfreeze", name); err != nil {
 		t.Fatalf("err = %v, want success", err)
+	}
+	if want := []config.NetworkMode{config.NetworkModeAllowlist}; !slices.Equal(*asked, want) {
+		t.Errorf("intact check asked for %v, want the saved %v", *asked, want)
 	}
 	if preMode != config.NetworkModeAllowlist {
 		t.Errorf("pre-start rebuild used mode %q, want the saved %q", preMode, config.NetworkModeAllowlist)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,8 +136,15 @@ func TestContainerStart_PolicySaveFailureWarnsAndStarts(t *testing.T) {
 	}
 	logPath := fakeIncusCases(t, name, nicBareConfig, "STOPPED", "")
 
-	if err := executeArgs(t, "container", "start", name); err != nil {
-		t.Fatalf("err = %v, want the start to succeed with a warning", err)
+	var startErr error
+	warnings := captureOutput(t, &os.Stderr, func() {
+		startErr = executeArgs(t, "container", "start", name)
+	})
+	if startErr != nil {
+		t.Fatalf("err = %v, want the start to succeed with a warning", startErr)
+	}
+	if !strings.Contains(warnings, "could not save the container's network policy") {
+		t.Errorf("want a warning naming the failed policy save; stderr:\n%s", warnings)
 	}
 	b, _ := os.ReadFile(logPath)
 	if strings.Contains(string(b), "stop "+name) {
@@ -188,25 +196,28 @@ func TestMonitoredSessionConfig_PolicyOnlyKeepsCallerMonitoring(t *testing.T) {
 func TestUnfreezeContainer_NoSavedFileResumesOnlyWithCompletePolicy(t *testing.T) {
 	const name = "coi-abc12345-1"
 	for _, tc := range []struct {
-		name    string
-		intact  bool
-		wantErr string
+		name     string
+		intact   bool
+		wantErrs []string
 	}{
 		{name: "complete policy resumes", intact: true},
 		{
 			name: "incomplete policy refuses with the way out", intact: false,
-			wantErr: "coi container start",
+			wantErrs: []string{"coi container stop --force", "coi container start", "coi kill"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
 			logPath := fakeIncusCases(t, name, nicBareConfig, "FROZEN", "")
-			stubPolicyIntact(t, tc.intact, true)
+			asked := stubPolicyIntact(t, tc.intact, true)
 
 			err := executeArgs(t, "unfreeze", name)
+			if want := []config.NetworkMode{config.NetworkModeRestricted}; !slices.Equal(*asked, want) {
+				t.Errorf("intact check asked for %v, want %v with no saved policy", *asked, want)
+			}
 			b, _ := os.ReadFile(logPath)
 			log := string(b)
-			if tc.wantErr == "" {
+			if len(tc.wantErrs) == 0 {
 				if err != nil {
 					t.Fatalf("err = %v, want success", err)
 				}
@@ -215,8 +226,15 @@ func TestUnfreezeContainer_NoSavedFileResumesOnlyWithCompletePolicy(t *testing.T
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			for _, want := range tc.wantErrs {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want %q", err, want)
+				}
+			}
+			// The stop must come first: starting a frozen container resumes
+			// its frozen processes before any rule is in place.
+			if err != nil && strings.Index(err.Error(), "coi container stop --force") > strings.Index(err.Error(), "coi container start") {
+				t.Errorf("the remedy must stop the frozen container before starting it: %v", err)
 			}
 			if callIndex(log, "start "+name) >= 0 {
 				t.Errorf("want the container never started; calls:\n%s", log)
