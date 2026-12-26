@@ -86,6 +86,57 @@ func TestCleanup_RemovesStoppedEphemeralContainer(t *testing.T) {
 	}
 }
 
+// A mark that cannot be read could say persistent: the stopped ephemeral
+// container is kept with a warning naming it, while the session save still
+// runs and nothing is deleted.
+func TestCleanup_KeepsContainerWhenMarkUnreadable(t *testing.T) {
+	name := "coi-mark-unreadable-1"
+	logPath := fakeLimitsIncusCases(t, name, "", "STOPPED",
+		`  *"config get "*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
+`)
+	dir := filepath.Dir(logPath)
+	for path, content := range map[string]string{
+		filepath.Join(dir, "home", ".codex", "config.toml"): "x",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessionsDir := t.TempDir()
+	fake := &fakeNetworkManager{}
+	var lines []string
+	if err := Cleanup(CleanupOptions{
+		ContainerName:  name,
+		SessionID:      "s1",
+		Persistent:     false,
+		SaveSession:    true,
+		SessionsDir:    sessionsDir,
+		Tool:           tool.NewCodex(),
+		NetworkManager: fake,
+		Logger:         func(msg string) { lines = append(lines, msg) },
+	}); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "delete ") {
+		t.Errorf("container deleted on an unreadable mark; calls:\n%s", b)
+	}
+	if fake.teardownCalls != 0 {
+		t.Errorf("network torn down %d times for a kept container", fake.teardownCalls)
+	}
+	logs := strings.Join(lines, "\n")
+	if !strings.Contains(logs, "cannot read the persistent mark of container "+name) ||
+		!strings.Contains(logs, "keeping the container") {
+		t.Errorf("want a warning naming the container; log:\n%s", logs)
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "s1", "metadata.json")); err != nil {
+		t.Errorf("session save was skipped: %v", err)
+	}
+}
+
 // A persistent container kept running is stopped with coi container stop,
 // not coi shutdown or coi kill: both delete it.
 func TestCleanup_KeptRunningPersistentNamesContainerStop(t *testing.T) {

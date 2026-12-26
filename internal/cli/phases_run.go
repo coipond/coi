@@ -84,19 +84,30 @@ type runState struct {
 // does not set [container] persistent (see inheritPersistedContainer).
 func (a *App) chooseRunSlot(workspace string) (int, error) {
 	if a.slot != 0 {
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), a.slot))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), a.slot)); err != nil {
+			return 0, err
+		}
 		return a.slot, nil
 	}
 	return a.autoAllocateSlot(workspace, "Reusing persistent container on slot %d\n")
 }
 
 // endRunContainer deletes the run's container, or stops it when the run is
-// persistent or `coi persist` marked it since launch.
+// persistent or `coi persist` marked it since launch. A mark that cannot be
+// read keeps the container: deleting on an unreadable mark could destroy a
+// kept one.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
-	if !a.persistent && !container.IsPersistent(context.Background(), containerName) {
-		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		_ = mgr.Delete(true)
-		return
+	if !a.persistent {
+		persistent, err := container.IsPersistent(context.Background(), containerName)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: %v; the container was not deleted\n", err)
+			return
+		}
+		if !persistent {
+			fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
+			_ = mgr.Delete(true)
+			return
+		}
 	}
 	if running, _ := mgr.Running(); running {
 		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)

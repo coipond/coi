@@ -14,7 +14,10 @@ import (
 // a named session it FORKS the identity into a container with none of the
 // session's state. The message distinguishes a merely-existing (stopped)
 // container from an actively running one so the suggested remedy is real.
-func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int) {
+// persistent is the raw [container] persistent config value: with an explicit
+// false, --slot N deletes a stopped container instead of reusing it, so the
+// remedy for one must not name the slot.
+func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, persistent *bool) {
 	if sessionName == "" {
 		return
 	}
@@ -29,6 +32,9 @@ func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int) 
 	for slot, name := range others {
 		state := "a stopped"
 		remedy := fmt.Sprintf("reuse it with --slot %d or --resume", slot)
+		if persistent != nil && !*persistent {
+			remedy = "reuse it with --resume"
+		}
 		if running, err := container.ContainerRunning(name); err == nil && running {
 			state = "a RUNNING"
 			remedy = fmt.Sprintf("attach to it (coi attach --slot %d) or stop it first", slot)

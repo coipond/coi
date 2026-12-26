@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -89,8 +90,9 @@ func TestIsPersistent(t *testing.T) {
 		t.Run("key="+tt.answer, func(t *testing.T) {
 			invalidateConfigCache()
 			logPath := fakeIncusScript(t, `case "$*" in *"config get "*) echo `+tt.answer+` ;; esac`)
-			if got := IsPersistent(context.Background(), "c1"); got != tt.want {
-				t.Errorf("IsPersistent() = %v, want %v", got, tt.want)
+			got, err := IsPersistent(context.Background(), "c1")
+			if err != nil || got != tt.want {
+				t.Errorf("IsPersistent() = %v, %v, want %v, nil", got, err, tt.want)
 			}
 			if calls := incusCalls(t, logPath); len(calls) != 1 || calls[0] != "config get c1 user.coi.persistent" {
 				t.Errorf("calls = %q, want one uncached config get", calls)
@@ -98,11 +100,33 @@ func TestIsPersistent(t *testing.T) {
 		})
 	}
 
+	t.Run("container gone", func(t *testing.T) {
+		invalidateConfigCache()
+		fakeIncusScript(t, `echo "Error: Not found: Instance not found" >&2; exit 1`)
+		got, err := IsPersistent(context.Background(), "c1")
+		if err != nil || got {
+			t.Errorf("IsPersistent() = %v, %v; want false, nil for a missing container", got, err)
+		}
+	})
+
 	t.Run("incus error", func(t *testing.T) {
 		invalidateConfigCache()
 		fakeIncusScript(t, `echo "Error: boom" >&2; exit 1`)
-		if IsPersistent(context.Background(), "c1") {
-			t.Error("failed lookup: want false")
+		got, err := IsPersistent(context.Background(), "c1")
+		if got || err == nil {
+			t.Fatalf("IsPersistent() = %v, %v; want an error", got, err)
+		}
+		if !strings.Contains(err.Error(), "c1") {
+			t.Errorf("error %v does not name the container", err)
+		}
+	})
+
+	t.Run("daemon down", func(t *testing.T) {
+		invalidateConfigCache()
+		fakeIncusScript(t, `echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1`)
+		got, err := IsPersistent(context.Background(), "c1")
+		if got || !errors.Is(err, ErrIncusUnavailable) {
+			t.Fatalf("IsPersistent() = %v, %v; want false, an ErrIncusUnavailable error", got, err)
 		}
 	})
 }
@@ -116,8 +140,8 @@ func TestIsPersistent_Uncached(t *testing.T) {
 	if v, err := ConfigGet(context.Background(), "c1", "user.coi.persistent"); err != nil || v != "false" {
 		t.Fatalf("warm ConfigGet = %q, %v; want false", v, err)
 	}
-	if !IsPersistent(context.Background(), "c1") {
-		t.Error("IsPersistent() = false, want the live true, not the cached false")
+	if v, err := IsPersistent(context.Background(), "c1"); err != nil || !v {
+		t.Errorf("IsPersistent() = %v, %v; want the live true, not the cached false", v, err)
 	}
 	want := []string{"config show c1", "config get c1 user.coi.persistent"}
 	if calls := incusCalls(t, logPath); !reflect.DeepEqual(calls, want) {
