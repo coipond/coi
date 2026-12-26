@@ -246,8 +246,8 @@ type stackLevel struct {
 	writesSplit bool
 }
 
-// minParityImages is the fewest images LVM gives a raid4/5/6 volume; a two-way
-// mirror has two.
+// minParityImages is the fewest images LVM normally gives a raid4/5/6 volume;
+// a two-way mirror has two.
 const minParityImages = 3
 
 // writesSplitBelow reports whether a write charged on the device in dir is not

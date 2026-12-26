@@ -900,22 +900,12 @@ func TestIODeviceStackLimit(t *testing.T) {
 }
 
 func TestIODeviceLoop(t *testing.T) {
-	image := filepath.Join(t.TempDir(), "pool.img")
-	if err := os.WriteFile(image, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var st unix.Stat_t
-	if err := unix.Stat(image, &st); err != nil {
-		t.Fatal(err)
-	}
-	// Fake devices around the real device holding image, so none collides.
-	major := unix.Major(st.Dev)
-	imageDisk, otherDisk := st.Dev, unix.Mkdev(major+1, 0)
-	loop, goneLoop := unix.Mkdev(major+2, 0), unix.Mkdev(major+2, 1)
+	f := newLoopFixture(t)
+	otherDisk, goneLoop := f.dev(1), f.dev(2)
 	fakeSysDevBlock(t, map[string]fakeBlockDev{
-		deviceName(imageDisk): {},
+		deviceName(f.pool):    {},
 		deviceName(otherDisk): {},
-		deviceName(loop):      {backingFile: image},
+		deviceName(f.loop):    {backingFile: f.image},
 		deviceName(goneLoop):  {backingFile: filepath.Join(t.TempDir(), "missing.img")},
 	})
 	tests := []struct {
@@ -923,8 +913,8 @@ func TestIODeviceLoop(t *testing.T) {
 		workspace, fs uint64
 		want          string
 	}{
-		{"loop rootfs on the workspace disk", imageDisk, loop, ""},
-		{"loop rootfs on another disk", otherDisk, loop, deviceName(otherDisk)},
+		{"loop rootfs on the workspace disk", f.pool, f.loop, ""},
+		{"loop rootfs on another disk", otherDisk, f.loop, deviceName(otherDisk)},
 		{"loop backing file gone", otherDisk, goneLoop, ""},
 	}
 	for _, tt := range tests {
