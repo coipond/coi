@@ -15,8 +15,9 @@ import (
 // session's state. The message distinguishes a merely-existing (stopped)
 // container from an actively running one so the suggested remedy is real.
 // persistent is the raw [container] persistent config value: with an explicit
-// false, --slot N deletes a stopped container instead of reusing it, so the
-// remedy for one must not name the slot.
+// false, neither --slot N nor --resume reuses a stopped container — the
+// launch deletes it as a leftover (after saving the session) — so the remedy
+// for one must not name the slot and must not offer --resume as reuse.
 func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, persistent *bool) {
 	if sessionName == "" {
 		return
@@ -33,7 +34,7 @@ func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, 
 		state := "a stopped"
 		remedy := fmt.Sprintf("reuse it with --slot %d or --resume", slot)
 		if persistent != nil && !*persistent {
-			remedy = "reuse it with --resume"
+			remedy = fmt.Sprintf("restart it with 'coi shell --container %s' or remove [container] persistent = false", name)
 		}
 		if running, err := container.ContainerRunning(name); err == nil && running {
 			state = "a RUNNING"

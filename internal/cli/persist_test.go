@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,15 +130,17 @@ func TestInheritPersistedContainer(t *testing.T) {
 // fakeSlotIncus puts an `incus` on PATH whose `incus list` prints rows
 // ("name,STATUS,user.coi.persistent" lines) and whose `config get` of a
 // container answers its third column. The column ERR fails the read as an
-// unreachable daemon does.
-func fakeSlotIncus(t *testing.T, rows string) {
+// unreachable daemon does. Every call is logged, so a test can assert what
+// the launch did NOT do.
+func fakeSlotIncus(t *testing.T, rows string) (logPath string) {
 	t.Helper()
 	dir := t.TempDir()
 	rowsPath := filepath.Join(dir, "rows")
+	logPath = filepath.Join(dir, "calls")
 	if err := os.WriteFile(rowsPath, []byte(rows), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\ncase \"$*\" in\n" +
+	script := "#!/bin/sh\necho \"$*\" >> " + logPath + "\ncase \"$*\" in\n" +
 		"  *\" list \"*\"--columns=n\") cut -d, -f1 " + rowsPath + " ;;\n" +
 		"  *\" list \"*) cat " + rowsPath + " ;;\n" +
 		"  *\" config get \"*) v=$(grep \"^$5,\" " + rowsPath + " | cut -d, -f3); if [ \"$v\" = ERR ]; then echo \"Error: The incus daemon doesn't appear to be started (socket path: /x)\" >&2; exit 1; fi; echo \"$v\" ;;\nesac\nexit 0\n"
@@ -145,6 +148,7 @@ func fakeSlotIncus(t *testing.T, rows string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
 }
 
 // Each slot source of `coi shell` and `coi run` inherits a stopped container
@@ -181,7 +185,7 @@ func TestChooseSlot_InheritsMarkedContainer(t *testing.T) {
 		{name: "run --slot, unreadable mark", run: true, slot: 1, rows: slot1 + ",STOPPED,ERR\n", wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeSlotIncus(t, tt.rows)
+			logPath := fakeSlotIncus(t, tt.rows)
 			a := &App{cfg: &config.Config{}, slot: tt.slot}
 			a.cfg.Container.Persistent = tt.cfg
 			var got int
@@ -198,6 +202,10 @@ func TestChooseSlot_InheritsMarkedContainer(t *testing.T) {
 				if got := ExitCodeFor(err); got != ExitIncusUnavailable {
 					t.Errorf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
 				}
+				b, _ := os.ReadFile(logPath)
+				if strings.Contains(string(b), "delete") {
+					t.Errorf("the failed slot choice deleted a container; calls:\n%s", b)
+				}
 				return
 			}
 			if err != nil {
@@ -213,37 +221,63 @@ func TestChooseSlot_InheritsMarkedContainer(t *testing.T) {
 // endRunManager records how the run teardown ends the container.
 type endRunManager struct {
 	container.ContainerManager
-	deleted, stopped bool
+	deleted, stopped, stopFails bool
 }
 
-func (m *endRunManager) Delete(bool) error      { m.deleted = true; return nil }
-func (m *endRunManager) Stop(bool) error        { m.stopped = true; return nil }
+func (m *endRunManager) Delete(bool) error { m.deleted = true; return nil }
+func (m *endRunManager) Stop(bool) error {
+	if m.stopFails {
+		return errors.New("incus: daemon unreachable")
+	}
+	m.stopped = true
+	return nil
+}
 func (m *endRunManager) Running() (bool, error) { return true, nil }
 
-// The run teardown keeps a container `coi persist` marked during the run,
-// and keeps one whose mark cannot be read: deleting on an unreadable mark
-// could destroy a kept container.
+// The run teardown keeps a container `coi persist` marked during the run.
+// One whose mark cannot be read is stopped, not deleted: deleting on an
+// unreadable mark could destroy a kept container, and leaving it running
+// would leave it without the run's firewall rules.
 func TestEndRunContainer(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		persistent  bool
 		key         string
+		stopFails   bool
 		wantDelete  bool
 		wantStopped bool
+		wantWarn    string
+		deny        string
 	}{
 		{name: "ephemeral run", key: "false", wantDelete: true},
 		{name: "persisted during the run", key: "true", wantStopped: true},
 		{name: "persistent run", persistent: true, key: "true", wantStopped: true},
-		{name: "mark unreadable", key: "ERR"},
+		{
+			name: "mark unreadable", key: "ERR", wantStopped: true,
+			wantWarn: "the container was stopped, not deleted",
+		},
+		{
+			name: "mark unreadable, stop fails", key: "ERR", stopFails: true,
+			wantWarn: "the container was not deleted and could not be stopped (incus: daemon unreachable); stop it with 'coi container stop coi-run-1'",
+			deny:     "was stopped, not deleted",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeSlotIncus(t, "coi-run-1,RUNNING,"+tt.key+"\n")
-			mgr := &endRunManager{}
+			mgr := &endRunManager{stopFails: tt.stopFails}
 			a := &App{cfg: &config.Config{}, persistent: tt.persistent}
-			a.endRunContainer(mgr, "coi-run-1")
+			out := captureOutput(t, &os.Stderr, func() {
+				a.endRunContainer(mgr, "coi-run-1")
+			})
 			if mgr.deleted != tt.wantDelete || mgr.stopped != tt.wantStopped {
 				t.Errorf("deleted %v, stopped %v; want deleted %v, stopped %v",
 					mgr.deleted, mgr.stopped, tt.wantDelete, tt.wantStopped)
+			}
+			if tt.wantWarn != "" && !strings.Contains(out, tt.wantWarn) {
+				t.Errorf("warning %q missing; stderr:\n%s", tt.wantWarn, out)
+			}
+			if tt.deny != "" && strings.Contains(out, tt.deny) {
+				t.Errorf("stderr claims %q; stderr:\n%s", tt.deny, out)
 			}
 		})
 	}

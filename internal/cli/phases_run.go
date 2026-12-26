@@ -94,13 +94,20 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 
 // endRunContainer deletes the run's container, or stops it when the run is
 // persistent or `coi persist` marked it since launch. A mark that cannot be
-// read keeps the container: deleting on an unreadable mark could destroy a
-// kept one.
+// read stops the container instead of deleting it: deleting could destroy a
+// kept one, and leaving it running would leave it without the run's firewall
+// rules (the network teardown runs first). A container kept by `coi persist`
+// survives the stop — it cleared the ephemeral property — and Incus deletes
+// one that was never persisted.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
 	if !a.persistent {
 		persistent, err := container.IsPersistent(context.Background(), containerName)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: %v; the container was not deleted\n", err)
+			if stopErr := mgr.Stop(false); stopErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container was not deleted and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
+				return
+			}
+			fmt.Fprintf(os.Stderr, "Warning: %v; the container was stopped, not deleted\n", err)
 			return
 		}
 		if !persistent {
