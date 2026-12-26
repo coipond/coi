@@ -231,6 +231,7 @@ func (c *Collector) Collect(ctx context.Context) (MonitorSnapshot, error) {
 	go func() {
 		defer wg.Done()
 		resourceStats, err := CollectResourceStats(ctx, c.containerName)
+		resourceStats.fillIOTotals()
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
