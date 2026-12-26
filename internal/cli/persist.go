@@ -129,7 +129,7 @@ func persistCommand(cmd *cobra.Command, args []string) error {
 				continue
 			}
 		}
-		if _, err := container.ConfigSetIfChanged(context.Background(), name, session.PersistentConfigKey, "true"); err != nil {
+		if err := container.SetPersistent(context.Background(), name, true); err != nil {
 			fmt.Fprintf(os.Stderr, "  Warning: Failed to set persistence metadata: %v\n", err)
 			continue
 		}

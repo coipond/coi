@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -77,10 +78,10 @@ func ContainerName(workspacePath, sessionName string, slot int) string {
 // every container on the host and dominated launch latency. The name filter
 // (slotListFilter) makes Incus return only this identity's instances; callers
 // still match each name with slotNameRegexp, which stays the authority. Each
-// entry's KeyValue is its PersistentConfigKey. A variable so tests can stub
+// entry's KeyValue is its persistence key. A variable so tests can stub
 // Incus.
 var listSlotInstances = func(workspacePath, sessionName string) ([]container.ContainerStatus, error) {
-	return container.ListContainerStatusesKey(slotListFilter(workspacePath, sessionName), PersistentConfigKey)
+	return container.ListContainerPersistence(context.Background(), slotListFilter(workspacePath, sessionName))
 }
 
 // slotPrefix is the name prefix of the identity's slot containers:

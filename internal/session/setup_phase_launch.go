@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/coipond/coi/internal/container"
 )
@@ -12,28 +11,6 @@ import (
 // WorkspaceConfigKey records the host workspace on the container, so `coi top`
 // maps a running container to its workspace without reading saved sessions.
 const WorkspaceConfigKey = "user.coi.workspace"
-
-// PersistentConfigKey records whether the session keeps the container
-// ("true"/"false"), so `coi list` shows the mode without reading saved
-// sessions.
-const PersistentConfigKey = "user.coi.persistent"
-
-// DeleteProtectionConfigKey marks a container protected from deletion by
-// coi's [container] delete_protection ("true"), alongside Incus' own
-// security.protection.delete. The coi marker tells protected containers set
-// by coi from ones protected by hand, and `coi list` shows it.
-const DeleteProtectionConfigKey = "user.coi.delete_protection"
-
-// SetDeleteProtection turns delete protection on for a container: Incus' own
-// key plus the coi marker, as one unit. The coi marker alone protects
-// nothing — only the Incus key makes Incus refuse the delete.
-func SetDeleteProtection(ctx context.Context, containerName string) error {
-	if _, err := container.ConfigSetIfChanged(ctx, containerName, container.IncusDeleteProtectionConfigKey, "true"); err != nil {
-		return err
-	}
-	_, err := container.ConfigSetIfChanged(ctx, containerName, DeleteProtectionConfigKey, "true")
-	return err
-}
 
 // DeleteProtectionNote is the reuse-reconcile note: the container already
 // carries delete protection that the current config cannot remove (reconcile
@@ -72,14 +49,14 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 		}
 	}
 	if st.skipLaunch {
-		if _, err := container.ConfigSetIfChanged(context.Background(), st.result.ContainerName, PersistentConfigKey, strconv.FormatBool(st.opts.Persistent)); err != nil {
+		if err := container.SetPersistent(context.Background(), st.result.ContainerName, st.opts.Persistent); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to set persistence metadata: %v", err))
 		}
 		// Reconcile only turns protection ON: a config edit back to false must
 		// never silently unprotect an existing container, so the note names the
 		// override command instead of clearing the keys.
 		if st.opts.DeleteProtection {
-			if err := SetDeleteProtection(context.Background(), st.result.ContainerName); err != nil {
+			if err := container.SetDeleteProtection(context.Background(), st.result.ContainerName, true); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: Failed to set delete protection: %v", err))
 			}
 		} else if container.DeleteProtectedLocal(context.Background(), st.result.ContainerName) {

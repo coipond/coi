@@ -604,7 +604,7 @@ func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err erro
 // `coi persist` or a persistent launch), so the launch restarts the container
 // instead of deleting it as a leftover.
 func (a *App) inheritPersistedContainer(containerName string) {
-	if a.persistent || a.cfg.Container.Persistent != nil || !session.ContainerMarkedPersistent(containerName) {
+	if a.persistent || a.cfg.Container.Persistent != nil || !container.IsPersistent(context.Background(), containerName) {
 		return
 	}
 	a.persistent = true

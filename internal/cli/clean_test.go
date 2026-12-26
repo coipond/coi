@@ -306,6 +306,9 @@ func TestCleanCommand_SessionsKeepPersistentMark(t *testing.T) {
 			if n := strings.Count(string(calls), "config set"); n != 1 {
 				t.Errorf("%d config set calls, want 1 for coi-legacy-1:\n%s", n, calls)
 			}
+			if strings.Contains(string(calls), "config show coi-legacy-1") {
+				t.Errorf("marking the legacy container must be one write, no config read:\n%s", calls)
+			}
 		})
 	}
 }

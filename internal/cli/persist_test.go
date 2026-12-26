@@ -21,8 +21,8 @@ func TestPersistCommand_SetsPersistentKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(b), "config set coi-aaaaaaaa-1 "+session.PersistentConfigKey+"=true") {
-		t.Errorf("want %s=true set on the container; calls:\n%s", session.PersistentConfigKey, b)
+	if !strings.Contains(string(b), "config set coi-aaaaaaaa-1 user.coi.persistent=true") {
+		t.Errorf("want user.coi.persistent=true set on the container; calls:\n%s", b)
 	}
 	if !strings.Contains(string(b), "config set coi-aaaaaaaa-1 ephemeral=false --property") {
 		t.Errorf("want the Incus ephemeral property cleared; calls:\n%s", b)
@@ -65,8 +65,8 @@ func TestPersistCommand_FindsOtherToolMetadata(t *testing.T) {
 		t.Errorf("codex metadata persistent = %v (err %v); want true", md.Persistent, err)
 	}
 	b, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(b), "config set coi-bbbbbbbb-1 "+session.PersistentConfigKey+"=true") {
-		t.Errorf("want %s=true set on the container; calls:\n%s", session.PersistentConfigKey, b)
+	if !strings.Contains(string(b), "config set coi-bbbbbbbb-1 user.coi.persistent=true") {
+		t.Errorf("want user.coi.persistent=true set on the container; calls:\n%s", b)
 	}
 }
 
@@ -79,8 +79,8 @@ func TestPersistCommand_NoMetadataSetsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(b), "config set coi-cccccccc-1 "+session.PersistentConfigKey+"=true") {
-		t.Errorf("want %s=true set on the container; calls:\n%s", session.PersistentConfigKey, b)
+	if !strings.Contains(string(b), "config set coi-cccccccc-1 user.coi.persistent=true") {
+		t.Errorf("want user.coi.persistent=true set on the container; calls:\n%s", b)
 	}
 }
 
