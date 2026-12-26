@@ -74,6 +74,9 @@ type runState struct {
 	// After apply-network
 	socketEnv map[string]string
 	tz        string
+	// networkApplied is set once apply-network replaced the boot isolation,
+	// so the launch teardown has nothing left to lift.
+	networkApplied bool
 
 	// After start-monitoring
 	monitorDaemon monitor.MonitorDaemon
@@ -92,16 +95,44 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 }
 
 // endRunContainer deletes the run's container, or stops it when the run is
-// persistent or `coi persist` marked it since launch.
-func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
+// persistent or `coi persist` marked it since launch. With liftIsolation it
+// lifts the boot isolation once the container is gone or positively stopped —
+// by this teardown or by an interrupted address-wait restart before it. A
+// container still up, or whose state cannot be read, keeps its isolation.
+func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
+	down := false
 	if !a.persistent && !session.ContainerMarkedPersistent(containerName) {
 		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		_ = mgr.Delete(true)
+		down = mgr.Delete(true) == nil
+	} else if running, _ := mgr.Running(); running {
+		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
+		down = mgr.Stop(false) == nil
+	}
+	if !liftIsolation {
 		return
 	}
-	if running, _ := mgr.Running(); running {
-		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		_ = mgr.Stop(false)
+	if !down {
+		// Nothing to stop, or the stop or delete failed: the container may
+		// have gone down before it. An interrupted wait restart stops it,
+		// and Incus deletes a stopped ephemeral container.
+		down, _ = mgr.Stopped()
+	}
+	if down {
+		liftRunBootIsolation(containerName)
+	}
+}
+
+// liftRunBootIsolation removes the boot block and the bridge isolation chain
+// after endRunContainer deleted or stopped the container: they are host nft
+// state keyed by name and outlive it. A container the teardown could not
+// stop or delete keeps them — running without isolation is the worse
+// failure. endRunContainer lifts only when apply-network never ran
+// (runState.networkApplied): once apply-network succeeded, its own teardown
+// owns the chains, and lifting here again would cost two nft deletes per
+// clean run to remove nothing.
+func liftRunBootIsolation(containerName string) {
+	if err := network.RemoveBootIsolation(containerName); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to lift the boot isolation for %s: %v\n", containerName, err)
 	}
 }
 
@@ -445,7 +476,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			teardown := func() {
 				logFn := stderrLogFn
 				session.RemoveImmutable(s.containerName, logFn)
-				a.endRunContainer(s.mgr, s.containerName)
+				a.endRunContainer(s.mgr, s.containerName, !s.networkApplied)
 			}
 
 			stopLaunch := timing.Start(timing.CatStep, "launch-or-reuse")
@@ -480,10 +511,8 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// (applyNetworkIsolation's open path, also ApplyOpenMetadataBlock),
 			// so installing one there would strand the container with no
 			// network. Fail closed.
-			if m := a.cfg.Network.Mode; m != "" && !m.IsOpen() {
-				if err := network.ApplyBootIsolation(s.containerName, m); err != nil {
-					return teardown, fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
-				}
+			if err := a.applyRunBootIsolation(s.containerName); err != nil {
+				return teardown, err
 			}
 
 			if err := applyContainerAlias(s.effectiveAlias, s.containerName, s.absWorkspace); err != nil {
@@ -493,6 +522,21 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			return teardown, nil
 		},
 	}
+}
+
+// applyRunBootIsolation blocks the container's egress right after boot until
+// apply-network installs the real rules (see launchContainerRunPhase). Open
+// mode is a no-op: nothing on the run path removes a boot block there, so
+// installing one would strand the container with no network.
+func (a *App) applyRunBootIsolation(containerName string) error {
+	m := a.cfg.Network.Mode
+	if m == "" || m.IsOpen() {
+		return nil
+	}
+	if err := network.ApplyBootIsolation(containerName, m); err != nil {
+		return fmt.Errorf("boot network block failed in %s mode; refusing to run with an unprotected boot window: %w", m, err)
+	}
+	return nil
 }
 
 // configureContainerRunPhase waits for the container to be ready and remaps
@@ -588,11 +632,42 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			if a.cfg.Tool.Name == "claude" {
 				session.SetupClaudeManagedSettings(s.mgr, false, stripAttribution, logFn)
 			}
+			// Credentials are copied before the wait so a slow-but-healthy DHCP
+			// overlaps with them, like the disk/config steps above.
 			copied, err := session.SetupCredentials(s.mgr, homeDir, s.credentialConfig, logFn)
 			if err != nil {
 				return nil, fmt.Errorf("failed to set up credentials: %w", err)
 			}
 			s.copiedCredentials = copied
+			// The container needs its IPv4 address before the steps below: a
+			// lost DHCP exchange is renewed here, and the container restarted
+			// once if that fails. The steps above overlap with a slow DHCP. A
+			// restart keeps what they wrote to disk or to the Incus config, but
+			// clears /tmp and /run, where a credential may live, so the
+			// credentials are copied again after a restart. run refuses a
+			// running container, so this command started it and may restart it.
+			restarted := false
+			if err := ensureContainerAddress(ctx, s.containerName, session.AddressWaitOptions{
+				Network:    &a.cfg.Network,
+				MayRestart: true,
+				Isolate: func() error {
+					restarted = true
+					return a.applyRunBootIsolation(s.containerName)
+				},
+				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
+				Logger:       logFn,
+			}); err != nil {
+				// The launch phase's teardown (endRunContainer) lifts the
+				// boot isolation after it has stopped or deleted the
+				// container; the wait itself must not, so a container that
+				// keeps running keeps its isolation.
+				return nil, err
+			}
+			if restarted {
+				if s.copiedCredentials, err = session.SetupCredentials(s.mgr, homeDir, s.credentialConfig, logFn); err != nil {
+					return nil, fmt.Errorf("failed to set up credentials: %w", err)
+				}
+			}
 
 			// Disk devices (workspace, additional mounts, security + secret masks)
 			// and the UID mapping were applied by the launch phase's pre-start
@@ -640,6 +715,7 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 			if err != nil {
 				return nil, err
 			}
+			s.networkApplied = true
 
 			// Timezone ("" = UTC, resetting a reused container) and workspace
 			// mise trust in one exec.

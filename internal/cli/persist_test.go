@@ -207,7 +207,7 @@ func TestEndRunContainer(t *testing.T) {
 			fakeSlotIncus(t, "coi-run-1,RUNNING,"+tt.key+"\n")
 			mgr := &endRunManager{}
 			a := &App{cfg: &config.Config{}, persistent: tt.persistent}
-			a.endRunContainer(mgr, "coi-run-1")
+			a.endRunContainer(mgr, "coi-run-1", true)
 			if mgr.deleted != tt.wantDelete || mgr.stopped == tt.wantDelete {
 				t.Errorf("deleted %v, stopped %v; want deleted %v", mgr.deleted, mgr.stopped, tt.wantDelete)
 			}

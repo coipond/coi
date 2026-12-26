@@ -246,3 +246,22 @@ func TestPhaseReconcileExisting_ProtectedLeftoverRefused(t *testing.T) {
 		t.Errorf("the protected leftover was deleted; incus calls:\n%s", calls)
 	}
 }
+
+// The address wait may restart only a container this launch started: a fresh
+// create must set containerStarted, or the wait would never restart a new
+// container and a lost DHCP exchange would fail the launch instead of being
+// healed by the restart.
+func TestPhaseCreateContainer_FreshStartSetsContainerStarted(t *testing.T) {
+	fakeLimitsIncusCases(t, "pcc-fresh", "config: {}\ndevices: {}\n", "RUNNING", "")
+	st := &setupState{
+		opts:   SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}},
+		result: &SetupResult{ContainerName: "pcc-fresh", Manager: container.NewManager("pcc-fresh")},
+		image:  "img",
+	}
+	if _, err := st.phaseCreateContainer(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !st.containerStarted {
+		t.Error("containerStarted not set after a fresh create and start")
+	}
+}
