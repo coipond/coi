@@ -144,32 +144,36 @@ func (st *setupState) phaseWaitAddress(ctx context.Context) (Teardown, error) {
 	return nil, nil
 }
 
-// unwindAddressWait lifts the boot isolation when the wait fails or is
-// interrupted: the wait is the first step that can fail after the boot block
-// went on, and launchTeardown only cleans network state once setup-network
-// has installed its manager, so the chains would be left behind. Open mode
-// also loses the container, as stopOpenUnisolated does for a failed
-// setup-network: its boot block is best effort and nothing else lifts it.
-// The restart path may have stopped the container already, so only a running
-// one is stopped here.
+// unwindAddressWait handles a failed or interrupted address wait. Only open
+// mode does anything here: it stops the container the way stopOpenUnisolated
+// does for a failed setup-network — open mode installs no isolation chain,
+// so a container that never got its address must not keep running — and says
+// so in the error, keeping the wait's exit-7 sentinel. A failed stop keeps
+// the boot block and is reported. The other modes leave the container alone:
+// if this launch started it, the launch teardown the pipeline already holds
+// removes or stops it and lifts the boot isolation there; if it was running
+// before this launch, the attach must not touch it and its chains stay on.
+// The restart path may have stopped the container already, so a stop is only
+// tried when Incus does not report it stopped (or cannot tell).
 func (st *setupState) unwindAddressWait(waitErr error) error {
 	cfg := st.opts.Network.Config
-	if cfg == nil {
+	if cfg == nil || !cfg.Mode.IsOpen() {
 		return waitErr
 	}
 	name := st.result.ContainerName
-	if cfg.Mode.IsOpen() {
-		stopped, err := st.result.Manager.Stopped()
-		if err == nil && !stopped {
-			if stopErr := st.result.Manager.Stop(true); stopErr != nil {
-				return fmt.Errorf("%w (and stopping the container failed: %v)", waitErr, stopErr)
-			}
+	stopped, err := st.result.Manager.Stopped()
+	if err != nil || !stopped {
+		if stopErr := st.result.Manager.Stop(true); stopErr != nil {
+			return fmt.Errorf("%w (and stopping the container failed: %v)", waitErr, stopErr)
 		}
 	}
-	if err := network.RemoveBootIsolation(name); err != nil {
-		st.opts.Logger(fmt.Sprintf("Warning: failed to lift the boot isolation for %s: %v", name, err))
+	// Without usable nft no boot block went in.
+	if network.NftUsable(cfg) {
+		if err := network.RemoveBootBlockRule(name); err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: failed to remove boot block rule for %s: %v", name, err))
+		}
 	}
-	return waitErr
+	return fmt.Errorf("container stopped: %w", waitErr)
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.

@@ -745,19 +745,20 @@ func TestPhaseWaitAddress_IsolateRebindsBootBlock(t *testing.T) {
 }
 
 // unwindFakeIncus is the fake for the failed-wait unwind: it logs every incus
-// call and every sudo (nft) call to one file and reports the given Incus
-// status for the container.
-func unwindFakeIncus(t *testing.T, name, status string) string {
+// call and every sudo (nft) call to one file, reports the given Incus status
+// for the container, and runs the extra shell case lines first (they can fail
+// the status query or the stop).
+func unwindFakeIncus(t *testing.T, name, status, cases string) string {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "calls")
 	incus := fmt.Sprintf(`#!/bin/sh
 echo "$*" >> %[1]q
 case "$*" in
-  *"--columns=ns"*) echo '%[2]s,%[3]s' ;;
+%[4]s  *"--columns=ns"*) echo '%[2]s,%[3]s' ;;
 esac
 exit 0
-`, logPath, name, status)
+`, logPath, name, status, cases)
 	sudo := "#!/bin/sh\necho \"sudo $*\" >> " + logPath + "\nexit 0\n"
 	for f, body := range map[string]string{"incus": incus, "sudo": sudo} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte(body), 0o700); err != nil {
@@ -771,54 +772,88 @@ exit 0
 	return logPath
 }
 
-// A failed or interrupted address wait must not leave the boot isolation
-// behind: it is the first step that can fail after the boot block went on,
-// before setup-network installs the manager launchTeardown cleans with.
-// Open mode also stops the container (its boot block is best effort and
-// nothing else lifts it); the other modes leave the container to
-// launchTeardown and only lift the chains.
-func TestPhaseWaitAddress_FailureLiftsBootIsolation(t *testing.T) {
-	on := true
-	openNet := &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}
+// A failed or interrupted wait must not touch a container this launch did
+// not start: an attach to a running container that lost its address leaves
+// it running with its boot isolation on — lifting the chains would expose
+// it. A container this launch started is cleaned by the launch teardown the
+// pipeline holds, not by the wait.
+func TestPhaseWaitAddress_FailureKeepsRunningContainer(t *testing.T) {
 	sentinel := container.SentinelError(container.ErrNoIPv4Address, "no address")
 	for _, tc := range []struct {
-		name     string
-		cfg      *config.NetworkConfig
-		cname    string
-		status   string
-		waitErr  error
-		wantStop bool
+		name    string
+		cfg     *config.NetworkConfig
+		waitErr error
 	}{
-		{"restricted", restrictedNet(), "coi-uw-res", "RUNNING", sentinel, false},
-		{"allowlist", &config.NetworkConfig{Mode: config.NetworkModeAllowlist}, "coi-uw-all", "RUNNING", sentinel, false},
-		{"open", openNet, "coi-uw-opn", "RUNNING", sentinel, true},
-		{"open, restart already stopped it", openNet, "coi-uw-stp", "STOPPED", sentinel, false},
-		{"interrupted", restrictedNet(), "coi-uw-int", "RUNNING", context.Canceled, false},
+		{"restricted", restrictedNet(), sentinel},
+		{"allowlist", &config.NetworkConfig{Mode: config.NetworkModeAllowlist}, sentinel},
+		{"interrupted", restrictedNet(), context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logPath := unwindFakeIncus(t, tc.cname, tc.status)
+			logPath := unwindFakeIncus(t, "coi-keep-1", "RUNNING", "")
 			orig := ensureContainerAddress
 			ensureContainerAddress = func(context.Context, string, AddressWaitOptions) error { return tc.waitErr }
 			t.Cleanup(func() { ensureContainerAddress = orig })
 			st := &setupState{
-				opts:             SetupOptions{Logger: func(string) {}, Network: NetworkOptions{Config: tc.cfg}},
-				result:           &SetupResult{ContainerName: tc.cname, Manager: container.NewManager(tc.cname)},
-				containerStarted: true,
+				opts:   SetupOptions{Logger: func(string) {}, Network: NetworkOptions{Config: tc.cfg}},
+				result: &SetupResult{ContainerName: "coi-keep-1", Manager: container.NewManager("coi-keep-1")},
 			}
 			if _, err := st.phaseWaitAddress(context.Background()); !errors.Is(err, tc.waitErr) {
 				t.Fatalf("err = %v, want %v", err, tc.waitErr)
 			}
 			log := addressLog(t, logPath)
-			for _, want := range []string{
-				"sudo -n nft delete chain netdev coi coi-boot-" + tc.cname,
-				"sudo -n nft delete chain bridge coi coi-iso-" + tc.cname,
-			} {
-				if !strings.Contains(log, want) {
-					t.Errorf("the wait failure left %q behind; calls:\n%s", want, log)
-				}
+			if strings.Contains(log, "nft delete chain") || strings.Contains(log, "stop coi-keep-1") {
+				t.Errorf("the wait failure touched a running container it did not start; calls:\n%s", log)
 			}
-			if stop := strings.Contains(log, "stop "+tc.cname+" --force"); stop != tc.wantStop {
-				t.Errorf("container stopped = %v, want %v; calls:\n%s", stop, tc.wantStop, log)
+		})
+	}
+}
+
+// Open mode installs no isolation chain, so a failed wait stops the
+// container (like stopOpenUnisolated for a failed setup-network) and says
+// so in the error, keeping the exit-7 sentinel. An unknown status still
+// tries the stop; a failed stop keeps the boot block and is reported.
+func TestPhaseWaitAddress_OpenModeStopsTheContainer(t *testing.T) {
+	on := true
+	openNet := &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: &on}
+	sentinel := container.SentinelError(container.ErrNoIPv4Address, "no address")
+	// wantStopTry is whether a stop is attempted; the stop-fails case is
+	// attempted but reported, and keeps the boot block.
+	for _, tc := range []struct {
+		name        string
+		status      string
+		cases       string
+		wantStopTry bool
+		wantBlock   bool
+		wantErr     string
+	}{
+		{"running", "RUNNING", "", true, true, "container stopped"},
+		{"restart already stopped it", "STOPPED", "", false, true, "container stopped"},
+		{"status check fails", "RUNNING", "  *\"--columns=ns\"*) exit 1 ;;\n", true, true, "container stopped"},
+		{"stop fails", "RUNNING", "  *\" stop \"*) exit 1 ;;\n", true, false, "stopping the container failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := unwindFakeIncus(t, "coi-uw-opn", tc.status, tc.cases)
+			orig := ensureContainerAddress
+			ensureContainerAddress = func(context.Context, string, AddressWaitOptions) error { return sentinel }
+			t.Cleanup(func() { ensureContainerAddress = orig })
+			st := &setupState{
+				opts:   SetupOptions{Logger: func(string) {}, Network: NetworkOptions{Config: openNet}},
+				result: &SetupResult{ContainerName: "coi-uw-opn", Manager: container.NewManager("coi-uw-opn")},
+			}
+			_, err := st.phaseWaitAddress(context.Background())
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("err = %v, want the sentinel", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+			log := addressLog(t, logPath)
+			if stop := strings.Contains(log, "stop coi-uw-opn --force"); stop != tc.wantStopTry {
+				t.Errorf("stop attempted = %v, want %v; calls:\n%s", stop, tc.wantStopTry, log)
+			}
+			block := strings.Contains(log, "nft delete chain netdev coi coi-boot-coi-uw-opn")
+			if block != tc.wantBlock {
+				t.Errorf("boot block removed = %v, want %v; calls:\n%s", block, tc.wantBlock, log)
 			}
 		})
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/network"
 )
 
 // recordingPhase returns a phase whose teardown appends name to *ran, after
@@ -151,7 +152,8 @@ func TestRunSetupPipeline_SuccessStoresUndo(t *testing.T) {
 
 // A fresh launch that fails after the host-side immutable flags are set (here
 // the start) clears them and removes the container, with no signal — for a
-// persistent session's fresh container too.
+// persistent session's fresh container too — and lifts the boot isolation
+// with it, so a launch that fails before the address wait leaves no chains.
 func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testing.T) {
 	for _, tc := range []struct {
 		name, container string
@@ -165,6 +167,7 @@ func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testi
 			logPath := fakeLimitsIncusCases(t, tc.container, "config: {}\ndevices: {}\n", "STOPPED",
 				`  *" start "*) echo "Error: start failed" >&2; exit 1 ;;
 `)
+			sudoLog := fakeLiftSudo(t)
 			ws := t.TempDir()
 			t.Cleanup(func() { RemoveImmutable(tc.container, func(string) {}) })
 			vscode := filepath.Join(ws, ".vscode")
@@ -187,6 +190,9 @@ func TestRunSetupPipeline_FailedStartClearsImmutableAndRemovesContainer(t *testi
 			}
 			if got, want := lifecycleCalls(t, logPath), []string{"delete " + tc.container + " --force"}; !reflect.DeepEqual(got, want) {
 				t.Errorf("incus calls = %q, want %q", got, want)
+			}
+			if !bootIsolationLifted(t, sudoLog, tc.container) {
+				t.Errorf("the failed launch left the boot isolation behind; sudo calls:\n%s", readOrEmpty(sudoLog))
 			}
 			if !slices.Contains(logs, "Launch failed, removing the container...") {
 				t.Errorf("no failed-launch line; logs:\n%s", strings.Join(logs, "\n"))
@@ -218,24 +224,62 @@ func lifecycleCalls(t *testing.T, logPath string) []string {
 	return out
 }
 
+// fakeLiftSudo puts a logging `sudo` fake on PATH and enables the sudo paths
+// in the network package, so a teardown's nft deletes are observable in the
+// returned log.
+func fakeLiftSudo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "sudo")
+	script := "#!/bin/sh\necho \"sudo $*\" >> " + logPath + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prev := network.SudoEnabled()
+	network.SetSudoAllowed(true)
+	t.Cleanup(func() { network.SetSudoAllowed(prev) })
+	return logPath
+}
+
+// bootIsolationLifted reports whether the sudo log shows both chains the
+// boot isolation installed being deleted for the container.
+func bootIsolationLifted(t *testing.T, sudoLog, name string) bool {
+	t.Helper()
+	log := readOrEmpty(sudoLog)
+	return strings.Contains(log, "nft delete chain netdev coi coi-boot-"+name) &&
+		strings.Contains(log, "nft delete chain bridge coi coi-iso-"+name)
+}
+
+// readOrEmpty returns the file's content, or "" when it cannot be read.
+func readOrEmpty(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+// The teardown lifts the boot isolation after it deleted or stopped the
+// container — the chains are host state keyed by name and would outlive it —
+// and keeps them when it could not stop or delete the container: running
+// without isolation is the worse failure.
 func TestLaunchTeardown(t *testing.T) {
 	for _, tc := range []struct {
 		name, status                 string
 		created, persistent, protect bool
 		want                         []string
-		wantNetTeardown              bool
+		wantNetTeardown, wantLift    bool
 	}{
-		{"created ephemeral is removed", "RUNNING", true, false, false, []string{"delete lt-1 --force"}, true},
-		{"created persistent is removed", "RUNNING", true, true, false, []string{"delete lt-1 --force"}, true},
-		{"created delete-protected is stopped and kept", "RUNNING", true, true, true, []string{"stop lt-1 --force"}, false},
-		{"restarted persistent is stopped and kept", "RUNNING", false, true, false, []string{"stop lt-1 --force"}, false},
-		{"restarted --container is stopped and kept", "RUNNING", false, false, false, []string{"stop lt-1 --force"}, false},
-		{"stopped persistent is left alone", "STOPPED", false, true, false, nil, false},
-		{"absent container is left alone", "", true, false, false, nil, false},
+		{"created ephemeral is removed", "RUNNING", true, false, false, []string{"delete lt-1 --force"}, true, true},
+		{"created persistent is removed", "RUNNING", true, true, false, []string{"delete lt-1 --force"}, true, true},
+		{"created delete-protected is stopped and kept", "RUNNING", true, true, true, []string{"stop lt-1 --force"}, false, true},
+		{"restarted persistent is stopped and kept", "RUNNING", false, true, false, []string{"stop lt-1 --force"}, false, true},
+		{"restarted --container is stopped and kept", "RUNNING", false, false, false, []string{"stop lt-1 --force"}, false, true},
+		{"stopped persistent is left alone", "STOPPED", false, true, false, nil, false, false},
+		{"absent container is left alone", "", true, false, false, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			logPath := fakeLimitsIncusStatus(t, "lt-1", "config: {}\ndevices: {}\n", tc.status)
+			sudoLog := fakeLiftSudo(t)
 			net := &fakeNetworkManager{}
 			st := &setupState{
 				opts:   SetupOptions{Persistent: tc.persistent, DeleteProtection: tc.protect, Logger: func(string) {}},
@@ -248,7 +292,32 @@ func TestLaunchTeardown(t *testing.T) {
 			if got := net.teardownCalls == 1; got != tc.wantNetTeardown {
 				t.Errorf("network teardown calls = %d, want it %v", net.teardownCalls, tc.wantNetTeardown)
 			}
+			if lifted := bootIsolationLifted(t, sudoLog, "lt-1"); lifted != tc.wantLift {
+				t.Errorf("boot isolation lifted = %v, want %v; sudo calls:\n%s", lifted, tc.wantLift, readOrEmpty(sudoLog))
+			}
 		})
+	}
+}
+
+// A container the teardown could not stop keeps its boot isolation: it may
+// still be running, and running unisolated is the worse failure.
+func TestLaunchTeardown_StopFailureKeepsIsolation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeLimitsIncusCases(t, "lt-2", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *" stop "* ) echo "Error: stop failed" >&2; exit 1 ;;
+`)
+	sudoLog := fakeLiftSudo(t)
+	var logs []string
+	st := &setupState{
+		opts:   SetupOptions{Logger: func(s string) { logs = append(logs, s) }},
+		result: &SetupResult{ContainerName: "lt-2", Manager: container.NewManager("lt-2")},
+	}
+	st.launchTeardown(context.Background(), false)()
+	if !slices.Contains(logs, "Warning: Failed to stop container: exit status 1") {
+		t.Errorf("no failed-stop warning; logs:\n%s", strings.Join(logs, "\n"))
+	}
+	if bootIsolationLifted(t, sudoLog, "lt-2") {
+		t.Errorf("the boot isolation was lifted after a failed stop; sudo calls:\n%s", readOrEmpty(sudoLog))
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/coipond/coi/internal/network"
 )
 
 // signalGrace is how long a failed Setup waits for a signal to cancel ctx
@@ -43,7 +45,8 @@ func runSetupPipeline(ctx context.Context, phases []Phase, result *SetupResult) 
 // launchTeardown undoes the container start of a failed or interrupted
 // (ctx cancelled) launch. A container this launch created is removed unless
 // it is delete-protected; a protected one, or an existing container this
-// launch restarted, is stopped and kept.
+// launch restarted, is stopped and kept. The boot isolation applied at start
+// is lifted after the container is gone or stopped, in both branches.
 func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown {
 	return func() {
 		how := "failed"
@@ -70,7 +73,9 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 			}
 			if err := retryOnce(func() error { return mgr.Delete(true) }); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: Failed to delete container: %v", err))
+				return
 			}
+			liftBootIsolation(st.opts.Logger, name)
 			return
 		}
 		running, err := retryCheck(mgr.Running)
@@ -84,7 +89,20 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 		st.opts.Logger(fmt.Sprintf("Launch %s, stopping the container (kept)...", how))
 		if err := retryOnce(func() error { return mgr.Stop(true) }); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to stop container: %v", err))
+			return
 		}
+		liftBootIsolation(st.opts.Logger, name)
+	}
+}
+
+// liftBootIsolation removes the boot block and the bridge isolation chain
+// after the teardown deleted or stopped the container: they are host nft
+// state keyed by name and outlive it. A container the teardown could not
+// stop or delete keeps them — running without isolation is the worse
+// failure.
+func liftBootIsolation(logf func(string), name string) {
+	if err := network.RemoveBootIsolation(name); err != nil {
+		logf(fmt.Sprintf("Warning: failed to lift the boot isolation for %s: %v", name, err))
 	}
 }
 

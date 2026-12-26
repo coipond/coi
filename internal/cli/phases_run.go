@@ -92,16 +92,33 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 }
 
 // endRunContainer deletes the run's container, or stops it when the run is
-// persistent or `coi persist` marked it since launch.
+// persistent or `coi persist` marked it since launch, and lifts the boot
+// isolation after it.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string) {
 	if !a.persistent && !session.ContainerMarkedPersistent(containerName) {
 		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		_ = mgr.Delete(true)
+		if err := mgr.Delete(true); err == nil {
+			liftRunBootIsolation(containerName)
+		}
 		return
 	}
 	if running, _ := mgr.Running(); running {
 		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		_ = mgr.Stop(false)
+		if err := mgr.Stop(false); err == nil {
+			liftRunBootIsolation(containerName)
+		}
+	}
+}
+
+// liftRunBootIsolation removes the boot block and the bridge isolation chain
+// after endRunContainer deleted or stopped the container: they are host nft
+// state keyed by name and outlive it. A container the teardown could not
+// stop or delete keeps them — running without isolation is the worse
+// failure. On a clean run end the network setup has already replaced them,
+// so lifting is a no-op.
+func liftRunBootIsolation(containerName string) {
+	if err := network.RemoveBootIsolation(containerName); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to lift the boot isolation for %s: %v\n", containerName, err)
 	}
 }
 
@@ -626,12 +643,10 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 				ReadyTimeout: a.cfg.Container.ReadyTimeoutSeconds(),
 				Logger:       logFn,
 			}); err != nil {
-				// The wait is the first step that can fail after the boot
-				// block went on; apply-network would have lifted it and the
-				// bridge chain on its way out, so lift them here.
-				if rmErr := network.RemoveBootIsolation(s.containerName); rmErr != nil {
-					logFn(fmt.Sprintf("Warning: failed to lift the boot isolation: %v", rmErr))
-				}
+				// The launch phase's teardown (endRunContainer) lifts the
+				// boot isolation after it has stopped or deleted the
+				// container; the wait itself must not, so a container that
+				// keeps running keeps its isolation.
 				return nil, err
 			}
 			if restarted {
