@@ -24,8 +24,9 @@ Use this command to unfreeze the container after investigating the threat.
 A coi container resumes only under its network policy: an intact policy is
 kept as it is; a torn-down one is rebuilt — coi blocks egress, resumes the
 container, and applies the policy the container's session saved. With no
-saved policy, or one that cannot be enforced, the container is left frozen
-and coi exits with an error.
+saved policy, the container resumes only when a complete policy is
+verifiably in place; otherwise, or when the policy cannot be enforced, the
+container is left frozen and coi exits with an error.
 
 Examples:
   coi unfreeze coi-abc123-1    # Unfreeze a specific frozen container
@@ -97,7 +98,7 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			// policy is verifiably in place — coi cannot rebuild what it does
 			// not know, and must not resume on a half policy.
 			if intact, known := policyIntact(name, config.NetworkModeRestricted); !known || !intact {
-				return fmt.Errorf("failed to unfreeze container: no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: run 'coi container start %s' to start it with your configured policy, or 'coi kill %s' to remove it", name, name, name)
+				return fmt.Errorf("failed to unfreeze container: no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: %s", name, unfreezeNoPolicyRemedy(name))
 			}
 		} else {
 			policyCfg = cfg
@@ -139,6 +140,13 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 
 	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
 	return nil
+}
+
+// unfreezeNoPolicyRemedy is the no-saved-policy remedy. The force stop comes
+// first: `coi container start` resumes a frozen container before any rule is
+// in place, so the frozen processes must be gone before it runs.
+func unfreezeNoPolicyRemedy(name string) string {
+	return fmt.Sprintf("run 'coi container stop --force %s' and then 'coi container start %s' to start it with your configured policy, or 'coi kill %s' to remove it", name, name, name)
 }
 
 // unfreezeAllFrozen resumes every frozen coi container. A container that
