@@ -26,6 +26,7 @@ from support.helpers import (
     incus_status,
     is_incus_permission_error,
     wait_for_incus_status,
+    write_trusted_coi_config,
 )
 
 
@@ -92,6 +93,10 @@ def test_clean_pools_keeps_running(coi_binary, workspace_dir):
             # The temp pool is referenced by no profile loaded in workspace_dir,
             # so all three containers are in the clean --pools scope — being
             # running or frozen is the only thing that should save the first two.
+            # stopped_older_than keeps the default stopped step (which runs
+            # first) from deleting the fresh stopped container: the Deleting
+            # line below can then only come from the pools step.
+            clean_env = write_trusted_coi_config('[clean]\nstopped_older_than = "7d"\n')
             result = subprocess.run(
                 [
                     coi_binary,
@@ -105,15 +110,18 @@ def test_clean_pools_keeps_running(coi_binary, workspace_dir):
                 text=True,
                 timeout=120,
                 cwd=workspace_dir,
+                env=clean_env,
             )
             assert result.returncode == 0, (
                 f"clean --pools --force should succeed. stderr: {result.stderr}"
             )
-            assert "Kept 2 running or frozen container(s)" in result.stdout, (
+            pools_out = result.stdout.split("Scanning storage pools", 1)[1]
+            assert "Kept 2 running or frozen container(s)" in pools_out, (
                 f"clean should report the two kept containers. stdout: {result.stdout}"
             )
-            assert "in unreferenced pools" in result.stdout, (
-                f"clean should count the kept containers in the pools step. stdout: {result.stdout}"
+            assert f"Deleting container {stp_name} (pool {pool_name})" in pools_out, (
+                f"the pools step must delete the stopped container of its own "
+                f"accord, not the default step. stdout: {result.stdout}"
             )
 
             # === Phase 3: live ones untouched, stopped one deleted ===

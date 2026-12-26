@@ -28,6 +28,7 @@ from support.helpers import (
     incus_status,
     is_incus_permission_error,
     wait_for_incus_status,
+    write_trusted_coi_config,
 )
 
 
@@ -100,6 +101,10 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
             # The temp pool is referenced by no profile loaded in workspace_dir,
             # so both containers are in the clean --pools scope — protection and
             # being running are the only things that should save them.
+            # stopped_older_than keeps the default stopped step (which runs
+            # first) away from the fresh containers: only the pools step's own
+            # lines can then report the kept protected one.
+            clean_env = write_trusted_coi_config('[clean]\nstopped_older_than = "7d"\n')
             result = subprocess.run(
                 [
                     coi_binary,
@@ -113,15 +118,17 @@ def test_clean_pools_keeps_protected(coi_binary, workspace_dir):
                 text=True,
                 timeout=120,
                 cwd=workspace_dir,
+                env=clean_env,
             )
             assert result.returncode == 0, (
                 f"clean --pools --force should succeed. stderr: {result.stderr}"
             )
-            assert "delete-protected" in result.stdout, (
-                f"clean should report the kept protected container. stdout: {result.stdout}"
+            pools_out = result.stdout.split("Scanning storage pools", 1)[1]
+            assert "delete-protected" in pools_out, (
+                f"the pools step should report the kept protected container. stdout: {result.stdout}"
             )
-            assert "running or frozen" in result.stdout, (
-                f"clean should report the kept running container. stdout: {result.stdout}"
+            assert "running or frozen" in pools_out, (
+                f"the pools step should report the kept running container. stdout: {result.stdout}"
             )
 
             # === Phase 3: both containers are untouched ===

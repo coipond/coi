@@ -1489,6 +1489,123 @@ func TestCleanCommand_PoolsKeptCountsAcrossRecheck(t *testing.T) {
 	}
 }
 
+// cleanPoolsRunAndLiveIncusCases puts a stopped ephemeral and a running
+// container in unreferenced pool "old".
+const cleanPoolsRunAndLiveIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[` +
+	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-run-1","status":"Running","expanded_devices":{"root":{"pool":"old"}}}` +
+	`]' ;;
+` + cleanRecheckStopped
+
+// TestCleanCommand_PoolsDryRunKeptLine: --dry-run prints the plan and the
+// kept counts without deleting anything.
+func TestCleanCommand_PoolsDryRunKeptLine(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsRunAndLiveIncusCases)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--dry-run", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, `Pool "old" is not referenced`) {
+		t.Errorf("dry-run lacks the pool plan:\n%s", out)
+	}
+	if !strings.Contains(out, "Kept 1 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
+		t.Errorf("dry-run lacks the kept line:\n%s", out)
+	}
+	calls, _ := os.ReadFile(logPath)
+	_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+	if deleted := deletedContainers(poolCalls); len(deleted) > 0 {
+		t.Errorf("dry-run deleted %v; calls:\n%s", deleted, poolCalls)
+	}
+}
+
+// TestCleanCommand_PoolsDeclinedKeptLine: answering "n" at the prompt keeps
+// everything, so the kept counts must print next to the cancellation.
+// stopped_older_than leaves the default step nothing to plan (the listed
+// containers have no dates), so the "n" answers the pools step's prompt.
+func TestCleanCommand_PoolsDeclinedKeptLine(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", cleanPoolsRunAndLiveIncusCases)
+	setupProfilesHome(t, nil, noSudoConfig+"[clean]\nstopped_older_than = \"7d\"\n")
+	answer := filepath.Join(t.TempDir(), "answer")
+	if err := os.WriteFile(answer, []byte("n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origStdin := os.Stdin
+	os.Stdin = in
+	t.Cleanup(func() { os.Stdin = origStdin; in.Close() })
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Cancelled.") {
+		t.Errorf("the prompt was not declined:\n%s", out)
+	}
+	if !strings.Contains(out, "Kept 1 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
+		t.Errorf("output lacks the kept line:\n%s", out)
+	}
+	calls, _ := os.ReadFile(logPath)
+	_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+	if deleted := deletedContainers(poolCalls); len(deleted) > 0 {
+		t.Errorf("a declined run deleted %v; calls:\n%s", deleted, poolCalls)
+	}
+}
+
+// TestCleanCommand_PoolsOnlyError: a pool whose only Coi container sits in
+// Incus state Error is unreferenced and kept something: the run must say so,
+// not that no unreferenced pool holds Coi containers.
+func TestCleanCommand_PoolsOnlyError(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"old"}]' ;;
+  *"list "*"--format=json"*) echo '[{"name":"coi-err-1","status":"Error","expanded_devices":{"root":{"pool":"old"}}}]' ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	if strings.Contains(out, "no unreferenced pools contain Coi containers") {
+		t.Errorf("the Error container was not counted as kept:\n%s", out)
+	}
+	if !strings.Contains(out, "Kept 1 container(s) in another state (Error) in unreferenced pools; coi clean deletes only stopped containers.\n") {
+		t.Errorf("output lacks the kept other-states line:\n%s", out)
+	}
+}
+
+// TestCleanCommand_PoolsOtherStateCase: the listing reports states
+// title-cased and the re-check CSV upper-cased; one state must be named once
+// in the kept line.
+func TestCleanCommand_PoolsOtherStateCase(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[`+
+		`{"name":"coi-err-1","status":"Error","expanded_devices":{"root":{"pool":"old"}}},`+
+		`{"name":"coi-eph-1","status":"Stopped","config":{"volatile.uuid":"u1"},"expanded_devices":{"root":{"pool":"old"}}}`+
+		`]' ;;
+  *"list ^"*"--columns=ns,volatile.uuid"*) echo "coi-eph-1,ERROR,u1" ;;
+`)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Kept 2 container(s) in another state (Error) in unreferenced pools; coi clean deletes only stopped containers.\n") {
+		t.Errorf("output lacks the kept line naming Error once:\n%s", out)
+	}
+}
+
 // coi clean lists, may wait at its prompt, then deletes: a container that a
 // launch has restarted or recreated meanwhile, or that a launch or session
 // cleanup is busy with, must be kept (#1277 follow-up). The listing has each

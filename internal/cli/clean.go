@@ -797,6 +797,10 @@ func (k *keptNotStopped) add(status string) {
 	k.other++
 	if status == "" {
 		status = "Unknown"
+	} else {
+		// The listing reports states title-cased ("Error") and the re-check
+		// CSV upper-cased ("ERROR"): one state must be named once.
+		status = strings.ToUpper(status[:1]) + strings.ToLower(status[1:])
 	}
 	k.states[status] = true
 }
