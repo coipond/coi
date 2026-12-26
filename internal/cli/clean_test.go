@@ -1273,9 +1273,44 @@ func TestCleanCommand_PoolsKeepProtected(t *testing.T) {
 	}
 }
 
+// TestCleanCommand_PoolsRunningProtected: RUNNING and FROZEN protected
+// containers are kept as running-or-frozen, not as protected: unprotecting
+// them would not make clean delete them either, so the unprotect remedy must
+// not be promised for them.
+func TestCleanCommand_PoolsRunningProtected(t *testing.T) {
+	logPath := fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[`+
+		`{"name":"coi-prot-run","status":"Running","expanded_config":{"security.protection.delete":"true"},"expanded_devices":{"root":{"pool":"old"}}},`+
+		`{"name":"coi-prot-frz","status":"Frozen","expanded_config":{"security.protection.delete":"true"},"expanded_devices":{"root":{"pool":"old"}}},`+
+		`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}}`+
+		`]' ;;
+`+cleanRecheckStopped)
+	setupProfilesHome(t, nil, noSudoConfig)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	calls, _ := os.ReadFile(logPath)
+	_, poolCalls, _ := strings.Cut(string(calls), "storage list")
+	if deleted := deletedContainers(poolCalls); !slices.Equal(deleted, []string{"coi-eph-1"}) {
+		t.Errorf("deleted %v, want only the ephemeral container; calls:\n%s", deleted, poolCalls)
+	}
+	if !strings.Contains(out, "Kept 2 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
+		t.Errorf("output lacks the kept running-or-frozen line:\n%s", out)
+	}
+	if strings.Contains(out, "delete-protected") {
+		t.Errorf("the unprotect remedy was promised for a running or frozen container:\n%s", out)
+	}
+}
+
 // cleanPoolsLiveIncusCases answers with a stopped ephemeral container, a
-// running one, a frozen one and a running persistent one, all with root
-// disks in pool "old", which no profile references.
+// running one, a frozen one, a running persistent one, one in Incus state
+// Error and one whose status Incus did not report, all with root disks in
+// pool "old", which no profile references.
 const cleanPoolsLiveIncusCases = `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
   *"profile show default"*) echo 'devices:
   root:
@@ -1284,7 +1319,9 @@ const cleanPoolsLiveIncusCases = `  *"storage list"*) echo '[{"name":"default"},
 	`{"name":"coi-eph-1","status":"Stopped","expanded_devices":{"root":{"pool":"old"}}},` +
 	`{"name":"coi-run-1","status":"Running","expanded_devices":{"root":{"pool":"old"}}},` +
 	`{"name":"coi-frz-1","status":"Frozen","expanded_devices":{"root":{"pool":"old"}}},` +
-	`{"name":"coi-prun-1","status":"Running","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}}` +
+	`{"name":"coi-prun-1","status":"Running","config":{"user.coi.persistent":"true"},"expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-err-1","status":"Error","expanded_devices":{"root":{"pool":"old"}}},` +
+	`{"name":"coi-unk-1","expanded_devices":{"root":{"pool":"old"}}}` +
 	`]' ;;
 ` + cleanRecheckStopped
 
@@ -1319,7 +1356,10 @@ func TestCleanCommand_PoolsKeepRunningFrozen(t *testing.T) {
 			if !strings.Contains(out, "Kept 3 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
 				t.Errorf("output lacks the kept running-or-frozen line:\n%s", out)
 			}
-			for _, name := range []string{"coi-run-1", "coi-frz-1", "coi-prun-1"} {
+			if !strings.Contains(out, "Kept 2 container(s) in another state (Error, Unknown) in unreferenced pools; coi clean deletes only stopped containers.\n") {
+				t.Errorf("output lacks the kept other-states line:\n%s", out)
+			}
+			for _, name := range []string{"coi-run-1", "coi-frz-1", "coi-prun-1", "coi-err-1", "coi-unk-1"} {
 				if strings.Contains(out, "Deleting container "+name) || strings.Contains(out, "    - "+name) {
 					t.Errorf("%s was listed or deleted:\n%s", name, out)
 				}
@@ -1359,10 +1399,11 @@ func TestCleanCommand_PoolsRechecksBeforeDelete(t *testing.T) {
 		fail       bool   // the re-check's Incus call fails
 		wantDelete bool
 		wantLine   string
+		wantKept   string // the kept running-or-frozen line; "" when none must print
 	}{
 		{name: "same stopped instance", recheck: "coi-eph-1,STOPPED,u1", wantDelete: true, wantLine: "Deleting container coi-eph-1 (pool old)..."},
-		{name: "started since the listing", recheck: "coi-eph-1,RUNNING,u1", wantLine: "Skipping coi-eph-1: it is RUNNING now"},
-		{name: "frozen since the listing", recheck: "coi-eph-1,FROZEN,u1", wantLine: "Skipping coi-eph-1: it is FROZEN now"},
+		{name: "started since the listing", recheck: "coi-eph-1,RUNNING,u1", wantLine: "Skipping coi-eph-1: it is RUNNING now", wantKept: "Kept 1 running or frozen container(s) in unreferenced pools; coi clean never deletes them."},
+		{name: "frozen since the listing", recheck: "coi-eph-1,FROZEN,u1", wantLine: "Skipping coi-eph-1: it is FROZEN now", wantKept: "Kept 1 running or frozen container(s) in unreferenced pools; coi clean never deletes them."},
 		{name: "gone", recheck: "", wantLine: "Skipping coi-eph-1: it no longer exists"},
 		{name: "recreated", recheck: "coi-eph-1,STOPPED,u2", wantLine: "Skipping coi-eph-1: it was recreated since it was listed"},
 		{name: "state unreadable", fail: true, wantLine: "Warning: Skipping coi-eph-1: could not check it again before deleting"},
@@ -1400,7 +1441,51 @@ func TestCleanCommand_PoolsRechecksBeforeDelete(t *testing.T) {
 			if !strings.Contains(out, tt.wantLine) {
 				t.Errorf("output lacks %q:\n%s", tt.wantLine, out)
 			}
+			if tt.wantKept != "" && !strings.Contains(out, tt.wantKept+"\n") {
+				t.Errorf("output lacks %q:\n%s", tt.wantKept, out)
+			}
+			if tt.wantKept == "" && strings.Contains(out, "running or frozen container(s)") {
+				t.Errorf("unexpected kept running-or-frozen line:\n%s", out)
+			}
+			// The run's summary counts only what was really deleted: a
+			// container the re-check kept must not join it. The count is
+			// the two steps' deletes (the default step sees the same
+			// listing) plus the one lock file the re-check left behind.
+			wantSummary := "✓ Cleaned 1 item(s)"
+			if tt.wantDelete {
+				wantSummary = "✓ Cleaned 3 item(s)"
+			}
+			if !strings.Contains(out, wantSummary+"\n") {
+				t.Errorf("summary lacks %q:\n%s", wantSummary, out)
+			}
 		})
+	}
+}
+
+// TestCleanCommand_PoolsKeptCountsAcrossRecheck: a container the re-check
+// found frozen joins the count of the ones listed as running: the run kept
+// both, so it must print "Kept 2".
+func TestCleanCommand_PoolsKeptCountsAcrossRecheck(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"storage list"*) echo '[{"name":"default"},{"name":"old"}]' ;;
+  *"profile show default"*) echo 'devices:
+  root:
+    pool: default' ;;
+  *"list "*"--format=json"*) echo '[`+
+		`{"name":"coi-run-1","status":"Running","expanded_devices":{"root":{"pool":"old"}}},`+
+		`{"name":"coi-eph-1","status":"Stopped","config":{"volatile.uuid":"u1"},"expanded_devices":{"root":{"pool":"old"}}}`+
+		`]' ;;
+  *"list ^"*"--columns=ns,volatile.uuid"*) echo "coi-eph-1,FROZEN,u1" ;;
+`)
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeArgs(t, "clean", "--pools", "--force"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "Skipping coi-eph-1: it is FROZEN now\n") {
+		t.Errorf("output lacks the re-check skip line:\n%s", out)
+	}
+	if !strings.Contains(out, "Kept 2 running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n") {
+		t.Errorf("output lacks the kept 2 line:\n%s", out)
 	}
 }
 

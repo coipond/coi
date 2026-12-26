@@ -361,7 +361,7 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 	}
 	cleaned := 0
 	for _, name := range stoppedContainers {
-		release, ok := lockStillStopped(name, listedUUID[name])
+		release, ok, _ := lockStillStopped(name, listedUUID[name])
 		if !ok {
 			continue
 		}
@@ -395,8 +395,9 @@ func cleanStoppedContainers(containers []ContainerInfo, persistent map[string]bo
 // then asks Incus again. It reports false, after saying why, when a lock is
 // busy, the container is gone or no longer stopped, or it is another instance
 // than the one listed (its UUID changed). On true the caller deletes, then
-// calls release.
-func lockStillStopped(name, listedUUID string) (release func(), ok bool) {
+// calls release. On false, liveStatus is the container's current status when
+// it exists and is not stopped, "" for every other outcome.
+func lockStillStopped(name, listedUUID string) (release func(), ok bool, liveStatus string) {
 	release, err := session.TryLockForDelete(name)
 	if err != nil {
 		if errors.Is(err, flock.ErrBusy) {
@@ -404,7 +405,7 @@ func lockStillStopped(name, listedUUID string) (release func(), ok bool) {
 		} else {
 			fmt.Fprintf(os.Stderr, "Warning: Skipping %s: could not lock it for deletion: %v\n", name, err)
 		}
-		return nil, false
+		return nil, false, ""
 	}
 	statuses, err := container.ListContainerStatusesKey("^"+regexp.QuoteMeta(name)+"$", uuidConfigKey)
 	var now *container.ContainerStatus
@@ -420,13 +421,15 @@ func lockStillStopped(name, listedUUID string) (release func(), ok bool) {
 		fmt.Printf("Skipping %s: it no longer exists\n", name)
 	case !container.StatusIsStopped(now.Status):
 		fmt.Printf("Skipping %s: it is %s now\n", name, now.Status)
+		release()
+		return nil, false, now.Status
 	case listedUUID != "" && now.KeyValue != listedUUID:
 		fmt.Printf("Skipping %s: it was recreated since it was listed\n", name)
 	default:
-		return release, true
+		return release, true, ""
 	}
 	release()
-	return nil, false
+	return nil, false, ""
 }
 
 // stoppedContainerNames returns the stopped containers whose LastUsed is more
@@ -775,12 +778,43 @@ func printKeptProtected(kept int) {
 	}
 }
 
-// printKeptLive says how many running or frozen containers coi clean kept in
-// unreferenced pools: clean never deletes those, whatever the flags.
-func printKeptLive(kept int) {
-	if kept > 0 {
-		fmt.Printf("Kept %d running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n", kept)
+// keptNotStopped counts the containers coi clean --pools kept because Incus
+// does not report them as stopped: running and frozen ones in live, every
+// other state in other, named by the status Incus reported ("Unknown" when
+// it reported none). Containers the re-check before a delete found not
+// stopped are added too, so the printed counts match what the run kept.
+type keptNotStopped struct {
+	live, other int
+	states      map[string]bool
+}
+
+// add counts one kept container under the state Incus reported for it.
+func (k *keptNotStopped) add(status string) {
+	if container.StatusIsRunning(status) || container.StatusIsFrozen(status) {
+		k.live++
+		return
 	}
+	k.other++
+	if status == "" {
+		status = "Unknown"
+	}
+	k.states[status] = true
+}
+
+// print says the kept counts, one line per group, only for non-empty ones.
+func (k *keptNotStopped) print() {
+	if k.live > 0 {
+		fmt.Printf("Kept %d running or frozen container(s) in unreferenced pools; coi clean never deletes them.\n", k.live)
+	}
+	if k.other == 0 {
+		return
+	}
+	names := make([]string, 0, len(k.states))
+	for s := range k.states {
+		names = append(names, s)
+	}
+	sort.Strings(names)
+	fmt.Printf("Kept %d container(s) in another state (%s) in unreferenced pools; coi clean deletes only stopped containers.\n", k.other, strings.Join(names, ", "))
 }
 
 // markSessionPersistent sets the persistence key on the containers only a
@@ -987,10 +1021,10 @@ func doCleanOrphanedResources(orphans *cleanup.OrphanedResources) int {
 
 // cleanUnreferencedPools detects Coi containers in storage pools that are not
 // referenced by any profile loaded in the current context, and offers to remove
-// the stopped ones. The pool itself is never deleted. Running and frozen
-// containers are never deleted, whatever the flags: they are kept and counted,
-// like on the other clean steps. Containers that persistent maps to true are
-// kept unless --include-persistent.
+// the stopped ones. The pool itself is never deleted. A container Incus does
+// not report as stopped (running, frozen or any other state) is never deleted,
+// whatever the flags: it is kept and counted, like on the other clean steps.
+// Containers that persistent maps to true are kept unless --include-persistent.
 //
 // "Coi containers" are identified by name prefix (the configured container
 // prefix, default "coi-") AND verified via the container's expanded_devices
@@ -1028,7 +1062,7 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	var plans []poolPlan
 	kept := 0
 	protected := 0
-	live := 0
+	notStopped := keptNotStopped{states: map[string]bool{}}
 
 	for _, p := range pools {
 		// Skip pools the user's loaded config references.
@@ -1048,15 +1082,17 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 			if !strings.HasPrefix(c.Name, prefix) {
 				continue
 			}
-			if c.Protected {
-				protected++
+			// Only a confirmed stopped container may be deleted. A running
+			// or frozen one is kept whatever the flags — and before the
+			// protection and persistence checks, so their remedies
+			// (unprotect, --include-persistent) are not promised for a
+			// container this step can never delete.
+			if !container.StatusIsStopped(c.Status) {
+				notStopped.add(c.Status)
 				continue
 			}
-			// Only a confirmed stopped container may be deleted: a running
-			// or frozen one is kept whatever the flags, and the state is
-			// read again under the locks before the delete.
-			if !container.StatusIsStopped(c.Status) {
-				live++
+			if c.Protected {
+				protected++
 				continue
 			}
 			if persistent[c.Name] && !cleanIncludePersistent {
@@ -1073,14 +1109,14 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 
 	if len(plans) == 0 {
-		if kept > 0 || protected > 0 || live > 0 {
+		if kept > 0 || protected > 0 || notStopped.live > 0 || notStopped.other > 0 {
 			fmt.Println("  (no Coi containers to delete in unreferenced pools)")
 		} else {
 			fmt.Println("  (no unreferenced pools contain Coi containers)")
 		}
 		printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
 		printKeptProtected(protected)
-		printKeptLive(live)
+		notStopped.print()
 		return 0, false, nil
 	}
 
@@ -1105,14 +1141,15 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 	}
 	printKeptPersistent(kept, "persistent container(s) in unreferenced pools")
 	printKeptProtected(protected)
-	printKeptLive(live)
 
 	if cleanDryRun {
+		notStopped.print()
 		return 0, false, nil
 	}
 
 	if !cleanForce {
 		if !confirmYN("Delete these containers? [y/N]: ") {
+			notStopped.print()
 			fmt.Println("Cancelled.")
 			return 0, true, nil
 		}
@@ -1128,9 +1165,13 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 			// The listing may be old (the prompt can take any time): delete
 			// only under the launch and cleanup locks, and only when the
 			// state read again under them is still the same stopped
-			// instance.
-			release, ok := lockStillStopped(name, listedUUID[name])
+			// instance. A container the re-check found not stopped joins the
+			// kept counts printed below.
+			release, ok, liveStatus := lockStillStopped(name, listedUUID[name])
 			if !ok {
+				if liveStatus != "" {
+					notStopped.add(liveStatus)
+				}
 				continue
 			}
 			fmt.Printf("Deleting container %s (pool %s)...\n", name, plan.pool)
@@ -1148,6 +1189,9 @@ func (a *App) cleanUnreferencedPools(persistent map[string]bool) (int, bool, err
 			release()
 		}
 	}
+	// Printed after the deletes so the counts include the containers the
+	// re-check kept.
+	notStopped.print()
 
 	return cleaned, false, nil
 }
