@@ -100,29 +100,24 @@ func (a *App) chooseRunSlot(workspace string) (int, error) {
 // by this teardown or by an interrupted address-wait restart before it. A
 // container still up, or whose state cannot be read, keeps its isolation.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
+	down := false
 	if !a.persistent && !session.ContainerMarkedPersistent(containerName) {
 		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		if err := mgr.Delete(true); err == nil && liftIsolation {
-			liftRunBootIsolation(containerName)
-		}
-		return
-	}
-	if running, _ := mgr.Running(); running {
+		down = mgr.Delete(true) == nil
+	} else if running, _ := mgr.Running(); running {
 		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		if err := mgr.Stop(false); err == nil {
-			if liftIsolation {
-				liftRunBootIsolation(containerName)
-			}
-			return
-		}
+		down = mgr.Stop(false) == nil
 	}
 	if !liftIsolation {
 		return
 	}
-	// Already down (an interrupted wait restart stops the container before
-	// unwinding), or the stop failed, maybe because it went down on its own.
-	// Lift once Incus positively says stopped, never on a failed check.
-	if stopped, _ := mgr.Stopped(); stopped {
+	if !down {
+		// Nothing to stop, or the stop or delete failed: the container may
+		// have gone down before it. An interrupted wait restart stops it,
+		// and Incus deletes a stopped ephemeral container.
+		down, _ = mgr.Stopped()
+	}
+	if down {
 		liftRunBootIsolation(containerName)
 	}
 }

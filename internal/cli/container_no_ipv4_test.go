@@ -530,6 +530,29 @@ func TestEndRunContainer_DeleteFailureKeepsIsolation(t *testing.T) {
 	}
 }
 
+// An ephemeral container that is already gone (an interrupted wait restart
+// stops it, which makes Incus delete it) fails the delete and still gets its
+// chains lifted.
+func TestEndRunContainer_DeleteFailureAlreadyGoneLifts(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-ag", "incusbr0")
+	fakeIncusCases(t, "run-ag", "config: {}\ndevices: {}\n", "",
+		`  *" delete "* ) echo "Error: Instance not found" >&2; exit 1 ;;
+`)
+	a := &App{cfg: config.GetDefaultConfig()}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-ag"), "run-ag", true)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	for _, want := range []string{
+		"nft delete chain netdev coi coi-boot-run-ag",
+		"nft delete chain bridge coi coi-iso-run-ag",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the deleted container left %q behind; sudo calls:\n%s", want, b)
+		}
+	}
+}
+
 // A stop that fails because the container stopped in the meantime still
 // lifts: the teardown re-checks the state and Incus says stopped. The fake
 // answers RUNNING once (the Running check), then STOPPED (the re-check).

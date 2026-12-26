@@ -79,6 +79,7 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 			}
 			if err := retryOnce(func() error { return mgr.Delete(true) }); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: Failed to delete container: %v", err))
+				st.liftIfDown()
 				return
 			}
 			liftBootIsolation(st.opts.Logger, name)
@@ -90,22 +91,27 @@ func (st *setupState) launchTeardown(ctx context.Context, created bool) Teardown
 			return
 		}
 		if !running {
-			// The container is already down — an interrupted wait restart
-			// stops it before unwinding — so there is nothing to stop, but
-			// the chains still key its name. Lift once Incus positively
-			// says stopped: a Stopping or Error state can still come back
-			// up, and a failed check cannot tell — both keep the chains.
-			if stopped, err := retryCheck(mgr.Stopped); err == nil && stopped {
-				liftBootIsolation(st.opts.Logger, name)
-			}
+			st.liftIfDown()
 			return
 		}
 		st.opts.Logger(fmt.Sprintf("Launch %s, stopping the container (kept)...", how))
 		if err := retryOnce(func() error { return mgr.Stop(true) }); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to stop container: %v", err))
+			st.liftIfDown()
 			return
 		}
 		liftBootIsolation(st.opts.Logger, name)
+	}
+}
+
+// liftIfDown lifts the boot isolation of a container the teardown did not take
+// down itself, if Incus positively says it is stopped or gone: an interrupted
+// wait restart stops it before unwinding, and a stop or delete whose incus
+// child was killed can still have taken effect. A Stopping or Error state can
+// come back up, and a failed check cannot tell: both keep the chains.
+func (st *setupState) liftIfDown() {
+	if stopped, err := retryCheck(st.result.Manager.Stopped); err == nil && stopped {
+		liftBootIsolation(st.opts.Logger, st.result.ContainerName)
 	}
 }
 

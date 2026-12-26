@@ -275,6 +275,8 @@ func TestLaunchTeardown(t *testing.T) {
 		{"restarted persistent is stopped and kept", "RUNNING", false, true, false, []string{"stop lt-1 --force"}, false, true},
 		{"restarted --container is stopped and kept", "RUNNING", false, false, false, []string{"stop lt-1 --force"}, false, true},
 		{"stopped persistent is left alone and unchained", "STOPPED", false, true, false, nil, false, true},
+		{"stopping container keeps its chains", "STOPPING", false, true, false, nil, false, false},
+		{"container in an error state keeps its chains", "ERROR", false, true, false, nil, false, false},
 		{"absent container is left alone and unchained", "", true, false, false, nil, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -341,6 +343,36 @@ func TestLaunchTeardown_DeleteFailureKeepsIsolation(t *testing.T) {
 	}
 	if bootIsolationLifted(t, sudoLog, "lt-4") {
 		t.Errorf("the boot isolation was lifted after a failed delete; sudo calls:\n%s", readOrEmpty(sudoLog))
+	}
+}
+
+// A stop or delete that reports a failure although the container went down (a
+// second Ctrl+C killed the first incus child after Incus took the request)
+// still lifts.
+func TestLaunchTeardown_FailedCallOnDownContainerLifts(t *testing.T) {
+	for _, tc := range []struct {
+		name, call, after string
+		created           bool
+	}{
+		{"deleted", "delete", "", true},
+		{"stopped", "stop", "lt-5,STOPPED", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			fakeLimitsIncusCases(t, "lt-5", "config: {}\ndevices: {}\n", "RUNNING",
+				`  *" `+tc.call+` "*) touch "$d/down"; echo "Error: failed" >&2; exit 1 ;;
+  *"--columns=ns"*) if [ -f "$d/down" ]; then echo "`+tc.after+`"; else echo lt-5,RUNNING; fi ;;
+`)
+			sudoLog := fakeLiftSudo(t)
+			st := &setupState{
+				opts:   SetupOptions{Logger: func(string) {}},
+				result: &SetupResult{ContainerName: "lt-5", Manager: container.NewManager("lt-5")},
+			}
+			st.launchTeardown(context.Background(), tc.created)()
+			if !bootIsolationLifted(t, sudoLog, "lt-5") {
+				t.Errorf("the %s container kept its boot isolation; sudo calls:\n%s", tc.name, readOrEmpty(sudoLog))
+			}
+		})
 	}
 }
 
