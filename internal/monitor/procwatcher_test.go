@@ -367,27 +367,46 @@ func TestProcReadCmdline_Unreadable(t *testing.T) {
 	}
 }
 
+// procReadEnviron reads the environment of a live process and reports not-ok
+// for an unreadable one: an environment that cannot be read exempts nothing.
+func TestProcReadEnviron(t *testing.T) {
+	env, ok := procReadEnviron(os.Getpid())
+	if !ok {
+		t.Fatal("procReadEnviron(self) not ok")
+	}
+	if len(env) == 0 {
+		t.Error("procReadEnviron(self) = no entries, want the test's environment")
+	}
+	if _, ok := procReadEnviron(0); ok {
+		t.Error("procReadEnviron(0) = ok, want not ok")
+	}
+}
+
 // suspiciousExecPattern reports the matched exec pattern, except for a
 // command that only reaches loopback addresses: the exec watcher must not
 // stop local tooling either. An unreadable kernel name ("" comm) exempts
-// nothing.
+// nothing, and neither does one run with -i or PYTHONINSPECT set.
 func TestSuspiciousExecPattern(t *testing.T) {
 	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
 	remote := `import socket;s=socket.socket();s.connect(("10.0.0.1",4444))`
 	for _, tc := range []struct {
 		argv []string
 		comm string
+		env  []string
 		want string
 	}{
-		{[]string{"python3", "-c", loop}, "python3", ""},
-		{[]string{"python3", "-c", remote}, "python3", "python3-socket"},
-		{[]string{"python3", "-c", loop}, "", "python3-socket"},
-		{[]string{"python3", "-c", loop}, "evil", "python3-socket"},
-		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", ""},
-		{[]string{"vim", "notes.txt"}, "vim", ""},
+		{[]string{"python3", "-c", loop}, "python3", nil, ""},
+		{[]string{"python3", "-c", remote}, "python3", nil, "python3-socket"},
+		{[]string{"python3", "-c", loop}, "", nil, "python3-socket"},
+		{[]string{"python3", "-c", loop}, "evil", nil, "python3-socket"},
+		{[]string{"python3", "-i", "-c", loop}, "python3", nil, "python3-socket"},
+		{[]string{"python3", "-c", loop}, "python3", []string{"PYTHONINSPECT=1"}, "python3-socket"},
+		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", nil, ""},
+		{[]string{"vim", "notes.txt"}, "vim", nil, ""},
 	} {
 		cmd := strings.Join(tc.argv, " ")
-		if got := suspiciousExecPattern(cmd, tc.argv, func() string { return tc.comm }, defaultExecPatterns); got != tc.want {
+		readEnv := func() ([]string, bool) { return tc.env, true }
+		if got := suspiciousExecPattern(cmd, tc.argv, func() string { return tc.comm }, readEnv, defaultExecPatterns); got != tc.want {
 			t.Errorf("suspiciousExecPattern(%q, comm %q) = %q, want %q",
 				cmd, tc.comm, got, tc.want)
 		}

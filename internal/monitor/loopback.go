@@ -18,16 +18,51 @@ import (
 // loopback addresses: a socat whose every network address is loopback, or a
 // python -c whose every socket endpoint is a quoted loopback host. cmd is
 // the command being scoped and pos the offset of its first argument; prog
-// and name are the program word and the kernel process name, interp the
-// interpreter options of prog when it is an interpreter, fromCode says
-// whether cmd keeps shell word boundaries, and depth is the shell nesting.
-func isLoopbackOnlyCommand(cmd string, pos int, prog, name string, interp interpreterOptions, isInterp, fromCode bool, depth int) bool {
+// and name are the program word and the kernel process name, isInterp says
+// whether either names an interpreter, fromCode says whether cmd keeps
+// shell word boundaries, depth is the shell nesting, and readEnv reads the
+// environment the command runs with, inline assignments included.
+func isLoopbackOnlyCommand(cmd string, pos int, prog, name string, isInterp, fromCode bool, depth int, readEnv func() ([]string, bool)) bool {
 	switch {
 	case prog == "socat" && (name == "" || name == "socat"):
 		return isLoopbackSocat(cmd, pos, depth > 0)
 	case isInterp && fromCode && pythonFamily(prog, name):
-		code, ok := codeOption(cmd, pos, interp)
-		return ok && isLoopbackSocketCode(code)
+		code, ok := pyDashC(cmd, pos)
+		return ok && isLoopbackSocketCode(code) && !pyInspectEnv(readEnv)
+	}
+	return false
+}
+
+// pyDashC returns the code a python run carries as a bare -c in its first
+// option word, and ok. Any other first word is not exempted: -i and -ic run
+// the code and then drop into an interactive prompt, and a bundled -ic hides
+// that behind a word this file would have to split the way python does.
+func pyDashC(cmd string, pos int) (string, bool) {
+	w, _, end, ok := nextShellWord(cmd, pos)
+	if !ok || w != "-c" {
+		return "", false
+	}
+	code, _, _, ok := nextShellWord(cmd, end)
+	return code, ok
+}
+
+// pyInspectEnv reports whether the environment readEnv reads sets
+// PYTHONINSPECT, which makes python drop into an interactive prompt after
+// the -c code has run. A nil reader (nothing to read) reports false. A
+// reader that cannot read the environment reports true: an environment this
+// file cannot see exempts nothing.
+func pyInspectEnv(readEnv func() ([]string, bool)) bool {
+	if readEnv == nil {
+		return false
+	}
+	env, ok := readEnv()
+	if !ok {
+		return true
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PYTHONINSPECT=") {
+			return true
+		}
 	}
 	return false
 }
@@ -53,22 +88,23 @@ func pythonFamily(prog, name string) bool {
 // literal loopback addresses: the reading isLoopbackOnlyCommand makes of a
 // command line, on argv quoted back into shell words so the word boundaries
 // are the real ones. An empty name means the kernel name could not be read,
-// and an unreadable process is not exempt.
-func isLoopbackOnlyExec(argv []string, name string) bool {
+// and an unreadable process is not exempt. readEnv reads the process's own
+// environment and runs only when a python exemption otherwise stands.
+func isLoopbackOnlyExec(argv []string, name string, readEnv func() ([]string, bool)) bool {
 	if len(argv) == 0 || argv[0] == "" || name == "" {
 		return false
 	}
 	prog := programName(argv[0])
-	interp, isInterp := interpreterFor(prog)
+	_, isInterp := interpreterFor(prog)
 	if !isInterp {
-		interp, isInterp = interpreterFor(name)
+		_, isInterp = interpreterFor(name)
 	}
 	cmd := container.ShellQuoteArgs(argv)
 	_, _, pos, ok := nextShellWord(cmd, 0)
 	if !ok {
 		return false
 	}
-	return isLoopbackOnlyCommand(cmd, pos, prog, name, interp, isInterp, true, 0)
+	return isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, true, 0, readEnv)
 }
 
 // pythonBase returns the interpreters key of a python program name without
@@ -113,12 +149,19 @@ var socatAddressChars = regexp.MustCompile(`^[a-z0-9:.,=/_\[\]-]+$`)
 var socatPortRe = regexp.MustCompile(`^[a-z0-9-]+$`)
 
 // loopbackSocatAddrOpts lists socat address options that carry no value and
-// cannot redirect a connection.
+// cannot redirect a connection. The line-discipline and shutdown ones (crnl,
+// crlf, cr, icrnl, raw, echo, shut-none, shut-null) only shape bytes on an
+// address that is already read; each was checked against socat 1.8.1.1, and
+// a name socat does not know stays off this list so its command keeps the
+// alert rather than being read as something socat would reject.
 var loopbackSocatAddrOpts = map[string]bool{
 	"fork": true, "reuseaddr": true, "so-reuseaddr": true,
 	"reuseport": true, "so-reuseport": true, "nodelay": true,
 	"keepalive": true, "so-keepalive": true, "forever": true,
 	"unlink-early": true, "unlink-close": true,
+	"crnl": true, "crlf": true, "cr": true, "icrnl": true,
+	"raw": true, "echo": true, "ignoreeof": true,
+	"shut-none": true, "shut-null": true,
 }
 
 // loopbackSocatAddrOptValues lists socat address options that take a value
@@ -214,9 +257,10 @@ func loopbackSocatOption(w, cmd string, from *int) bool {
 }
 
 // socatRedirect reports whether w is a shell redirection operator with an
-// optional leading fd number (<, >, >>, >|, <>, maybe with a glued target),
-// and whether its target is glued rather than the next word. A cut-off
-// operator (2>&1 split at the & by splitShellCommands) has no target.
+// optional leading fd number (<, >, >>, >|, <>, <<<, maybe with a glued
+// target), and whether its target is glued rather than the next word. A
+// cut-off operator (2>&1 split at the & by splitShellCommands) has no
+// target.
 func socatRedirect(w string) (glued, ok bool) {
 	i := 0
 	for i < len(w) && w[i] >= '0' && w[i] <= '9' {
@@ -230,8 +274,13 @@ func socatRedirect(w string) (glued, ok bool) {
 	switch {
 	case i < len(w) && w[i] == op:
 		i++
+		if op == '<' && i < len(w) && w[i] == '<' {
+			i++ // <<<: a here-string, its word is the next one or glued
+		}
 	case i < len(w) && op == '>' && w[i] == '|':
 		i++
+	case i < len(w) && op == '<' && w[i] == '>':
+		i++ // <>: read-write, its target is the next word or glued
 	}
 	return i < len(w), true
 }
@@ -239,14 +288,20 @@ func socatRedirect(w string) (glued, ok bool) {
 // loopbackSocatAddr parses one lower-cased socat address word and reports
 // whether it is a TCP or UDP address. ok is false unless the address is on
 // the forms this file recognizes and every host in it is a literal loopback
-// one: a data sink (-, stdio, ...), a unix address, a connect address
-// (tcp:host:port, udp4-connect:host:port, ...) or a listener
-// (tcp-listen:port, tcp-l:port, ...). listen reports whether the address
-// listens, which its options must bind to a loopback address.
+// one: a data sink (-, stdio, ...), a file address (a plain path, OPEN:), a
+// unix address, a connect address (tcp:host:port, udp4-connect:host:port,
+// ...) or a listener (tcp-listen:port, tcp-l:port, ...). listen reports
+// whether the address listens, which its options must bind to a loopback
+// address.
 func loopbackSocatAddr(word string) (network, listen, ok bool) {
 	head, opts, _ := strings.Cut(word, ",")
 	switch head {
 	case "-", "stdio", "stdin", "stdout", "stderr":
+		return false, false, loopbackSocatAddrOptsOk(false, opts)
+	}
+	if strings.HasPrefix(head, "/") {
+		// A plain path is a file address: socat opens it as a data sink or
+		// source (/dev/null, /tmp/f) and never reads it as an endpoint.
 		return false, false, loopbackSocatAddrOptsOk(false, opts)
 	}
 	kind, val, ok := strings.Cut(head, ":")
@@ -255,6 +310,8 @@ func loopbackSocatAddr(word string) (network, listen, ok bool) {
 	}
 	switch kind {
 	case "unix", "unix-connect", "unix-client", "unix-listen", "unix-l":
+		return false, false, loopbackSocatAddrOptsOk(false, opts)
+	case "open": // OPEN:<path>, a file address like a plain path
 		return false, false, loopbackSocatAddrOptsOk(false, opts)
 	}
 	base := kind
@@ -349,8 +406,10 @@ var pyImportRe = regexp.MustCompile(
 
 // pyAttrWords lists the attributes a loopback socket one-liner may read,
 // lower-cased like the code it is matched against: the socket module and
-// its constants, socket methods, and the few names of sys, time and json
-// that carry no argument of their own.
+// its constants, socket and file-object methods, and the few names of sys,
+// time, json, struct, select and errno that carry no argument of their own.
+// The errno constants are the connection errors a probe prints; errno has no
+// callable, so its constants are all a one-liner can read from it.
 var pyAttrWords = map[string]bool{
 	"socket": true, "af_inet": true, "af_inet6": true,
 	"sock_stream": true, "sock_dgram": true, "sol_socket": true,
@@ -361,14 +420,21 @@ var pyAttrWords = map[string]bool{
 	"getpeername": true, "error": true, "timeout": true, "exit": true,
 	"argv": true, "time": true, "sleep": true, "decode": true,
 	"encode": true, "strip": true, "dumps": true, "loads": true,
+	"pack": true, "select": true, "stdout": true, "stderr": true,
+	"write": true, "read": true, "readline": true, "makefile": true,
+	"econnrefused": true, "econnreset": true, "econnaborted": true,
+	"etimedout": true, "eaddrinuse": true, "ehostunreach": true,
+	"enetunreach": true, "eacces": true, "eperm": true, "eintr": true,
 }
 
 // pyForbiddenWords lists the whole words that must not remain in a loopback
-// socket one-liner once its endpoint calls are read: the calls that reach
-// the network or run code, and the names that could build them at runtime.
-// A call to connect, connect_ex, bind or create_connection that the endpoint
-// pattern did not read (a variable host, an unquoted one) leaves its name
-// behind here, so it keeps the alert.
+// socket one-liner once its endpoint calls, string literals and allowlisted
+// imports are read: the calls that reach the network, run code or hand a
+// prompt to the terminal — help and input, like -i, turn the run around and
+// let the terminal drive from here — and the names that could build them at
+// runtime. A call to connect, connect_ex, bind or create_connection that the
+// endpoint pattern did not read (a variable host, an unquoted one) leaves
+// its name behind here, so it keeps the alert.
 var pyForbiddenWords = map[string]bool{
 	"connect": true, "connect_ex": true, "bind": true,
 	"create_connection": true, "create_server": true, "sendto": true,
@@ -376,17 +442,37 @@ var pyForbiddenWords = map[string]bool{
 	"getattr": true, "setattr": true, "delattr": true, "vars": true,
 	"globals": true, "locals": true, "open": true, "breakpoint": true,
 	"match": true, "case": true, "os": true, "from": true,
+	"help": true, "input": true, "fileno": true, "dup": true,
+	"detach": true, "dir": true, "system": true, "popen": true,
+	"environ": true, "getenv": true, "environb": true, "getcwd": true,
+	"chdir": true, "kill": true, "remove": true, "unlink": true,
+	"spawnl": true, "spawnv": true, "pty": true, "tty": true,
+	"termios": true, "fcntl": true, "ctypes": true, "signal": true,
+	"threading": true, "multiprocessing": true, "subprocess": true,
+	"asyncio": true, "selectors": true, "socketserver": true,
+	"ssl": true, "urllib": true, "http": true, "ftplib": true,
+	"smtplib": true, "telnetlib": true, "base64": true,
+	"codecs": true, "pickle": true, "marshal": true, "shutil": true,
+	"pathlib": true, "tempfile": true, "resource": true, "gc": true,
 }
 
 // isLoopbackSocketCode reports whether python -c code only ever reaches
 // literal loopback addresses: at least one quoted loopback endpoint call and
 // nothing else the check cannot read. Every import must be of an
 // allowlisted module, every attribute of an allowlisted name, and no word
-// that reaches the network or runs code may remain.
+// that reaches the network or runs code may remain. A listen needs a loopback
+// bind before it: a socket that listens without being bound takes calls from
+// every interface of the machine.
 func isLoopbackSocketCode(code string) bool {
 	lower := strings.ToLower(code)
-	rest, ok := pyReadEndpoints(lower)
+	rest, sawBind, ok := pyReadEndpoints(lower)
 	if !ok {
+		return false
+	}
+	if strings.Contains(rest, "listen") && !sawBind {
+		return false
+	}
+	if rest, ok = pyMaskStrings(rest); !ok {
 		return false
 	}
 	if rest, ok = pyReadImports(rest); !ok {
@@ -395,19 +481,71 @@ func isLoopbackSocketCode(code string) bool {
 	return isLoopbackSocketRest(rest)
 }
 
+// pyMaskStrings replaces the contents of every string literal with a space
+// and reports ok: text inside a string is data, not code — a message that
+// prints "open" or "from os" runs nothing, and an "import" inside a message
+// is not an import. An unterminated literal is not readable and keeps the
+// alert. A backslash escapes the byte after it even in a raw literal: python
+// tokenizes r"\"" the same way it tokenizes "\x22".
+func pyMaskStrings(s string) (string, bool) {
+	if !strings.ContainsAny(s, "'\"") {
+		return s, true
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		q := s[i]
+		if q != '\'' && q != '"' {
+			b.WriteByte(q)
+			i++
+			continue
+		}
+		triple := i+2 < len(s) && s[i+1] == q && s[i+2] == q
+		if triple {
+			i += 3
+		} else {
+			i++
+		}
+		for {
+			if i >= len(s) {
+				return "", false
+			}
+			if s[i] == '\\' {
+				i += 2
+				continue
+			}
+			if s[i] == q {
+				if !triple {
+					i++
+					break
+				}
+				if i+2 < len(s) && s[i+1] == q && s[i+2] == q {
+					i += 3
+					break
+				}
+			}
+			i++
+		}
+		b.WriteByte(' ')
+	}
+	return b.String(), true
+}
+
 // pyReadEndpoints reads the socket endpoint calls of a lower-cased
 // one-liner: it returns the code with every call — its method name included
-// — replaced by a space, and ok. ok is false when the code carries no call,
-// a call whose host is not a literal loopback one, or a tuple that no
-// recognized method call precedes.
-func pyReadEndpoints(lower string) (string, bool) {
+// — replaced by a space, whether a bind call was read, and ok. ok is false
+// when the code carries no call, a call whose host is not a literal loopback
+// one, or a tuple that no recognized method call precedes.
+func pyReadEndpoints(lower string) (string, bool, bool) {
 	var b strings.Builder
 	last := 0
-	calls := 0
+	calls, binds := 0, 0
 	for _, m := range pyEndpointRe.FindAllStringSubmatchIndex(lower, -1) {
 		start := pyEndpointNameBefore(lower, m[0])
 		if start < 0 || start < last {
-			return "", false
+			return "", false, false
+		}
+		if strings.HasSuffix(lower[start:m[0]], "bind") {
+			binds++
 		}
 		var host string
 		if m[2] >= 0 {
@@ -416,7 +554,7 @@ func pyReadEndpoints(lower string) (string, bool) {
 			host = lower[m[4]:m[5]]
 		}
 		if !isStrictLoopbackHost(host) {
-			return "", false
+			return "", false, false
 		}
 		b.WriteString(lower[last:start])
 		b.WriteString(" ")
@@ -424,10 +562,10 @@ func pyReadEndpoints(lower string) (string, bool) {
 		calls++
 	}
 	if calls == 0 {
-		return "", false
+		return "", false, false
 	}
 	b.WriteString(lower[last:])
-	return b.String(), true
+	return b.String(), binds > 0, true
 }
 
 // pyEndpointNameBefore returns the start of the endpoint method name that

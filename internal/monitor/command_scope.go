@@ -190,6 +190,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	}
 	var w string
 	pos := 0
+	var env []string
 	for afterWrapper := false; ; {
 		var start int
 		var ok bool
@@ -201,7 +202,11 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			afterWrapper = lw != "{" && lw != "!"
 			continue
 		}
-		if isShellAssignment(w) || afterWrapper && strings.HasPrefix(w, "-") {
+		if isShellAssignment(w) {
+			env = append(env, w)
+			continue
+		}
+		if afterWrapper && strings.HasPrefix(w, "-") {
 			continue
 		}
 		if strings.EqualFold(w, "eval") {
@@ -218,8 +223,11 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	}
 
 	// A command that only reaches loopback addresses is local tooling: it
-	// contributes no head and no body, so no pattern can match it.
-	if isLoopbackOnlyCommand(cmd, pos, prog, name, interp, isInterp, fromCode, depth) {
+	// contributes no head and no body, so no pattern can match it. The
+	// assignments in front of the program are the environment this command
+	// runs with as far as a command line shows it.
+	if isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, fromCode, depth,
+		func() ([]string, bool) { return env, true }) {
 		return
 	}
 
@@ -473,10 +481,19 @@ func joinShellWords(s string) string {
 // nextShellWord returns the next shell word of s at or after from, with its
 // quotes and backslash escapes removed, and its start and end offsets in s.
 // ok is false when only whitespace is left. An unclosed quote runs to the end.
+// A backslash-newline is a line continuation: it joins the words around it,
+// exactly as a shell reads it.
 func nextShellWord(s string, from int) (word string, start, end int, ok bool) {
 	i := from
-	for i < len(s) && isShellSpace(s[i]) {
-		i++
+	for {
+		for i < len(s) && isShellSpace(s[i]) {
+			i++
+		}
+		if i+1 < len(s) && s[i] == '\\' && s[i+1] == '\n' {
+			i += 2
+			continue
+		}
+		break
 	}
 	if i >= len(s) {
 		return "", i, i, false
@@ -504,6 +521,10 @@ func nextShellWord(s string, from int) (word string, start, end int, ok bool) {
 			i++
 		case '\\':
 			if i+1 < len(s) {
+				if s[i+1] == '\n' {
+					i += 2
+					continue
+				}
 				b.WriteByte(s[i+1])
 			}
 			i += 2

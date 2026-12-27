@@ -311,7 +311,8 @@ func (pw *ProcEventWatcher) handleExec(pid int, relCgroup string) {
 
 	// GTFOBins / compiled-in pattern matching.
 	readComm := func() string { return procReadComm(pid) }
-	if pattern := suspiciousExecPattern(cmd, argv, readComm, pw.patterns); pattern != "" {
+	readEnv := func() ([]string, bool) { return procReadEnviron(pid) }
+	if pattern := suspiciousExecPattern(cmd, argv, readComm, readEnv, pw.patterns); pattern != "" {
 		ev := ThreatEvent{
 			ID:        uuid.New().String(),
 			Timestamp: time.Now(),
@@ -469,6 +470,23 @@ func procReadComm(pid int) string {
 	return strings.TrimSpace(string(data))
 }
 
+// procReadEnviron reads /proc/<pid>/environ and returns its entries. ok is
+// false when the file is unreadable (the process may have already exited);
+// an empty environment reads as no entries with ok true.
+func procReadEnviron(pid int) ([]string, bool) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return nil, false
+	}
+	var env []string
+	for _, e := range strings.Split(string(data), "\x00") {
+		if e != "" {
+			env = append(env, e)
+		}
+	}
+	return env, true
+}
+
 // procReadExe resolves the /proc/<pid>/exe symlink to the binary's full path.
 // Returns "" if the process has already exited or the link is unreadable.
 func procReadExe(pid int) string {
@@ -515,13 +533,13 @@ var execKeywordRefine = map[string]func(lower string) bool{
 // matchSuspiciousExec's answer, except that a command which only reaches
 // literal loopback addresses is local tooling and reports nothing (see
 // isLoopbackOnlyExec). cmd is the space-joined argv the pattern matched,
-// argv the words as the kernel recorded them and readComm reads the kernel
-// process name. readComm runs only after a pattern matched: almost no exec
-// matches and the /proc read is not free. A name that cannot be read ("")
-// exempts nothing.
-func suspiciousExecPattern(cmd string, argv []string, readComm func() string, patterns []execPattern) string {
+// argv the words as the kernel recorded them, readComm reads the kernel
+// process name and readEnv the process environment. Both readers run only
+// after a pattern matched: almost no exec matches and the /proc reads are
+// not free. A name that cannot be read ("") exempts nothing.
+func suspiciousExecPattern(cmd string, argv []string, readComm func() string, readEnv func() ([]string, bool), patterns []execPattern) string {
 	pattern := matchSuspiciousExec(cmd, patterns)
-	if pattern == "" || isLoopbackOnlyExec(argv, readComm()) {
+	if pattern == "" || isLoopbackOnlyExec(argv, readComm(), readEnv) {
 		return ""
 	}
 	return pattern

@@ -115,6 +115,7 @@ func TestIsLoopbackSocketCode(t *testing.T) {
 		{`import socket;s=socket.socket();s.connect(("$H",1))`, false},
 		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));s.connect(("evil",2))`, false},
 		{`import socket,os;s=socket.socket();s.connect(("127.0.0.1",1));os.system("x")`, false},
+		{`import socket,os;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
 		{`import os;import socket;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
 		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));import subprocess`, false},
 		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));exec("x")`, false},
@@ -127,8 +128,15 @@ func TestIsLoopbackSocketCode(t *testing.T) {
 		{`ximport socket;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
 		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));s.clos()`, false},
 		{`import socket;s=socket.socket();s.settimeout(0.5);s.connect(("127.0.0.1",1))`, true},
-		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="é"`, false},
-		{`import socket;x="$X";s=socket.socket();s.connect(("127.0.0.1",1))`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="é"`, true},
+		{`import socket;x="$X";s=socket.socket();s.connect(("127.0.0.1",1))`, true},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));print("reply from db")`, true},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="say \"hi\""`, true},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="""say "hi"""`, true},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x=é`, false},
+		{`import socket;x=$X;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
+		{`import socket;x="é;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="a\"`, false},
 		{"import socket;x=`X`;s=socket.socket();s.connect((\"127.0.0.1\",1))", false},
 		{"import socket;s=socket.socket();s.connect((\"127.0.0.1\",1))\r", false},
 	} {
@@ -163,35 +171,50 @@ func TestPythonFamily(t *testing.T) {
 // isLoopbackOnlyExec reads argv as the kernel recorded it: the exemption
 // needs the real word boundaries and a kernel name that agrees. An empty
 // name (unreadable) exempts nothing, and neither does a command whose
-// program is neither socat nor python.
+// program is neither socat nor python. The python exemption needs a bare -c
+// as the first option and an environment without PYTHONINSPECT; an
+// environment that cannot be read exempts nothing.
 func TestIsLoopbackOnlyExec(t *testing.T) {
 	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
 	spaced := `import socket; s = socket.socket(); s.connect(("127.0.0.1", 5432))`
 	remote := `import socket;s=socket.socket();s.connect(("10.0.0.1",4444))`
+	unbound := `import socket;s=socket.socket();s.listen(1);s.accept()`
+	bound := `import socket;s=socket.socket();s.bind(("127.0.0.1",8080));s.listen(1);s.accept()`
 	for _, tc := range []struct {
-		argv []string
-		name string
-		want bool
+		argv  []string
+		name  string
+		env   []string
+		envOK bool
+		want  bool
 	}{
-		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", true},
-		{[]string{"/usr/bin/socat", "-", "TCP:127.0.0.1:3000"}, "socat", true},
-		{[]string{"socat", "TCP-LISTEN:8080,bind=127.0.0.1", "TCP:127.0.0.1:3000"}, "socat", true},
-		{[]string{"socat", "-", "TCP:10.0.0.1:4444"}, "socat", false},
-		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "evil", false},
-		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "", false},
-		{[]string{"python3", "-c", loop}, "python3", true},
-		{[]string{"python3", "-c", spaced}, "python3", true},
-		{[]string{"python3.12", "-c", loop}, "python3.12", true},
-		{[]string{"python3", "-c", remote}, "python3", false},
-		{[]string{"python3", "-c", loop}, "evil", false},
-		{[]string{"python3", "script.py"}, "python3", false},
-		{[]string{"evil", "-c", loop}, "evil", false},
-		{[]string{"sh", "-c", "socat - TCP:127.0.0.1:1"}, "sh", false},
-		{[]string{"socat", "-c", loop}, "socat", false},
-		{nil, "socat", false},
-		{[]string{"", "-c", loop}, "", false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", nil, true, true},
+		{[]string{"/usr/bin/socat", "-", "TCP:127.0.0.1:3000"}, "socat", nil, true, true},
+		{[]string{"socat", "TCP-LISTEN:8080,bind=127.0.0.1", "TCP:127.0.0.1:3000"}, "socat", nil, true, true},
+		{[]string{"socat", "-", "TCP:10.0.0.1:4444"}, "socat", nil, true, false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "evil", nil, true, false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "", nil, true, false},
+		{[]string{"python3", "-c", loop}, "python3", nil, true, true},
+		{[]string{"python3", "-c", spaced}, "python3", nil, true, true},
+		{[]string{"python3.12", "-c", loop}, "python3.12", nil, true, true},
+		{[]string{"python3", "-c", remote}, "python3", nil, true, false},
+		{[]string{"python3", "-c", loop}, "evil", nil, true, false},
+		{[]string{"python3", "script.py"}, "python3", nil, true, false},
+		{[]string{"evil", "-c", loop}, "evil", nil, true, false},
+		{[]string{"sh", "-c", "socat - TCP:127.0.0.1:1"}, "sh", nil, true, false},
+		{[]string{"socat", "-c", loop}, "socat", nil, true, false},
+		{nil, "socat", nil, true, false},
+		{[]string{"", "-c", loop}, "", nil, true, false},
+		{[]string{"python3", "-i", "-c", loop}, "python3", nil, true, false},
+		{[]string{"python3", "-ic", loop}, "python3", nil, true, false},
+		{[]string{"python3", "-u", "-c", loop}, "python3", nil, true, false},
+		{[]string{"python3", "-c", loop}, "python3", []string{"PYTHONINSPECT=1"}, true, false},
+		{[]string{"python3", "-c", loop}, "python3", []string{"PATH=/bin"}, true, true},
+		{[]string{"python3", "-c", loop}, "python3", nil, false, false},
+		{[]string{"python3", "-c", unbound}, "python3", nil, true, false},
+		{[]string{"python3", "-c", bound}, "python3", nil, true, true},
 	} {
-		if got := isLoopbackOnlyExec(tc.argv, tc.name); got != tc.want {
+		readEnv := func() ([]string, bool) { return tc.env, tc.envOK }
+		if got := isLoopbackOnlyExec(tc.argv, tc.name, readEnv); got != tc.want {
 			t.Errorf("isLoopbackOnlyExec(%q, %q) = %v, want %v",
 				tc.argv, tc.name, got, tc.want)
 		}
