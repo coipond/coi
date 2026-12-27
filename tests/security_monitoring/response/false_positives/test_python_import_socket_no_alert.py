@@ -6,15 +6,24 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
-    container_failure_context,
+    exec_proved,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
     wait_for_container_running,
 )
+
+
+def _benign_script_ran(rc, out):
+    """The proof for the benign script: its own print is the marker that it ran,
+    and a missing script exits non-zero."""
+    if rc != 0:
+        return "the benign script did not run"
+    if "Hello world" not in out:
+        return "the benign script did not run to its end"
+    return None
 
 
 def test_python_import_socket_no_alert(test_workspace, enable_monitoring, coi_binary):
@@ -57,18 +66,14 @@ time.sleep(2)
         # Wait for monitoring baseline to stabilize
         time.sleep(10)
 
-        # Run the benign script. Its own print is the marker that it ran; a
-        # missing script would exit non-zero.
-        rc, out = exec_in(coi_binary, container_name, "python3 /workspace/benign.py", timeout=30)
-        if rc != 0:
-            pytest.fail(
-                f"benign.py exited {rc}: {out}\n" + container_failure_context(container_name)
-            )
-        if "Hello world" not in out:
-            pytest.fail(
-                f"benign.py did not run to its end: {out}\n"
-                + container_failure_context(container_name)
-            )
+        # Run the benign script.
+        exec_proved(
+            coi_binary,
+            container_name,
+            "python3 /workspace/benign.py",
+            _benign_script_ran,
+            timeout=30,
+        )
 
         time.sleep(5)
 

@@ -1,19 +1,18 @@
 """Test that legitimate commands don't trigger false alerts."""
 
-import re
 import subprocess
 import time
 
 import pytest
 
-from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
-    container_failure_context,
+    exec_proved,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
     wait_for_container_running,
+    which_check_proved,
 )
 
 
@@ -44,17 +43,14 @@ def test_legitimate_nc_usage_no_alert(test_workspace, enable_monitoring, coi_bin
         time.sleep(10)
 
         # Use nc for legitimate port listening (no -e, no network connection)
-        # Just check if nc exists, don't actually listen. nc may be absent
-        # from the image: `which` exits 1 then. The echoed code, not coi's,
-        # proves `which` ran: the incus client exits 1 for its own failures
-        # up to 7.7 (7.8: 255) and coi passes it through.
-        rc, out = exec_in(coi_binary, container_name, "which nc; echo which_rc=$?", timeout=30)
-        match = re.search(r"which_rc=(\d+)", out)
-        if not (rc == 0 and match and int(match.group(1)) in (0, 1)):
-            pytest.fail(
-                f"nc check did not run (rc={rc}): {out}\n"
-                + container_failure_context(container_name)
-            )
+        # Just check if nc exists, don't actually listen.
+        exec_proved(
+            coi_binary,
+            container_name,
+            "which nc; echo which_rc=$?",
+            which_check_proved,
+            timeout=30,
+        )
 
         time.sleep(5)
 

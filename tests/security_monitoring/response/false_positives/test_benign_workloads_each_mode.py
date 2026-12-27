@@ -13,18 +13,18 @@ Tests that:
   169.254.169.254 are still flagged, and so is a LAN host that is not
   permitted (allowlist and hardened only: open mode allows the LAN)."""
 
-import re
 import time
 from pathlib import Path
 
 import pytest
 
-from support.helpers import exec_in, fake_lan
+from support.helpers import fake_lan
 from support.monitoring import (
     AGENT_COMMANDS_NOT_REVERSE_SHELLS,
     assert_established,
     container_absent,
     container_failure_context,
+    exec_proved,
     get_container_state,
     get_threat_events,
     hold_connect,
@@ -34,6 +34,7 @@ from support.monitoring import (
     monitored_shell,
     wait_for_literal_processes,
     wait_for_threats,
+    which_check_proved,
 )
 
 SUBNET = "192.168.205"
@@ -95,6 +96,12 @@ def _service(mode, lan_host):
     return lan_host if mode == "open" else "service.lan"
 
 
+def _exit_zero(rc, out):
+    """The proof for a benign command that has no output marker of its own: it
+    ran when it exited 0."""
+    return None if rc == 0 else "the command did not run"
+
+
 @pytest.mark.parametrize("mode,slot", [("open", 92), ("allowlist", 93), ("hardened", 94)])
 def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
     """Pause and kill on: any false HIGH pauses the container, any false
@@ -114,12 +121,13 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
         ),
     ):
         # Budget for everything between the holder's start and its re-check at
-        # the read, every step at its own timeout: the setup proof (15 s poll),
-        # the four 30 s exec_in timeouts (120 s), the 13 injects and their one
-        # shared 30 s proof exec, the 15 s settle, the re-check's own 15 s poll.
-        # A fast runner needs ~200 s of that; the holder lives 900 s so a slower
-        # one never sees it expire before the re-check, and each injected
-        # process lives 600 s so the first of them is still there when the last
+        # the read. With every step at its own timeout that is ~195 s: the setup
+        # proof (15 s poll), the four 30 s exec_in timeouts (120 s), the one
+        # shared 30 s proof exec, the 15 s settle and the re-check's own 15 s
+        # poll; a runner that spends 1 s on each step needs about 25 s of it.
+        # The holder lives 900 s, so even a runner slower than every timeout at
+        # once never sees it expire before the re-check, and each injected
+        # process lives 600 s, so the first of them is still there when the last
         # inject, the proof and the settle are done.
         service_holder = hold_connect(container_name, _service(mode, lan_host), 443, seconds=900)
         holders.append(service_holder)
@@ -129,25 +137,27 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
             "cat /workspace/data.txt",
             "python3 /workspace/benign.py",
         ):
-            rc, out = exec_in(coi_binary, container_name, cmd, timeout=30)
-            if rc != 0:
-                pytest.fail(
-                    f"{mode}: {cmd!r} exited {rc}: {out}\n"
-                    + container_failure_context(container_name)
-                )
-        # nc may be absent from the image: `which` exits 1 then. The echoed
-        # code, not coi's, proves `which` ran: the incus client exits 1 for
-        # its own failures up to 7.7 (7.8: 255) and coi passes it through.
-        rc, out = exec_in(coi_binary, container_name, "which nc; echo which_rc=$?", timeout=30)
-        match = re.search(r"which_rc=(\d+)", out)
-        assert rc == 0 and match and int(match.group(1)) in (0, 1), (
-            f"{mode}: the nc check did not run (rc={rc}): {out}\n"
-            + container_failure_context(container_name)
+            exec_proved(
+                coi_binary,
+                container_name,
+                cmd,
+                _exit_zero,
+                timeout=30,
+                label=f"{mode}: ",
+            )
+        exec_proved(
+            coi_binary,
+            container_name,
+            "which nc; echo which_rc=$?",
+            which_check_proved,
+            timeout=30,
+            label=f"{mode}: ",
         )
         for cmdline in AGENT_COMMANDS_NOT_REVERSE_SHELLS:
             inject_literal_process(container_name, cmdline, seconds=600)
-        # One exec proves the whole batch, under one deadline: 13 separate
-        # 30 s waits would outlive the service holder's budget on a slow runner.
+        # One exec proves the whole batch, under one deadline: proving the 13
+        # separately would add 13 x 30 s of worst-case waiting to the holder's
+        # budget for nothing.
         missing = wait_for_literal_processes(container_name, AGENT_COMMANDS_NOT_REVERSE_SHELLS)
         if missing:
             pytest.fail(

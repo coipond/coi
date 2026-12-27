@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_prefix
+from support.helpers import container_prefix, exec_in
 
 
 def get_container_name_from_workspace(workspace):
@@ -698,11 +698,12 @@ def inject_literal_process(container_name, cmdline, seconds=60):
 
 
 # Proves every needle on stdin (NUL-separated) by comparing it to argv[0], the
-# first NUL-terminated field of /proc/<pid>/cmdline, of each process. Bash
-# builtins only, so it needs no tools in the image. It echoes the index of each
-# needle it did not find, one per line, and exits 1 when any is missing. The
-# needles come from stdin into a temp file, never from the probe's own argv, so
-# the probe cannot match the injection it looks for.
+# first NUL-terminated field of /proc/<pid>/cmdline, of each process. Besides
+# bash builtins it only runs `cat` and `rm`, so it needs nothing beyond coreutils
+# in the image. It echoes the index of each needle it did not find, one per line,
+# and exits 1 when any is missing. The needles come from stdin into a temp file,
+# never from the probe's own argv, so the probe cannot match the injection it
+# looks for.
 _PROCESS_PROOF = r"""
 cat >/tmp/.coi-e2e-needles.$$
 miss=0
@@ -735,26 +736,32 @@ def wait_for_literal_processes(container_name, cmdlines, timeout=30):
     order = list(cmdlines)
     deadline = time.monotonic() + timeout
     while True:
-        run = subprocess.run(
-            ["incus", "exec", container_name, "--", "bash", "-c", _PROCESS_PROOF],
-            input=needles,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if run.returncode == 0:
-            return []
-        # rc 1 is the probe's own "not all found", and it names the missing
-        # ones by index; any other code, or rc 1 with no index (a frozen
-        # container: the exec fails and prints an Error line), means the probe
-        # did not run, which proves nothing either.
         missing = order
-        if run.returncode == 1:
-            found_missing = [
-                order[int(i)] for i in run.stderr.split() if i.isdigit() and int(i) < len(order)
-            ]
-            if found_missing:
-                missing = found_missing
+        try:
+            run = subprocess.run(
+                ["incus", "exec", container_name, "--", "bash", "-c", _PROCESS_PROOF],
+                input=needles,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except subprocess.TimeoutExpired:
+            # A container frozen while the exec runs: the client waits for it
+            # forever, and a probe that never returned proves nothing.
+            run = None
+        if run is not None:
+            if run.returncode == 0:
+                return []
+            # rc 1 is the probe's own "not all found", and it names the missing
+            # ones by index; any other code, or rc 1 with no index (a frozen
+            # container: the exec fails and prints an Error line), means the
+            # probe did not run, which proves nothing either.
+            if run.returncode == 1:
+                found_missing = [
+                    order[int(i)] for i in run.stderr.split() if i.isdigit() and int(i) < len(order)
+                ]
+                if found_missing:
+                    missing = found_missing
         if time.monotonic() >= deadline:
             return [c for c in order if c in set(missing)]
         time.sleep(1)
@@ -772,6 +779,41 @@ def container_failure_context(container_name):
     return (
         f"container state: {get_container_state(container_name)}; threat events so far:\n{listing}"
     )
+
+
+def exec_proved(coi_binary, container_name, cmd, proof, timeout=30, label=""):
+    """Run `cmd` in the container and prove it ran, before the caller reads the
+    audit log. `proof(rc, out)` returns None when the command is proven, and the
+    reason it is not otherwise; that reason is reported with the command, its
+    output, the container state and the threat events so far, so a false HIGH
+    that froze the container during the command still reads as the false
+    positive it is. `label` prefixes the message (the mode of a parametrized
+    test).
+
+    An exec that never returns is unproven too: a container frozen mid-exec
+    makes the Incus client wait forever, and a bare TimeoutExpired would be all
+    the failure said."""
+    try:
+        rc, out = exec_in(coi_binary, container_name, cmd, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        rc, out = None, f"the exec did not return within {timeout} s"
+    reason = proof(rc, out)
+    if reason is not None:
+        pytest.fail(
+            f"{label}{reason} (rc={rc}): {cmd!r}\n{out}\n"
+            + container_failure_context(container_name)
+        )
+
+
+def which_check_proved(rc, out):
+    """The `proof` for `which nc; echo which_rc=$?`: `which` exits 0 when nc is
+    in the image and 1 when it is not, so the echoed code is what proves it ran.
+    coi's own rc is not: it passes rc 1 through, and an Incus client up to 7.7
+    (255 on 7.8) exits 1 for a failed exec too."""
+    match = re.search(r"which_rc=(\d+)", out)
+    if rc == 0 and match and int(match.group(1)) in (0, 1):
+        return None
+    return "the nc check did not run"
 
 
 def disk_space_warnings(container_name):

@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
-    container_failure_context,
+    exec_proved,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
@@ -29,6 +28,16 @@ def test_normal_build_operations_no_alert_at_default_thresholds(
 ):
     """The same, with every threshold at its default."""
     _run_build_operations(test_workspace, coi_binary)
+
+
+def _build_script_ran(rc, out):
+    """The proof for the build script: its own final echo is the marker that it
+    ran to its end, and a missing script exits 127."""
+    if rc != 0:
+        return "the build script did not run"
+    if "Build complete" not in out:
+        return "the build script did not run to its end"
+    return None
 
 
 def _run_build_operations(test_workspace, coi_binary):
@@ -72,18 +81,14 @@ echo "Build complete"
         # Wait for monitoring baseline to stabilize
         time.sleep(10)
 
-        # Run build script. Its own final echo is the marker that it ran to its
-        # end; a missing script would exit 127.
-        rc, out = exec_in(coi_binary, container_name, "bash /workspace/build.sh", timeout=30)
-        if rc != 0:
-            pytest.fail(
-                f"build script exited {rc}: {out}\n" + container_failure_context(container_name)
-            )
-        if "Build complete" not in out:
-            pytest.fail(
-                f"build script did not run to its end: {out}\n"
-                + container_failure_context(container_name)
-            )
+        # Run build script.
+        exec_proved(
+            coi_binary,
+            container_name,
+            "bash /workspace/build.sh",
+            _build_script_ran,
+            timeout=30,
+        )
 
         time.sleep(5)
 
