@@ -33,15 +33,17 @@ import (
 // without waiting, so a waiting Cleanup cannot deadlock against them.
 
 // cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock.
-// Its legitimate holders are a sweep, another Cleanup and `coi clean` (each
-// saves and deletes one container), a start retry of a slot name (100 s of
-// waits plus its start attempts and the sweeps it runs under the lock), and
-// the address wait across its one restart. A save that keeps making progress
-// can run for many minutes and a sweep grows with what it finds, so no hold
-// has a fixed upper bound: a holder past this bound is not necessarily stuck.
-// On expiry Cleanup therefore saves its session and leaves the container to
-// the holder instead of racing it; the bound only keeps the session end from
-// hanging behind a stuck holder. A seam so tests shorten it.
+// Its legitimate holders are a sweep and another Cleanup (each saves and
+// deletes one container), `coi clean` (deletes one), a start retry of a slot
+// name (100 s of waits plus its start attempts and the sweeps it runs under
+// the lock), and the address wait across its one restart. A Cleanup's or a
+// sweep's save can run for many minutes when it keeps making progress, and
+// a sweep grows with what it finds — a start retry runs sweeps under its own
+// lock — so no hold has a fixed upper bound: a holder past this bound is not
+// necessarily stuck. On expiry Cleanup therefore saves its session and
+// leaves the container to the holder instead of racing it; the bound only
+// keeps the session end from hanging behind a stuck holder. A seam so tests
+// shorten it.
 var cleanupLockTimeout = 60 * time.Second
 
 // cleanupLockPoll is how often waitCleanupLock re-tries a held lock.

@@ -108,11 +108,12 @@ func TestCleanup_LockUnopenableRunsNormalPath(t *testing.T) {
 	}
 
 	var lines []string
+	sessionsDir := t.TempDir()
 	if err := Cleanup(CleanupOptions{
 		ContainerName: name,
 		SessionID:     "s1",
 		SaveSession:   true,
-		SessionsDir:   t.TempDir(),
+		SessionsDir:   sessionsDir,
 		Tool:          tool.NewCodex(),
 		Logger:        func(m string) { lines = append(lines, m) },
 	}); err != nil {
@@ -120,6 +121,9 @@ func TestCleanup_LockUnopenableRunsNormalPath(t *testing.T) {
 	}
 	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "could not take the cleanup lock") {
 		t.Errorf("an unopenable lock must warn:\n%s", joined)
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "s1", ".codex")); err != nil {
+		t.Errorf("the save must still run: %v", err)
 	}
 	b, _ := os.ReadFile(logPath)
 	if !strings.Contains(string(b), "delete ") {

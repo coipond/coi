@@ -476,10 +476,10 @@ func Cleanup(opts CleanupOptions) error {
 	if lockTimedOut && exists {
 		// The lock wait expired: a legitimate holder can outlast it — a
 		// start retry holds the lock across 100 s of waits plus its start
-		// attempts and sweeps, and a save under any holder can run long —
-		// and a start retry's container is stopped between attempts, so
-		// deleting it here would delete the container that retry is about
-		// to start. The save above only read the container; its fate
+		// attempts and sweeps, and a save by a Cleanup or a sweep can run
+		// long — and a start retry's container is stopped between attempts,
+		// so deleting it here would delete the container that retry is
+		// about to start. The save above only read the container; its fate
 		// belongs to the holder: a sweep, another Cleanup or `coi clean`
 		// deletes it, a start retry starts it, and once a stuck holder
 		// releases the lock `coi clean` can remove what is left. A
