@@ -12,6 +12,7 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    script_ran_proved,
     wait_for_container_running,
 )
 
@@ -28,16 +29,6 @@ def test_normal_build_operations_no_alert_at_default_thresholds(
 ):
     """The same, with every threshold at its default."""
     _run_build_operations(test_workspace, coi_binary)
-
-
-def _build_script_ran(rc, out):
-    """The proof for the build script: its own final echo is the marker that it
-    ran to its end, and a missing script exits 127."""
-    if rc != 0:
-        return "the build script did not run"
-    if "Build complete" not in out:
-        return "the build script did not run to its end"
-    return None
 
 
 def _run_build_operations(test_workspace, coi_binary):
@@ -86,7 +77,7 @@ echo "Build complete"
             coi_binary,
             container_name,
             "bash /workspace/build.sh",
-            _build_script_ran,
+            script_ran_proved("Build complete", "the build script"),
             timeout=30,
         )
 

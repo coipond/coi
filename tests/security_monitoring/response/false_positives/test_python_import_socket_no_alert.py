@@ -12,18 +12,9 @@ from support.monitoring import (
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    script_ran_proved,
     wait_for_container_running,
 )
-
-
-def _benign_script_ran(rc, out):
-    """The proof for the benign script: its own print is the marker that it ran,
-    and a missing script exits non-zero."""
-    if rc != 0:
-        return "the benign script did not run"
-    if "Hello world" not in out:
-        return "the benign script did not run to its end"
-    return None
 
 
 def test_python_import_socket_no_alert(test_workspace, enable_monitoring, coi_binary):
@@ -71,7 +62,7 @@ time.sleep(2)
             coi_binary,
             container_name,
             "python3 /workspace/benign.py",
-            _benign_script_ran,
+            script_ran_proved("Hello world", "the benign script"),
             timeout=30,
         )
 

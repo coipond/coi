@@ -816,6 +816,21 @@ def which_check_proved(rc, out):
     return "the nc check did not run"
 
 
+def script_ran_proved(marker, name="the script"):
+    """The `proof` for a script that ends by echoing `marker`: it ran when it
+    exited 0 - a missing script exits 127 - and it ran to its end when the marker
+    is in its output."""
+
+    def proof(rc, out):
+        if rc != 0:
+            return f"{name} did not run"
+        if marker not in out:
+            return f"{name} did not run to its end"
+        return None
+
+    return proof
+
+
 def disk_space_warnings(container_name):
     return [
         e
