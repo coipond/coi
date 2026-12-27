@@ -22,45 +22,10 @@ import subprocess
 from support.helpers import (
     bridge_has_forward_rules,
     forward_policy_is_drop,
+    get_bridge_name,
     remove_bridge_forward_rules,
     sudo_ok,
 )
-
-
-def get_bridge_name():
-    """Get the Incus bridge name.
-
-    Mirrors the Go helper network.GetIncusBridgeName(): reads the eth0
-    device from the default profile and returns its "network:" value.
-    This matches what the production code actually adds bridge FORWARD
-    rules for, which is important when the host also has other bridges
-    managed by Incus (e.g. docker0 when Docker is installed).
-    """
-    try:
-        result = subprocess.run(
-            ["incus", "profile", "device", "show", "default"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode == 0:
-            lines = result.stdout.split("\n")
-            in_eth0 = False
-            for line in lines:
-                if line.strip() == "eth0:":
-                    in_eth0 = True
-                    continue
-                if in_eth0:
-                    stripped = line.strip()
-                    # Next top-level key ends the eth0 block
-                    if line and not line.startswith(" ") and not line.startswith("\t"):
-                        in_eth0 = False
-                        continue
-                    if stripped.startswith("network:"):
-                        return stripped.split(":", 1)[1].strip()
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
-    return "incusbr0"
 
 
 def get_health_bridge_check(coi_binary):
@@ -148,7 +113,7 @@ def test_bridge_zone_removal_and_restore_detected(coi_binary, workspace_dir, cle
     assert bridge_has_forward_rules(bridge_name), "precondition: coi-bridge-forward rules present"
 
     try:
-        # Step 1: Remove the bridge FORWARD rules
+        # Remove the bridge FORWARD rules
         assert remove_bridge_forward_rules(bridge_name), "could not remove coi-bridge-forward rules"
         assert not bridge_has_forward_rules(bridge_name), (
             "rules still present after removal attempt"

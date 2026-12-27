@@ -13,6 +13,7 @@ import subprocess
 from support.helpers import (
     bridge_has_forward_rules,
     forward_policy_is_drop,
+    get_bridge_name,
     sudo_ok,
 )
 
@@ -104,6 +105,8 @@ def test_iptables_fallback_during_build(coi_binary):
     )
 
     # After build completes, iptables rules should have been cleaned up
-    assert not bridge_has_forward_rules("incusbr0"), (
+    # (coi build adds them for the default profile's bridge, whatever it
+    # is called — a fixed name would miss leftovers on other hosts).
+    assert not bridge_has_forward_rules(get_bridge_name()), (
         "iptables coi-bridge-forward rules were not cleaned up after build"
     )

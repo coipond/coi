@@ -2690,7 +2690,43 @@ def legacy_ip6_chain():
     return r.stdout
 
 
-def ipt_forward_listing():
+def get_bridge_name():
+    """Get the Incus bridge name.
+
+    Mirrors the Go helper network.GetIncusBridgeName(): reads the eth0
+    device from the default profile and returns its "network:" value.
+    This matches what the production code actually adds bridge FORWARD
+    rules for, which is important when the host also has other bridges
+    managed by Incus (e.g. docker0 when Docker is installed).
+    """
+    try:
+        result = subprocess.run(
+            ["incus", "profile", "device", "show", "default"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode == 0:
+            lines = result.stdout.split("\n")
+            in_eth0 = False
+            for line in lines:
+                if line.strip() == "eth0:":
+                    in_eth0 = True
+                    continue
+                if in_eth0:
+                    stripped = line.strip()
+                    # Next top-level key ends the eth0 block
+                    if line and not line.startswith(" ") and not line.startswith("\t"):
+                        in_eth0 = False
+                        continue
+                    if stripped.startswith("network:"):
+                        return stripped.split(":", 1)[1].strip()
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+    return "incusbr0"
+
+
+def iptables_forward_listing():
     """The host's `iptables -S FORWARD`; raises when the listing fails:
     absent rules mean coi added none, never that the listing could not be read."""
     r = subprocess.run(
@@ -2706,13 +2742,13 @@ def ipt_forward_listing():
 
 def bridge_has_forward_rules(bridge_name):
     """True when the coi-bridge-forward iptables FORWARD rules exist for the bridge."""
-    out = ipt_forward_listing()
+    out = iptables_forward_listing()
     return "coi-bridge-forward" in out and bridge_name in out
 
 
 def forward_policy_is_drop():
     """True when the iptables FORWARD chain policy is DROP; a failed listing raises."""
-    for line in ipt_forward_listing().splitlines():
+    for line in iptables_forward_listing().splitlines():
         if line.startswith("-P FORWARD "):
             return "DROP" in line
     return False
@@ -2724,7 +2760,7 @@ def remove_bridge_forward_rules(bridge_name):
     A failed listing raises."""
     # Get all FORWARD rules and delete the ones matching coi-bridge-forward for this bridge
     removed = False
-    for line in ipt_forward_listing().splitlines():
+    for line in iptables_forward_listing().splitlines():
         if "coi-bridge-forward" in line and bridge_name in line and line.startswith("-A "):
             # Convert -A to -D and execute
             delete_rule = line.replace("-A FORWARD", "-D FORWARD", 1).split()
