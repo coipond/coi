@@ -1668,8 +1668,8 @@ def exec_in(coi_binary, container_name, cmd, user=None, timeout=60):
     return result.returncode, result.stdout + result.stderr
 
 
-def getent_hosts(coi_binary, container_name, host, timeout=60):
-    """Return (getent's exit status, combined output) for `getent hosts host`
+def getent_lookup(coi_binary, container_name, db, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent <db> <host>`
     in the container: 0 when it resolves, 2 when it does not, None when the
     command did not run at all.
 
@@ -1679,10 +1679,18 @@ def getent_hosts(coi_binary, container_name, host, timeout=60):
     that. The echoed marker, not coi's exit code, is what proves the command
     ran."""
     _, out = exec_in(
-        coi_binary, container_name, f"getent hosts {host}; echo getent_rc=$?", timeout=timeout
+        coi_binary,
+        container_name,
+        f"getent {db} {host}; echo getent_rc=$?",
+        timeout=timeout,
     )
     match = re.search(r"getent_rc=(\d+)", out)
     return (int(match.group(1)) if match else None), out
+
+
+def getent_hosts(coi_binary, container_name, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent hosts host`."""
+    return getent_lookup(coi_binary, container_name, "hosts", host, timeout=timeout)
 
 
 def dns_wait_script(host="archive.ubuntu.com", tries=30):
