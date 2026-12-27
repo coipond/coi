@@ -1845,6 +1845,29 @@ def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
     return ip, count
 
 
+NET_APPLIED_MARKER = "Network isolation applied"
+
+
+def wait_for_marker(stderr_path, proc, timeout=150):
+    """Poll a `coi run`'s stderr file until the network-applied marker appears.
+
+    The marker prints after SetupForContainer returns, so it pins checks to
+    after network setup has applied its rules. Returns True once the marker is
+    seen; False when the process exits without it or the timeout passes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            text = Path(stderr_path).read_text(errors="replace")
+        except FileNotFoundError:
+            text = ""
+        if NET_APPLIED_MARKER in text:
+            return True
+        if proc.poll() is not None:
+            return NET_APPLIED_MARKER in text
+        time.sleep(1)
+    return False
+
+
 def forward_accept_rules(container_ip, dest_ip):
     """Return the ip coi forward-rule texts of container_ip that accept traffic
     to dest_ip: the targeted forward accept of a private (LAN) host entry
