@@ -131,9 +131,12 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
     try:
         # === Phase 1: bring the container up, capture its IP ===
         proc1 = start_run(coi_binary, workspace_dir, fh1)
-        if not wait_for_marker(err1, proc1):
+        applied = wait_for_marker(err1, proc1)
+        if not applied:
             stop_run(proc1)
-            pytest.skip(f"network isolation not applied within timeout; stderr:\n{_read(err1)}")
+        # Never skip here: a first run that never applied network isolation
+        # means the setup is broken, and a skip would hide that as a pass.
+        assert applied, f"first run never applied network isolation; stderr:\n{_read(err1)}"
 
         container_ip = container_ipv4(container_name)
         assert container_ip, "should resolve the container IP after first setup"
@@ -183,12 +186,13 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
 
             # Confirm the persistent container actually reused the same IP — only
             # then does the second setup target (and purge) container_ip's rules.
+            # Isolation is already applied here, so no address means a broken
+            # setup or a failed check, never an environment condition to skip on.
             reused_ip = container_ipv4(container_name)
-            if reused_ip != container_ip:
-                pytest.skip(
-                    f"persistent restart did not reuse the IP (was {container_ip}, "
-                    f"got {reused_ip}); cannot exercise the purge"
-                )
+            assert reused_ip, f"no address after the second setup (was {container_ip})"
+            assert reused_ip == container_ip, (
+                f"persistent restart did not reuse the IP (was {container_ip}, got {reused_ip})"
+            )
 
             # Setup has completed (purge + apply) and the run is still live (no
             # teardown). The stale rule must be gone — proving setup purged it.
