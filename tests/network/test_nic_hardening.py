@@ -127,8 +127,10 @@ def test_source_ip_spoofing_blocked_in_restricted_mode(
         )
         assert added.returncode == 0, f"could not add a secondary IP: {added.stderr}"
 
-        # Egress bound to the spoofed source is dropped at the bridge port:
-        # curl must time out (28), not fail for another reason or never run.
+        # Egress bound to the spoofed source is dropped at the bridge port.
+        # The baseline curl has just cached the gateway's ARP entry, so the
+        # drop here surfaces as a connect timeout (28), not an ARP failure
+        # (7) — and never as another reason or an exec that did not run.
         spoof_rc, spoof_out = exec_status(
             coi_binary,
             container_name,
@@ -175,11 +177,13 @@ def test_sibling_container_isolation_in_restricted_mode(
             time.sleep(0.5)
         assert listener_up, "sibling listener did not come up; cannot test isolation"
 
-        # From c1 the sibling must be unreachable — port isolation drops it at
-        # L2, so curl must time out (28), not fail for another reason or never run.
+        # From c1 the sibling must be unreachable — port isolation drops the
+        # frames (ARP included, so the kernel gives up on ARP before -m ends),
+        # leaving curl with a connect failure (7) or a timeout (28), never a
+        # reply and never an exec that did not run.
         cross_rc, cross_out = exec_status(coi_binary, c1, f"curl -s -m 4 http://{ip2}:8099")
-        assert cross_rc == 28, (
-            f"container {c1} did not get a drop-timeout for sibling {c2} at {ip2}:8099 "
+        assert cross_rc in (7, 28), (
+            f"container {c1} did not get a drop failure for sibling {c2} at {ip2}:8099 "
             f"(curl rc={cross_rc}):\n{cross_out}"
         )
     finally:

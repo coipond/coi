@@ -10,7 +10,11 @@ Tests:
 import json
 import subprocess
 
-from support.helpers import sudo_ok
+from support.helpers import (
+    bridge_has_forward_rules,
+    forward_policy_is_drop,
+    sudo_ok,
+)
 
 
 def docker_running():
@@ -22,39 +26,6 @@ def docker_running():
             timeout=10,
         )
         return result.returncode == 0
-    except Exception:
-        return False
-
-
-def forward_policy_is_drop():
-    """Check if iptables FORWARD chain policy is DROP."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-L", "FORWARD", "-n"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return False
-        first_line = result.stdout.split("\n")[0] if result.stdout else ""
-        return "policy DROP" in first_line
-    except Exception:
-        return False
-
-
-def iptables_bridge_rules_exist(bridge_name):
-    """Check if coi-bridge-forward iptables rules exist."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-S", "FORWARD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return False
-        return "coi-bridge-forward" in result.stdout
     except Exception:
         return False
 
@@ -111,6 +82,8 @@ def test_iptables_fallback_during_build(coi_binary):
 
     if not sudo_ok("nft", "list", "tables"):
         pytest.skip("nft not available — cannot test fallback")
+    if not sudo_ok("iptables", "-S", "FORWARD"):
+        pytest.skip("iptables not available — cannot test fallback")
     if not docker_running():
         pytest.skip("Docker not running — scenario does not apply")
     if not forward_policy_is_drop():
@@ -131,6 +104,6 @@ def test_iptables_fallback_during_build(coi_binary):
     )
 
     # After build completes, iptables rules should have been cleaned up
-    assert not iptables_bridge_rules_exist("incusbr0"), (
+    assert not bridge_has_forward_rules("incusbr0"), (
         "iptables coi-bridge-forward rules were not cleaned up after build"
     )

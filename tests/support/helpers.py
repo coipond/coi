@@ -2690,6 +2690,54 @@ def legacy_ip6_chain():
     return r.stdout
 
 
+def ipt_forward_listing():
+    """The host's `iptables -S FORWARD`; raises when the listing fails:
+    absent rules mean coi added none, never that the listing could not be read."""
+    r = subprocess.run(
+        ["sudo", "-n", "iptables", "-S", "FORWARD"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"iptables -S FORWARD failed: {r.stderr}")
+    return r.stdout
+
+
+def bridge_has_forward_rules(bridge_name):
+    """True when the coi-bridge-forward iptables FORWARD rules exist for the bridge."""
+    out = ipt_forward_listing()
+    return "coi-bridge-forward" in out and bridge_name in out
+
+
+def forward_policy_is_drop():
+    """True when the iptables FORWARD chain policy is DROP; a failed listing raises."""
+    for line in ipt_forward_listing().splitlines():
+        if line.startswith("-P FORWARD "):
+            return "DROP" in line
+    return False
+
+
+def remove_bridge_forward_rules(bridge_name):
+    """Remove the coi-bridge-forward iptables FORWARD rules for the bridge
+    (simulates the broken state); True when at least one rule was removed.
+    A failed listing raises."""
+    # Get all FORWARD rules and delete the ones matching coi-bridge-forward for this bridge
+    removed = False
+    for line in ipt_forward_listing().splitlines():
+        if "coi-bridge-forward" in line and bridge_name in line and line.startswith("-A "):
+            # Convert -A to -D and execute
+            delete_rule = line.replace("-A FORWARD", "-D FORWARD", 1).split()
+            del_result = subprocess.run(
+                ["sudo", "-n", "iptables", *delete_rule],
+                capture_output=True,
+                timeout=10,
+            )
+            if del_result.returncode == 0:
+                removed = True
+    return removed
+
+
 @contextlib.contextmanager
 def dummy_netdev_chains(*chains, legacy_ip6=()):
     """Plant coi drop chains as a dead container leaves them, for orphan tests.

@@ -19,7 +19,12 @@ so no firewalld setup is required.
 import json
 import subprocess
 
-from support.helpers import sudo_ok
+from support.helpers import (
+    bridge_has_forward_rules,
+    forward_policy_is_drop,
+    remove_bridge_forward_rules,
+    sudo_ok,
+)
 
 
 def get_bridge_name():
@@ -56,66 +61,6 @@ def get_bridge_name():
     except (subprocess.TimeoutExpired, FileNotFoundError):
         pass
     return "incusbr0"
-
-
-def bridge_has_forward_rules(bridge_name):
-    """True when the coi-bridge-forward iptables FORWARD rules exist for the bridge.
-
-    A failed listing raises: absent rules means coi added none, never that
-    the listing could not be read."""
-    result = subprocess.run(
-        ["sudo", "-n", "iptables", "-S", "FORWARD"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        raise AssertionError(f"iptables -S FORWARD failed: {result.stderr}")
-    return "coi-bridge-forward" in result.stdout and bridge_name in result.stdout
-
-
-def forward_policy_is_drop():
-    """True when the iptables FORWARD chain policy is DROP; a failed listing raises."""
-    result = subprocess.run(
-        ["sudo", "-n", "iptables", "-S", "FORWARD"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        raise AssertionError(f"iptables -S FORWARD failed: {result.stderr}")
-    for line in result.stdout.splitlines():
-        if line.startswith("-P FORWARD "):
-            return "DROP" in line
-    return False
-
-
-def remove_bridge_forward_rules(bridge_name):
-    """Remove the coi-bridge-forward iptables FORWARD rules for the bridge
-    (simulates the broken state); True when at least one rule was removed.
-    A failed listing raises."""
-    # Get all FORWARD rules and delete the ones matching coi-bridge-forward for this bridge
-    result = subprocess.run(
-        ["sudo", "-n", "iptables", "-S", "FORWARD"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        raise AssertionError(f"iptables -S FORWARD failed: {result.stderr}")
-    removed = False
-    for line in result.stdout.splitlines():
-        if "coi-bridge-forward" in line and bridge_name in line and line.startswith("-A "):
-            # Convert -A to -D and execute
-            delete_rule = line.replace("-A FORWARD", "-D FORWARD", 1).split()
-            del_result = subprocess.run(
-                ["sudo", "-n", "iptables", *delete_rule],
-                capture_output=True,
-                timeout=10,
-            )
-            if del_result.returncode == 0:
-                removed = True
-    return removed
 
 
 def get_health_bridge_check(coi_binary):
@@ -224,7 +169,7 @@ def test_bridge_zone_removal_and_restore_detected(coi_binary, workspace_dir, cle
                 f"Expected OK after removing bridge FORWARD rules (FORWARD policy is not DROP), got: {check['status']}"
             )
 
-        # Step 2: Re-add by running coi health (or any coi command that triggers autofix)
+        # Re-add by running coi health (or any coi command that triggers autofix)
         # The autofix path in EnsureBridgeInTrustedZone will re-add the rules.
         # We trigger it by running a container command or waiting for autofix.
         # For simplicity, verify the check status reflects the current state.
@@ -277,7 +222,7 @@ def test_coi_run_autofixes_missing_bridge_forward_rules(
     )
 
     try:
-        # Step 2: run coi with the rules removed. Without the autofix,
+        # Run coi with the rules removed. Without the autofix,
         # the container would never get a DHCP lease and this would hang
         # until timeout. With the autofix, the rules are re-added before
         # the container is started and the command succeeds.
