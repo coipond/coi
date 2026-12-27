@@ -1010,8 +1010,8 @@ def monitored_shell(test_workspace, coi_binary, slot, config, extra_args=()):
     """Write config to ~/.coi/config.toml, start a monitored `coi shell` in
     slot, wait until Running and let the baseline settle. Yields
     (container_name, holders): processes appended to holders are terminated on
-    exit. The container is deleted and the config restored on every path,
-    including a start failure."""
+    exit. The shell is reaped, the container deleted and the config restored
+    on every path, including a start failure."""
     config_path = Path.home() / ".coi" / "config.toml"
     backup = config_path.read_text() if config_path.exists() else None
     container_name = (
@@ -1028,7 +1028,19 @@ def monitored_shell(test_workspace, coi_binary, slot, config, extra_args=()):
         for h in holders:
             h.terminate()
         if proc is not None:
+            # A bare terminate() is fire-and-forget: the shell's own teardown
+            # can still be running when the next test starts its container,
+            # starving it (coi#529: a log-rotation test got zero events this
+            # way). Wait for the exit, escalating to SIGKILL.
             proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
         try:
             cleanup_container(container_name, coi_binary)
         finally:
