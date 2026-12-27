@@ -18,7 +18,7 @@ import pytest
 from support.helpers import container_prefix
 
 
-def get_container_name_from_workspace(workspace):
+def get_container_name_from_workspace(workspace, slot=1):
     """Generate expected container name from workspace path.
 
     Matches Go implementation in internal/session/naming.go:
@@ -31,7 +31,7 @@ def get_container_name_from_workspace(workspace):
     # Generate SHA256 hash and take first 8 characters
     hash_digest = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
     # Container name format: <prefix><workspace-hash>-<slot>
-    return f"{container_prefix()}{hash_digest}-1"
+    return f"{container_prefix()}{hash_digest}-{slot}"
 
 
 def get_container_state(name):
@@ -500,12 +500,14 @@ def direct_read_output(proc):
     return f"\n--- dd ({status}) ---\n{proc.log.read() or '(no output)'}"
 
 
-def cleanup_container(name, coi_binary):
+def cleanup_container(name, coi_binary, env=None, timeout=30, capture_output=False):
     """Force cleanup container."""
     subprocess.run(
         [coi_binary, "container", "delete", name, "--force"],
-        timeout=30,
+        timeout=timeout,
+        capture_output=capture_output,
         check=False,
+        env=env,
     )
 
 

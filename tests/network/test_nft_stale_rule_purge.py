@@ -42,12 +42,12 @@ from support.helpers import (
     container_forward_rules,
     container_ipv4,
     sudo_ok,
+    wait_for_marker,
 )
 
 # RFC 5737 TEST-NET-3 — never a real resolved/allowlisted address, so a clean
 # restricted setup never produces a rule referencing it.
 FINGERPRINT = "203.0.113.7"
-NET_APPLIED_MARKER = "Network isolation applied"
 
 
 def fingerprint_rules(container_ip):
@@ -74,22 +74,6 @@ def start_run(coi_binary, workspace_dir, stderr_file):
         stderr=stderr_file,
         text=True,
     )
-
-
-def wait_for_marker(stderr_path, proc, timeout=150):
-    """Poll the run's stderr file until the network-applied marker appears."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            text = pathlib.Path(stderr_path).read_text(errors="replace")
-        except FileNotFoundError:
-            text = ""
-        if NET_APPLIED_MARKER in text:
-            return True
-        if proc.poll() is not None:
-            return NET_APPLIED_MARKER in text
-        time.sleep(1)
-    return False
 
 
 def stop_run(proc):

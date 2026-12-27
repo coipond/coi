@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from support.helpers import (
+    calculate_container_name,
     container_forward_rule_count,
     extract_container_name,
     sudo_ok,
@@ -199,6 +200,8 @@ def test_no_nft_rule_accumulation(coi_binary, workspace_dir, cleanup_containers)
     (like in integration tests), orphaned rules accumulate and degrade system performance.
 
     This test launches 3 containers in sequence and verifies no rule accumulation.
+    Each container must start, get an IP and have forward rules: a container that
+    skipped those checks could hide the leak this test looks for.
     """
     import pytest
 
@@ -220,42 +223,51 @@ def test_no_nft_rule_accumulation(coi_binary, workspace_dir, cleanup_containers)
 mode = "open"
 """)
 
-        # Start container with open mode
-        result = subprocess.run(
-            [
-                coi_binary,
-                "shell",
-                "--workspace",
-                iter_workspace,
-                "--background",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        # The expected name is known before the launch: a launch that fails
+        # after the container was created (non-zero exit, timeout) still gets
+        # killed in the finally below — coi keeps a running container when a
+        # phase after setup fails.
+        container_name = calculate_container_name(iter_workspace, 1)
+        try:
+            # Start container with open mode
+            result = subprocess.run(
+                [
+                    coi_binary,
+                    "shell",
+                    "--workspace",
+                    iter_workspace,
+                    "--background",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
 
-        if result.returncode != 0:
-            continue
+            assert result.returncode == 0, (
+                f"Iteration {i}: container should start. stderr: {result.stderr}"
+            )
 
-        # Extract container name
-        container_name = extract_container_name(result)
+            # The name from the launch output wins over the calculated one.
+            container_name = extract_container_name(result) or container_name
 
-        if not container_name:
-            continue
-
-        # Poll for the container's IP and rules (so the orphan check after kill is
-        # meaningful — the container must actually have had rules to leak).
-        container_ip, _ = wait_for_rules_for_ip(coi_binary, container_name)
-        if container_ip:
-            collected_ips.append(container_ip)
-
-        # Kill container (triggers cleanup)
-        subprocess.run(
-            [coi_binary, "kill", container_name],
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
+            # Poll the IP and rule count while the container runs (so the
+            # orphan check after kill is meaningful — the container must
+            # actually have had rules to leak). A failed nft listing raises
+            # out of the wait.
+            container_ip, rules = wait_for_rules_for_ip(coi_binary, container_name)
+        finally:
+            # Kill in a finally: a failed launch, wait or check must not leave
+            # the container running (the iter workspaces are outside the
+            # cleanup_containers scope).
+            subprocess.run(
+                [coi_binary, "kill", container_name],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        assert container_ip, f"Iteration {i}: container {container_name} never got an IP"
+        assert rules > 0, f"Iteration {i}: open mode created no nft rules for {container_ip}"
+        collected_ips.append(container_ip)
         # No per-iteration settle here: the orphan check below polls until all
         # collected IPs are clean, which already absorbs async cleanup lag.
 

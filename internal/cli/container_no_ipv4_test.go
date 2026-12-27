@@ -600,6 +600,60 @@ func TestEndRunContainer_StoppedContainerLifts(t *testing.T) {
 	}
 }
 
+// A mark that cannot be read force-stops the container instead of deleting
+// it; once the stop lands the boot isolation lifts like after any other
+// stop, and nothing is deleted.
+func TestEndRunContainer_UnreadableMarkStopLifts(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-um1", "incusbr0")
+	logPath := fakeIncusCases(t, "run-um1", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *"config get "*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
+`)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-um1"), "run-um1", true)
+	})
+	c, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(c), "stop run-um1 --force") {
+		t.Errorf("the unreadable-mark teardown did not force-stop the container; incus calls:\n%s", c)
+	}
+	if strings.Contains(string(c), "delete run-um1") {
+		t.Errorf("the unreadable-mark teardown deleted the container; incus calls:\n%s", c)
+	}
+	b, _ := os.ReadFile(sudoLog)
+	for _, want := range []string{
+		"nft delete chain netdev coi coi-boot-run-um1",
+		"nft delete chain bridge coi coi-iso-run-um1",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the stopped container left %q behind; sudo calls:\n%s", want, b)
+		}
+	}
+}
+
+// An unreadable mark whose stop failed leaves the container running: it
+// keeps its isolation, like any other failed stop.
+func TestEndRunContainer_UnreadableMarkStopFailureKeepsIsolation(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "run-um2", "incusbr0")
+	fakeIncusCases(t, "run-um2", "config: {}\ndevices: {}\n", "RUNNING",
+		`  *"config get "*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
+  *" stop "* ) echo "Error: stop failed" >&2; exit 1 ;;
+`)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeRestricted
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	captureOutput(t, &os.Stderr, func() {
+		a.endRunContainer(container.NewManager("run-um2"), "run-um2", true)
+	})
+	b, _ := os.ReadFile(sudoLog)
+	if strings.Contains(string(b), "nft delete chain") {
+		t.Errorf("the boot isolation was lifted after a failed stop on an unreadable mark; sudo calls:\n%s", b)
+	}
+}
+
 // The stop branch obeys the same flag: a clean end of a persistent run stops
 // the container and deletes no nft chain.
 func TestEndRunContainer_CleanPersistentRunDoesNotLift(t *testing.T) {

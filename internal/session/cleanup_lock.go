@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -28,14 +29,21 @@ import (
 // started by someone else and the sweep skips it. It is per container, so it
 // never waits behind another container's work. Only Cleanup and the address
 // wait ever wait for the lock, and the address wait polls while holding no
-// lock of its own: the sweep and a start retry TryLock it without waiting, so
-// a waiting Cleanup cannot deadlock against them.
+// lock of its own: the sweep, a start retry and `coi clean` TryLock it
+// without waiting, so a waiting Cleanup cannot deadlock against them.
 
-// cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock. Its
-// legitimate holders - a sweep or another Cleanup - save and delete one
-// container: seconds, tens at worst for a big session. A holder past this
-// bound is stuck, and waiting longer would hang the session end for no gain.
-// A seam so tests shorten it.
+// cleanupLockTimeout bounds how long Cleanup waits for a held cleanup lock.
+// Its legitimate holders are a sweep and another Cleanup (each saves and
+// deletes one container), `coi clean` (deletes one), a start retry of a slot
+// name (100 s of waits plus its start attempts and the sweeps it runs under
+// the lock), and the address wait across its one restart. A Cleanup's or a
+// sweep's save can run for many minutes when it keeps making progress, and
+// a sweep grows with what it finds — a start retry runs sweeps under its own
+// lock — so no hold has a fixed upper bound: a holder past this bound is not
+// necessarily stuck. On expiry Cleanup therefore saves its session and
+// leaves the container to the holder instead of racing it; the bound only
+// keeps the session end from hanging behind a stuck holder. A seam so tests
+// shorten it.
 var cleanupLockTimeout = 60 * time.Second
 
 // cleanupLockPoll is how often waitCleanupLock re-tries a held lock.
@@ -71,9 +79,9 @@ func tryCleanupLock(containerName string) (*os.File, error) {
 
 // waitCleanupLock takes a container's cleanup lock, waiting up to
 // cleanupLockTimeout for a holder to release it. When the wait expires it
-// returns the ErrBusy as-is: the caller then runs its path without the lock,
-// because hanging the session end behind a stuck holder is worse than the
-// small race that allows.
+// returns the ErrBusy as-is: a legitimate holder (a start retry) can outlast
+// the bound, and hanging the session end behind it is worse than yielding;
+// the caller decides what may still run without the lock (see Cleanup).
 func waitCleanupLock(containerName string) (*os.File, error) {
 	deadline := time.Now().Add(cleanupLockTimeout)
 	for {
@@ -82,6 +90,31 @@ func waitCleanupLock(containerName string) (*os.File, error) {
 			return lock, err
 		}
 		time.Sleep(cleanupLockPoll)
+	}
+}
+
+// acquireCleanupLock waits for the cleanup lock a Cleanup holds across its
+// save and delete, for slot names only: for any other name it would guard
+// against no sweep and leave a stray lock file behind (see the package
+// comment). Do not guess who holds it: wait a bound for the holder. The
+// sweep, a start retry and `coi clean` only TryLock, so this wait cannot
+// deadlock against them. It returns release, safe to call once in every
+// case, and timedOut, true when the wait expired with the lock held: the
+// caller then saves what it can but must not stop or delete the container.
+// A lock error that is not busy warns and proceeds: no waiting fixes it.
+func acquireCleanupLock(containerName string, logger func(string)) (release func(), timedOut bool) {
+	if _, _, err := ParseContainerName(containerName); err != nil {
+		return func() {}, false
+	}
+	lock, err := waitCleanupLock(containerName)
+	switch {
+	case err == nil:
+		return func() { _ = lock.Close() }, false
+	case errors.Is(err, flock.ErrBusy):
+		return func() {}, true
+	default:
+		logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", containerName, err))
+		return func() {}, false
 	}
 }
 

@@ -87,25 +87,58 @@ type runState struct {
 // does not set [container] persistent (see inheritPersistedContainer).
 func (a *App) chooseRunSlot(workspace string) (int, error) {
 	if a.slot != 0 {
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), a.slot))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), a.slot)); err != nil {
+			return 0, err
+		}
 		return a.slot, nil
 	}
 	return a.autoAllocateSlot(workspace, "Reusing persistent container on slot %d\n")
 }
 
 // endRunContainer deletes the run's container, or stops it when the run is
-// persistent or `coi persist` marked it since launch. With liftIsolation it
-// lifts the boot isolation once the container is gone or positively stopped —
-// by this teardown or by an interrupted address-wait restart before it. A
-// container still up, or whose state cannot be read, keeps its isolation.
+// persistent or `coi persist` marked it since launch. A mark that cannot be
+// read stops the container instead of deleting it: deleting could destroy a
+// kept one, and leaving it up would leave it without the run's firewall
+// rules (the network teardown runs first). Only a container positively
+// stopped is skipped — Frozen, Error or Stopping still hold processes, and
+// a frozen one would resume without those rules on a later unfreeze — and
+// the stop is forced: a plain stop unfreezes a frozen container first. The
+// stop keeps only a container `coi persist` marked — it cleared the
+// ephemeral property; Incus deletes one that was never persisted — and the
+// warning says so. With liftIsolation it lifts the boot isolation once the
+// container is gone or positively stopped — by this teardown or by an
+// interrupted address-wait restart before it. A container still up, or
+// whose state cannot be read, keeps its isolation.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
 	down := false
-	if !a.persistent && !container.IsPersistent(context.Background(), containerName) {
-		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		down = mgr.Delete(true) == nil
-	} else if running, _ := mgr.Running(); running {
-		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		down = mgr.Stop(false) == nil
+	// handled marks that the mark branches below already stopped or deleted
+	// the container; only a persistent one falls through to the stop below.
+	handled := false
+	if !a.persistent {
+		persistent, err := container.IsPersistent(context.Background(), containerName)
+		switch {
+		case err != nil:
+			handled = true
+			if stopped, sErr := mgr.Stopped(); sErr == nil && stopped {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container is stopped; it is kept only if 'coi persist' marked it\n", err)
+				down = true
+			} else if stopErr := mgr.Stop(true); stopErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container may still be running and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
+			} else {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container was stopped; it is kept only if 'coi persist' marked it\n", err)
+				down = true
+			}
+		case !persistent:
+			handled = true
+			fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
+			down = mgr.Delete(true) == nil
+		}
+	}
+	if !handled {
+		if running, _ := mgr.Running(); running {
+			fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
+			down = mgr.Stop(false) == nil
+		}
 	}
 	if !liftIsolation {
 		return
