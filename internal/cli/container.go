@@ -161,12 +161,11 @@ var containerStartCmd = &cobra.Command{
 // isolateStartedContainer applies the configured network isolation to a coi
 // container that `coi container start` or `coi container launch` just started,
 // the way `coi shell` does: the [defaults] profile's network config, a boot
-// block first (non-open modes), a wait until the guest is
-// ready (setup execs into it), the address wait (a container this command
-// started gets a DHCP renewal and one restart if it never gets an address;
-// mayRestart says whether it may), then SetupForContainer for every mode,
-// which also lifts the boot block and, in open mode, re-adds the accept rule a
-// stop removed.
+// block first (non-open modes), a wait until the guest is ready (setup execs
+// into it), the address wait (a container this command started gets a DHCP
+// renewal and one restart if it never gets an address; mayRestart says
+// whether it may), then SetupForContainer for every mode, which also lifts
+// the boot block and, in open mode, re-adds the accept rule a stop removed.
 // Containers outside coi's naming scheme are left alone: these commands can
 // start any Incus container, and firewalling someone else's would be a surprise.
 func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestart bool) error {
