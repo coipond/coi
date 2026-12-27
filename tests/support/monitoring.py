@@ -549,6 +549,22 @@ MALICIOUS_ONELINERS = [
 # ------------------------------------------------------------------ #
 
 
+def reap_process(proc):
+    """Terminate a `coi shell` and wait for it to actually exit, escalating to
+    SIGKILL. A bare terminate() is fire-and-forget: the shell's own teardown
+    can still be running when the next test starts its container, starving it
+    (coi#529: a log-rotation test got zero events this way)."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def start_shell(test_workspace, coi_binary, slot, extra_args=()):
     """Start a monitored `coi shell` in the given slot, wait until Running, and
     let the monitoring baseline stabilize. Returns (container_name, proc)."""
@@ -571,7 +587,9 @@ def start_shell(test_workspace, coi_binary, slot, extra_args=()):
         get_container_name_from_workspace(test_workspace).rsplit("-", 1)[0] + f"-{slot}"
     )
     if not wait_for_container_running(container_name):
-        proc.terminate()
+        # The shell is ours to reap even when the container never starts:
+        # pytest.fail propagates and the caller never sees proc.
+        reap_process(proc)
         pytest.fail(f"Container {container_name} did not start")
     # Let the monitoring baseline stabilize before injecting.
     time.sleep(10)
@@ -620,7 +638,9 @@ def trigger_critical_and_wait_kill(coi_binary, test_workspace, slot, kill_timeou
         get_container_name_from_workspace(test_workspace).rsplit("-", 1)[0] + f"-{slot}"
     )
     if not wait_for_container_running(container_name):
-        proc.terminate()
+        # The shell is ours to reap even when the container never starts:
+        # pytest.fail propagates and the caller never sees proc.
+        reap_process(proc)
         pytest.fail(f"Container {container_name} did not start")
     time.sleep(10)  # let the monitoring baseline stabilize
     subprocess.Popen(
@@ -1028,19 +1048,7 @@ def monitored_shell(test_workspace, coi_binary, slot, config, extra_args=()):
         for h in holders:
             h.terminate()
         if proc is not None:
-            # A bare terminate() is fire-and-forget: the shell's own teardown
-            # can still be running when the next test starts its container,
-            # starving it (coi#529: a log-rotation test got zero events this
-            # way). Wait for the exit, escalating to SIGKILL.
-            proc.terminate()
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    pass
+            reap_process(proc)
         try:
             cleanup_container(container_name, coi_binary)
         finally:
