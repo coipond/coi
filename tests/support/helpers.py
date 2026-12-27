@@ -2672,6 +2672,24 @@ def netdev_coi(missing_ok=False):
     return r.stdout
 
 
+def legacy_ip6_chain():
+    """The host's `nft list chain ip6 coi forward` (the legacy per-container
+    drop rules older coi versions installed).
+
+    A failed listing raises: an empty chain means coi left no rules, never
+    that the listing could not be read. Tests plant the chain themselves, so
+    a missing chain is a broken setup, not an absence to read as empty."""
+    r = subprocess.run(
+        ["sudo", "-n", "nft", "list", "chain", "ip6", "coi", "forward"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"nft list chain ip6 coi forward failed: {r.stderr}")
+    return r.stdout
+
+
 @contextlib.contextmanager
 def dummy_netdev_chains(*chains, legacy_ip6=()):
     """Plant coi drop chains as a dead container leaves them, for orphan tests.

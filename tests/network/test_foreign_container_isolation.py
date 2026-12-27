@@ -20,7 +20,7 @@ from support.foreign_isolation import (
     incus,
     wait_listening,
 )
-from support.helpers import container_ipv4
+from support.helpers import container_ipv4, exec_status
 
 
 @pytest.mark.parametrize("mode", list(CONFIGS), ids=list(CONFIGS))
@@ -33,11 +33,14 @@ def test_foreign_container_isolation(coi_binary, workspace_dir, cleanup_containe
         assert ip, f"no IPv4 for {name}"
         assert "drop" in bridge_chain(name), f"{name} has no bridge isolation chain"
 
-        reached = coi_exec(
-            coi_binary, name, ["curl", "-s", "-m", "4", f"http://{foreign_ip}:{LISTEN_PORT}"]
+        # The bridge isolation chain drops the frames, so curl must time out
+        # (28), not fail for another reason or never run.
+        reached_rc, reached_out = exec_status(
+            coi_binary, name, f"curl -s -m 4 http://{foreign_ip}:{LISTEN_PORT}"
         )
-        assert "ok" not in reached.stdout + reached.stderr, (
-            f"{mode} container {name} reached foreign container {foreign_ip}"
+        assert reached_rc == 28, (
+            f"{mode} container {name} did not get a drop-timeout for foreign container "
+            f"{foreign_ip} (curl rc={reached_rc}):\n{reached_out}"
         )
 
         coi_exec(coi_binary, name, ["bash", "-c", SERVE])
@@ -53,6 +56,7 @@ def test_foreign_container_isolation(coi_binary, workspace_dir, cleanup_containe
             f"http://{ip}:{LISTEN_PORT}",
             check=False,
         )
-        assert "ok" not in back.stdout + back.stderr, (
-            f"foreign container reached {mode} container {name} at {ip}"
+        assert back.returncode == 28, (
+            f"foreign container did not get a drop-timeout for {mode} container {name} "
+            f"at {ip} (curl rc={back.returncode}):\n{back.stdout}{back.stderr}"
         )

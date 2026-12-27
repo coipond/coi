@@ -17,7 +17,8 @@ import time
 
 import pytest
 
-from support.helpers import NIC_SECURITY_KEYS, container_device_get, container_ipv4
+from support.foreign_isolation import foreign_listener, incus
+from support.helpers import NIC_SECURITY_KEYS, container_device_get, container_ipv4, exec_status
 
 
 def _start_background_container(coi_binary, workspace_dir, network_mode, config_extra=""):
@@ -83,19 +84,41 @@ def test_source_ip_spoofing_blocked_in_restricted_mode(
         coi_binary, workspace_dir, "restricted"
     )
     try:
-        # Baseline: restricted mode permits public internet from the real (leased) IP.
-        baseline = _exec(
-            coi_binary,
-            container_name,
-            ["curl", "-s", "-o", "/dev/null", "--connect-timeout", "5", "https://1.1.1.1"],
-        )
-        if baseline.returncode != 0:
-            pytest.skip("no baseline internet egress in this environment")
-
         real_ip = container_ipv4(container_name)
         assert real_ip, f"container {container_name} never got an IPv4 address"
         # A last octet the lease cannot already have: .250, or .249 if leased.
         spoof_ip = real_ip.rsplit(".", 1)[0] + (".249" if real_ip.endswith(".250") else ".250")
+
+        # Whether this host has internet egress at all is decided from a
+        # foreign container no coi rule touches, so a coi fault that cuts
+        # egress cannot hide as a skip.
+        with foreign_listener() as (foreign_name, _):
+            probe = incus(
+                "exec",
+                foreign_name,
+                "--",
+                "curl",
+                "-s",
+                "-o",
+                "/dev/null",
+                "--connect-timeout",
+                "5",
+                "https://1.1.1.1",
+                check=False,
+                timeout=30,
+            )
+        if probe.returncode != 0:
+            pytest.skip("no internet egress in this environment")
+
+        # Baseline: restricted mode permits public internet from the leased IP.
+        base_rc, base_out = exec_status(
+            coi_binary,
+            container_name,
+            "curl -s -o /dev/null --connect-timeout 5 https://1.1.1.1",
+        )
+        assert base_rc == 0, (
+            f"restricted mode lost baseline internet egress (curl rc={base_rc}):\n{base_out}"
+        )
 
         added = _exec(
             coi_binary,
@@ -104,24 +127,16 @@ def test_source_ip_spoofing_blocked_in_restricted_mode(
         )
         assert added.returncode == 0, f"could not add a secondary IP: {added.stderr}"
 
-        # Egress bound to the spoofed source should be dropped at the bridge port.
-        spoofed = _exec(
+        # Egress bound to the spoofed source is dropped at the bridge port:
+        # curl must time out (28), not fail for another reason or never run.
+        spoof_rc, spoof_out = exec_status(
             coi_binary,
             container_name,
-            [
-                "curl",
-                "-s",
-                "-o",
-                "/dev/null",
-                "--interface",
-                spoof_ip,
-                "--connect-timeout",
-                "5",
-                "https://1.1.1.1",
-            ],
+            f"curl -s -o /dev/null --interface {spoof_ip} --connect-timeout 5 https://1.1.1.1",
         )
-        assert spoofed.returncode != 0, (
-            f"egress from spoofed source {spoof_ip} succeeded; NIC anti-spoofing not effective"
+        assert spoof_rc == 28, (
+            f"egress from spoofed source {spoof_ip} did not time out the way a bridge-port "
+            f"drop does (curl rc={spoof_rc}):\n{spoof_out}"
         )
     finally:
         os.unlink(config_file)
@@ -139,6 +154,7 @@ def test_sibling_container_isolation_in_restricted_mode(
         # name means the second launch did not get its own container.
         assert c2 != c1, "could not start a distinct second container"
 
+        assert container_ipv4(c1), f"container {c1} never got an IPv4 address"
         ip2 = container_ipv4(c2)
         assert ip2, f"sibling container {c2} never got an IPv4 address"
 
@@ -159,10 +175,12 @@ def test_sibling_container_isolation_in_restricted_mode(
             time.sleep(0.5)
         assert listener_up, "sibling listener did not come up; cannot test isolation"
 
-        # From c1 the sibling must be unreachable — port isolation drops it at L2.
-        cross = _exec(coi_binary, c1, ["curl", "-s", "-m", "4", f"http://{ip2}:8099"])
-        assert "ok" not in (cross.stdout + cross.stderr), (
-            f"container {c1} reached sibling {c2} at {ip2}:8099 despite port isolation"
+        # From c1 the sibling must be unreachable — port isolation drops it at
+        # L2, so curl must time out (28), not fail for another reason or never run.
+        cross_rc, cross_out = exec_status(coi_binary, c1, f"curl -s -m 4 http://{ip2}:8099")
+        assert cross_rc == 28, (
+            f"container {c1} did not get a drop-timeout for sibling {c2} at {ip2}:8099 "
+            f"(curl rc={cross_rc}):\n{cross_out}"
         )
     finally:
         os.unlink(cfg1)
