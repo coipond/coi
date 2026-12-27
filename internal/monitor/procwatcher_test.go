@@ -387,7 +387,7 @@ func TestSuspiciousExecPattern(t *testing.T) {
 		{[]string{"vim", "notes.txt"}, "vim", ""},
 	} {
 		cmd := strings.Join(tc.argv, " ")
-		if got := suspiciousExecPattern(cmd, tc.argv, tc.comm, defaultExecPatterns); got != tc.want {
+		if got := suspiciousExecPattern(cmd, tc.argv, func() string { return tc.comm }, defaultExecPatterns); got != tc.want {
 			t.Errorf("suspiciousExecPattern(%q, comm %q) = %q, want %q",
 				cmd, tc.comm, got, tc.want)
 		}

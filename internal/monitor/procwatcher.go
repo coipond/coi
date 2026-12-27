@@ -310,7 +310,8 @@ func (pw *ProcEventWatcher) handleExec(pid int, relCgroup string) {
 	}
 
 	// GTFOBins / compiled-in pattern matching.
-	if pattern := suspiciousExecPattern(cmd, argv, procReadComm(pid), pw.patterns); pattern != "" {
+	readComm := func() string { return procReadComm(pid) }
+	if pattern := suspiciousExecPattern(cmd, argv, readComm, pw.patterns); pattern != "" {
 		ev := ThreatEvent{
 			ID:        uuid.New().String(),
 			Timestamp: time.Now(),
@@ -514,11 +515,13 @@ var execKeywordRefine = map[string]func(lower string) bool{
 // matchSuspiciousExec's answer, except that a command which only reaches
 // literal loopback addresses is local tooling and reports nothing (see
 // isLoopbackOnlyExec). cmd is the space-joined argv the pattern matched,
-// argv the words as the kernel recorded them and comm the kernel process
-// name; "" comm means the name could not be read, which is not exempt.
-func suspiciousExecPattern(cmd string, argv []string, comm string, patterns []execPattern) string {
+// argv the words as the kernel recorded them and readComm reads the kernel
+// process name. readComm runs only after a pattern matched: almost no exec
+// matches and the /proc read is not free. A name that cannot be read ("")
+// exempts nothing.
+func suspiciousExecPattern(cmd string, argv []string, readComm func() string, patterns []execPattern) string {
 	pattern := matchSuspiciousExec(cmd, patterns)
-	if pattern == "" || isLoopbackOnlyExec(argv, comm) {
+	if pattern == "" || isLoopbackOnlyExec(argv, readComm()) {
 		return ""
 	}
 	return pattern
