@@ -1,13 +1,44 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/session"
+	"github.com/spf13/cobra"
 )
+
+// The unfreeze resume path never enters the address wait: that wait may
+// restart the container, which would lose the processes the freeze kept.
+// The unfreeze command tests stub applyStartedIsolation, so this calls it.
+func TestApplyStartedIsolation_NoAddressWait(t *testing.T) {
+	const name = "coi-abc12345-1"
+	setupProfilesHome(t, nil, "")
+	fakeIncusCases(t, name, nicBareConfig, "RUNNING", "")
+	called := false
+	prev := ensureContainerAddress
+	ensureContainerAddress = func(_ context.Context, _ string, _ session.AddressWaitOptions) error {
+		called = true
+		return nil
+	}
+	t.Cleanup(func() { ensureContainerAddress = prev })
+	off := false
+	cfg := &config.Config{Network: config.NetworkConfig{
+		Mode: config.NetworkModeOpen, UseSudo: &off, BlockMetadataEndpoint: &off,
+	}}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if err := applyStartedIsolation(cmd, name, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Error("the resume path ran the address wait")
+	}
+}
 
 // coi container start and launch stop an open-mode container when
 // block_metadata_endpoint cannot be enforced (no usable nft): open mode puts

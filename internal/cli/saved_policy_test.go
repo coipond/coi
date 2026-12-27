@@ -73,6 +73,35 @@ func TestContainerStart_SavesTheAppliedPolicy(t *testing.T) {
 	}
 }
 
+// The policy is saved after the address wait, so it is newer than the
+// container's last start: a policy saved before the wait would be older than
+// the wait's one restart, and sessionSavedNetwork would then ignore it.
+func TestContainerStart_SavesPolicyAfterAddressWait(t *testing.T) {
+	const name = "coi-abc12345-1"
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+	fakeIncusCases(t, name, nicBareConfig, "STOPPED", "")
+	early := false
+	prev := ensureContainerAddress
+	ensureContainerAddress = func(_ context.Context, n string, _ session.AddressWaitOptions) error {
+		statePath, _, err := supervisorPaths(n)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stat(statePath)
+		early = err == nil
+		return nil
+	}
+	t.Cleanup(func() { ensureContainerAddress = prev })
+
+	if err := executeArgs(t, "container", "start", name); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	if early {
+		t.Error("the policy was saved before the address wait: it would be older than the wait's restart")
+	}
+	savedPolicy(t, name)
+}
+
 // The coi run apply-network phase saves the policy it applied (the run's
 // monitor can freeze the container before cleanup removes it).
 func TestApplyNetworkRunPhase_SavesRunPolicy(t *testing.T) {
