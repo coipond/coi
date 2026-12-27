@@ -98,7 +98,7 @@ jobs:
           path: ~/.cache/lima
           key: ${{ runner.os }}-lima-install-macos-${{ hashFiles('install-macos.sh') }}
 
-      - name: Restore Coi image from cache (restore-only; core-build owns saves)
+      - name: Restore Coi image from cache (restore-only; prepare-coi-image and ci-image-cache.yml own saves)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/coi-image.tar
