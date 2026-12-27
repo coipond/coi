@@ -31,9 +31,6 @@ process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
     with monitored_shell(test_workspace, coi_binary, 69, config) as (container_name, _):
-        # Allow security monitor and PROC_EVENTS subscription to initialise.
-        time.sleep(3)
-
         # Use exec -a to set argv[0] to the Node reverse-shell signature and run
         # sleep as the actual process. PROC_EVENT_EXEC fires at execve time, and
         # sleep keeps the process alive long enough to avoid a read race.

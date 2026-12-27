@@ -38,9 +38,6 @@ process_count_threshold = 9999
 process_spawn_rate_threshold = 10
 """
     with monitored_shell(test_workspace, coi_binary, 62, config) as (container_name, _):
-        # Give monitoring a few seconds to establish a baseline process count.
-        time.sleep(5)
-
         # Spawn bursts of long-lived sleep processes. A burst of ~20 far
         # exceeds the spawn-rate threshold of 10 within one 1-second poll.
         # We spawn several bursts over time rather than one: a single burst can

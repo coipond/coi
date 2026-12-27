@@ -32,9 +32,6 @@ process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
     with monitored_shell(test_workspace, coi_binary, 66, config) as (container_name, _):
-        # Allow security monitor and PROC_EVENTS subscription to initialise.
-        time.sleep(3)
-
         # Run bash with a /dev/tcp/ redirect — the canonical bash reverse-shell
         # pattern. PROC_EVENT_EXEC fires on execve before the shell tries to
         # connect, so we don't wait for the command to complete (the TCP

@@ -26,9 +26,6 @@ process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
     with monitored_shell(test_workspace, coi_binary, 67, config) as (container_name, _):
-        # Allow security monitor and PROC_EVENTS subscription to initialise.
-        time.sleep(3)
-
         # Run a Python one-liner whose cmdline contains "python3" and
         # "socket.socket", matching the python3-socket exec pattern.
         # Re-fire on a cadence: PROC_EVENT_EXEC fires once per execve, and the

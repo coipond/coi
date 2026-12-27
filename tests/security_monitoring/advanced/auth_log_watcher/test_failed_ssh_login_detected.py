@@ -26,8 +26,6 @@ process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
     with monitored_shell(test_workspace, coi_binary, 64, config) as (container_name, _):
-        # Allow security monitor to start.
-        time.sleep(3)
 
         def inject_ssh_failure():
             subprocess.run(

@@ -32,8 +32,6 @@ process_count_threshold = 9999
 process_spawn_rate_threshold = 0
 """
     with monitored_shell(test_workspace, coi_binary, 63, config) as (container_name, _):
-        time.sleep(3)
-
         # Spawn 25 processes — with threshold=0 this should not trigger any alert
         subprocess.Popen(
             [

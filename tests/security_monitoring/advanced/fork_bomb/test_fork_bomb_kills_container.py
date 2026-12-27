@@ -35,9 +35,6 @@ file_read_rate_mb_per_sec = 1000
 process_count_threshold = 15
 """
     with monitored_shell(test_workspace, coi_binary, 60, config) as (container_name, _):
-        # Give monitoring a couple of seconds to establish baseline
-        time.sleep(3)
-
         # Spawn many long-lived sleep processes to exceed the threshold.
         # Using a bounded loop rather than a real fork bomb avoids
         # destabilising the CI runner.
