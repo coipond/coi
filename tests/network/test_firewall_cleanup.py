@@ -66,55 +66,66 @@ def test_open_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containers):
 mode = "open"
 """)
 
-    # Start shell in background with open network mode
-    result = subprocess.run(
-        [
-            coi_binary,
-            "shell",
-            "--workspace",
-            workspace_dir,
-            "--background",
-            "--debug",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    # The expected name is known before the launch: a launch that fails after
+    # the container was created still gets killed in the finally below.
+    container_name = calculate_container_name(workspace_dir, 1)
+    try:
+        # Start shell in background with open network mode
+        result = subprocess.run(
+            [
+                coi_binary,
+                "shell",
+                "--workspace",
+                workspace_dir,
+                "--background",
+                "--debug",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"Shell should start. stderr: {result.stderr}"
 
-    assert result.returncode == 0, f"Shell should start. stderr: {result.stderr}"
+        # The name from the launch output wins over the calculated one.
+        container_name = extract_container_name(result) or container_name
 
-    # Extract container name
-    container_name = extract_container_name(result)
+        # Wait (poll) for the container to get its IP and its open-mode rule.
+        # A failed nft listing raises out of the wait.
+        container_ip, rules_for_container = wait_for_rules_for_ip(coi_binary, container_name)
 
-    assert container_name, f"Should find container name. stderr: {result.stderr}"
-
-    # Wait (poll) for the container to get its IP and its open-mode rule.
-    container_ip, rules_for_container = wait_for_rules_for_ip(coi_binary, container_name)
-
-    # Verify rules were created for open mode
-    if container_ip:
+        # The cleanup check proves nothing unless the rules were seen first:
+        # no IP or no rule means the setup this test is about never happened.
+        assert container_ip, f"Container {container_name} never got an IP"
         # Open mode creates at least 1 ACCEPT rule in the ip coi forward chain
         assert rules_for_container >= 1, (
             f"Open mode should create nft rule for IP {container_ip} in ip coi forward, "
             f"but found {rules_for_container} rules"
         )
 
-    # Use coi kill which triggers proper cleanup path
-    subprocess.run(
-        [coi_binary, "kill", container_name],
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
+        # Use coi kill which triggers proper cleanup path
+        subprocess.run(
+            [coi_binary, "kill", container_name],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
 
-    # Poll for asynchronous nft cleanup to complete.
-    if container_ip:
+        # Poll for asynchronous nft cleanup to complete.
         orphaned_rules = wait_for_no_rules_for_ip(container_ip)
         if orphaned_rules > 0:
             pytest.fail(
                 f"Bug #1: Found {orphaned_rules} orphaned nft rules for IP {container_ip} "
                 f"in ip coi forward after cleanup. Open mode rules were not properly removed."
             )
+    finally:
+        # Kill in a finally: a failed launch, wait or check must not leave the
+        # container running; killing an already-killed container is harmless.
+        subprocess.run(
+            [coi_binary, "kill", container_name],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
 
 
 def test_restricted_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containers):
@@ -143,53 +154,64 @@ def test_restricted_mode_nft_cleanup(coi_binary, workspace_dir, cleanup_containe
 mode = "restricted"
 """)
 
-    # Start shell with restricted network mode
-    result = subprocess.run(
-        [
-            coi_binary,
-            "shell",
-            "--workspace",
-            workspace_dir,
-            "--background",
-            "--debug",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    # The expected name is known before the launch: a launch that fails after
+    # the container was created still gets killed in the finally below.
+    container_name = calculate_container_name(workspace_dir, 1)
+    try:
+        # Start shell with restricted network mode
+        result = subprocess.run(
+            [
+                coi_binary,
+                "shell",
+                "--workspace",
+                workspace_dir,
+                "--background",
+                "--debug",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"Shell should start. stderr: {result.stderr}"
 
-    assert result.returncode == 0, f"Shell should start. stderr: {result.stderr}"
+        # The name from the launch output wins over the calculated one.
+        container_name = extract_container_name(result) or container_name
 
-    # Extract container name
-    container_name = extract_container_name(result)
+        # Wait (poll) for the container to get its IP and its restricted-mode
+        # rules. A failed nft listing raises out of the wait.
+        container_ip, rules_for_container = wait_for_rules_for_ip(coi_binary, container_name)
 
-    assert container_name, f"Should find container name. stderr: {result.stderr}"
-
-    # Wait (poll) for the container to get its IP and its restricted-mode rules.
-    container_ip, rules_for_container = wait_for_rules_for_ip(coi_binary, container_name)
-
-    # Verify rules were created for restricted mode
-    if container_ip:
+        # The cleanup check proves nothing unless the rules were seen first:
+        # no IP or no rule means the setup this test is about never happened.
+        assert container_ip, f"Container {container_name} never got an IP"
         assert rules_for_container > 0, (
             f"Restricted mode should create nft rules for IP {container_ip} in ip coi forward"
         )
 
-    # Kill container (which should trigger proper cleanup)
-    subprocess.run(
-        [coi_binary, "kill", container_name],
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
+        # Kill container (which should trigger proper cleanup)
+        subprocess.run(
+            [coi_binary, "kill", container_name],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
 
-    # Poll for asynchronous nft cleanup to complete.
-    if container_ip:
+        # Poll for asynchronous nft cleanup to complete.
         orphaned_rules = wait_for_no_rules_for_ip(container_ip)
         if orphaned_rules > 0:
             pytest.fail(
                 f"Bug #2: Found {orphaned_rules} orphaned nft rules for IP {container_ip} "
                 f"in ip coi forward. This indicates cleanup happened after container deletion."
             )
+    finally:
+        # Kill in a finally: a failed launch, wait or check must not leave the
+        # container running; killing an already-killed container is harmless.
+        subprocess.run(
+            [coi_binary, "kill", container_name],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
 
 
 def test_no_nft_rule_accumulation(coi_binary, workspace_dir, cleanup_containers):

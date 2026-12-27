@@ -131,9 +131,12 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
     try:
         # === Phase 1: bring the container up, capture its IP ===
         proc1 = start_run(coi_binary, workspace_dir, fh1)
-        if not wait_for_marker(err1, proc1):
+        applied = wait_for_marker(err1, proc1)
+        if not applied:
             stop_run(proc1)
-            pytest.skip(f"network isolation not applied within timeout; stderr:\n{_read(err1)}")
+        # Never skip here: a first run that never applied network isolation
+        # means the setup is broken, and a skip would hide that as a pass.
+        assert applied, f"first run never applied network isolation; stderr:\n{_read(err1)}"
 
         container_ip = container_ipv4(container_name)
         assert container_ip, "should resolve the container IP after first setup"
