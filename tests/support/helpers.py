@@ -2995,3 +2995,14 @@ def seed_claude_login_home(tmp_path):
     (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
     (home / ".claude.json").write_text("{}")
     return home
+
+
+def seed_claude_credentials_home(tmp_path):
+    """Create tmp_path/home holding only Claude's credentials
+    (~/.claude/.credentials.json) and return the home. Unlike
+    seed_claude_login_home there is no ~/.claude.json, so coi takes its
+    "state file not on host" path."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    return home
