@@ -1668,20 +1668,29 @@ def exec_in(coi_binary, container_name, cmd, user=None, timeout=60):
     return result.returncode, result.stdout + result.stderr
 
 
-def getent_hosts(coi_binary, container_name, host, timeout=60):
-    """Return (getent's exit status, combined output) for `getent hosts host`
+def getent_lookup(coi_binary, container_name, db, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent <db> <host>`
     in the container: 0 when it resolves, 2 when it does not, None when the
     command did not run at all.
 
-    coi container exec does not pass the command's exit code through — a
-    working exec of a failing command exits 1 — so the command echoes its own
-    status and the caller reads that. The echoed marker, not coi's exit code,
-    is what proves the command ran."""
+    coi container exec passes the command's exit code through, but the command
+    here is a bash -c whose last word is the echo, so it exits 0 whatever
+    getent returned; the command echoes its own status and the caller reads
+    that. The echoed marker, not coi's exit code, is what proves the command
+    ran."""
     _, out = exec_in(
-        coi_binary, container_name, f"getent hosts {host}; echo getent_rc=$?", timeout=timeout
+        coi_binary,
+        container_name,
+        f"getent {db} {host}; echo getent_rc=$?",
+        timeout=timeout,
     )
     match = re.search(r"getent_rc=(\d+)", out)
     return (int(match.group(1)) if match else None), out
+
+
+def getent_hosts(coi_binary, container_name, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent hosts host`."""
+    return getent_lookup(coi_binary, container_name, "hosts", host, timeout=timeout)
 
 
 def dns_wait_script(host="archive.ubuntu.com", tries=30):
@@ -1842,6 +1851,29 @@ def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
                 return ip, count
         time.sleep(0.5)
     return ip, count
+
+
+NET_APPLIED_MARKER = "Network isolation applied"
+
+
+def wait_for_marker(stderr_path, proc, timeout=150):
+    """Poll a `coi run`'s stderr file until the network-applied marker appears.
+
+    The marker prints after SetupForContainer returns, so it pins checks to
+    after network setup has applied its rules. Returns True once the marker is
+    seen; False when the process exits without it or the timeout passes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            text = Path(stderr_path).read_text(errors="replace")
+        except FileNotFoundError:
+            text = ""
+        if NET_APPLIED_MARKER in text:
+            return True
+        if proc.poll() is not None:
+            return NET_APPLIED_MARKER in text
+        time.sleep(1)
+    return False
 
 
 def forward_accept_rules(container_ip, dest_ip):
@@ -2985,12 +3017,21 @@ def parse_grants_json_report(output):
     raise AssertionError(f"no JSON grants report in output:\n{output}")
 
 
+def seed_claude_credentials_home(tmp_path):
+    """Create tmp_path/home holding only Claude's credentials
+    (~/.claude/.credentials.json) and return the home. Unlike
+    seed_claude_login_home there is no ~/.claude.json on the host, so coi
+    creates that state file in the container instead of copying a host one."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    return home
+
+
 def seed_claude_login_home(tmp_path):
     """Create tmp_path/home holding Claude's login and state files
     (~/.claude/.credentials.json and ~/.claude.json) and return the home.
     Only those two, so the grants report names exactly them."""
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    home = seed_claude_credentials_home(tmp_path)
     (home / ".claude.json").write_text("{}")
     return home

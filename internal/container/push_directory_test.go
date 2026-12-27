@@ -294,3 +294,25 @@ func TestPathKindOtherFailure(t *testing.T) {
 		t.Fatalf("PathKind() = %q, %v; want an *ExitError with the stderr", got, err)
 	}
 }
+
+// Both PushDirectory pushes (same name and renamed) classify a recognized
+// Incus failure with a sentinel while keeping the error text.
+func TestPushDirectory_ClassifiesIncusFailure(t *testing.T) {
+	stubPushFlags(t, false, false)
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/tmp/src", "/tmp/renamed"} {
+		t.Run(target, func(t *testing.T) {
+			fakeIncusScript(t, `echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1`)
+			err := NewManager("c1").PushDirectory(src, target)
+			if !errors.Is(err, ErrIncusUnavailable) {
+				t.Errorf("want ErrIncusUnavailable, got %v", err)
+			}
+			if err.Error() != "exit status 1" {
+				t.Errorf("error text = %q, want the bare exit status", err)
+			}
+		})
+	}
+}

@@ -226,12 +226,12 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		image, _ := config["image.description"].(string)       // Type assertion
 		containerAlias, _ := config["user.coi.alias"].(string) // Alias metadata
 		workspace, _ := config[session.WorkspaceConfigKey].(string)
-		persistentKey, persistentSet := config[session.PersistentConfigKey].(string)
+		persistent, persistentSet := container.PersistentFromConfig(config)
 		// The protection marker is read from the EXPANDED config so a key set
 		// through an Incus profile counts too; the other keys are coi's own and
 		// always instance-local.
 		expanded, _ := c["expanded_config"].(map[string]interface{})
-		deleteProtected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
+		protected := container.DeleteProtectedFromConfig(expanded)
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
 		uuid, _ := config[uuidConfigKey].(string)
@@ -272,9 +272,9 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			Ports:     extractPublishedPorts(c),
 
 			Workspace:     workspace,
-			Persistent:    persistentKey == "true",
+			Persistent:    persistent,
 			PersistentSet: persistentSet,
-			Protected:     deleteProtected == "true",
+			Protected:     protected,
 			Managed:       managed != "",
 			BaseImage:     baseImage,
 			ImageAlias:    imageAlias,

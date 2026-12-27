@@ -35,8 +35,8 @@ def test_pull_nonexistent_container(coi_binary, cleanup_containers, workspace_di
 
     # === Phase 2: Verify failure ===
 
-    assert result.returncode != 0, (
-        f"Pull from nonexistent container should fail. stdout: {result.stdout}"
+    assert result.returncode == 4, (
+        f"Pull from nonexistent container should exit 4 (container not found). stdout: {result.stdout}"
     )
 
     combined_output = (result.stdout + result.stderr).lower()

@@ -21,7 +21,11 @@ func TestContainerStartLaunch_OpenMetadataNotEnforcedStops(t *testing.T) {
 	} {
 		t.Run(args[1], func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
-			logPath := fakeIncusCases(t, "coi-abc12345-1", reasonConfig, "RUNNING", "")
+			// The address wait asks the instance for its lease once before it
+			// notices nft is unusable; the answer says "no lease".
+			cases := `  *"query /1.0/instances/"*) echo '{"description":""}' ;;
+`
+			logPath := fakeIncusCases(t, "coi-abc12345-1", reasonConfig, "RUNNING", cases)
 			prev := applyBootIsolation
 			applyBootIsolation = func(string, config.NetworkMode) error {
 				return errors.New("boot block must not run for open mode start or launch")

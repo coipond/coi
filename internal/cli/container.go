@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
@@ -62,8 +65,9 @@ var containerLaunchCmd = &cobra.Command{
 
 		// Launch starts the container, so it gets the same isolation as a start
 		// (see isolateStartedContainer); without it the container ran with no
-		// firewall at all, whatever network.mode said.
-		if err := app.isolateStartedContainer(cmd, name); err != nil {
+		// firewall at all, whatever network.mode said. The launch started the
+		// container, so the address wait may restart it.
+		if err := app.isolateStartedContainer(cmd, name, true); err != nil {
 			return stopUnisolated(name, err)
 		}
 
@@ -74,6 +78,9 @@ var containerLaunchCmd = &cobra.Command{
 
 // startWithAddressRetry is session.StartWithAddressRetry; tests replace it.
 var startWithAddressRetry = session.StartWithAddressRetry
+
+// ensureContainerAddress is session.EnsureContainerAddress; tests replace it.
+var ensureContainerAddress = session.EnsureContainerAddress
 
 // addressStartRetry returns the Manager.StartRetry wrapper for a launch: the
 // session address retry on this ctx, logging each attempt to stderr. It reads
@@ -135,7 +142,9 @@ var containerStartCmd = &cobra.Command{
 		// and a veth that the next start replaces), so a bare start must put them
 		// back, as `coi shell` and `coi run` do. Fail closed: a coi container that
 		// cannot be isolated is stopped rather than left running unfiltered.
-		if err := app.isolateStartedContainer(cmd, name); err != nil {
+		// Only a container this command started from a stopped state may be
+		// restarted by the address wait; one that was already running must not be.
+		if err := app.isolateStartedContainer(cmd, name, stopped); err != nil {
 			return stopUnisolated(name, err)
 		}
 		if isCoiContainerName(name) {
@@ -153,12 +162,14 @@ var containerStartCmd = &cobra.Command{
 // container that `coi container start` or `coi container launch` just started,
 // the way `coi shell` does: the [defaults] profile's network config, a boot
 // block first (every mode that needs host rules), a wait until the guest is
-// ready (setup execs into it), then SetupForContainer for every mode, which
-// also lifts the boot block and, in open mode, re-adds the accept rule a stop
-// removed. Containers outside coi's naming scheme are left alone: these
-// commands can start any Incus container, and firewalling someone else's
-// would be a surprise.
-func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
+// ready (setup execs into it), the address wait (a container this command
+// started gets a DHCP renewal and one restart if it never gets an address;
+// mayRestart says whether it may), then SetupForContainer for every mode,
+// which also lifts the boot block and, in open mode, re-adds the accept rule a
+// stop removed.
+// Containers outside coi's naming scheme are left alone: these commands can
+// start any Incus container, and firewalling someone else's would be a surprise.
+func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestart bool) error {
 	if a.cfg == nil || !isCoiContainerName(name) {
 		return nil
 	}
@@ -169,7 +180,10 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 	if err := preStartIsolation(a, cmd, name, a.cfg, false); err != nil {
 		return err
 	}
-	if err := applyStartedIsolation(cmd, name, a.cfg); err != nil {
+	if err := waitForStartedAddress(cmd, name, a.cfg, mayRestart); err != nil {
+		return err
+	}
+	if err := setupStartedNetwork(cmd, name, a.cfg); err != nil {
 		return err
 	}
 	// Record the applied policy as the container's saved policy: `coi unfreeze`
@@ -179,6 +193,45 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string) error {
 		fmt.Fprintf(os.Stderr, "Warning: could not save the container's network policy for coi unfreeze: %v\n", err)
 	}
 	return nil
+}
+
+// waitForStartedAddress waits until the guest is ready, then until it has an
+// address. mayRestart allows one restart, which installs the boot block again
+// before the container runs.
+func waitForStartedAddress(cmd *cobra.Command, name string, cfg *config.Config, mayRestart bool) error {
+	ctx := cmd.Context()
+	netCfg := cfg.Network
+	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
+		return err
+	}
+	// cmd.Context() is not signal-aware here, so Ctrl+C would kill coi mid-
+	// restart and leave the container running with no boot block on its new
+	// veth. A signal-aware ctx makes the wait, the renewal and the restart
+	// stoppable; the stop-on-cancel inside keeps the container from surviving
+	// the interrupt unblocked. stop() must run before SetupForContainer, not
+	// at return: a NotifyContext still installed would swallow the next
+	// Ctrl+C for as long as the network setup runs, with nobody watching.
+	actx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	waitErr := ensureContainerAddress(actx, name, session.AddressWaitOptions{
+		Network:    &netCfg,
+		MayRestart: mayRestart,
+		Isolate: func() error {
+			if netCfg.Mode == "" || netCfg.Mode.IsOpen() {
+				return nil
+			}
+			return installBootBlock(name, netCfg.Mode)
+		},
+		ReadyTimeout: 30,
+		Logger:       func(m string) { fmt.Fprintln(os.Stderr, m) },
+	})
+	// A signal that lands while the wait is finishing can leave it returning
+	// nil with actx already cancelled: read the cancellation here, before
+	// stop() cancels actx itself and the two become indistinguishable.
+	if waitErr == nil {
+		waitErr = actx.Err()
+	}
+	stop()
+	return waitErr
 }
 
 // networkPolicyNeeded reports whether cfg's mode must not run without its
@@ -195,6 +248,13 @@ func networkPolicyNeeded(cfg *config.NetworkConfig) bool {
 // host-side veth, which a unit-test host does not have).
 var applyBootIsolation = network.ApplyBootIsolation
 
+func installBootBlock(name string, mode config.NetworkMode) error {
+	if err := applyBootIsolation(name, mode); err != nil {
+		return fmt.Errorf("boot network block failed in %s mode: %w", mode, err)
+	}
+	return nil
+}
+
 // preStartIsolation installs what must be in place before a coi container
 // runs: the domain approvals, and the boot block — in the enforcing modes
 // always, and in open or learn mode only on a resume (resume=true, where a
@@ -209,8 +269,8 @@ var preStartIsolation = func(a *App, cmd *cobra.Command, name string, cfg *confi
 	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
 	block := netCfg.Mode != "" && (!netCfg.Mode.IsOpen() || (resume && config.BoolVal(netCfg.BlockMetadataEndpoint)))
 	if block {
-		if err := applyBootIsolation(name, netCfg.Mode); err != nil {
-			return fmt.Errorf("boot network block failed in %s mode: %w", netCfg.Mode, err)
+		if err := installBootBlock(name, netCfg.Mode); err != nil {
+			return err
 		}
 		if !netCfg.Mode.IsOpen() {
 			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
@@ -224,15 +284,22 @@ var preStartIsolation = func(a *App, cmd *cobra.Command, name string, cfg *confi
 }
 
 // applyStartedIsolation installs the container's full network policy on a
-// running coi container: a wait until the guest is ready (setup execs into
-// it), then SetupForContainer, which also lifts the boot block installed by
-// preStartIsolation and, in open mode, re-adds the accept rule a stop removed.
+// resumed coi container: a wait until the guest is ready (setup execs into
+// it), then setupStartedNetwork. It has no address wait: that can restart the
+// container, which would lose the processes the freeze kept.
 var applyStartedIsolation = func(cmd *cobra.Command, name string, cfg *config.Config) error {
-	ctx := cmd.Context()
-	netCfg := cfg.Network
-	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
+	if err := session.WaitForReady(cmd.Context(), container.NewManager(name), 30, func(string) {}); err != nil {
 		return err
 	}
+	return setupStartedNetwork(cmd, name, cfg)
+}
+
+// setupStartedNetwork runs SetupForContainer on a ready container. It also
+// lifts the boot block installed by preStartIsolation and, in open mode,
+// re-adds the accept rule a stop removed.
+func setupStartedNetwork(cmd *cobra.Command, name string, cfg *config.Config) error {
+	ctx := cmd.Context()
+	netCfg := cfg.Network
 	nm := network.NewManager(&netCfg, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, name); err != nil {
 		return fmt.Errorf("failed to setup network isolation: %w", err)
@@ -292,14 +359,18 @@ func isCoiContainerName(name string) bool {
 // stopUnisolated stops a container whose network isolation could not be
 // applied, so it never keeps running unfiltered, removes whatever part of the
 // isolation did get installed (it is keyed by an IP the stopped container no
-// longer reports), and returns the error to report.
+// longer reports), and returns the error to report. A container an isolation
+// step already stopped or removed (a fail-closed boot block, an ephemeral
+// stop) is not stopped again; its firewall is cleaned either way.
 func stopUnisolated(name string, isolateErr error) error {
 	containerIP, _ := network.GetContainerIPFast(name)
-	if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
-		return fmt.Errorf("failed to apply network isolation (%v), and failed to stop the container: %v", isolateErr, stopErr)
+	if stopped, err := container.ContainerStopped(name); !stopped || err != nil {
+		if stopErr := container.NewManager(name).Stop(true); stopErr != nil {
+			return fmt.Errorf("failed to apply network isolation (%w), and failed to stop the container: %w", isolateErr, stopErr)
+		}
 	}
 	cleanupContainerFirewall(name, containerIP)
-	return fmt.Errorf("failed to apply network isolation, container stopped: %v", isolateErr)
+	return fmt.Errorf("failed to apply network isolation, container stopped: %w", isolateErr)
 }
 
 // containerStopCmd stops a running container
@@ -328,7 +399,7 @@ var containerStopCmd = &cobra.Command{
 		}
 
 		if err := mgr.Stop(force); err != nil {
-			return fmt.Errorf("failed to stop container: %v", err)
+			return fmt.Errorf("failed to stop container: %w", err)
 		}
 
 		if coiContainer {
@@ -376,7 +447,7 @@ var containerDeleteCmd = &cobra.Command{
 		cleanupContainerFirewall(name, containerIP)
 
 		if err := mgr.Delete(force); err != nil {
-			return fmt.Errorf("failed to delete container: %v", err)
+			return fmt.Errorf("failed to delete container: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Container %s deleted\n", name)
@@ -469,7 +540,8 @@ Examples:
 			if format == "raw" {
 				fmt.Print(output) // No newline, preserve exact output
 				if err != nil {
-					return &ExitCodeError{Code: captureExitCode(err)}
+					saw := strings.TrimSpace(stderr) != ""
+					return &ExitCodeError{Code: execExitCode(containerName, err, &saw)}
 				}
 				return nil
 			}
@@ -512,9 +584,29 @@ Examples:
 			opts.Group = &groupFlag
 		}
 
-		err := mgr.ExecArgs(commandArgs, opts)
+		// A non-TTY exec watches its streamed stderr for any output so an
+		// exit 1 can be read without an extra Incus call; a TTY exec streams
+		// straight to the terminal and always probes an exit 1.
+		var saw bool
+		var err error
+		if tty {
+			err = mgr.ExecArgs(commandArgs, opts)
+		} else {
+			saw, err = mgr.ExecArgsStreamed(commandArgs, opts)
+		}
 		if err != nil {
-			return fmt.Errorf("command failed: %v", err)
+			// A TTY exec does not watch its stderr: pass nil so an exit 1
+			// probes.
+			var sawStderr *bool
+			if !tty {
+				sawStderr = &saw
+			}
+			// main prints an ExitCodeError's Message bare, so it carries the
+			// "Error: " prefix a plain error would have gotten.
+			return &ExitCodeError{
+				Code:    execExitCode(containerName, err, sawStderr),
+				Message: "Error: command failed: " + err.Error(),
+			}
 		}
 
 		return nil
@@ -600,7 +692,7 @@ Example:
 
 		mgr := container.NewManager(name)
 		if err := mgr.MountDisk(deviceName, source, path, shift, readonly); err != nil {
-			return fmt.Errorf("failed to mount disk: %v", err)
+			return fmt.Errorf("failed to mount disk: %w", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Disk mounted: %s -> %s:%s\n", source, name, path)
@@ -645,7 +737,7 @@ Examples:
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to list containers: %v", err)
+			return fmt.Errorf("failed to list containers: %w", err)
 		}
 
 		fmt.Print(output)
@@ -678,12 +770,56 @@ var containerInfoCmd = &cobra.Command{
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to get container info: %v", err)
+			return fmt.Errorf("failed to get container info: %w", err)
 		}
 
 		fmt.Print(output)
 		return nil
 	},
+}
+
+// execExitCode maps a failed `incus exec` to a process exit code. Incus
+// exits 1 for its own failures and otherwise passes the command's code
+// through, so only 1 is ambiguous — and from client v7.8 a failure without a
+// command status exits 255 instead of 1 (cmd/incus/exec.go, run), so 255 is
+// ambiguous the same way. The exec's stderr decides how to read them:
+// the incus client prints its own error there before it exits, so an empty
+// stderr means the 1 or 255 is the command's own code (`test -f`, `grep -q`
+// and `pgrep` exit 1 as their normal "no") and no extra Incus call runs. A
+// non-empty stderr probes instead: ask Incus whether the container is
+// listed. A failed check exits with its own code (3 when Incus is down), a
+// container that is not listed exits 4, and a listed one keeps the code.
+// The stderr's content is never classified: it carries the command's own
+// output, where "connection refused" can mean curl, not Incus. A nil
+// sawStderr is a TTY exec, whose stderr streams to the terminal without
+// being watched: every ambiguous exit there is probed. An error with no exit
+// status at all (the incus binary is missing) never ran the client, so it
+// classifies directly. A captured failure (raw format) is a
+// *container.ExitError that unwraps to the same *exec.ExitError, so one
+// match covers both paths.
+func execExitCode(name string, err error, sawStderr *bool) int {
+	code := -1
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+		code = exitErr.ExitCode()
+	}
+	if code < 0 {
+		return ExitCodeFor(container.ClassifyIncusErr(err, ""))
+	}
+	if code != 1 && code != 255 {
+		return code
+	}
+	if sawStderr != nil && !*sawStderr {
+		return code
+	}
+	listed, perr := container.NewManager(name).Exists()
+	if perr != nil {
+		return ExitCodeFor(perr)
+	}
+	if !listed {
+		return ExitContainerNotFound
+	}
+	return code
 }
 
 // captureExitCode maps an ExecArgsCaptureStreams error to the reported exit

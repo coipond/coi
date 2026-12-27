@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"runtime"
 	"strconv"
@@ -13,8 +14,8 @@ import (
 	"github.com/coipond/coi/internal/callerenv"
 )
 
-// reexecProbe / reexecExec are indirections so tests can exercise the decision
-// logic without actually shelling out to sudo or replacing the process.
+// reexecProbe / reexecExec are indirections so tests can exercise the
+// decision logic without actually shelling out to sudo.
 var (
 	// reexecProbe reports whether `sudo -n -u <user> env true` succeeds — i.e.
 	// the sudo re-exec would be seamless (passwordless). It probes via `env`,
@@ -24,10 +25,43 @@ var (
 	reexecProbe = func(sudoPath, username string) bool {
 		return exec.Command(sudoPath, "-n", "-u", username, "env", "true").Run() == nil
 	}
-	// reexecExec replaces the current process with argv (via execve). On success
-	// it does not return. Overridable in tests.
+	// reexecExec runs argv to completion and returns the error from waiting
+	// for it: nil when it exited 0, *exec.ExitError when it ran and failed,
+	// any other error when it could not be started at all. While it waits
+	// it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT to argv's process;
+	// a SIGHUP or SIGINT the caller ignores stays ignored in both.
+	// Overridable in tests.
 	reexecExec = func(path string, argv []string, env []string) error {
-		return syscall.Exec(path, argv, env)
+		cmd := exec.Command(path, argv[1:]...)
+		cmd.Env = env
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		// These signals reached sudo directly while this process was
+		// sudo; as a waiter it must pass them on. Catching a signal
+		// resets it to default in the child, so leave an ignored one
+		// alone: taking it over would strip nohup's protection from
+		// the re-executed coi. The Go runtime keeps an inherited
+		// ignore only for SIGHUP and SIGINT; an inherited ignore of
+		// SIGTERM or SIGQUIT is already gone here.
+		sigs := make(chan os.Signal, 1)
+		for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
+			if !signal.Ignored(sig) {
+				signal.Notify(sigs, sig)
+			}
+		}
+		defer signal.Stop(sigs)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- cmd.Wait() }()
+		for {
+			select {
+			case sig := <-sigs:
+				_ = cmd.Process.Signal(sig)
+			case err := <-waited:
+				return err
+			}
+		}
 	}
 )
 
@@ -54,7 +88,8 @@ var (
 //   - Incus is already reachable (the inactive group isn't actually blocking),
 //   - passwordless `sudo -u` is not available (so it would prompt/hang).
 //
-// On a successful re-exec the process image is replaced and this never returns.
+// When sudo runs the re-exec, this waits for it and exits with its status;
+// it never returns to the command in that case.
 func MaybeReexecUnderIncusGroup() {
 	if os.Getenv(callerenv.ReexecGuard) != "" {
 		// The re-executed child: callerenv's init already restored the
@@ -126,24 +161,44 @@ func MaybeReexecUnderIncusGroup() {
 	// COI_* config vars, the user's PATH, etc. — silently changing
 	// build/config behavior. Re-running as the SAME user is not a privilege
 	// escalation, so forwarding the full environment is safe here.
-	reexecUnderIncusGroup(sudoPath, cur.Username, exe, os.Environ(), os.Args[1:])
+	if code, ran := reexecUnderIncusGroup(sudoPath, cur.Username, exe, os.Environ(), os.Args[1:]); ran {
+		os.Exit(code)
+	}
 }
 
-// reexecUnderIncusGroup replaces this process with the sudo re-exec, handing
-// environ to the new process image through a 0600 file so no value lands on
-// any argv. It returns only when the re-exec could not happen: the file
-// could not be written (a warning names the cause), or the exec failed; the
-// caller then proceeds with its own environment.
-func reexecUnderIncusGroup(sudoPath, username, exe string, environ, args []string) {
+// reexecUnderIncusGroup runs the sudo re-exec, handing environ to the new
+// process image through a 0600 file so no value lands on any argv. It
+// returns (sudo's exit code, true) when sudo ran: the command already ran
+// under the group, so the caller must exit with that code. It returns
+// (0, false) — the caller proceeds with its own environment — when the file
+// could not be written (a warning names the cause) or sudo could not be
+// started at all.
+func reexecUnderIncusGroup(sudoPath, username, exe string, environ, args []string) (int, bool) {
 	envFile, err := writeReexecEnv(environ)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not re-run coi with the incus-admin group: %v\n", err)
-		return
+		return 0, false
 	}
 	argv := buildReexecArgv(sudoPath, username, exe, envFile, args)
-	// If exec fails for any reason, just return and let normal flow continue.
-	_ = reexecExec(sudoPath, argv, environ)
+	err = reexecExec(sudoPath, argv, environ)
+	// The re-executed coi unlinks the file when it starts; when sudo fails
+	// first — a policy denial after the probe, a vanished exe, a signal
+	// that ended the wait — nothing else removes it.
 	os.Remove(envFile)
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, true
+	case errors.As(err, &ee):
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			// sudo died from a signal: report it the way a shell would.
+			return 128 + int(ws.Signal()), true
+		}
+		return ee.ExitCode(), true
+	default:
+		// sudo could not be started: fall through to the normal flow.
+		return 0, false
+	}
 }
 
 // reexecEnvFallbackDir is the fallback directory for the env file when the

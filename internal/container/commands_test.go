@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -375,5 +376,44 @@ func TestConfigUpdate_UnsetOnlyRemovesKeys(t *testing.T) {
 	}
 	if edits != 1 {
 		t.Errorf("config edit ran %d times, want 1", edits)
+	}
+}
+
+// The snapshot and file-push incus calls classify a recognized failure with a
+// sentinel while keeping the error text, so `coi snapshot …` and `coi file
+// push` exit 3 or 4 with unchanged messages.
+func TestSnapshotAndFilePush_ClassifyIncusFailures(t *testing.T) {
+	tests := []struct {
+		name     string
+		stderr   string
+		sentinel error
+	}{
+		{"daemon down", "Error: The incus daemon doesn't appear to be started (socket path: /x)", ErrIncusUnavailable},
+		{"missing container", "Error: Not found: Instance not found", ErrContainerNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeIncusScript(t, "echo "+strconv.Quote(tt.stderr)+" >&2; exit 1")
+			src := filepath.Join(t.TempDir(), "f")
+			if err := os.WriteFile(src, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, call := range []func() error{
+				func() error { return SnapshotCreate("c1", "snap1", false) },
+				func() error { return SnapshotRestore("c1", "snap1", false) },
+				func() error { return SnapshotDelete("c1", "snap1") },
+				func() error { return IncusFilePush(src, "c1:/x") },
+				func() error { return IncusFilePushWithOwner(src, "c1:/x", 1000, 1000, "0644") },
+			} {
+				err := call()
+				if err == nil || !errors.Is(err, tt.sentinel) {
+					t.Errorf("want %v, got %v", tt.sentinel, err)
+					continue
+				}
+				if err.Error() != "exit status 1" {
+					t.Errorf("error text = %q, want the bare exit status", err)
+				}
+			}
+		})
 	}
 }

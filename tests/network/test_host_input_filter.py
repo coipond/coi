@@ -24,6 +24,7 @@ import time
 
 from support.helpers import (
     container_ipv4,
+    getent_hosts,
     start_background_shell,
     wait_for_firewall_rules,
     write_trusted_coi_config,
@@ -142,8 +143,8 @@ def test_restricted_refuses_host_listener(coi_binary, workspace_dir, cleanup_con
             f"restricted container must not reach host listener {gw}:{port}"
         )
 
-    r = _exec(coi_binary, name, "getent", "hosts", "github.com")
-    assert r.returncode == 0, f"restricted mode must still resolve names. Got: {r.stderr}"
+    status, out = getent_hosts(coi_binary, name, "github.com")
+    assert status == 0, f"restricted mode must still resolve names. Got:\n{out}"
 
     _assert_dhcp_renews(coi_binary, name)
 

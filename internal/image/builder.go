@@ -164,11 +164,7 @@ func (b *Builder) launchBuildContainer() error {
 	// the container. Without these, DHCP replies are dropped when the FORWARD
 	// chain policy is DROP (e.g. when Docker is running), so the container would
 	// never receive an IP and GetContainerIP would block for 30s and then fail.
-	if changed, bridgeName, zoneErr := network.EnsureBridgeInTrustedZone(); zoneErr != nil {
-		b.opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", zoneErr))
-	} else if changed {
-		b.opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s (was missing — containers could not get IPs)", bridgeName))
-	}
+	ensureBridgeInTrustedZone(b.opts.Logger)
 
 	if err := b.mgr.Launch(baseImage, false, b.opts.StoragePool); err != nil {
 		return fmt.Errorf("failed to launch build container: %w", err)
@@ -189,6 +185,11 @@ func (b *Builder) launchBuildContainer() error {
 // Indirected so a unit test can assert the launch call site without nft or
 // iptables on the host.
 var ensureOpenConnectivity = network.EnsureOpenConnectivity
+
+// ensureBridgeInTrustedZone puts the default bridge's FORWARD rules in place
+// before the build container starts. Indirected like ensureOpenConnectivity
+// so a unit test can assert the launch call site without iptables on the host.
+var ensureBridgeInTrustedZone = network.EnsureBridgeInTrustedZone
 
 // ensureContainerNetworking injects a static netplan DHCP config when the
 // container has no IPv4 address after 10 seconds. Canonical Ubuntu cloud images

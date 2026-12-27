@@ -36,7 +36,11 @@ type App struct {
 	// profileFromDefault is set when profile came only from [defaults]
 	// profile; such a profile is not saved into the alias registry.
 	profileFromDefault bool
-	cfg                *config.Config
+	// profileFromResume is set when profile came only from the resumed
+	// session's metadata; a later resume re-derives it, so printed resume
+	// commands leave it out.
+	profileFromResume bool
+	cfg               *config.Config
 	// warnedDomains holds the sources whose unapproved allowed_domains
 	// warning was printed, so a command that gates twice warns once.
 	warnedDomains map[string]bool
@@ -169,7 +173,8 @@ Examples:
 		// that exact state holds and passwordless sudo is available. Skipped for
 		// commands that don't need Incus or must observe the real session state
 		// (e.g. `coi health` diagnoses the stale-group condition; completion must
-		// never fork a sudo). On success the process is replaced here.
+		// never fork a sudo). When the re-exec runs, this process waits for it
+		// and exits with its status.
 		// Startup cost before any instrumented work (runtime init, flag
 		// parsing), and the pre-run steps below, under COI_TIMING_DEBUG.
 		timing.SinceStart(timing.CatStep, "startup (until pre-run)")

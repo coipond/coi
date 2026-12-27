@@ -110,7 +110,7 @@ func (m *Manager) Stop(force bool) error {
 	if force {
 		return StopContainer(m.ContainerName)
 	}
-	return IncusExec("stop", m.ContainerName)
+	return incusExecClassified("stop", m.ContainerName)
 }
 
 // Delete deletes the container
@@ -118,7 +118,7 @@ func (m *Manager) Delete(force bool) error {
 	if force {
 		return DeleteContainer(m.ContainerName)
 	}
-	return IncusExec("delete", m.ContainerName)
+	return incusExecClassified("delete", m.ContainerName)
 }
 
 // Running checks if the container is running
@@ -820,6 +820,25 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 	return incusExecInput(context.Background(), envIn, args...)
 }
 
+// ExecArgsStreamed is the non-interactive ExecArgs that reports whether the
+// command wrote anything to stderr while its output streamed to the
+// terminal. The CLI uses the flag to tell an Incus failure (the incus client
+// prints its error on stderr) from the command's own exit 1 without asking
+// Incus again; the stderr itself is not kept, because the command's output
+// has no size bound.
+func (m *Manager) ExecArgsStreamed(commandArgs []string, opts ExecCommandOptions) (bool, error) {
+	args := []string{"exec", m.ContainerName}
+	args = appendExecOpts(args, opts)
+	envArgs, envIn, err := m.execEnv(opts, true)
+	if err != nil {
+		return false, err
+	}
+	args = append(args, "--")
+	args = append(args, envArgs...)
+	args = append(args, commandArgs...)
+	return runIncusStreamingSeen(envIn, args...)
+}
+
 // ExecArgsCapture executes a command with raw arguments and captures output (no bash -c wrapping, preserves whitespace)
 func (m *Manager) ExecArgsCapture(commandArgs []string, opts ExecCommandOptions) (string, error) {
 	output, _, err := m.ExecArgsCaptureStreams(commandArgs, opts)
@@ -984,9 +1003,9 @@ func (m *Manager) PullDirectory(containerPath, localPath string) error {
 	if err := runIncus(cmd); err != nil {
 		stderrMsg := strings.TrimSpace(stderr.String())
 		if stderrMsg == "" {
-			return err
+			return classifyKeepText(err, "")
 		}
-		return fmt.Errorf("%s: %w", stderrMsg, err)
+		return classifyKeepText(fmt.Errorf("%s: %w", stderrMsg, err), stderrMsg)
 	}
 
 	// Find the pulled directory (it will be the only item in tempDir)
@@ -1063,15 +1082,22 @@ func (m *Manager) PullFile(containerPath, localPath string) error {
 	cmd.Stderr = &stderr
 	if err := runIncus(cmd); err != nil {
 		stderrMsg := strings.TrimSpace(stderr.String())
+		joined := err
+		if stderrMsg != "" {
+			joined = fmt.Errorf("%s: %w", stderrMsg, err)
+		}
+		// Classify before the directory sniff below: an unavailable-daemon
+		// text can name a directory (a socket path) and would otherwise read
+		// as "use -r".
+		if classified := classifyKeepText(joined, stderrMsg); classified != joined {
+			return classified
+		}
 		// incus reports a non-recursive pull of a directory via stderr; surface it as
 		// a typed error so the CLI can suggest -r without sniffing text itself.
 		if strings.Contains(stderrMsg, "directory") || strings.Contains(stderrMsg, "recursive") {
 			return fmt.Errorf("%s: %w", stderrMsg, ErrRemoteIsDirectory)
 		}
-		if stderrMsg == "" {
-			return err
-		}
-		return fmt.Errorf("%s: %w", stderrMsg, err)
+		return joined
 	}
 
 	// Take whatever incus staged rather than assuming its basename: a single-file
@@ -1289,7 +1315,7 @@ func (m *Manager) PushDirectory(localPath, containerPath string) error {
 	}
 	target := path.Clean("/" + containerPath)
 	if target == "/" {
-		return IncusExec(append(args, localPath, m.ContainerName+"/")...)
+		return incusExecClassified(append(args, localPath, m.ContainerName+"/")...)
 	}
 	parent, name := path.Dir(target), path.Base(target)
 	if !strings.HasSuffix(parent, "/") {
@@ -1316,7 +1342,7 @@ func (m *Manager) PushDirectory(localPath, containerPath string) error {
 			return fmt.Errorf("failed to stage %s for the push: %w", localPath, err)
 		}
 	}
-	return IncusExec(append(args, src, m.ContainerName+parent)...)
+	return incusExecClassified(append(args, src, m.ContainerName+parent)...)
 }
 
 // PathKind is what a container path is, as reported by Manager.PathKind.

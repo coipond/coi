@@ -11,17 +11,25 @@ import (
 
 // cleanupStoppedSession runs an ephemeral session's Cleanup on a stopped
 // container whose user.coi.persistent key is key, saving a codex session.
-// It returns the logged incus calls, Cleanup's log lines, the network
-// teardown count and the saved metadata.
+// The key ERR fails the mark read as an unreachable daemon does instead of
+// answering from the keys file. It returns the logged incus calls, Cleanup's
+// log lines, the network teardown count and the saved metadata.
 func cleanupStoppedSession(t *testing.T, key string) (calls, logs string, teardowns int, md *SessionMetadata) {
 	t.Helper()
 	name := "coi-persisted-cleanup-1"
-	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+	files := map[string]string{filepath.Join("home", ".codex", "config.toml"): "x"}
+	var logPath string
+	if key == "ERR" {
+		logPath = fakeLimitsIncusCases(t, name, "", "STOPPED",
+			`  *"config get "*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
+`)
+	} else {
+		logPath = fakeLimitsIncusStatus(t, name, "", "STOPPED")
+		files[filepath.Join("keys", "user.coi.persistent")] = key
+	}
 	dir := filepath.Dir(logPath)
-	for path, content := range map[string]string{
-		filepath.Join(dir, "keys", PersistentConfigKey):     key,
-		filepath.Join(dir, "home", ".codex", "config.toml"): "x",
-	} {
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -83,6 +91,26 @@ func TestCleanup_RemovesStoppedEphemeralContainer(t *testing.T) {
 	}
 	if md.Persistent {
 		t.Error("saved metadata persistent = true; want false")
+	}
+}
+
+// A mark that cannot be read could say persistent: the stopped ephemeral
+// container is kept with a warning naming it, while the session save still
+// runs and nothing is deleted.
+func TestCleanup_KeepsContainerWhenMarkUnreadable(t *testing.T) {
+	calls, logs, teardowns, md := cleanupStoppedSession(t, "ERR")
+	if strings.Contains(calls, "delete ") {
+		t.Errorf("container deleted on an unreadable mark; calls:\n%s", calls)
+	}
+	if teardowns != 0 {
+		t.Errorf("network torn down %d times for a kept container", teardowns)
+	}
+	if !strings.Contains(logs, "cannot read the persistent mark of container coi-persisted-cleanup-1") ||
+		!strings.Contains(logs, "keeping the container") {
+		t.Errorf("want a warning naming the container; log:\n%s", logs)
+	}
+	if md.Persistent {
+		t.Error("saved metadata persistent = true; want the launch mode false")
 	}
 }
 

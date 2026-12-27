@@ -30,11 +30,22 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 			// session's memory (a later fresh session removed this one's), so
 			// put back exactly the resumed session's memory files. The rest of
 			// the config dir stays as the later sessions left it.
-			if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger); err != nil {
-				return nil, err
-			}
-			if err := restoreToolMemory(st.result.Manager, st.opts.ResumeFromID, st.result.HomeDir, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger); err != nil {
-				st.opts.Logger(fmt.Sprintf("Warning: Could not restore session memory: %v", err))
+			if paths, saved := savedToolMemory(st.opts.SessionsDir, st.opts.ResumeFromID, st.opts.Tool); len(paths) > 0 {
+				if saved == "" {
+					// The saved session holds none of the tool's memory
+					// files (coi was killed before its first cleanup wrote
+					// any, or the save cannot be read): the container may
+					// hold the only copy of the conversation, so keep it and
+					// say so instead of clearing it.
+					st.opts.Logger(fmt.Sprintf("Warning: No saved memory found for session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+				} else {
+					if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger); err != nil {
+						return nil, err
+					}
+					if err := restoreToolMemory(st.result.Manager, st.opts.ResumeFromID, st.result.HomeDir, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger); err != nil {
+						st.opts.Logger(fmt.Sprintf("Warning: Could not restore session memory: %v", err))
+					}
+				}
 			}
 		}
 

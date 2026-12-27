@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coipond/coi/internal/alias"
@@ -178,6 +179,36 @@ func TestResolveResumeAndProfile_AutoResumeUsesDefaultSessionName(t *testing.T) 
 		t.Errorf("resumeID = %q, want the session saved under session_name %q", resumeID, "team")
 	}
 	assertProfileApplied(t, a, "resumed", baseImage, "2", baseMemory)
+}
+
+// A profile remembered by the resumed session is not repeated in the printed
+// resume commands: the next resume re-derives it from the metadata, and a
+// save predating the profile_from_default mark may sit in another tool's
+// sessions directory than the remembered profile selects, so repeating it
+// would break a resume the bare command completes.
+func TestResolveResumeAndProfile_RememberedProfileNotRepeated(t *testing.T) {
+	a, cmd, sessionsDir := newResumeTestApp(t, "")
+	if err := cmd.Flags().Set("resume", "sess1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.resolveResumeAndProfile(cmd, sessionsDir, "/ws"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if a.profile != "resumed" || !a.profileFromResume {
+		t.Fatalf("profile = %q, profileFromResume = %v; want resumed, true", a.profile, a.profileFromResume)
+	}
+
+	origApp := app
+	t.Cleanup(func() { app = origApp })
+	app = a
+	if err := restartWithStuckSupervisor(t, "c1"); err == nil || !strings.HasSuffix(err.Error(), "coi shell --resume=sess-1") {
+		t.Errorf("err = %v, want the bare resume command", err)
+	}
+
+	opts := a.shellCleanupOptions(&shellState{result: &session.SetupResult{ContainerName: "c1"}})
+	if opts.ProfileName != "resumed" || !opts.ProfileFromResume {
+		t.Errorf("cleanup opts profile = %q, ProfileFromResume = %v; want resumed, true", opts.ProfileName, opts.ProfileFromResume)
+	}
 }
 
 // Resuming a session whose save was killed after moving the previous copy

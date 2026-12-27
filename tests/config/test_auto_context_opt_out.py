@@ -15,6 +15,7 @@ from support.helpers import (
     calculate_container_name,
     exit_tool_to_bash,
     poweroff_session,
+    seed_claude_credentials_home,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -42,15 +43,7 @@ def test_auto_context_opt_out_no_claude_md(coi_binary, cleanup_containers, works
     with open(config_path, "w") as f:
         f.write("[tool]\nauto_context = false\n")
 
-    # Use fake home with .claude dir (credentials needed for config setup)
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-    credentials_file = claude_dir / ".credentials.json"
-    credentials_file.write_text('{"token": "test"}')
-
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     # Start session
     child = spawn_coi(

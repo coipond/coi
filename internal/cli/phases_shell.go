@@ -479,6 +479,7 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 		// same budget graceful shutdowns get everywhere else.
 		ShutdownTimeout:    a.cfg.Container.ShutdownTimeoutSeconds(),
 		ProfileFromDefault: a.profileFromDefault,
+		ProfileFromResume:  a.profileFromResume,
 		KeepOnFailedSave:   a.cfg.Container.IsKeepOnFailedSaveEnabled(),
 	}
 }
@@ -542,7 +543,9 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 	switch {
 	case resumeSlot > 0 && slotNum == 0:
 		fmt.Fprintf(os.Stderr, "Reusing original slot %d from session\n", resumeSlot)
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), resumeSlot))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), resumeSlot)); err != nil {
+			return 0, err
+		}
 		return resumeSlot, nil
 	case slotNum == 0:
 		return a.autoAllocateSlot(workspace, "Reusing stopped persistent container on slot %d\n")
@@ -552,7 +555,9 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("failed to check slot availability: %w", err)
 	}
 	if available {
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), slotNum))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), slotNum)); err != nil {
+			return 0, err
+		}
 		return slotNum, nil
 	}
 	next, err := session.AllocateSlotFrom(workspace, a.sessionName(), slotNum+1, session.MaxSlots)
@@ -560,7 +565,7 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("slot %d is occupied and failed to find next available slot: %w", slotNum, err)
 	}
 	fmt.Fprintf(os.Stderr, "Slot %d is occupied, using slot %d instead\n", slotNum, next)
-	warnNamedSessionFork(workspace, a.sessionName(), next)
+	warnNamedSessionFork(workspace, a.sessionName(), next, a.cfg.Container.Persistent)
 	return next, nil
 }
 
@@ -589,7 +594,7 @@ func (a *App) autoAllocateSlot(workspace, reuseFormat string) (int, error) {
 		return slotNum, nil
 	}
 	fmt.Fprintf(os.Stderr, "Auto-allocated slot %d\n", slotNum)
-	warnNamedSessionFork(workspace, a.sessionName(), slotNum)
+	warnNamedSessionFork(workspace, a.sessionName(), slotNum, a.cfg.Container.Persistent)
 	return slotNum, nil
 }
 
@@ -607,13 +612,22 @@ func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err erro
 // inheritPersistedContainer makes the launch persistent when config does not
 // set [container] persistent and containerName is marked persistent (by
 // `coi persist` or a persistent launch), so the launch restarts the container
-// instead of deleting it as a leftover.
-func (a *App) inheritPersistedContainer(containerName string) {
-	if a.persistent || a.cfg.Container.Persistent != nil || !session.ContainerMarkedPersistent(containerName) {
-		return
+// instead of deleting it as a leftover. A mark that cannot be read stops the
+// launch: treating it as unmarked would delete a kept container.
+func (a *App) inheritPersistedContainer(containerName string) error {
+	if a.persistent || a.cfg.Container.Persistent != nil {
+		return nil
+	}
+	persistent, err := container.IsPersistent(context.Background(), containerName)
+	if err != nil {
+		return err
+	}
+	if !persistent {
+		return nil
 	}
 	a.persistent = true
 	fmt.Fprintf(os.Stderr, "Inherited persistent mode from container %s\n", containerName)
+	return nil
 }
 
 // resumePersistence decides a resumed session's persistence: an explicitly
@@ -852,6 +866,7 @@ func (a *App) resolveResumeAndProfile(cmd *cobra.Command, sessionsDir, absWorksp
 	if a.profile == "" && !cmd.Flags().Changed("profile") && metadata != nil && metadata.ProfileName != "" {
 		a.profile = metadata.ProfileName
 		a.profileFromDefault = metadata.ProfileFromDefault
+		a.profileFromResume = true
 		if err := a.cfg.ApplyProfile(a.profile); err != nil {
 			return "", nil, fmt.Errorf("failed to apply saved profile '%s': %w", a.profile, err)
 		}

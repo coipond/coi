@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
@@ -107,12 +106,7 @@ func infoCommand(cmd *cobra.Command, args []string) error {
 	fmt.Printf("\nSession Path:   %s\n", sessionDir)
 
 	// Show resumability
-	resumeCommand := "coi shell --resume=" + sessionID
-	if app.profile != "" {
-		// The profile may select the tool, and with it the sessions directory.
-		resumeCommand += " --profile " + container.ShellQuoteArgs([]string{app.profile})
-	}
-	fmt.Printf("\nResume:         %s\n", resumeCommand)
+	fmt.Printf("\nResume:         %s\n", session.ResumeCommand(sessionID, app.profile, false, false))
 
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -297,16 +298,60 @@ func toolSessionLive(mgr containerCommandRunner, containerName, homeDir string, 
 	return err != nil || strings.TrimSpace(out) != "idle"
 }
 
+// savedToolMemory returns the tool's memory paths and the directory the saved
+// session holds its config in. paths is empty when the tool declares none, so
+// there is nothing to clear or restore; saved is empty when the saved session
+// holds none of the memory paths: no config dir, a save stopped before the
+// tool wrote memory, or a save that cannot be read. Every path is checked
+// before the answer: one that cannot be opened for any reason other than not
+// existing, or that is neither a regular file nor a directory, counts as
+// holding none, so a failed check never leads to a removal. restoreToolMemory
+// and the resume phase share this rule: the phase must not clear the
+// container's memory before knowing the saved session holds data to put back.
+func savedToolMemory(sessionsDir, resumeID string, t tool.Tool) (paths []string, saved string) {
+	tmp, ok := t.(tool.ToolWithMemoryPaths)
+	if !ok || t.ConfigDirName() == "" {
+		return nil, ""
+	}
+	paths = tmp.MemoryPaths()
+	if len(paths) == 0 {
+		return nil, ""
+	}
+	dir := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())
+	found := false
+	for _, p := range paths {
+		// O_NONBLOCK: a FIFO in a damaged save would block a plain open.
+		f, err := os.OpenFile(filepath.Join(dir, p), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return paths, ""
+		}
+		info, serr := f.Stat()
+		f.Close()
+		// Only what the restore's push can read back: it opens its source
+		// plainly, so a FIFO would block it after the container is cleared.
+		if serr != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
+			return paths, ""
+		}
+		found = true
+	}
+	if found {
+		return paths, dir
+	}
+	return paths, ""
+}
+
 // restoreToolMemory pushes the tool's memory paths (tool.ToolWithMemoryPaths)
 // from a saved session back into the container's config dir, leaving every
 // other file there as it is.
 func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessionsDir string, t tool.Tool, logger func(string)) error {
-	tmp, ok := t.(tool.ToolWithMemoryPaths)
-	if !ok || t.ConfigDirName() == "" || len(tmp.MemoryPaths()) == 0 {
+	paths, saved := savedToolMemory(sessionsDir, resumeID, t)
+	if len(paths) == 0 {
 		return nil
 	}
-	saved := filepath.Join(sessionsDir, resumeID, t.ConfigDirName())
-	if info, err := os.Stat(saved); err != nil || !info.IsDir() {
+	if saved == "" {
 		return fmt.Errorf("no saved session data found for %s", resumeID)
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
@@ -318,7 +363,7 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 	restored := 0
 	var heals []string
 	var pushErr error
-	for _, p := range tmp.MemoryPaths() {
+	for _, p := range paths {
 		src := filepath.Join(saved, p)
 		info, err := os.Stat(src)
 		if err != nil {

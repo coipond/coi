@@ -236,7 +236,10 @@ func stripSystemdScopeSuffix(cgroupPath string) string {
 	return cgroupPath
 }
 
-// CollectResourceStats reads resource usage from cgroup
+// CollectResourceStats reads resource usage from cgroup. It leaves IOReadMB and
+// IOWriteMB to fillIOTotals: combining the device stacks reads sysfs, and coi
+// top, which samples every running container twice per refresh, needs only
+// IODevices.
 func CollectResourceStats(ctx context.Context, containerName string) (ResourceStats, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
@@ -272,27 +275,46 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 	// climbed one level to compensate — no longer needed now that cgroupPath is
 	// already the container root. Climbing further would reach the grouping
 	// cgroup shared by every container and over-count.)
-	ioStats, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
-	if err != nil {
-		// I/O stats might not be available, don't fail
-		stats.IOReadMB = 0
-		stats.IOWriteMB = 0
-	} else {
-		stats.IOReadMB = ioStats.read / 1024.0 / 1024.0
-		stats.IOWriteMB = ioStats.write / 1024.0 / 1024.0
+	devices, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
+	if err == nil { // I/O stats might not be available, don't fail
+		stats.IODevices = devices
 	}
 
 	return stats, nil
 }
 
-// collectIOStats reads the container's cgroup io.stat, counting only the
-// device ("major:minor") when it is set. A failed read is an error, not zero
-// counters: a zero sample would re-baseline the caller's delta, so the next
-// readable sample would report the whole cumulative counter as one interval.
-func collectIOStats(ctx context.Context, containerName, device string) (ioStats, error) {
+// fillIOTotals sets IOReadMB and IOWriteMB from the per-device counters,
+// counting each device stack once.
+func (s *ResourceStats) fillIOTotals() {
+	total := countStackedOnce(s.IODevices)
+	s.IOReadMB = total.Read / 1024.0 / 1024.0
+	s.IOWriteMB = total.Write / 1024.0 / 1024.0
+}
+
+// IODeltaMB reports the I/O between two cumulative samples of one container, in
+// read and write MB, counting each device stack once. The delta is taken per
+// device and the stacks combined after it, exactly as the monitor's poll does:
+// subtracting two combined totals would hide new I/O on a device whose counter
+// is behind until it caught up, and a topology that turns unreadable between
+// the samples would report I/O that never happened. A sample without per-device
+// counters (io.stat unreadable) reports nothing.
+func IODeltaMB(previous, current ResourceStats) (readMB, writeMB float64) {
+	if previous.IODevices == nil || current.IODevices == nil {
+		return 0, 0
+	}
+	combined := countStackedOnce(deviceDeltas(previous.IODevices, current.IODevices))
+	return combined.Read / 1024.0 / 1024.0, combined.Write / 1024.0 / 1024.0
+}
+
+// collectIOStats reads the container's cgroup io.stat into per-device
+// counters, counting only the device ("major:minor") when it is set. A failed
+// read is an error, not zero counters: a zero sample would re-baseline the
+// caller's delta, so the next readable sample would report the whole cumulative
+// counter as one interval.
+func collectIOStats(ctx context.Context, containerName, device string) (map[string]IOCounters, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
-		return ioStats{}, fmt.Errorf("failed to get cgroup path: %w", err)
+		return nil, fmt.Errorf("failed to get cgroup path: %w", err)
 	}
 	return readIOStats(filepath.Join(stripSystemdScopeSuffix(rawPath), "io.stat"), device)
 }
@@ -368,21 +390,16 @@ func readMemoryStats(currentPath, maxPath string) (memoryStats, error) {
 	return stats, nil
 }
 
-type ioStats struct {
-	read  float64
-	write float64
-}
-
-// readIOStats sums rbytes and wbytes over io.stat, or over the line of the
-// device ("major:minor") alone when it is set.
-func readIOStats(path, device string) (ioStats, error) {
+// readIOStats reads io.stat into per-device counters keyed by "major:minor",
+// or only the line of the device when it is set.
+func readIOStats(path, device string) (map[string]IOCounters, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ioStats{}, err
+		return nil, err
 	}
 	defer file.Close()
 
-	var stats ioStats
+	stats := map[string]IOCounters{}
 	scanner := bufio.NewScanner(file)
 
 	for scanner.Scan() {
@@ -393,6 +410,7 @@ func readIOStats(path, device string) (ioStats, error) {
 		}
 
 		// Format: <major>:<minor> rbytes=X wbytes=Y ...
+		counters := stats[fields[0]]
 		for i := 1; i < len(fields); i++ {
 			parts := strings.Split(fields[i], "=")
 			if len(parts) != 2 {
@@ -406,15 +424,16 @@ func readIOStats(path, device string) (ioStats, error) {
 
 			switch parts[0] {
 			case "rbytes":
-				stats.read += value
+				counters.Read += value
 			case "wbytes":
-				stats.write += value
+				counters.Write += value
 			}
 		}
+		stats[fields[0]] = counters
 	}
 
 	if err := scanner.Err(); err != nil {
-		return ioStats{}, err
+		return nil, err
 	}
 
 	return stats, nil

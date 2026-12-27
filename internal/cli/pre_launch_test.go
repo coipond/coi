@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,6 +166,16 @@ func runInTerminal(t *testing.T, cmds []string, ctrlCAfter time.Duration) (strin
 	if err := os.WriteFile(pl, []byte(renderUserPreLaunchScript(cmds, 300, 1)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A test binary started with SIGINT ignored (backgrounded job, some CI
+	// harnesses) passes that ignore down script(1)'s whole tree, and bash
+	// cannot trap a signal ignored on entry: the pre-launch INT trap would be
+	// a silent no-op and Ctrl+C would read as a timeout. Registering a
+	// handler makes Go exec children with SIGINT at its default
+	// disposition, matching a normal foreground launch (same trick as
+	// session.launch_lock_test.go).
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, os.Interrupt)
+	defer signal.Stop(keep)
 	cmd := exec.Command("script", "-qfec", "bash -c 'trap : INT; bash "+pl+"; echo TOOLSTART'", "/dev/null")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

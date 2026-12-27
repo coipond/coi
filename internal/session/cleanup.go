@@ -14,7 +14,6 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
@@ -41,9 +40,28 @@ type CleanupOptions struct {
 	// ProfileFromDefault is set when ProfileName came only from [defaults]
 	// profile; it is saved in metadata for --resume.
 	ProfileFromDefault bool
+	// ProfileFromResume is set when ProfileName came only from the resumed
+	// session's metadata; a later resume re-derives it, so printed resume
+	// commands leave it out.
+	ProfileFromResume bool
 	// KeepOnFailedSave keeps a stopped non-persistent container whose session
 	// save failed instead of deleting it ([container] keep_on_failed_save).
 	KeepOnFailedSave bool
+}
+
+// ResumeCommand renders the command that resumes sessionID. A profile the
+// session ran under is repeated when the next launch would not re-derive it
+// on its own: the profile may select the tool, and with it the sessions
+// directory the resume reads. A [defaults] profile (fromDefault) and one
+// remembered in the session's metadata (fromResume) are re-derived, and a
+// remembered one may predate the profile_from_default mark, so repeating it
+// could point the resume at the wrong sessions directory.
+func ResumeCommand(sessionID, profile string, fromDefault, fromResume bool) string {
+	cmd := "coi shell --resume=" + sessionID
+	if profile != "" && !fromDefault && !fromResume {
+		cmd += " --profile " + container.ShellQuoteArgs([]string{profile})
+	}
+	return cmd
 }
 
 // guestProber is the manager slice the shutdown-detection helpers need;
@@ -389,6 +407,22 @@ func confirmStopped(poll func() (status string, listed bool, err error), timeout
 	return stopAmbiguous
 }
 
+// cleanupPersistentMark decides whether a session that launched
+// non-persistent still has a persistent container: `coi persist` may have
+// marked it since launch, so the container key decides. An unreadable key
+// could say persistent just the same: its error travels to the delete
+// decision, which keeps the container rather than delete a kept one.
+func cleanupPersistentMark(exists, launchedPersistent bool, containerName string) (persistent bool, markErr error) {
+	if !exists || launchedPersistent {
+		return launchedPersistent, nil
+	}
+	marked, err := container.IsPersistent(context.Background(), containerName)
+	if err != nil {
+		return false, err
+	}
+	return marked, nil
+}
+
 // Cleanup stops and deletes a container, optionally saving session data
 func Cleanup(opts CleanupOptions) error {
 	// Default logger
@@ -414,27 +448,11 @@ func Cleanup(opts CleanupOptions) error {
 	// The address-retry sweep saves and deletes a stopped container to free
 	// its network address; that is the same work this Cleanup does, and so is
 	// another Cleanup of the same container (two shells attached to one
-	// container end together on one poweroff). For a slot name, take the
-	// container's cleanup lock so these never run at once. Do not guess who
-	// holds it: wait a bound for the holder, then run the normal path anyway.
-	// After a sweep the container is gone and the "already removed" branch
-	// below handles it; after another Cleanup this one saves its own session.
-	// The sweep and a start retry only TryLock, so this wait cannot deadlock
-	// against them. The sweep only ever handles slot names, so for any other
-	// name the lock would guard against no sweep and leave a lock file behind
-	// for a container no sweep can touch. The accepted cost: `coi clean` can
-	// delete a non-slot container during its save.
-	if _, _, err := ParseContainerName(opts.ContainerName); err == nil {
-		lock, err := waitCleanupLock(opts.ContainerName)
-		switch {
-		case err == nil:
-			defer lock.Close()
-		case errors.Is(err, flock.ErrBusy):
-			opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
-		default:
-			opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
-		}
-	}
+	// container end together on one poweroff). A start retry of a slot name
+	// holds the same lock across its attempts and waits. For a slot name,
+	// take the container's cleanup lock so these never run at once.
+	releaseLock, lockTimedOut := acquireCleanupLock(opts.ContainerName, opts.Logger)
+	defer releaseLock()
 
 	mgr := container.NewManager(opts.ContainerName)
 
@@ -454,10 +472,7 @@ func Cleanup(opts CleanupOptions) error {
 
 	// `coi persist` may have converted the session since launch: the
 	// container key decides whether it is kept and what the metadata records.
-	persistent := opts.Persistent
-	if exists && !persistent && ContainerMarkedPersistent(opts.ContainerName) {
-		persistent = true
-	}
+	persistent, markErr := cleanupPersistentMark(exists, opts.Persistent, opts.ContainerName)
 
 	// Save session data immediately — no pre-delay regardless of persistence mode.
 	// saveSessionData handles the mid-shutdown race internally: on a transient SFTP
@@ -469,6 +484,23 @@ func Cleanup(opts CleanupOptions) error {
 			opts.Logger(fmt.Sprintf("Warning: Failed to save session data: %v", err))
 			saveErr = err
 		}
+	}
+
+	if lockTimedOut && exists {
+		// The lock wait expired: a legitimate holder can outlast it — a
+		// start retry holds the lock across 100 s of waits plus its start
+		// attempts and sweeps, and a save by a Cleanup or a sweep can run
+		// long — and a start retry's container is stopped between attempts,
+		// so deleting it here would delete the container that retry is
+		// about to start. The save above only read the container; its fate
+		// belongs to the holder: a sweep, another Cleanup or `coi clean`
+		// deletes it, a start retry starts it, and once a stuck holder
+		// releases the lock `coi clean` can remove what is left. A
+		// container that is already gone takes the "already removed" path
+		// below, with its teardown backstop.
+		opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v: leaving the container untouched", opts.ContainerName, cleanupLockTimeout))
+		closeSessionLogger(opts)
+		return nil
 	}
 
 	// Determine the container's end state. `close`/poweroff powers the guest
@@ -584,6 +616,11 @@ func Cleanup(opts CleanupOptions) error {
 					}
 				}
 				opts.Logger(keptAfterFailedSaveReport(opts, saveErr, frozen))
+			} else if markErr != nil {
+				// The unreadable mark could say persistent: keep the
+				// container rather than delete a kept one. The session save
+				// above still ran.
+				opts.Logger(fmt.Sprintf("Warning: %v - keeping the container; nothing was deleted", markErr))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
 				// pre-check the delete below would stop the container, get
@@ -659,7 +696,8 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 	if frozen {
 		keptState = "frozen"
 	}
-	return fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run 'coi shell --resume=%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, opts.SessionID, opts.ContainerName)
+	resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
+	return fmt.Sprintf("Container kept (%s) - session data could NOT be saved (%v). Fix the cause (e.g. free disk space), then run '%s' to save it and continue, or remove it with 'coi kill %s' or 'coi clean'", keptState, saveErr, resumeCommand, opts.ContainerName)
 }
 
 // persistentStoppedReport decides what a stopped persistent container is
