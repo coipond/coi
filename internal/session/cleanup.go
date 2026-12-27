@@ -407,6 +407,22 @@ func confirmStopped(poll func() (status string, listed bool, err error), timeout
 	return stopAmbiguous
 }
 
+// cleanupPersistentMark decides whether a session that launched
+// non-persistent still has a persistent container: `coi persist` may have
+// marked it since launch, so the container key decides. An unreadable key
+// could say persistent just the same: its error travels to the delete
+// decision, which keeps the container rather than delete a kept one.
+func cleanupPersistentMark(exists, launchedPersistent bool, containerName string) (persistent bool, markErr error) {
+	if !exists || launchedPersistent {
+		return launchedPersistent, nil
+	}
+	marked, err := container.IsPersistent(context.Background(), containerName)
+	if err != nil {
+		return false, err
+	}
+	return marked, nil
+}
+
 // Cleanup stops and deletes a container, optionally saving session data
 func Cleanup(opts CleanupOptions) error {
 	// Default logger
@@ -456,10 +472,7 @@ func Cleanup(opts CleanupOptions) error {
 
 	// `coi persist` may have converted the session since launch: the
 	// container key decides whether it is kept and what the metadata records.
-	persistent := opts.Persistent
-	if exists && !persistent && container.IsPersistent(context.Background(), opts.ContainerName) {
-		persistent = true
-	}
+	persistent, markErr := cleanupPersistentMark(exists, opts.Persistent, opts.ContainerName)
 
 	// Save session data immediately — no pre-delay regardless of persistence mode.
 	// saveSessionData handles the mid-shutdown race internally: on a transient SFTP
@@ -603,6 +616,11 @@ func Cleanup(opts CleanupOptions) error {
 					}
 				}
 				opts.Logger(keptAfterFailedSaveReport(opts, saveErr, frozen))
+			} else if markErr != nil {
+				// The unreadable mark could say persistent: keep the
+				// container rather than delete a kept one. The session save
+				// above still ran.
+				opts.Logger(fmt.Sprintf("Warning: %v - keeping the container; nothing was deleted", markErr))
 			} else if container.DeleteProtected(context.Background(), opts.ContainerName) {
 				// Protected: keep it and name the override — without the
 				// pre-check the delete below would stop the container, get
