@@ -429,14 +429,22 @@ func TestHandleExecLoopbackExemption(t *testing.T) {
 			_ = cmd.Process.Kill()
 			_, _ = cmd.Process.Wait()
 		})
-		// A child just started can still be inside execve; poll until the
-		// kernel name is the copy's.
+		// A child just started can still be inside execve: the kernel sets
+		// the name before the argv words appear, and handleExec on a half
+		// exec'd child sees no command at all and would pass the loopback
+		// case vacuously. Poll until both are readable.
 		deadline := time.Now().Add(5 * time.Second)
-		for procReadComm(cmd.Process.Pid) != "python3" && time.Now().Before(deadline) {
+		var comm string
+		var argv []string
+		for {
+			comm, argv = procReadComm(cmd.Process.Pid), procReadArgv(cmd.Process.Pid)
+			if (comm == "python3" && len(argv) == 3) || time.Now().After(deadline) {
+				break
+			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if procReadComm(cmd.Process.Pid) != "python3" {
-			t.Fatal("the child's kernel name never became python3")
+		if comm != "python3" || len(argv) != 3 {
+			t.Fatalf("the child never finished execve: comm %q argv %q", comm, argv)
 		}
 		pw.handleExec(cmd.Process.Pid, rel)
 		return threats
