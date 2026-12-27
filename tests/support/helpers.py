@@ -3009,12 +3009,21 @@ def parse_grants_json_report(output):
     raise AssertionError(f"no JSON grants report in output:\n{output}")
 
 
+def seed_claude_credentials_home(tmp_path):
+    """Create tmp_path/home holding only Claude's credentials
+    (~/.claude/.credentials.json) and return the home. Unlike
+    seed_claude_login_home there is no ~/.claude.json on the host, so coi
+    creates that state file in the container instead of copying a host one."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    return home
+
+
 def seed_claude_login_home(tmp_path):
     """Create tmp_path/home holding Claude's login and state files
     (~/.claude/.credentials.json and ~/.claude.json) and return the home.
     Only those two, so the grants report names exactly them."""
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    home = seed_claude_credentials_home(tmp_path)
     (home / ".claude.json").write_text("{}")
     return home
