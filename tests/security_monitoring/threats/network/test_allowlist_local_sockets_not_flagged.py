@@ -8,7 +8,7 @@ once."""
 
 import time
 
-from support.helpers import exec_in
+from support.helpers import exec_in, getent_hosts
 from support.monitoring import (
     get_container_state,
     get_threat_events,
@@ -122,9 +122,9 @@ file_read_rate_mb_per_sec = 1000
             f"allowlist mode must look names up in /etc/hosts only: {nss}"
         )
         start = time.monotonic()
-        rc, lookup = exec_in(coi_binary, container_name, "getent hosts example.org", timeout=15)
+        status, lookup = getent_hosts(coi_binary, container_name, "example.org", timeout=15)
         elapsed = time.monotonic() - start
-        assert rc != 0, f"example.org is not in /etc/hosts: {lookup}"
+        assert status == 2, f"example.org is not in /etc/hosts. Got:\n{lookup}"
         assert elapsed < 5, f"an unknown name must fail at once, took {elapsed:.1f}s"
 
         holder = hold_script(container_name, HOLD)

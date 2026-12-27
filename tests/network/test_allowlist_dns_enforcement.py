@@ -30,7 +30,12 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from support.helpers import container_ipv4, extract_container_name, wait_for_firewall_rules
+from support.helpers import (
+    container_ipv4,
+    extract_container_name,
+    getent_lookup,
+    wait_for_firewall_rules,
+)
 
 # A host behind a large, rotating pool of frontend addresses — the shape that
 # broke the old design. It answers with several addresses at once, and the
@@ -106,11 +111,11 @@ def nft_coi_table():
 def resolve_in_container(coi_binary, container_name, name):
     """Resolve a name inside the container, as the agent's HTTP client would.
 
-    Returns the addresses the container was handed (empty if it could not resolve).
-    """
-    rc, out = container_exec(coi_binary, container_name, f"getent ahostsv4 {name}")
-    if rc != 0:
-        return []
+    Returns the addresses the container was handed (empty when the name does not
+    resolve). Fails the test when getent did not run, so a broken exec is not
+    mistaken for a missing entry."""
+    status, out = getent_lookup(coi_binary, container_name, "ahostsv4", name)
+    assert status is not None, f"getent ahostsv4 {name} did not run: {out}"
     ips = []
     for line in out.splitlines():
         parts = line.split()
