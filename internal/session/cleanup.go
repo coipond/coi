@@ -14,7 +14,6 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
-	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/tool"
@@ -433,27 +432,11 @@ func Cleanup(opts CleanupOptions) error {
 	// The address-retry sweep saves and deletes a stopped container to free
 	// its network address; that is the same work this Cleanup does, and so is
 	// another Cleanup of the same container (two shells attached to one
-	// container end together on one poweroff). For a slot name, take the
-	// container's cleanup lock so these never run at once. Do not guess who
-	// holds it: wait a bound for the holder, then run the normal path anyway.
-	// After a sweep the container is gone and the "already removed" branch
-	// below handles it; after another Cleanup this one saves its own session.
-	// The sweep and a start retry only TryLock, so this wait cannot deadlock
-	// against them. The sweep only ever handles slot names, so for any other
-	// name the lock would guard against no sweep and leave a lock file behind
-	// for a container no sweep can touch. The accepted cost: `coi clean` can
-	// delete a non-slot container during its save.
-	if _, _, err := ParseContainerName(opts.ContainerName); err == nil {
-		lock, err := waitCleanupLock(opts.ContainerName)
-		switch {
-		case err == nil:
-			defer lock.Close()
-		case errors.Is(err, flock.ErrBusy):
-			opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v; continuing without the lock", opts.ContainerName, cleanupLockTimeout))
-		default:
-			opts.Logger(fmt.Sprintf("Warning: could not take the cleanup lock for %s: %v", opts.ContainerName, err))
-		}
-	}
+	// container end together on one poweroff). A start retry of a slot name
+	// holds the same lock across its attempts and waits. For a slot name,
+	// take the container's cleanup lock so these never run at once.
+	releaseLock, lockTimedOut := acquireCleanupLock(opts.ContainerName, opts.Logger)
+	defer releaseLock()
 
 	mgr := container.NewManager(opts.ContainerName)
 
@@ -488,6 +471,23 @@ func Cleanup(opts CleanupOptions) error {
 			opts.Logger(fmt.Sprintf("Warning: Failed to save session data: %v", err))
 			saveErr = err
 		}
+	}
+
+	if lockTimedOut && exists {
+		// The lock wait expired: a legitimate holder can outlast it — a
+		// start retry holds the lock across 100 s of waits plus its start
+		// attempts and sweeps, and a save by a Cleanup or a sweep can run
+		// long — and a start retry's container is stopped between attempts,
+		// so deleting it here would delete the container that retry is
+		// about to start. The save above only read the container; its fate
+		// belongs to the holder: a sweep, another Cleanup or `coi clean`
+		// deletes it, a start retry starts it, and once a stuck holder
+		// releases the lock `coi clean` can remove what is left. A
+		// container that is already gone takes the "already removed" path
+		// below, with its teardown backstop.
+		opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v: leaving the container untouched", opts.ContainerName, cleanupLockTimeout))
+		closeSessionLogger(opts)
+		return nil
 	}
 
 	// Determine the container's end state. `close`/poweroff powers the guest
