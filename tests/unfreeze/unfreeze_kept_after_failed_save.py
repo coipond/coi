@@ -11,7 +11,7 @@ Tests that:
 - the retry after a torn-down policy leaves no boot block behind
 
 Flow:
-  start coi shell (default restricted policy), exit the dummy to bash,
+  start coi shell with a trusted restricted config, exit the dummy to bash,
   replace the session's saved dir with a file (the save then cannot create
   it), freeze the container, SIGTERM coi (cleanup: save fails, container kept
   frozen); the caller config (trusted scope — a project config cannot open
@@ -64,9 +64,12 @@ def test_unfreeze_kept_after_failed_save(coi_binary, cleanup_containers, workspa
     (config_dir / "config.toml").write_text("[container]\nkeep_on_failed_save = true\n")
     name = calculate_container_name(workspace_dir, 1)
 
-    child = spawn_coi(
-        coi_binary, ["shell"], cwd=workspace_dir, env={"COI_USE_DUMMY": "1"}, timeout=120
-    )
+    # Pin the session's restricted mode through the trusted scope: a global
+    # config (CI's opens the network) must not decide the session's policy,
+    # and the assertions below hold only for a restricted policy.
+    session_env = write_trusted_coi_config('[network]\nmode = "restricted"\n')
+    session_env["COI_USE_DUMMY"] = "1"
+    child = spawn_coi(coi_binary, ["shell"], cwd=workspace_dir, env=session_env, timeout=120)
     moved = None
     try:
         wait_for_container_ready(child, timeout=60)
