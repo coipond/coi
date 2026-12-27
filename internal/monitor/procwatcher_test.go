@@ -367,46 +367,30 @@ func TestProcReadCmdline_Unreadable(t *testing.T) {
 	}
 }
 
-// procReadEnviron reads the environment of a live process and reports not-ok
-// for an unreadable one: an environment that cannot be read exempts nothing.
-func TestProcReadEnviron(t *testing.T) {
-	env, ok := procReadEnviron(os.Getpid())
-	if !ok {
-		t.Fatal("procReadEnviron(self) not ok")
-	}
-	if len(env) == 0 {
-		t.Error("procReadEnviron(self) = no entries, want the test's environment")
-	}
-	if _, ok := procReadEnviron(0); ok {
-		t.Error("procReadEnviron(0) = ok, want not ok")
-	}
-}
-
 // suspiciousExecPattern reports the matched exec pattern, except for a
 // command that only reaches loopback addresses: the exec watcher must not
 // stop local tooling either. An unreadable kernel name ("" comm) exempts
-// nothing, and neither does one run with -i or PYTHONINSPECT set.
+// nothing, and neither does one run with -i. The watcher reads no
+// environment: a hidden PYTHONINSPECT is invisible here, as it is to any
+// monitor without ptrace over the process.
 func TestSuspiciousExecPattern(t *testing.T) {
 	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
 	remote := `import socket;s=socket.socket();s.connect(("10.0.0.1",4444))`
 	for _, tc := range []struct {
 		argv []string
 		comm string
-		env  []string
 		want string
 	}{
-		{[]string{"python3", "-c", loop}, "python3", nil, ""},
-		{[]string{"python3", "-c", remote}, "python3", nil, "python3-socket"},
-		{[]string{"python3", "-c", loop}, "", nil, "python3-socket"},
-		{[]string{"python3", "-c", loop}, "evil", nil, "python3-socket"},
-		{[]string{"python3", "-i", "-c", loop}, "python3", nil, "python3-socket"},
-		{[]string{"python3", "-c", loop}, "python3", []string{"PYTHONINSPECT=1"}, "python3-socket"},
-		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", nil, ""},
-		{[]string{"vim", "notes.txt"}, "vim", nil, ""},
+		{[]string{"python3", "-c", loop}, "python3", ""},
+		{[]string{"python3", "-c", remote}, "python3", "python3-socket"},
+		{[]string{"python3", "-c", loop}, "", "python3-socket"},
+		{[]string{"python3", "-c", loop}, "evil", "python3-socket"},
+		{[]string{"python3", "-i", "-c", loop}, "python3", "python3-socket"},
+		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", ""},
+		{[]string{"vim", "notes.txt"}, "vim", ""},
 	} {
 		cmd := strings.Join(tc.argv, " ")
-		readEnv := func() ([]string, bool) { return tc.env, true }
-		if got := suspiciousExecPattern(cmd, tc.argv, func() string { return tc.comm }, readEnv, defaultExecPatterns); got != tc.want {
+		if got := suspiciousExecPattern(cmd, tc.argv, func() string { return tc.comm }, defaultExecPatterns); got != tc.want {
 			t.Errorf("suspiciousExecPattern(%q, comm %q) = %q, want %q",
 				cmd, tc.comm, got, tc.want)
 		}
@@ -415,8 +399,11 @@ func TestSuspiciousExecPattern(t *testing.T) {
 
 // handleExec reads the argv words and the kernel name from /proc and drops
 // the report for a loopback-only python -c exec; a remote endpoint still
-// reports HIGH. A copy of grep named python3 blocks on stdin and reads the
-// code as a grep pattern, so the kernel really records the words and name.
+// reports HIGH. The watcher never reads /proc/<pid>/environ — a normal
+// install cannot read it for container processes — so the exemption holds
+// whatever the environment is. A copy of grep named python3 blocks on stdin
+// and reads the code as a grep pattern, so the kernel really records the
+// words and name.
 func TestHandleExecLoopbackExemption(t *testing.T) {
 	rel := selfCgroup(t)
 	src, err := exec.LookPath("grep")

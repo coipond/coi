@@ -45,10 +45,14 @@ func TestIsLoopbackSocat(t *testing.T) {
 		{"- EXEC:sh", false, false},
 		{"- SYSTEM:sh", false, false},
 		{"- TCP:127.0.0.1:1 TCP:127.0.0.1:2", false, false},
+		{"TCP:127.0.0.1:1", false, false},
 		{"-", false, false},
 		{"", false, false},
 		{"-r /tmp/f - TCP:127.0.0.1:1", false, false},
 		{"- TCP:127.0.0.1:1,setsockopt-string=1", false, false},
+		{"-,setsockopt-string=1 TCP:127.0.0.1:1", false, false},
+		{"STDIO,setsockopt-string=1 TCP:127.0.0.1:1", false, false},
+		{"- QTOA:127.0.0.1:1", false, false},
 		{"- TCP:127.0.0.1:1,mode=0777;evil", false, false},
 		{"- TCP:127.0.0.1:80=1", false, false},
 		{"TCP-LISTEN:80=1,bind=127.0.0.1 TCP:127.0.0.1:1", false, false},
@@ -84,10 +88,13 @@ func TestIsLoopbackSocat(t *testing.T) {
 	}
 }
 
-// isLoopbackSocketCode exempts only code with at least one quoted loopback
-// endpoint call and nothing the check cannot read: an import of another
-// module, an attribute off the list, a word that reaches the network or
-// runs code, and an endpoint call it cannot read keep the alert.
+// isLoopbackSocketCode exempts only code with exactly one socket created,
+// every endpoint call on a quoted loopback host, every listen on a name an
+// earlier statement bound to loopback, and nothing the check cannot read:
+// an import of another module, an attribute off the list, a call of a bare
+// name off the list, a string form it does not read, and an endpoint call it
+// cannot read keep the alert. Strings and comments are data: a bind or a
+// connect written inside one neither counts nor exempts.
 func TestIsLoopbackSocketCode(t *testing.T) {
 	for _, tc := range []struct {
 		code string
@@ -136,9 +143,56 @@ func TestIsLoopbackSocketCode(t *testing.T) {
 		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x=é`, false},
 		{`import socket;x=$X;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
 		{`import socket;x="é;s=socket.socket();s.connect(("127.0.0.1",1))`, false},
-		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="a\"`, false},
+		{`import socket;x="a\"`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x="a\`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));y #'(("127.0.0.1",1))`, true},
 		{"import socket;x=`X`;s=socket.socket();s.connect((\"127.0.0.1\",1))", false},
 		{"import socket;s=socket.socket();s.connect((\"127.0.0.1\",1))\r", false},
+		// an f-string runs the code in its braces and a t-string
+		// interpolates it: any prefix other than a plain, raw or byte
+		// literal keeps the alert, and so does a quote glued to a word.
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));f"{__import__('os').system('x')}"`, false},
+		{`import socket;s=socket.socket();f"{s.connect((h,1))}"`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));rf"{x}"`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));t"{x}"`, false},
+		{`import socket;s=socket.socket();s.connect((u"127.0.0.1",1))`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));rb"x"`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x=r'raw ok'`, true},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x=b'bytes ok'`, true},
+		// a comment ends at the newline: code between two comment lines
+		// that carry a quote stays visible to the check, while an
+		// apostrophe inside a comment hides nothing.
+		{"import socket;s=socket.socket()\n#'\nimport os;os.system('x')\n#'", false},
+		{"import socket;s=socket.socket()\n#'\ns.connect((h,1))\n#'", false},
+		{"import socket;s=socket.socket();s.connect((\"127.0.0.1\",1)) #don't panic", true},
+		{"import socket;s=socket.socket();s.bind((\"127.0.0.1\",1)) #it's ok\ns.listen(1)", true},
+		{"import socket;s=socket.socket();s.connect((\"127.0.0.1\",1)) # x='y", true},
+		// a single-quoted literal that runs past a newline is not a
+		// literal python accepts: the code around it is not readable.
+		{"import socket;x='a\nb';s=socket.socket();s.connect((\"127.0.0.1\",1))", false},
+		{"import socket;x='''a\nb''';s=socket.socket();s.connect((\"127.0.0.1\",1))", true},
+		// one socket only, and a listen only on a name an earlier
+		// statement bound to loopback: an unbound listen waits on every
+		// interface, and a bind inside a string or a comment is data.
+		{`import socket;a.bind(("127.0.0.1",0));b=socket.socket();b.listen(1)`, false},
+		{`import socket;xs.bind(("127.0.0.1",1));s=socket.socket();s.listen(1)`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));x=a'b'`, false},
+		{`import socket;b=socket.socket();b.listen(1);b.bind(("127.0.0.1",1))`, false},
+		{`import socket;x='.bind(("127.0.0.1",1))';s=socket.socket();s.listen(1)`, false},
+		{`import socket;s=socket.socket();x='s.connect(("127.0.0.1",1))'`, false},
+		{`import socket;s=socket.socket() #.bind(("127.0.0.1",1))
+s.listen(1)`, false},
+		{`import socket;a=socket.socket();a.connect(("127.0.0.1",1));b=socket.socket();b.connect(("127.0.0.1",2))`, false},
+		{`import socket;socket.socket().listen(1);socket.socket().connect(("127.0.0.1",1))`, false},
+		{`import socket;s=socket.socket();s.bind(("127.0.0.1",1));s.listen(1);c,a=s.accept();c.recv(9)`, true},
+		// a call of a bare name other than print or socket could run
+		// anything: the builtins stay off the list.
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));type("x",(),{})`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));license()`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));super()`, false},
+		{`import socket;s=socket.socket();s.connect(("127.0.0.1",1));classmethod()`, false},
+		{`import socket;connect(("127.0.0.1",1))`, false},
+		{`from socket import *;create_connection(("127.0.0.1",1))`, false},
 	} {
 		if got := isLoopbackSocketCode(tc.code); got != tc.want {
 			t.Errorf("isLoopbackSocketCode(%q) = %v, want %v", tc.code, got, tc.want)
@@ -172,8 +226,9 @@ func TestPythonFamily(t *testing.T) {
 // needs the real word boundaries and a kernel name that agrees. An empty
 // name (unreadable) exempts nothing, and neither does a command whose
 // program is neither socat nor python. The python exemption needs a bare -c
-// as the first option and an environment without PYTHONINSPECT; an
-// environment that cannot be read exempts nothing.
+// as the first option; the exec watcher reads no environment, so a hidden
+// PYTHONINSPECT is invisible here, as it is to any monitor without ptrace
+// over the process.
 func TestIsLoopbackOnlyExec(t *testing.T) {
 	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
 	spaced := `import socket; s = socket.socket(); s.connect(("127.0.0.1", 5432))`
@@ -181,40 +236,34 @@ func TestIsLoopbackOnlyExec(t *testing.T) {
 	unbound := `import socket;s=socket.socket();s.listen(1);s.accept()`
 	bound := `import socket;s=socket.socket();s.bind(("127.0.0.1",8080));s.listen(1);s.accept()`
 	for _, tc := range []struct {
-		argv  []string
-		name  string
-		env   []string
-		envOK bool
-		want  bool
+		argv []string
+		name string
+		want bool
 	}{
-		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", nil, true, true},
-		{[]string{"/usr/bin/socat", "-", "TCP:127.0.0.1:3000"}, "socat", nil, true, true},
-		{[]string{"socat", "TCP-LISTEN:8080,bind=127.0.0.1", "TCP:127.0.0.1:3000"}, "socat", nil, true, true},
-		{[]string{"socat", "-", "TCP:10.0.0.1:4444"}, "socat", nil, true, false},
-		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "evil", nil, true, false},
-		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "", nil, true, false},
-		{[]string{"python3", "-c", loop}, "python3", nil, true, true},
-		{[]string{"python3", "-c", spaced}, "python3", nil, true, true},
-		{[]string{"python3.12", "-c", loop}, "python3.12", nil, true, true},
-		{[]string{"python3", "-c", remote}, "python3", nil, true, false},
-		{[]string{"python3", "-c", loop}, "evil", nil, true, false},
-		{[]string{"python3", "script.py"}, "python3", nil, true, false},
-		{[]string{"evil", "-c", loop}, "evil", nil, true, false},
-		{[]string{"sh", "-c", "socat - TCP:127.0.0.1:1"}, "sh", nil, true, false},
-		{[]string{"socat", "-c", loop}, "socat", nil, true, false},
-		{nil, "socat", nil, true, false},
-		{[]string{"", "-c", loop}, "", nil, true, false},
-		{[]string{"python3", "-i", "-c", loop}, "python3", nil, true, false},
-		{[]string{"python3", "-ic", loop}, "python3", nil, true, false},
-		{[]string{"python3", "-u", "-c", loop}, "python3", nil, true, false},
-		{[]string{"python3", "-c", loop}, "python3", []string{"PYTHONINSPECT=1"}, true, false},
-		{[]string{"python3", "-c", loop}, "python3", []string{"PATH=/bin"}, true, true},
-		{[]string{"python3", "-c", loop}, "python3", nil, false, false},
-		{[]string{"python3", "-c", unbound}, "python3", nil, true, false},
-		{[]string{"python3", "-c", bound}, "python3", nil, true, true},
+		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", true},
+		{[]string{"/usr/bin/socat", "-", "TCP:127.0.0.1:3000"}, "socat", true},
+		{[]string{"socat", "TCP-LISTEN:8080,bind=127.0.0.1", "TCP:127.0.0.1:3000"}, "socat", true},
+		{[]string{"socat", "-", "TCP:10.0.0.1:4444"}, "socat", false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "evil", false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "", false},
+		{[]string{"python3", "-c", loop}, "python3", true},
+		{[]string{"python3", "-c", spaced}, "python3", true},
+		{[]string{"python3.12", "-c", loop}, "python3.12", true},
+		{[]string{"python3", "-c", remote}, "python3", false},
+		{[]string{"python3", "-c", loop}, "evil", false},
+		{[]string{"python3", "script.py"}, "python3", false},
+		{[]string{"evil", "-c", loop}, "evil", false},
+		{[]string{"sh", "-c", "socat - TCP:127.0.0.1:1"}, "sh", false},
+		{[]string{"socat", "-c", loop}, "socat", false},
+		{nil, "socat", false},
+		{[]string{"", "-c", loop}, "", false},
+		{[]string{"python3", "-i", "-c", loop}, "python3", false},
+		{[]string{"python3", "-ic", loop}, "python3", false},
+		{[]string{"python3", "-u", "-c", loop}, "python3", false},
+		{[]string{"python3", "-c", unbound}, "python3", false},
+		{[]string{"python3", "-c", bound}, "python3", true},
 	} {
-		readEnv := func() ([]string, bool) { return tc.env, tc.envOK }
-		if got := isLoopbackOnlyExec(tc.argv, tc.name, readEnv); got != tc.want {
+		if got := isLoopbackOnlyExec(tc.argv, tc.name); got != tc.want {
 			t.Errorf("isLoopbackOnlyExec(%q, %q) = %v, want %v",
 				tc.argv, tc.name, got, tc.want)
 		}
@@ -267,6 +316,7 @@ func TestLoopbackExemptionScenarios(t *testing.T) {
 		{"python try except", 0, py("import socket\ntry:\n  socket.create_connection((\"127.0.0.1\",1),timeout=1).close()\n  print(\"open\")\nexcept OSError as e:\n  print(\"closed\",e)")},
 		{"python from in message", 0, py(`import socket;s=socket.create_connection(("127.0.0.1",1));print("reply from db",s.recv(9))`)},
 		{"python open in message", 0, py(`import socket;s=socket.socket();print("open" if s.connect_ex(("127.0.0.1",80))==0 else "closed")`)},
+		{"python comment apostrophe", 0, py("import socket;s=socket.socket();s.connect((\"127.0.0.1\",1)) #don't panic")},
 		// everything else keeps the alert
 		{"python -i", 1, []string{"python3", "-i", "-c", loop}},
 		{"python -ic", 1, []string{"python3", "-ic", loop}},
@@ -279,6 +329,20 @@ func TestLoopbackExemptionScenarios(t *testing.T) {
 		{"python aliased connect", 1, py(loop + `;f=s.connect;f(("10.0.0.1",1))`)},
 		{"python dot space host", 1, py(loop + `;s. connect(("10.0.0.1",1))`)},
 		{"python sendto", 1, py(loop + `;s.sendto(b"x",("10.0.0.1",1))`)},
+		{"python fstring", 1, py(`import socket;s=socket.socket();s.connect(("127.0.0.1",1));f"{__import__('os').system('id')}"`)},
+		{"python fstring variable host", 1, py(`import socket;s=socket.socket();f"{s.connect((h,1))}"`)},
+		{"python rf-string", 1, py(`import socket;s=socket.socket();s.connect(("127.0.0.1",1));rf"{x}"`)},
+		{"python tstring", 1, py(`import socket;s=socket.socket();s.connect(("127.0.0.1",1));t"{x}"`)},
+		{"python comment quote hides code", 1, py("import socket;s=socket.socket()\n#'\nimport os;os.system('id')\n#'")},
+		{"python comment quote hides connect", 1, py("import socket;s=socket.socket()\n#'\ns.connect((h,1))\n#'")},
+		{"python listen before bind", 1, py(`import socket;b=socket.socket();b.listen(1);b.bind(("127.0.0.1",1))`)},
+		{"python second socket listens unbound", 1, py(`import socket;a=socket.socket();a.bind(("127.0.0.1",0));b=socket.socket();b.listen(1)`)},
+		{"python bind only in a string", 1, py(`import socket;x='.bind(("127.0.0.1",1))';s=socket.socket();s.listen(1)`)},
+		{"python bind only in a comment", 1, py("import socket;s=socket.socket() #.bind((\"127.0.0.1\",1))\ns.listen(1)")},
+		{"python two sockets", 1, py(`import socket;a=socket.socket();a.connect(("127.0.0.1",1));b=socket.socket();b.connect(("127.0.0.1",2))`)},
+		{"python builtin type", 1, py(loop + `;type("x",(),{})`)},
+		{"python license", 1, py(loop + `;license()`)},
+		{"exported PYTHONINSPECT", 1, sh(`export PYTHONINSPECT=1; python3 -c '` + loop + `'`)},
 		{"socat listener without bind", 1, so("TCP-LISTEN:80", "TCP:127.0.0.1:1")},
 		{"socat listener remote bind", 1, so("TCP-LISTEN:8080,bind=10.0.0.1", "TCP:127.0.0.1:1")},
 		{"socat three addresses", 1, so("-", "TCP:127.0.0.1:1", "TCP:127.0.0.1:2")},

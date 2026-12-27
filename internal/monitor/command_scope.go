@@ -109,16 +109,16 @@ func newCommandScope(proc Process) commandScope {
 	if len(proc.Argv) > 1 {
 		rest := container.ShellQuoteArgs(proc.Argv[1:])
 		esc := escapeArgv0(proc.Argv[0])
-		s.addCommand(esc+" "+rest, programName(proc.Name), 0, true)
+		s.addCommand(esc+" "+rest, programName(proc.Name), 0, true, nil)
 		if esc != proc.Argv[0] {
-			s.addCommand(proc.Argv[0]+" "+rest, programName(proc.Name), 0, true)
+			s.addCommand(proc.Argv[0]+" "+rest, programName(proc.Name), 0, true, nil)
 		}
 		return s
 	}
 	esc := escapeLeadingProgram(proc.Command)
-	s.addCommand(esc, programName(proc.Name), 0, false)
+	s.addCommand(esc, programName(proc.Name), 0, false, nil)
 	if esc != proc.Command {
-		s.addCommand(proc.Command, programName(proc.Name), 0, false)
+		s.addCommand(proc.Command, programName(proc.Name), 0, false, nil)
 	}
 	return s
 }
@@ -182,8 +182,10 @@ func (s *commandScope) contains(pat string) bool {
 // joined by spaces, or a simple command from a shell payload. name is the
 // kernel process name, "" inside a payload. fromCode is true when cmd is text
 // a shell parses — shell code, or argv quoted as shell words — rather than
-// words split by spaces.
-func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
+// words split by spaces. envIn is the environment the surrounding payload
+// shows: the names an export in it sets, and the assignments in front of
+// the shells that led here.
+func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool, envIn []string) {
 	if depth > maxShellNesting {
 		s.bodies = append(s.bodies, strings.ToLower(cmd))
 		return
@@ -210,11 +212,16 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			continue
 		}
 		if strings.EqualFold(w, "eval") {
-			s.addShellCode(joinShellWords(cmd[pos:]), depth+1)
+			s.addShellCode(joinShellWords(cmd[pos:]), depth+1, env)
 			return
 		}
 		cmd, pos = cmd[start:], pos-start
 		break
+	}
+	if len(envIn) > 0 {
+		all := make([]string, 0, len(envIn)+len(env))
+		all = append(all, envIn...)
+		env = append(all, env...)
 	}
 	prog := programName(w)
 	interp, isInterp := interpreterFor(prog)
@@ -224,10 +231,10 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 
 	// A command that only reaches loopback addresses is local tooling: it
 	// contributes no head and no body, so no pattern can match it. The
-	// assignments in front of the program are the environment this command
-	// runs with as far as a command line shows it.
-	if isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, fromCode, depth,
-		func() ([]string, bool) { return env, true }) {
+	// assignments in front of the program, and the exports of the payload
+	// around it, are the environment this command runs with as far as a
+	// command line shows it.
+	if isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, fromCode, depth, env) {
 		return
 	}
 
@@ -239,7 +246,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	// argv[0] is busybox, in the same process: the kernel name stays busybox,
 	// so the applet's own command line is the one to scope.
 	if prog == "busybox" {
-		s.addCommand(cmd[pos:], "", depth+1, fromCode)
+		s.addCommand(cmd[pos:], "", depth+1, fromCode, env)
 		return
 	}
 	if name == "busybox" {
@@ -259,7 +266,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			if fromCode {
 				payload, _, _, _ = nextShellWord(payload, 0)
 			}
-			s.addShellCode(payload, depth+1)
+			s.addShellCode(payload, depth+1, env)
 		}
 	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
 		body := strings.ToLower(cmd)
@@ -303,10 +310,46 @@ func stripSocatEscapesShell(cmd string) string {
 	return b.String()
 }
 
-// addShellCode adds each simple command of a shell payload.
-func (s *commandScope) addShellCode(code string, depth int) {
+// addShellCode adds each simple command of a shell payload. The names an
+// export in the payload sets are the environment every command of the shell
+// runs with, as far as the payload shows it, so they join envIn for all of
+// them: an export read after the command it affects exempts less, never
+// more.
+func (s *commandScope) addShellCode(code string, depth int, envIn []string) {
+	var exports []string
 	for _, c := range splitShellCommands(code) {
-		s.addCommand(c, "", depth, true)
+		exports = append(exports, exportedAssignments(c)...)
+	}
+	if len(exports) > 0 {
+		all := make([]string, 0, len(envIn)+len(exports))
+		all = append(all, envIn...)
+		envIn = append(all, exports...)
+	}
+	for _, c := range splitShellCommands(code) {
+		s.addCommand(c, "", depth, true, envIn)
+	}
+}
+
+// exportedAssignments returns the assignments the export at the head of a
+// simple command sets: an export runs in the shell, and its names are part
+// of the environment the shell gives every later command.
+func exportedAssignments(cmd string) []string {
+	var out []string
+	w, _, pos, ok := nextShellWord(cmd, 0)
+	if !ok || w != "export" {
+		return nil
+	}
+	for {
+		w, _, next, ok := nextShellWord(cmd, pos)
+		if !ok {
+			return out
+		}
+		if isShellAssignment(w) {
+			out = append(out, w)
+		} else if !strings.HasPrefix(w, "-") {
+			return out
+		}
+		pos = next
 	}
 }
 
@@ -343,24 +386,13 @@ func shellPayload(cmd string, pos int) (string, bool) {
 }
 
 // hasCodeOption reports whether the interpreter options after pos include the
-// inline-code option (python -c, perl -le, php -r).
+// inline-code option (python -c, perl -le, php -r). The options end at the
+// first other word: the script, whose own arguments are not code.
 func hasCodeOption(cmd string, pos int, o interpreterOptions) bool {
-	_, ok := codeOption(cmd, pos, o)
-	return ok
-}
-
-// codeOption returns the code the interpreter options after pos run, and ok
-// when they carry the inline-code option (python -c, perl -le, php -r). code
-// is empty when a second code option follows: the interpreter reads the
-// first code and passes the rest as its arguments, and this package does not
-// read what the first code does with them, so a caller must not treat one
-// code string as the command's only code. The options end at the first other
-// word: the script, whose own arguments are not code.
-func codeOption(cmd string, pos int, o interpreterOptions) (string, bool) {
 	for {
 		w, _, end, ok := nextShellWord(cmd, pos)
 		if !ok || w == "--" || len(w) < 2 || w[0] != '-' {
-			return "", false
+			return false
 		}
 		pos = end
 		if w[1] == '-' {
@@ -372,25 +404,9 @@ func codeOption(cmd string, pos int, o interpreterOptions) (string, bool) {
 		for i := 1; i < len(w); i++ {
 			switch c := w[i]; {
 			case strings.IndexByte(o.code, c) >= 0:
-				var code string
-				if i < len(w)-1 {
-					code = w[i+1:] // glued code: -c<code>
-				} else {
-					code, _, pos, _ = nextShellWord(cmd, pos)
-				}
-				for {
-					w2, _, end2, ok := nextShellWord(cmd, pos)
-					if !ok || w2 == "--" || len(w2) < 2 || w2[0] != '-' {
-						break
-					}
-					pos = end2
-					if w2[1] != '-' && strings.ContainsAny(w2[1:], o.code) {
-						return "", true
-					}
-				}
-				return code, true
+				return true
 			case strings.IndexByte(o.stop, c) >= 0:
-				return "", false
+				return false
 			case strings.IndexByte(o.value, c) >= 0:
 				if i == len(w)-1 {
 					_, _, pos, _ = nextShellWord(cmd, pos)

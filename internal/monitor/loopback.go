@@ -20,15 +20,17 @@ import (
 // the command being scoped and pos the offset of its first argument; prog
 // and name are the program word and the kernel process name, isInterp says
 // whether either names an interpreter, fromCode says whether cmd keeps
-// shell word boundaries, depth is the shell nesting, and readEnv reads the
-// environment the command runs with, inline assignments included.
-func isLoopbackOnlyCommand(cmd string, pos int, prog, name string, isInterp, fromCode bool, depth int, readEnv func() ([]string, bool)) bool {
+// shell word boundaries, depth is the shell nesting, and env is the
+// environment the command runs with as far as the command line shows it:
+// the assignments in front of the program and the exports of the payload
+// around it.
+func isLoopbackOnlyCommand(cmd string, pos int, prog, name string, isInterp, fromCode bool, depth int, env []string) bool {
 	switch {
 	case prog == "socat" && (name == "" || name == "socat"):
 		return isLoopbackSocat(cmd, pos, depth > 0)
 	case isInterp && fromCode && pythonFamily(prog, name):
 		code, ok := pyDashC(cmd, pos)
-		return ok && isLoopbackSocketCode(code) && !pyInspectEnv(readEnv)
+		return ok && isLoopbackSocketCode(code) && !pyInspectSet(env)
 	}
 	return false
 }
@@ -46,19 +48,12 @@ func pyDashC(cmd string, pos int) (string, bool) {
 	return code, ok
 }
 
-// pyInspectEnv reports whether the environment readEnv reads sets
-// PYTHONINSPECT, which makes python drop into an interactive prompt after
-// the -c code has run. A nil reader (nothing to read) reports false. A
-// reader that cannot read the environment reports true: an environment this
-// file cannot see exempts nothing.
-func pyInspectEnv(readEnv func() ([]string, bool)) bool {
-	if readEnv == nil {
-		return false
-	}
-	env, ok := readEnv()
-	if !ok {
-		return true
-	}
+// pyInspectSet reports whether the environment env carries PYTHONINSPECT,
+// which makes python drop into an interactive prompt after the -c code has
+// run. Only the environment the command line shows is read: an environment
+// set outside the command is invisible to this check, exactly as it is to a
+// monitor without ptrace over the process.
+func pyInspectSet(env []string) bool {
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "PYTHONINSPECT=") {
 			return true
@@ -88,9 +83,11 @@ func pythonFamily(prog, name string) bool {
 // literal loopback addresses: the reading isLoopbackOnlyCommand makes of a
 // command line, on argv quoted back into shell words so the word boundaries
 // are the real ones. An empty name means the kernel name could not be read,
-// and an unreadable process is not exempt. readEnv reads the process's own
-// environment and runs only when a python exemption otherwise stands.
-func isLoopbackOnlyExec(argv []string, name string, readEnv func() ([]string, bool)) bool {
+// and an unreadable process is not exempt. The exec watcher reads no
+// environment: /proc/<pid>/environ needs ptrace access the monitor does not
+// have over container processes, so the python exemption runs on the code
+// alone, as it does in the poll check.
+func isLoopbackOnlyExec(argv []string, name string) bool {
 	if len(argv) == 0 || argv[0] == "" || name == "" {
 		return false
 	}
@@ -104,7 +101,7 @@ func isLoopbackOnlyExec(argv []string, name string, readEnv func() ([]string, bo
 	if !ok {
 		return false
 	}
-	return isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, true, 0, readEnv)
+	return isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, true, 0, nil)
 }
 
 // pythonBase returns the interpreters key of a python program name without
@@ -434,7 +431,9 @@ var pyAttrWords = map[string]bool{
 // let the terminal drive from here — and the names that could build them at
 // runtime. A call to connect, connect_ex, bind or create_connection that the
 // endpoint pattern did not read (a variable host, an unquoted one) leaves
-// its name behind here, so it keeps the alert.
+// its name behind here, so it keeps the alert. A module left behind by a
+// comma-import (import socket,os) is caught here too; calls of bare names
+// are gated separately by pyCallableWords.
 var pyForbiddenWords = map[string]bool{
 	"connect": true, "connect_ex": true, "bind": true,
 	"create_connection": true, "create_server": true, "sendto": true,
@@ -457,22 +456,24 @@ var pyForbiddenWords = map[string]bool{
 }
 
 // isLoopbackSocketCode reports whether python -c code only ever reaches
-// literal loopback addresses: at least one quoted loopback endpoint call and
-// nothing else the check cannot read. Every import must be of an
-// allowlisted module, every attribute of an allowlisted name, and no word
-// that reaches the network or runs code may remain. A listen needs a loopback
-// bind before it: a socket that listens without being bound takes calls from
-// every interface of the machine.
+// literal loopback addresses: exactly one socket created, every endpoint
+// call — connect or bind — on a quoted loopback host, every listen on that
+// socket after a loopback bind, and nothing else the check cannot read.
+// Strings and comments are read as data first, so an endpoint or a bind
+// hidden inside one is not code; a string form the check does not read
+// (an f-string, a t-string, an unterminated literal) keeps the alert, and so
+// does any call of a bare name off the small list below.
 func isLoopbackSocketCode(code string) bool {
 	lower := strings.ToLower(code)
-	rest, sawBind, ok := pyReadEndpoints(lower)
+	masked, ok := pyMaskStrings(lower)
 	if !ok {
 		return false
 	}
-	if strings.Contains(rest, "listen") && !sawBind {
+	if !pySocketShape(masked) || !pyBareCallsOk(masked) {
 		return false
 	}
-	if rest, ok = pyMaskStrings(rest); !ok {
+	rest, ok := pyReadEndpoints(lower, masked)
+	if !ok {
 		return false
 	}
 	if rest, ok = pyReadImports(rest); !ok {
@@ -481,71 +482,209 @@ func isLoopbackSocketCode(code string) bool {
 	return isLoopbackSocketRest(rest)
 }
 
-// pyMaskStrings replaces the contents of every string literal with a space
-// and reports ok: text inside a string is data, not code — a message that
-// prints "open" or "from os" runs nothing, and an "import" inside a message
-// is not an import. An unterminated literal is not readable and keeps the
-// alert. A backslash escapes the byte after it even in a raw literal: python
-// tokenizes r"\"" the same way it tokenizes "\x22".
-func pyMaskStrings(s string) (string, bool) {
-	if !strings.ContainsAny(s, "'\"") {
-		return s, true
+// pySocketShape reports whether the masked code has the shape of one
+// loopback socket: exactly one socket created, and every listen on a name
+// that an earlier statement bound. A listen on a socket that was never
+// bound — or bound only after the listen, or on a receiver this scan cannot
+// name — waits on every interface of the machine, and a second socket is
+// past the one socket this exemption is scoped to.
+func pySocketShape(masked string) bool {
+	if pySocketCreates(masked) != 1 {
+		return false
 	}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		q := s[i]
-		if q != '\'' && q != '"' {
-			b.WriteByte(q)
-			i++
+	for from := 0; ; {
+		i := strings.Index(masked[from:], ".listen(")
+		if i < 0 {
+			return true
+		}
+		i += from
+		end := i
+		for i > 0 && isWordByte(masked[i-1]) {
+			i--
+		}
+		if i == end || !pyBoundBefore(masked, masked[i:end], end) {
+			return false
+		}
+		from = end + len(".listen(")
+	}
+}
+
+// pySocketCreates counts the sockets the masked code creates: a call of
+// socket, create_connection or create_server on a named receiver. A bare
+// create_connection — one imported out of the module — is not counted, and
+// code that creates no socket cannot reach one.
+func pySocketCreates(masked string) int {
+	n := 0
+	for _, name := range []string{".socket(", ".create_connection(", ".create_server("} {
+		for from := 0; ; {
+			i := strings.Index(masked[from:], name)
+			if i < 0 {
+				break
+			}
+			i += from
+			if i > 0 && isWordByte(masked[i-1]) {
+				n++
+			}
+			from = i + 1
+		}
+	}
+	return n
+}
+
+// pyBoundBefore reports whether the masked code before at carries a bind
+// call on the named receiver. The bind's own endpoint is read by
+// pyReadEndpoints: a bind off the loopback list keeps the alert there.
+func pyBoundBefore(masked, recv string, at int) bool {
+	target := recv + ".bind("
+	for from := 0; from < at; {
+		k := strings.Index(masked[from:at], target)
+		if k < 0 {
+			return false
+		}
+		k += from
+		if k == 0 || !isWordByte(masked[k-1]) {
+			return true
+		}
+		from = k + 1
+	}
+	return false
+}
+
+// pyCallableWords lists the bare names a loopback one-liner may call: print,
+// for a probe's output, and socket, for a socket made from a name imported
+// out of the module. Every other call of a bare name — type, eval, open,
+// input, help, license, __import__ and the rest of the builtins — keeps the
+// alert: anything could be run through such a call.
+var pyCallableWords = map[string]bool{"print": true, "socket": true}
+
+// pyBareCallsOk reports whether every call of a bare name in the masked code
+// is on the list above. A call on a dotted receiver is an attribute call and
+// is read by the attribute list instead.
+func pyBareCallsOk(masked string) bool {
+	for i := 0; i < len(masked); i++ {
+		if masked[i] != '(' || i == 0 || !isWordByte(masked[i-1]) {
 			continue
 		}
-		triple := i+2 < len(s) && s[i+1] == q && s[i+2] == q
-		if triple {
-			i += 3
-		} else {
-			i++
+		start := i - 1
+		for start > 0 && isWordByte(masked[start-1]) {
+			start--
 		}
-		for {
-			if i >= len(s) {
+		if start > 0 && masked[start-1] == '.' {
+			continue
+		}
+		if !pyCallableWords[masked[start:i]] {
+			return false
+		}
+	}
+	return true
+}
+
+// pyMaskStrings replaces the contents of every string literal and every
+// comment with spaces, keeping the length and the line breaks of the code,
+// and reports ok: text inside a string or a comment is data, not code — a
+// message that prints "open" or "from os" runs nothing, an "import" inside
+// a message is not an import, and a bind inside either is not a bind. Only
+// a plain, raw or byte literal is read: an f-string runs the code inside its
+// braces and a t-string interpolates it, so any other prefix keeps the
+// alert, and so does a quote glued to a word. An unterminated literal is
+// not readable either, and neither is a single-quoted literal that runs past
+// a newline: python ends a comment at the newline and rejects such a
+// literal, so code after either could hide behind the quote.
+func pyMaskStrings(s string) (string, bool) {
+	if !strings.ContainsAny(s, "'\"#") {
+		return s, true
+	}
+	b := []byte(s)
+	for i := 0; i < len(s); {
+		switch c := s[i]; {
+		case c == '#':
+			for ; i < len(s) && s[i] != '\n'; i++ {
+				b[i] = ' '
+			}
+		case c != '\'' && c != '"':
+			i++
+		default:
+			if !pyStringStartOk(s, i) {
 				return "", false
 			}
-			if s[i] == '\\' {
-				i += 2
-				continue
+			triple := i+2 < len(s) && s[i+1] == c && s[i+2] == c
+			open := 1
+			if triple {
+				open = 3
 			}
-			if s[i] == q {
-				if !triple {
+			for k := 0; k < open; k++ {
+				b[i] = ' '
+				i++
+			}
+			for closed := false; !closed; {
+				if i >= len(s) {
+					return "", false
+				}
+				switch {
+				case s[i] == '\\':
+					b[i] = ' '
+					if i+1 < len(s) {
+						b[i+1] = ' '
+					}
+					i += 2
+				case s[i] == '\n' && !triple:
+					return "", false
+				case s[i] == c && (!triple || (i+2 < len(s) && s[i+1] == c && s[i+2] == c)):
+					for k := 0; k < open; k++ {
+						b[i] = ' '
+						i++
+					}
+					closed = true
+				default:
+					if s[i] != '\n' {
+						b[i] = ' '
+					}
 					i++
-					break
-				}
-				if i+2 < len(s) && s[i+1] == q && s[i+2] == q {
-					i += 3
-					break
 				}
 			}
-			i++
 		}
-		b.WriteByte(' ')
 	}
-	return b.String(), true
+	return string(b), true
+}
+
+// pyStringStartOk reports whether the quote at i opens a string this file
+// reads: a plain, raw or byte literal. An f- or t-string runs or
+// interpolates code, a u-literal or a two-byte prefix like rb is a form
+// this file does not read, and neither does it read a quote glued to the
+// word before it.
+func pyStringStartOk(s string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch p := s[i-1]; {
+	case p == 'b' || p == 'B' || p == 'r' || p == 'R':
+		return i < 2 || !isWordByte(s[i-2])
+	case isWordByte(p):
+		return false
+	}
+	return true
 }
 
 // pyReadEndpoints reads the socket endpoint calls of a lower-cased
-// one-liner: it returns the code with every call — its method name included
-// — replaced by a space, whether a bind call was read, and ok. ok is false
-// when the code carries no call, a call whose host is not a literal loopback
-// one, or a tuple that no recognized method call precedes.
-func pyReadEndpoints(lower string) (string, bool, bool) {
-	var b strings.Builder
-	last := 0
-	calls, binds := 0, 0
+// one-liner: it returns the masked code with every call — its method name
+// included — replaced by a space, and ok. ok is false when the code carries
+// no call or a call whose host is not a literal loopback one. A call whose
+// name and paren the masking left untouched is code; one that sits inside a
+// string or a comment is data and is not read, so a bind or connect written
+// in a message neither counts nor exempts.
+func pyReadEndpoints(lower, masked string) (string, bool) {
+	mb := []byte(masked)
+	calls := 0
 	for _, m := range pyEndpointRe.FindAllStringSubmatchIndex(lower, -1) {
-		start := pyEndpointNameBefore(lower, m[0])
-		if start < 0 || start < last {
-			return "", false, false
+		if masked[m[0]] != lower[m[0]] {
+			continue
 		}
-		if strings.HasSuffix(lower[start:m[0]], "bind") {
-			binds++
+		start := pyEndpointNameBefore(lower, m[0])
+		if start < 0 {
+			return "", false
+		}
+		if masked[start] != lower[start] {
+			continue
 		}
 		var host string
 		if m[2] >= 0 {
@@ -554,18 +693,17 @@ func pyReadEndpoints(lower string) (string, bool, bool) {
 			host = lower[m[4]:m[5]]
 		}
 		if !isStrictLoopbackHost(host) {
-			return "", false, false
+			return "", false
 		}
-		b.WriteString(lower[last:start])
-		b.WriteString(" ")
-		last = m[1]
+		for k := start; k < m[1]; k++ {
+			mb[k] = ' '
+		}
 		calls++
 	}
 	if calls == 0 {
-		return "", false, false
+		return "", false
 	}
-	b.WriteString(lower[last:])
-	return b.String(), binds > 0, true
+	return string(mb), true
 }
 
 // pyEndpointNameBefore returns the start of the endpoint method name that
