@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -130,6 +131,62 @@ func TestRunPromptPhase_MaxDurationBeforeAgentExitCode(t *testing.T) {
 			}
 			if got := strings.Contains(stderr, "Agent stopped: max_duration reached"); got != (tc.wantCode == 124) {
 				t.Errorf("stop line printed = %v; stderr:\n%s", got, stderr)
+			}
+		})
+	}
+}
+
+// The fire removes its staged prompt file once the agent exits — on success,
+// on a non-zero exit and when the tool is missing — keeping the agent's exit
+// code, and the agent reads the prompt before it goes.
+func TestBuildPromptRunScript_RemovesStagedPrompt(t *testing.T) {
+	const prompt = "do it"
+	for _, tc := range []struct {
+		name     string
+		binary   string // stub tool in dir; coi-no-such-agent = not installed
+		wantCode int
+	}{
+		{"success", "agent", 0},
+		{"agent failure", "agent", 3},
+		{"tool missing", "coi-no-such-agent", 127},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			received := filepath.Join(dir, "received")
+			t.Setenv("RECEIVED", received)
+			promptPath := filepath.Join(dir, "p.prompt")
+			if err := os.WriteFile(promptPath, []byte(prompt), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.binary == "agent" {
+				agent := "#!/bin/sh\ncat > \"$RECEIVED\"\nexit " + strconv.Itoa(tc.wantCode) + "\n"
+				if err := os.WriteFile(filepath.Join(dir, "agent"), []byte(agent), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := &config.Config{}
+			cfg.Tool.Name = "claude"
+			cfg.Tool.Binary = tc.binary
+			tl, err := getConfiguredTool(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script, err := buildPromptRunScript(tl, "sid", promptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, code := runGuarded(t, dir, script)
+			if code != tc.wantCode {
+				t.Errorf("exit code = %d, want %d; stderr:\n%s", code, tc.wantCode, stderr)
+			}
+			if _, err := os.Stat(promptPath); !os.IsNotExist(err) {
+				t.Errorf("staged prompt file left behind (err %v)", err)
+			}
+			if tc.binary == "agent" {
+				got, err := os.ReadFile(received)
+				if err != nil || string(got) != prompt {
+					t.Errorf("the agent read %q (err %v), want the prompt", got, err)
+				}
 			}
 		})
 	}

@@ -1034,9 +1034,10 @@ func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.Lim
 }
 
 // buildPromptRunScript builds the headless (print-mode) launch command for
-// coi run --prompt, guarded so a tool missing from the image says so. A fresh
-// session per fire (Resume:false) is the right cron default — deterministic,
-// no accumulating conversation state.
+// coi run --prompt, guarded so a tool missing from the image says so, and
+// followed by a cleanup that removes the staged prompt file once the agent
+// exits. A fresh session per fire (Resume:false) is the right cron default —
+// deterministic, no accumulating conversation state.
 func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, error) {
 	argv, outOfBand, err := buildToolLaunchArgv(t, tool.LaunchSpec{
 		SessionID:  sessionID,
@@ -1052,7 +1053,12 @@ func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, er
 		return "", &ExitCodeError{Code: 2, Message: fmt.Sprintf(
 			"tool %q cannot run a prompt headlessly via coi run", t.Name())}
 	}
-	return guardToolInstalled(t.Name(), strings.Join(argv, " ")), nil
+	// The guard's command ends when the agent exits (any code) or when the
+	// tool is missing: remove the staged prompt then, so a persistent
+	// container does not keep one file per fire. rc carries the agent's exit
+	// code across the rm unchanged.
+	guarded := guardToolInstalled(t.Name(), strings.Join(argv, " "))
+	return guarded + "; rc=$?; rm -f -- " + container.ShellQuote(promptPath) + "; exit $rc", nil
 }
 
 // seedSecurityOptions are the security facts SeedToolConfigForRun writes into
