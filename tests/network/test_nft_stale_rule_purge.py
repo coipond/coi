@@ -186,12 +186,13 @@ def test_setup_purges_stale_rules_for_reused_ip(coi_binary, workspace_dir, clean
 
             # Confirm the persistent container actually reused the same IP — only
             # then does the second setup target (and purge) container_ip's rules.
+            # Isolation is already applied here, so no address means a broken
+            # setup or a failed check, never an environment condition to skip on.
             reused_ip = container_ipv4(container_name)
-            if reused_ip != container_ip:
-                pytest.skip(
-                    f"persistent restart did not reuse the IP (was {container_ip}, "
-                    f"got {reused_ip}); cannot exercise the purge"
-                )
+            assert reused_ip, f"no address after the second setup (was {container_ip})"
+            assert reused_ip == container_ip, (
+                f"persistent restart did not reuse the IP (was {container_ip}, got {reused_ip})"
+            )
 
             # Setup has completed (purge + apply) and the run is still live (no
             # teardown). The stale rule must be gone — proving setup purged it.
