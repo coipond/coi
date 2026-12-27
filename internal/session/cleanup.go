@@ -475,14 +475,16 @@ func Cleanup(opts CleanupOptions) error {
 
 	if lockTimedOut && exists {
 		// The lock wait expired: a legitimate holder can outlast it — a
-		// start retry holds the lock across waits totalling 100 s and its
-		// container is stopped between attempts, so deleting it here would
-		// delete the container that retry is about to start. The save above
-		// only read the container; its fate belongs to the holder: a sweep
-		// or another Cleanup deletes it, a start retry starts it, and once
-		// a stuck holder releases the lock `coi clean` can remove what is
-		// left. A container that is already gone takes the "already
-		// removed" path below, with its teardown backstop.
+		// start retry holds the lock across 100 s of waits plus its start
+		// attempts and sweeps, and a save under any holder can run long —
+		// and a start retry's container is stopped between attempts, so
+		// deleting it here would delete the container that retry is about
+		// to start. The save above only read the container; its fate
+		// belongs to the holder: a sweep, another Cleanup or `coi clean`
+		// deletes it, a start retry starts it, and once a stuck holder
+		// releases the lock `coi clean` can remove what is left. A
+		// container that is already gone takes the "already removed" path
+		// below, with its teardown backstop.
 		opts.Logger(fmt.Sprintf("Warning: another coi is still saving, deleting or starting %s after %v: leaving the container untouched", opts.ContainerName, cleanupLockTimeout))
 		closeSessionLogger(opts)
 		return nil

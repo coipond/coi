@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -24,46 +25,105 @@ func writeCodexHome(t *testing.T, dir string) {
 
 // While another holder has the slot container's cleanup lock, Cleanup waits
 // for it; when the holder does not finish within cleanupLockTimeout, Cleanup
-// saves its own session but leaves the container to its holder. The holder
-// may be a start retry — its waits alone total 100 s, past the bound, and
-// its container is stopped between attempts, so deleting it would delete the
-// container the retry is about to start — or another Cleanup, and skipping
-// the save would silently lose this session.
+// saves its own session but leaves the container to its holder: no state
+// decision, no stop, no delete, no teardown, and the session log closes.
+// The holder may be a start retry — its waits alone total 100 s, past the
+// bound, and its container is stopped between attempts, so deleting it would
+// delete the container the retry is about to start — or another Cleanup, and
+// skipping the save would silently lose this session.
 func TestCleanup_WaitsThenLeavesContainerAlone(t *testing.T) {
+	for _, tc := range []struct{ status, name string }{
+		{"STOPPED", "coi-aaaaaaaa-1"},
+		{"RUNNING", "coi-99999999-1"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			useTempLaunchLocks(t)
+			prev := cleanupLockTimeout
+			t.Cleanup(func() { cleanupLockTimeout = prev })
+			cleanupLockTimeout = 300 * time.Millisecond
+			logPath := fakeLimitsIncusStatus(t, tc.name, "", tc.status)
+			writeCodexHome(t, filepath.Dir(logPath))
+			cl, err := tryCleanupLock(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cl.Close()
+
+			sessionsDir := t.TempDir()
+			net := &fakeNetworkManager{}
+			var logged []string
+			sessLog := logger.NewFunc(func(s string) { logged = append(logged, s) }, func(string) {})
+			var lines []string
+			if err := Cleanup(CleanupOptions{
+				ContainerName:  tc.name,
+				SessionID:      "s1",
+				SaveSession:    true,
+				SessionsDir:    sessionsDir,
+				Tool:           tool.NewCodex(),
+				NetworkManager: net,
+				SessionLogger:  sessLog,
+				Logger:         func(m string) { lines = append(lines, m) },
+			}); err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "leaving the container untouched") {
+				t.Errorf("an expired wait must be logged:\n%s", joined)
+			}
+			if _, err := os.Stat(filepath.Join(sessionsDir, "s1", ".codex")); err != nil {
+				t.Errorf("the save must still run: %v", err)
+			}
+			b, _ := os.ReadFile(logPath)
+			for _, verb := range []string{"delete", "stop"} {
+				if strings.Contains(string(b), verb+" ") {
+					t.Errorf("Cleanup must not %s a container its holder still owns; calls:\n%s", verb, b)
+				}
+			}
+			if net.teardownCalls != 0 {
+				t.Errorf("Cleanup must not tear down the network of a container its holder still owns")
+			}
+			sessLog.Println("after-cleanup")
+			for _, l := range logged {
+				if strings.Contains(l, "after-cleanup") {
+					t.Error("the session logger must be closed once Cleanup leaves the container")
+				}
+			}
+		})
+	}
+}
+
+// A cleanup lock that cannot be opened for a reason other than busy (a
+// directory at the lock path) warns and runs the normal path: no waiting
+// fixes such an error, so the container is still saved and deleted.
+func TestCleanup_LockUnopenableRunsNormalPath(t *testing.T) {
 	useTempLaunchLocks(t)
-	prev := cleanupLockTimeout
-	t.Cleanup(func() { cleanupLockTimeout = prev })
-	cleanupLockTimeout = 300 * time.Millisecond
-	name := "coi-aaaaaaaa-1"
+	name := "coi-88888888-1"
 	logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
 	writeCodexHome(t, filepath.Dir(logPath))
-	cl, err := tryCleanupLock(name)
+	lockPath, err := cleanupLockFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cl.Close()
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
-	sessionsDir := t.TempDir()
 	var lines []string
 	if err := Cleanup(CleanupOptions{
 		ContainerName: name,
 		SessionID:     "s1",
 		SaveSession:   true,
-		SessionsDir:   sessionsDir,
+		SessionsDir:   t.TempDir(),
 		Tool:          tool.NewCodex(),
 		Logger:        func(m string) { lines = append(lines, m) },
 	}); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
-	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "leaving the container untouched") {
-		t.Errorf("an expired wait must be logged:\n%s", joined)
-	}
-	if _, err := os.Stat(filepath.Join(sessionsDir, "s1", ".codex")); err != nil {
-		t.Errorf("the save must still run: %v", err)
+	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "could not take the cleanup lock") {
+		t.Errorf("an unopenable lock must warn:\n%s", joined)
 	}
 	b, _ := os.ReadFile(logPath)
-	if strings.Contains(string(b), "delete ") {
-		t.Errorf("Cleanup must not delete a container its holder still owns; calls:\n%s", b)
+	if !strings.Contains(string(b), "delete ") {
+		t.Errorf("a lock error that is not busy must run the normal path; calls:\n%s", b)
 	}
 }
 
