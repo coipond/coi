@@ -2,7 +2,7 @@ package monitor
 
 import "testing"
 
-// isLoopbackSocat exempts only a socat that carries exactly two recognised
+// isLoopbackSocat exempts only a socat that carries exactly two recognized
 // addresses with at least one TCP or UDP address among them, every host a
 // literal loopback one and every option on the lists: an unlisted option or
 // address form, a non-loopback or unreadable address, a listener without a
@@ -156,6 +156,44 @@ func TestPythonFamily(t *testing.T) {
 	} {
 		if got := pythonFamily(tc.prog, tc.name); got != tc.want {
 			t.Errorf("pythonFamily(%q, %q) = %v, want %v", tc.prog, tc.name, got, tc.want)
+		}
+	}
+}
+
+// isLoopbackOnlyExec reads argv as the kernel recorded it: the exemption
+// needs the real word boundaries and a kernel name that agrees. An empty
+// name (unreadable) exempts nothing, and neither does a command whose
+// program is neither socat nor python.
+func TestIsLoopbackOnlyExec(t *testing.T) {
+	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
+	spaced := `import socket; s = socket.socket(); s.connect(("127.0.0.1", 5432))`
+	remote := `import socket;s=socket.socket();s.connect(("10.0.0.1",4444))`
+	for _, tc := range []struct {
+		argv []string
+		name string
+		want bool
+	}{
+		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", true},
+		{[]string{"/usr/bin/socat", "-", "TCP:127.0.0.1:3000"}, "socat", true},
+		{[]string{"socat", "TCP-LISTEN:8080,bind=127.0.0.1", "TCP:127.0.0.1:3000"}, "socat", true},
+		{[]string{"socat", "-", "TCP:10.0.0.1:4444"}, "socat", false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "evil", false},
+		{[]string{"socat", "-", "TCP:127.0.0.1:1"}, "", false},
+		{[]string{"python3", "-c", loop}, "python3", true},
+		{[]string{"python3", "-c", spaced}, "python3", true},
+		{[]string{"python3.12", "-c", loop}, "python3.12", true},
+		{[]string{"python3", "-c", remote}, "python3", false},
+		{[]string{"python3", "-c", loop}, "evil", false},
+		{[]string{"python3", "script.py"}, "python3", false},
+		{[]string{"evil", "-c", loop}, "evil", false},
+		{[]string{"sh", "-c", "socat - TCP:127.0.0.1:1"}, "sh", false},
+		{[]string{"socat", "-c", loop}, "socat", false},
+		{nil, "socat", false},
+		{[]string{"", "-c", loop}, "", false},
+	} {
+		if got := isLoopbackOnlyExec(tc.argv, tc.name); got != tc.want {
+			t.Errorf("isLoopbackOnlyExec(%q, %q) = %v, want %v",
+				tc.argv, tc.name, got, tc.want)
 		}
 	}
 }

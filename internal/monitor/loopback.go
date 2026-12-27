@@ -4,9 +4,11 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/coipond/coi/internal/container"
 )
 
-// This file recognises commands that only ever reach literal loopback
+// This file recognizes commands that only ever reach literal loopback
 // addresses: local development tooling (a database client, a health probe,
 // a port forward to 127.0.0.1) rather than a reverse shell. Each checker
 // fails closed: a command is exempt only when every part of it is on the
@@ -46,6 +48,29 @@ func pythonFamily(prog, name string) bool {
 	return ok && other == base
 }
 
+// isLoopbackOnlyExec reports whether an exec'd program, given as the argv
+// words the kernel recorded and its kernel process name, only reaches
+// literal loopback addresses: the reading isLoopbackOnlyCommand makes of a
+// command line, on argv quoted back into shell words so the word boundaries
+// are the real ones. An empty name means the kernel name could not be read,
+// and an unreadable process is not exempt.
+func isLoopbackOnlyExec(argv []string, name string) bool {
+	if len(argv) == 0 || argv[0] == "" || name == "" {
+		return false
+	}
+	prog := programName(argv[0])
+	interp, isInterp := interpreterFor(prog)
+	if !isInterp {
+		interp, isInterp = interpreterFor(name)
+	}
+	cmd := container.ShellQuoteArgs(argv)
+	_, _, pos, ok := nextShellWord(cmd, 0)
+	if !ok {
+		return false
+	}
+	return isLoopbackOnlyCommand(cmd, pos, prog, name, interp, isInterp, true, 0)
+}
+
 // pythonBase returns the interpreters key of a python program name without
 // its version suffix (python3.12 is python), and ok.
 func pythonBase(prog string) (string, bool) {
@@ -60,7 +85,7 @@ func pythonBase(prog string) (string, bool) {
 // value, in socat's own case (-d logs, -D analyzes descriptors): an exempted
 // socat may carry only these. Options whose value is a file, a facility or a
 // name (-r, -L, -ly, -lp, ...) are left out: reading their values would
-// widen the exemption past what this file recognises.
+// widen the exemption past what this file recognizes.
 var loopbackSocatOptions = map[string]bool{
 	"-d": true, "-dd": true, "-ddd": true, "-dddd": true,
 	"-d0": true, "-d1": true, "-d2": true, "-d3": true, "-d4": true,
@@ -213,7 +238,7 @@ func socatRedirect(w string) (glued, ok bool) {
 
 // loopbackSocatAddr parses one lower-cased socat address word and reports
 // whether it is a TCP or UDP address. ok is false unless the address is on
-// the forms this file recognises and every host in it is a literal loopback
+// the forms this file recognizes and every host in it is a literal loopback
 // one: a data sink (-, stdio, ...), a unix address, a connect address
 // (tcp:host:port, udp4-connect:host:port, ...) or a listener
 // (tcp-listen:port, tcp-l:port, ...). listen reports whether the address
@@ -374,7 +399,7 @@ func isLoopbackSocketCode(code string) bool {
 // one-liner: it returns the code with every call — its method name included
 // — replaced by a space, and ok. ok is false when the code carries no call,
 // a call whose host is not a literal loopback one, or a tuple that no
-// recognised method call precedes.
+// recognized method call precedes.
 func pyReadEndpoints(lower string) (string, bool) {
 	var b strings.Builder
 	last := 0
@@ -407,7 +432,7 @@ func pyReadEndpoints(lower string) (string, bool) {
 
 // pyEndpointNameBefore returns the start of the endpoint method name that
 // the call parenthesis at paren belongs to — its attribute dot included —
-// or -1 when no recognised name ends there on its own word.
+// or -1 when no recognized name ends there on its own word.
 func pyEndpointNameBefore(lower string, paren int) int {
 	for _, name := range pyEndpointNames {
 		if !strings.HasSuffix(lower[:paren], name) {

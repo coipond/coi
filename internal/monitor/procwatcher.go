@@ -303,13 +303,14 @@ func (pw *ProcEventWatcher) handleExec(pid int, relCgroup string) {
 	if !procInContainerCgroup(pid, relCgroup) {
 		return
 	}
-	cmd := procReadCmdline(pid)
+	argv := procReadArgv(pid)
+	cmd := strings.TrimRight(strings.Join(argv, " "), " ")
 	if cmd == "" {
 		return
 	}
 
 	// GTFOBins / compiled-in pattern matching.
-	if pattern := matchSuspiciousExec(cmd, pw.patterns); pattern != "" {
+	if pattern := suspiciousExecPattern(cmd, argv, procReadComm(pid), pw.patterns); pattern != "" {
 		ev := ThreatEvent{
 			ID:        uuid.New().String(),
 			Timestamp: time.Now(),
@@ -441,13 +442,30 @@ func procInContainerCgroup(pid int, relCgroup string) bool {
 // by spaces. Returns "" if the file is unreadable (process may have already
 // exited).
 func procReadCmdline(pid int) string {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil || len(data) == 0 {
-		return ""
-	}
 	// splitCmdline keeps a last word's own trailing spaces; the monitor
 	// reports the joined line trimmed.
-	return strings.TrimRight(strings.Join(splitCmdline(data), " "), " ")
+	return strings.TrimRight(strings.Join(procReadArgv(pid), " "), " ")
+}
+
+// procReadArgv reads /proc/<pid>/cmdline and returns its argv words as the
+// kernel recorded them, boundaries included. Returns nil if the file is
+// unreadable (the process may have already exited).
+func procReadArgv(pid int) []string {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	return splitCmdline(data)
+}
+
+// procReadComm reads the kernel process name from /proc/<pid>/comm. Returns
+// "" if the file is unreadable (the process may have already exited).
+func procReadComm(pid int) string {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 // procReadExe resolves the /proc/<pid>/exe symlink to the binary's full path.
@@ -490,6 +508,20 @@ var execKeywordRefine = map[string]func(lower string) bool{
 	"/dev/tcp/": devNetEndpointNonLoopback,
 	"/dev/udp/": devNetEndpointNonLoopback,
 	"-mio":      perlLoadsIOSocket,
+}
+
+// suspiciousExecPattern returns the exec pattern to report for a process:
+// matchSuspiciousExec's answer, except that a command which only reaches
+// literal loopback addresses is local tooling and reports nothing (see
+// isLoopbackOnlyExec). cmd is the space-joined argv the pattern matched,
+// argv the words as the kernel recorded them and comm the kernel process
+// name; "" comm means the name could not be read, which is not exempt.
+func suspiciousExecPattern(cmd string, argv []string, comm string, patterns []execPattern) string {
+	pattern := matchSuspiciousExec(cmd, patterns)
+	if pattern == "" || isLoopbackOnlyExec(argv, comm) {
+		return ""
+	}
+	return pattern
 }
 
 // matchSuspiciousExec returns the name of the first matching execPattern for

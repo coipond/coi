@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -364,4 +365,105 @@ func TestProcReadCmdline_Unreadable(t *testing.T) {
 	if got := procReadCmdline(0); got != "" {
 		t.Errorf("procReadCmdline(0) = %q, want empty", got)
 	}
+}
+
+// suspiciousExecPattern reports the matched exec pattern, except for a
+// command that only reaches loopback addresses: the exec watcher must not
+// stop local tooling either. An unreadable kernel name ("" comm) exempts
+// nothing.
+func TestSuspiciousExecPattern(t *testing.T) {
+	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
+	remote := `import socket;s=socket.socket();s.connect(("10.0.0.1",4444))`
+	for _, tc := range []struct {
+		argv []string
+		comm string
+		want string
+	}{
+		{[]string{"python3", "-c", loop}, "python3", ""},
+		{[]string{"python3", "-c", remote}, "python3", "python3-socket"},
+		{[]string{"python3", "-c", loop}, "", "python3-socket"},
+		{[]string{"python3", "-c", loop}, "evil", "python3-socket"},
+		{[]string{"socat", "-", "TCP:127.0.0.1:3000"}, "socat", ""},
+		{[]string{"vim", "notes.txt"}, "vim", ""},
+	} {
+		cmd := strings.Join(tc.argv, " ")
+		if got := suspiciousExecPattern(cmd, tc.argv, tc.comm, defaultExecPatterns); got != tc.want {
+			t.Errorf("suspiciousExecPattern(%q, comm %q) = %q, want %q",
+				cmd, tc.comm, got, tc.want)
+		}
+	}
+}
+
+// handleExec reads the argv words and the kernel name from /proc and drops
+// the report for a loopback-only python -c exec; a remote endpoint still
+// reports HIGH. A copy of grep named python3 blocks on stdin and reads the
+// code as a grep pattern, so the kernel really records the words and name.
+func TestHandleExecLoopbackExemption(t *testing.T) {
+	rel := selfCgroup(t)
+	src, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skipf("no grep: %v", err)
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Skipf("cannot read %s: %v", src, err)
+	}
+	exe := filepath.Join(t.TempDir(), "python3")
+	if err := os.WriteFile(exe, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(code string) []ThreatEvent {
+		var threats []ThreatEvent
+		pw := NewProcEventWatcher("test", func(ev ThreatEvent) { threats = append(threats, ev) }, nil, "", "")
+		pw.patterns = defaultExecPatterns
+		cmd := exec.Command(exe, "-c", code)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Skipf("cannot start a process: %v", err)
+		}
+		t.Cleanup(func() {
+			stdin.Close()
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		})
+		// A child just started can still be inside execve; poll until the
+		// kernel name is the copy's.
+		deadline := time.Now().Add(5 * time.Second)
+		for procReadComm(cmd.Process.Pid) != "python3" && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if procReadComm(cmd.Process.Pid) != "python3" {
+			t.Fatal("the child's kernel name never became python3")
+		}
+		pw.handleExec(cmd.Process.Pid, rel)
+		return threats
+	}
+	loop := `import socket;s=socket.socket();s.connect(("127.0.0.1",5432))`
+	if got := run(loop); len(got) != 0 {
+		t.Errorf("loopback-only python -c exec must not report, got %d events", len(got))
+	}
+	remote := `import socket;s=socket.socket();s.connect(("10.0.0.1",4444))`
+	if got := run(remote); len(got) != 1 || got[0].Level != ThreatLevelHigh {
+		t.Errorf("remote python -c exec must report HIGH, got %+v", got)
+	}
+}
+
+// selfCgroup returns the cgroup path of the test process, the way
+// containerRelCgroup returns the container's for the watcher.
+func selfCgroup(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Skipf("no /proc/self/cgroup: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "0::"); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	t.Skipf("no v2 cgroup line in %q", data)
+	return ""
 }
