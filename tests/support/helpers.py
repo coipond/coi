@@ -1668,24 +1668,26 @@ def exec_in(coi_binary, container_name, cmd, user=None, timeout=60):
     return result.returncode, result.stdout + result.stderr
 
 
+def exec_status(coi_binary, container_name, cmd, timeout=60):
+    """Return (the command's own exit status, combined output) for `bash -c cmd`
+    in the container; None status when the command did not run at all.
+
+    coi container exec passes the command's exit code through, but a failed
+    exec exits 1 (or 255 from Incus 7.8 clients) — codes a command can return
+    itself, so the bare exit code cannot tell "the command said no" from "the
+    command never ran". The command echoes its own status and the caller reads
+    that. The echoed marker, not coi's exit code, is what proves the command
+    ran."""
+    _, out = exec_in(coi_binary, container_name, f"{cmd}; echo cmd_rc=$?", timeout=timeout)
+    match = re.search(r"cmd_rc=(\d+)", out)
+    return (int(match.group(1)) if match else None), out
+
+
 def getent_lookup(coi_binary, container_name, db, host, timeout=60):
     """Return (getent's exit status, combined output) for `getent <db> <host>`
     in the container: 0 when it resolves, 2 when it does not, None when the
-    command did not run at all.
-
-    coi container exec passes the command's exit code through, but the command
-    here is a bash -c whose last word is the echo, so it exits 0 whatever
-    getent returned; the command echoes its own status and the caller reads
-    that. The echoed marker, not coi's exit code, is what proves the command
-    ran."""
-    _, out = exec_in(
-        coi_binary,
-        container_name,
-        f"getent {db} {host}; echo getent_rc=$?",
-        timeout=timeout,
-    )
-    match = re.search(r"getent_rc=(\d+)", out)
-    return (int(match.group(1)) if match else None), out
+    command did not run at all."""
+    return exec_status(coi_binary, container_name, f"getent {db} {host}", timeout=timeout)
 
 
 def getent_hosts(coi_binary, container_name, host, timeout=60):
