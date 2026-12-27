@@ -88,12 +88,16 @@ def _listener(addr, port):
 
 def _reaches(coi_binary, name, addr, port):
     # curl's own status, not coi's exit code: 0 reached the listener, 7 is the
-    # input chain's reject. Any other status means curl did not run, which must
-    # fail the test rather than read as "blocked".
+    # input chain's reject. Any other status — a timeout after a silent drop,
+    # or no marker because curl did not run — must fail the test rather than
+    # read as "blocked".
     status, out = exec_status(
         coi_binary, name, f"curl -s -o /dev/null --connect-timeout 3 http://{addr}:{port}/"
     )
-    assert status in (0, 7), f"curl to {addr}:{port} did not run (status {status}):\n{out}"
+    assert status in (0, 7), (
+        f"curl to {addr}:{port} neither connected (0) nor was rejected (7), "
+        f"or did not run (status {status}):\n{out}"
+    )
     return status == 0
 
 
