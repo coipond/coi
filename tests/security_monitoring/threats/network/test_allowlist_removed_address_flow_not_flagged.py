@@ -9,17 +9,15 @@ that address. The test empties the dynamic sets to get the same state."""
 
 import subprocess
 import time
-from pathlib import Path
 
 from support.helpers import container_ipv4, exec_in
 from support.monitoring import (
-    cleanup_container,
     get_container_state,
     get_threat_events,
     hold_connect,
     hold_script,
+    monitored_shell,
     poll_network_threats,
-    start_shell,
 )
 
 SLOT = 74
@@ -48,12 +46,7 @@ def _peer(coi_binary, container_name):
 
 
 def test_allowlist_removed_address_flow_not_flagged(test_workspace, coi_binary):
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "allowlist"
 allowed_domains = ["1.1.1.1/32", "example.com"]
@@ -67,10 +60,10 @@ poll_interval_sec = 1
 file_read_threshold_mb = 500
 file_read_rate_mb_per_sec = 1000
 """
-    )
-    container_name, proc = start_shell(test_workspace, coi_binary, SLOT)
-    holders = []
-    try:
+    with monitored_shell(test_workspace, coi_binary, SLOT, config) as (
+        container_name,
+        holders,
+    ):
         holders.append(hold_script(container_name, HOLD_HTTP))
         time.sleep(5)
         assert holders[0].poll() is None, "the keep-alive connection must open"
@@ -98,12 +91,3 @@ file_read_rate_mb_per_sec = 1000
         holders.append(hold_connect(container_name, peer, 80, proto="udp"))
         threats = poll_network_threats(container_name, match=f"{peer}:80")
         assert threats, "a new socket to a removed address must still be flagged"
-    finally:
-        for h in holders:
-            h.terminate()
-        proc.terminate()
-        cleanup_container(container_name, coi_binary)
-        if backup is not None:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
