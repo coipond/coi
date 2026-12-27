@@ -697,31 +697,81 @@ def inject_literal_process(container_name, cmdline, seconds=60):
     )
 
 
-def wait_for_literal_process(container_name, cmdline, timeout=30):
-    """Poll until the container shows a process whose /proc/<pid>/cmdline,
-    split at NULs, has a line equal to a line of `cmdline`: the proof that an
-    injected command started. The probe takes its patterns from stdin into a
-    temp file, never from its own argv, so it cannot match the injection it
-    looks for. A single-word `cmdline` (e.g. `bash`) would match the probe's
-    own argv: callers inject full command lines."""
-    probe = (
-        "cat >/tmp/.coi-e2e-needle.$$ && "
-        'for f in /proc/[0-9]*/cmdline; do tr "\\0" "\\n" 2>/dev/null <"$f"; done | '
-        "grep -qxFf /tmp/.coi-e2e-needle.$$; rc=$?; rm -f /tmp/.coi-e2e-needle.$$; exit $rc"
-    )
+# Proves every needle on stdin (NUL-separated) by comparing it to argv[0], the
+# first NUL-terminated field of /proc/<pid>/cmdline, of each process. Bash
+# builtins only, so it needs no tools in the image. It echoes the index of each
+# needle it did not find, one per line, and exits 1 when any is missing. The
+# needles come from stdin into a temp file, never from the probe's own argv, so
+# the probe cannot match the injection it looks for.
+_PROCESS_PROOF = r"""
+cat >/tmp/.coi-e2e-needles.$$
+miss=0
+i=0
+while IFS= read -r -d '' needle; do
+  found=
+  for f in /proc/[0-9]*/cmdline; do
+    first=
+    IFS= read -r -d '' first <"$f" 2>/dev/null || [ -n "$first" ] || continue
+    [ "$first" = "$needle" ] && { found=1; break; }
+  done
+  [ -n "$found" ] || { echo "$i" >&2; miss=1; }
+  i=$((i + 1))
+done </tmp/.coi-e2e-needles.$$
+rm -f /tmp/.coi-e2e-needles.$$
+exit $miss
+"""
+
+
+def wait_for_literal_processes(container_name, cmdlines, timeout=30):
+    """Poll until the container shows a process whose argv[0] is exactly each of
+    `cmdlines`; return the ones never seen, empty when all started: the proof
+    that the injected commands ran. One exec proves a whole batch, so proving N
+    commands adds one poll to the test's clock, not N.
+
+    argv[0] only, compared whole: a needle that is a single word (e.g. `cat`) or
+    one line of a multi-line command would otherwise match the wrapper `bash`
+    before its `exec`. Callers inject full command lines."""
+    needles = "\0".join(cmdlines) + "\0"
+    order = list(cmdlines)
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
         run = subprocess.run(
-            ["incus", "exec", container_name, "--", "bash", "-c", probe],
-            input=cmdline,
+            ["incus", "exec", container_name, "--", "bash", "-c", _PROCESS_PROOF],
+            input=needles,
             capture_output=True,
             text=True,
             timeout=15,
         )
         if run.returncode == 0:
-            return True
+            return []
+        # rc 1 is the probe's own "not all found", and it names the missing
+        # ones by index; any other code, or rc 1 with no index (a frozen
+        # container: the exec fails and prints an Error line), means the probe
+        # did not run, which proves nothing either.
+        missing = order
+        if run.returncode == 1:
+            found_missing = [
+                order[int(i)] for i in run.stderr.split() if i.isdigit() and int(i) < len(order)
+            ]
+            if found_missing:
+                missing = found_missing
+        if time.monotonic() >= deadline:
+            return [c for c in order if c in set(missing)]
         time.sleep(1)
-    return False
+
+
+def container_failure_context(container_name):
+    """Failure-message tail for a command-proof that failed: the container
+    state and the threat events so far. A false HIGH freezes the container,
+    which makes every later exec fail; without this the freeze masks the
+    false positive the test exists to catch."""
+    events = get_threat_events(container_name)
+    listing = "\n".join(
+        f"  {e.get('level')} {e.get('category')}: {e.get('description')}" for e in events
+    )
+    return (
+        f"container state: {get_container_state(container_name)}; threat events so far:\n{listing}"
+    )
 
 
 def disk_space_warnings(container_name):

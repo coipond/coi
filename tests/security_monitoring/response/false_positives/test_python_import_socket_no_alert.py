@@ -9,6 +9,7 @@ import pytest
 from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
+    container_failure_context,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
@@ -49,32 +50,41 @@ time.sleep(2)
 
     container_name = get_container_name_from_workspace(test_workspace).rsplit("-", 1)[0] + "-25"
 
-    if not wait_for_container_running(container_name):
+    try:
+        if not wait_for_container_running(container_name):
+            pytest.fail(f"Container {container_name} did not start")
+
+        # Wait for monitoring baseline to stabilize
+        time.sleep(10)
+
+        # Run the benign script. Its own print is the marker that it ran; a
+        # missing script would exit non-zero.
+        rc, out = exec_in(coi_binary, container_name, "python3 /workspace/benign.py", timeout=30)
+        if rc != 0:
+            pytest.fail(
+                f"benign.py exited {rc}: {out}\n" + container_failure_context(container_name)
+            )
+        if "Hello world" not in out:
+            pytest.fail(
+                f"benign.py did not run to its end: {out}\n"
+                + container_failure_context(container_name)
+            )
+
+        time.sleep(5)
+
+        # Container should still be running
+        state = get_container_state(container_name)
+        assert state == "Running", "Benign python script should not trigger alerts"
+
+        # No CRITICAL reverse shell alerts
+        events = get_threat_events(container_name)
+        critical = [e for e in events if e.get("level") == "critical"]
+
+        # Reverse shell detection requires network activity, not just socket import
+        reverse_shells = [e for e in critical if "reverse shell" in e.get("title", "").lower()]
+        assert len(reverse_shells) == 0, (
+            "Importing socket without network activity should not trigger"
+        )
+    finally:
         proc.terminate()
-        pytest.fail(f"Container {container_name} did not start")
-
-    # Wait for monitoring baseline to stabilize
-    time.sleep(10)
-
-    # Run the benign script. Its own print is the marker that it ran; a
-    # missing script would exit non-zero.
-    rc, out = exec_in(coi_binary, container_name, "python3 /workspace/benign.py", timeout=30)
-    assert rc == 0, f"benign.py exited {rc}: {out}"
-    assert "Hello world" in out, f"benign.py did not run: {out}"
-
-    time.sleep(5)
-
-    # Container should still be running
-    state = get_container_state(container_name)
-    assert state == "Running", "Benign python script should not trigger alerts"
-
-    # No CRITICAL reverse shell alerts
-    events = get_threat_events(container_name)
-    critical = [e for e in events if e.get("level") == "critical"]
-
-    # Reverse shell detection requires network activity, not just socket import
-    reverse_shells = [e for e in critical if "reverse shell" in e.get("title", "").lower()]
-    assert len(reverse_shells) == 0, "Importing socket without network activity should not trigger"
-
-    proc.terminate()
-    cleanup_container(container_name, coi_binary)
+        cleanup_container(container_name, coi_binary)

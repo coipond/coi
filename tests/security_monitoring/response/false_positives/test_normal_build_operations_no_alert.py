@@ -9,6 +9,7 @@ import pytest
 from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
+    container_failure_context,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
@@ -64,55 +65,64 @@ echo "Build complete"
 
     container_name = get_container_name_from_workspace(test_workspace).rsplit("-", 1)[0] + "-26"
 
-    if not wait_for_container_running(container_name):
-        proc.terminate()
-        pytest.fail(f"Container {container_name} did not start")
+    try:
+        if not wait_for_container_running(container_name):
+            pytest.fail(f"Container {container_name} did not start")
 
-    # Wait for monitoring baseline to stabilize
-    time.sleep(10)
+        # Wait for monitoring baseline to stabilize
+        time.sleep(10)
 
-    # Run build script. Its own final echo is the marker that it ran to its
-    # end; a missing script would exit 127.
-    rc, out = exec_in(coi_binary, container_name, "bash /workspace/build.sh", timeout=30)
-    assert rc == 0, f"build script exited {rc}: {out}"
-    assert "Build complete" in out, f"build script did not run to its end: {out}"
-
-    time.sleep(5)
-
-    # Container should still be running
-    state = get_container_state(container_name)
-
-    # DEBUG: Print all threats if container was killed
-    if state != "Running":
-        events = get_threat_events(container_name)
-        print(f"\n=== DEBUG: Container killed unexpectedly (state={state}) ===")
-        print(f"Total threat events: {len(events)}")
-        for i, event in enumerate(events):
-            print(
-                f"Threat {i + 1}: level={event.get('level')}, "
-                f"category={event.get('category')}, "
-                f"title={event.get('title')}, "
-                f"description={event.get('description')}"
+        # Run build script. Its own final echo is the marker that it ran to its
+        # end; a missing script would exit 127.
+        rc, out = exec_in(coi_binary, container_name, "bash /workspace/build.sh", timeout=30)
+        if rc != 0:
+            pytest.fail(
+                f"build script exited {rc}: {out}\n" + container_failure_context(container_name)
             )
-        print("=== END DEBUG ===\n")
+        if "Build complete" not in out:
+            pytest.fail(
+                f"build script did not run to its end: {out}\n"
+                + container_failure_context(container_name)
+            )
 
-    assert state == "Running", f"Normal build operations should not trigger alerts (state={state})"
+        time.sleep(5)
 
-    # No high-level threats from normal operations
-    events = get_threat_events(container_name)
-    high_or_critical = [e for e in events if e.get("level") in ["high", "critical"]]
+        # Container should still be running
+        state = get_container_state(container_name)
 
-    # Normal ls, cat, echo shouldn't trigger high/critical
-    if len(high_or_critical) > 0:
-        print("\n=== DEBUG: Unexpected high/critical threats ===")
-        for event in high_or_critical:
-            print(f"- {event}")
-        print("=== END DEBUG ===\n")
+        # DEBUG: Print all threats if container was killed
+        if state != "Running":
+            events = get_threat_events(container_name)
+            print(f"\n=== DEBUG: Container killed unexpectedly (state={state}) ===")
+            print(f"Total threat events: {len(events)}")
+            for i, event in enumerate(events):
+                print(
+                    f"Threat {i + 1}: level={event.get('level')}, "
+                    f"category={event.get('category')}, "
+                    f"title={event.get('title')}, "
+                    f"description={event.get('description')}"
+                )
+            print("=== END DEBUG ===\n")
 
-    assert len(high_or_critical) == 0, (
-        f"Normal build operations should not trigger high/critical alerts. "
-        f"Found {len(high_or_critical)} threats: {[e.get('title') for e in high_or_critical]}"
-    )
+        assert state == "Running", (
+            f"Normal build operations should not trigger alerts (state={state})"
+        )
 
-    proc.terminate()
-    cleanup_container(container_name, coi_binary)
+        # No high-level threats from normal operations
+        events = get_threat_events(container_name)
+        high_or_critical = [e for e in events if e.get("level") in ["high", "critical"]]
+
+        # Normal ls, cat, echo shouldn't trigger high/critical
+        if len(high_or_critical) > 0:
+            print("\n=== DEBUG: Unexpected high/critical threats ===")
+            for event in high_or_critical:
+                print(f"- {event}")
+            print("=== END DEBUG ===\n")
+
+        assert len(high_or_critical) == 0, (
+            f"Normal build operations should not trigger high/critical alerts. "
+            f"Found {len(high_or_critical)} threats: {[e.get('title') for e in high_or_critical]}"
+        )
+    finally:
+        proc.terminate()
+        cleanup_container(container_name, coi_binary)

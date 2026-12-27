@@ -13,6 +13,7 @@ Tests that:
   169.254.169.254 are still flagged, and so is a LAN host that is not
   permitted (allowlist and hardened only: open mode allows the LAN)."""
 
+import re
 import time
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from support.monitoring import (
     AGENT_COMMANDS_NOT_REVERSE_SHELLS,
     assert_established,
     container_absent,
+    container_failure_context,
     get_container_state,
     get_threat_events,
     hold_connect,
@@ -30,7 +32,7 @@ from support.monitoring import (
     is_c2_port_threat,
     is_metadata_threat,
     monitored_shell,
-    wait_for_literal_process,
+    wait_for_literal_processes,
     wait_for_threats,
 )
 
@@ -111,26 +113,49 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
             holders,
         ),
     ):
-        # seconds must exceed the setup proof, the four 30 s exec_in timeouts
-        # and the 15 s settle, or the re-check at the read fails on a slow
-        # runner when nothing is wrong.
-        service_holder = hold_connect(container_name, _service(mode, lan_host), 443, seconds=210)
+        # Budget for everything between the holder's start and its re-check at
+        # the read, every step at its own timeout: the setup proof (15 s poll),
+        # the four 30 s exec_in timeouts (120 s), the 13 injects and their one
+        # shared 30 s proof exec, the 15 s settle, the re-check's own 15 s poll.
+        # A fast runner needs ~200 s of that; the holder lives 900 s so a slower
+        # one never sees it expire before the re-check, and each injected
+        # process lives 600 s so the first of them is still there when the last
+        # inject, the proof and the settle are done.
+        service_holder = hold_connect(container_name, _service(mode, lan_host), 443, seconds=900)
         holders.append(service_holder)
         assert_established(container_name, service_holder, lan_host, 443)
-        for cmd, expected in (
-            ("bash /workspace/build.sh", (0,)),
-            ("cat /workspace/data.txt", (0,)),
-            ("python3 /workspace/benign.py", (0,)),
-            # nc may be absent from the image: `which` exits 1 then; 127 would
-            # mean the check itself did not run.
-            ("which nc", (0, 1)),
+        for cmd in (
+            "bash /workspace/build.sh",
+            "cat /workspace/data.txt",
+            "python3 /workspace/benign.py",
         ):
             rc, out = exec_in(coi_binary, container_name, cmd, timeout=30)
-            assert rc in expected, f"{mode}: {cmd!r} exited {rc}, expected one of {expected}: {out}"
+            if rc != 0:
+                pytest.fail(
+                    f"{mode}: {cmd!r} exited {rc}: {out}\n"
+                    + container_failure_context(container_name)
+                )
+        # nc may be absent from the image: `which` exits 1 then. The echoed
+        # code, not coi's, proves `which` ran: the incus client exits 1 for
+        # its own failures up to 7.7 (7.8: 255) and coi passes it through.
+        rc, out = exec_in(coi_binary, container_name, "which nc; echo which_rc=$?", timeout=30)
+        match = re.search(r"which_rc=(\d+)", out)
+        assert rc == 0 and match and int(match.group(1)) in (0, 1), (
+            f"{mode}: the nc check did not run (rc={rc}): {out}\n"
+            + container_failure_context(container_name)
+        )
         for cmdline in AGENT_COMMANDS_NOT_REVERSE_SHELLS:
-            inject_literal_process(container_name, cmdline)
-            if not wait_for_literal_process(container_name, cmdline):
-                pytest.fail(f"{mode}: injected command never started in the container: {cmdline!r}")
+            inject_literal_process(container_name, cmdline, seconds=600)
+        # One exec proves the whole batch, under one deadline: 13 separate
+        # 30 s waits would outlive the service holder's budget on a slow runner.
+        missing = wait_for_literal_processes(container_name, AGENT_COMMANDS_NOT_REVERSE_SHELLS)
+        if missing:
+            pytest.fail(
+                f"{mode}: injected commands never started in the container:\n"
+                + "\n".join(f"  {c!r}" for c in missing)
+                + "\n"
+                + container_failure_context(container_name)
+            )
 
         # Several poll cycles for both monitors to (not) react.
         time.sleep(15)
