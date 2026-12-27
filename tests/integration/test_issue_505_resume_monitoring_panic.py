@@ -52,14 +52,10 @@ def _write_trigger_gtfobins(base):
     return gtfobins_dir
 
 
-def _write_monitoring_config(gtfobins_dir):
+def _gtfobins_monitoring_config(gtfobins_dir):
     """Enable monitoring in trusted-scope config and point detection at the
-    planted GTFOBins DB. Returns a restore() callable."""
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        f"""
+    planted GTFOBins DB."""
+    return f"""
 [network]
 mode = "open"
 
@@ -78,15 +74,6 @@ enabled = false
 gtfobins_dir = "{gtfobins_dir}"
 sigma_dir = "{gtfobins_dir}/does-not-exist"
 """
-    )
-
-    def restore():
-        if backup is not None:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
-
-    return restore
 
 
 def _container_state(name):
@@ -107,7 +94,9 @@ def test_monitoring_gtfobins_load_does_not_panic(
 ):
     """Starting a session with monitoring + a GTFOBins DB must not panic (#505)."""
     gtfobins_dir = _write_trigger_gtfobins(tmp_path)
-    restore = _write_monitoring_config(gtfobins_dir)
+    config = _gtfobins_monitoring_config(gtfobins_dir)
+    config_path = Path.home() / ".coi" / "config.toml"
+    backup = config_path.read_text() if config_path.exists() else None
     container_name = calculate_container_name(workspace_dir, 1)
     stderr_file = tmp_path / "coi-stderr.log"
     env = {**os.environ, "COI_USE_DUMMY": "1"}
@@ -115,6 +104,8 @@ def test_monitoring_gtfobins_load_does_not_panic(
     proc = None
     fd = open(stderr_file, "w")  # noqa: SIM115 - kept open for the subprocess
     try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(config)
         proc = subprocess.Popen(
             [coi_binary, "shell", "--workspace", str(workspace_dir), "--slot", "1", "--debug"],
             stdin=subprocess.DEVNULL,
@@ -138,19 +129,25 @@ def test_monitoring_gtfobins_load_does_not_panic(
         # GTFOBins DB (where the panic happens), then stop.
         time.sleep(6)
     finally:
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except Exception:
-                proc.kill()
-        fd.close()
-        subprocess.run(
-            [coi_binary, "container", "delete", container_name, "--force"],
-            capture_output=True,
-            timeout=30,
-        )
-        restore()
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    proc.kill()
+            fd.close()
+            subprocess.run(
+                [coi_binary, "container", "delete", container_name, "--force"],
+                capture_output=True,
+                timeout=30,
+            )
+        finally:
+            # the delete can raise; the config must still be restored.
+            if backup is not None:
+                config_path.write_text(backup)
+            elif config_path.exists():
+                config_path.unlink()
 
     # The monitors (and the GTFOBins load that panicked in #505) run in the
     # session supervisor, which writes to the session log rather than to coi

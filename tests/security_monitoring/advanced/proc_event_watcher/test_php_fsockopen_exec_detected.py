@@ -2,13 +2,10 @@
 
 import subprocess
 import time
-from pathlib import Path
 
 from support.monitoring import (
-    cleanup_container,
-    get_container_name_from_workspace,
     get_threat_events,
-    wait_for_container_running,
+    monitored_shell,
 )
 
 
@@ -18,10 +15,6 @@ def test_php_fsockopen_exec_detected(test_workspace, coi_binary):
     Uses exec -a to set argv[0] to the PHP one-liner signature on a sleep process so that
     PROC_EVENT_EXEC fires with the right cmdline without requiring php-cli to be installed.
     """
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
     # NOTE: auto_kill_on_critical is intentionally DISABLED here. The cmdline
     # contains "fsockopen", which is BOTH the proc_event "php-fsockopen"
     # keyword AND a CRITICAL reverse-shell pattern (process.go). With auto-kill
@@ -29,8 +22,7 @@ def test_php_fsockopen_exec_detected(test_workspace, coi_binary):
     # "high" proc_event this test asserts on, killing the container before the
     # proc_event is observable. This test verifies detection, not killing, so
     # disabling auto-kill makes it deterministic without weakening the assert.
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "open"
 
@@ -44,30 +36,7 @@ file_read_rate_mb_per_sec = 1000
 process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
-    )
-
-    container_name = (
-        get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + "-68"
-    )
-    proc = subprocess.Popen(
-        [
-            coi_binary,
-            "shell",
-            "--workspace",
-            str(test_workspace),
-            "--slot",
-            "68",
-            "--debug",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    try:
-        assert wait_for_container_running(container_name), (
-            f"Container {container_name} did not start"
-        )
-
+    with monitored_shell(test_workspace, coi_binary, 68, config) as (container_name, _):
         # Allow security monitor and PROC_EVENTS subscription to initialise.
         time.sleep(3)
 
@@ -118,10 +87,3 @@ process_spawn_rate_threshold = 9999
         assert proc_events[0].get("level") == "high", (
             f"Expected high level, got: {proc_events[0].get('level')}"
         )
-    finally:
-        proc.terminate()
-        if backup:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
-        cleanup_container(container_name, coi_binary)
