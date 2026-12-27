@@ -112,10 +112,10 @@ def resolve_in_container(coi_binary, container_name, name):
     """Resolve a name inside the container, as the agent's HTTP client would.
 
     Returns the addresses the container was handed (empty when the name does not
-    resolve). Fails the test when getent did not run, so a broken exec is not
-    mistaken for a missing entry."""
+    resolve). Fails the test unless getent answered with its own status (0 or 2),
+    so a broken exec or a getent error is not mistaken for a missing entry."""
     status, out = getent_lookup(coi_binary, container_name, "ahostsv4", name)
-    assert status is not None, f"getent ahostsv4 {name} did not run: {out}"
+    assert status in (0, 2), f"getent ahostsv4 {name} failed: {out}"
     ips = []
     for line in out.splitlines():
         parts = line.split()
