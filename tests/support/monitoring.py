@@ -817,13 +817,13 @@ def which_check_proved(rc, out):
 
 
 def script_ran_proved(marker, name="the script"):
-    """The `proof` for a script that ends by echoing `marker`: it ran when it
-    exited 0 - a missing script exits 127 - and it ran to its end when the marker
-    is in its output."""
+    """The `proof` for a script that prints `marker` on its way through: it ran
+    when it exited 0 (a missing script exits non-zero), and it ran to its end when
+    the marker is in its output."""
 
     def proof(rc, out):
         if rc != 0:
-            return f"{name} did not run"
+            return f"{name} did not exit 0"
         if marker not in out:
             return f"{name} did not run to its end"
         return None

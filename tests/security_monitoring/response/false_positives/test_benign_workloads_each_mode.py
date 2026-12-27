@@ -98,8 +98,8 @@ def _service(mode, lan_host):
 
 def _exit_zero(rc, out):
     """The proof for a benign command that has no output marker of its own: it
-    ran when it exited 0."""
-    return None if rc == 0 else "the command did not run"
+    exited 0."""
+    return None if rc == 0 else "the command did not exit 0"
 
 
 @pytest.mark.parametrize("mode,slot", [("open", 92), ("allowlist", 93), ("hardened", 94)])
