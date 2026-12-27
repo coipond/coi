@@ -2650,15 +2650,24 @@ def rebuildable_image_alias(alias, target="coi-default"):
             subprocess.run(["incus", "image", "delete", fp], capture_output=True, timeout=60)
 
 
-def netdev_coi():
-    """The host's `nft list table netdev coi` (coi's drop chains), or "" if absent."""
+def netdev_coi(missing_ok=False):
+    """The host's `nft list table netdev coi` (coi's drop chains).
+
+    A failed listing raises: an empty table means coi installed no drop
+    chains, never that the listing could not be read. missing_ok=True is
+    for checks that may run before any setup created the table: a missing
+    table then reads as empty; every other nft error still raises."""
     r = subprocess.run(
         ["sudo", "-n", "nft", "list", "table", "netdev", "coi"],
         capture_output=True,
         text=True,
         timeout=10,
     )
-    return r.stdout if r.returncode == 0 else ""
+    if r.returncode != 0:
+        if missing_ok and nft_chain_absent(r.stderr):
+            return ""
+        raise AssertionError(f"nft list table netdev coi failed: {r.stderr}")
+    return r.stdout
 
 
 @contextlib.contextmanager

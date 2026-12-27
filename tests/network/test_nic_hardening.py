@@ -93,19 +93,16 @@ def test_source_ip_spoofing_blocked_in_restricted_mode(
             pytest.skip("no baseline internet egress in this environment")
 
         real_ip = container_ipv4(container_name)
-        if not real_ip:
-            pytest.skip("could not determine container IPv4")
-        spoof_ip = real_ip.rsplit(".", 1)[0] + ".250"
-        if spoof_ip == real_ip:
-            pytest.skip("could not derive a distinct spoof IP")
+        assert real_ip, f"container {container_name} never got an IPv4 address"
+        # A last octet the lease cannot already have: .250, or .249 if leased.
+        spoof_ip = real_ip.rsplit(".", 1)[0] + (".249" if real_ip.endswith(".250") else ".250")
 
         added = _exec(
             coi_binary,
             container_name,
             ["sudo", "ip", "addr", "add", f"{spoof_ip}/24", "dev", "eth0"],
         )
-        if added.returncode != 0:
-            pytest.skip(f"could not add a secondary IP: {added.stderr}")
+        assert added.returncode == 0, f"could not add a secondary IP: {added.stderr}"
 
         # Egress bound to the spoofed source should be dropped at the bridge port.
         spoofed = _exec(
@@ -138,12 +135,12 @@ def test_sibling_container_isolation_in_restricted_mode(
     cfg2 = None
     try:
         c2, cfg2 = _start_background_container(coi_binary, workspace_dir, "restricted")
-        if c2 == c1:
-            pytest.skip("could not start a distinct second container")
+        # Auto-allocation skips slots held by running containers, so the same
+        # name means the second launch did not get its own container.
+        assert c2 != c1, "could not start a distinct second container"
 
         ip2 = container_ipv4(c2)
-        if not ip2:
-            pytest.skip("could not determine sibling IPv4")
+        assert ip2, f"sibling container {c2} never got an IPv4 address"
 
         # Start a listener on the sibling using system Node.js (always present in the image).
         node_js = "require('http').createServer((q,s)=>s.end('ok')).listen(8099,'0.0.0.0')"
@@ -151,7 +148,8 @@ def test_sibling_container_isolation_in_restricted_mode(
         _exec(coi_binary, c2, ["bash", "-c", node_server])
 
         # Sanity: the listener must answer on the sibling's own loopback before we
-        # can meaningfully assert it is unreachable from the peer.
+        # can meaningfully assert it is unreachable from the peer; a listener that
+        # never comes up is a broken setup, not something to skip on.
         listener_up = False
         for _ in range(12):
             local = _exec(coi_binary, c2, ["curl", "-s", "-m", "2", "http://127.0.0.1:8099"])
@@ -159,8 +157,7 @@ def test_sibling_container_isolation_in_restricted_mode(
                 listener_up = True
                 break
             time.sleep(0.5)
-        if not listener_up:
-            pytest.skip("sibling listener did not come up; cannot test isolation")
+        assert listener_up, "sibling listener did not come up; cannot test isolation"
 
         # From c1 the sibling must be unreachable — port isolation drops it at L2.
         cross = _exec(coi_binary, c1, ["curl", "-s", "-m", "4", f"http://{ip2}:8099"])
