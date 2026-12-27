@@ -136,6 +136,68 @@ func TestRunPromptPhase_MaxDurationBeforeAgentExitCode(t *testing.T) {
 	}
 }
 
+// promptRunFakeCases answers the incus calls of a prompt run against a fake
+// container: the code-user probe, the file pushes and the execs whose command
+// mentions the runs dir run on the host under $FAKEHOME, which stands in for
+// the container's /home/code (the host user shares the code uid). Other
+// execs (tool seeding) answer as no-ops.
+const promptRunFakeCases = `  *"id -u code"*) echo 1000 ;;
+  *"file push "*) n=$#; eval 'src="${'"$((n-1))"'}"'; eval 'd="${'"$n"'}"'; d="${d#c1}"; d=$(printf '%s' "$d" | sed "s|/home/code|$FAKEHOME|"); mkdir -p "$(dirname "$d")"; cp "$src" "$d" ;;
+  *"exec "*) n=$#; eval 's="${'"$n"'}"'; case "$s" in *.coi/runs*) printf '%s' "$s" | sed "s|/home/code|$FAKEHOME|g" > "$FAKEHOME/s.sh"; bash "$FAKEHOME/s.sh"; exit $? ;; esac ;;
+`
+
+// A fire removes its staged prompt file from the container once the agent
+// exits — on a zero exit, a non-zero exit and a missing tool — keeping the
+// agent's exit code.
+func TestRunPromptPhase_RemovesStagedPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		binary   string // stub tool in the PATH dir; coi-no-such-agent = not installed
+		wantCode int
+	}{
+		{"success", "agent", 0},
+		{"agent failure", "agent", 3},
+		{"tool missing", "coi-no-such-agent", 127},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("FAKEHOME", home)
+			stubs := t.TempDir()
+			if tc.binary == "agent" {
+				agent := "#!/bin/sh\ncat >/dev/null\nexit " + strconv.Itoa(tc.wantCode) + "\n"
+				if err := os.WriteFile(filepath.Join(stubs, "agent"), []byte(agent), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+			fakeIncusCases(t, "c1", "", "", promptRunFakeCases)
+			cfg := config.GetDefaultConfig()
+			cfg.Tool.Name = "claude"
+			cfg.Tool.Binary = tc.binary
+			tl, err := getConfiguredTool(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := &App{cfg: cfg, persistent: true}
+			s := &runState{
+				containerName: "c1", containerWorkspace: "/workspace",
+				mgr: container.NewManager("c1"), promptTool: tl,
+				promptText: "do it", promptSessionID: "sid",
+			}
+			var runErr error
+			stderr := captureOutput(t, &os.Stderr, func() {
+				_, runErr = a.runPromptPhase(s).Run(t.Context())
+			})
+			if got := ExitCodeFor(runErr); got != tc.wantCode {
+				t.Fatalf("exit code = %d (err %v), want %d; stderr:\n%s", got, runErr, tc.wantCode, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".coi", "runs", "sid.prompt")); !os.IsNotExist(err) {
+				t.Errorf("staged prompt file left behind (err %v)", err)
+			}
+		})
+	}
+}
+
 // The fire removes its staged prompt file once the agent exits — on success,
 // on a non-zero exit and when the tool is missing — keeping the agent's exit
 // code, and the agent reads the prompt before it goes.
@@ -189,6 +251,48 @@ func TestBuildPromptRunScript_RemovesStagedPrompt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The delete waits for claude's background prompt reader: the prompt arrives
+// through a `cat` in a process substitution, which outlives an agent that
+// exits without reading, and deleting the file before that `cat` opens it
+// prints a false `cat: ... No such file or directory` on stderr. The stub
+// `cat` opens the file only 0.3 s after the agent is already gone; runGuarded
+// reads stderr only once every writer (the stub included) has closed it.
+func TestBuildPromptRunScript_WaitsForPromptReader(t *testing.T) {
+	dir := t.TempDir()
+	promptPath := filepath.Join(dir, "p.prompt")
+	if err := os.WriteFile(promptPath, []byte("do it"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cat"),
+		[]byte("#!/bin/sh\nsleep 0.3\nexec /bin/cat \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.Tool.Name = "claude"
+	cfg.Tool.Binary = "agent"
+	tl, err := getConfiguredTool(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := buildPromptRunScript(tl, "sid", promptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runGuarded(t, dir, script)
+	if code != 1 {
+		t.Errorf("exit code = %d, want the agent's 1", code)
+	}
+	if strings.Contains(stderr, "cat:") {
+		t.Errorf("the prompt was removed while a reader could still open it; stderr:\n%s", stderr)
+	}
+	if _, err := os.Stat(promptPath); !os.IsNotExist(err) {
+		t.Errorf("staged prompt file left behind (err %v)", err)
 	}
 }
 

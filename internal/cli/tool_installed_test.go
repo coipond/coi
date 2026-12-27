@@ -123,7 +123,7 @@ func TestBuildPromptRunScript_Guarded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte("#!/bin/sh\necho \"ran $* $(cat)\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// the missing-tool run removed the staged file; stage it again for this fire
+	// the missing-tool fire removed the staged file; stage it again for this fire
 	if err := os.WriteFile(promptPath, []byte("do it"), 0o644); err != nil {
 		t.Fatal(err)
 	}
