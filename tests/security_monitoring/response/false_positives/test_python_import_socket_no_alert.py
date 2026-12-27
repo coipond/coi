@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
     get_container_name_from_workspace,
@@ -16,7 +17,8 @@ from support.monitoring import (
 
 
 def test_python_import_socket_no_alert(test_workspace, enable_monitoring, coi_binary):
-    """Test that importing socket without using it doesn't trigger."""
+    """Test that importing socket without using it doesn't trigger. The script's
+    exit code and its own print prove it ran before the not-flagged asserts."""
     # Create a script that imports socket but doesn't use it maliciously
     benign_script = Path(test_workspace) / "benign.py"
     benign_script.write_text(
@@ -54,19 +56,11 @@ time.sleep(2)
     # Wait for monitoring baseline to stabilize
     time.sleep(10)
 
-    # Run the benign script
-    subprocess.Popen(
-        [
-            "incus",
-            "exec",
-            container_name,
-            "--",
-            "python3",
-            "/workspace/benign.py",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Run the benign script. Its own print is the marker that it ran; a
+    # missing script would exit non-zero.
+    rc, out = exec_in(coi_binary, container_name, "python3 /workspace/benign.py", timeout=30)
+    assert rc == 0, f"benign.py exited {rc}: {out}"
+    assert "Hello world" in out, f"benign.py did not run: {out}"
 
     time.sleep(5)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
     get_container_name_from_workspace,
@@ -16,7 +17,9 @@ from support.monitoring import (
 
 
 def test_normal_build_operations_no_alert(test_workspace, enable_monitoring, coi_binary):
-    """Test that normal development operations don't trigger alerts."""
+    """Test that normal development operations don't trigger alerts. The build
+    script's exit code and final echo prove it ran before the not-flagged
+    asserts."""
     _run_build_operations(test_workspace, coi_binary)
 
 
@@ -68,19 +71,11 @@ echo "Build complete"
     # Wait for monitoring baseline to stabilize
     time.sleep(10)
 
-    # Run build script
-    subprocess.Popen(
-        [
-            "incus",
-            "exec",
-            container_name,
-            "--",
-            "bash",
-            "/workspace/build.sh",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Run build script. Its own final echo is the marker that it ran to its
+    # end; a missing script would exit 127.
+    rc, out = exec_in(coi_binary, container_name, "bash /workspace/build.sh", timeout=30)
+    assert rc == 0, f"build script exited {rc}: {out}"
+    assert "Build complete" in out, f"build script did not run to its end: {out}"
 
     time.sleep(5)
 

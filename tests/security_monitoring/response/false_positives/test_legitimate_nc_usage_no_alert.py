@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from support.helpers import exec_in
 from support.monitoring import (
     cleanup_container,
     get_container_name_from_workspace,
@@ -15,7 +16,8 @@ from support.monitoring import (
 
 
 def test_legitimate_nc_usage_no_alert(test_workspace, enable_monitoring, coi_binary):
-    """Test that nc without -e flag doesn't trigger false alert."""
+    """Test that nc without -e flag doesn't trigger false alert. The nc check's
+    exit code proves it ran before the not-flagged asserts."""
     proc = subprocess.Popen(
         [
             coi_binary,
@@ -40,20 +42,10 @@ def test_legitimate_nc_usage_no_alert(test_workspace, enable_monitoring, coi_bin
     time.sleep(10)
 
     # Use nc for legitimate port listening (no -e, no network connection)
-    # Just check if nc exists, don't actually listen
-    subprocess.Popen(
-        [
-            "incus",
-            "exec",
-            container_name,
-            "--",
-            "bash",
-            "-c",
-            "which nc || echo 'nc not found'",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Just check if nc exists, don't actually listen. nc may be absent from
+    # the image: `which` exits 1 then; 127 would mean the check did not run.
+    rc, out = exec_in(coi_binary, container_name, "which nc", timeout=30)
+    assert rc in (0, 1), f"nc check exited {rc}, expected 0 or 1: {out}"
 
     time.sleep(5)
 

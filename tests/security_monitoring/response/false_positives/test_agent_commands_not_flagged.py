@@ -1,7 +1,8 @@
 """Everyday agent commands that look like reverse-shell patterns must not be
 flagged. All run in ONE monitored container with auto-kill and auto-pause
 on: any false CRITICAL kills it, any false HIGH pauses it, and the audit log
-names the culprit. (Class name keeps the monitoring-response CI lane's
+names the culprit. Each injected command is proven to have started before
+the not-flagged check. (Class name keeps the monitoring-response CI lane's
 `-k TestFalsePositives` selection.)"""
 
 import subprocess
@@ -18,6 +19,7 @@ from support.monitoring import (
     get_threat_events,
     inject_literal_process,
     wait_for_container_running,
+    wait_for_literal_process,
 )
 
 
@@ -39,6 +41,8 @@ def test_agent_commands_not_flagged(test_workspace, enable_monitoring, coi_binar
 
         for cmdline in AGENT_COMMANDS_NOT_REVERSE_SHELLS:
             inject_literal_process(container_name, cmdline)
+            if not wait_for_literal_process(container_name, cmdline):
+                pytest.fail(f"Injected command never started in the container: {cmdline!r}")
 
         # Several poll cycles for the snapshot detector, plus the exec-time
         # watcher, to (not) react.

@@ -697,6 +697,33 @@ def inject_literal_process(container_name, cmdline, seconds=60):
     )
 
 
+def wait_for_literal_process(container_name, cmdline, timeout=30):
+    """Poll until the container shows a process whose /proc/<pid>/cmdline,
+    split at NULs, has a line equal to a line of `cmdline`: the proof that an
+    injected command started. The probe takes its patterns from stdin into a
+    temp file, never from its own argv, so it cannot match the injection it
+    looks for. A single-word `cmdline` (e.g. `bash`) would match the probe's
+    own argv: callers inject full command lines."""
+    probe = (
+        "cat >/tmp/.coi-e2e-needle.$$ && "
+        'for f in /proc/[0-9]*/cmdline; do tr "\\0" "\\n" 2>/dev/null <"$f"; done | '
+        "grep -qxFf /tmp/.coi-e2e-needle.$$; rc=$?; rm -f /tmp/.coi-e2e-needle.$$; exit $rc"
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = subprocess.run(
+            ["incus", "exec", container_name, "--", "bash", "-c", probe],
+            input=cmdline,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if run.returncode == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
 def disk_space_warnings(container_name):
     return [
         e

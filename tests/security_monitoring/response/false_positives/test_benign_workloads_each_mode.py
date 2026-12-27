@@ -7,6 +7,8 @@ Tests that:
   check, ordinary agent commands (the workloads of the other false_positives
   tests) and an ESTABLISHED connection to a LAN service leave the container
   running and raise no HIGH or CRITICAL threat, with pause and kill on;
+  every workload is proven to have run (exit code, or the injected process
+  visible in the container) before the threat read;
 - beside them, in each mode, port 4444 on the same LAN host and
   169.254.169.254 are still flagged, and so is a LAN host that is not
   permitted (allowlist and hardened only: open mode allows the LAN)."""
@@ -28,6 +30,7 @@ from support.monitoring import (
     is_c2_port_threat,
     is_metadata_threat,
     monitored_shell,
+    wait_for_literal_process,
     wait_for_threats,
 )
 
@@ -114,15 +117,20 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
         service_holder = hold_connect(container_name, _service(mode, lan_host), 443, seconds=210)
         holders.append(service_holder)
         assert_established(container_name, service_holder, lan_host, 443)
-        for cmd in (
-            "bash /workspace/build.sh",
-            "cat /workspace/data.txt",
-            "python3 /workspace/benign.py",
-            "which nc || echo 'nc not found'",
+        for cmd, expected in (
+            ("bash /workspace/build.sh", (0,)),
+            ("cat /workspace/data.txt", (0,)),
+            ("python3 /workspace/benign.py", (0,)),
+            # nc may be absent from the image: `which` exits 1 then; 127 would
+            # mean the check itself did not run.
+            ("which nc", (0, 1)),
         ):
-            exec_in(coi_binary, container_name, cmd, timeout=30)
+            rc, out = exec_in(coi_binary, container_name, cmd, timeout=30)
+            assert rc in expected, f"{mode}: {cmd!r} exited {rc}, expected one of {expected}: {out}"
         for cmdline in AGENT_COMMANDS_NOT_REVERSE_SHELLS:
             inject_literal_process(container_name, cmdline)
+            if not wait_for_literal_process(container_name, cmdline):
+                pytest.fail(f"{mode}: injected command never started in the container: {cmdline!r}")
 
         # Several poll cycles for both monitors to (not) react.
         time.sleep(15)
