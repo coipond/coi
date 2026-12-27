@@ -830,12 +830,7 @@ def run_exec_pattern_test(
     PROC_EVENT_EXEC fires with the right cmdline without requiring the actual
     binary to be installed in the container.
     """
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "open"
 
@@ -849,32 +844,7 @@ file_read_rate_mb_per_sec = 1000
 process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
-    )
-
-    container_name = (
-        get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + f"-{slot}"
-    )
-    proc = subprocess.Popen(
-        [
-            coi_binary,
-            "shell",
-            "--workspace",
-            str(test_workspace),
-            "--slot",
-            str(slot),
-            "--debug",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    try:
-        assert wait_for_container_running(container_name), (
-            f"Container {container_name} did not start"
-        )
-
-        time.sleep(3)  # allow security monitor and PROC_EVENTS to initialise
-
+    with monitored_shell(test_workspace, coi_binary, slot, config) as (container_name, _):
         # exec -a sets argv[0] of sleep to the suspicious signature so the
         # proc_event watcher sees the right cmdline without needing the binary.
         # PROC_EVENT_EXEC fires once per execve; the proc-connector subscription
@@ -923,13 +893,6 @@ process_spawn_rate_threshold = 9999
         assert proc_events[0].get("level") == "high", (
             f"Expected HIGH for {pattern_name}, got: {proc_events[0].get('level')}"
         )
-    finally:
-        proc.terminate()
-        if backup:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
-        cleanup_container(container_name, coi_binary)
 
 
 def coi_session_logs(container_name, tail=4000):
