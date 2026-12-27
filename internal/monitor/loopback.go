@@ -239,7 +239,7 @@ func cutSocatHostPort(val string) (host, port string, ok bool) {
 			return "", "", false
 		}
 		port, ok = strings.CutPrefix(val[end+1:], ":")
-		if !ok || port == "" {
+		if !ok {
 			return "", "", false
 		}
 		return val[:end+1], port, true
