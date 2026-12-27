@@ -2698,7 +2698,10 @@ def get_bridge_name():
     This matches what the production code actually adds bridge FORWARD
     rules for, which is important when the host also has other bridges
     managed by Incus (e.g. docker0 when Docker is installed).
-    """
+
+    A failed read, or an eth0 that names no network, raises like the Go
+    error: a default bridge name would send the readers looking at the
+    wrong bridge, where absent rules would read as "gone"."""
     try:
         result = subprocess.run(
             ["incus", "profile", "device", "show", "default"],
@@ -2706,24 +2709,24 @@ def get_bridge_name():
             text=True,
             timeout=10,
         )
-        if result.returncode == 0:
-            lines = result.stdout.split("\n")
-            in_eth0 = False
-            for line in lines:
-                if line.strip() == "eth0:":
-                    in_eth0 = True
-                    continue
-                if in_eth0:
-                    stripped = line.strip()
-                    # Next top-level key ends the eth0 block
-                    if line and not line.startswith(" ") and not line.startswith("\t"):
-                        in_eth0 = False
-                        continue
-                    if stripped.startswith("network:"):
-                        return stripped.split(":", 1)[1].strip()
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
-    return "incusbr0"
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        raise AssertionError(f"incus profile device show default failed: {exc}")
+    if result.returncode != 0:
+        raise AssertionError(f"incus profile device show default failed: {result.stderr}")
+    in_eth0 = False
+    for line in result.stdout.split("\n"):
+        if line.strip() == "eth0:":
+            in_eth0 = True
+            continue
+        if in_eth0:
+            stripped = line.strip()
+            # Next top-level key ends the eth0 block
+            if line and not line.startswith(" ") and not line.startswith("\t"):
+                in_eth0 = False
+                continue
+            if stripped.startswith("network:"):
+                return stripped.split(":", 1)[1].strip()
+    raise AssertionError("the default profile's eth0 names no network")
 
 
 def iptables_forward_listing():
