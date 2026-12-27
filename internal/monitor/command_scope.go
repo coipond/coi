@@ -17,8 +17,8 @@ const maxShellNesting = 4
 // to an agent) are left out: they are text, not code the process runs. A
 // command that a shell payload runs is also a process of its own, so a pattern
 // this scope misses in the payload is matched in that child's command line.
-// A command that only reaches literal loopback addresses (see loopback.go) is
-// left out whole: it is local tooling, not a reverse shell.
+// A socat that only reaches loopback addresses (isLoopbackSocat) is left out
+// too: it is local tooling, not a reverse shell.
 type commandScope struct {
 	// heads holds "<program> <first argument>" of each command: the program as
 	// its base name, and also as the kernel process name when that differs.
@@ -26,6 +26,10 @@ type commandScope struct {
 	// bodies holds whole commands whose arguments are code or socat addresses:
 	// an interpreter run with an inline-code flag, powershell or socat.
 	bodies []string
+	// substitutes is set once a shell payload carries a command substitution:
+	// what a word expands to, and what a quoted substitution runs, is then not
+	// readable from the simple commands splitShellCommands returns.
+	substitutes bool
 }
 
 // interpreterOptions describes the command-line options of an interpreter
@@ -109,16 +113,16 @@ func newCommandScope(proc Process) commandScope {
 	if len(proc.Argv) > 1 {
 		rest := container.ShellQuoteArgs(proc.Argv[1:])
 		esc := escapeArgv0(proc.Argv[0])
-		s.addCommand(esc+" "+rest, programName(proc.Name), 0, true, nil)
+		s.addCommand(esc+" "+rest, programName(proc.Name), 0, true)
 		if esc != proc.Argv[0] {
-			s.addCommand(proc.Argv[0]+" "+rest, programName(proc.Name), 0, true, nil)
+			s.addCommand(proc.Argv[0]+" "+rest, programName(proc.Name), 0, true)
 		}
 		return s
 	}
 	esc := escapeLeadingProgram(proc.Command)
-	s.addCommand(esc, programName(proc.Name), 0, false, nil)
+	s.addCommand(esc, programName(proc.Name), 0, false)
 	if esc != proc.Command {
-		s.addCommand(proc.Command, programName(proc.Name), 0, false, nil)
+		s.addCommand(proc.Command, programName(proc.Name), 0, false)
 	}
 	return s
 }
@@ -182,17 +186,15 @@ func (s *commandScope) contains(pat string) bool {
 // joined by spaces, or a simple command from a shell payload. name is the
 // kernel process name, "" inside a payload. fromCode is true when cmd is text
 // a shell parses — shell code, or argv quoted as shell words — rather than
-// words split by spaces. envIn is the environment the surrounding payload
-// shows: the names an export in it sets, and the assignments in front of
-// the shells that led here.
-func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool, envIn []string) {
+// words split by spaces.
+func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	if depth > maxShellNesting {
 		s.bodies = append(s.bodies, strings.ToLower(cmd))
 		return
 	}
 	var w string
 	pos := 0
-	var env []string
+	bare := true // no assignment or wrapper option in front of the program
 	for afterWrapper := false; ; {
 		var start int
 		var ok bool
@@ -204,24 +206,16 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool, en
 			afterWrapper = lw != "{" && lw != "!"
 			continue
 		}
-		if isShellAssignment(w) {
-			env = append(env, w)
-			continue
-		}
-		if afterWrapper && strings.HasPrefix(w, "-") {
+		if isShellAssignment(w) || afterWrapper && strings.HasPrefix(w, "-") {
+			bare = false
 			continue
 		}
 		if strings.EqualFold(w, "eval") {
-			s.addShellCode(joinShellWords(cmd[pos:]), depth+1, env)
+			s.addShellCode(joinShellWords(cmd[pos:]), depth+1)
 			return
 		}
 		cmd, pos = cmd[start:], pos-start
 		break
-	}
-	if len(envIn) > 0 {
-		all := make([]string, 0, len(envIn)+len(env))
-		all = append(all, envIn...)
-		env = append(all, env...)
 	}
 	prog := programName(w)
 	interp, isInterp := interpreterFor(prog)
@@ -229,12 +223,11 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool, en
 		interp, isInterp = interpreterFor(name)
 	}
 
-	// A command that only reaches loopback addresses is local tooling: it
-	// contributes no head and no body, so no pattern can match it. The
-	// assignments in front of the program, and the exports of the payload
-	// around it, are the environment this command runs with as far as a
-	// command line shows it.
-	if isLoopbackOnlyCommand(cmd, pos, prog, name, isInterp, fromCode, depth, env) {
+	// A program word and a kernel name that disagree leave open which program
+	// runs, so only a socat by both is exempt. Its head is left out as well:
+	// "socat -" matches there.
+	if prog == "socat" && (name == "" || name == "socat") &&
+		bare && !s.substitutes && isLoopbackSocat(cmd, pos, depth > 0) {
 		return
 	}
 
@@ -246,7 +239,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool, en
 	// argv[0] is busybox, in the same process: the kernel name stays busybox,
 	// so the applet's own command line is the one to scope.
 	if prog == "busybox" {
-		s.addCommand(cmd[pos:], "", depth+1, fromCode, env)
+		s.addCommand(cmd[pos:], "", depth+1, fromCode)
 		return
 	}
 	if name == "busybox" {
@@ -266,7 +259,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool, en
 			if fromCode {
 				payload, _, _, _ = nextShellWord(payload, 0)
 			}
-			s.addShellCode(payload, depth+1, env)
+			s.addShellCode(payload, depth+1)
 		}
 	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
 		body := strings.ToLower(cmd)
@@ -310,46 +303,11 @@ func stripSocatEscapesShell(cmd string) string {
 	return b.String()
 }
 
-// addShellCode adds each simple command of a shell payload. The names an
-// export in the payload sets are the environment every command of the shell
-// runs with, as far as the payload shows it, so they join envIn for all of
-// them: an export read after the command it affects exempts less, never
-// more.
-func (s *commandScope) addShellCode(code string, depth int, envIn []string) {
-	var exports []string
+// addShellCode adds each simple command of a shell payload.
+func (s *commandScope) addShellCode(code string, depth int) {
+	s.substitutes = s.substitutes || strings.Contains(code, "`") || strings.Contains(code, "$(")
 	for _, c := range splitShellCommands(code) {
-		exports = append(exports, exportedAssignments(c)...)
-	}
-	if len(exports) > 0 {
-		all := make([]string, 0, len(envIn)+len(exports))
-		all = append(all, envIn...)
-		envIn = append(all, exports...)
-	}
-	for _, c := range splitShellCommands(code) {
-		s.addCommand(c, "", depth, true, envIn)
-	}
-}
-
-// exportedAssignments returns the assignments the export at the head of a
-// simple command sets: an export runs in the shell, and its names are part
-// of the environment the shell gives every later command.
-func exportedAssignments(cmd string) []string {
-	var out []string
-	w, _, pos, ok := nextShellWord(cmd, 0)
-	if !ok || w != "export" {
-		return nil
-	}
-	for {
-		w, _, next, ok := nextShellWord(cmd, pos)
-		if !ok {
-			return out
-		}
-		if isShellAssignment(w) {
-			out = append(out, w)
-		} else if !strings.HasPrefix(w, "-") {
-			return out
-		}
-		pos = next
+		s.addCommand(c, "", depth, true)
 	}
 }
 

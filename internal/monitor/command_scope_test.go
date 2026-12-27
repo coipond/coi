@@ -188,29 +188,3 @@ func TestEscapeLeadingProgram(t *testing.T) {
 		}
 	}
 }
-
-// hasCodeOption reports whether the interpreter options carry the inline-
-// code option (python -c, perl -le, php -r), glued or with the code as the
-// next word. The options end at the first other word: the script.
-func TestHasCodeOption(t *testing.T) {
-	py := interpreters["python"]
-	for _, tc := range []struct {
-		cmd  string
-		want bool
-	}{
-		{"python -c x", true},
-		{"python -cx", true},
-		{"python -uc x", true},
-		{"python -W ignore -c x", true},
-		{"python -c 'a b'", true},
-		{"python -m mod -c x", false},
-		{"python -c x -c y", true},
-		{"python -x", false},
-		{"python script.py", false},
-		{"python -c", true},
-	} {
-		if got := hasCodeOption(tc.cmd, len("python"), py); got != tc.want {
-			t.Errorf("hasCodeOption(%q) = %v, want %v", tc.cmd, got, tc.want)
-		}
-	}
-}
