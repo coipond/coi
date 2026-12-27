@@ -248,6 +248,8 @@ func networkPolicyNeeded(cfg *config.NetworkConfig) bool {
 // host-side veth, which a unit-test host does not have).
 var applyBootIsolation = network.ApplyBootIsolation
 
+// installBootBlock puts the boot block on a container about to run or
+// restart, naming the mode in the error.
 func installBootBlock(name string, mode config.NetworkMode) error {
 	if err := applyBootIsolation(name, mode); err != nil {
 		return fmt.Errorf("boot network block failed in %s mode: %w", mode, err)
