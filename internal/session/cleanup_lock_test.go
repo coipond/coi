@@ -24,9 +24,12 @@ func writeCodexHome(t *testing.T, dir string) {
 
 // While another holder has the slot container's cleanup lock, Cleanup waits
 // for it; when the holder does not finish within cleanupLockTimeout, Cleanup
-// logs that and runs its path without the lock — the holder may be another
-// Cleanup, and yielding would silently lose this session.
-func TestCleanup_WaitsThenProceedsWithoutLock(t *testing.T) {
+// saves its own session but leaves the container to its holder. The holder
+// may be a start retry — its waits alone total 100 s, past the bound, and
+// its container is stopped between attempts, so deleting it would delete the
+// container the retry is about to start — or another Cleanup, and skipping
+// the save would silently lose this session.
+func TestCleanup_WaitsThenLeavesContainerAlone(t *testing.T) {
 	useTempLaunchLocks(t)
 	prev := cleanupLockTimeout
 	t.Cleanup(func() { cleanupLockTimeout = prev })
@@ -40,23 +43,61 @@ func TestCleanup_WaitsThenProceedsWithoutLock(t *testing.T) {
 	}
 	defer cl.Close()
 
+	sessionsDir := t.TempDir()
 	var lines []string
 	if err := Cleanup(CleanupOptions{
 		ContainerName: name,
 		SessionID:     "s1",
 		SaveSession:   true,
-		SessionsDir:   t.TempDir(),
+		SessionsDir:   sessionsDir,
 		Tool:          tool.NewCodex(),
 		Logger:        func(m string) { lines = append(lines, m) },
 	}); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
-	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "continuing without the lock") {
+	if joined := strings.Join(lines, "\n"); !strings.Contains(joined, "leaving the container untouched") {
 		t.Errorf("an expired wait must be logged:\n%s", joined)
 	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "s1", ".codex")); err != nil {
+		t.Errorf("the save must still run: %v", err)
+	}
 	b, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(b), "delete ") {
-		t.Errorf("Cleanup must run its path after the wait; calls:\n%s", b)
+	if strings.Contains(string(b), "delete ") {
+		t.Errorf("Cleanup must not delete a container its holder still owns; calls:\n%s", b)
+	}
+}
+
+// When the wait expires and the container is already gone (its holder
+// deleted it), Cleanup runs the normal already-removed path: its network
+// teardown backstop must still run.
+func TestCleanup_WaitsExpiredContainerAlreadyGone(t *testing.T) {
+	useTempLaunchLocks(t)
+	prev := cleanupLockTimeout
+	t.Cleanup(func() { cleanupLockTimeout = prev })
+	cleanupLockTimeout = 300 * time.Millisecond
+	name := "coi-ffffffff-1"
+	fakeLimitsIncusStatus(t, name, "", "") // lists nothing: Exists is false
+	cl, err := tryCleanupLock(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+
+	net := &fakeNetworkManager{}
+	var lines []string
+	if err := Cleanup(CleanupOptions{
+		ContainerName:  name,
+		NetworkManager: net,
+		Logger:         func(m string) { lines = append(lines, m) },
+	}); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "leaving the container untouched") {
+		t.Errorf("a gone container must take the already-removed path, not the leave-alone one:\n%s", joined)
+	}
+	if net.teardownCalls != 1 {
+		t.Errorf("the already-removed teardown backstop must run; lines:\n%s", joined)
 	}
 }
 
@@ -90,7 +131,7 @@ func TestCleanup_WaitsForHolderToRelease(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
-	if joined := strings.Join(lines, "\n"); strings.Contains(joined, "without the lock") {
+	if joined := strings.Join(lines, "\n"); strings.Contains(joined, "leaving the container untouched") {
 		t.Errorf("Cleanup must take the lock once the holder releases:\n%s", joined)
 	}
 	b, _ := os.ReadFile(logPath)
