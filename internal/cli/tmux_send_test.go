@@ -67,7 +67,7 @@ func TestTmuxSendKeysArgs_Literal(t *testing.T) {
 		waitPane(text)
 	}
 
-	// Empty text submits nothing but the Enter, as before.
+	// Empty text submits nothing but the Enter.
 	run(tmuxSendKeysArgs("c1", "")...)
 }
 

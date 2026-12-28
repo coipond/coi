@@ -10,28 +10,7 @@ Tests that:
 
 import subprocess
 
-from support.helpers import calculate_container_name, wait_for
-
-
-def _exec_code_user(coi_binary, container_name, *args):
-    return subprocess.run(
-        [
-            coi_binary,
-            "container",
-            "exec",
-            "--capture",
-            "--user",
-            "1000",
-            "--group",
-            "1000",
-            container_name,
-            "--",
-            *args,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+from support.helpers import calculate_container_name, exec_in, tmux_as_code_user, wait_for
 
 
 def _send(coi_binary, container_name, text):
@@ -83,16 +62,13 @@ def test_tmux_send_literal_text(coi_binary, cleanup_containers, workspace_dir):
     )
     assert result.returncode == 0, f"Container launch should succeed. stderr: {result.stderr}"
 
-    assert wait_for(lambda: _exec_code_user(coi_binary, container_name, "true").returncode == 0), (
+    assert wait_for(lambda: exec_in(coi_binary, container_name, "true", user=1000)[0] == 0), (
         "container never answered an exec"
     )
 
     # === Phase 2: tmux session running cat, literal texts arrive verbatim ===
 
-    result = _exec_code_user(
-        coi_binary, container_name, "tmux", "new-session", "-d", "-s", tmux_session, "cat"
-    )
-    assert result.returncode == 0, f"Tmux session creation should succeed. stderr: {result.stderr}"
+    tmux_as_code_user(coi_binary, container_name, "new-session", "-d", "-s", tmux_session, "cat")
 
     for text in ["costs $HOME `date`", "Enter", "x;", "x\\;", "-n", "line-one\nline-two"]:
         result = _send(coi_binary, container_name, text)
