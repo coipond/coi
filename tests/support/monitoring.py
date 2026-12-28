@@ -1137,6 +1137,18 @@ def recorded_canaries(container_name):
     return {c["path"]: c["sha256"] for c in json.loads(value or "[]")}
 
 
+def wait_for_recorded_canaries(container_name, timeout=90, poll_interval=0.5):
+    """Poll recorded_canaries until it is not empty and return it. The record is
+    the last step of planting, so the files are there by then."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        recorded = recorded_canaries(container_name)
+        if recorded:
+            return recorded
+        time.sleep(poll_interval)
+    raise AssertionError(f"no canary files recorded on {container_name} within {timeout}s")
+
+
 def probed_canary_hashes(output):
     """Return {path: sha256} from CANARY_PROBE's output."""
     return {p: h for h, p in re.findall(r"^([0-9a-f]{64})  (\S+)$", output, re.MULTILINE)}

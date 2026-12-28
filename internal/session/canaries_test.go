@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -299,6 +300,34 @@ func TestPlantCanaries_FileAppearsAfterCheck(t *testing.T) {
 	e.assertLogged("could not be written")
 }
 
+// A decoy that is not written completely is removed: left behind, it would
+// pass for the user's own file on the next launch.
+func TestPlantCanaries_FailedWriteLeavesNoFile(t *testing.T) {
+	base64Path, err := exec.LookPath("base64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := filepath.Join(t.TempDir(), "mark")
+	for tool, script := range map[string]string{
+		"touch": "exit 1",
+		// The first call decodes the guest script itself.
+		"base64": "if [ -e '" + mark + "' ]; then echo partial; exit 1; fi\n: > '" + mark + "'\nexec '" + base64Path + "' \"$@\"",
+	} {
+		t.Run(tool, func(t *testing.T) {
+			e := newCanaryEnv(t)
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			e.mustPlant(false, "password.txt")
+			assertNothingAt("password.txt")(t, e)
+			e.assertRecorded()
+			e.assertLogged("could not be written")
+		})
+	}
+}
+
 // The kernel escapes blanks in mountinfo paths.
 func TestPlantCanaries_MountWithBlankInPath(t *testing.T) {
 	e := newCanaryEnv(t)
@@ -487,6 +516,21 @@ func TestCanaryPlan_PassesOnlyStatusLines(t *testing.T) {
 	if err != nil || out != "coi:canary 0 planted\nafter\n" {
 		t.Errorf("batch output = %q, %v, want the status line and the next op's", out, err)
 	}
+}
+
+// The session user can forge its script's output. "planted" for a decoy coi
+// only checked, having no content for it, must not stay in the record.
+func TestCanaryPlan_ForgedPlanted(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.mustPlant(false, "password.txt")
+	plan, err := PlanCanaries(context.Background(), e.name, e.home, CanaryOptions{Enabled: true}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.finish(context.Background(), "coi:canary 0 planted\n", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	e.assertRecorded()
 }
 
 // A canary script that cannot run does not fail the batch.

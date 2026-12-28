@@ -7,8 +7,9 @@ import (
 )
 
 // CanariesConfigKey records the decoy files coi planted in a container, as a
-// JSON list of Canary. The guest cannot read it: coi's containers have no
-// guest API.
+// JSON list of Canary. The guest cannot read it where security.guestapi is
+// false, which coi sets only when it creates a container: one that coi did not
+// create, or created before it set that key, serves user.* keys to the guest.
 const CanariesConfigKey = "user.coi.canaries"
 
 // Canary is one decoy file coi planted.
