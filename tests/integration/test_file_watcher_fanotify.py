@@ -30,6 +30,7 @@ files). The CI lane grants them to the coi binary with setcap; without them
 the session log says "sensitive file monitoring disabled" and these tests fail.
 """
 
+import json
 import shutil
 import subprocess
 import time
@@ -132,6 +133,57 @@ class TestFileWatcherFanotify:
                 f"No HIGH credential_access threat for an /etc/shadow read within "
                 f"{_DETECT_DEADLINE}s. Events: {get_threat_events(container_name)}"
                 f"{coi_session_logs(container_name)}"
+            )
+
+    def test_shadow_read_shown_by_coi_monitor(self, coi_binary, workspace_dir):
+        """coi monitor lists a threat the session monitor logged.
+
+        The daemon logs the /etc/shadow read to the audit log and coi monitor
+        reads that log: the text output shows the threat. The JSON output
+        does not carry it — the live detector has no file watcher — so the
+        text row can only come from the log.
+        """
+        with monitored_shell(workspace_dir, coi_binary, 77, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            threats = _trigger_until_detected(
+                container_name,
+                "cat /etc/shadow > /dev/null",
+                lambda e: (
+                    e.get("category") == "credential_access"
+                    and e.get("level") == "high"
+                    and "shadow" in _sensitive_file(e).get("path", "")
+                    and _sensitive_file(e).get("access") == "read"
+                ),
+            )
+            assert threats, (
+                f"No HIGH credential_access threat to show within "
+                f"{_DETECT_DEADLINE}s. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+            text = subprocess.run(
+                [coi_binary, "monitor", container_name],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert text.returncode == 0, f"coi monitor failed: {text.stderr}"
+            assert "RECENT THREATS" in text.stdout, text.stdout
+            assert "credential_access" in text.stdout, text.stdout
+            assert "etc/shadow" in text.stdout, text.stdout
+
+            js = subprocess.run(
+                [coi_binary, "monitor", container_name, "--format", "json"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert js.returncode == 0, f"coi monitor --format json failed: {js.stderr}"
+            live_threats = json.loads(js.stdout).get("threats") or []
+            assert not [t for t in live_threats if t.get("category") == "credential_access"], (
+                f"the live detector reported the logged threat: {live_threats}"
             )
 
     def test_sudoers_write_detected(self, coi_binary, workspace_dir):
