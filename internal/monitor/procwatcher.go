@@ -414,27 +414,7 @@ func containerRelCgroup(ctx context.Context, containerName string) (string, erro
 	}
 	// Strip the trailing init.scope or init.service sub-cgroup so the prefix
 	// matches all container processes, not only those under the init slice.
-	// Guard against producing an empty relCgroup (would match every process).
-	if idx := strings.LastIndex(relCgroup, "/"); idx > 0 {
-		last := relCgroup[idx+1:]
-		if strings.HasSuffix(last, ".scope") || strings.HasSuffix(last, ".service") {
-			relCgroup = relCgroup[:idx]
-		}
-	}
-	return relCgroup, nil
-}
-
-// relCgroupFor returns the container's cgroup subtree for init PID pid,
-// relative to /sys/fs/cgroup. The cgroup resolved for lastPID is kept while
-// the init PID does not change; a new PID (first pass, container restart)
-// re-resolves it. An unresolved cgroup counts every process as in the
-// container.
-func relCgroupFor(ctx context.Context, containerName string, pid, lastPID int, resolved string) string {
-	if pid == lastPID && resolved != "" {
-		return resolved
-	}
-	rel, _ := containerRelCgroup(ctx, containerName)
-	return rel
+	return relContainerRoot(relCgroup), nil
 }
 
 // procInContainerCgroup returns true if /proc/<pid>/cgroup shows membership in

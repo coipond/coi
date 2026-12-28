@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -452,5 +453,55 @@ func TestIODeltaMBPerDeviceDelta(t *testing.T) {
 	// A sample without per-device counters (io.stat unreadable) reports none.
 	if read, write := IODeltaMB(ResourceStats{}, after); read != 0 || write != 0 {
 		t.Errorf("IODeltaMB without a baseline = %v, %v, want 0 and 0", read, write)
+	}
+}
+
+// TestRelCgroupFor checks the container cgroup is read from the init PID's
+// own cgroup, so a leftover empty lxc.payload.<name> of an earlier run never
+// shadows the live subtree, and that the resolved value is kept while the
+// init PID does not change and re-resolved for a new PID or when the
+// previous resolution failed.
+func TestRelCgroupFor(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	write := func(pid int, cgroup string) {
+		if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, pid), []byte(cgroup), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(10, "0::/lxc.payload.c1/init.scope\n")
+	write(11, "0::/lxc.payload.c1-2\n") // liblxc 7.0 after a leftover c1
+
+	if got := relCgroupFor(10, 0, ""); got != "/lxc.payload.c1" {
+		t.Errorf("init PID cgroup = %q, want /lxc.payload.c1", got)
+	}
+	if got := relCgroupFor(11, 10, "/lxc.payload.c1"); got != "/lxc.payload.c1-2" {
+		t.Errorf("init PID in the restarted cgroup = %q, want /lxc.payload.c1-2", got)
+	}
+	if got := relCgroupFor(11, 11, "/kept"); got != "/kept" {
+		t.Errorf("unchanged init PID = %q, want the kept /kept", got)
+	}
+	if got := relCgroupFor(12, 11, ""); got != "" {
+		t.Errorf("unreadable init cgroup = %q, want empty", got)
+	}
+}
+
+// TestRelContainerRoot checks the systemd leaf of a container cgroup relative
+// to /sys/fs/cgroup: exactly one scope or service segment goes, and a leaf
+// under the root stays, because an empty subtree matches every process.
+func TestRelContainerRoot(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"/lxc.payload.c1/init.scope", "/lxc.payload.c1"},
+		{"/lxc.payload.c1/init.service", "/lxc.payload.c1"},
+		{"/lxc.payload.c1-2", "/lxc.payload.c1-2"},
+		{"/lxc.payload.c1/system.slice/x.service", "/lxc.payload.c1/system.slice"},
+		{"/init.scope", "/init.scope"},
+		{"", ""},
+	} {
+		if got := relContainerRoot(tc.in); got != tc.want {
+			t.Errorf("relContainerRoot(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

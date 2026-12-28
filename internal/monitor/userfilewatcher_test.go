@@ -113,6 +113,10 @@ func newWatchHarness(t *testing.T, prepare func(root string)) *watchHarness {
 	h := &watchHarness{t: t, root: filepath.Join(root, "1"), ifd: ifd}
 	h.home = filepath.Join(h.root, "home", "code")
 	h.setCgroup("0::/lxc.payload.c/x\n")
+	// mark resolves the container cgroup from the init PID (1).
+	if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, 1), []byte("0::/lxc.payload.c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, d := range []string{h.home, filepath.Join(h.root, "var", "spool")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -123,7 +127,6 @@ func newWatchHarness(t *testing.T, prepare func(root string)) *watchHarness {
 	}
 	h.w = NewUserFileWatcher("c", "code", []string{".claude/.credentials.json", ".codex/auth.json"}, func(e ThreatEvent) { h.threats = append(h.threats, e) }, nil)
 	h.st = newUserWatchState()
-	h.st.relCgroup = "/lxc.payload.c"
 	h.w.mark(ifd, 1, h.st)
 	h.st.graceUntil = time.Time{}
 	return h

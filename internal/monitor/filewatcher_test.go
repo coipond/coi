@@ -434,13 +434,29 @@ func openFD(t *testing.T, file string) int {
 // TestFileWatcherHandleEventDropsHostOpens checks the event path drops
 // opens by host processes (coi's own file pushes and pulls through Incus)
 // and keeps every opener it cannot positively place on the host: a gone
-// process and an unresolved container cgroup keep their events. A dropped
-// event gets its fd closed.
+// process, an unresolved container cgroup and a cache left stale by a
+// restart keep their events. A dropped event gets its fd closed.
 func TestFileWatcherHandleEventDropsHostOpens(t *testing.T) {
 	dir := t.TempDir()
 	old := procCgroupFmt
 	procCgroupFmt = dir + "/cgroup-%d"
 	t.Cleanup(func() { procCgroupFmt = old })
+
+	// The init PID the cached cgroup was resolved for: alive inside it, so
+	// a host opener is positively on the host.
+	const initPID = 4240
+	// An init PID that has moved out of the cached cgroup: the container
+	// restarted and the next mark pass has not caught up.
+	const movedPID = 4241
+	// An init PID whose process is gone: the same stale cache, no cgroup file.
+	const gonePID = 4249
+	writeCgroup := func(pid int, cgroup string) {
+		if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, pid), []byte(cgroup), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCgroup(initPID, "0::/lxc.payload.coi-1/init.scope\n")
+	writeCgroup(movedPID, "0::/lxc.payload.coi-1-2/init.scope\n")
 
 	file := filepath.Join(dir, "watched")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
@@ -459,24 +475,26 @@ func TestFileWatcherHandleEventDropsHostOpens(t *testing.T) {
 		name      string
 		pid       int
 		cgroup    string // contents of the opener's cgroup file; "" means no file
+		lastPID   int    // init PID the cached cgroup was resolved for
 		relCgroup string
 		want      bool
 	}{
-		{"container opener", 4242, "0::/lxc.payload.coi-1/init.scope\n", "/lxc.payload.coi-1", true},
-		{"host opener", 4243, "0::/system.slice/incus.service\n", "/lxc.payload.coi-1", false},
-		{"sibling container", 4244, "0::/lxc.payload.coi-12\n", "/lxc.payload.coi-1", false},
-		{"gone opener", 4245, "", "/lxc.payload.coi-1", true},
-		{"unresolved cgroup", 4246, "0::/system.slice/incus.service\n", "", true},
+		{"container opener", 4242, "0::/lxc.payload.coi-1/init.scope\n", initPID, "/lxc.payload.coi-1", true},
+		{"host opener", 4243, "0::/system.slice/incus.service\n", initPID, "/lxc.payload.coi-1", false},
+		{"sibling container", 4244, "0::/lxc.payload.coi-12\n", initPID, "/lxc.payload.coi-1", false},
+		{"gone opener", 4245, "", initPID, "/lxc.payload.coi-1", true},
+		{"unresolved cgroup", 4246, "0::/system.slice/incus.service\n", initPID, "", true},
+		{"restarted container, init moved", 4247, "0::/lxc.payload.coi-1-2/x\n", movedPID, "/lxc.payload.coi-1", true},
+		{"restarted container, init gone", 4248, "0::/lxc.payload.coi-1-2/x\n", gonePID, "/lxc.payload.coi-1", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.cgroup != "" {
-				if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, tc.pid), []byte(tc.cgroup), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				writeCgroup(tc.pid, tc.cgroup)
 			}
 			var got []ThreatEvent
 			w := NewFileWatcher("coi-1", func(e ThreatEvent) { got = append(got, e) }, nil)
 			st := &watchState{
+				lastPID:   tc.lastPID,
 				relCgroup: tc.relCgroup,
 				inodes:    map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}},
 			}
@@ -493,6 +511,25 @@ func TestFileWatcherHandleEventDropsHostOpens(t *testing.T) {
 				t.Error("event fd left open")
 			}
 		})
+	}
+}
+
+// TestFileWatcherMarkResolvesContainerCgroup checks the mark pass resolves
+// the container cgroup from the init PID: the wiring the event path needs
+// to tell host openers from container ones.
+func TestFileWatcherMarkResolvesContainerCgroup(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	if err := os.WriteFile(filepath.Join(dir, "cgroup-42"), []byte("0::/lxc.payload.coi-1/init.scope\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := NewFileWatcher("coi-1", nil, nil)
+	st := watchState{}
+	w.mark(-1, 42, &st)
+	if st.relCgroup != "/lxc.payload.coi-1" {
+		t.Errorf("relCgroup = %q, want /lxc.payload.coi-1", st.relCgroup)
 	}
 }
 

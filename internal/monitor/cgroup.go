@@ -217,15 +217,74 @@ func cgroupPathOfPID(pid int) (string, error) {
 // at a temp dir.
 var procCgroupFmt = "/proc/%d/cgroup"
 
+// procRelCgroup returns the cgroup v2 subtree of host pid, relative to
+// /sys/fs/cgroup, read from /proc/<pid>/cgroup. It reports false for a gone
+// process, an unreadable file and a file without a v2 line.
+func procRelCgroup(pid int) (string, bool) {
+	data, err := os.ReadFile(fmt.Sprintf(procCgroupFmt, pid))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rel, ok := strings.CutPrefix(line, "0::"); ok {
+			return strings.TrimSpace(rel), true
+		}
+	}
+	return "", false
+}
+
+// inCgroupSubtree reports whether the cgroup path rel is relRoot itself or
+// below it. The slash on the prefix keeps coi-1 from matching coi-11.
+func inCgroupSubtree(rel, relRoot string) bool {
+	return rel == relRoot || strings.HasPrefix(rel, relRoot+"/")
+}
+
+// relContainerRoot strips a trailing systemd scope or service leaf from a
+// cgroup path relative to /sys/fs/cgroup, so the subtree covers every
+// container process and not only those under the init slice. Exactly one leaf
+// goes. A leaf directly under the root is kept: an empty subtree would match
+// every process on the host.
+func relContainerRoot(rel string) string {
+	idx := strings.LastIndex(rel, "/")
+	if idx <= 0 {
+		return rel
+	}
+	if last := rel[idx+1:]; strings.HasSuffix(last, ".scope") || strings.HasSuffix(last, ".service") {
+		return rel[:idx]
+	}
+	return rel
+}
+
 // fromHost reports whether host process pid runs outside the container's
 // cgroup subtree relCgroup, as Incus does for coi's file pushes. A process
 // that is gone counts as in the container.
 func fromHost(pid int, relCgroup string) bool {
-	data, err := os.ReadFile(fmt.Sprintf(procCgroupFmt, pid))
-	if err != nil {
+	rel, ok := procRelCgroup(pid)
+	if !ok {
 		return false
 	}
-	return !processBelongsToContainerCgroup(string(data), relCgroup)
+	return !inCgroupSubtree(rel, relCgroup)
+}
+
+// relCgroupFor returns the container's cgroup subtree for init PID pid,
+// relative to /sys/fs/cgroup: the init PID's own cgroup, so it covers every
+// container process. The cgroup resolved for lastPID is kept while the init
+// PID does not change; a new PID (first pass, container restart) re-resolves
+// it. An unresolved cgroup counts every process as in the container. The
+// subtree comes from the init PID, not the container name: liblxc 7.0 starts
+// a container in lxc.payload.<name>-1 when a leftover empty
+// lxc.payload.<name> of an earlier run is still there, and the name would
+// resolve to the leftover and make every container process look like a host
+// one.
+func relCgroupFor(pid, lastPID int, resolved string) string {
+	if pid == lastPID && resolved != "" {
+		return resolved
+	}
+	rel, ok := procRelCgroup(pid)
+	if !ok {
+		return ""
+	}
+	return relContainerRoot(rel)
 }
 
 // stripSystemdScopeSuffix removes a single trailing systemd scope/service

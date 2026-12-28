@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,26 +363,5 @@ func TestProcReadCmdline_JoinsArgvWords(t *testing.T) {
 func TestProcReadCmdline_Unreadable(t *testing.T) {
 	if got := procReadCmdline(0); got != "" {
 		t.Errorf("procReadCmdline(0) = %q, want empty", got)
-	}
-}
-
-// TestRelCgroupFor checks the resolved container cgroup is kept while the
-// init PID does not change and re-resolved for a new PID or when the
-// previous resolution failed. The fake cgroup root and failing incus make
-// every resolution fail, so a re-resolution returns "".
-func TestRelCgroupFor(t *testing.T) {
-	old := cgroupRoot
-	cgroupRoot = t.TempDir()
-	t.Cleanup(func() { cgroupRoot = old })
-	fakeDfIncus(t, "exit 1")
-
-	if got := relCgroupFor(context.Background(), "c1", 10, 10, "/kept"); got != "/kept" {
-		t.Errorf("unchanged PID = %q, want the kept /kept", got)
-	}
-	if got := relCgroupFor(context.Background(), "c1", 11, 10, "/kept"); got != "" {
-		t.Errorf("new PID = %q, want a re-resolution", got)
-	}
-	if got := relCgroupFor(context.Background(), "c1", 10, 10, ""); got != "" {
-		t.Errorf("unresolved cgroup = %q, want a retry", got)
 	}
 }

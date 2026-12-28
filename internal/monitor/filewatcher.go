@@ -190,7 +190,6 @@ func (w *FileWatcher) Run(ctx context.Context) {
 
 	// Initial mark pass.
 	if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-		st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.lastPID, st.relCgroup)
 		w.mark(ifd, pid, &st)
 	}
 
@@ -226,7 +225,6 @@ func (w *FileWatcher) Run(ctx context.Context) {
 
 		case <-backstop.C:
 			if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-				st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.lastPID, st.relCgroup)
 				w.mark(ifd, pid, &st)
 			}
 		}
@@ -244,7 +242,7 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 		return
 	}
 	defer unix.Close(ev.fd)
-	if ev.pid == selfPID || fromHost(ev.pid, st.relCgroup) {
+	if ev.pid == selfPID || hostOpener(ev.pid, st) {
 		return
 	}
 	// Suppress events during the post-boot grace period to avoid
@@ -260,6 +258,19 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 	if entry, ok := st.inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}]; ok {
 		w.handle(entry, ev)
 	}
+}
+
+// hostOpener reports whether pid is positively on the host: it runs outside
+// the cached container cgroup, and that cgroup still holds the init PID it
+// was resolved for. A gone opener, an unresolved cgroup and a cache a
+// container restart has left stale all count as not on the host, so their
+// events are kept; the next mark pass re-resolves the cgroup.
+func hostOpener(pid int, st *watchState) bool {
+	if !fromHost(pid, st.relCgroup) {
+		return false
+	}
+	initRel, ok := procRelCgroup(st.lastPID)
+	return ok && inCgroupSubtree(initRel, st.relCgroup)
 }
 
 // readEvents polls the fanotify fd and decodes events into evCh until ctx is
@@ -336,12 +347,14 @@ type watchState struct {
 }
 
 // mark re-marks the sensitive files of the container whose init PID is pid.
-// The inode map is replaced, not merged: that picks up new inodes from
-// copy-up and drops deleted or moved files, which a group without
-// FAN_REPORT_FID is not told about. A new PID (first pass, container restart)
-// starts the grace period: system daemons (PAM, sshd, cron) open /etc/shadow
-// and other sensitive files during boot.
+// It resolves st.relCgroup first: the event path needs it to tell a host
+// opener from a container one. The inode map is replaced, not merged: that
+// picks up new inodes from copy-up and drops deleted or moved files, which a
+// group without FAN_REPORT_FID is not told about. A new PID (first pass,
+// container restart) starts the grace period: system daemons (PAM, sshd,
+// cron) open /etc/shadow and other sensitive files during boot.
 func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
+	st.relCgroup = relCgroupFor(pid, st.lastPID, st.relCgroup)
 	st.inodes = w.markFiles(ifd, pid)
 	if pid != st.lastPID {
 		st.lastPID = pid

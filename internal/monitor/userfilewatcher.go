@@ -156,7 +156,6 @@ func (w *UserFileWatcher) Run(ctx context.Context) {
 
 	st := newUserWatchState()
 	if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-		st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.pid, st.relCgroup)
 		w.mark(ifd, pid, st)
 	}
 
@@ -183,7 +182,6 @@ func (w *UserFileWatcher) Run(ctx context.Context) {
 			w.handle(ifd, ev, st)
 		case <-backstop.C:
 			if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-				st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.pid, st.relCgroup)
 				w.mark(ifd, pid, st)
 			}
 		}
@@ -296,9 +294,11 @@ func (w *UserFileWatcher) newRegularFile(pid int, rel string) bool {
 
 // mark marks every existing directory on a watched path and every existing
 // watched file in the container whose init PID is pid, and replaces
-// st.dirs and st.files. A new PID (first pass, container restart) starts
-// the grace period.
+// st.dirs and st.files. It resolves st.relCgroup first: the event path needs
+// it to tell a host opener from a container one. A new PID (first pass,
+// container restart) starts the grace period.
 func (w *UserFileWatcher) mark(ifd, pid int, st *userWatchState) {
+	st.relCgroup = relCgroupFor(pid, st.pid, st.relCgroup)
 	if pid != st.pid {
 		st.pid = pid
 		st.graceUntil = time.Now().Add(30 * time.Second)
