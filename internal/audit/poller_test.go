@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/auditfile"
+	"github.com/coipond/coi/internal/monitor"
 )
 
 // pollerLines runs a poller over dir's log (base <dir>/c.jsonl) with a
@@ -131,6 +133,51 @@ func TestHostAuditPollerDayFiles(t *testing.T) {
 	}
 }
 
+// The same threat in two day files (a repeat across UTC midnight) shows its
+// newest record: the poller scans files in the order Files lists them, not
+// in map order, so the newest file's record is the one added last.
+func TestHostAuditPollerScansFilesInOrder(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "c.jsonl")
+	now := time.Now()
+	line := func(action string, ts time.Time) string {
+		ev := monitor.ThreatEvent{
+			ID: "id-" + action, Timestamp: ts, Level: monitor.ThreatLevelHigh,
+			Category: "credential_access", Title: "Sensitive file read", Action: action,
+			Evidence: monitor.Evidence{SensitiveFile: &monitor.SensitiveFileThreat{Path: "etc/shadow", Access: "read"}},
+		}
+		data, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+	yesterday := auditfile.DayPath(base, now.AddDate(0, 0, -1))
+	if err := os.WriteFile(yesterday, []byte(line("alerted", now.Add(-20*time.Hour))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	today := auditfile.DayPath(base, now)
+	if err := os.WriteFile(today, []byte(line("paused", now.Add(-time.Minute))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Map order is random per poll: repeat enough that a wrong order
+	// cannot hide.
+	for i := 0; i < 50; i++ {
+		h := monitor.NewThreatHistory()
+		p := NewHostAuditPoller(context.Background(), base, 24*time.Hour, monitor.ThreatRecordPrefix, h.AddRecord)
+		err := p.Poll()
+		p.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := h.Recent(time.Now())
+		if len(got) != 1 || got[0].Action != "paused" {
+			t.Fatalf("poll %d: history = %+v, want the newest record (paused)", i, got)
+		}
+	}
+}
+
 // A file nobody wrote within the window holds no record newer than the
 // window, so the poller never opens it.
 func TestHostAuditPollerSkipsFilesOlderThanWindow(t *testing.T) {
@@ -207,6 +254,41 @@ func TestHostAuditPollerSkipsOverlongLine(t *testing.T) {
 	}
 	if got := strings.Join(*lines, ","); got != "x:after" {
 		t.Fatalf("lines = %q, want only x:after", got)
+	}
+}
+
+// The cutoff search must not skip in-window records: with an aged head and
+// a threat record on every line of the window, the poller emits the whole
+// window. The head is sized so the cutoff falls inside the first threat
+// line: a search that starts at the found block, instead of one block
+// earlier, loses that line.
+func TestHostAuditPollerSearchKeepsEveryWindowRecord(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "c.jsonl")
+	now := time.Now()
+	agedTS := now.Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	freshTS := now.Add(-time.Minute).UTC().Format(time.RFC3339)
+	var sb strings.Builder
+	for i := 0; i < 2047; i++ { // 2047 x 64 B: the head ends 32 B short of block 2
+		fmt.Fprintf(&sb, `{"timestamp":"%s","x":"%020d"}`+"\n", agedTS, i)
+	}
+	const nThreats = 4000
+	for i := 0; i < nThreats; i++ { // 65 B each: block 2 lands inside the first
+		fmt.Fprintf(&sb, `{"id":"t%04d","x":"%08d","timestamp":"%s"}`+"\n", i, i, freshTS)
+	}
+	if err := os.WriteFile(base, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p, lines := pollerLines(t, dir, `{"id":"`)
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*lines) != nThreats {
+		t.Fatalf("emitted %d lines, want all %d window records", len(*lines), nThreats)
+	}
+	if !strings.HasPrefix((*lines)[0], `{"id":"t0000"`) || !strings.HasPrefix((*lines)[nThreats-1], `{"id":"t3999"`) {
+		t.Errorf("first = %q, last = %q, want t0000 through t3999", (*lines)[0], (*lines)[nThreats-1])
 	}
 }
 

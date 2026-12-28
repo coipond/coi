@@ -131,7 +131,14 @@ func (p *HostAuditPoller) Poll() error {
 		}
 		p.readers[path] = r
 	}
-	for path, r := range p.readers {
+	for _, path := range paths {
+		r, open := p.readers[path]
+		if !open {
+			continue
+		}
+		// Files are scanned in the order Files lists them (oldest day
+		// first), so when one threat is in two files its newest record
+		// is the one a deduplicating callback ends up holding.
 		if err := r.scan(cutoff, p.each); err != nil {
 			errs = append(errs, fmt.Errorf("read audit log %s: %w", path, err))
 			continue

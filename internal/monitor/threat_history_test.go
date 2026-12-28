@@ -41,7 +41,7 @@ func titles(events []ThreatEvent) []string {
 }
 
 func TestThreatHistoryRecentOrdersNewestFirst(t *testing.T) {
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	h := NewThreatHistory()
 	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "old-high", "paused", now.Add(-time.Hour))))
 	h.AddRecord(threatLine(t, testThreat(ThreatLevelInfo, "env", "new-info", "logged", now.Add(-time.Minute))))
@@ -56,7 +56,7 @@ func TestThreatHistoryRecentOrdersNewestFirst(t *testing.T) {
 // Snapshot lines, policy records, agent events and malformed lines are not
 // threats and never enter the history.
 func TestThreatHistoryAddRecordSkipsOtherLines(t *testing.T) {
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	h := NewThreatHistory()
 	lines := []string{
 		`{"timestamp":"2026-12-28T12:00:00Z","container":"c1","threats":[]}`,
@@ -78,7 +78,7 @@ func TestThreatHistoryAddRecordSkipsOtherLines(t *testing.T) {
 // so the row keeps the action and time of the alert that acted. Any other
 // repeat replaces it.
 func TestThreatHistoryRepeatKeepsActedRecord(t *testing.T) {
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	early := now.Add(-2 * time.Hour)
 	same := func(action string, ts time.Time) []byte {
 		return threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "Sensitive file read", action, ts))
@@ -104,20 +104,51 @@ func TestThreatHistoryRepeatKeepsActedRecord(t *testing.T) {
 	}
 }
 
-// A deduplicated repeat of a threat nothing holds yet is still a threat.
-func TestThreatHistoryDeduplicatedRepeatOfNothingHeldIsAdded(t *testing.T) {
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+// A repeat of a threat nothing holds is not a row: the repeat carries no
+// action of its own, only the alert that acted does.
+func TestThreatHistoryDeduplicatedRepeatOfNothingHeldIsSkipped(t *testing.T) {
+	now := time.Now()
 	h := NewThreatHistory()
 	h.AddRecord(threatLine(t, testThreat(ThreatLevelWarning, "network", "Rejected burst", "deduplicated", now)))
-	if got := h.Recent(now); len(got) != 1 {
-		t.Errorf("history = %v, want the deduplicated threat", titles(got))
+	if got := h.Recent(now); len(got) != 0 {
+		t.Errorf("history = %v, want nothing", titles(got))
+	}
+}
+
+// With more distinct threats than the cap, the repeats the responder writes
+// for every threat it still sees do not displace the acted records: the
+// rows keep the real actions, not "deduplicated".
+func TestThreatHistoryRepeatsDoNotDisplaceActedRecords(t *testing.T) {
+	now := time.Now()
+	h := NewThreatHistory()
+	n := threatHistoryMax + 2
+	for i := 0; i < n; i++ {
+		h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "filesystem",
+			fmt.Sprintf("scan-%d", i), "alerted",
+			now.Add(-time.Duration(n-i)*time.Minute))))
+	}
+	for round := 0; round < 3; round++ {
+		for i := 0; i < n; i++ {
+			h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "filesystem",
+				fmt.Sprintf("scan-%d", i), "deduplicated", now)))
+		}
+	}
+
+	got := h.Recent(now)
+	if len(got) != threatHistoryMax {
+		t.Fatalf("history holds %d, want %d", len(got), threatHistoryMax)
+	}
+	for _, e := range got {
+		if e.Action != "alerted" {
+			t.Errorf("row %q shows action %q, want the acted alert", e.Title, e.Action)
+		}
 	}
 }
 
 // Past the cap the lowest level goes first, oldest within it, so a burst of
 // INFOs cannot push out an old HIGH.
 func TestThreatHistoryEvictionDropsLowestOldestFirst(t *testing.T) {
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	now := time.Now()
 	h := NewThreatHistory()
 	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "high-old", "logged", now.Add(-10*time.Hour))))
 	for i := 0; i < threatHistoryMax-1; i++ {
@@ -142,11 +173,54 @@ func TestThreatHistoryEvictionDropsLowestOldestFirst(t *testing.T) {
 	}
 }
 
+// Eviction is by level before age: a CRITICAL outlives the HIGHs and a
+// WARNING outlives the INFOs, even when it is the oldest held.
+func TestThreatHistoryEvictionOrdersLevels(t *testing.T) {
+	now := time.Now()
+	h := NewThreatHistory()
+	// The oldest held is the CRITICAL, then a WARNING, then INFOs.
+	h.AddRecord(threatLine(t, testThreat(ThreatLevelCritical, "persistence", "critical-old", "paused", now.Add(-12*time.Hour))))
+	h.AddRecord(threatLine(t, testThreat(ThreatLevelWarning, "network", "warning-old", "logged", now.Add(-11*time.Hour))))
+	for i := 0; i < threatHistoryMax-1; i++ {
+		h.AddRecord(threatLine(t, testThreat(ThreatLevelInfo, "env", fmt.Sprintf("info-%d", i), "logged", now.Add(-time.Duration(threatHistoryMax-i)*time.Minute))))
+	}
+	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "high-new", "paused", now)))
+
+	got := h.Recent(now)
+	names := fmt.Sprint(titles(got))
+	if !strings.Contains(names, "critical-old") {
+		t.Errorf("the CRITICAL was evicted: %v", titles(got))
+	}
+	if !strings.Contains(names, "warning-old") {
+		t.Errorf("the WARNING was evicted: %v", titles(got))
+	}
+	if strings.Contains(names, "info-0") {
+		t.Errorf("the oldest INFO survived eviction: %v", titles(got))
+	}
+
+	// The same between the two top levels: the oldest HIGH goes before
+	// the oldest CRITICAL.
+	h2 := NewThreatHistory()
+	h2.AddRecord(threatLine(t, testThreat(ThreatLevelCritical, "persistence", "critical-old", "paused", now.Add(-12*time.Hour))))
+	for i := 0; i < threatHistoryMax-1; i++ {
+		h2.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", fmt.Sprintf("high-%d", i), "paused", now.Add(-time.Duration(threatHistoryMax-i)*time.Minute))))
+	}
+	h2.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "high-new", "paused", now)))
+
+	names = fmt.Sprint(titles(h2.Recent(now)))
+	if !strings.Contains(names, "critical-old") {
+		t.Errorf("the CRITICAL was evicted before the HIGHs: %v", names)
+	}
+	if strings.Contains(names, "high-0") {
+		t.Errorf("the oldest HIGH survived eviction: %v", names)
+	}
+}
+
 // A threat older than the window is not shown, also when it ages out while
 // a --watch runs: the same history returns it before the cutoff and not
 // after.
 func TestThreatHistoryRecentAgesOut(t *testing.T) {
-	ts := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ts := time.Now()
 	h := NewThreatHistory()
 	h.AddRecord(threatLine(t, testThreat(ThreatLevelWarning, "network", "aging", "logged", ts)))
 
@@ -155,6 +229,37 @@ func TestThreatHistoryRecentAgesOut(t *testing.T) {
 	}
 	if got := h.Recent(ts.Add(ThreatHistoryWindow + time.Second)); len(got) != 0 {
 		t.Errorf("past the window: %v, want nothing", titles(got))
+	}
+}
+
+// Aged threats are dropped when a record is added: they do not hold their
+// slots against fresh threats, and a repeat of an aged threat does not come
+// back holding only the repeat's action.
+func TestThreatHistoryAgedThreatsFreeTheirSlots(t *testing.T) {
+	t0 := time.Now()
+	h := NewThreatHistory()
+	for i := 0; i < threatHistoryMax; i++ {
+		h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access",
+			fmt.Sprintf("aged-%d", i), "paused", t0)))
+	}
+	// The watch runs on: the held threats are now older than the window.
+	h.now = func() time.Time { return t0.Add(ThreatHistoryWindow + time.Hour) }
+	later := t0.Add(ThreatHistoryWindow + time.Hour)
+
+	// A repeat of one aged threat: its acted record left with it, so the
+	// repeat holds nothing.
+	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "aged-0", "logged (already paused)", later)))
+	if got := h.Recent(later); len(got) != 0 {
+		t.Fatalf("history = %v, want the aged records dropped and the repeat not held alone", titles(got))
+	}
+
+	// With the aged records gone, the fresh threats fit under the cap.
+	for i := 0; i < 3; i++ {
+		h.AddRecord(threatLine(t, testThreat(ThreatLevelWarning, "network",
+			fmt.Sprintf("fresh-%d", i), "logged", later)))
+	}
+	if got := h.Recent(later); len(got) != 3 {
+		t.Errorf("history = %v, want the three fresh threats", titles(got))
 	}
 }
 

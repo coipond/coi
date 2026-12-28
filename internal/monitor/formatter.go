@@ -236,9 +236,8 @@ func writeProcesses(sb *strings.Builder, snapshot MonitorSnapshot) {
 					flags = "⚠ ENV SCAN"
 				}
 
-				// The command line is container-controlled: print it on
-				// one line, shortened, so a process cannot write escape
-				// sequences into the terminal coi monitor runs in.
+				// The command line comes from the container: print it on
+				// one line, shortened.
 				cmd := oneLine(proc.Command)
 				if len(cmd) > 40 {
 					cmd = cmd[:37] + "..."

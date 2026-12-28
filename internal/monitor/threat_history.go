@@ -31,19 +31,22 @@ const (
 // audit log. It is not safe for concurrent use: one reader polls it.
 type ThreatHistory struct {
 	byKey map[string]ThreatEvent // held threats, keyed by dedupeKey
+	now   func() time.Time       // the clock AddRecord ages against; tests replace it
 }
 
 // NewThreatHistory returns an empty history.
 func NewThreatHistory() *ThreatHistory {
-	return &ThreatHistory{byKey: make(map[string]ThreatEvent)}
+	return &ThreatHistory{byKey: make(map[string]ThreatEvent), now: time.Now}
 }
 
 // AddRecord parses one audit-log line and holds it when it is a threat
 // record. Anything else — a snapshot, a policy decision, an agent event, a
-// half-written or malformed line — is skipped. A repeat of a held threat
-// whose action only re-alerts or re-pauses keeps the held record, so the row
-// keeps the action and the time of the alert that acted; any other repeat
-// replaces it.
+// half-written or malformed line — is skipped. A repeat whose action only
+// re-alerts or re-pauses never enters: the held record keeps the row, with
+// the action and the time of the alert that acted, and a repeat of a threat
+// not held adds nothing, because the repeat alone would show an action that
+// never acted. Records older than the window are dropped on every add, so
+// they neither hold a slot nor answer a repeat.
 func (h *ThreatHistory) AddRecord(line []byte) {
 	if !strings.HasPrefix(string(line), ThreatRecordPrefix) {
 		return
@@ -55,15 +58,25 @@ func (h *ThreatHistory) AddRecord(line []byte) {
 	if threat.Evidence.Policy != nil {
 		return
 	}
-	key := threat.dedupeKey()
-	if _, held := h.byKey[key]; held {
-		if threat.Action == "deduplicated" || threat.Action == "logged (already paused)" {
-			return
-		}
+	h.purgeAged(h.now())
+	if threat.Action == "deduplicated" || threat.Action == "logged (already paused)" {
+		return
 	}
-	h.byKey[key] = threat
+	h.byKey[threat.dedupeKey()] = threat
 	if len(h.byKey) > threatHistoryMax {
 		h.evict()
+	}
+}
+
+// purgeAged drops held threats whose timestamp is older than the window
+// before now: Recent hides them anyway, and holding them would keep their
+// slots against fresh threats and answer repeats of a threat whose acted
+// record has left the window.
+func (h *ThreatHistory) purgeAged(now time.Time) {
+	for key, t := range h.byKey {
+		if now.Sub(t.Timestamp) > ThreatHistoryWindow {
+			delete(h.byKey, key)
+		}
 	}
 }
 
@@ -97,10 +110,12 @@ func (h *ThreatHistory) evict() {
 }
 
 // evictBefore reports whether a is evicted before b: lower level first, then
-// the older one.
+// the older one. Levels are compared by rank, not name, so two levels of the
+// same rank fall to the timestamp instead of a map-order tie.
 func evictBefore(a, b ThreatEvent) bool {
-	if a.Level != b.Level {
-		return levelRank(a.Level) < levelRank(b.Level)
+	ra, rb := levelRank(a.Level), levelRank(b.Level)
+	if ra != rb {
+		return ra < rb
 	}
 	return a.Timestamp.Before(b.Timestamp)
 }

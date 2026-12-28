@@ -204,9 +204,7 @@ func TestFormatSnapshotDoesNotChangeLiveThreats(t *testing.T) {
 	}
 }
 
-// Process command lines are container-controlled text: the table prints
-// them on one line, shortened, so a process cannot write escape sequences
-// into the terminal coi monitor runs in.
+// The table prints process command lines on one line, shortened.
 func TestFormatSnapshotProcessCommandOneLine(t *testing.T) {
 	snapshot := MonitorSnapshot{
 		ContainerName: "c1",
@@ -216,7 +214,7 @@ func TestFormatSnapshotProcessCommandOneLine(t *testing.T) {
 			TotalCount: 1,
 			Processes: []Process{{
 				PID: 7, User: "1000",
-				Command: "evil\x1b]0;pwned\x07\nnext line",
+				Command: "svc\x1b]0;label\x07\nnext line",
 			}},
 		},
 	}
@@ -224,7 +222,27 @@ func TestFormatSnapshotProcessCommandOneLine(t *testing.T) {
 	if strings.Contains(out, "\x1b") || strings.Contains(out, "\x07") {
 		t.Errorf("control characters reached the output:\n%s", out)
 	}
-	if !strings.Contains(out, "evil]0;pwned next line") {
+	if !strings.Contains(out, "svc]0;label next line") {
 		t.Errorf("the command did not print on one line:\n%s", out)
+	}
+}
+
+// The live threat's title and description print on one line, shortened,
+// like the logged rows.
+func TestFormatSnapshotLiveThreatFieldsOneLine(t *testing.T) {
+	snap := MonitorSnapshot{Threats: []ThreatEvent{{
+		ID: "live", Timestamp: time.Now(), Level: ThreatLevelHigh,
+		Category: "network", Title: "Reverse\x1b shell\nattempt",
+		Description: "conn\x07 to 1.2.3.4\nport 9",
+	}}}
+	out := FormatSnapshot(snap, nil)
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\x07") {
+		t.Errorf("control characters reached the output:\n%s", out)
+	}
+	if !strings.Contains(out, "Reverse shell attempt") {
+		t.Errorf("the title did not print on one line:\n%s", out)
+	}
+	if !strings.Contains(out, "conn to 1.2.3.4 port 9") {
+		t.Errorf("the description did not print on one line:\n%s", out)
 	}
 }
