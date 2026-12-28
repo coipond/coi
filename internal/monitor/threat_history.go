@@ -17,13 +17,15 @@ const (
 	// threatHistoryMax is how many logged threats coi monitor holds at once,
 	// so a long --watch session does not grow with the log.
 	threatHistoryMax = 10
-)
 
-// threatRecordPrefix is what a threat record line written by AuditLog starts
-// with: ThreatEvent marshals its ID first. Snapshot lines (which start with
-// the snapshot's "timestamp") and agent event lines (which start with "ts")
-// never match it, so they are skipped without being unmarshalled.
-const threatRecordPrefix = `{"id":"`
+	// ThreatRecordPrefix is what a threat record line written by AuditLog
+	// starts with: ThreatEvent marshals its ID first. Snapshot lines (which
+	// start with the snapshot's "timestamp") and agent event lines (which
+	// start with "ts") never match it, so a reader can skip them without
+	// unmarshalling. The CLI passes it to the audit poller as the line
+	// prefix to keep.
+	ThreatRecordPrefix = `{"id":"`
+)
 
 // ThreatHistory holds the recent threat records read from a container's
 // audit log. It is not safe for concurrent use: one reader polls it.
@@ -43,7 +45,7 @@ func NewThreatHistory() *ThreatHistory {
 // keeps the action and the time of the alert that acted; any other repeat
 // replaces it.
 func (h *ThreatHistory) AddRecord(line []byte) {
-	if !strings.HasPrefix(string(line), threatRecordPrefix) {
+	if !strings.HasPrefix(string(line), ThreatRecordPrefix) {
 		return
 	}
 	var threat ThreatEvent

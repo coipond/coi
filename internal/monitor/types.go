@@ -38,7 +38,6 @@ type ThreatEvent struct {
 func (t ThreatEvent) dedupeKey() string {
 	key := string(t.Level) + ":" + t.Category + ":" + t.Title
 	if s := t.Evidence.String(); s != "" {
-		// Include evidence summary in key for more precise deduplication
 		key += ":" + s
 	}
 	return key

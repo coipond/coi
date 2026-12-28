@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +13,12 @@ import (
 )
 
 // pollerLines runs a poller over dir's log (base <dir>/c.jsonl) with a
-// 24-hour window and collects every line it hands to the callback.
-func pollerLines(t *testing.T, dir string) (*HostAuditPoller, *[]string) {
+// 24-hour window and the given line prefix, and collects every line it
+// hands to the callback.
+func pollerLines(t *testing.T, dir, prefix string) (*HostAuditPoller, *[]string) {
 	t.Helper()
 	var lines []string
-	p := NewHostAuditPoller(context.Background(), filepath.Join(dir, "c.jsonl"), 24*time.Hour, func(l []byte) {
+	p := NewHostAuditPoller(context.Background(), filepath.Join(dir, "c.jsonl"), 24*time.Hour, prefix, func(l []byte) {
 		lines = append(lines, string(l))
 	})
 	t.Cleanup(p.Close)
@@ -25,10 +27,10 @@ func pollerLines(t *testing.T, dir string) (*HostAuditPoller, *[]string) {
 
 // A missing log is not an error and yields no lines; lines written after the
 // first poll arrive on the next one, a partial line only once completed, and
-// a second poll adds nothing new.
+// a second poll adds nothing new. Lines without the prefix are skipped.
 func TestHostAuditPollerReadsNewLinesIncrementally(t *testing.T) {
 	dir := t.TempDir()
-	p, lines := pollerLines(t, dir)
+	p, lines := pollerLines(t, dir, "x")
 
 	if err := p.Poll(); err != nil {
 		t.Fatalf("poll of a missing log: %v", err)
@@ -38,14 +40,14 @@ func TestHostAuditPollerReadsNewLinesIncrementally(t *testing.T) {
 	}
 
 	base := filepath.Join(dir, "c.jsonl")
-	if err := os.WriteFile(base, []byte("a\nb\n"), 0o644); err != nil {
+	if err := os.WriteFile(base, []byte("x:a\nskip\nx:b\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*lines, ","); got != "a,b" {
-		t.Fatalf("after first write: %q, want a,b", got)
+	if got := strings.Join(*lines, ","); got != "x:a,x:b" {
+		t.Fatalf("after first write: %q, want x:a,x:b", got)
 	}
 
 	f, err := os.OpenFile(base, os.O_APPEND|os.O_WRONLY, 0o644)
@@ -53,17 +55,17 @@ func TestHostAuditPollerReadsNewLinesIncrementally(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := f.WriteString("partial"); err != nil {
+	if _, err := f.WriteString("x:partial"); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*lines, ","); got != "a,b" {
+	if got := strings.Join(*lines, ","); got != "x:a,x:b" {
 		t.Fatalf("partial line was emitted: %q", got)
 	}
 
-	if _, err := f.WriteString("done\nnew\n"); err != nil {
+	if _, err := f.WriteString("done\nx:new\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
@@ -72,8 +74,8 @@ func TestHostAuditPollerReadsNewLinesIncrementally(t *testing.T) {
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*lines, ","); got != "a,b,partialdone,new" {
-		t.Fatalf("lines = %q, want a,b,partialdone,new", got)
+	if got := strings.Join(*lines, ","); got != "x:a,x:b,x:partialdone,x:new" {
+		t.Fatalf("lines = %q, want x:a,x:b,x:partialdone,x:new", got)
 	}
 }
 
@@ -83,10 +85,10 @@ func TestHostAuditPollerReadsNewLinesIncrementally(t *testing.T) {
 func TestHostAuditPollerDayFiles(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "c.jsonl")
-	p, lines := pollerLines(t, dir)
+	p, lines := pollerLines(t, dir, "x")
 
 	day := auditfile.DayPath(base, time.Now())
-	if err := os.WriteFile(day, []byte("d1\n"), 0o644); err != nil {
+	if err := os.WriteFile(day, []byte("x:d1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
@@ -96,14 +98,14 @@ func TestHostAuditPollerDayFiles(t *testing.T) {
 	// A new UTC day during a watch: the next poll lists the files again
 	// and opens the new one.
 	tomorrow := auditfile.DayPath(base, time.Now().AddDate(0, 0, 1))
-	if err := os.WriteFile(tomorrow, []byte("d2\n"), 0o644); err != nil {
+	if err := os.WriteFile(tomorrow, []byte("x:d2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*lines, ","); got != "d1,d2" {
-		t.Fatalf("lines = %q, want d1,d2", got)
+	if got := strings.Join(*lines, ","); got != "x:d1,x:d2" {
+		t.Fatalf("lines = %q, want x:d1,x:d2", got)
 	}
 
 	if err := os.Remove(tomorrow); err != nil {
@@ -112,20 +114,20 @@ func TestHostAuditPollerDayFiles(t *testing.T) {
 	if err := p.Poll(); err != nil {
 		t.Fatalf("poll after a delete: %v", err)
 	}
-	if got := strings.Join(*lines, ","); got != "d1,d2" {
-		t.Fatalf("lines = %q after the delete, want d1,d2", got)
+	if got := strings.Join(*lines, ","); got != "x:d1,x:d2" {
+		t.Fatalf("lines = %q after the delete, want x:d1,x:d2", got)
 	}
 
 	// A file that appears again at a dropped path is read from its start:
 	// the poller must not sit on the gone file's handle.
-	if err := os.WriteFile(tomorrow, []byte("d3\n"), 0o644); err != nil {
+	if err := os.WriteFile(tomorrow, []byte("x:d3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*lines, ","); got != "d1,d2,d3" {
-		t.Fatalf("lines = %q after the recreate, want d1,d2,d3", got)
+	if got := strings.Join(*lines, ","); got != "x:d1,x:d2,x:d3" {
+		t.Fatalf("lines = %q after the recreate, want x:d1,x:d2,x:d3", got)
 	}
 }
 
@@ -134,7 +136,7 @@ func TestHostAuditPollerDayFiles(t *testing.T) {
 func TestHostAuditPollerSkipsFilesOlderThanWindow(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "c.jsonl")
-	if err := os.WriteFile(base, []byte("old\n"), 0o644); err != nil {
+	if err := os.WriteFile(base, []byte("x:old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-25 * time.Hour)
@@ -142,7 +144,7 @@ func TestHostAuditPollerSkipsFilesOlderThanWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p, lines := pollerLines(t, dir)
+	p, lines := pollerLines(t, dir, "x")
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
@@ -151,14 +153,71 @@ func TestHostAuditPollerSkipsFilesOlderThanWindow(t *testing.T) {
 	}
 }
 
+// The window is per record, not per file: a file whose head is older than
+// the window is opened at the cutoff, and records before it are not emitted
+// even when the file's mtime is fresh. A legacy prune's rewrite is exactly
+// that case: it renames an aged file into place with a fresh mtime.
+func TestHostAuditPollerStartsAtTheWindow(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "c.jsonl")
+	now := time.Now()
+	aged := now.Add(-10 * 24 * time.Hour)
+	var sb strings.Builder
+	// ~300 KB of aged threat lines, then one from now: the file is far
+	// larger than a probe block, so the binary search does the seeking.
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&sb, `{"id":"a%d","timestamp":"%s"}`+"\n",
+			i, aged.Add(time.Duration(i)*time.Second).Format(time.RFC3339))
+	}
+	fresh := fmt.Sprintf(`{"id":"new","timestamp":"%s"}`+"\n", now.Format(time.RFC3339))
+	sb.WriteString(fresh)
+	if err := os.WriteFile(base, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p, lines := pollerLines(t, dir, `{"id":"`)
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(*lines, ","); got != strings.TrimSpace(fresh) {
+		t.Fatalf("lines = %q, want only the record within the window", got)
+	}
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*lines) != 1 {
+		t.Fatalf("the second poll re-emitted: %v", *lines)
+	}
+}
+
+// A line longer than the scan buffer is never a threat record: it is
+// consumed whole without a prefix verdict and the scan continues with the
+// next line.
+func TestHostAuditPollerSkipsOverlongLine(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "c.jsonl")
+	long := "x" + strings.Repeat("p", 300<<10)
+	if err := os.WriteFile(base, []byte(long+"\nx:after\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p, lines := pollerLines(t, dir, "x")
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(*lines, ","); got != "x:after" {
+		t.Fatalf("lines = %q, want only x:after", got)
+	}
+}
+
 // A legacy prune replaces the log with a rename. The poller must resume
-// after the last line it read: nothing twice, nothing lost.
+// after the last record it emitted: nothing twice, nothing lost.
 func TestHostAuditPollerResumesAfterPrune(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "c.jsonl")
-	p, lines := pollerLines(t, dir)
+	p, lines := pollerLines(t, dir, "x")
 
-	if err := os.WriteFile(base, []byte("a\nb\n"), 0o644); err != nil {
+	if err := os.WriteFile(base, []byte("x:a\nx:b\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Poll(); err != nil {
@@ -168,7 +227,7 @@ func TestHostAuditPollerResumesAfterPrune(t *testing.T) {
 	// The prune's rewrite: the same content plus what was appended during
 	// the copy, renamed into place.
 	tmp := base + ".prune"
-	if err := os.WriteFile(tmp, []byte("a\nb\nc\n"), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte("x:a\nx:b\nx:c\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(tmp, base); err != nil {
@@ -180,8 +239,55 @@ func TestHostAuditPollerResumesAfterPrune(t *testing.T) {
 	if err := p.Poll(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*lines, ","); got != "a,b,c" {
-		t.Fatalf("lines = %q, want a,b,c (no duplicates after the prune)", got)
+	if got := strings.Join(*lines, ","); got != "x:a,x:b,x:c" {
+		t.Fatalf("lines = %q, want x:a,x:b,x:c (no duplicates after the prune)", got)
+	}
+}
+
+// When the rewrite drops the resume line itself (the poller lagged and the
+// prune aged the last record out), the reader stops dropping at the end of
+// the file: what is appended from then on is emitted.
+func TestHostAuditPollerResumeLineGoneForGood(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "c.jsonl")
+	p, lines := pollerLines(t, dir, "x")
+
+	if err := os.WriteFile(base, []byte("x:a\nx:b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := base + ".prune"
+	if err := os.WriteFile(tmp, []byte("x:gone\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, base); err != nil {
+		t.Fatal(err)
+	}
+	// One poll reopens, the next runs the resume scan: x:gone is dropped
+	// (it precedes the lost resume line) and the scan ends at EOF.
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.OpenFile(base, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("x:new\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(*lines, ","); got != "x:a,x:b,x:new" {
+		t.Fatalf("lines = %q, want x:a,x:b,x:new", got)
 	}
 }
 
@@ -196,11 +302,11 @@ func TestHostAuditPollerUnreadableFileStillJoinsOthers(t *testing.T) {
 	if err := os.Mkdir(bad, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(base, []byte("good\n"), 0o644); err != nil {
+	if err := os.WriteFile(base, []byte("x:good\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	p, lines := pollerLines(t, dir)
+	p, lines := pollerLines(t, dir, "x")
 	err := p.Poll()
 	if err == nil {
 		t.Fatal("poll of an unreadable file returned no error")
@@ -208,7 +314,7 @@ func TestHostAuditPollerUnreadableFileStillJoinsOthers(t *testing.T) {
 	if !strings.Contains(err.Error(), bad) {
 		t.Errorf("error %v does not name %s", err, bad)
 	}
-	if got := strings.Join(*lines, ","); got != "good" {
+	if got := strings.Join(*lines, ","); got != "x:good" {
 		t.Errorf("lines = %q, want the good file read anyway", got)
 	}
 }

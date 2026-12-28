@@ -325,7 +325,7 @@ func newLoggedThreatReader(ctx context.Context, containerName string) *loggedThr
 		r.baseErr = err
 		return r
 	}
-	r.poller = audit.NewHostAuditPoller(ctx, base, monitor.ThreatHistoryWindow, r.history.AddRecord)
+	r.poller = audit.NewHostAuditPoller(ctx, base, monitor.ThreatHistoryWindow, monitor.ThreatRecordPrefix, r.history.AddRecord)
 	return r
 }
 
