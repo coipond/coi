@@ -169,6 +169,9 @@ type ContainerInfo struct {
 	// last stopped or froze the container; "" when it did not.
 	StateReason   string
 	StateReasonAt string
+	// SecretsRehiddenAt is when coi last hid a replaced secret_paths file
+	// again (UTC, RFC 3339).
+	SecretsRehiddenAt string
 	// DiskUsage is the root disk usage in bytes (state.disk.root.usage); nil
 	// when the storage pool does not report it.
 	DiskUsage *int64
@@ -238,6 +241,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)
 		stateReason, _ := config[container.StateReasonConfigKey].(string)
 		stateReasonAt, _ := config[container.StateReasonAtConfigKey].(string)
+		secretsRehiddenAt, _ := config[container.SecretsRehiddenAtConfigKey].(string)
 
 		// Parse created_at time
 		createdTime := ""
@@ -281,7 +285,10 @@ func listActiveContainers() ([]ContainerInfo, error) {
 
 			StateReason:   stateReason,
 			StateReasonAt: stateReasonAt,
-			DiskUsage:     extractRootDiskUsage(c),
+
+			SecretsRehiddenAt: secretsRehiddenAt,
+
+			DiskUsage: extractRootDiskUsage(c),
 		})
 	}
 
@@ -610,19 +617,20 @@ func outputJSON(containers []ContainerInfo, sessions []SessionInfo,
 	enrichedContainers := make([]map[string]interface{}, 0, len(containers))
 	for _, c := range containers {
 		item := map[string]interface{}{
-			"name":             c.Name,
-			"status":           c.Status,
-			"created_at":       c.CreatedAt,
-			"image":            c.Image,
-			"image_outdated":   c.ImageOutdated,
-			"persistent":       persistent[c.Name],
-			"delete_protected": c.Protected,
-			"ipv4":             c.IPv4,
-			"pool":             c.Pool,
-			"alias":            c.Alias,
-			"published_ports":  append([]string{}, c.Ports...), // non-nil: stable JSON shape ([] not null)
-			"state_reason":     c.StateReason,
-			"state_reason_at":  c.StateReasonAt,
+			"name":                c.Name,
+			"status":              c.Status,
+			"created_at":          c.CreatedAt,
+			"image":               c.Image,
+			"image_outdated":      c.ImageOutdated,
+			"persistent":          persistent[c.Name],
+			"delete_protected":    c.Protected,
+			"ipv4":                c.IPv4,
+			"pool":                c.Pool,
+			"alias":               c.Alias,
+			"published_ports":     append([]string{}, c.Ports...), // non-nil: stable JSON shape ([] not null)
+			"state_reason":        c.StateReason,
+			"state_reason_at":     c.StateReasonAt,
+			"secrets_rehidden_at": c.SecretsRehiddenAt,
 		}
 		if ws, ok := workspaces[c.Name]; ok {
 			item["workspace"] = ws
@@ -713,6 +721,9 @@ func outputText(containers []ContainerInfo, sessions []SessionInfo,
 			}
 			if c.StateReason != "" {
 				fmt.Printf("    Reason: %s (%s)\n", c.StateReason, c.StateReasonAt)
+			}
+			if c.SecretsRehiddenAt != "" {
+				fmt.Printf("    Secrets: a replaced secret_paths file was hidden again (%s); it may have been readable for a moment\n", c.SecretsRehiddenAt)
 			}
 		}
 	}

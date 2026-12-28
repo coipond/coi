@@ -40,6 +40,7 @@ const (
 	PointUntrustedConfig Point = "untrusted_config"
 	PointProtectedPath   Point = "protected_path"
 	PointNetworkPolicy   Point = "network_policy"
+	PointSecretMask      Point = "secret_mask"
 )
 
 // Level and Category of every policy record: a decision is no threat. Level

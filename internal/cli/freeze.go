@@ -115,6 +115,7 @@ func freezeContainer(cmd *cobra.Command, name string) error {
 	if !isCoiContainerName(name) {
 		return fmt.Errorf("%s is not a Coi container (its name does not start with %q)", name, session.GetContainerPrefix())
 	}
+	defer container.LockFreeze(cmd.Context(), name)()
 	status, listed, err := container.ListedStatus(name)
 	if err != nil {
 		return fmt.Errorf("failed to check container %s: %w", name, err)

@@ -54,30 +54,16 @@ func expandSecretPaths(workspacePath string, secretPaths []string) (masks []secr
 		if validateRelPath(rel) != nil {
 			return
 		}
-		// Resolve all symlink components to the real target.
-		resolved, err := filepath.EvalSymlinks(filepath.Join(workspacePath, rel))
-		if err != nil {
-			addSkip(rel) // broken or missing — cannot mask
-			return
-		}
-		realRel, err := filepath.Rel(wsResolved, resolved)
-		if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) || validateRelPath(realRel) != nil {
-			// Resolves outside the workspace — not reachable in the container's
-			// /workspace (so no leak), but flag it so the caller can warn.
-			addSkip(rel)
-			return
-		}
-		realRel = filepath.Clean(realRel)
-		if seen[realRel] {
-			return
-		}
-		info, err := os.Stat(resolved)
+		m, err := resolveSecretPath(workspacePath, wsResolved, rel)
 		if err != nil {
 			addSkip(rel)
 			return
 		}
-		seen[realRel] = true
-		masks = append(masks, secretMask{relPath: realRel, isDir: info.IsDir()})
+		if seen[m.relPath] {
+			return
+		}
+		seen[m.relPath] = true
+		masks = append(masks, m)
 	}
 
 	for _, pat := range secretPaths {
@@ -100,6 +86,30 @@ func expandSecretPaths(workspacePath string, secretPaths []string) (masks []secr
 		}
 	}
 	return masks, skipped
+}
+
+// errSecretOutsideWorkspace is resolveSecretPath's error for a path that
+// resolves outside the workspace. It is not reachable in the container's
+// /workspace (so no leak).
+var errSecretOutsideWorkspace = errors.New("resolves outside the workspace")
+
+// resolveSecretPath resolves all symlink components of the workspace-relative
+// path rel to the real target to mask. wsResolved is workspacePath without
+// symlinks. A broken or missing path fails with the error of the lookup.
+func resolveSecretPath(workspacePath, wsResolved, rel string) (secretMask, error) {
+	resolved, err := filepath.EvalSymlinks(filepath.Join(workspacePath, rel))
+	if err != nil {
+		return secretMask{}, err
+	}
+	realRel, err := filepath.Rel(wsResolved, resolved)
+	if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) || validateRelPath(realRel) != nil {
+		return secretMask{}, errSecretOutsideWorkspace
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return secretMask{}, err
+	}
+	return secretMask{relPath: filepath.Clean(realRel), isDir: info.IsDir()}, nil
 }
 
 // maskDeviceName derives a UNIQUE, valid Incus device name for a masked path.
@@ -155,10 +165,12 @@ func ensureMaskSources() (emptyFile, emptyDir string, err error) {
 // secrets exposed — and the returned error lets the caller FAIL CLOSED rather
 // than launch with an exposed secret. Issue #494.
 //
-// Limitation: masking is a read-only bind-mount overlay; like all such overlays,
+// Limitations: masking is a read-only bind-mount overlay; like all such overlays,
 // an in-container process with CAP_SYS_ADMIN (e.g. via sudo) could unmount it and
 // read the real file underneath. It protects the agent's normal reads/writes, not
-// a deliberate root-level unmount.
+// a deliberate root-level unmount. The kernel also detaches the mount when the
+// host replaces the file; SecretMaskWatcher sets it again, and the new file is
+// readable until it has frozen the container.
 func SetupSecretMasks(mgr container.ContainerDevices, workspacePath, containerWorkspacePath string, secretPaths []string, useShift bool) (masked, skipped []string, err error) {
 	masks, skipped := expandSecretPaths(workspacePath, secretPaths)
 	if len(masks) == 0 {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +19,10 @@ var unfreezeCmd = &cobra.Command{
 
 When the security monitor detects a threat, it may pause (freeze) the container.
 Use this command to unfreeze the container after investigating the threat.
+
+A container is also frozen when a [security] secret_paths file was replaced on
+the host and could not be hidden again. This command then hides the file first,
+and leaves the container frozen if that fails.
 
 Examples:
   coi unfreeze coi-abc123-1    # Unfreeze a specific frozen container
@@ -42,7 +47,11 @@ func runUnfreeze(cmd *cobra.Command, args []string) error {
 	return unfreezeAllFrozen()
 }
 
+// unfreezeContainer resumes the frozen container name. One that was frozen
+// because a secret_paths file could not be hidden again stays frozen until
+// the file is hidden.
 func unfreezeContainer(name string) error {
+	defer container.LockFreeze(context.Background(), name)()
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
 	if err != nil {
@@ -51,6 +60,10 @@ func unfreezeContainer(name string) error {
 
 	if !container.StatusIsFrozen(status) {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
+	}
+
+	if err := rehideBeforeResume(name); err != nil {
+		return err
 	}
 
 	// Unfreeze the container
@@ -63,6 +76,23 @@ func unfreezeContainer(name string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
+	return nil
+}
+
+// rehideBeforeResume hides the secret_paths files of the frozen container
+// name, when it was frozen because that failed. On an error the container
+// must stay frozen.
+func rehideBeforeResume(name string) error {
+	reason, err := container.ConfigGetUncached(context.Background(), name, container.StateReasonConfigKey)
+	if err != nil {
+		return fmt.Errorf("failed to read why %s is frozen: %w", name, err)
+	}
+	if container.StateReason(reason) != container.StateReasonSecretPaths {
+		return nil
+	}
+	if err := session.RehideSecrets(name); err != nil {
+		return fmt.Errorf("container %s stays frozen, its secret_paths files could not be hidden: %w", name, err)
+	}
 	return nil
 }
 

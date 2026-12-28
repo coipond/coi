@@ -144,6 +144,7 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 
 	case ThreatLevelHigh:
 		if r.autoPauseOnHigh {
+			defer container.LockFreeze(ctx, r.containerName)()
 			// Frozen by an earlier pause or by the user (`coi freeze`): only
 			// log. Asked each time, so a pause after `coi unfreeze` still fires.
 			return r.pauseOnThreat(ctx, threat, r.containerFrozen(ctx))
@@ -154,12 +155,15 @@ func (r *Responder) Handle(ctx context.Context, threat ThreatEvent) error {
 
 	case ThreatLevelCritical:
 		if r.autoKillOnCritical {
+			release := container.LockFreeze(ctx, r.containerName)
+			defer release()
 			// A persistent container holds the user's work: pause it, so a
 			// false positive cannot delete it. Asked now, as `coi persist`
 			// can mark a running container.
 			if persistent, frozen := r.persistentState(ctx); persistent {
 				return r.pauseOnThreat(ctx, threat, frozen)
 			}
+			release()
 			threat.Action = "killed"
 			r.alert(threat)
 			if err := r.logThreat(threat); err != nil {
@@ -230,19 +234,14 @@ func (r *Responder) pauseOnThreat(ctx context.Context, threat ThreatEvent, alrea
 
 // pauseContainer pauses the container and records threat as the reason.
 func (r *Responder) pauseContainer(ctx context.Context, threat ThreatEvent) error {
-	// Use IncusOutputWithStderr to capture error messages from Incus
-	// (like "already frozen" which goes to stderr)
-	output, err := container.IncusOutputWithStderrContext(ctx, "pause", r.containerName)
+	already, err := container.Freeze(ctx, r.containerName)
 	if err != nil {
-		// Frozen since containerFrozen looked: whoever froze it set the
-		// reason. Incus returns "The container is already frozen"; the
-		// message may be in err.Error() or in the combined output.
-		errStr := err.Error() + " " + output
-		if strings.Contains(errStr, "already frozen") ||
-			strings.Contains(errStr, "already paused") {
-			return nil
-		}
 		return fmt.Errorf("failed to pause container: %w", err)
+	}
+	if already {
+		// Frozen since containerFrozen looked: whoever froze it set the
+		// reason.
+		return nil
 	}
 
 	// The pause already holds; a failed write must not undo or fail it.

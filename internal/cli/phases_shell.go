@@ -502,7 +502,8 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 			if s.setupOpts.LimitsConfig != nil {
 				runtime = s.setupOpts.LimitsConfig.Runtime
 			}
-			if needsSupervisor(a.cfg, runtime) {
+			masks := a.secretMaskState(s.result.ContainerName, s.result.SecurityAppliedAt)
+			if needsSupervisor(a.cfg, runtime, masks) {
 				already, err := startSessionSupervisor(supervisorState{
 					ContainerName: s.result.ContainerName,
 					WorkspacePath: s.absWorkspace,
@@ -511,9 +512,10 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 					Monitoring:    a.cfg.Monitoring,
 					Detection:     a.cfg.Detection,
 					Runtime:       runtime,
+					SecretMasks:   masks,
 				}, s.result.Logger)
 				if err == nil {
-					fmt.Fprintln(os.Stderr, supervisorNotice(config.BoolVal(a.cfg.Monitoring.Enabled), runtime.MaxDuration, already, s.result.Logger.ErrPath()))
+					fmt.Fprintln(os.Stderr, supervisorNotice(config.BoolVal(a.cfg.Monitoring.Enabled), runtime.MaxDuration, masks != nil, already, s.result.Logger.ErrPath()))
 					// The supervisor enforces max_duration from here on.
 					if s.result.TimeoutMonitor != nil {
 						s.result.TimeoutMonitor.Stop()
@@ -521,10 +523,21 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 					}
 					return nil, nil
 				}
-				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
+				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring, the runtime limit and the secret_paths watch stop when this command exits\n", err)
 			}
 			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
-			return teardown, nil
+			if masks == nil {
+				return teardown, nil
+			}
+			stopWatch := startSecretMaskWatch(ctx, s.result.ContainerName, *masks, func(msg string) {
+				s.result.Logger.Errorf("[security] %s", msg)
+			})
+			return func() {
+				stopWatch()
+				if teardown != nil {
+					teardown()
+				}
+			}, nil
 		},
 	}
 }

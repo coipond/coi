@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
@@ -124,6 +125,12 @@ var containerStartCmd = &cobra.Command{
 		})
 
 		stopped := listed && container.StatusIsStopped(status)
+		// Starting a frozen container resumes it.
+		if listed && container.StatusIsFrozen(status) && isCoiContainerName(name) {
+			if err := rehideBeforeResume(name); err != nil {
+				return err
+			}
+		}
 		if err := app.reconcileNICSecurityBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
@@ -133,6 +140,7 @@ var containerStartCmd = &cobra.Command{
 		// isolation fallback is deliberately not used: this command runs against
 		// an arbitrary container, and it must not unset security.idmap.isolated
 		// on someone's container as a side effect of a failed start.
+		startedAt := time.Now()
 		if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
 			return fmt.Errorf("failed to start container: %w", err)
 		}
@@ -149,6 +157,11 @@ var containerStartCmd = &cobra.Command{
 		if isCoiContainerName(name) {
 			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to clear the stop reason: %v\n", err)
+			}
+			if stopped && app.cfg != nil {
+				if err := startSecretMaskSupervisor(app, name, startedAt); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: secret_paths files the host replaces are not hidden again: %v\n", err)
+				}
 			}
 		}
 

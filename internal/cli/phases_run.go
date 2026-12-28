@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
@@ -57,6 +58,7 @@ type runState struct {
 	// the wasRestarted reuse path resolves containerWorkspace later, in
 	// configure-container)
 	mgr                container.ContainerManager
+	securityAppliedAt  time.Time // when the pre-start hook had attached the security mounts
 	wasRestarted       bool
 	useShift           bool                       // resolved by the launch phase's UID-mapping pre-start hook
 	rawIdmapActive     bool                       // true when the container uses raw.idmap (mutually exclusive with per-device shift, #604)
@@ -391,7 +393,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				s.containerWorkspace = a.resolveContainerWorkspacePath(s.absWorkspace, layout != nil)
 				defer timing.Start(timing.CatStep, "apply-workspace-mounts")()
-				return a.applyWorkspaceMounts(mgr, s.containerName, s.absWorkspace, &s.containerWorkspace, s.mountConfig, s.useShift, s.rawIdmapActive, false, layout, s.nestedGitScan)
+				err := a.applyWorkspaceMounts(mgr, s.containerName, s.absWorkspace, &s.containerWorkspace, s.mountConfig, s.useShift, s.rawIdmapActive, false, layout, s.nestedGitScan)
+				s.securityAppliedAt = time.Now()
+				return err
 			}
 
 			// preRestart reconciles a REUSED persistent container's security devices
@@ -489,6 +493,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				}
 				secErr := a.applySecurityMounts(secDevices, s.absWorkspace, s.containerWorkspace, s.containerName, s.useShift, layout, s.nestedGitScan)
 				secDevices.Finish() // before the start: drop devices not requested this run
+				s.securityAppliedAt = time.Now()
 				return secErr
 			}
 
@@ -783,7 +788,17 @@ func (a *App) startMonitoringRunPhase(s *runState) session.Phase {
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
 			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, s.promptMode, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
-			return teardown, nil
+			masks := a.secretMaskState(s.containerName, s.securityAppliedAt)
+			if masks == nil {
+				return teardown, nil
+			}
+			stopWatch := startSecretMaskWatch(ctx, s.containerName, *masks, stderrLogFn)
+			return func() {
+				stopWatch()
+				if teardown != nil {
+					teardown()
+				}
+			}, nil
 		},
 	}
 }
