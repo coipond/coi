@@ -18,11 +18,11 @@ import subprocess
 
 import pytest
 
-from support.helpers import is_incus_permission_error, write_trusted_coi_config
-
-
-def _incus(*args, timeout=120):
-    return subprocess.run(["incus", *args], capture_output=True, text=True, timeout=timeout)
+from support.helpers import (
+    is_incus_permission_error,
+    run_incus,
+    write_trusted_coi_config,
+)
 
 
 def test_shell_refuses_profile_pinned_surface(coi_binary, workspace_dir):
@@ -36,7 +36,7 @@ def test_shell_refuses_profile_pinned_surface(coi_binary, workspace_dir):
        = true from trusted config
     3. Verify the refusal names the key, exits 1, and left no container behind
     """
-    if _incus("image", "info", "coi-default").returncode != 0:
+    if run_incus("image", "info", "coi-default").returncode != 0:
         pytest.skip("coi-default base image not present")
 
     project = f"coi-test-ks-{os.urandom(4).hex()}"
@@ -45,18 +45,18 @@ def test_shell_refuses_profile_pinned_surface(coi_binary, workspace_dir):
     # features.images=false shares the default project's images, so the
     # launch sees coi-default; features.profiles=true (the default) gives the
     # project its own profiles, so the pinned profile is the project's own.
-    create = _incus("project", "create", project, "-c", "features.images=false")
+    create = run_incus("project", "create", project, "-c", "features.images=false")
     if create.returncode != 0:
         if is_incus_permission_error(create.stderr):
             pytest.skip(f"No permission to create incus project: {create.stderr}")
         pytest.fail(f"Failed to create project {project}: {create.stderr}")
 
     try:
-        prof = _incus("profile", "create", profile, "--project", project)
+        prof = run_incus("profile", "create", profile, "--project", project)
         assert prof.returncode == 0, f"Failed to create profile {profile}: {prof.stderr}"
-        pin = _incus("profile", "set", profile, "security.nesting", "true", "--project", project)
+        pin = run_incus("profile", "set", profile, "security.nesting", "true", "--project", project)
         assert pin.returncode == 0, f"Failed to pin nesting: {pin.stderr}"
-        attach = _incus("project", "set", project, f"profiles={profile},default")
+        attach = run_incus("project", "set", project, f"profiles={profile},default")
         assert attach.returncode == 0, f"Failed to attach profile: {attach.stderr}"
 
         env = write_trusted_coi_config(
@@ -81,17 +81,17 @@ def test_shell_refuses_profile_pinned_surface(coi_binary, workspace_dir):
             f"the refusal must name the pinned key; stderr:\n{result.stderr}"
         )
 
-        listing = _incus("list", "--project", project, "--format=json")
+        listing = run_incus("list", "--project", project, "--format=json")
         assert json.loads(listing.stdout) == [], (
             f"the refusal must leave no container behind: {listing.stdout}"
         )
     finally:
-        listing = _incus("list", "--project", project, "--format=json")
+        listing = run_incus("list", "--project", project, "--format=json")
         try:
             leftovers = [c["name"] for c in json.loads(listing.stdout)]
         except (json.JSONDecodeError, KeyError):
             leftovers = []
         for name in leftovers:
-            _incus("delete", name, "--project", project, "--force")
-        _incus("profile", "delete", profile, "--project", project)
-        _incus("project", "delete", project)
+            run_incus("delete", name, "--project", project, "--force")
+        run_incus("profile", "delete", profile, "--project", project)
+        run_incus("project", "delete", project)

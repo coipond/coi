@@ -1529,6 +1529,12 @@ def wait_for_pattern_in_monitor(monitor, pattern, timeout=30, poll_interval=0.5)
     return None
 
 
+def run_incus(*args, timeout=120):
+    """Run the raw `incus` CLI with args and return the CompletedProcess
+    (text-captured); the caller checks returncode and output itself."""
+    return subprocess.run(["incus", *args], capture_output=True, text=True, timeout=timeout)
+
+
 def incus_status(container_name):
     """Return the container's status from `incus list` in upper case
     (RUNNING, STOPPED, FROZEN), or "" when it does not exist."""
