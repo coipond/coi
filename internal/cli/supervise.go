@@ -94,11 +94,16 @@ func writeSavedPolicy(cfg *config.Config, containerName string) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(supervisorState{
+	return writeSupervisorState(statePath, supervisorState{
 		ContainerName: containerName,
 		Network:       cfg.Network,
 		PolicyOnly:    true,
 	})
+}
+
+// writeSupervisorState writes state for readSupervisorState.
+func writeSupervisorState(statePath string, state supervisorState) error {
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -234,14 +239,7 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 // launchSupervisor writes state to statePath and starts a supervisor process
 // on it.
 func launchSupervisor(statePath string, state supervisorState, log *logger.SessionLogger) error {
-	data, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(statePath, data, 0o600); err != nil {
+	if err := writeSupervisorState(statePath, state); err != nil {
 		return err
 	}
 	exe, err := os.Executable()
@@ -403,11 +401,17 @@ func runSupervisor(statePath string) error {
 		defer tm.Stop()
 	}
 
-	if state.SecretMasks != nil {
-		defer startSecretMaskWatch(ctx, state.ContainerName, *state.SecretMasks, func(msg string) {
-			log.Errorf("[security] %s", msg)
-		})()
+	var stopWatch func()
+	startWatch := func() {
+		stopWatch = func() {}
+		if state.SecretMasks != nil {
+			stopWatch = startSecretMaskWatch(ctx, state.ContainerName, *state.SecretMasks, func(msg string) {
+				log.Errorf("[security] %s", msg)
+			})
+		}
 	}
+	startWatch()
+	defer func() { stopWatch() }()
 
 	log.Printf("[supervisor] supervising %s", state.ContainerName)
 	ticker := time.NewTicker(supervisorPollInterval)
@@ -419,6 +423,15 @@ func runSupervisor(statePath string) error {
 			log.Printf("[supervisor] stopping (signal)")
 			return nil
 		case <-ticker.C:
+			if masks, changed := secretMasksChanged(state.ContainerName, state.SecretMasks); changed {
+				if state.MasksOnly {
+					log.Printf("[supervisor] %s was started again, stopping", state.ContainerName)
+					return nil
+				}
+				stopWatch()
+				state.SecretMasks = masks
+				startWatch()
+			}
 			gone, why, err := containerGone(state.ContainerName)
 			if err != nil {
 				if failingSince.IsZero() {

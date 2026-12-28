@@ -212,6 +212,134 @@ func TestContainerStart_WatchesSecretMasks(t *testing.T) {
 	}
 }
 
+// Each start records its masks, so that supervisors of an earlier start
+// notice it.
+func TestSecretMaskState_RecordsTheStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const name = "record-masks"
+	first := time.Now()
+	on := &App{cfg: &config.Config{Security: config.SecurityConfig{SecretPaths: []string{".env"}}}}
+	off := &App{cfg: &config.Config{}}
+	fakeIncusCases(t, name, maskedContainerYAML("/ws"), "", "")
+
+	off.secretMaskState(name, first)
+	path, err := secretMaskRecordPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a container that never had masks got a record")
+	}
+	if _, changed := secretMasksChanged(name, nil); changed {
+		t.Error("changed without a record")
+	}
+	state := on.secretMaskState(name, first)
+	if _, changed := secretMasksChanged(name, state); changed {
+		t.Error("changed right after the start")
+	}
+	if masks, changed := secretMasksChanged(name, nil); !changed || masks == nil {
+		t.Errorf("masks = %v, changed = %v for a supervisor without masks", masks, changed)
+	}
+	if again := on.secretMaskState(name, time.Time{}); !again.Since.Equal(first) {
+		t.Errorf("Since = %v for a container that was not started, want the recorded %v", again.Since, first)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed := secretMasksChanged(name, state); changed {
+		t.Error("changed while the record is being written")
+	}
+	second := first.Add(time.Second)
+	on.secretMaskState(name, second)
+	if masks, changed := secretMasksChanged(name, state); !changed || masks == nil || !masks.Since.Equal(second) {
+		t.Errorf("masks = %+v, changed = %v after another start", masks, changed)
+	}
+	off.secretMaskState(name, second)
+	if masks, changed := secretMasksChanged(name, state); !changed || masks != nil {
+		t.Errorf("masks = %+v, changed = %v after a start without masks", masks, changed)
+	}
+}
+
+// A stop and start can be over between two polls: then the supervisor that
+// was started for the masks alone leaves the container to the new one, which
+// stays. They run one after the other here: each sets process-wide config.
+func TestRunSupervisor_MasksOnlyEndsAfterAnotherStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const name = "sup-restart"
+	stopped := filepath.Join(t.TempDir(), "stopped")
+	fakeIncusCases(t, name, maskedContainerYAML(maskedWorkspace(t)), "", `  *"--columns=ns"*) if [ -f `+stopped+` ]; then echo "`+name+`,Stopped"; else echo "`+name+`,Running"; fi ;;
+`+codeUserCase)
+	first := &secretMaskState{Since: time.Now()}
+	second := &secretMaskState{Since: first.Since.Add(time.Second)}
+	recordSecretMasks(name, second)
+	run := func(masks *secretMaskState) chan error {
+		t.Helper()
+		statePath := filepath.Join(t.TempDir(), "state.json")
+		if err := writeSupervisorState(statePath, supervisorState{ContainerName: name, MasksOnly: true, SecretMasks: masks}); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- runSupervisor(statePath) }()
+		return done
+	}
+	ended := run(first)
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the supervisor of the earlier start still runs")
+		if err := os.WriteFile(stopped, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		<-ended
+		return
+	}
+
+	stays := run(second)
+	select {
+	case err := <-stays:
+		t.Fatalf("the supervisor of the latest start ended: %v", err)
+	case <-time.After(supervisorPollInterval + 500*time.Millisecond):
+	}
+	if err := os.WriteFile(stopped, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stays; err != nil {
+		t.Error(err)
+	}
+}
+
+// A session's supervisor has more to do, so it stays and watches the masks of
+// the new start.
+func TestRunSupervisor_SessionWatchesTheMasksOfAnotherStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const name = "sup-session-restart"
+	stopped := filepath.Join(t.TempDir(), "stopped")
+	logPath := fakeIncusCases(t, name, maskedContainerYAML(maskedWorkspace(t)), "", `  *"--columns=ns"*) if [ -f `+stopped+` ]; then echo "`+name+`,Stopped"; else echo "`+name+`,Running"; fi ;;
+`+codeUserCase)
+	statePath, _, err := supervisorPaths(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSupervisorState(statePath, supervisorState{ContainerName: name}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- runSupervisor(statePath) }()
+	waitForCall(t, logPath, "--columns=ns")
+	// .env is newer than this start, so the watch masks it at once.
+	(&App{cfg: &config.Config{Security: config.SecurityConfig{SecretPaths: []string{".env"}}}}).secretMaskState(name, time.Now().Add(-time.Hour))
+	waitForCall(t, logPath, "-X PATCH")
+	if err := os.WriteFile(stopped, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
 // A supervisor for the masks alone runs beside a session's supervisor.
 func TestRunSupervisor_WatchesSecretMasks(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

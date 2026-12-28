@@ -23,12 +23,72 @@ type secretMaskState struct {
 }
 
 // secretMaskState returns the state for watching the container's secret
-// masks, or nil when it has none.
+// masks, or nil when it has none, and records it for the supervisors of an
+// earlier start (secretMasksChanged). A zero since is for a container that
+// this command did not start: its recorded start still counts.
 func (a *App) secretMaskState(containerName string, since time.Time) *secretMaskState {
+	recorded, _ := recordedSecretMasks(containerName)
 	if len(a.cfg.Security.SecretPaths) == 0 || !session.HasSecretMasks(containerName) {
+		if recorded != nil {
+			recordSecretMasks(containerName, nil)
+		}
 		return nil
 	}
-	return &secretMaskState{Since: since, Terminal: stderrTerminal()}
+	if since.IsZero() && recorded != nil {
+		since = recorded.Since
+	}
+	state := &secretMaskState{Since: since, Terminal: stderrTerminal()}
+	recordSecretMasks(containerName, state)
+	return state
+}
+
+// secretMaskRecordPath returns the file that holds the masks of the
+// container's latest start.
+func secretMaskRecordPath(containerName string) (string, error) {
+	statePath, _, err := supervisorPaths(containerName)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(statePath, ".json") + "-masks.json", nil
+}
+
+// recordSecretMasks writes masks (nil for none) as those of the container's
+// latest start.
+func recordSecretMasks(containerName string, masks *secretMaskState) {
+	path, err := secretMaskRecordPath(containerName)
+	if err == nil {
+		err = writeSupervisorState(path, supervisorState{ContainerName: containerName, SecretMasks: masks, MasksOnly: true})
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not record the secret_paths masks: %v\n", err)
+	}
+}
+
+// recordedSecretMasks returns the masks of the container's latest start. ok
+// is false without a record, or while one is being written.
+func recordedSecretMasks(containerName string) (masks *secretMaskState, ok bool) {
+	path, err := secretMaskRecordPath(containerName)
+	if err != nil {
+		return nil, false
+	}
+	recorded, err := readSupervisorState(path)
+	return recorded.SecretMasks, err == nil
+}
+
+// secretMasksChanged reports whether the container was started again since
+// current was recorded, and returns the masks of that start. A stop and start
+// can be over between two polls, so a supervisor may not see the stop. The
+// container's start time does not tell: it also changes when the guest
+// reboots, and then no other supervisor takes over.
+func secretMasksChanged(containerName string, current *secretMaskState) (masks *secretMaskState, changed bool) {
+	masks, ok := recordedSecretMasks(containerName)
+	if !ok {
+		return nil, false
+	}
+	if masks == nil || current == nil {
+		return masks, masks != current
+	}
+	return masks, !masks.Since.Equal(current.Since)
 }
 
 // stderrTerminal returns the path of the terminal behind stderr, or "".
@@ -47,12 +107,13 @@ func isTerminalPath(path string) bool {
 
 // startSecretMaskSupervisor starts a supervisor that only watches the secret
 // masks of a container started without a session. It does not take the
-// supervisor lock, so a session's own supervisor can still start.
+// supervisor lock, so a session's own supervisor can still start. It takes
+// over from the one of an earlier start (secretMasksChanged).
 func startSecretMaskSupervisor(a *App, containerName string, since time.Time) error {
 	if !session.HasSecretMasks(containerName) {
 		return nil
 	}
-	statePath, _, err := supervisorPaths(containerName)
+	path, err := secretMaskRecordPath(containerName)
 	if err != nil {
 		return err
 	}
@@ -62,7 +123,7 @@ func startSecretMaskSupervisor(a *App, containerName string, since time.Time) er
 	}
 	log := logger.New(containerName, home)
 	defer log.Close()
-	return launchSupervisor(strings.TrimSuffix(statePath, ".json")+"-masks.json", supervisorState{
+	return launchSupervisor(path, supervisorState{
 		ContainerName: containerName,
 		Incus:         a.cfg.Incus,
 		SecretMasks:   &secretMaskState{Since: since, Terminal: stderrTerminal()},
