@@ -773,7 +773,8 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 	}
 }
 
-// startMonitoringRunPhase starts the security monitors for the run
+// startMonitoringRunPhase plants the canary files, whose skips are printed
+// (run has no session log), then starts the security monitors for the run
 // container via the shared startSessionMonitoring helper (same watchers as an
 // agent session). Threat events land in the audit log via the responder;
 // diagnostics use a discard logger (run has no session log file).
@@ -782,6 +783,9 @@ func (a *App) startMonitoringRunPhase(s *runState) session.Phase {
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
+			if err := session.PlantCanaries(ctx, s.mgr, s.containerName, "/home/"+container.CodeUser, canaryOptions(a.cfg), false, stderrLogFn); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+			}
 			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, s.promptMode, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},

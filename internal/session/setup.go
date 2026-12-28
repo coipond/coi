@@ -113,6 +113,7 @@ type SetupOptions struct {
 	Security SecurityOptions // Read-only/masked paths, host immutability, docker/kernel-surface hardening
 	Network  NetworkOptions  // Network isolation + host<->container forwarding (ports, sockets, ssh-agent)
 	Context  ContextOptions  // Sandbox-context file injection
+	Canaries CanaryOptions   // Decoy files planted in the session user's home
 }
 
 // SetupResult contains the result of setup
@@ -1175,5 +1176,6 @@ func (st *setupState) phases() []Phase {
 		phase("apply-tool-env", st.phaseApplyToolEnv),
 		phase("setup-credentials", st.phaseSetupCredentials),
 		phase("inject-context", st.phaseInjectContext),
+		phase("plant-canaries", st.phasePlantCanaries),
 	}
 }

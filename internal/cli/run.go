@@ -176,6 +176,9 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	} else if applied {
 		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
+	if err := a.cfg.ValidateCanaryPaths(absWorkspace); err != nil {
+		return err
+	}
 	if a.cfg.Limits.Runtime.MaxDuration != "" {
 		if _, err := limits.ParseDuration(a.cfg.Limits.Runtime.MaxDuration); err != nil {
 			return fmt.Errorf("invalid max_duration: %w", err)

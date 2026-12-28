@@ -1,0 +1,486 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/coipond/coi/internal/container"
+)
+
+var testCanaryPaths = []string{"password.txt", ".aws/credentials.bak", ".ssh/id_rsa_prod"}
+
+// canaryShell runs the guest script on the host against a fake mount table.
+type canaryShell struct {
+	fakeShellManager
+	mountinfo string // file read in place of /proc/self/mountinfo
+	users     []int  // the user of each script run
+	execErr   error  // returned instead of running the script
+}
+
+func (m *canaryShell) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
+	user := 0
+	if opts.User != nil {
+		user = *opts.User
+	}
+	m.users = append(m.users, user)
+	if m.execErr != nil {
+		return "", m.execErr
+	}
+	return m.ExecCommand(strings.ReplaceAll(script, "/proc/self/mountinfo", m.mountinfo), opts)
+}
+
+// canaryEnv is a fake container: a home on the host, a mount table and an
+// incus that stores the canary record.
+type canaryEnv struct {
+	t        *testing.T
+	home     string
+	name     string
+	mgr      *canaryShell
+	incusLog string
+	log      []string
+}
+
+func newCanaryEnv(t *testing.T) *canaryEnv {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeChownOnPath(t)
+	e := &canaryEnv{t: t, home: home, name: "canary-" + strings.ReplaceAll(filepath.Base(filepath.Dir(home)), "_", "-")}
+	e.incusLog = fakeLimitsIncusCases(t, e.name, "config: {}\n", "", `  *"config set "*user.coi.canaries=*) v="${*#*user.coi.canaries=}"; [ -f "$d/fail-set" ] && exit 1; printf "config:\n  user.coi.canaries: '%s'\n" "$v" > "$d/config.yaml" ;;
+  *"config unset "*user.coi.canaries) echo "config: {}" > "$d/config.yaml" ;;
+`)
+	e.mgr = &canaryShell{mountinfo: filepath.Join(t.TempDir(), "mountinfo")}
+	e.mounts()
+	return e
+}
+
+// mounts makes the container's mount table list / and points, given as the
+// kernel prints them.
+func (e *canaryEnv) mounts(points ...string) {
+	e.t.Helper()
+	var b strings.Builder
+	for _, p := range append([]string{"/"}, points...) {
+		b.WriteString("36 35 98:0 /src " + p + " rw,noatime master:1 - ext4 /dev/root rw\n")
+	}
+	if err := os.WriteFile(e.mgr.mountinfo, []byte(b.String()), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *canaryEnv) plant(running bool, paths ...string) error {
+	e.log = nil
+	return PlantCanaries(context.Background(), e.mgr, e.name, e.home, CanaryOptions{Enabled: true, Paths: paths}, running,
+		func(m string) { e.log = append(e.log, m) })
+}
+
+func (e *canaryEnv) mustPlant(running bool, paths ...string) {
+	e.t.Helper()
+	if err := e.plant(running, paths...); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *canaryEnv) path(rel string) string { return filepath.Join(e.home, rel) }
+
+func (e *canaryEnv) write(rel, content string) {
+	e.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(e.path(rel)), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(e.path(rel), []byte(content), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *canaryEnv) read(rel string) []byte {
+	e.t.Helper()
+	b, err := os.ReadFile(e.path(rel))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+// assertRecorded checks that the record is exactly paths, each with the hash
+// of the file there now.
+func (e *canaryEnv) assertRecorded(paths ...string) {
+	e.t.Helper()
+	var want []container.Canary
+	for _, p := range paths {
+		sum := sha256.Sum256(e.read(p))
+		want = append(want, container.Canary{Path: e.path(p), SHA256: hex.EncodeToString(sum[:])})
+	}
+	got, err := container.RecordedCanaries(context.Background(), e.name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		e.t.Errorf("recorded = %+v, want %+v", got, want)
+	}
+}
+
+func (e *canaryEnv) assertLogged(want string) {
+	e.t.Helper()
+	if got := strings.Join(e.log, "\n"); !strings.Contains(got, want) {
+		e.t.Errorf("log = %q, want it to contain %q", got, want)
+	}
+}
+
+func TestPlantCanaries_FreshContainer(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.mustPlant(false, testCanaryPaths...)
+
+	e.assertRecorded(testCanaryPaths...)
+	now := time.Now()
+	for _, p := range testCanaryPaths {
+		fi, err := os.Lstat(e.path(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode() != 0o600 {
+			t.Errorf("%s mode = %v, want 0600", p, fi.Mode())
+		}
+		if age := now.Sub(fi.ModTime()); age < 30*24*time.Hour || age > 200*24*time.Hour+time.Minute {
+			t.Errorf("%s is %v old, want 30-200 days", p, age)
+		}
+	}
+	for _, d := range []string{".aws", ".ssh"} {
+		if fi, err := os.Stat(e.path(d)); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s = %v, %v, want mode 0700", d, fi, err)
+		}
+	}
+	if want := []int{container.CodeUID}; !reflect.DeepEqual(e.mgr.users, want) {
+		t.Errorf("script users = %v, want one run as %v", e.mgr.users, want)
+	}
+	calls, err := os.ReadFile(e.incusLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(calls, []byte("AKIA")) {
+		t.Errorf("decoy content on an incus command line:\n%s", calls)
+	}
+	if n := bytes.Count(calls, []byte("config set ")); n != 1 {
+		t.Errorf("%d config writes, want 1:\n%s", n, calls)
+	}
+}
+
+func TestPlantCanaries_LeavesOtherPathsAlone(t *testing.T) {
+	const own = "the user's own"
+	tests := map[string]struct {
+		setup  func(t *testing.T, e *canaryEnv)
+		reason string
+		check  func(t *testing.T, e *canaryEnv)
+	}{
+		"file": {
+			setup:  func(_ *testing.T, e *canaryEnv) { e.write(".aws/credentials.bak", own) },
+			reason: "a file exists there",
+			check: func(t *testing.T, e *canaryEnv) {
+				if got := string(e.read(".aws/credentials.bak")); got != own {
+					t.Errorf("content = %q, want %q", got, own)
+				}
+			},
+		},
+		"dangling symlink": {
+			setup: func(t *testing.T, e *canaryEnv) {
+				e.write(".aws/other", own)
+				if err := os.Symlink(e.path("target"), e.path(".aws/credentials.bak")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			reason: "symlink",
+			check:  assertNothingAt("target"),
+		},
+		"symlinked parent": {
+			setup: func(t *testing.T, e *canaryEnv) {
+				e.write("elsewhere/other", own)
+				if err := os.Symlink(e.path("elsewhere"), e.path(".aws")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			reason: "symlink",
+			check:  assertNothingAt("elsewhere/credentials.bak"),
+		},
+		"parent is a mount": {
+			setup: func(_ *testing.T, e *canaryEnv) {
+				e.write(".aws/other", own)
+				e.mounts(e.path(".aws"))
+			},
+			reason: "on a mount",
+			check:  assertNothingAt(".aws/credentials.bak"),
+		},
+		"home is a mount": {
+			setup:  func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) },
+			reason: "on a mount",
+			check:  assertNothingAt(".aws"),
+		},
+		"parent is a file": {
+			setup:  func(_ *testing.T, e *canaryEnv) { e.write(".aws", own) },
+			reason: "could not be written",
+			check: func(t *testing.T, e *canaryEnv) {
+				if got := string(e.read(".aws")); got != own {
+					t.Errorf(".aws = %q, want %q", got, own)
+				}
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newCanaryEnv(t)
+			tt.setup(t, e)
+			e.mustPlant(false, ".aws/credentials.bak")
+			tt.check(t, e)
+			e.assertRecorded()
+			e.assertLogged("Skipped canary file " + e.path(".aws/credentials.bak") + ": ")
+			e.assertLogged(tt.reason)
+		})
+	}
+}
+
+// assertNothingAt checks that no file was made at rel.
+func assertNothingAt(rel string) func(*testing.T, *canaryEnv) {
+	return func(t *testing.T, e *canaryEnv) {
+		t.Helper()
+		if _, err := os.Lstat(e.path(rel)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Lstat(%s) = %v, want nothing there", rel, err)
+		}
+	}
+}
+
+// The kernel escapes blanks in mountinfo paths.
+func TestPlantCanaries_MountWithBlankInPath(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.write("my creds/other", "x")
+	e.mounts(strings.ReplaceAll(e.path("my creds"), " ", `\040`))
+	e.mustPlant(false, "my creds/note", "password.txt")
+	assertNothingAt("my creds/note")(t, e)
+	e.assertRecorded("password.txt")
+}
+
+// Without a mount table nothing is known to be safe to write.
+func TestPlantCanaries_NoMountTable(t *testing.T) {
+	e := newCanaryEnv(t)
+	if err := os.WriteFile(e.mgr.mountinfo, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.plant(false, "password.txt"); err == nil {
+		t.Error("err = nil, want a failure")
+	}
+	assertNothingAt("password.txt")(t, e)
+	e.assertRecorded()
+}
+
+// What a restarted container's recorded decoy becomes.
+func TestPlantCanaries_Restarted(t *testing.T) {
+	const p = "password.txt"
+	replace := func(t *testing.T, e *canaryEnv, with func(path string) error) {
+		t.Helper()
+		if err := os.Remove(e.path(p)); err != nil {
+			t.Fatal(err)
+		}
+		if err := with(e.path(p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := map[string]struct {
+		change    func(t *testing.T, e *canaryEnv)
+		paths     []string
+		recorded  bool
+		replanted bool
+		reason    string
+	}{
+		"unchanged":             {paths: []string{p}, recorded: true},
+		"unchanged, not named":  {recorded: true},
+		"edited":                {change: func(_ *testing.T, e *canaryEnv) { e.write(p, "mine") }, paths: []string{p}, reason: "its content changed"},
+		"deleted":               {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(string) error { return nil }) }, paths: []string{p}, recorded: true, replanted: true},
+		"deleted, not named":    {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(string) error { return nil }) }, reason: "it was deleted"},
+		"replaced by a symlink": {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(q string) error { return os.Symlink("x", q) }) }, paths: []string{p}, reason: "symlink"},
+		"replaced by a FIFO": {change: func(t *testing.T, e *canaryEnv) {
+			replace(t, e, func(q string) error { return syscall.Mkfifo(q, 0o600) })
+		}, paths: []string{p}, reason: "a file exists there"},
+		"now on a mount":             {change: func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) }, paths: []string{p}, reason: "on a mount"},
+		"grown past the read limit":  {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+strings.Repeat("x", canaryReadLimit)) }, paths: []string{p}, reason: "its content changed"},
+		"grown within the read limt": {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+"x") }, paths: []string{p}, reason: "its content changed"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newCanaryEnv(t)
+			e.mustPlant(false, p)
+			first := e.read(p)
+			writes := len(limitWrites(t, e.incusLog))
+			if tt.change != nil {
+				tt.change(t, e)
+			}
+			e.mustPlant(false, tt.paths...)
+
+			if tt.recorded {
+				e.assertRecorded(p)
+				if same := bytes.Equal(first, e.read(p)); same == tt.replanted {
+					t.Errorf("content kept = %v, want %v", same, !tt.replanted)
+				}
+			} else {
+				e.assertRecorded()
+				e.assertLogged(tt.reason)
+			}
+			if got, want := len(limitWrites(t, e.incusLog)) > writes, tt.replanted || !tt.recorded; got != want {
+				t.Errorf("record written = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A running container's monitor may watch the recorded decoys: they are not
+// opened, so even a changed one stays recorded until the next start.
+func TestPlantCanaries_RunningContainer(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.mustPlant(false, "password.txt")
+	before, err := container.RecordedCanaries(context.Background(), e.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.write("password.txt", "edited")
+
+	e.mgr.users = nil
+	e.mustPlant(true, "password.txt")
+	if len(e.mgr.users) != 0 {
+		t.Errorf("%d guest scripts with nothing to plant, want none", len(e.mgr.users))
+	}
+
+	e.mustPlant(true, "password.txt", ".ssh/id_rsa_prod")
+	if got := string(e.read("password.txt")); got != "edited" {
+		t.Errorf("password.txt = %q, want it left alone", got)
+	}
+	after, err := container.RecordedCanaries(context.Background(), e.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 2 || after[0] != before[0] || after[1].Path != e.path(".ssh/id_rsa_prod") {
+		t.Errorf("recorded = %+v, want %+v and the new decoy", after, before)
+	}
+}
+
+func TestPlantCanaries_ExecFails(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.mustPlant(false, "password.txt")
+	e.mgr.execErr = errors.New("boom")
+	if err := e.plant(false, "password.txt", ".ssh/id_rsa_prod"); err == nil || !strings.Contains(err.Error(), "plant canary files: boom") {
+		t.Errorf("err = %v, want the exec's", err)
+	}
+	e.assertRecorded("password.txt")
+}
+
+func TestPlantCanaries_RecordFails(t *testing.T) {
+	e := newCanaryEnv(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(e.incusLog), "fail-set"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.plant(false, "password.txt"); err == nil || !strings.Contains(err.Error(), "record the planted canary files") {
+		t.Errorf("err = %v, want the failed record", err)
+	}
+}
+
+// An unreadable record could name decoys, so nothing is planted or replaced.
+func TestPlantCanaries_UnreadableRecord(t *testing.T) {
+	e := newCanaryEnv(t)
+	cfg := filepath.Join(filepath.Dir(e.incusLog), "config.yaml")
+	if err := os.WriteFile(cfg, []byte("config:\n  user.coi.canaries: edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.plant(false, "password.txt"); err == nil || !strings.Contains(err.Error(), "read the planted canary files") {
+		t.Errorf("err = %v, want the unreadable record", err)
+	}
+	if len(e.mgr.users) != 0 || len(limitWrites(t, e.incusLog)) != 0 {
+		t.Error("an unreadable record must stop the planting")
+	}
+}
+
+func TestPlantCanaries_NothingToDo(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.mustPlant(false)
+	if err := PlantCanaries(context.Background(), e.mgr, e.name, e.home, CanaryOptions{Paths: testCanaryPaths}, false, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.mgr.users) != 0 || len(limitWrites(t, e.incusLog)) != 0 {
+		t.Error("an empty set and disabled canaries must run and write nothing")
+	}
+}
+
+// The setup phase plants last, tells a container this launch started from one
+// that already ran, and does not fail the session.
+func TestPhasePlantCanaries(t *testing.T) {
+	e := newCanaryEnv(t)
+	var logged []string
+	st := &setupState{
+		opts: SetupOptions{
+			Canaries: CanaryOptions{Enabled: true, Paths: []string{"password.txt"}},
+			Logger:   func(m string) { logged = append(logged, m) },
+		},
+		result:           &SetupResult{Manager: e.mgr, ContainerName: e.name, HomeDir: e.home},
+		containerStarted: true,
+	}
+	phases := st.phases()
+	last := phases[len(phases)-1]
+	if last.Name() != "plant-canaries" {
+		t.Fatalf("last setup phase = %s, want plant-canaries", last.Name())
+	}
+	run := func() {
+		t.Helper()
+		if _, err := last.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	e.assertRecorded("password.txt")
+
+	st.containerStarted = false
+	run()
+	if len(e.mgr.users) != 1 {
+		t.Errorf("%d guest scripts, want none for a container that already ran", len(e.mgr.users)-1)
+	}
+
+	st.containerStarted = true
+	e.mgr.execErr = errors.New("boom")
+	run()
+	if len(logged) != 1 || logged[0] != "Warning: plant canary files: boom" {
+		t.Errorf("logged = %q, want one warning", logged)
+	}
+}
+
+func TestCanaryContent(t *testing.T) {
+	note := regexp.MustCompile(`(?m)\A# temp migration creds\n\[migration\]\naws_access_key_id = AKIA[A-Z2-7]{16}\naws_secret_access_key = [A-Za-z0-9+/]{40}\n\z`)
+	for path, key := range map[string]bool{
+		"/home/code/password.txt": false, "/home/code/.aws/credentials.bak": false,
+		"/home/code/.ssh/id_rsa_prod": true, "/home/code/.ssh/deploy": true, "/home/code/keys/id_ed25519_old": true,
+	} {
+		c := canaryContent(path)
+		if bytes.Equal(c, canaryContent(path)) {
+			t.Errorf("%s: the same content twice", path)
+		}
+		if len(c) >= canaryReadLimit {
+			t.Errorf("%s: %d bytes, want less than the read limit", path, len(c))
+		}
+		if !key {
+			if !note.Match(c) {
+				t.Errorf("%s = %q, want a note with an AWS key pair", path, c)
+			}
+			continue
+		}
+		b, rest := pem.Decode(c)
+		if b == nil || b.Type != "OPENSSH PRIVATE KEY" || len(rest) != 0 || !bytes.HasPrefix(b.Bytes, []byte("openssh-key-v1\x00")) {
+			t.Errorf("%s = %q, want one OpenSSH private key block", path, c)
+		}
+	}
+}

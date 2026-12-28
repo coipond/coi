@@ -861,6 +861,12 @@ func printProfileMonitoring(p *config.ProfileConfig) {
 		if p.Monitoring.AutoKillOnCritical != nil {
 			fmt.Printf("auto_kill_on_critical = %v\n", *p.Monitoring.AutoKillOnCritical)
 		}
+		if p.Monitoring.CanaryFiles != nil {
+			fmt.Printf("canary_files = %v\n", *p.Monitoring.CanaryFiles)
+		}
+		if p.Monitoring.CanaryPaths != nil {
+			fmt.Printf("canary_paths = [%s]\n", formatStringSlice(*p.Monitoring.CanaryPaths))
+		}
 	}
 }
 

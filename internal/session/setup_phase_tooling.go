@@ -240,6 +240,15 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 	return nil, nil
 }
 
+// 14. Plant the canary files. Last, so a file an earlier step copied to a
+// decoy's path is there first and is left alone.
+func (st *setupState) phasePlantCanaries(ctx context.Context) (Teardown, error) {
+	if err := PlantCanaries(ctx, st.result.Manager, st.result.ContainerName, st.result.HomeDir, st.opts.Canaries, !st.containerStarted, st.sessionDebug); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: %v", err))
+	}
+	return nil, nil
+}
+
 // restoredToolFiles lists the tool's essential config files (its login file
 // among them) that restoreSessionData put back from the saved session, which
 // the report lists so a restored login isn't left out.

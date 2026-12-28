@@ -178,6 +178,12 @@ audit_log_retention_days = 30
 # attempts to this many distinct destinations within the window are HIGH.
 rejected_burst_threshold = 10
 rejected_burst_window_sec = 60
+# Plant decoy credential files in the code user's home at session start (needs
+# enabled = true). Enabled by the built-in "hardened" profile.
+canary_files = false
+# Decoys to plant, relative to the code user's home. Unset: the built-in set
+# shown here; [] = none. Trusted scope only.
+# canary_paths = ["password.txt", ".aws/credentials.bak", ".ssh/id_rsa_prod"]
 
 [monitoring.nft]
 enabled = false
