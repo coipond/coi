@@ -35,7 +35,8 @@ var tmuxSendCmd = &cobra.Command{
 	Use:   "send <session-name> <command>",
 	Short: "Send a command to a tmux session",
 	Long: `Send a command to a running tmux session in a container.
-The session name should be the container name (e.g., coi-abc123-1).`,
+The session name should be the container name (e.g., coi-abc123-1).
+The text is typed as given; pass -- before a text that starts with "-".`,
 	Args: usageArgs(cobra.ExactArgs(2)),
 	RunE: tmuxSendCommand,
 }
@@ -111,11 +112,10 @@ func tmuxSendCommand(cmd *cobra.Command, args []string) error {
 // and submits it with Enter. The text travels as one argv element to
 // `send-keys -l --`: no shell expands it, and tmux does not read a text equal
 // to a key name (Enter, C-c) as that key, so the pane gets the bytes given.
-// The submitting Enter stays a key. ';' chains the tmux commands: a
-// send-keys fails only when the pane is gone, and then the Enter send fails
-// with it, so a failed text send never submits. With mouse mode on, a wheel
-// scroll leaves the pane in copy mode, which would swallow the keys, so it
-// leaves any mode first.
+// The submitting Enter stays a key. ';' chains the tmux commands: tmux drops
+// the rest of the sequence when a command fails, so a failed text send never
+// submits. With mouse mode on, a wheel scroll leaves the pane in copy mode,
+// which would swallow the keys, so it leaves any mode first.
 func tmuxSendKeysArgs(containerName, text string) []string {
 	pane := session.TmuxPaneTarget(containerName)
 	// tmux ends a command at an argument's trailing ';' and eats it
