@@ -19,104 +19,13 @@ so no firewalld setup is required.
 import json
 import subprocess
 
-from support.helpers import sudo_ok
-
-
-def get_bridge_name():
-    """Get the Incus bridge name.
-
-    Mirrors the Go helper network.GetIncusBridgeName(): reads the eth0
-    device from the default profile and returns its "network:" value.
-    This matches what the production code actually adds bridge FORWARD
-    rules for, which is important when the host also has other bridges
-    managed by Incus (e.g. docker0 when Docker is installed).
-    """
-    try:
-        result = subprocess.run(
-            ["incus", "profile", "device", "show", "default"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode == 0:
-            lines = result.stdout.split("\n")
-            in_eth0 = False
-            for line in lines:
-                if line.strip() == "eth0:":
-                    in_eth0 = True
-                    continue
-                if in_eth0:
-                    stripped = line.strip()
-                    # Next top-level key ends the eth0 block
-                    if line and not line.startswith(" ") and not line.startswith("\t"):
-                        in_eth0 = False
-                        continue
-                    if stripped.startswith("network:"):
-                        return stripped.split(":", 1)[1].strip()
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
-    return "incusbr0"
-
-
-def bridge_has_forward_rules(bridge_name):
-    """Check if coi-bridge-forward iptables rules exist for the bridge."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-S", "FORWARD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return False
-        return "coi-bridge-forward" in result.stdout and bridge_name in result.stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
-def forward_policy_is_drop():
-    """Check if the iptables FORWARD chain policy is DROP."""
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", "iptables", "-S", "FORWARD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            return False
-        for line in result.stdout.splitlines():
-            if line.startswith("-P FORWARD "):
-                return "DROP" in line
-        return False
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
-def remove_bridge_forward_rules(bridge_name):
-    """Remove coi-bridge-forward iptables rules for the bridge (simulates broken state)."""
-    # Get all FORWARD rules and delete the ones matching coi-bridge-forward for this bridge
-    result = subprocess.run(
-        ["sudo", "-n", "iptables", "-S", "FORWARD"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        return False
-    removed = False
-    for line in result.stdout.splitlines():
-        if "coi-bridge-forward" in line and bridge_name in line and line.startswith("-A "):
-            # Convert -A to -D and execute
-            delete_rule = line.replace("-A FORWARD", "-D FORWARD", 1).split()
-            del_result = subprocess.run(
-                ["sudo", "-n", "iptables", *delete_rule],
-                capture_output=True,
-                timeout=10,
-            )
-            if del_result.returncode == 0:
-                removed = True
-    return removed
+from support.helpers import (
+    bridge_has_forward_rules,
+    forward_policy_is_drop,
+    get_bridge_name,
+    remove_bridge_forward_rules,
+    sudo_ok,
+)
 
 
 def get_health_bridge_check(coi_binary):
@@ -171,17 +80,16 @@ def test_bridge_trusted_zone_detection_matches_reality(coi_binary):
         )
 
 
-def test_bridge_zone_removal_and_restore_detected(coi_binary):
+def test_bridge_zone_removal_and_restore_detected(coi_binary, workspace_dir, cleanup_containers):
     """
     Test that removing and re-adding bridge iptables FORWARD rules is properly detected.
 
     Flow:
-    1. Skip if iptables not available or rules already absent
-    2. Record initial state
-    3. Remove coi-bridge-forward iptables rules
-    4. Verify health check detects the removal (warning)
-    5. Re-add rules by running EnsureBridgeInTrustedZone via coi health autofix
-    6. Verify health check detects the restoration (ok)
+    1. Skip if iptables not available; install the rules when they are absent
+    2. Remove coi-bridge-forward iptables rules
+    3. Verify health check detects the removal (warning)
+    4. Re-add rules by running EnsureBridgeInTrustedZone via coi health autofix
+    5. Verify health check detects the restoration (ok)
     """
     import pytest
 
@@ -189,19 +97,27 @@ def test_bridge_zone_removal_and_restore_detected(coi_binary):
         pytest.skip("iptables not available")
 
     bridge_name = get_bridge_name()
-    was_present = bridge_has_forward_rules(bridge_name)
-
-    if not was_present:
-        pytest.skip("Bridge FORWARD rules not present initially — cannot test removal")
+    if not bridge_has_forward_rules(bridge_name):
+        # Any coi launch installs the bridge FORWARD rules when they are
+        # missing (EnsureBridgeInTrustedZone); this test removes from the
+        # state where they are present.
+        launch = subprocess.run(
+            [coi_binary, "run", "--workspace", workspace_dir, "true"],
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        assert launch.returncode == 0, (
+            f"coi run should have installed the bridge FORWARD rules: {launch.stderr}"
+        )
+    assert bridge_has_forward_rules(bridge_name), "precondition: coi-bridge-forward rules present"
 
     try:
-        # Step 1: Remove the bridge FORWARD rules
-        removed = remove_bridge_forward_rules(bridge_name)
-        if not removed:
-            pytest.skip("Could not remove coi-bridge-forward rules")
-
-        if bridge_has_forward_rules(bridge_name):
-            pytest.skip("Rules still present after removal attempt")
+        # Remove the bridge FORWARD rules
+        assert remove_bridge_forward_rules(bridge_name), "could not remove coi-bridge-forward rules"
+        assert not bridge_has_forward_rules(bridge_name), (
+            "rules still present after removal attempt"
+        )
 
         # Verify health check detects removal
         check = get_health_bridge_check(coi_binary)
@@ -218,7 +134,7 @@ def test_bridge_zone_removal_and_restore_detected(coi_binary):
                 f"Expected OK after removing bridge FORWARD rules (FORWARD policy is not DROP), got: {check['status']}"
             )
 
-        # Step 2: Re-add by running coi health (or any coi command that triggers autofix)
+        # Re-add by running coi health (or any coi command that triggers autofix)
         # The autofix path in EnsureBridgeInTrustedZone will re-add the rules.
         # We trigger it by running a container command or waiting for autofix.
         # For simplicity, verify the check status reflects the current state.
@@ -260,23 +176,18 @@ def test_coi_run_autofixes_missing_bridge_forward_rules(
         pytest.skip("iptables not available")
 
     bridge_name = get_bridge_name()
-    was_present = bridge_has_forward_rules(bridge_name)
-
-    if not was_present:
-        pytest.skip("Bridge FORWARD rules not present — cannot test autofix restoration")
-
-    # Step 1: force the broken state — remove coi-bridge-forward iptables rules.
-    removed = remove_bridge_forward_rules(bridge_name)
-    if not removed:
-        pytest.skip("Could not remove coi-bridge-forward rules for testing")
-
+    # The autofix needs the rules missing: remove them when a previous test
+    # or run left them installed, then the body forces the broken state.
     if bridge_has_forward_rules(bridge_name):
-        pytest.skip(
-            "Could not remove bridge FORWARD rules (may be recreated immediately by the system)"
+        assert remove_bridge_forward_rules(bridge_name), (
+            "could not remove coi-bridge-forward rules for testing"
         )
+    assert not bridge_has_forward_rules(bridge_name), (
+        "bridge FORWARD rules still present before the autofix run"
+    )
 
     try:
-        # Step 2: run coi with the rules removed. Without the autofix,
+        # Run coi with the rules removed. Without the autofix,
         # the container would never get a DHCP lease and this would hang
         # until timeout. With the autofix, the rules are re-added before
         # the container is started and the command succeeds.
