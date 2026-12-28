@@ -733,7 +733,14 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 			*v = 0
 		}
 	}
-	dropRaised("monitoring.poll_interval_sec", &m.PollIntervalSec, cur.PollIntervalSec)
+	// poll_interval_sec sets the window the per-poll checks count over, so
+	// any set value other than the effective one changes what they catch,
+	// shorter as well as longer. A negative value is invalid, as in
+	// raisedWeaker.
+	if v := m.PollIntervalSec; v < 0 || (v != 0 && cur.PollIntervalSec != 0 && v != cur.PollIntervalSec) {
+		refuse("monitoring.poll_interval_sec", "it would change how often monitoring collects stats")
+		m.PollIntervalSec = 0
+	}
 	dropRaised("monitoring.process_count_threshold", &m.ProcessCountThreshold, cur.ProcessCountThreshold)
 	dropRaised("monitoring.rejected_burst_threshold", &m.RejectedBurstThreshold, cur.RejectedBurstThreshold)
 	dropRaised("monitoring.nft.dns_query_threshold", &m.NFT.DNSQueryThreshold, cur.NFT.DNSQueryThreshold)
@@ -792,11 +799,14 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //     true;
 //   - canary_paths: any value, it replaces the decoys to plant;
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//   - poll_interval_sec: any value different from the effective one (the
+//     per-poll checks count over one interval, so a shorter one changes
+//     what they catch just as a longer one does; a negative value panics
+//     the monitor's ticker);
+//   - file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
 //     nft.dns_query_threshold: raised over the effective value, or negative
-//     (a negative poll interval panics the monitor's ticker, a negative
-//     threshold switches a detector off);
+//     (a negative threshold switches a detector off);
 //   - process_spawn_rate_threshold: disabled, raised, or negative;
 //   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
 //     negative;
