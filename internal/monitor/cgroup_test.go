@@ -476,15 +476,20 @@ func TestRelCgroupFor(t *testing.T) {
 	for i, c := range []string{
 		"/lxc.payload.probe",
 		"/lxc.payload.probe/init.scope",
-		"/lxc.payload.probe/system.slice/cron.service", // a service PID below PID 1
+		// A service with a PID below PID 1, and PID 1 moved into a
+		// sub-cgroup: neither position is the container's root.
+		"/lxc.payload.probe/system.slice/cron.service",
 		"/lxc.payload.probe/.lxc",
-		"/lxc.payload.probe/a/b",                         // PID 1 moved into a sub-cgroup
-		"/lxc.payload.probe-1/system.slice/cron.service", // liblxc 7.0 after a leftover probe
+		"/lxc.payload.probe/a/b",
+		// liblxc 7.0 starts over a leftover empty lxc.payload.probe.
+		"/lxc.payload.probe-1/system.slice/cron.service",
 		"/lxc.payload.probe-1/.lxc",
-		"/system.slice/incus.service", // not the container's cgroup
-		"/lxc.payload.other/a",        // a sibling container
-		"/lxc.payload.probeX/a",       // a name that only starts alike
-		"/lxc.payload.probe-x/a",      // and one with a non-numeric suffix
+		// Not the container's cgroup: a host path, a sibling container,
+		// and two names that only start alike.
+		"/system.slice/incus.service",
+		"/lxc.payload.other/a",
+		"/lxc.payload.probeX/a",
+		"/lxc.payload.probe-x/a",
 	} {
 		write(10+i, "0::"+c+"\n")
 	}
