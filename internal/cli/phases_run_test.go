@@ -139,9 +139,11 @@ func TestRunPromptPhase_MaxDurationBeforeAgentExitCode(t *testing.T) {
 // promptRunFakeCases answers the incus calls of a prompt run against a fake
 // container: the code-user probe, the file pushes and the execs whose command
 // mentions the runs dir run on the host under $FAKEHOME, which stands in for
-// the container's /home/code (the host user shares the code uid). Other
-// execs (tool seeding) answer as no-ops.
-const promptRunFakeCases = `  *"id -u code"*) echo 1000 ;;
+// the container's /home/code. The probe answers with the host user's own uid
+// so the runs-dir chown the fake performs on the host succeeds under any UID
+// (CI's runner is not the local 1000). Other execs (tool seeding) answer as
+// no-ops.
+const promptRunFakeCases = `  *"id -u code"*) id -u ;;
   *"file push "*) n=$#; eval 'src="${'"$((n-1))"'}"'; eval 'd="${'"$n"'}"'; d="${d#c1}"; d=$(printf '%s' "$d" | sed "s|/home/code|$FAKEHOME|"); mkdir -p "$(dirname "$d")"; cp "$src" "$d" ;;
   *"exec "*) n=$#; eval 's="${'"$n"'}"'; case "$s" in *.coi/runs*) printf '%s' "$s" | sed "s|/home/code|$FAKEHOME|g" > "$FAKEHOME/s.sh"; bash "$FAKEHOME/s.sh"; exit $? ;; esac ;;
 `
@@ -254,13 +256,17 @@ func TestBuildPromptRunScript_RemovesStagedPrompt(t *testing.T) {
 	}
 }
 
-// The delete waits for claude's background prompt reader: the prompt arrives
-// through a `cat` in a process substitution, which outlives an agent that
-// exits without reading, and deleting the file before that `cat` opens it
-// prints a false `cat: ... No such file or directory` on stderr. The stub
-// `cat` opens the file only 0.3 s after the agent is already gone; runGuarded
-// reads stderr only once every writer (the stub included) has closed it.
-func TestBuildPromptRunScript_WaitsForPromptReader(t *testing.T) {
+// The delete cannot race claude's background prompt reader. The launch shell
+// opens the prompt file before the agent starts (stdinPrompt), so the reader
+// works from an open descriptor and an agent that exits without reading
+// leaves no process that could still open the path. The stub `cat` delays
+// 0.3 s before touching its input either way: with the fd-3 redirect it
+// reads the open descriptor after the file is gone (no error); if the
+// redirect ever regresses to opening the path, the file is already deleted
+// by then and the stub prints the false `cat: ... No such file or
+// directory` this test rejects. runGuarded reads stderr only once every
+// writer (the stub included) has closed it.
+func TestBuildPromptRunScript_DeleteCannotRaceReader(t *testing.T) {
 	dir := t.TempDir()
 	promptPath := filepath.Join(dir, "p.prompt")
 	if err := os.WriteFile(promptPath, []byte("do it"), 0o644); err != nil {
@@ -269,8 +275,8 @@ func TestBuildPromptRunScript_WaitsForPromptReader(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "cat"),
-		[]byte("#!/bin/sh\nsleep 0.3\nexec /bin/cat \"$@\"\n"), 0o755); err != nil {
+	stub := "#!/bin/sh\nsleep 0.3\nif [ \"$#\" -gt 0 ]; then exec /bin/cat \"$@\"; else exec /bin/cat <&3; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "cat"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{}

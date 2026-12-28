@@ -1056,21 +1056,13 @@ func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, er
 	// Remove the staged prompt once this fire's agent exits (any code, or a
 	// missing tool), so a persistent container does not keep one file per
 	// fire; rc carries the agent's exit code across the cleanup unchanged.
-	// The delete must not race claude's prompt reader: the prompt arrives
-	// through a background `cat` (a process substitution) that outlives an
-	// agent exiting without reading, and bash cannot wait for a process
-	// substitution — its subshell is reparented out of reach. So poll /proc
-	// until no process still lists the prompt path as its own argument (the
-	// reader and its `cat` do; this script's argv holds the path only inside
-	// the script text, so it never matches itself) before removing it. A
-	// reader wedged past the deadline leaves the file behind rather than
-	// pulling it out from under a process that may still open it.
+	// The delete cannot race a reader: the launch shell opens the prompt
+	// file before the agent starts (see stdinPrompt), so the background
+	// prompt reader works from an open descriptor, not the path, and an
+	// agent that exits without reading leaves no reader that could still
+	// open the file.
 	guarded := guardToolInstalled(t.Name(), strings.Join(argv, " "))
-	cleanup := `; rc=$?; p=` + container.ShellQuote(promptPath) +
-		`; end=$(( $(date +%s) + 5 ))` +
-		`; while grep -qsPa -- "\x00$p\x00" /proc/[0-9]*/cmdline 2>/dev/null; do [ "$(date +%s)" -ge "$end" ] && exit $rc; sleep 0.1; done` +
-		`; rm -f -- "$p"; exit $rc`
-	return guarded + cleanup, nil
+	return guarded + "; rc=$?; rm -f -- " + container.ShellQuote(promptPath) + "; exit $rc", nil
 }
 
 // seedSecurityOptions are the security facts SeedToolConfigForRun writes into
