@@ -338,6 +338,36 @@ func TestFreezeAndResume_WaitForTheFreezeLock(t *testing.T) {
 	}
 }
 
+// wantFreezeLockFree checks that nothing holds the container's freeze lock.
+func wantFreezeLockFree(t *testing.T, name string) {
+	t.Helper()
+	probe, err := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", name+".freeze.lock"))
+	if err != nil {
+		t.Errorf("the freeze lock is held: %v", err)
+		return
+	}
+	_ = probe.Close()
+}
+
+// The container runs while coi container start sets up its network, so the
+// freeze lock is free then.
+func TestContainerStart_ReleasesTheFreezeLock(t *testing.T) {
+	const name = "coi-abc12345-3"
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+	fakeIncusCases(t, name, "config: {}\ndevices: {}\n", "STOPPED", "")
+	prev := ensureContainerAddress
+	t.Cleanup(func() { ensureContainerAddress = prev })
+	waited := false
+	ensureContainerAddress = func(context.Context, string, session.AddressWaitOptions) error {
+		waited = true
+		wantFreezeLockFree(t, name)
+		return nil
+	}
+	if err := executeArgs(t, "container", "start", name); err != nil || !waited {
+		t.Errorf("err = %v, address wait ran = %v", err, waited)
+	}
+}
+
 // The container runs while its network policy is rebuilt, so the freeze lock
 // is free then. A failed rebuild takes it again to refreeze the container,
 // which keeps its reason.
@@ -353,11 +383,7 @@ func TestUnfreeze_FreezeLockDuringARebuild(t *testing.T) {
 	preStartIsolation = func(*App, *cobra.Command, string, *config.Config, bool) error { return nil }
 	released := make(chan string, 1)
 	applyStartedIsolation = func(*cobra.Command, string, *config.Config) error {
-		probe, lockErr := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", name+".freeze.lock"))
-		if lockErr != nil {
-			t.Fatalf("the lock is held during the rebuild: %v", lockErr)
-		}
-		_ = probe.Close()
+		wantFreezeLockFree(t, name)
 		release := container.LockFreeze(context.Background(), name)
 		go func() {
 			time.Sleep(100 * time.Millisecond)
