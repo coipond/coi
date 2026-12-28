@@ -523,7 +523,7 @@ func TestCanaryPlan_PassesOnlyStatusLines(t *testing.T) {
 // user can forge status lines, and other ops print to the same batch.
 func TestCanaryPlan_UnexpectedOutput(t *testing.T) {
 	for name, tt := range map[string]struct {
-		planted bool // password.txt is recorded, but no longer configured
+		planted bool // password.txt is recorded and not configured
 		out     string
 	}{
 		"planted, but only checked": {planted: true, out: "coi:canary 0 planted\n"},
