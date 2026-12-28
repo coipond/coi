@@ -38,6 +38,16 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 					// hold the only copy of the conversation, so keep it and
 					// say so instead of clearing it.
 					st.opts.Logger(fmt.Sprintf("Warning: No saved memory found for session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+				} else if keep, known := containerMemoryNewer(st.result.Manager, st.result.HomeDir, st.opts.SessionsDir, st.opts.ResumeFromID, st.result.ContainerName, st.opts.Tool); keep {
+					// The container holds this session's memory from after
+					// its last save (coi died before saving it again):
+					// restoring the saved copy would drop the turns since
+					// that save, so keep the container's and say so.
+					if known {
+						st.opts.Logger(fmt.Sprintf("Warning: The container holds memory newer than the saved copy of session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+					} else {
+						st.opts.Logger(fmt.Sprintf("Warning: Could not compare the container's memory with the saved copy of session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+					}
 				} else {
 					if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger); err != nil {
 						return nil, err

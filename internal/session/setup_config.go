@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -399,6 +400,106 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 	}
 	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", restored, t.Name(), resumeID))
 	return nil
+}
+
+// containerMemoryNewer reports whether a fresh resume must keep the tool's
+// memory in the container instead of clearing it and restoring the saved
+// copy: the container holds memory written after the resumed session's last
+// save or resume start (its metadata saved_at), and no later session of this
+// tool took the container since (its memory would be that session's, not
+// this one's). saved_at is rewritten at every session start, always after
+// that launch's restore pushed, so a restored copy never looks newer than
+// the save it came from. The probe weighs saved_at rounded up to the next
+// whole second: find compares whole seconds and a restore's push can share
+// the saved_at's second. An unreadable saved_at or a probe the container
+// cannot answer counts as keeping: as in savedToolMemory, a check that
+// cannot confirm the saved copy is at least as new must not clear the
+// container. known is false when the age could not be told.
+func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resumeID, containerName string, t tool.Tool) (keep, known bool) {
+	tmp, ok := t.(tool.ToolWithMemoryPaths)
+	if !ok {
+		return false, true
+	}
+	savedAt, err := savedSessionSavedAt(sessionsDir, resumeID)
+	if err != nil {
+		return true, false
+	}
+	if laterSessionForContainer(sessionsDir, containerName, savedAt) {
+		return false, true
+	}
+	threshold := savedAt.Truncate(time.Second)
+	if savedAt.After(threshold) {
+		threshold = threshold.Add(time.Second)
+	}
+	dir := filepath.Join(homeDir, t.ConfigDirName())
+	paths := make([]string, 0, len(tmp.MemoryPaths()))
+	for _, p := range tmp.MemoryPaths() {
+		paths = append(paths, filepath.Join(dir, p))
+	}
+	uid := homeFileOwner(homeDir)
+	out, err := mgr.ExecCommand(containerMemoryNewerProbe(paths, threshold),
+		container.ExecCommandOptions{User: &uid, Capture: true})
+	if err != nil {
+		return true, false
+	}
+	switch strings.TrimSpace(out) {
+	case "newer":
+		return true, true
+	case "older":
+		return false, true
+	}
+	return true, false
+}
+
+// savedSessionSavedAt returns when the saved session last saved or started:
+// metadata.json's saved_at, written by every save and rewritten at session
+// start by SaveMetadataEarly.
+func savedSessionSavedAt(sessionsDir, resumeID string) (time.Time, error) {
+	md, err := LoadSessionMetadata(filepath.Join(sessionsDir, resumeID, "metadata.json"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, md.SavedAt)
+}
+
+// laterSessionForContainer reports whether a saved session in sessionsDir
+// names containerName with a saved_at after savedAt: a later session took
+// this container, so memory newer than savedAt in the container is that
+// session's, not the resumed one's. The resumed session's own metadata
+// compares equal to savedAt and never counts. A session whose metadata or
+// saved_at cannot be read proves no later session, as in
+// newestSessionsByContainer; a sessions dir that cannot be scanned proves
+// none either.
+func laterSessionForContainer(sessionsDir, containerName string, savedAt time.Time) bool {
+	ids, err := ListSavedSessions(sessionsDir)
+	if err != nil {
+		return false
+	}
+	for _, id := range ids {
+		md, err := LoadSessionMetadata(filepath.Join(sessionsDir, id, "metadata.json"))
+		if err != nil || md.ContainerName != containerName {
+			continue
+		}
+		// An unparsable saved_at parses to the zero time, which is never
+		// after the resumed session's: it proves no later session.
+		st, _ := time.Parse(time.RFC3339, md.SavedAt)
+		if st.After(savedAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// containerMemoryNewerProbe is the in-container check of
+// containerMemoryNewer: it prints newer when any file under one of the paths
+// is newer than the threshold, older when none is (or no path exists), and
+// unknown when a find itself failed. The paths are home + config dir +
+// memory paths, shell-safe by Validate like clearToolMemory's, so no
+// shell-quoting is needed.
+func containerMemoryNewerProbe(paths []string, threshold time.Time) string {
+	return fmt.Sprintf(
+		"for p in %s; do [ -e \"$p\" ] || continue; o=$(find \"$p\" -newermt '@%d' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$o\" ] && { echo newer; exit; }; done; echo older",
+		strings.Join(paths, " "), threshold.Unix())
 }
 
 // setupCLIConfig copies tool config directory and injects sandbox settings. It
