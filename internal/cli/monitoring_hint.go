@@ -9,8 +9,8 @@ import (
 
 // monitoringOffHint returns a one-line note (or "") for a session without
 // security monitoring: a warning when canary_files is on, whatever the network
-// mode, because no decoy is planted then; else a note that monitoring
-// is off while the network mode is restricted, allowlist or none. Monitoring is
+// mode, because no decoy is planted then; else a note that monitoring is off
+// while the network mode is restricted, allowlist or none. Monitoring is
 // opt-in, so a user who chose an enforcing mode may believe a reverse shell or
 // exfiltration attempt would be caught. Not shown in open mode, where coi
 // makes no isolation claim.
