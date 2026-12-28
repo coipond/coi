@@ -25,7 +25,9 @@ func TestFormatMacKeychainHint(t *testing.T) {
 	if !strings.Contains(got, wantResume) {
 		t.Errorf("hint missing the reused-container line.\n got:\n%s\n want substring:\n%s", got, wantResume)
 	}
-	// The reused-container line names the tool it was built for, not a fixed one.
+	if !strings.Contains(got, "run this ON YOUR MAC, then start coi again:") {
+		t.Errorf("hint lost the normal-case restart instruction.\n got:\n%s", got)
+	}
 	if other := formatMacKeychainHint("goose", ".goose", "svc", ".cred"); !strings.Contains(other, "it needs a saved goose session.") {
 		t.Errorf("reused-container line does not name the tool.\n got:\n%s", other)
 	}
