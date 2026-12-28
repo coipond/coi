@@ -17,7 +17,7 @@ import tempfile
 
 import pytest
 
-from support.helpers import dummy_netdev_chains, netdev_coi, sudo_ok
+from support.helpers import dummy_netdev_chains, legacy_ip6_chain, netdev_coi, sudo_ok
 
 
 def _skip_unless_ready():
@@ -28,16 +28,6 @@ def _skip_unless_ready():
     if not sudo_ok("nft", "list", "tables"):
         return "nft sudo not available"
     return None
-
-
-def _legacy_ip6_chain():
-    r = subprocess.run(
-        ["sudo", "-n", "nft", "list", "chain", "ip6", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    return r.stdout if r.returncode == 0 else ""
 
 
 def test_clean_orphans_removes_stale_ip6_rule(coi_binary, workspace_dir, cleanup_containers):
@@ -88,7 +78,7 @@ def test_clean_orphans_removes_stale_ip6_rule(coi_binary, workspace_dir, cleanup
         planted = [boot] if comment in netdev_coi() else [comment, boot]
         with dummy_netdev_chains(*planted, legacy_ip6=[container_name]):
             assert f"chain {comment} {{" in netdev_coi() and f"chain {boot} {{" in netdev_coi()
-            assert f'comment "{comment}"' in _legacy_ip6_chain()
+            assert f'comment "{comment}"' in legacy_ip6_chain()
 
             # Orphan cleanup must remove them all.
             clean = subprocess.run(
@@ -103,8 +93,8 @@ def test_clean_orphans_removes_stale_ip6_rule(coi_binary, workspace_dir, cleanup
                 assert f"chain {chain} {{" not in netdev_coi(), (
                     f"orphaned chain {chain} should be removed by clean --orphans:\n{netdev_coi()}"
                 )
-            assert f'comment "{comment}"' not in _legacy_ip6_chain(), (
-                f"legacy ip6 rule {comment} should be removed:\n{_legacy_ip6_chain()}"
+            assert f'comment "{comment}"' not in legacy_ip6_chain(), (
+                f"legacy ip6 rule {comment} should be removed:\n{legacy_ip6_chain()}"
             )
     finally:
         os.unlink(config_file)

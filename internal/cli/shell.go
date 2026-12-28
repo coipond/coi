@@ -759,7 +759,7 @@ func (a *App) enterTmux(result *session.SetupResult, l *tmuxLaunch, detached boo
 	switch {
 	case l.existing && detached:
 		// Send command to existing session
-		if _, err := result.Manager.ExecCommand(tmuxSendKeysCmd(result.ContainerName, l.cliCmd), container.ExecCommandOptions{
+		if _, err := result.Manager.ExecArgsCapture(tmuxSendKeysArgs(result.ContainerName, l.cliCmd), container.ExecCommandOptions{
 			Capture: true,
 			User:    l.userPtr,
 		}); err != nil {

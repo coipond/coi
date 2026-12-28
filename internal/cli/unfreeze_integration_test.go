@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/spf13/cobra"
 )
 
 // TestUnfreezeCommand_FrozenContainer tests unfreezing a frozen container
@@ -61,7 +62,7 @@ func TestUnfreezeCommand_FrozenContainer(t *testing.T) {
 	}
 
 	// Unfreeze the container
-	err = unfreezeContainer(containerName)
+	err = app.unfreezeContainer(&cobra.Command{}, containerName)
 	if err != nil {
 		t.Fatalf("Failed to unfreeze container: %v", err)
 	}
@@ -113,7 +114,7 @@ func TestUnfreezeCommand_NotFrozen(t *testing.T) {
 	time.Sleep(2 * time.Second)
 
 	// Try to unfreeze a running container (should fail)
-	err = unfreezeContainer(containerName)
+	err = app.unfreezeContainer(&cobra.Command{}, containerName)
 	if err == nil {
 		t.Error("Expected error when unfreezing non-frozen container, got nil")
 	}
@@ -138,7 +139,7 @@ func TestUnfreezeCommand_NonExistent(t *testing.T) {
 	}
 
 	// Try to unfreeze a non-existent container
-	err := unfreezeContainer("coi-nonexistent-container-12345")
+	err := app.unfreezeContainer(&cobra.Command{}, "coi-nonexistent-container-12345")
 	if err == nil {
 		t.Error("Expected error when unfreezing non-existent container, got nil")
 	}
@@ -197,7 +198,7 @@ func TestUnfreezeAllFrozen(t *testing.T) {
 	}
 
 	// Unfreeze all frozen containers
-	err = unfreezeAllFrozen()
+	err = app.unfreezeAllFrozen(&cobra.Command{})
 	if err != nil {
 		t.Fatalf("Failed to unfreeze all frozen: %v", err)
 	}

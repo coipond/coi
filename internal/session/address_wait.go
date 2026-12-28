@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/terminal"
 )
 
 // Address wait.
@@ -246,7 +246,7 @@ func logAddressFailure(ctx context.Context, name string, logf func(string)) {
 	state, err := guestEth0State(ctx, name)
 	switch {
 	case strings.TrimSpace(state) != "":
-		logf(fmt.Sprintf("Container %s eth0 state:\n%s", name, sanitizeGuestOutput(state)))
+		logf(fmt.Sprintf("Container %s eth0 state:\n%s", name, terminal.StripControl(state)))
 	case err != nil:
 		logf(fmt.Sprintf("Warning: could not read the eth0 state of container %s: %v", name, err))
 	}
@@ -267,17 +267,4 @@ func guestEth0State(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	return out, nil
-}
-
-// sanitizeGuestOutput strips control characters from in-container output
-// before it reaches the log: a reused container is not trusted and controls
-// the `ip` and `networkctl` binaries. Newline is kept so the log stays
-// line-based.
-func sanitizeGuestOutput(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || !unicode.IsControl(r) {
-			return r
-		}
-		return -1
-	}, s)
 }

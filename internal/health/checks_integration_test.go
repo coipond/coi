@@ -14,9 +14,9 @@ import (
 	"github.com/coipond/coi/internal/nftmonitor"
 )
 
-// CheckIncus should return a parseable version string in its details and the status should
-// match the version: StatusOK when >= 6.1 (with version in message), StatusFailed when below
-// (with zabbly upgrade link in message).
+// CheckIncus should return a parseable version string in its details and the
+// status should match the version: StatusOK when >= 6.0 (with version in
+// message), StatusWarning when below (with zabbly upgrade link in message).
 func TestCheckIncus_VersionCheck(t *testing.T) {
 	if _, err := exec.LookPath("incus"); err != nil {
 		t.Skip("incus not found, skipping integration test")
@@ -55,7 +55,7 @@ func TestCheckIncus_VersionCheck(t *testing.T) {
 
 	if container.MeetsMinimumVersion(v) {
 		// At or above the hard minimum the check is StatusOK — including the
-		// [6.1, recommended) band, which only adds an advisory note so `coi
+		// [6.0, recommended) band, which only adds an advisory note so `coi
 		// health` exit 0 is preserved on supported hosts.
 		if result.Status != StatusOK {
 			t.Errorf("Version %s meets the minimum but status is %s: %s", versionStr, result.Status, result.Message)
@@ -75,10 +75,11 @@ func TestCheckIncus_VersionCheck(t *testing.T) {
 	t.Logf("CheckIncus: status=%s version=%s message=%s", result.Status, versionStr, result.Message)
 }
 
-// evaluateIncusVersion should return StatusWarning with zabbly upgrade instructions for old versions
-// (6.0.x, 5.x), StatusOK with a "recommended" note for versions between the hard minimum and
-// the recommended floor, StatusOK for recommended-or-newer versions, and degrade gracefully
-// (StatusOK) when the version output is unparseable or empty.
+// evaluateIncusVersion should return StatusWarning with zabbly upgrade
+// instructions for old versions (5.x), StatusOK with a "recommended" note for
+// versions between the hard minimum and the recommended floor, StatusOK for
+// recommended-or-newer versions, and degrade gracefully (StatusOK) when the
+// version output is unparseable or empty.
 func TestEvaluateIncusVersion_OldVersion(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -87,16 +88,16 @@ func TestEvaluateIncusVersion_OldVersion(t *testing.T) {
 		expectContains string
 	}{
 		{
-			"Ubuntu 6.0.x warns",
+			"6.0.3 meets the minimum; recommended-floor note stays StatusOK",
 			"Client version: 6.0.3\nServer version: 6.0.3",
-			StatusWarning,
-			"zabbly",
+			StatusOK,
+			"recommended",
 		},
 		{
-			"6.0.0 warns",
+			"6.0.0 meets the minimum; recommended-floor note stays StatusOK",
 			"Client version: 6.0.0\nServer version: 6.0.0",
-			StatusWarning,
-			"6.1",
+			StatusOK,
+			"recommended",
 		},
 		{
 			"5.x warns",
@@ -124,7 +125,7 @@ func TestEvaluateIncusVersion_OldVersion(t *testing.T) {
 		},
 		{
 			"single line fallback",
-			"6.0.1",
+			"5.21",
 			StatusWarning,
 			"zabbly",
 		},

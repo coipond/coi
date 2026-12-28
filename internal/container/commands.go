@@ -566,7 +566,7 @@ func isIdmapMountUnsupported(err error) bool {
 // wrapper, whatever its cause. No config change on the start paths fixes a
 // NIC failure, so callers that retry return the error to their retry loop
 // instead of running their own fallbacks. The wrapper text is identical in
-// incus 6.1 through 7.x (driver_lxc).
+// incus 6.0 through 7.x (driver_lxc).
 func IsNetworkDeviceStartFailure(err error) bool {
 	if err == nil {
 		return false
@@ -581,7 +581,7 @@ func IsNetworkDeviceStartFailure(err error) bool {
 // `Failed to start device "eth0": No available IP could not be found`. incus
 // counts every instance's static DHCP host file, stopped instances included,
 // so the pool only frees up when those containers are deleted — the failure
-// is transient. The text is identical in incus 6.1 through 7.x (dhcpalloc,
+// is transient. The text is identical in incus 6.0 through 7.x (dhcpalloc,
 // wrapped by driver_lxc).
 func IsAddressPoolExhausted(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no available ip could not be found")

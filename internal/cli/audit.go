@@ -80,15 +80,25 @@ func runAudit(cmd *cobra.Command, args []string) error {
 	return runAuditFollow(ctx, containerName)
 }
 
+// auditLogBase returns the base path of the container's host-side audit log
+// (see auditfile.Files): the legacy single file, whose day files sit beside
+// it.
+func auditLogBase(containerName string) (string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("get home directory: %w", err)
+	}
+	return filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl"), nil
+}
+
 // runAuditDump prints the existing host-side audit log for a container: its
 // legacy single file and its day files, oldest first (see auditfile.Files).
 // It returns nil once ctx is done, also mid-print.
 func runAuditDump(ctx context.Context, containerName string) error {
-	homeDir, err := os.UserHomeDir()
+	base, err := auditLogBase(containerName)
 	if err != nil {
-		return fmt.Errorf("get home directory: %w", err)
+		return err
 	}
-	base := filepath.Join(homeDir, ".coi", "audit", containerName+".jsonl")
 	paths, err := auditfile.Files(base)
 	if err != nil {
 		return err
