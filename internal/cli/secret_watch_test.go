@@ -465,6 +465,9 @@ func TestStartSecretMaskWatch_FailureReachesTheTerminal(t *testing.T) {
 		}
 		got += string(buf[:k])
 	}
+	if !strings.Contains(got, "*** SECURITY: Container tty-masks is FROZEN") {
+		t.Errorf("terminal shows %q, want the security banner", got)
+	}
 	if m := <-logged; !strings.Contains(m, "Container tty-masks is FROZEN") {
 		t.Errorf("log = %q", m)
 	}

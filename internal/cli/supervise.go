@@ -25,14 +25,15 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// A shell session's security monitor, nft network monitor and runtime-limit
-// timer must keep running for as long as the container does. They used to
-// live inside the `coi shell` process and stop with its teardown — which runs
-// as soon as `coi shell --background` returns, or when the user detaches or
-// exits the agent while the container is kept running — leaving the agent
-// unmonitored and its max_duration unenforced. `coi shell` now hands them to a
-// per-container supervisor process (`coi supervise`, detached with setsid)
-// that lives until the container stops or is deleted.
+// A shell session's security monitor, nft network monitor, runtime-limit timer
+// and secret_paths watch must keep running for as long as the container does.
+// The monitors and the timer used to live inside the `coi shell` process and
+// stop with its teardown — which runs as soon as `coi shell --background`
+// returns, or when the user detaches or exits the agent while the container is
+// kept running — leaving the agent unmonitored and its max_duration unenforced.
+// `coi shell` now hands all of them to a per-container supervisor process (`coi
+// supervise`, detached with setsid) that lives until the container stops or is
+// deleted.
 
 // supervisorPollInterval is how often the supervisor checks whether its
 // container still exists.
@@ -60,10 +61,10 @@ const supervisorBusyPoll = time.Millisecond
 // there instead of racing the wall clock.
 var supervisorBusyHook func()
 
-// supervisorState is what `coi shell` hands its supervisor: only the config
-// sections the supervised services read. Tool, credential and environment
-// settings are deliberately left out — they can hold secrets, and the
-// supervisor doesn't need them.
+// supervisorState is what `coi shell` or `coi container start` hands a
+// supervisor: only the config sections the supervised services read. Tool,
+// credential and environment settings are deliberately left out — they can hold
+// secrets, and the supervisor doesn't need them.
 type supervisorState struct {
 	ContainerName string                  `json:"container_name"`
 	WorkspacePath string                  `json:"workspace_path"`
@@ -299,11 +300,12 @@ func waitSupervisorExit(containerName string, timeout time.Duration) bool {
 }
 
 // supervisorNotice is the line coi shell prints once the session supervisor
-// owns the monitoring and runtime limit. The monitors used to announce
-// themselves on the terminal from inside coi shell; the supervisor writes to
-// the session log instead, so this says what it covers, that it outlives this
-// command, and where to look. It never uses the [limits] prefix: runtime-limit
-// diagnostics are kept off the terminal (#372).
+// owns any of the security monitoring, the runtime limit and the secret_paths
+// watch. The monitors used to announce themselves on the terminal from inside
+// coi shell; the supervisor writes to the session log instead, so this says
+// what it covers, that it outlives this command, and where to look. It never
+// uses the [limits] prefix: runtime-limit diagnostics are kept off the terminal
+// (#372).
 func supervisorNotice(monitoring bool, maxDuration string, masks, alreadyRunning bool, logPath string) string {
 	var covers []string
 	if monitoring {

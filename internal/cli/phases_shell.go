@@ -489,20 +489,20 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 	}
 }
 
-// startMonitoringPhase starts the session's security monitoring and runtime
-// limit in a per-container supervisor (see supervise.go) that outlives this
-// command. If the supervisor can't start, it falls back to running the
-// monitors in-process (startSessionMonitoring, shared with the run pipeline),
-// whose teardown stops them.
+// startMonitoringPhase starts the session's security monitoring, runtime limit
+// and secret_paths watch in a per-container supervisor (see supervise.go) that
+// outlives this command. If the supervisor can't start, it falls back to
+// running the monitors in-process (startSessionMonitoring, shared with the run
+// pipeline), whose teardown stops them.
 func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
-			// Hand monitoring and the runtime limit to a supervisor that lives
-			// as long as the container, so they keep running after this
-			// command returns (--background, detach, or exiting the agent
-			// with the container kept running).
+			// Hand all three to a supervisor that lives as long as the
+			// container, so they keep running after this command returns
+			// (--background, detach, or exiting the agent with the container
+			// kept running).
 			var runtime config.RuntimeLimits
 			if s.setupOpts.LimitsConfig != nil {
 				runtime = s.setupOpts.LimitsConfig.Runtime

@@ -88,7 +88,7 @@ func startSecretMaskWatch(ctx context.Context, containerName string, state secre
 		OnFailed: func(err error, frozen bool) {
 			msg := secretsExposedMessage(containerName, err, frozen)
 			logf(msg)
-			writeTerminal(state.Terminal, fmt.Sprintf("\r\n\r\n*** [security] %s ***\r\n\r\n", msg))
+			writeTerminal(state.Terminal, fmt.Sprintf("\r\n\r\n*** SECURITY: %s ***\r\n\r\n", msg))
 		},
 	}
 	return w.Start(ctx)

@@ -1,6 +1,6 @@
 // Package policyaudit records coi's policy decisions (trust gate, untrusted
-// config refusals, protected paths, network policy) in the container's
-// host-side audit log, one record per decision: the day file
+// config refusals, protected paths, network policy, secret masks set again) in
+// the container's host-side audit log, one record per decision: the day file
 // ~/.coi/audit/<container>.<YYYY-MM-DD>.jsonl of the write. Records use the
 // monitor's threat-event shape with level "info", category "policy" and
 // evidence.policy, so `coi audit` and existing jq filters read them
