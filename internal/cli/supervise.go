@@ -26,14 +26,12 @@ import (
 )
 
 // A shell session's security monitor, nft network monitor, runtime-limit timer
-// and secret_paths watch must keep running for as long as the container does.
-// The monitors and the timer used to live inside the `coi shell` process and
-// stop with its teardown — which runs as soon as `coi shell --background`
-// returns, or when the user detaches or exits the agent while the container is
-// kept running — leaving the agent unmonitored and its max_duration unenforced.
-// `coi shell` now hands all of them to a per-container supervisor process (`coi
-// supervise`, detached with setsid) that lives until the container stops or is
-// deleted.
+// and secret_paths watch must keep running for as long as the container does,
+// not only as long as `coi shell`: that returns at once with --background, and
+// when the user detaches or exits the agent while the container is kept
+// running. So `coi shell` hands them to a per-container supervisor process
+// (`coi supervise`, detached with setsid) that lives until the container stops
+// or is deleted.
 
 // supervisorPollInterval is how often the supervisor checks whether its
 // container still exists.
@@ -301,8 +299,7 @@ func waitSupervisorExit(containerName string, timeout time.Duration) bool {
 
 // supervisorNotice is the line coi shell prints once the session supervisor
 // owns any of the security monitoring, the runtime limit and the secret_paths
-// watch. The monitors used to announce themselves on the terminal from inside
-// coi shell; the supervisor writes to the session log instead, so this says
+// watch. The supervisor itself writes only to the session log, so this says
 // what it covers, that it outlives this command, and where to look. It never
 // uses the [limits] prefix: runtime-limit diagnostics are kept off the terminal
 // (#372).
