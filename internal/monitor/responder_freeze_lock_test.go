@@ -42,3 +42,25 @@ func TestResponder_PauseWaitsForTheFreezeLock(t *testing.T) {
 		})
 	}
 }
+
+// Incus refuses the delete while a device update runs, so the kill waits for
+// the end of a change that holds the freeze lock.
+func TestResponder_KillWaitsForTheFreezeLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakePauseIncus(t)
+	release := container.LockFreeze(t.Context(), "c1")
+	done := make(chan error, 1)
+	go func() { done <- NewResponder("c1", true, true, nil, nil).stopAndDelete(t.Context(), false) }()
+	select {
+	case err := <-done: // the lookup of the address before it takes up to 3 s
+		t.Fatalf("deleted (%v) while the lock was held", err)
+	case <-time.After(4 * time.Second):
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "delete --force c1") {
+		t.Errorf("not deleted after the lock was released:\n%s", b)
+	}
+}

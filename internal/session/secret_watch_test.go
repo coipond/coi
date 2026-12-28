@@ -24,8 +24,10 @@ type watchFixture struct {
 	dir      string // of the fake incus: frozen, status, patch-fails, on-patch
 	logPath  string
 	since    time.Time
+	err      error // of the last failure
 	rehidden chan []string
 	failed   chan bool
+	forced   chan bool
 	warned   chan string
 }
 
@@ -53,16 +55,20 @@ func newWatchFixture(t *testing.T, name string, files ...string) *watchFixture {
 	}
 	logPath := fakeLimitsIncusCases(t, name, yaml, "", `  *" pause `+name+`"*|"pause `+name+`") [ -f $d/pause-fails ] && { echo "Error: refused" >&2; exit 1; }
     [ -f $d/frozen ] && { echo "Error: The container is already frozen" >&2; exit 1; }; touch $d/frozen ;;
-  *'"action":"unfreeze"'*) [ -f $d/frozen ] || { echo "Error: The container is already running" >&2; exit 1; }; rm $d/frozen ;;
+  *"config set "*) [ -f $d/on-config-set ] && sh $d/on-config-set ;;
+  *"stop `+name+` --force"*) [ -f $d/stop-fails ] && { echo "Error: refused" >&2; exit 1; }; rm -f $d/frozen $d/stopping; echo Stopped > $d/status ;;
+  *'"action":"unfreeze"'*) [ -f $d/frozen ] && [ ! -f $d/stopping ] || { echo "Error: The container is already running" >&2; exit 1; }; rm $d/frozen ;;
   *"-X PATCH"*) [ -f $d/on-patch ] && sh $d/on-patch; [ -f $d/patch-fails ] && { echo "Error: no space" >&2; exit 1; } ;;
-  *"--columns=ns"*) s=Running; [ -f $d/frozen ] && s=Frozen; [ -f $d/status ] && s=$(cat $d/status); echo "`+name+`,$s" ;;
+  *"--columns=ns"*) s=Running; [ -f $d/frozen ] && s=Frozen; [ -f $d/stopping ] && s=Running; [ -f $d/status ] && s=$(cat $d/status); [ -f $d/status-once ] && s=$(cat $d/status-once) && rm $d/status-once; echo "`+name+`,$s" ;;
 `)
 	prevWait := secretMaskRetryWait
 	secretMaskRetryWait = time.Millisecond
 	t.Cleanup(func() { secretMaskRetryWait = prevWait })
+	since := time.Now()
+	time.Sleep(20 * time.Millisecond) // the kernel's file clock is coarse
 	return &watchFixture{
 		t: t, name: name, ws: ws, dir: filepath.Dir(logPath), logPath: logPath,
-		since: time.Now(), rehidden: make(chan []string, 20), failed: make(chan bool, 20),
+		since: since, rehidden: make(chan []string, 20), failed: make(chan bool, 20), forced: make(chan bool, 20),
 		warned: make(chan string, 20),
 	}
 }
@@ -80,9 +86,10 @@ func usePoll(t *testing.T, interval time.Duration) {
 func (f *watchFixture) watcher() *SecretMaskWatcher {
 	return &SecretMaskWatcher{
 		ContainerName: f.name, Since: f.since,
-		OnRehidden: func(paths []string) { f.rehidden <- paths },
-		OnFailed:   func(_ error, frozen bool) { f.failed <- frozen },
-		Warn:       func(m string) { f.warned <- m },
+		OnRehidden:   func(paths []string) { f.rehidden <- paths },
+		OnFailed:     func(err error, frozen bool) { f.err = err; f.failed <- frozen },
+		OnStopForced: func() { f.forced <- true },
+		Warn:         func(m string) { f.warned <- m },
 	}
 }
 
@@ -250,10 +257,12 @@ func TestSecretMaskWatcher_ChecksChangesBeforeItStarted(t *testing.T) {
 		if err := os.Rename(filepath.Join(f.ws, "new"), filepath.Join(f.ws, "conf")); err != nil {
 			t.Fatal(err)
 		}
-		w := f.loaded()
-		w.check(t.Context())
-		if got := receive(t, f.rehidden, "report"); len(got) != 1 || got[0] != "conf/.env" {
-			t.Errorf("reported %q, want conf/.env", got)
+		f.loaded().check(t.Context())
+		f.wantChanges("pause patch unfreeze")
+		// The renamed directory is older than the start, so nothing tells it
+		// from one that got a new entry.
+		if got := receive(t, f.warned, "log line"); !strings.HasSuffix(got, ": conf/.env") {
+			t.Errorf("log line = %q, want conf/.env", got)
 		}
 	})
 	t.Run("unchanged", func(t *testing.T) {
@@ -405,6 +414,24 @@ func TestSecretMaskWatcher_FreezeFails(t *testing.T) {
 	})
 }
 
+// Incus refuses a stop while it changes the config, so the record of the
+// change is written under the freeze lock too.
+func TestSecretMaskWatcher_RecordsUnderTheFreezeLock(t *testing.T) {
+	f := newWatchFixture(t, "watch-record-lock", ".env")
+	w := f.loaded()
+	f.touch("on-config-set", "flock -n $HOME/.coi/run/"+f.name+".freeze.lock true && touch $d/unlocked")
+	t.Setenv("d", f.dir)
+	f.replace(".env")
+	w.check(t.Context())
+	receive(t, f.rehidden, "report")
+	if !strings.Contains(f.calls(), "config set ") {
+		t.Errorf("no record of the change:\n%s", f.calls())
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "unlocked")); err == nil {
+		t.Error("the freeze lock was free during the config change")
+	}
+}
+
 // Someone who holds the freeze lock is changing the frozen state: the watcher
 // waits for them.
 func TestSecretMaskWatcher_WaitsForTheFreezeLock(t *testing.T) {
@@ -456,8 +483,8 @@ func TestSecretMaskWatcher_ResumedMeanwhile(t *testing.T) {
 	t.Setenv("d", f.dir)
 	w.check(t.Context())
 	receive(t, f.rehidden, "report")
-	if len(f.failed) != 0 {
-		t.Error("reported as failed")
+	if len(f.failed)+len(f.forced) != 0 || f.frozen() {
+		t.Errorf("%d failures, %d forced stops, frozen = %v", len(f.failed), len(f.forced), f.frozen())
 	}
 }
 
@@ -483,7 +510,6 @@ func TestSecretMaskWatcher_StopWaitsForTheReport(t *testing.T) {
 		reported = true
 	}
 	f.replace(".env")
-	w.Since = time.Time{}
 	stop := w.Start(t.Context())
 	receive(t, reporting, "report")
 	stop()
@@ -728,29 +754,267 @@ func TestDirWatch_ReportsOnlyNamesOnTheWayToAMask(t *testing.T) {
 	receive(t, d.events(), "event for the new name's file")
 }
 
-func TestNamesAny(t *testing.T) {
-	event := func(name string, pad int) []byte {
+func TestDirWatch_Record(t *testing.T) {
+	event := func(wd int32, mask uint32, name string, pad int) []byte {
 		b := make([]byte, unix.SizeofInotifyEvent, 64)
+		binary.NativeEndian.PutUint32(b, uint32(wd))
+		binary.NativeEndian.PutUint32(b[4:], mask)
 		binary.NativeEndian.PutUint32(b[unix.SizeofInotifyEvent-4:], uint32(len(name)+pad))
 		return append(append(b, name...), make([]byte, pad)...)
 	}
-	names := map[string]bool{".env": true}
 	for _, tt := range []struct {
-		name string
-		buf  []byte
-		want bool
+		name    string
+		buf     []byte
+		want    bool
+		touched string
+		lost    bool
 	}{
-		{"masked name", event(".env", 12), true},
-		{"other name", event("journal", 9), false},
-		{"longer name", event(".env.swp", 8), false},
-		{"masked name after another", append(event("journal", 9), event(".env", 12)...), true},
-		{"no name", event("", 0), true},
-		{"no name after another", append(event("journal", 9), event("", 0)...), true},
-		{"cut off", event(".env.swp", 8)[:20], true},
-		{"nothing", nil, false},
+		{"masked name", event(2, unix.IN_CREATE, ".env", 12), true, "conf/.env", false},
+		{"other name", event(2, unix.IN_CREATE, "journal", 9), false, "", false},
+		{"longer name", event(2, unix.IN_CREATE, ".env.swp", 8), false, "", false},
+		{"masked name in another directory", event(1, unix.IN_CREATE, ".env", 12), false, "", false},
+		{"unknown watch", event(7, unix.IN_CREATE, ".env", 12), false, "", false},
+		{"masked name after another", append(event(2, unix.IN_CREATE, "journal", 9), event(2, unix.IN_CREATE, ".env", 12)...), true, "conf/.env", false},
+		{"ended watch", event(2, unix.IN_IGNORED, "", 0), true, "", false},
+		{"lost events", event(-1, unix.IN_Q_OVERFLOW, "", 0), true, "", true},
+		{"cut off", event(2, unix.IN_CREATE, ".env.swp", 8)[:20], true, "conf/.env", false},
+		{"nothing", nil, false, "", false},
 	} {
-		if got := namesAny(tt.buf, names); got != tt.want {
-			t.Errorf("%s: namesAny = %v, want %v", tt.name, got, tt.want)
+		d := &dirWatch{
+			dirs:  map[int32][]string{1: {"."}, 2: {"conf"}},
+			onWay: map[string]bool{"conf": true, "conf/.env": true}, touched: map[string]bool{},
 		}
+		got := d.record(tt.buf)
+		touched := ""
+		for p := range d.touched {
+			touched += p
+		}
+		if got != tt.want || touched != tt.touched || d.lost != tt.lost {
+			t.Errorf("%s: record = %v, touched %q, lost %v; want %v, %q, %v", tt.name, got, touched, d.lost, tt.want, tt.touched, tt.lost)
+		}
+	}
+}
+
+// A path that was deleted and linked back is the same file, but its mask is
+// gone.
+func TestSecretMaskWatcher_SameInodeAgain(t *testing.T) {
+	for _, tt := range []struct{ name, masked, moved string }{
+		{"file", ".env", ".env"},
+		{"directory above", "conf/db/.env", "conf"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWatchFixture(t, "watch-relink", tt.masked, "other.pem")
+			usePoll(t, 10*time.Millisecond) // for the interval only
+			newDirWatch = startDirWatch
+			f.start()
+			time.Sleep(100 * time.Millisecond) // the first check is over
+			f.wantChanges("")
+			keep := filepath.Join(f.ws, "keep")
+			if tt.masked == tt.moved {
+				if err := os.Link(filepath.Join(f.ws, tt.masked), keep); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(f.ws, tt.masked)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(filepath.Join(f.ws, tt.moved), keep); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(keep, filepath.Join(f.ws, tt.moved)); err != nil {
+				t.Fatal(err)
+			}
+			if got := receive(t, f.rehidden, "report"); len(got) != 1 || got[0] != tt.masked {
+				t.Errorf("reported %q, want %s", got, tt.masked)
+			}
+		})
+	}
+}
+
+// A mask is on the file that a symlink names, so a new symlink to the same
+// file changes nothing.
+func TestSecretMaskWatcher_SameSymlinkAgain(t *testing.T) {
+	f := newWatchFixture(t, "watch-symlink-again", "real.env")
+	link := filepath.Join(f.ws, ".env")
+	if err := os.Symlink("real.env", link); err != nil {
+		t.Fatal(err)
+	}
+	w := f.loaded()
+	w.masks.paths = []string{".env"}
+	w.masks.covered = map[string]maskedFile{}
+	w.masks.coverUnchangedSince(time.Now())
+	d, err := startDirWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	w.masks.dirs = d
+	d.add(w.masks)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.env", link); err != nil {
+		t.Fatal(err)
+	}
+	w.check(t.Context())
+	f.wantChanges("")
+}
+
+// Lost events can hide such a change of any file: every mask is set again,
+// but no replacement is reported.
+func TestSecretMaskWatcher_LostEvents(t *testing.T) {
+	f := newWatchFixture(t, "watch-lost", ".env", "other.pem")
+	w := f.loaded()
+	d, err := startDirWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	w.masks.dirs = d
+	d.lost = true
+	w.check(t.Context())
+	f.wantChanges("pause patch unfreeze")
+	if m := receive(t, f.warned, "log line"); !strings.HasSuffix(m, ": .env, other.pem") {
+		t.Errorf("log line = %q", m)
+	}
+	w.check(t.Context())
+	f.wantChanges("pause patch unfreeze")
+	f.replace(".env")
+	w.check(t.Context())
+	receive(t, f.rehidden, "report of a real replacement")
+}
+
+// What else sets a change time between the start and the first check: the
+// masks are set again, but nothing says that the host replaced a file.
+func TestSecretMaskWatcher_UnsureChangesAreNotReported(t *testing.T) {
+	write := func(path string) func(*testing.T, *watchFixture) {
+		return func(t *testing.T, f *watchFixture) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(f.ws, path), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*testing.T, *watchFixture)
+	}{
+		{"new file next to it", write("conf/new")},
+		{"write into the file", write("conf/.env")},
+		{"unknown start", func(_ *testing.T, f *watchFixture) { f.since = time.Time{} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWatchFixture(t, "watch-unsure", "conf/.env")
+			f.since = time.Now()
+			time.Sleep(20 * time.Millisecond) // the kernel's coarse file clock
+			tt.change(t, f)
+			w := f.loaded()
+			w.check(t.Context())
+			w.reports.Wait()
+			f.wantChanges("pause patch unfreeze")
+			if len(f.rehidden) != 0 || strings.Contains(f.calls(), "secrets_rehidden") {
+				t.Error("reported as replaced")
+			}
+			receive(t, f.warned, "log line")
+			f.replace("conf/.env")
+			w.check(t.Context())
+			receive(t, f.rehidden, "report of a real replacement")
+		})
+	}
+	t.Run("linked again before the first check", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-unsure-event", ".env")
+		write(".env")(t, f)
+		w := f.loaded()
+		d, err := startDirWatch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		w.masks.dirs = d
+		d.add(w.masks)
+		for _, mv := range [][2]string{{".env", "keep"}, {"keep", ".env"}} {
+			if err := os.Rename(filepath.Join(f.ws, mv[0]), filepath.Join(f.ws, mv[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.check(t.Context())
+		receive(t, f.rehidden, "report")
+	})
+	t.Run("replaced again during the change", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-unsure-then", ".env")
+		f.since = time.Time{}
+		f.touch("new", "x")
+		f.touch("on-patch", "[ -f $d/new ] && mv $d/new "+f.ws+"/.env")
+		t.Setenv("d", f.dir)
+		f.loaded().check(t.Context())
+		receive(t, f.rehidden, "report")
+	})
+}
+
+// Incus never resumes a container that got a stop while it was frozen.
+func TestSecretMaskWatcher_StopDuringTheChange(t *testing.T) {
+	for _, tt := range []struct {
+		name, onPatch string
+		controls      []string
+	}{
+		{"mask set", "touch $d/stopping", nil},
+		{"mask refused", "touch $d/stopping", []string{"patch-fails"}},
+		{"user froze it", "touch $d/stopping", []string{"patch-fails", "frozen"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWatchFixture(t, "watch-stopping", ".env")
+			w := f.loaded()
+			f.touch("on-patch", tt.onPatch)
+			t.Setenv("d", f.dir)
+			for _, c := range tt.controls {
+				f.touch(c, "")
+			}
+			f.replace(".env")
+			w.check(t.Context())
+			receive(t, f.forced, "report of the forced stop")
+			if f.frozen() || len(f.failed) != 0 {
+				t.Errorf("frozen = %v, %d failures", f.frozen(), len(f.failed))
+			}
+		})
+	}
+	t.Run("only frozen by someone else", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-frozen-between", ".env")
+		f.touch("frozen", "")
+		f.touch("status-once", "Running")
+		if f.watcher().stopPending(t.Context()) {
+			t.Error("a frozen container without a stop would be stopped")
+		}
+	})
+	t.Run("force fails", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-stopping-fails", ".env")
+		w := f.loaded()
+		f.touch("on-patch", "touch $d/stopping")
+		f.touch("stop-fails", "")
+		t.Setenv("d", f.dir)
+		f.replace(".env")
+		w.check(t.Context())
+		if receive(t, f.failed, "failure"); !errors.Is(f.err, ErrStopPending) {
+			t.Errorf("err = %v, want ErrStopPending", f.err)
+		}
+	})
+}
+
+// Another process can have set the mask since this one read the devices.
+func TestSecretMaskWatcher_ReadsTheDevicesAtTheChange(t *testing.T) {
+	f := newWatchFixture(t, "watch-reread", ".env")
+	w := f.loaded()
+	source, _, err := ensureMaskSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(f.dir, "config.yaml")
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.touch("config.yaml", strings.Replace(string(b), "/masks/x", source, 1))
+	f.replace(".env")
+	w.check(t.Context())
+	if calls := f.calls(); !strings.Contains(calls, "-X PATCH") || strings.Contains(calls, `"source":"`+source+`"`) {
+		t.Errorf("the update keeps the source, so Incus would mount nothing:\n%s", calls)
 	}
 }

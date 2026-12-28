@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,4 +89,82 @@ func TestLockFreeze(t *testing.T) {
 	// A lock held for longer than the wait does not stop the caller.
 	freezeLockWait = 20 * time.Millisecond
 	LockFreeze(t.Context(), "c1")()
+}
+
+// While the lock's holder keeps the container frozen, everyone else waits.
+func TestLockFreeze_WaitsWhileTheContainerIsFrozen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prev := freezeLockWait
+	t.Cleanup(func() { freezeLockWait = prev })
+	freezeLockWait = 20 * time.Millisecond
+	fakeIncusScript(t, `case "$*" in *list*) echo "c1,FROZEN" ;; esac`)
+
+	release := LockFreeze(t.Context(), "c1")
+	got := make(chan func(), 1)
+	go func() { got <- LockFreeze(t.Context(), "c1") }()
+	select {
+	case <-got:
+		t.Fatal("went on although the holder keeps the container frozen")
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	(<-got)()
+
+	release = LockFreeze(t.Context(), "c1")
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	LockFreeze(ctx, "c1")() // must return at the end of ctx
+}
+
+// Every stop waits until a change that froze the container is over.
+func TestStops_WaitForTheFreezeLock(t *testing.T) {
+	for name, stop := range map[string]func() error{
+		"graceful":       func() error { return NewManager("c1").Stop(false) },
+		"forced":         func() error { return NewManager("c1").Stop(true) },
+		"delete":         func() error { return NewManager("c1").Delete(true) },
+		"restart":        func() error { return RestartContainer("c1") },
+		"quiet graceful": func() error { _, err := StopContainerQuiet(t.Context(), "c1", false); return err },
+		"quiet forced":   func() error { _, err := StopContainerQuiet(t.Context(), "c1", true); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			logPath := filepath.Join(t.TempDir(), "calls")
+			fakeIncusScript(t, `echo "$*" >> `+logPath)
+			release := LockFreeze(t.Context(), "c1")
+			done := make(chan error, 1)
+			go func() { done <- stop() }()
+			time.Sleep(100 * time.Millisecond)
+			if b, _ := os.ReadFile(logPath); len(b) != 0 {
+				t.Errorf("calls while the lock was held: %s", b)
+			}
+			release()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := os.ReadFile(logPath); !strings.Contains(string(b), "c1") {
+				t.Errorf("calls = %q, want the stop", b)
+			}
+		})
+	}
+}
+
+func TestLockFreezeForStop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevLock, prevStop := freezeLockWait, stopLockWait
+	t.Cleanup(func() { freezeLockWait, stopLockWait = prevLock, prevStop })
+	fakeIncusScript(t, `case "$*" in *list*) echo "c1,FROZEN" ;; esac`)
+	path := filepath.Join(os.Getenv("HOME"), ".coi", "run", "c1.freeze.lock")
+
+	LockFreezeForStop(t.Context(), "c1", true)()
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a forced stop made a lock file for a container that never had one")
+	}
+	release := LockFreezeForStop(t.Context(), "c1", false)
+	defer release()
+	if _, err := flock.TryLock(path); err == nil {
+		t.Error("a graceful stop does not hold the lock")
+	}
+	freezeLockWait, stopLockWait = 10*time.Millisecond, 50*time.Millisecond
+	LockFreezeForStop(context.Background(), "c1", true)() // must not wait forever
 }

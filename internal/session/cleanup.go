@@ -515,6 +515,9 @@ func Cleanup(opts CleanupOptions) error {
 	// because a frozen container never lists Stopped.
 	frozen := false
 	if exists {
+		// A container that the secret_paths watch froze for a moment is still
+		// running: read as frozen it would be deleted below.
+		release := container.LockFreeze(context.Background(), opts.ContainerName)
 		var known bool
 		running, known = containerRunning(mgr)
 		// A container listed stopped can still be powering off: Incus
@@ -537,6 +540,7 @@ func Cleanup(opts CleanupOptions) error {
 			}
 			frozen = confirmation == stopFrozen
 		}
+		release()
 		switch {
 		case !known:
 			// Incus can't answer right now: fail safe. Claim nothing about

@@ -664,6 +664,29 @@ func TestCleanup_FrozenNotStoppedByStopConfirm(t *testing.T) {
 	}
 }
 
+// A container that is frozen only while a mask is set again keeps running: a
+// session that ends meanwhile must not delete it.
+func TestCleanup_WaitsOutAMomentaryFreeze(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	name := "coi-momentary-freeze-1"
+	logPath := fakeIncusStatuses(t, name, []string{"FROZEN"}, "running")
+	release := container.LockFreeze(t.Context(), name)
+	done := make(chan error, 1)
+	go func() { done <- Cleanup(CleanupOptions{ContainerName: name, Logger: func(string) {}}) }()
+	time.Sleep(200 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(logPath), "states"), []byte("RUNNING\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "delete ") {
+		t.Errorf("a running container was deleted:\n%s", b)
+	}
+	container.LockFreeze(t.Context(), name)() // released again
+}
+
 // An ephemeral frozen container is handled like a stopped one - removed, or
 // kept when the save failed and keep_on_failed_save is set - but the message
 // must name the real state: frozen, not stopped. The delete itself needs no

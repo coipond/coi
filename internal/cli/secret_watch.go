@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -25,10 +26,13 @@ type secretMaskState struct {
 // secretMaskState returns the state for watching the container's secret
 // masks, or nil when it has none, and records it for the supervisors of an
 // earlier start (secretMasksChanged). A zero since is for a container that
-// this command did not start: its recorded start still counts.
+// this command did not start: its recorded start still counts, and it keeps
+// its masks whatever this command's config says.
 func (a *App) secretMaskState(containerName string, since time.Time) *secretMaskState {
 	recorded, _ := recordedSecretMasks(containerName)
-	if len(a.cfg.Security.SecretPaths) == 0 || !session.HasSecretMasks(containerName) {
+	// Without secret_paths a start sets no masks: do not ask Incus then.
+	noMasks := len(a.cfg.Security.SecretPaths) == 0 && recorded == nil && !since.IsZero()
+	if noMasks || !session.HasSecretMasks(containerName) {
 		if recorded != nil {
 			recordSecretMasks(containerName, nil)
 		}
@@ -151,6 +155,11 @@ func startSecretMaskWatch(ctx context.Context, containerName string, state secre
 			logf(msg)
 			writeTerminal(state.Terminal, fmt.Sprintf("\r\n\r\n*** SECURITY: %s ***\r\n\r\n", msg))
 		},
+		OnStopForced: func() {
+			msg := fmt.Sprintf("Forced the stop of container %s: it came while a secret_paths mask was being set again, and Incus cannot resume a container that is stopping.", containerName)
+			logf(msg)
+			writeTerminal(state.Terminal, "\r\n"+msg+"\r\n")
+		},
 	}
 	return w.Start(ctx)
 }
@@ -162,10 +171,13 @@ func secretsRehiddenMessage(paths []string) string {
 
 // secretsExposedMessage tells the user that a mask could not be set again.
 func secretsExposedMessage(containerName string, err error, frozen bool) string {
-	if !frozen {
-		return fmt.Sprintf("A secret_paths file was replaced on the host and could not be hidden again (%v), and container %s could not be frozen: it can read the file. Stop it with: coi shutdown %s", err, containerName, containerName)
+	if errors.Is(err, session.ErrStopPending) {
+		return fmt.Sprintf("Container %s hangs: it got a stop while a secret_paths mask was being set again (%v). End it with: coi container stop --force %s", containerName, err, containerName)
 	}
-	return fmt.Sprintf("Container %s is FROZEN: a secret_paths file was replaced on the host and could not be hidden again (%v). To hide it and resume: coi unfreeze %s", containerName, err, containerName)
+	if !frozen {
+		return fmt.Sprintf("A secret_paths mask could not be set again after a change on the host (%v), and container %s could not be frozen: it can read the file. Stop it with: coi shutdown %s", err, containerName, containerName)
+	}
+	return fmt.Sprintf("Container %s is FROZEN: a secret_paths mask could not be set again after a change on the host (%v). To set it it and resume: coi unfreeze %s", containerName, err, containerName)
 }
 
 // writeTerminal writes msg to the terminal at path, if it still exists.

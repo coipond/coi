@@ -3,8 +3,12 @@ package cli
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 func TestShutdown_RejectsUsageErrorsBeforeIncus(t *testing.T) {
@@ -192,4 +196,29 @@ func TestShutdown_ProtectedGracefulStopFailureIsNotShutdown(t *testing.T) {
 	if !strings.Contains(errMsg, "delete-protected and was not stopped") {
 		t.Errorf("stderr lacks the not-stopped warning:\n%s", errMsg)
 	}
+}
+
+// A container that is frozen only while a mask is set again gets the graceful
+// stop, not the forced one of a frozen container.
+func TestShutdown_WaitsOutAMomentaryFreeze(t *testing.T) {
+	const name = "coi-abc12345-1"
+	frozen := filepath.Join(t.TempDir(), "frozen")
+	logPath := fakeDeleteIncus(t, `  *"--columns=ns4"*) if [ -f `+frozen+` ]; then echo "`+name+`,FROZEN,"; else echo "`+name+`,RUNNING,"; fi ;;`, name)
+	setupProfilesHome(t, nil, noSudoConfig)
+	if err := os.WriteFile(frozen, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release := container.LockFreeze(t.Context(), name)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = os.Remove(frozen)
+		release()
+	}()
+	if err := executeArgs(t, "shutdown", "--force", name); err != nil {
+		t.Fatal(err)
+	}
+	if got := callsMatching(t, logPath, "stop "+name); len(got) != 1 || strings.Contains(got[0], "--force") {
+		t.Errorf("stop calls = %q, want one graceful stop", got)
+	}
+	wantFreezeLockFree(t, name)
 }

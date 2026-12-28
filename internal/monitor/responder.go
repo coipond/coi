@@ -382,6 +382,7 @@ func (r *Responder) stopAndDelete(callerCtx context.Context, detached bool) erro
 	// kept: surface it as its own outcome — the stop neutralized the threat,
 	// so the caller must not report a kill failure (the persistent path of
 	// the monitor normally pauses such containers before this call).
+	defer container.LockFreezeForStop(ctx, r.containerName, true)()
 	if _, err := container.IncusOutputContext(ctx, "delete", "--force", r.containerName); err != nil && !container.IsNotFoundErr(err) {
 		if container.IsDeleteProtectedErr(err) {
 			return container.SentinelError(container.ErrDeleteProtected,

@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,7 +24,9 @@ import (
 
 // secretWatchPoll is how often SecretMaskWatcher checks the paths without a
 // file event: inotify does not report every change (network and virtiofs
-// workspaces) and can be unavailable.
+// workspaces) and can be unavailable. The check compares file identities, so
+// it alone cannot see a file that was deleted and linked back with the same
+// inode: only the events tell that.
 var secretWatchPoll = 2 * time.Second
 
 // Setting masks again is tried secretMaskAttempts times, secretMaskRetryWait
@@ -37,6 +38,13 @@ var secretMaskRetryWait = 500 * time.Millisecond
 // errSecretKeepsChanging reports a path that was replaced again during every
 // attempt to mask it.
 var errSecretKeepsChanging = errors.New("the file is replaced again and again")
+
+// ErrStopPending is OnFailed's error for a container that got a stop while it
+// was frozen: Incus then refuses to resume it, so only a forced stop helps.
+var ErrStopPending = errors.New("the container is stopping")
+
+// forceStopWait bounds the forced stop of such a container.
+const forceStopWait = time.Minute
 
 // fileID tells a file from another one at the same path. The birth time is
 // part of it because some filesystems give a new file the inode number of
@@ -64,6 +72,10 @@ type secretMaskSet struct {
 	shift              bool
 	paths              []string              // workspace-relative
 	covered            map[string]maskedFile // by path; an entry that differs from the host is stale
+	// unsure holds the paths whose file may have been replaced, but it is not
+	// known: they are masked again without reporting a replacement.
+	unsure map[string]bool
+	dirs   *dirWatch // nil without file events
 }
 
 // HasSecretMasks reports whether the container has secret mask devices. A
@@ -98,7 +110,7 @@ func loadSecretMasks(containerName string) (*secretMaskSet, error) {
 	}
 	s := &secretMaskSet{
 		mgr: mgr, workspace: ws.Source, workspaceResolved: resolved,
-		containerWorkspace: ws.Path, covered: map[string]maskedFile{},
+		containerWorkspace: ws.Path, covered: map[string]maskedFile{}, unsure: map[string]bool{},
 	}
 	for name, d := range disks {
 		if !strings.HasPrefix(name, maskDevicePrefix) {
@@ -144,11 +156,19 @@ func statx(path string) (unix.Statx_t, error) {
 // coverUnchangedSince records the files that were not replaced after since as
 // covered. Renaming a file or directory into place sets its change time, so
 // one whose own change time and that of its parents is older is still the one
-// that was masked.
+// that was masked. A newer change time alone does not prove a replacement: a
+// write into the file and a new file next to it set one too. A file or
+// directory that was created after since does prove it. A zero since means
+// that the start is not known, so nothing is.
 func (s *secretMaskSet) coverUnchangedSince(since time.Time) {
 	for _, path := range s.paths {
 		cur, err := s.lookup(path)
-		if err != nil || cur == (maskedFile{}) || s.changedAfter(path, since) {
+		if err == nil && cur == (maskedFile{}) {
+			continue
+		}
+		changed, created := s.changedAfter(path, since)
+		if err != nil || changed {
+			s.unsure[path] = !created || since.IsZero()
 			continue
 		}
 		s.covered[path] = cur
@@ -156,34 +176,68 @@ func (s *secretMaskSet) coverUnchangedSince(since time.Time) {
 }
 
 // changedAfter reports whether path or a directory above it in the workspace
-// has a change time after since.
-func (s *secretMaskSet) changedAfter(path string, since time.Time) bool {
+// has a change time after since, and whether one was created after it.
+func (s *secretMaskSet) changedAfter(path string, since time.Time) (changed, created bool) {
+	after := func(t unix.StatxTimestamp) bool { return time.Unix(t.Sec, int64(t.Nsec)).After(since) }
 	for p := path; p != "."; p = filepath.Dir(p) {
 		st, err := statx(filepath.Join(s.workspace, p))
-		if err != nil || time.Unix(st.Ctime.Sec, int64(st.Ctime.Nsec)).After(since) {
-			return true
-		}
+		changed = changed || err != nil || after(st.Ctime)
+		created = created || err == nil && after(st.Btime)
 	}
-	return false
+	return changed, created
 }
 
 // stale returns the paths whose file is not the covered one, with the file
 // there now. A path with no file has nothing to hide: it is not stale, and
-// any file that appears there later is.
+// any file that appears there later is. A path that had a file event is stale
+// whatever its file is: deleting the file dropped the mask, and the same inode
+// can be linked back.
 func (s *secretMaskSet) stale() map[string]maskedFile {
+	touched, lost := s.dirs.take()
 	out := map[string]maskedFile{}
 	for _, path := range s.paths {
+		old, covered := s.covered[path]
+		masked := path
+		if covered {
+			masked = old.relPath // a new symlink to the same file keeps its mask
+		}
+		if underAny(masked, touched) {
+			delete(s.covered, path)
+			delete(s.unsure, path)
+			covered = false
+		}
 		cur, err := s.lookup(path)
 		switch {
 		case err != nil:
 			// Unknown, not replaced: looked up again at the next check.
 		case cur == (maskedFile{}):
 			delete(s.covered, path)
-		case cur != s.covered[path]:
+			delete(s.unsure, path)
+		case covered && cur != old:
+			delete(s.unsure, path)
+			out[path] = cur
+		case covered && lost:
+			delete(s.covered, path)
+			s.unsure[path] = true
+			out[path] = cur
+		case !covered:
 			out[path] = cur
 		}
 	}
 	return out
+}
+
+// splitUnsure returns the paths in masked whose file was replaced for sure,
+// and the others.
+func (s *secretMaskSet) splitUnsure(masked []string) (replaced, unsure []string) {
+	for _, path := range masked {
+		if s.unsure[path] {
+			unsure = append(unsure, path)
+		} else {
+			replaced = append(replaced, path)
+		}
+	}
+	return replaced, unsure
 }
 
 // maskStale masks every stale path and returns the paths it masked. It ends
@@ -291,6 +345,9 @@ type SecretMaskWatcher struct {
 	// OnFailed is called when a mask could not be set again; frozen reports
 	// whether the container is frozen.
 	OnFailed func(err error, frozen bool)
+	// OnStopForced is called when the container got a stop during a change and
+	// the watcher had to force it.
+	OnStopForced func()
 	// Warn receives problems that do not end the watch.
 	Warn func(string)
 
@@ -367,6 +424,7 @@ func (w *SecretMaskWatcher) run(ctx context.Context) {
 	} else {
 		defer dirs.Close()
 	}
+	w.masks.dirs = dirs
 	// Before the lookups: a change after them must raise an event.
 	dirs.add(w.masks)
 	w.masks.coverUnchangedSince(w.Since)
@@ -400,7 +458,7 @@ func (w *SecretMaskWatcher) check(ctx context.Context) {
 		return
 	}
 	if w.gaveUp {
-		if status, listed, err := container.ListedStatusContext(ctx, w.ContainerName); err != nil || !listed || !container.StatusIsRunning(status) {
+		if !w.running(ctx) {
 			return
 		}
 		w.gaveUp = false
@@ -416,38 +474,87 @@ func (w *SecretMaskWatcher) check(ctx context.Context) {
 	}
 	// Not frozen, the masks are still set again: that ends the exposure.
 	masked, err := w.masks.maskStale()
-	if err == nil && freezeErr == nil && !alreadyFrozen {
+	switch {
+	case freezeErr != nil:
+	case err == nil && !alreadyFrozen:
 		err = w.unfreeze(ctx)
+	case err != nil && w.stopPending(ctx):
+		err = ErrStopPending
+	}
+	if errors.Is(err, ErrStopPending) {
+		if err = w.finishStop(ctx); err == nil {
+			return
+		}
 	}
 	if err != nil {
 		w.giveUp(ctx, err, freezeErr == nil)
 		return
 	}
-	if len(masked) == 0 {
-		return // deleted again meanwhile
+	replaced, unsure := w.masks.splitUnsure(masked)
+	if len(unsure) > 0 {
+		w.Warn(fmt.Sprintf("Set the secret_paths masks again to be safe, the files or directories may have changed since the container started: %s", strings.Join(unsure, ", ")))
+	}
+	if len(replaced) == 0 {
+		return
 	}
 	// In the background: the next replacement must not wait for it.
 	w.reports.Go(func() {
-		if err := container.SetSecretsRehiddenAt(ctx, w.ContainerName); err != nil {
+		// Incus refuses a stop while it changes the config.
+		release := container.LockFreeze(ctx, w.ContainerName)
+		err := container.SetSecretsRehiddenAt(ctx, w.ContainerName)
+		release()
+		if err != nil {
 			w.Warn(fmt.Sprintf("Warning: failed to record that secret_paths files were hidden again: %v", err))
 		}
-		policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(masked, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
-		w.OnRehidden(masked)
+		policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(replaced, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
+		w.OnRehidden(replaced)
 	})
 }
 
 // unfreeze resumes the container after a change. A container that is not
-// frozen any more needs nothing.
+// frozen any more needs nothing. It fails with ErrStopPending when the
+// container got a stop meanwhile.
 func (w *SecretMaskWatcher) unfreeze(ctx context.Context) error {
 	err := container.Unfreeze(w.ContainerName)
 	if err == nil {
 		return nil
 	}
 	status, listed, statusErr := container.ListedStatusContext(ctx, w.ContainerName)
-	if statusErr == nil && (!listed || !container.StatusIsFrozen(status)) {
-		return nil
+	switch {
+	case statusErr != nil || listed && container.StatusIsFrozen(status):
+		return fmt.Errorf("unfreeze: %w", err)
+	case w.stopPending(ctx):
+		return ErrStopPending
 	}
-	return fmt.Errorf("unfreeze: %w", err)
+	// Someone resumed the container, and stopPending may have frozen it.
+	if err := container.Unfreeze(w.ContainerName); err != nil && w.stopPending(ctx) {
+		return ErrStopPending
+	}
+	return nil
+}
+
+// stopPending reports whether the container is frozen and has a stop pending:
+// Incus lists it as running then, and refuses to resume it. The question
+// freezes a container that does run, which is then listed as frozen.
+func (w *SecretMaskWatcher) stopPending(ctx context.Context) bool {
+	if !w.running(ctx) {
+		return false
+	}
+	_, err := container.Freeze(ctx, w.ContainerName)
+	return err == nil && w.running(ctx)
+}
+
+// finishStop forces the stop that a frozen container got: its processes
+// cannot run, so it would never end.
+func (w *SecretMaskWatcher) finishStop(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, forceStopWait)
+	defer cancel()
+	if _, err := container.IncusOutputContext(ctx, "stop", w.ContainerName, "--force"); err != nil && !w.stopped(ctx) {
+		return fmt.Errorf("%w, and forcing the stop failed: %v", ErrStopPending, err)
+	}
+	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(w.masks.paths, policyaudit.ActionApplied, "a mask was being set again when the container got a stop; the stop was forced"))
+	w.OnStopForced()
+	return nil
 }
 
 // giveUp leaves the container frozen and reports cause.
@@ -463,8 +570,14 @@ func (w *SecretMaskWatcher) giveUp(ctx context.Context, cause error, frozen bool
 	if err := container.SetStateReason(ctx, w.ContainerName, container.StateReasonSecretPaths); err != nil {
 		w.Warn(fmt.Sprintf("Warning: failed to record why %s is frozen: %v", w.ContainerName, err))
 	}
-	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(w.masks.paths, policyaudit.ActionRefused, fmt.Sprintf("a replaced file could not be hidden again: %v", cause)))
+	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(w.masks.paths, policyaudit.ActionRefused, fmt.Sprintf("a mask could not be set again: %v", cause)))
 	w.OnFailed(cause, frozen)
+}
+
+// running reports whether the container is known to be listed as running.
+func (w *SecretMaskWatcher) running(ctx context.Context) bool {
+	status, listed, err := container.ListedStatusContext(ctx, w.ContainerName)
+	return err == nil && listed && container.StatusIsRunning(status)
 }
 
 // stopped reports whether the container is known to be stopped or deleted.
@@ -485,10 +598,15 @@ func secretMaskDecision(paths []string, action policyaudit.Action, reason string
 // to a masked path. Other files in these directories can change all the time,
 // and a check looks at every mask. A nil dirWatch reports nothing.
 type dirWatch struct {
-	fd    int // f.Fd() would make reads blocking, so Close could not end them
-	f     *os.File
-	names atomic.Pointer[map[string]bool] // entry names on the way to a mask
-	wake  chan struct{}
+	fd   int // f.Fd() would make reads blocking, so Close could not end them
+	f    *os.File
+	wake chan struct{}
+
+	mu      sync.Mutex
+	dirs    map[int32][]string // by watch: the directories it covers, workspace-relative
+	onWay   map[string]bool    // the masked paths, their files and all directories above
+	touched map[string]bool    // entries of onWay that had an event since take
+	lost    bool               // the kernel dropped events since take
 }
 
 // newDirWatch is startDirWatch; tests replace it.
@@ -500,39 +618,92 @@ func startDirWatch() (*dirWatch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inotify: %w", err)
 	}
-	d := &dirWatch{fd: fd, f: os.NewFile(uintptr(fd), "inotify"), wake: make(chan struct{}, 1)}
-	d.names.Store(&map[string]bool{})
+	d := &dirWatch{
+		fd: fd, f: os.NewFile(uintptr(fd), "inotify"), wake: make(chan struct{}, 1),
+		touched: map[string]bool{},
+	}
+	conn, err := d.f.SyscallConn()
+	if err != nil {
+		_ = d.f.Close()
+		return nil, fmt.Errorf("inotify: %w", err)
+	}
 	go func() {
-		buf := make([]byte, 4096)
 		for {
-			n, err := d.f.Read(buf)
+			relevant := false
+			// Read waits for more events when its function returns false.
+			err := conn.Read(func(uintptr) bool {
+				relevant = d.drain()
+				return relevant
+			})
 			if err != nil {
 				return
 			}
-			if namesAny(buf[:n], *d.names.Load()) {
-				d.notify()
-			}
+			d.notify()
 		}
 	}()
 	return d, nil
 }
 
-// namesAny reports whether one of the inotify events in buf is about an entry
-// in names, or about none: lost events and an ended watch carry no name.
-func namesAny(buf []byte, names map[string]bool) bool {
-	for len(buf) >= unix.SizeofInotifyEvent {
-		// The name's length is the last field of the header.
-		end := unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(buf[unix.SizeofInotifyEvent-4:]))
-		if end > len(buf) {
-			return true
+// drain reads all queued events and reports whether one of them matters.
+func (d *dirWatch) drain() (relevant bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	buf := make([]byte, 4096)
+	for {
+		n, err := unix.Read(d.fd, buf)
+		if errors.Is(err, unix.EINTR) {
+			continue
 		}
-		name, _, _ := bytes.Cut(buf[unix.SizeofInotifyEvent:end], []byte{0})
-		if len(name) == 0 || names[string(name)] {
-			return true
+		if err != nil || n <= 0 {
+			return relevant
 		}
-		buf = buf[end:]
+		if d.record(buf[:n]) {
+			relevant = true
+		}
 	}
-	return false
+}
+
+// record notes the inotify events in buf and reports whether one matters: it
+// is about an entry in onWay, or about none (lost events, an ended watch). The
+// caller holds mu.
+func (d *dirWatch) record(buf []byte) (relevant bool) {
+	for len(buf) >= unix.SizeofInotifyEvent {
+		// The header: watch, mask, cookie, length of the name.
+		wd := int32(binary.NativeEndian.Uint32(buf)) //nolint:gosec // G115: the kernel's field is signed
+		mask := binary.NativeEndian.Uint32(buf[4:])
+		end := min(unix.SizeofInotifyEvent+int(binary.NativeEndian.Uint32(buf[unix.SizeofInotifyEvent-4:])), len(buf))
+		name, _, _ := bytes.Cut(buf[unix.SizeofInotifyEvent:end], []byte{0})
+		buf = buf[end:]
+		if len(name) == 0 {
+			d.lost = d.lost || mask&unix.IN_Q_OVERFLOW != 0
+			relevant = true
+			continue
+		}
+		for _, dir := range d.dirs[wd] {
+			if p := filepath.Join(dir, string(name)); d.onWay[p] {
+				d.touched[p] = true
+				relevant = true
+			}
+		}
+	}
+	return relevant
+}
+
+// take returns the entries that had an event until now and forgets them. lost
+// reports that there may have been more.
+func (d *dirWatch) take() (touched []string, lost bool) {
+	if d == nil {
+		return nil, false
+	}
+	d.drain()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for p := range d.touched {
+		touched = append(touched, p)
+	}
+	lost = d.lost
+	d.touched, d.lost = map[string]bool{}, false
+	return touched, lost
 }
 
 // notify makes events receive, once for all changes since the last time.
@@ -562,25 +733,32 @@ func (d *dirWatch) add(s *secretMaskSet) {
 	if d == nil {
 		return
 	}
-	names, seen := map[string]bool{}, map[string]bool{}
+	// Until the new watches are known, no event may be read.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dirs, onWay, seen := map[int32][]string{}, map[string]bool{}, map[string]bool{}
 	for _, path := range s.paths {
 		for _, p := range []string{path, s.covered[path].relPath} {
 			for p != "" && p != "." {
-				names[filepath.Base(p)] = true
+				onWay[p] = true
 				p = filepath.Dir(p)
 				if seen[p] {
 					break
 				}
 				seen[p] = true
-				// A directory that cannot be watched is left to the poll.
-				_, _ = unix.InotifyAddWatch(d.fd, filepath.Join(s.workspace, p),
+				wd, err := unix.InotifyAddWatch(d.fd, filepath.Join(s.workspace, p),
 					unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_FROM|unix.IN_MOVED_TO|unix.IN_ONLYDIR)
+				if err != nil {
+					continue // left to the poll
+				}
+				dirs[int32(wd)] = append(dirs[int32(wd)], p) //nolint:gosec // G115: the kernel returns an int32
 			}
 		}
 	}
-	old := *d.names.Swap(&names)
-	for name := range names {
-		if !old[name] {
+	old := d.onWay
+	d.dirs, d.onWay = dirs, onWay
+	for p := range onWay {
+		if !old[p] {
 			// Its events were dropped until now, so check once more.
 			d.notify()
 			return

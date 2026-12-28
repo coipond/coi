@@ -1318,6 +1318,7 @@ func ConfigureNetworkdIPv4Only(containerName string) error {
 
 // StopContainer stops a container
 func StopContainer(containerName string) error {
+	defer LockFreezeForStop(context.Background(), containerName, true)()
 	return incusExecClassified("stop", containerName, "--force")
 }
 
@@ -1330,6 +1331,7 @@ func StopContainer(containerName string) error {
 // The captured stdout is returned, and on failure the *ExitError carries the
 // subprocess stderr, so the caller can route both to the session log.
 func StopContainerQuiet(ctx context.Context, containerName string, force bool) (string, error) {
+	defer LockFreezeForStop(ctx, containerName, force)()
 	args := []string{"stop", containerName}
 	if force {
 		args = append(args, "--force")
@@ -1345,6 +1347,7 @@ func StopContainerQuiet(ctx context.Context, containerName string, force bool) (
 // still have come up: some hosts report a soft start error, so it is polled
 // like a failed start before the error is returned.
 func RestartContainer(containerName string) error {
+	defer LockFreezeForStop(context.Background(), containerName, true)()
 	err := IncusExecQuiet("restart", containerName, "--force")
 	if err == nil || IsNetworkDeviceStartFailure(err) {
 		return err
@@ -1361,6 +1364,7 @@ func RestartContainer(containerName string) error {
 
 // DeleteContainer deletes a container forcefully
 func DeleteContainer(containerName string) error {
+	defer LockFreezeForStop(context.Background(), containerName, true)()
 	return IncusExecQuiet("delete", containerName, "--force")
 }
 

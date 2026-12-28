@@ -92,6 +92,10 @@ func TestSecretMaskState(t *testing.T) {
 	if _, err := os.Stat(logPath); err == nil {
 		t.Error("incus was asked without secret_paths")
 	}
+	fakeIncusCases(t, "state-reused", maskedContainerYAML("/ws"), "", "")
+	if got := (&App{cfg: &config.Config{}}).secretMaskState("state-reused", time.Time{}); got == nil {
+		t.Error("no state for a running container with masks, started without a record")
+	}
 }
 
 // coi shell hands the watch to the supervisor even with monitoring off, and
@@ -254,7 +258,18 @@ func TestSecretMaskState_RecordsTheStart(t *testing.T) {
 	if masks, changed := secretMasksChanged(name, state); !changed || masks == nil || !masks.Since.Equal(second) {
 		t.Errorf("masks = %+v, changed = %v after another start", masks, changed)
 	}
-	off.secretMaskState(name, second)
+	if got := off.secretMaskState(name, time.Time{}); got == nil || !got.Since.Equal(second) {
+		t.Errorf("state = %+v for a running container that keeps its masks without secret_paths", got)
+	}
+	third := second.Add(time.Second)
+	if got := off.secretMaskState(name, third); got == nil || !got.Since.Equal(third) {
+		t.Errorf("state = %+v for a restarted container that kept its masks", got)
+	}
+	fakeIncusCases(t, name, "config: {}\ndevices: {}\n", "", "")
+	if _, err := container.IncusOutput("start", name); err != nil { // drops the config cache
+		t.Fatal(err)
+	}
+	off.secretMaskState(name, third)
 	if masks, changed := secretMasksChanged(name, state); !changed || masks != nil {
 		t.Errorf("masks = %+v, changed = %v after a start without masks", masks, changed)
 	}
@@ -354,7 +369,7 @@ func TestRunSupervisor_WatchesSecretMasks(t *testing.T) {
 		t.Fatalf("lock = %v, %v", held, err)
 	}
 	defer held.Close()
-	data, err := json.Marshal(supervisorState{ContainerName: name, MasksOnly: true, SecretMasks: &secretMaskState{}})
+	data, err := json.Marshal(supervisorState{ContainerName: name, MasksOnly: true, SecretMasks: &secretMaskState{Since: time.Now().Add(-time.Hour)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,6 +595,9 @@ func TestSecretsExposedMessage(t *testing.T) {
 	}
 	if got := secretsExposedMessage("c1", err, false); !strings.Contains(got, "it can read the file") || !strings.HasSuffix(got, "coi shutdown c1") {
 		t.Errorf("not frozen message = %q", got)
+	}
+	if got := secretsExposedMessage("c1", fmt.Errorf("%w: x", session.ErrStopPending), true); !strings.HasSuffix(got, "coi container stop --force c1") {
+		t.Errorf("pending stop message = %q", got)
 	}
 }
 

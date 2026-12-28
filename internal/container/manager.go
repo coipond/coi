@@ -110,6 +110,15 @@ func (m *Manager) Stop(force bool) error {
 	if force {
 		return StopContainer(m.ContainerName)
 	}
+	defer LockFreezeForStop(context.Background(), m.ContainerName, false)()
+	return m.StopLocked(false)
+}
+
+// StopLocked is Stop for a caller that holds the freeze lock.
+func (m *Manager) StopLocked(force bool) error {
+	if force {
+		return incusExecClassified("stop", m.ContainerName, "--force")
+	}
 	return incusExecClassified("stop", m.ContainerName)
 }
 
