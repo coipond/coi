@@ -615,20 +615,6 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// container picks up identity/credential config changes made since it
 			// was created, instead of silently keeping stale values.
 			homeDir := "/home/" + container.CodeUser
-			// A run leaves tool memory in a persistent container too, and it
-			// belongs to no resumable session: mark the container with a
-			// throwaway id so a later fresh resume of some session sees the
-			// mark does not name it and restores that session's own copy
-			// instead of adopting the run's output.
-			if a.persistent {
-				runID, markErr := session.GenerateSessionID()
-				if markErr == nil {
-					markErr = session.MarkSessionInContainer(s.mgr, s.containerName, homeDir, runID)
-				}
-				if markErr != nil {
-					fmt.Fprintf(os.Stderr, "Warning: Could not record the run in the container: %v\n", markErr)
-				}
-			}
 			gitID := resolveGitIdentity(&a.cfg.Git)
 			stripAttribution := a.cfg.Git.IsStripAttributionEnabled()
 			readonlyLock := a.cfg.Git.IsReadonlyEnabled() && gitID.Complete()

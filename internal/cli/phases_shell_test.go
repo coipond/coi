@@ -114,3 +114,28 @@ func TestSetupContainerPhase_AddressPoolExhaustedExits6(t *testing.T) {
 		t.Fatalf("setup-container with an exhausted pool = %v, exit code %d, want 6", err, got)
 	}
 }
+
+// The shell must hand the session id to the setup options: the session-mark
+// phase records it in a container the launch creates, so a crash-resume
+// into that container finds a mark naming the session.
+func TestConfigureSessionPhase_PassesSessionID(t *testing.T) {
+	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
+`)
+	a := &App{cfg: loadOnDemandWithProfiles(t, "", nil)}
+	cmd := &cobra.Command{Use: "shell"}
+	cmd.Flags().StringVar(&a.profile, "profile", "", "")
+	cmd.Flags().StringVar(&a.resume, "resume", "", "")
+	cmd.Flags().StringVar(&a.continueSession, "continue", "", "")
+	cmd.Flags().IntVar(&a.slot, "slot", 0, "")
+	s := &shellState{absWorkspace: t.TempDir()}
+	teardown, err := a.configureSessionPhase(cmd, s).Run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer teardown()
+	if s.setupOpts.SessionID == "" || s.setupOpts.SessionID != s.sessionID {
+		t.Errorf("SetupOptions.SessionID = %q, want the shell's session id %q", s.setupOpts.SessionID, s.sessionID)
+	}
+}

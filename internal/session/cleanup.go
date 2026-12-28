@@ -768,10 +768,18 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		return fmt.Errorf("failed to clear staging directory: %w", err)
 	}
 
+	// The moment the saved copy would match the container, if the pull
+	// completes: taken before any pull starts, because a tool that outlives
+	// coi (it keeps running in tmux) can write turns while the pull walks
+	// the tree, and those turns must count as newer than the copy that
+	// missed them.
+	matchedAt := getCurrentTime()
+
 	// Fast path: one tar stream from the running container (seconds faster
 	// than a file-by-file SFTP walk of a busy config dir). It needs a running
 	// container; anything else falls back to `incus file pull` below.
 	pulled := false
+	partial := false
 	if tp, ok := mgr.(tarPuller); ok {
 		if err := tp.PullDirectoryTar(stateDir, stagingDir); err == nil {
 			pulled = true
@@ -813,6 +821,7 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		if errors.Is(pullErr, container.ErrPullStopped) {
 			logger(fmt.Sprintf("Warning: session save stopped (%v); keeping what was pulled", pullErr))
 			pulled = pathExists(stagingDir)
+			partial = true
 			break
 		}
 		if configDirMissing(mgr, pullErr) {
@@ -859,14 +868,21 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		ProfileName:        profileName,
 		Workspace:          workspace,
 		SavedAt:            getCurrentTime(),
-		MemoryMatchedAt:    getCurrentTime(),
 		ProfileFromDefault: profileFromDefault,
 	}
 
 	metadataPath := filepath.Join(localSessionDir, "metadata.json")
-	// The session start recorded the provenance; the save keeps it.
+	// The session start recorded the provenance; the save keeps it, and so
+	// it keeps the match time when the pull stopped early: a partial copy
+	// matched nothing, so the match time must not move - the next resume
+	// then weighs the container against the last real match and keeps the
+	// fuller memory instead of replacing it with the partial copy.
 	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
 		metadata.Provenance = prev.Provenance
+		metadata.MemoryMatchedAt = prev.MemoryMatchedAt
+	}
+	if !partial {
+		metadata.MemoryMatchedAt = matchedAt
 	}
 	if err := saveMetadata(metadataPath, metadata); err != nil {
 		// Non-fatal - session data is already saved
@@ -925,8 +941,10 @@ type SessionMetadata struct {
 	Workspace     string `json:"workspace"`
 	SavedAt       string `json:"saved_at"`
 	// MemoryMatchedAt is when the container's tool memory and this saved copy
-	// last matched: a save or a restore stamps it, a resume that keeps the
-	// container's memory carries it across. saved_at is no such thing -
+	// last matched: a full save or a restore stamps it, a resume that keeps
+	// the container's memory carries it across; a save whose pull stopped
+	// early keeps the previous value, because its partial copy matched
+	// nothing. saved_at is no such thing -
 	// SaveMetadataEarly rewrites it at every session start, including a resume
 	// that changed nothing - so the fresh-resume newer-memory check weighs
 	// against this instead. Empty on sessions saved before coi

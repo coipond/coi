@@ -85,8 +85,9 @@ type SetupOptions struct {
 	FreshToolMemory  bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
 	Skills           []string // [tool] skills: host skill folders copied into the tool's skills dir
 	// SessionID identifies this launch (a new id, or the resumed one). The
-	// session-mark phase records it in the container so a later fresh resume
-	// can tell whose memory the container holds; empty skips the mark.
+	// session-mark phase records a new session's id in a container the launch
+	// creates, so a later fresh resume can tell whose memory the container
+	// holds; empty skips the mark.
 	SessionID             string
 	ResumeFromID          string
 	Slot                  int

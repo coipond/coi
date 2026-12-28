@@ -26,9 +26,12 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 				st.restoredFiles = restoredToolFiles(st.opts.SessionsDir, st.opts.ResumeFromID, st.result.HomeDir, st.opts.Tool)
 			}
 			// The container was recreated: its memory is the saved copy now
-			// (or the push failed and the next resume retries it, finding
-			// nothing newer than this stamp either way).
+			// (or the push failed and the next resume retries it, unless the
+			// tool has written memory since - that then counts as newer and
+			// is kept). The fresh container has no mark: record the resumed
+			// session as its memory's owner.
 			st.stampMatchedMemory()
+			st.markMemoryOwner()
 		} else if st.freshMemory() && st.opts.SessionsDir != "" {
 			// With [tool] memory = "fresh" the container may hold another
 			// session's memory (a later fresh session removed this one's), so
@@ -53,16 +56,25 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 						st.opts.Logger(fmt.Sprintf("Warning: Could not compare the container's memory with the saved copy of session %s; keeping the memory already in the container", st.opts.ResumeFromID))
 					}
 				} else {
-					if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger); err != nil {
+					// The clear takes the old owner's mark down with the
+					// memory it erases (same exec): if coi dies before the
+					// write below, the empty mark names nobody and the next
+					// resume of that old owner restores instead of keeping
+					// this session's pushed copy as its own.
+					if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, sessionMarkFile(st.opts.Tool), "", st.opts.Logger); err != nil {
 						return nil, err
 					}
 					if err := restoreToolMemory(st.result.Manager, st.opts.ResumeFromID, st.result.HomeDir, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger); err != nil {
 						st.opts.Logger(fmt.Sprintf("Warning: Could not restore session memory: %v", err))
 					}
 					// The container's memory is the saved copy now (or the
-					// push failed and the next resume retries it: whatever
-					// landed is older than this stamp).
+					// push failed and the next resume retries it, unless the
+					// tool has written memory since - that then counts as
+					// newer and is kept). Write the mark after the push: a
+					// memory this session now owns must not answer to the
+					// mark's old owner.
 					st.stampMatchedMemory()
+					st.markMemoryOwner()
 				}
 			}
 		}
@@ -104,15 +116,40 @@ func (st *setupState) stampMatchedMemory() {
 	}
 }
 
-// phaseSessionMark records this session as the container's last user, so a
-// later fresh resume can tell whose memory the container holds (see
-// containerMemoryNewer). Persistent containers only: an ephemeral one dies
-// with the session and nothing resumes into it.
+// markMemoryOwner records the resumed session as the owner of the tool
+// memory the restore just put in the container (see sessionMarkFile). A
+// failed write leaves the mark empty or absent, which every later check
+// reads as "not the old owner's" and restores - the safe direction.
+func (st *setupState) markMemoryOwner() {
+	if st.opts.Tool == nil {
+		return
+	}
+	if _, ok := st.opts.Tool.(tool.ToolWithMemoryPaths); !ok {
+		return
+	}
+	if err := markSessionInContainer(st.result.Manager, st.result.HomeDir, st.opts.ResumeFromID, sessionMarkFile(st.opts.Tool)); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not record the session in the container: %v", err))
+	}
+}
+
+// phaseSessionMark records a new session as the owner of the tool memory in
+// the container this launch created: the fresh container holds no memory
+// yet, so everything the session writes there from now on is its own, and a
+// fresh resume after a crash must find the mark naming the session (see
+// sessionMarkFile). Launches that reuse the container move the mark where
+// they clear or restore memory instead (clearToolMemory, phaseResumeRestore);
+// one that touches no memory must not move it, or the owner of the memory
+// that stays would lose the mark. An explicit --container attach uses the
+// container as it is and marks nothing; an ephemeral container dies with its
+// session and is never resumed into.
 func (st *setupState) phaseSessionMark(_ context.Context) (Teardown, error) {
-	if !st.opts.Persistent || st.opts.SessionID == "" {
+	if !st.opts.Persistent || st.opts.SessionID == "" || st.skipLaunch || st.opts.ResumeFromID != "" || st.opts.Tool == nil {
 		return nil, nil
 	}
-	if err := MarkSessionInContainer(st.result.Manager, st.result.ContainerName, st.result.HomeDir, st.opts.SessionID); err != nil {
+	if _, ok := st.opts.Tool.(tool.ToolWithMemoryPaths); !ok {
+		return nil, nil
+	}
+	if err := markSessionInContainer(st.result.Manager, st.result.HomeDir, st.opts.SessionID, sessionMarkFile(st.opts.Tool)); err != nil {
 		st.opts.Logger(fmt.Sprintf("Warning: Could not record the session in the container: %v", err))
 	}
 	return nil, nil
@@ -170,7 +207,11 @@ func (st *setupState) freshMemory() bool {
 // 11. Setup CLI tool config (skip if resuming — config already restored).
 func (st *setupState) phaseSetupCLIConfig(_ context.Context) (Teardown, error) {
 	if st.freshMemory() && st.opts.ResumeFromID == "" {
-		cleared, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger)
+		markName := ""
+		if st.opts.Tool != nil {
+			markName = sessionMarkFile(st.opts.Tool)
+		}
+		cleared, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, markName, st.opts.SessionID, st.opts.Logger)
 		if err != nil {
 			return nil, err
 		}
