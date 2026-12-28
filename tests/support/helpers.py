@@ -461,6 +461,17 @@ class LogCapture:
         return "".join(self.lines)
 
 
+def wait_for(predicate, timeout=60, poll_interval=1.0):
+    """
+    Poll predicate() until it is true or the deadline passes.
+    Returns the last predicate() value; never raises.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not predicate():
+        time.sleep(poll_interval)
+    return predicate()
+
+
 def wait_for_prompt(child, timeout=90):
     """
     Wait for Claude's prompt to appear.

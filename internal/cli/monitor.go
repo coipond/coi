@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/alias"
+	"github.com/coipond/coi/internal/audit"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/monitor"
@@ -42,6 +43,10 @@ This command shows current container metrics including:
 - Filesystem activity (container I/O read and write monitoring)
 - Resource usage (CPU, memory, I/O)
 - Security threats and alerts
+
+Text output also lists up to 10 threats the session monitor logged for the
+container in the last 24 hours, newest first. coi audit prints the whole
+audit log.
 
 If no container name is provided, it will attempt to detect the container
 from the current workspace.
@@ -93,9 +98,17 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 	defer stopPermits()
 	collector := monitor.NewDaemonCollector(collectorCfg)
 
+	// Text output also lists the threats the session monitor logged; JSON
+	// output is unchanged (coi audit prints the log as JSON).
+	var reader *loggedThreatReader
+	if monitorFormat != "json" {
+		reader = newLoggedThreatReader(ctx, containerName)
+		defer reader.close()
+	}
+
 	// Watch mode or one-shot
 	if monitorWatch > 0 {
-		return runMonitorWatch(ctx, collector, detector, monitorWatch)
+		return runMonitorWatch(ctx, collector, detector, monitorWatch, reader)
 	}
 
 	// One-shot collection
@@ -115,7 +128,7 @@ func (a *App) monitorCommand(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Println(string(data))
 	} else {
-		fmt.Print(monitor.FormatSnapshot(snapshot))
+		fmt.Print(monitorText(reader, snapshot))
 	}
 
 	return nil
@@ -294,11 +307,53 @@ func (a *App) resolveMonitorContainer(args []string) (string, error) {
 	return "", fmt.Errorf("no Coi containers found for current workspace")
 }
 
-func runMonitorWatch(ctx context.Context, collector *monitor.Collector, detector *monitor.Detector, intervalSec int) error {
-	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
-	defer ticker.Stop()
+// loggedThreatReader reads the threats the session monitor logged for a
+// container: the poller hands every new audit-log line to the history, and
+// text output shows what the history holds. The log's absence is not an
+// error: a container that was never monitored has none.
+type loggedThreatReader struct {
+	poller  *audit.HostAuditPoller
+	history *monitor.ThreatHistory
+	baseErr error // the log's base path could not be computed
+}
 
-	// Initial collection
+// newLoggedThreatReader opens the reader for containerName.
+func newLoggedThreatReader(ctx context.Context, containerName string) *loggedThreatReader {
+	r := &loggedThreatReader{history: monitor.NewThreatHistory()}
+	base, err := auditLogBase(containerName)
+	if err != nil {
+		r.baseErr = err
+		return r
+	}
+	r.poller = audit.NewHostAuditPoller(ctx, base, monitor.ThreatHistoryWindow, monitor.ThreatRecordPrefix, r.history.AddRecord)
+	return r
+}
+
+// close releases the log files the reader holds open.
+func (r *loggedThreatReader) close() {
+	if r.poller != nil {
+		r.poller.Close()
+	}
+}
+
+// monitorText polls the container's audit log and formats the snapshot with
+// the logged threats it holds. A log that cannot be read is reported in the
+// ERRORS section; the rest of the snapshot still shows.
+func monitorText(reader *loggedThreatReader, snapshot monitor.MonitorSnapshot) string {
+	switch {
+	case reader.baseErr != nil:
+		snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("audit log: %v", reader.baseErr))
+	default:
+		if err := reader.poller.Poll(); err != nil {
+			snapshot.Errors = append(snapshot.Errors, fmt.Sprintf("audit log: %v", err))
+		}
+	}
+	return monitor.FormatSnapshot(snapshot, reader.history.Recent(time.Now()))
+}
+
+// showMonitor collects one snapshot, analyzes it and prints the text frame:
+// the live snapshot plus the threats the session monitor logged.
+func showMonitor(ctx context.Context, collector *monitor.Collector, detector *monitor.Detector, reader *loggedThreatReader) error {
 	snapshot, err := collector.Collect(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to collect metrics: %w", err)
@@ -307,24 +362,29 @@ func runMonitorWatch(ctx context.Context, collector *monitor.Collector, detector
 
 	// Clear screen and display
 	fmt.Print("\033[2J\033[H") // Clear screen, move cursor to top
-	fmt.Print(monitor.FormatSnapshot(snapshot))
+	fmt.Print(monitorText(reader, snapshot))
 	fmt.Printf("\nLast Updated: %s | Press Ctrl+C to exit\n", time.Now().Format("2006-01-02 15:04:05"))
+	return nil
+}
+
+// runMonitorWatch refreshes the text frame every intervalSec seconds until
+// ctx is done. The first collection's error ends the command; a later one
+// is printed and the watch goes on.
+func runMonitorWatch(ctx context.Context, collector *monitor.Collector, detector *monitor.Detector, intervalSec int, reader *loggedThreatReader) error {
+	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
+	defer ticker.Stop()
+
+	if err := showMonitor(ctx, collector, detector, reader); err != nil {
+		return err
+	}
 
 	// Watch loop
 	for {
 		select {
 		case <-ticker.C:
-			snapshot, err := collector.Collect(ctx)
-			if err != nil {
+			if err := showMonitor(ctx, collector, detector, reader); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-				continue
 			}
-			snapshot.Threats = detector.Analyze(snapshot)
-
-			// Clear screen and display
-			fmt.Print("\033[2J\033[H") // Clear screen, move cursor to top
-			fmt.Print(monitor.FormatSnapshot(snapshot))
-			fmt.Printf("\nLast Updated: %s | Press Ctrl+C to exit\n", time.Now().Format("2006-01-02 15:04:05"))
 
 		case <-ctx.Done():
 			return nil

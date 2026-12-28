@@ -18,7 +18,7 @@ import (
 //
 // Implementation is a 1-second poll loop — fsnotify would be more efficient
 // but pulls in a dependency. Audit logs are low-frequency (1 record per
-// monitor poll interval, default 5s) so polling overhead is negligible.
+// monitor poll interval, default 2s) so polling overhead is negligible.
 //
 // A legacy prune replaces the log with a rename (see monitor.PruneAuditFile),
 // so the path can refer to a different file than the one this follower holds.

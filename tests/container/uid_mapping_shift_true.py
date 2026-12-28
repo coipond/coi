@@ -1,183 +1,107 @@
 """
-Test for UID mapping bug with shift=true workspace bind mounts.
+Test for coi shell --background - workspace mount with shift=true.
 
-Demonstrates that shift=true fails when the host user's UID does not match the
-container's code user UID (1000). On CI runners where the host UID is typically
-1001, the code user cannot read or write files in the workspace.
+When code_uid matches the host UID, decideUIDMapping picks shift=true for the
+workspace mount — the mapping a normal Linux user gets. The test pins code_uid
+to the host UID, so it runs for any non-root host UID (CI runners are 1001)
+instead of skipping. A root host (code_uid 0 reads as unset) and Colima/Lima
+guests (coi turns shift off there by design) are outside its scope.
 
 Tests that:
-1. Launch a container
-2. Mount a temp directory with shift=true as workspace
-3. As code user (UID 1000), attempt to read a host-created file
-4. As code user, attempt to create a new file
-5. As code user, attempt to overwrite the host-created file
-
-Expected: All write operations succeed (shift=true should handle UID mapping).
-Actual (when host UID != 1000): Write operations fail — this is the bug.
+1. The workspace device keeps shift=true after the start and raw.idmap stays
+   unset (a silent shift→raw.idmap fallback can also get ownership right)
+2. A host-created file is owned by the code user inside the container
+3. The code user can read, create and overwrite files in /workspace
+4. A code-created file is owned by the host user on the host
 """
 
 import os
 import subprocess
-import tempfile
-import time
-
-import pytest
 
 from support.helpers import (
-    calculate_container_name,
+    container_config_get,
+    container_device_get,
+    exec_in,
+    start_background_shell,
+    write_trusted_coi_config,
 )
 
 
-@pytest.mark.skipif(
-    os.getuid() != 1000,
-    reason="shift=true fails when host UID != container code user UID (1000). "
-    "This is a known Incus limitation — raw.idmap is the correct workaround.",
-)
 def test_workspace_write_access_shift_true(coi_binary, cleanup_containers, workspace_dir):
     """
-    Test that shift=true workspace mounts allow the code user to read/write files.
-
-    This test reproduces a known bug: shift=true only works when the host UID
-    matches the container's code user UID (1000). On hosts with a different UID
-    (e.g., CI runners at UID 1001), all write operations fail.
+    Test that a shift=true workspace mount maps ownership in both directions.
 
     Flow:
-    1. Create a temp directory with a host-owned file
-    2. Launch a container
-    3. Mount the directory with --shift at /workspace
-    4. Exec as code user (UID 1000) to read, create, and overwrite files
-    5. Assert all operations succeed
-    6. Cleanup
+    1. Write a host-owned file into the workspace
+    2. Start a session with code_uid set to the host UID (the shift=true path)
+    3. Assert the workspace device has shift=true and raw.idmap is unset
+    4. As the code user: read the host file, create a file, overwrite the
+       host file; assert the host file is owned by the code user in the container
+    5. Assert the code-created file is owned by the host user on the host
     """
-    container_name = calculate_container_name(workspace_dir, 1)
     host_uid = os.getuid()
 
-    # === Phase 1: Create temp directory with a host-owned file ===
+    # === Phase 1: Host file in the workspace ===
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        test_file = os.path.join(tmpdir, "host-file.txt")
-        with open(test_file, "w") as f:
-            f.write("written-by-host")
+    hostfile = os.path.join(workspace_dir, "coi-shift-hostfile.txt")
+    with open(hostfile, "w") as f:
+        f.write("written-by-host")
 
-        # === Phase 2: Launch container ===
+    # === Phase 2: Start a session with code_uid = host UID ===
 
-        result = subprocess.run(
-            [coi_binary, "container", "launch", "coi-default", container_name],
-            capture_output=True,
-            text=True,
-            timeout=120,
+    env = write_trusted_coi_config(f"[incus]\ncode_uid = {host_uid}\n")
+    container_name, _ = start_background_shell(
+        coi_binary, workspace_dir, env, debug=False, timeout=180
+    )
+
+    try:
+        # === Phase 3: The mapping is shift=true, not a raw.idmap fallback ===
+
+        shift = container_device_get(container_name, "workspace", "shift")
+        assert shift == "true", (
+            f"workspace device must carry shift=true when code_uid matches the host UID, "
+            f"got {shift!r}; a missing shift means the session did not take the shift=true path"
+        )
+        idmap = container_config_get(container_name, "raw.idmap")
+        assert idmap == "", (
+            f"raw.idmap must stay unset on the shift=true path, got {idmap!r}; "
+            f"a value means the start fell back from shift to raw.idmap, "
+            f"None means the config read itself failed"
         )
 
-        assert result.returncode == 0, f"Container launch should succeed. stderr: {result.stderr}"
+        # === Phase 4: Code-user access inside the container ===
 
-        time.sleep(3)
-
-        # === Phase 3: Mount with --shift ===
-
-        result = subprocess.run(
-            [
-                coi_binary,
-                "container",
-                "mount",
-                container_name,
-                "workspace",
-                tmpdir,
-                "/workspace",
-                "--shift",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
+        rc, out = exec_in(
+            coi_binary,
+            container_name,
+            "echo hostfile_owner=$(stat -c %u /workspace/coi-shift-hostfile.txt) && "
+            "grep -q written-by-host /workspace/coi-shift-hostfile.txt && "
+            "echo created-by-code > /workspace/coi-shift-codefile.txt && "
+            "echo overwritten-by-code > /workspace/coi-shift-hostfile.txt && echo WRITE_OK",
+            user=host_uid,
+        )
+        assert rc == 0 and "WRITE_OK" in out, (
+            f"code user (uid {host_uid}) must be able to read, create and overwrite files "
+            f"under /workspace with shift=true; rc={rc}, output={out!r}"
+        )
+        assert f"hostfile_owner={host_uid}" in out, (
+            f"host file must be owned by the code user (uid {host_uid}) inside the "
+            f"container; output={out!r}"
         )
 
-        assert result.returncode == 0, f"Mount with --shift should succeed. stderr: {result.stderr}"
+        # === Phase 5: Host-side ownership round-trip ===
 
-        time.sleep(2)
-
-        # === Phase 4: Test read/write as code user (UID 1000) ===
-
-        # 4a. Read the host-created file
-        result = subprocess.run(
-            [
-                coi_binary,
-                "container",
-                "exec",
-                container_name,
-                "--user",
-                "1000",
-                "--group",
-                "1000",
-                "--",
-                "cat",
-                "/workspace/host-file.txt",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
+        codefile = os.path.join(workspace_dir, "coi-shift-codefile.txt")
+        assert os.path.exists(codefile), "code-created file should appear on the host workspace"
+        assert os.stat(codefile).st_uid == host_uid, (
+            f"host should see the code-created file owned by host UID {host_uid}, "
+            f"got {os.stat(codefile).st_uid}"
         )
-
-        assert result.returncode == 0, (
-            f"Code user (UID 1000) should be able to read host file with shift=true "
-            f"(host UID={host_uid}). stderr: {result.stderr}"
-        )
-        assert "written-by-host" in result.stdout + result.stderr, (
-            f"Host file should contain expected content. Got: {result.stdout + result.stderr}"
-        )
-
-        # 4b. Create a new file
-        result = subprocess.run(
-            [
-                coi_binary,
-                "container",
-                "exec",
-                container_name,
-                "--user",
-                "1000",
-                "--group",
-                "1000",
-                "--",
-                "sh",
-                "-c",
-                "echo created-by-code > /workspace/code-file.txt",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-
-        assert result.returncode == 0, (
-            f"Code user (UID 1000) should be able to create files with shift=true "
-            f"(host UID={host_uid}). stderr: {result.stderr}"
-        )
-
-        # 4c. Overwrite the host-created file
-        result = subprocess.run(
-            [
-                coi_binary,
-                "container",
-                "exec",
-                container_name,
-                "--user",
-                "1000",
-                "--group",
-                "1000",
-                "--",
-                "sh",
-                "-c",
-                "echo overwritten-by-code > /workspace/host-file.txt",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-
-        assert result.returncode == 0, (
-            f"Code user (UID 1000) should be able to overwrite host files with shift=true "
-            f"(host UID={host_uid}). stderr: {result.stderr}"
-        )
-
-        # === Phase 5: Cleanup ===
-
+        with open(hostfile) as f:
+            assert f.read().strip() == "overwritten-by-code", (
+                "the code user's overwrite should be visible on the host file"
+            )
+    finally:
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],
             capture_output=True,

@@ -54,7 +54,7 @@ func TestTmuxTargets_Exact(t *testing.T) {
 
 // Against a real tmux: a pane left in copy mode (a mouse wheel scroll) still
 // runs the command sent into it.
-func TestTmuxSendKeysCmd_LeavesCopyMode(t *testing.T) {
+func TestTmuxSendKeysArgs_LeavesCopyMode(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
 	}
@@ -74,7 +74,8 @@ func TestTmuxSendKeysCmd_LeavesCopyMode(t *testing.T) {
 	}
 
 	marker := filepath.Join(dir, "ran")
-	send := exec.Command("bash", "-c", tmuxSendKeysCmd("c1", "touch "+marker))
+	args := tmuxSendKeysArgs("c1", "touch "+marker)
+	send := exec.Command(args[0], args[1:]...)
 	send.Env = append(os.Environ(), "TMUX_TMPDIR="+dir, "TMUX=")
 	if out, err := send.CombinedOutput(); err != nil {
 		t.Fatalf("send: %v: %s", err, out)

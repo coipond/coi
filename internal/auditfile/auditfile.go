@@ -6,6 +6,7 @@
 package auditfile
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -108,4 +109,38 @@ func CountLines(path string) (int, error) {
 			return count, fmt.Errorf("read audit log: %w", err)
 		}
 	}
+}
+
+// timestampKey is the JSON key every audit writer emits near the front of a
+// line, and timestampLimit bounds the prefix search for it:
+// monitor.MonitorSnapshot has the field first, and monitor.ThreatEvent and
+// policyaudit.Record after the 36-byte uuid id - always inside the window,
+// so the search can never date a line from a nested field.
+const (
+	timestampKey   = `"timestamp":"`
+	timestampLimit = 64
+)
+
+// LineOlderThan reports whether the record's top-level "timestamp" is before
+// cutoff. The value is read from the line's prefix instead of a full
+// json.Unmarshal: a snapshot line is ~9 KB and the prune scan and the
+// windowed reader must not pay for parsing the lines they skip. A line
+// without a parseable timestamp is never older than anything: it stops the
+// scan and is kept.
+func LineOlderThan(line []byte, cutoff time.Time) bool {
+	limit := min(len(line), timestampLimit)
+	i := bytes.Index(line[:limit], []byte(timestampKey))
+	if i < 0 {
+		return false
+	}
+	rest := line[i+len(timestampKey):]
+	j := bytes.IndexByte(rest, '"')
+	if j < 0 {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, string(rest[:j]))
+	if err != nil {
+		return false
+	}
+	return ts.Before(cutoff)
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"os"
 	"path"
 	"strings"
 	"time"
@@ -157,7 +156,6 @@ func (w *UserFileWatcher) Run(ctx context.Context) {
 
 	st := newUserWatchState()
 	if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-		w.resolveCgroup(ctx, pid, st)
 		w.mark(ifd, pid, st)
 	}
 
@@ -184,21 +182,10 @@ func (w *UserFileWatcher) Run(ctx context.Context) {
 			w.handle(ifd, ev, st)
 		case <-backstop.C:
 			if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-				w.resolveCgroup(ctx, pid, st)
 				w.mark(ifd, pid, st)
 			}
 		}
 	}
-}
-
-// resolveCgroup sets st.relCgroup for a new init PID (first pass,
-// container restart). If it cannot be resolved, every process counts as in
-// the container.
-func (w *UserFileWatcher) resolveCgroup(ctx context.Context, pid int, st *userWatchState) {
-	if pid == st.pid && st.relCgroup != "" {
-		return
-	}
-	st.relCgroup, _ = containerRelCgroup(ctx, w.containerName)
 }
 
 // newUserWatchState returns an empty userWatchState.
@@ -266,11 +253,11 @@ func (w *UserFileWatcher) handle(ifd int, ev fanFidEvent, st *userWatchState) {
 }
 
 // flag raises the threat for a write to f by host process pid, unless it
-// is in the grace period, from a process outside the container, or raised
+// is in the grace period, from a process positively on the host, or raised
 // for f and pid in the last refireAfter.
 func (w *UserFileWatcher) flag(f *monitoredFile, pid int, st *userWatchState) {
 	now := time.Now()
-	if f == nil || now.Before(st.graceUntil) || fromHost(pid, st.relCgroup) {
+	if f == nil || now.Before(st.graceUntil) || hostOpener(pid, st.relCgroup, st.pid) {
 		return
 	}
 	key := fmt.Sprintf("%s\x00%d", f.rel, pid)
@@ -307,9 +294,11 @@ func (w *UserFileWatcher) newRegularFile(pid int, rel string) bool {
 
 // mark marks every existing directory on a watched path and every existing
 // watched file in the container whose init PID is pid, and replaces
-// st.dirs and st.files. A new PID (first pass, container restart) starts
-// the grace period.
+// st.dirs and st.files. It resolves st.relCgroup first: the event path needs
+// it to tell a host opener from a container one. A new PID (first pass,
+// container restart) starts the grace period.
 func (w *UserFileWatcher) mark(ifd, pid int, st *userWatchState) {
+	st.relCgroup = relCgroupFor(w.containerName, pid, st.pid, st.relCgroup)
 	if pid != st.pid {
 		st.pid = pid
 		st.graceUntil = time.Now().Add(30 * time.Second)
@@ -345,10 +334,6 @@ func markPath(ifd int, flags uint, mask uint64, p string) (key fidKey, ok bool) 
 // procRootFmt is the host path of a process's root directory; tests point
 // it at a temp dir.
 var procRootFmt = "/proc/%d/root"
-
-// procCgroupFmt is the host path of a process's cgroup file; tests point it
-// at a temp dir.
-var procCgroupFmt = "/proc/%d/cgroup"
 
 // fidKeyOf returns the fidKey fanotify reports for p (not followed).
 func fidKeyOf(p string) (fidKey, error) {
@@ -403,17 +388,6 @@ func (w *UserFileWatcher) onWatchedPath(rel string) bool {
 // file returns the watched file at rel, or nil.
 func (w *UserFileWatcher) file(rel string) *monitoredFile {
 	return w.byRel[rel]
-}
-
-// fromHost reports whether host process pid runs outside the container's
-// cgroup subtree relCgroup, as Incus does for coi's file pushes. A process
-// that is gone counts as in the container.
-func fromHost(pid int, relCgroup string) bool {
-	data, err := os.ReadFile(fmt.Sprintf(procCgroupFmt, pid))
-	if err != nil {
-		return false
-	}
-	return !processBelongsToContainerCgroup(string(data), relCgroup)
 }
 
 // fire emits the threat for a write to f by host process pid.
