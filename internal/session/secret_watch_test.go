@@ -195,7 +195,7 @@ func TestSecretMaskWatcher_MasksAReplacedFileWhileFrozen(t *testing.T) {
 	if got := receive(t, f.rehidden, "report"); len(got) != 1 || got[0] != "conf/.env" {
 		t.Errorf("reported %q, want conf/.env", got)
 	}
-	f.wantChanges("pause remove patch unfreeze")
+	f.wantChanges("pause patch unfreeze")
 	calls := f.calls()
 	for _, want := range []string{
 		`"` + maskDeviceName("conf/.env") + `":{`, `"path":"/workspace/conf/.env"`, `"readonly":"true"`, `"shift":"true"`, `/masks/empty-file"`,
@@ -280,7 +280,7 @@ func TestSecretMaskWatcher_DeletedThenCreated(t *testing.T) {
 	f.wantChanges("")
 	f.replace(".env")
 	w.check(t.Context())
-	f.wantChanges("pause remove patch unfreeze")
+	f.wantChanges("pause patch unfreeze")
 }
 
 func TestSecretMaskWatcher_SeveralFilesInOneFreeze(t *testing.T) {
@@ -289,7 +289,7 @@ func TestSecretMaskWatcher_SeveralFilesInOneFreeze(t *testing.T) {
 	f.replace(".env")
 	f.replace("b.pem")
 	w.check(t.Context())
-	f.wantChanges("pause remove remove patch unfreeze")
+	f.wantChanges("pause patch unfreeze")
 	if got := strings.Join(receive(t, f.rehidden, "report"), " "); got != ".env b.pem" {
 		t.Errorf("reported %q, want .env b.pem", got)
 	}
@@ -302,7 +302,7 @@ func TestSecretMaskWatcher_KeepsAForeignFreeze(t *testing.T) {
 	f.touch("frozen", "")
 	f.replace(".env")
 	w.check(t.Context())
-	f.wantChanges("pause remove patch")
+	f.wantChanges("pause patch")
 	receive(t, f.rehidden, "report")
 	if !f.frozen() {
 		t.Error("the watcher resumed a container it did not freeze")
@@ -317,7 +317,7 @@ func TestSecretMaskWatcher_ReplacedAgainDuringTheChange(t *testing.T) {
 		f.touch("on-patch", "[ -f $d/again ] || { touch $d/again; echo third > $d/n; mv $d/n "+f.ws+"/.env; }")
 		t.Setenv("d", f.dir)
 		w.check(t.Context())
-		f.wantChanges("pause remove patch remove patch unfreeze")
+		f.wantChanges("pause patch patch unfreeze")
 	})
 	t.Run("without end", func(t *testing.T) {
 		f := newWatchFixture(t, "watch-endless", ".env")
@@ -370,7 +370,7 @@ func TestSecretMaskWatcher_FreezeFails(t *testing.T) {
 		f.touch("pause-fails", "")
 		f.replace(".env")
 		w.check(t.Context())
-		f.wantChanges("pause remove patch")
+		f.wantChanges("pause patch")
 		receive(t, f.rehidden, "report")
 	})
 	t.Run("nor can the mask be set", func(t *testing.T) {
@@ -429,7 +429,7 @@ func TestSecretMaskWatcher_StopFinishesTheChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	w.check(ctx)
-	f.wantChanges("pause remove patch unfreeze")
+	f.wantChanges("pause patch unfreeze")
 }
 
 func TestSecretMaskWatcher_FileTypeChanges(t *testing.T) {
@@ -450,7 +450,7 @@ func TestSecretMaskWatcher_FileTypeChanges(t *testing.T) {
 		before := len(f.changes())
 		f.replace(".env.prod")
 		w.check(t.Context())
-		if got := strings.Join(f.changes()[before:], " "); got != "pause remove patch unfreeze" {
+		if got := strings.Join(f.changes()[before:], " "); got != "pause patch unfreeze" {
 			t.Errorf("replacing the target made %q", got)
 		}
 	})
@@ -513,12 +513,31 @@ func TestSecretMaskWatcher_OnePerContainer(t *testing.T) {
 	}
 }
 
+// Incus mounts a device again only when its config changed.
+func TestSecretMaskWatcher_EveryMaskChangesTheDevice(t *testing.T) {
+	f := newWatchFixture(t, "watch-source", ".env")
+	w := f.loaded()
+	sources := []string{}
+	for range 3 {
+		f.replace(".env")
+		w.check(t.Context())
+		receive(t, f.rehidden, "report")
+		calls := f.calls()
+		_, last, _ := strings.Cut(calls[strings.LastIndex(calls, "-X PATCH"):], `"source":"`)
+		last, _, _ = strings.Cut(last, `"`)
+		sources = append(sources, last)
+	}
+	if sources[0] == sources[1] || sources[1] == sources[2] || filepath.Clean(sources[1]) != sources[0] {
+		t.Errorf("sources = %q, want two spellings of one path in turn", sources)
+	}
+}
+
 func TestRehideSecrets(t *testing.T) {
 	f := newWatchFixture(t, "rehide", ".env")
 	if err := RehideSecrets(f.name); err != nil {
 		t.Fatal(err)
 	}
-	f.wantChanges("remove patch")
+	f.wantChanges("patch")
 
 	f = newWatchFixture(t, "rehide-fail", ".env")
 	f.touch("patch-fails", "")

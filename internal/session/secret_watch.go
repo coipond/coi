@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -60,6 +61,7 @@ type secretMaskSet struct {
 	shift              bool
 	paths              []string              // workspace-relative
 	covered            map[string]maskedFile // by path; an entry that differs from the host is stale
+	sources            map[string]string     // by mask device name
 }
 
 // HasSecretMasks reports whether the container has secret mask devices. A
@@ -94,7 +96,7 @@ func loadSecretMasks(containerName string) (*secretMaskSet, error) {
 	}
 	s := &secretMaskSet{
 		mgr: mgr, workspace: ws.Source, workspaceResolved: resolved,
-		containerWorkspace: ws.Path, covered: map[string]maskedFile{},
+		containerWorkspace: ws.Path, covered: map[string]maskedFile{}, sources: map[string]string{},
 	}
 	for name, d := range disks {
 		if !strings.HasPrefix(name, maskDevicePrefix) {
@@ -105,6 +107,7 @@ func loadSecretMasks(containerName string) (*secretMaskSet, error) {
 			return nil, err
 		}
 		s.shift = d.Shift
+		s.sources[name] = d.Source
 		s.paths = append(s.paths, rel)
 	}
 	sort.Strings(s.paths)
@@ -208,8 +211,9 @@ func (s *secretMaskSet) maskStale() (masked []string, err error) {
 	}
 }
 
-// mask replaces the mask devices of the files in stale. On an error the
-// container may be left without some of them.
+// mask makes Incus mount the masks of the files in stale again, in one update
+// of their devices: the devices never leave the container's config, where
+// RehideSecrets and the next start find them.
 func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 	emptyFile, emptyDir, err := ensureMaskSources()
 	if err != nil {
@@ -231,9 +235,11 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 		if f.isDir {
 			d.Source = emptyDir
 		}
-		// Incus mounts a device again only after a removal. This one fails
-		// when path became a symlink to a file that had no mask.
-		_ = s.mgr.RemoveDevice(d.Name)
+		// Incus mounts a device again only when its config changes, so
+		// switch between two spellings of the source.
+		if s.sources[d.Name] == d.Source {
+			d.Source = filepath.Dir(d.Source) + "/./" + filepath.Base(d.Source)
+		}
 		devices = append(devices, d)
 	}
 	if err := s.mgr.MountDisks(devices); err != nil {
@@ -241,6 +247,9 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 			delete(s.covered, path)
 		}
 		return err
+	}
+	for _, d := range devices {
+		s.sources[d.Name] = d.Source
 	}
 	return nil
 }
@@ -274,7 +283,7 @@ type SecretMaskWatcher struct {
 	ContainerName string
 	// Since is when the container was about to start with its masks set.
 	Since time.Time
-	// OnRehidden is called after masks were set again.
+	// OnRehidden is called after masks were set again, from any goroutine.
 	OnRehidden func(paths []string)
 	// OnFailed is called when a mask could not be set again; frozen reports
 	// whether the container is frozen.
@@ -285,7 +294,8 @@ type SecretMaskWatcher struct {
 	masks *secretMaskSet
 	// gaveUp is set when a mask could not be set again. The container is
 	// left frozen, so nothing is tried until someone resumes it.
-	gaveUp bool
+	gaveUp  bool
+	reports sync.WaitGroup // of OnRehidden calls
 }
 
 // Start runs the watcher until the returned stop is called. stop waits for a
@@ -296,6 +306,7 @@ func (w *SecretMaskWatcher) Start(ctx context.Context) (stop func()) {
 	go func() {
 		defer close(done)
 		w.run(ctx)
+		w.reports.Wait()
 	}()
 	return func() {
 		cancel()
@@ -412,11 +423,14 @@ func (w *SecretMaskWatcher) check(ctx context.Context) {
 	if len(masked) == 0 {
 		return // deleted again meanwhile
 	}
-	if err := container.SetSecretsRehiddenAt(ctx, w.ContainerName); err != nil {
-		w.Warn(fmt.Sprintf("Warning: failed to record that secret_paths files were hidden again: %v", err))
-	}
-	policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(masked, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
-	w.OnRehidden(masked)
+	// In the background: the next replacement must not wait for it.
+	w.reports.Go(func() {
+		if err := container.SetSecretsRehiddenAt(ctx, w.ContainerName); err != nil {
+			w.Warn(fmt.Sprintf("Warning: failed to record that secret_paths files were hidden again: %v", err))
+		}
+		policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(masked, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
+		w.OnRehidden(masked)
+	})
 }
 
 // unfreeze resumes the container after a change. A container that is not
