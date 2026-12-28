@@ -533,6 +533,51 @@ func TestFileWatcherMarkResolvesContainerCgroup(t *testing.T) {
 	}
 }
 
+// TestFileWatcherLeftoverCgroupKeepsContainerRead covers liblxc 7.0, which
+// starts a container in lxc.payload.<name>-1 when a leftover empty
+// lxc.payload.<name> of an earlier run is still there. The mark pass takes
+// the cgroup from the init PID, so a read by a process of the live subtree
+// is flagged; a lookup by container name would resolve the leftover and drop
+// every read of the container.
+func TestFileWatcherLeftoverCgroupKeepsContainerRead(t *testing.T) {
+	root := fakeProcRoot(t)
+	ifd := fidGroup(t)
+	shadow := filepath.Join(root, "etc", "shadow")
+	if err := os.WriteFile(shadow, []byte("root:!:19000:0:99999:7:::\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	for _, c := range []struct {
+		pid    int
+		cgroup string
+	}{
+		{1, "0::/lxc.payload.probe-1/init.scope\n"}, // the live subtree
+		{7, "0::/lxc.payload.probe-1/app.slice\n"},  // a process of the container
+	} {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("cgroup-%d", c.pid)), []byte(c.cgroup), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var got []ThreatEvent
+	w := NewFileWatcher("probe", func(e ThreatEvent) { got = append(got, e) }, nil)
+	st := watchState{}
+	w.mark(ifd, 1, &st)
+	if st.relCgroup != "/lxc.payload.probe-1" {
+		t.Fatalf("relCgroup = %q, want the live /lxc.payload.probe-1", st.relCgroup)
+	}
+	st.graceUntil = time.Time{} // past boot: this test is about the cgroup
+	fd := openFD(t, shadow)
+	w.handleEvent(rawFanEvent{mask: unix.FAN_OPEN, fd: fd, pid: 7}, &st, os.Getpid()+1)
+	if len(got) == 0 {
+		t.Error("a read by a process in the live cgroup was dropped")
+	}
+}
+
 // TestFileWatcherHandleEventDropsOwnAndGrace checks the event path still
 // drops coi's own opens and events inside the boot grace period.
 func TestFileWatcherHandleEventDropsOwnAndGrace(t *testing.T) {
