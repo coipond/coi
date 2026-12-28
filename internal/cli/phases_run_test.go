@@ -202,7 +202,8 @@ func TestRunPromptPhase_RemovesStagedPrompt(t *testing.T) {
 
 // The fire removes its staged prompt file once the agent exits — on success,
 // on a non-zero exit and when the tool is missing — keeping the agent's exit
-// code, and the agent reads the prompt before it goes.
+// code, and the agent reads the prompt before it goes. The agent also checks
+// it was not handed the prompt's spare descriptor (stdinPrompt's `3<&-`).
 func TestBuildPromptRunScript_RemovesStagedPrompt(t *testing.T) {
 	const prompt = "do it"
 	for _, tc := range []struct {
@@ -223,7 +224,8 @@ func TestBuildPromptRunScript_RemovesStagedPrompt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.binary == "agent" {
-				agent := "#!/bin/sh\ncat > \"$RECEIVED\"\nexit " + strconv.Itoa(tc.wantCode) + "\n"
+				agent := "#!/bin/sh\n[ ! -e /proc/$$/fd/3 ] || echo 'fd 3 is open' >&2\n" +
+					"cat > \"$RECEIVED\"\nexit " + strconv.Itoa(tc.wantCode) + "\n"
 				if err := os.WriteFile(filepath.Join(dir, "agent"), []byte(agent), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -247,6 +249,9 @@ func TestBuildPromptRunScript_RemovesStagedPrompt(t *testing.T) {
 				t.Errorf("staged prompt file left behind (err %v)", err)
 			}
 			if tc.binary == "agent" {
+				if strings.Contains(stderr, "fd 3 is open") {
+					t.Errorf("the agent inherited the prompt descriptor; stderr:\n%s", stderr)
+				}
 				got, err := os.ReadFile(received)
 				if err != nil || string(got) != prompt {
 					t.Errorf("the agent read %q (err %v), want the prompt", got, err)
