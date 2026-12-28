@@ -424,6 +424,19 @@ func containerRelCgroup(ctx context.Context, containerName string) (string, erro
 	return relCgroup, nil
 }
 
+// relCgroupFor returns the container's cgroup subtree for init PID pid,
+// relative to /sys/fs/cgroup. The cgroup resolved for lastPID is kept while
+// the init PID does not change; a new PID (first pass, container restart)
+// re-resolves it. An unresolved cgroup counts every process as in the
+// container.
+func relCgroupFor(ctx context.Context, containerName string, pid, lastPID int, resolved string) string {
+	if pid == lastPID && resolved != "" {
+		return resolved
+	}
+	rel, _ := containerRelCgroup(ctx, containerName)
+	return rel
+}
+
 // procInContainerCgroup returns true if /proc/<pid>/cgroup shows membership in
 // the container's cgroup subtree (relCgroup is relative to /sys/fs/cgroup).
 // It delegates to processBelongsToContainerCgroup for boundary-safe matching,

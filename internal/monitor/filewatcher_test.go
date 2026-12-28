@@ -1,11 +1,13 @@
 package monitor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -416,5 +418,152 @@ func TestSudoEdits(t *testing.T) {
 		if got := sudoEdits(tc.argv); got != tc.want {
 			t.Errorf("sudoEdits(%q) = %v, want %v", tc.argv, got, tc.want)
 		}
+	}
+}
+
+// openFD opens file read-only and returns its raw fd.
+func openFD(t *testing.T, file string) int {
+	t.Helper()
+	fd, err := unix.Open(file, unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fd
+}
+
+// TestFileWatcherHandleEventDropsHostOpens checks the event path drops
+// opens by host processes (coi's own file pushes and pulls through Incus)
+// and keeps every opener it cannot positively place on the host: a gone
+// process and an unresolved container cgroup keep their events. A dropped
+// event gets its fd closed.
+func TestFileWatcherHandleEventDropsHostOpens(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+
+	file := filepath.Join(dir, "watched")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Stat(file, &stat); err != nil {
+		t.Fatal(err)
+	}
+	sf := &monitoredFile{
+		rel: "etc/shadow", openLevel: ThreatLevelHigh, category: "credential_access",
+		openTitle: "Shadow password file read", openDesc: "A process opened /etc/shadow",
+	}
+
+	for _, tc := range []struct {
+		name      string
+		pid       int
+		cgroup    string // contents of the opener's cgroup file; "" means no file
+		relCgroup string
+		want      bool
+	}{
+		{"container opener", 4242, "0::/lxc.payload.coi-1/init.scope\n", "/lxc.payload.coi-1", true},
+		{"host opener", 4243, "0::/system.slice/incus.service\n", "/lxc.payload.coi-1", false},
+		{"sibling container", 4244, "0::/lxc.payload.coi-12\n", "/lxc.payload.coi-1", false},
+		{"gone opener", 4245, "", "/lxc.payload.coi-1", true},
+		{"unresolved cgroup", 4246, "0::/system.slice/incus.service\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.cgroup != "" {
+				if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, tc.pid), []byte(tc.cgroup), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []ThreatEvent
+			w := NewFileWatcher("coi-1", func(e ThreatEvent) { got = append(got, e) }, nil)
+			st := &watchState{
+				relCgroup: tc.relCgroup,
+				inodes:    map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}},
+			}
+			fd := openFD(t, file)
+			w.handleEvent(rawFanEvent{mask: unix.FAN_OPEN, fd: fd, pid: tc.pid}, st, os.Getpid()+1)
+			if (len(got) > 0) != tc.want {
+				t.Errorf("threats %v, want threat %v", got, tc.want)
+			}
+			if len(got) > 0 && got[0].Evidence.SensitiveFile.Access != "read" {
+				t.Errorf("threat access %q, want read", got[0].Evidence.SensitiveFile.Access)
+			}
+			var st2 unix.Stat_t
+			if err := unix.Fstat(fd, &st2); err == nil {
+				t.Error("event fd left open")
+			}
+		})
+	}
+}
+
+// TestFileWatcherHandleEventDropsOwnAndGrace checks the event path still
+// drops coi's own opens and events inside the boot grace period.
+func TestFileWatcherHandleEventDropsOwnAndGrace(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+
+	file := filepath.Join(dir, "watched")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Stat(file, &stat); err != nil {
+		t.Fatal(err)
+	}
+	sf := &monitoredFile{
+		rel: "etc/shadow", openLevel: ThreatLevelHigh, category: "credential_access",
+		openTitle: "Shadow password file read", openDesc: "A process opened /etc/shadow",
+	}
+	if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, os.Getpid()), []byte("0::/lxc.payload.coi-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ev   func() rawFanEvent
+		st   func() *watchState
+	}{
+		{
+			"own pid", func() rawFanEvent { return rawFanEvent{mask: unix.FAN_OPEN, fd: openFD(t, file), pid: os.Getpid()} },
+			func() *watchState {
+				return &watchState{relCgroup: "/lxc.payload.coi-1", inodes: map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}}}
+			},
+		},
+		{
+			"grace period", func() rawFanEvent { return rawFanEvent{mask: unix.FAN_OPEN, fd: openFD(t, file), pid: 4247} },
+			func() *watchState {
+				if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, 4247), []byte("0::/lxc.payload.coi-1\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return &watchState{
+					relCgroup: "/lxc.payload.coi-1", graceUntil: time.Now().Add(time.Minute),
+					inodes: map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}},
+				}
+			},
+		},
+		{
+			"no fd", func() rawFanEvent { return rawFanEvent{mask: unix.FAN_OPEN, fd: -1, pid: 4248} },
+			func() *watchState {
+				return &watchState{relCgroup: "/lxc.payload.coi-1", inodes: map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []ThreatEvent
+			w := NewFileWatcher("coi-1", func(e ThreatEvent) { got = append(got, e) }, nil)
+			ev := tc.ev()
+			w.handleEvent(ev, tc.st(), os.Getpid())
+			if len(got) > 0 {
+				t.Errorf("threats %v, want none", got)
+			}
+			if ev.fd >= 0 {
+				var st2 unix.Stat_t
+				if err := unix.Fstat(ev.fd, &st2); err == nil {
+					t.Error("event fd left open")
+				}
+			}
+		})
 	}
 }

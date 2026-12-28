@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"os"
 	"path"
 	"strings"
 	"time"
@@ -157,7 +156,7 @@ func (w *UserFileWatcher) Run(ctx context.Context) {
 
 	st := newUserWatchState()
 	if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-		w.resolveCgroup(ctx, pid, st)
+		st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.pid, st.relCgroup)
 		w.mark(ifd, pid, st)
 	}
 
@@ -184,21 +183,11 @@ func (w *UserFileWatcher) Run(ctx context.Context) {
 			w.handle(ifd, ev, st)
 		case <-backstop.C:
 			if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
-				w.resolveCgroup(ctx, pid, st)
+				st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.pid, st.relCgroup)
 				w.mark(ifd, pid, st)
 			}
 		}
 	}
-}
-
-// resolveCgroup sets st.relCgroup for a new init PID (first pass,
-// container restart). If it cannot be resolved, every process counts as in
-// the container.
-func (w *UserFileWatcher) resolveCgroup(ctx context.Context, pid int, st *userWatchState) {
-	if pid == st.pid && st.relCgroup != "" {
-		return
-	}
-	st.relCgroup, _ = containerRelCgroup(ctx, w.containerName)
 }
 
 // newUserWatchState returns an empty userWatchState.
@@ -346,10 +335,6 @@ func markPath(ifd int, flags uint, mask uint64, p string) (key fidKey, ok bool) 
 // it at a temp dir.
 var procRootFmt = "/proc/%d/root"
 
-// procCgroupFmt is the host path of a process's cgroup file; tests point it
-// at a temp dir.
-var procCgroupFmt = "/proc/%d/cgroup"
-
 // fidKeyOf returns the fidKey fanotify reports for p (not followed).
 func fidKeyOf(p string) (fidKey, error) {
 	var sfs unix.Statfs_t
@@ -403,17 +388,6 @@ func (w *UserFileWatcher) onWatchedPath(rel string) bool {
 // file returns the watched file at rel, or nil.
 func (w *UserFileWatcher) file(rel string) *monitoredFile {
 	return w.byRel[rel]
-}
-
-// fromHost reports whether host process pid runs outside the container's
-// cgroup subtree relCgroup, as Incus does for coi's file pushes. A process
-// that is gone counts as in the container.
-func fromHost(pid int, relCgroup string) bool {
-	data, err := os.ReadFile(fmt.Sprintf(procCgroupFmt, pid))
-	if err != nil {
-		return false
-	}
-	return !processBelongsToContainerCgroup(string(data), relCgroup)
 }
 
 // fire emits the threat for a write to f by host process pid.

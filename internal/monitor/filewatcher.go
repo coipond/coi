@@ -146,7 +146,9 @@ type rawFanEvent struct {
 // which replaces the inode on first write, invalidating the original mark.
 // A 30-second startup grace period suppresses events that fire during container
 // boot, when system daemons (PAM, sshd, cron) legitimately access sensitive
-// files as part of normal initialisation.
+// files as part of normal initialisation. Opens by processes outside the
+// container's cgroup (coi's own file pushes and pulls through Incus) are
+// dropped: only container processes raise threats.
 type FileWatcher struct {
 	containerName string
 	onThreat      func(ThreatEvent)
@@ -188,6 +190,7 @@ func (w *FileWatcher) Run(ctx context.Context) {
 
 	// Initial mark pass.
 	if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
+		st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.lastPID, st.relCgroup)
 		w.mark(ifd, pid, &st)
 	}
 
@@ -219,37 +222,43 @@ func (w *FileWatcher) Run(ctx context.Context) {
 			return
 
 		case ev := <-evCh:
-			if ev.fd < 0 {
-				continue
-			}
-			// Discard events from our own monitoring process.
-			if ev.pid == selfPID {
-				unix.Close(ev.fd)
-				continue
-			}
-			// Suppress events during the post-boot grace period to avoid
-			// false positives from system daemons accessing sensitive files
-			// as part of normal container initialisation.
-			if time.Now().Before(st.graceUntil) {
-				unix.Close(ev.fd)
-				continue
-			}
-			var stat unix.Stat_t
-			fstatErr := unix.Fstat(ev.fd, &stat)
-			unix.Close(ev.fd)
-			if fstatErr != nil {
-				continue
-			}
-			key := inodeKey{dev: stat.Dev, ino: stat.Ino}
-			if entry, ok := st.inodes[key]; ok {
-				w.handle(entry, ev)
-			}
+			w.handleEvent(ev, &st, selfPID)
 
 		case <-backstop.C:
 			if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
+				st.relCgroup = relCgroupFor(ctx, w.containerName, pid, st.lastPID, st.relCgroup)
 				w.mark(ifd, pid, &st)
 			}
 		}
+	}
+}
+
+// handleEvent closes the event fd and raises the threat when a container
+// process opened or wrote a still-watched inode. Opens by coi's own process
+// and by processes outside the container's cgroup (coi's file pushes and
+// pulls through Incus) are not accesses of the container. A FAN_OPEN_PERM
+// event was already answered in readEvents, so dropping one never hangs its
+// opener.
+func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
+	if ev.fd < 0 {
+		return
+	}
+	defer unix.Close(ev.fd)
+	if ev.pid == selfPID || fromHost(ev.pid, st.relCgroup) {
+		return
+	}
+	// Suppress events during the post-boot grace period to avoid
+	// false positives from system daemons accessing sensitive files
+	// as part of normal container initialisation.
+	if time.Now().Before(st.graceUntil) {
+		return
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(ev.fd, &stat); err != nil {
+		return
+	}
+	if entry, ok := st.inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}]; ok {
+		w.handle(entry, ev)
 	}
 }
 
@@ -320,6 +329,7 @@ func allow(ifd, fd int) {
 // watchState is what Run keeps between mark passes.
 type watchState struct {
 	lastPID    int
+	relCgroup  string // relative to /sys/fs/cgroup; "" counts every process in
 	inodes     map[inodeKey]inodeEntry
 	graceUntil time.Time // suppress threats until container boot settles
 	warned     bool      // the "no file marked" error was reported

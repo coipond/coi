@@ -213,6 +213,21 @@ func cgroupPathOfPID(pid int) (string, error) {
 	return "", fmt.Errorf("could not parse cgroup path from %s", cgroupFile)
 }
 
+// procCgroupFmt is the host path of a process's cgroup file; tests point it
+// at a temp dir.
+var procCgroupFmt = "/proc/%d/cgroup"
+
+// fromHost reports whether host process pid runs outside the container's
+// cgroup subtree relCgroup, as Incus does for coi's file pushes. A process
+// that is gone counts as in the container.
+func fromHost(pid int, relCgroup string) bool {
+	data, err := os.ReadFile(fmt.Sprintf(procCgroupFmt, pid))
+	if err != nil {
+		return false
+	}
+	return !processBelongsToContainerCgroup(string(data), relCgroup)
+}
+
 // stripSystemdScopeSuffix removes a single trailing systemd scope/service
 // segment (e.g. "/init.scope") from a cgroup path, so reads hit the container's
 // top-level cgroup, whose cgroup v2 counters (memory.current, cpu.stat,
