@@ -461,6 +461,17 @@ class LogCapture:
         return "".join(self.lines)
 
 
+def wait_for(predicate, timeout=60, poll_interval=1.0):
+    """
+    Poll predicate() until it is true or the deadline passes.
+    Returns the last predicate() value; never raises.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not predicate():
+        time.sleep(poll_interval)
+    return predicate()
+
+
 def wait_for_prompt(child, timeout=90):
     """
     Wait for Claude's prompt to appear.
@@ -2652,15 +2663,129 @@ def rebuildable_image_alias(alias, target="coi-default"):
             subprocess.run(["incus", "image", "delete", fp], capture_output=True, timeout=60)
 
 
-def netdev_coi():
-    """The host's `nft list table netdev coi` (coi's drop chains), or "" if absent."""
+def netdev_coi(missing_ok=False):
+    """The host's `nft list table netdev coi` (coi's drop chains).
+
+    A failed listing raises: an empty table means coi installed no drop
+    chains, never that the listing could not be read. missing_ok=True is
+    for checks that may run before any setup created the table: a missing
+    table then reads as empty; every other nft error still raises."""
     r = subprocess.run(
         ["sudo", "-n", "nft", "list", "table", "netdev", "coi"],
         capture_output=True,
         text=True,
         timeout=10,
     )
-    return r.stdout if r.returncode == 0 else ""
+    if r.returncode != 0:
+        if missing_ok and nft_chain_absent(r.stderr):
+            return ""
+        raise AssertionError(f"nft list table netdev coi failed: {r.stderr}")
+    return r.stdout
+
+
+def legacy_ip6_chain():
+    """The host's `nft list chain ip6 coi forward` (the legacy per-container
+    drop rules older coi versions installed).
+
+    A failed listing raises: an empty chain means coi left no rules, never
+    that the listing could not be read. Tests plant the chain themselves, so
+    a missing chain is a broken setup, not an absence to read as empty."""
+    r = subprocess.run(
+        ["sudo", "-n", "nft", "list", "chain", "ip6", "coi", "forward"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"nft list chain ip6 coi forward failed: {r.stderr}")
+    return r.stdout
+
+
+def get_bridge_name():
+    """Get the Incus bridge name.
+
+    Mirrors the Go helper network.GetIncusBridgeName(): reads the eth0
+    device from the default profile and returns its "network:" value.
+    This matches what the production code actually adds bridge FORWARD
+    rules for, which is important when the host also has other bridges
+    managed by Incus (e.g. docker0 when Docker is installed).
+
+    A failed read, or an eth0 that names no network, raises like the Go
+    error: a default bridge name would send the readers looking at the
+    wrong bridge, where absent rules would read as "gone"."""
+    try:
+        result = subprocess.run(
+            ["incus", "profile", "device", "show", "default"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        raise AssertionError(f"incus profile device show default failed: {exc}")
+    if result.returncode != 0:
+        raise AssertionError(f"incus profile device show default failed: {result.stderr}")
+    in_eth0 = False
+    for line in result.stdout.split("\n"):
+        if line.strip() == "eth0:":
+            in_eth0 = True
+            continue
+        if in_eth0:
+            stripped = line.strip()
+            # Next top-level key ends the eth0 block
+            if line and not line.startswith(" ") and not line.startswith("\t"):
+                in_eth0 = False
+                continue
+            if stripped.startswith("network:"):
+                return stripped.split(":", 1)[1].strip()
+    raise AssertionError("the default profile's eth0 names no network")
+
+
+def iptables_forward_listing():
+    """The host's `iptables -S FORWARD`; raises when the listing fails:
+    absent rules mean coi added none, never that the listing could not be read."""
+    r = subprocess.run(
+        ["sudo", "-n", "iptables", "-S", "FORWARD"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"iptables -S FORWARD failed: {r.stderr}")
+    return r.stdout
+
+
+def bridge_has_forward_rules(bridge_name):
+    """True when the coi-bridge-forward iptables FORWARD rules exist for the bridge."""
+    out = iptables_forward_listing()
+    return "coi-bridge-forward" in out and bridge_name in out
+
+
+def forward_policy_is_drop():
+    """True when the iptables FORWARD chain policy is DROP; a failed listing raises."""
+    for line in iptables_forward_listing().splitlines():
+        if line.startswith("-P FORWARD "):
+            return "DROP" in line
+    return False
+
+
+def remove_bridge_forward_rules(bridge_name):
+    """Remove the coi-bridge-forward iptables FORWARD rules for the bridge
+    (simulates the broken state); True when at least one rule was removed.
+    A failed listing raises."""
+    # Get all FORWARD rules and delete the ones matching coi-bridge-forward for this bridge
+    removed = False
+    for line in iptables_forward_listing().splitlines():
+        if "coi-bridge-forward" in line and bridge_name in line and line.startswith("-A "):
+            # Convert -A to -D and execute
+            delete_rule = line.replace("-A FORWARD", "-D FORWARD", 1).split()
+            del_result = subprocess.run(
+                ["sudo", "-n", "iptables", *delete_rule],
+                capture_output=True,
+                timeout=10,
+            )
+            if del_result.returncode == 0:
+                removed = True
+    return removed
 
 
 @contextlib.contextmanager

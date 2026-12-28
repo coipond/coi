@@ -180,3 +180,11 @@ func TestSanitizeTermFromEnvFlag(t *testing.T) {
 		})
 	}
 }
+
+// Guest output is not trusted: control characters (except newline) never
+// reach the log.
+func TestStripControl(t *testing.T) {
+	if got := StripControl("a\x00b\x1bc\nd"); got != "abc\nd" {
+		t.Errorf("got %q", got)
+	}
+}
