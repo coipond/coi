@@ -3,8 +3,9 @@ Test for coi shell --background - workspace mount with shift=true.
 
 When code_uid matches the host UID, decideUIDMapping picks shift=true for the
 workspace mount — the mapping a normal Linux user gets. The test pins code_uid
-to the host UID, so it runs for any host UID (CI runners are 1001) instead of
-skipping.
+to the host UID, so it runs for any non-root host UID (CI runners are 1001)
+instead of skipping. A root host (code_uid 0 reads as unset) and Colima/Lima
+guests (coi turns shift off there by design) are outside its scope.
 
 Tests that:
 1. The workspace device keeps shift=true after the start and raw.idmap stays
@@ -18,11 +19,10 @@ import os
 import subprocess
 
 from support.helpers import (
-    calculate_container_name,
     container_config_get,
     container_device_get,
     exec_in,
-    extract_container_name,
+    start_background_shell,
     write_trusted_coi_config,
 )
 
@@ -50,18 +50,9 @@ def test_workspace_write_access_shift_true(coi_binary, cleanup_containers, works
     # === Phase 2: Start a session with code_uid = host UID ===
 
     env = write_trusted_coi_config(f"[incus]\ncode_uid = {host_uid}\n")
-    result = subprocess.run(
-        [coi_binary, "shell", "--workspace", workspace_dir, "--background"],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env=env,
+    container_name, _ = start_background_shell(
+        coi_binary, workspace_dir, env, debug=False, timeout=180
     )
-    assert result.returncode == 0, (
-        f"coi shell --background should succeed. stderr: {result.stderr}\nstdout: {result.stdout}"
-    )
-    # Read the actual launched name; fall back to the derived slot-1 name.
-    container_name = extract_container_name(result) or calculate_container_name(workspace_dir, 1)
 
     try:
         # === Phase 3: The mapping is shift=true, not a raw.idmap fallback ===
@@ -72,9 +63,10 @@ def test_workspace_write_access_shift_true(coi_binary, cleanup_containers, works
             f"got {shift!r}; a missing shift means the session did not take the shift=true path"
         )
         idmap = container_config_get(container_name, "raw.idmap")
-        assert not idmap, (
+        assert idmap == "", (
             f"raw.idmap must stay unset on the shift=true path, got {idmap!r}; "
-            f"a value means the start fell back from shift to raw.idmap"
+            f"a value means the start fell back from shift to raw.idmap, "
+            f"None means the config read itself failed"
         )
 
         # === Phase 4: Code-user access inside the container ===
