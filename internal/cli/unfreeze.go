@@ -95,6 +95,10 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
+	// Read once, up front: every change drops the config cache.
+	reason, reasonErr := container.ConfigGet(ctx, name, container.StateReasonConfigKey)
+	reasonKeys := container.StateReasonKeysSet(ctx, name)
+
 	if isCoiContainerName(name) {
 		if err := rehideBeforeResume(name); err != nil {
 			return err
@@ -137,8 +141,6 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 		}
 	}
 
-	reason, reasonErr := container.ConfigGet(ctx, name, container.StateReasonConfigKey)
-
 	// Unfreeze the container
 	_, err = container.IncusOutput("start", name)
 	if err != nil {
@@ -146,7 +148,7 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	}
 	// Before the lock is released: a freeze during the rebuild sets its own
 	// reason, which must stay.
-	if err := container.ClearStateReason(ctx, name); err != nil {
+	if err := container.UnsetStateReasonKeys(ctx, name, reasonKeys); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
 	}
 

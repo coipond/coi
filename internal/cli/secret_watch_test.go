@@ -406,6 +406,25 @@ func TestUnfreeze_FreezeLockDuringARebuild(t *testing.T) {
 	}
 }
 
+// A resume without masks to set reads the container's config once.
+func TestUnfreeze_ReadsTheConfigOnce(t *testing.T) {
+	const name = "coi-abc12345-2"
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
+	stubPolicyIntact(t, true, true)
+	logPath := fakeIncusCases(t, name, reasonConfig, "FROZEN", "")
+	if err := executeArgs(t, "unfreeze", name); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(logPath)
+	calls := string(b)
+	if n := strings.Count(calls, "config show ") + strings.Count(calls, "config get "); n != 1 {
+		t.Errorf("%d config reads, want 1:\n%s", n, calls)
+	}
+	if start := callIndex(calls, "start "+name); start < 0 || callIndex(calls, "config unset "+name+" user.coi.state_reason") < start {
+		t.Errorf("want the reason cleared after the resume:\n%s", calls)
+	}
+}
+
 func TestListOutput_SecretsRehidden(t *testing.T) {
 	containers := []ContainerInfo{{Name: "coi-aaaaaaaa-1", Status: "Running", SecretsRehiddenAt: "2026-12-28T03:00:00Z"}, {Name: "coi-bbbbbbbb-1", Status: "Running"}}
 	text := captureOutput(t, &os.Stdout, func() {

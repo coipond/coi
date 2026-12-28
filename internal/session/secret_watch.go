@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -478,12 +481,14 @@ func secretMaskDecision(paths []string, action policyaudit.Action, reason string
 	}
 }
 
-// dirWatch reports changes to the entries of directories. A nil one reports
-// nothing.
+// dirWatch reports changes to the entries of directories that lie on the way
+// to a masked path. Other files in these directories can change all the time,
+// and a check looks at every mask. A nil dirWatch reports nothing.
 type dirWatch struct {
-	fd   int // f.Fd() would make reads blocking, so Close could not end them
-	f    *os.File
-	wake chan struct{}
+	fd    int // f.Fd() would make reads blocking, so Close could not end them
+	f     *os.File
+	names atomic.Pointer[map[string]bool] // entry names on the way to a mask
+	wake  chan struct{}
 }
 
 // newDirWatch is startDirWatch; tests replace it.
@@ -496,20 +501,46 @@ func startDirWatch() (*dirWatch, error) {
 		return nil, fmt.Errorf("inotify: %w", err)
 	}
 	d := &dirWatch{fd: fd, f: os.NewFile(uintptr(fd), "inotify"), wake: make(chan struct{}, 1)}
+	d.names.Store(&map[string]bool{})
 	go func() {
-		// Which entry changed does not matter: every check looks at all paths.
 		buf := make([]byte, 4096)
 		for {
-			if _, err := d.f.Read(buf); err != nil {
+			n, err := d.f.Read(buf)
+			if err != nil {
 				return
 			}
-			select {
-			case d.wake <- struct{}{}:
-			default:
+			if namesAny(buf[:n], *d.names.Load()) {
+				d.notify()
 			}
 		}
 	}()
 	return d, nil
+}
+
+// namesAny reports whether one of the inotify events in buf is about an entry
+// in names, or about none: lost events and an ended watch carry no name.
+func namesAny(buf []byte, names map[string]bool) bool {
+	for len(buf) >= unix.SizeofInotifyEvent {
+		// The name's length is the last field of the header.
+		end := unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(buf[unix.SizeofInotifyEvent-4:]))
+		if end > len(buf) {
+			return true
+		}
+		name, _, _ := bytes.Cut(buf[unix.SizeofInotifyEvent:end], []byte{0})
+		if len(name) == 0 || names[string(name)] {
+			return true
+		}
+		buf = buf[end:]
+	}
+	return false
+}
+
+// notify makes events receive, once for all changes since the last time.
+func (d *dirWatch) notify() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
 }
 
 // events receives after a change.
@@ -525,15 +556,17 @@ func (d *dirWatch) Close() { _ = d.f.Close() }
 
 // add watches the directories between the workspace and each masked path and
 // the file it resolves to. Adding a watched directory again does nothing, so
-// it also picks up a directory that was replaced.
+// it also picks up a directory that was replaced. A symlink between a masked
+// path and its file is left to the poll.
 func (d *dirWatch) add(s *secretMaskSet) {
 	if d == nil {
 		return
 	}
-	seen := map[string]bool{}
+	names, seen := map[string]bool{}, map[string]bool{}
 	for _, path := range s.paths {
 		for _, p := range []string{path, s.covered[path].relPath} {
 			for p != "" && p != "." {
+				names[filepath.Base(p)] = true
 				p = filepath.Dir(p)
 				if seen[p] {
 					break
@@ -543,6 +576,14 @@ func (d *dirWatch) add(s *secretMaskSet) {
 				_, _ = unix.InotifyAddWatch(d.fd, filepath.Join(s.workspace, p),
 					unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_FROM|unix.IN_MOVED_TO|unix.IN_ONLYDIR)
 			}
+		}
+	}
+	old := *d.names.Swap(&names)
+	for name := range names {
+		if !old[name] {
+			// Its events were dropped until now, so check once more.
+			d.notify()
+			return
 		}
 	}
 }

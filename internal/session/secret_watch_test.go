@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"golang.org/x/sys/unix"
 )
 
 // watchFixture is a workspace whose masked paths a watcher covers, with a
@@ -675,5 +677,80 @@ func TestSecurityAppliedAt_IsBeforeTheStart(t *testing.T) {
 				t.Errorf("SecurityAppliedAt = %v, want between %v and the start at %v", at, before, st.ModTime())
 			}
 		})
+	}
+}
+
+// Files that no masked path goes through change all the time in a workspace:
+// they must not start a check of every mask.
+func TestDirWatch_ReportsOnlyNamesOnTheWayToAMask(t *testing.T) {
+	f := newWatchFixture(t, "watch-names", ".env", "conf/db/pass")
+	w := f.loaded()
+	d, err := startDirWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.add(w.masks)
+	receive(t, d.events(), "event for the new names")
+	quiet := func(what string) {
+		t.Helper()
+		select {
+		case <-d.events():
+			t.Errorf("an event for %s", what)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	d.add(w.masks)
+	quiet("names it knew")
+	for _, p := range []string{"journal", "conf/journal", "conf/db/journal"} {
+		f.replace(p)
+		if err := os.Remove(filepath.Join(f.ws, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quiet("other files")
+
+	for _, p := range []string{".env", "conf/db/pass"} {
+		f.replace(p)
+		receive(t, d.events(), "event for "+p)
+	}
+	if err := os.Rename(filepath.Join(f.ws, "conf"), filepath.Join(f.ws, "old")); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, d.events(), "event for a directory above a mask")
+
+	// .env now resolves to .env.prod, whose name was dropped before.
+	f.replace(".env.prod")
+	w.masks.covered[".env"] = maskedFile{secretMask: secretMask{relPath: ".env.prod"}}
+	d.add(w.masks)
+	receive(t, d.events(), "event for a new name")
+	f.replace(".env.prod")
+	receive(t, d.events(), "event for the new name's file")
+}
+
+func TestNamesAny(t *testing.T) {
+	event := func(name string, pad int) []byte {
+		b := make([]byte, unix.SizeofInotifyEvent, 64)
+		binary.NativeEndian.PutUint32(b[unix.SizeofInotifyEvent-4:], uint32(len(name)+pad))
+		return append(append(b, name...), make([]byte, pad)...)
+	}
+	names := map[string]bool{".env": true}
+	for _, tt := range []struct {
+		name string
+		buf  []byte
+		want bool
+	}{
+		{"masked name", event(".env", 12), true},
+		{"other name", event("journal", 9), false},
+		{"longer name", event(".env.swp", 8), false},
+		{"masked name after another", append(event("journal", 9), event(".env", 12)...), true},
+		{"no name", event("", 0), true},
+		{"no name after another", append(event("journal", 9), event("", 0)...), true},
+		{"cut off", event(".env.swp", 8)[:20], true},
+		{"nothing", nil, false},
+	} {
+		if got := namesAny(tt.buf, names); got != tt.want {
+			t.Errorf("%s: namesAny = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
