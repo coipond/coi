@@ -64,8 +64,8 @@ func (p *HostAuditPoller) Poll() error {
 	for path, c := range p.copiers {
 		info, statErr := c.f.Stat()
 		if !present[path] || statErr != nil || time.Since(info.ModTime()) > p.window {
-			// Gone (a retention delete) or no longer writable within the
-			// window: nothing newer can arrive in this file.
+			// Gone (a retention delete), unstatable, or last written
+			// before the window: nothing newer can arrive in this file.
 			c.f.Close()
 			delete(p.copiers, path)
 		}

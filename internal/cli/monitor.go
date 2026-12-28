@@ -367,6 +367,9 @@ func showMonitor(ctx context.Context, collector *monitor.Collector, detector *mo
 	return nil
 }
 
+// runMonitorWatch refreshes the text frame every intervalSec seconds until
+// ctx is done. The first collection's error ends the command; a later one
+// is printed and the watch goes on.
 func runMonitorWatch(ctx context.Context, collector *monitor.Collector, detector *monitor.Detector, intervalSec int, reader *loggedThreatReader) error {
 	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
 	defer ticker.Stop()
