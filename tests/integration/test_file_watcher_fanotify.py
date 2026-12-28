@@ -12,6 +12,8 @@ These tests verify that the host-side fanotify watcher detects:
   ~/.profile, ~/.ssh/authorized_keys, the user crontab, the tool credential
   file) — created, written or renamed over — detected by the directory
   watcher; coi's own copy and host-side pushes are not flagged.
+- Opens by host processes (`incus file pull` of a watched file) — not
+  flagged: the opener is outside the container's cgroup.
 - In a session in an image without the code user (it runs as root), writes
   to the tool credential file coi copies to /root.
 
@@ -50,6 +52,9 @@ from support.monitoring import (
 _DETECT_DEADLINE = 90
 # Long enough for a read to land after the grace period and one backstop.
 _GRACE_AND_BACKSTOP = 70
+# Window of host-side pulls after the watcher is proven live: a flagged
+# pull lands in under a second, this only guards against a slow pipeline.
+_PULL_WINDOW = 30
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -282,6 +287,73 @@ class TestFileWatcherFanotify:
             assert threats, (
                 "No /etc/shadow read threat for cat either, so the watcher was not "
                 f"live while sudo ran. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+    def test_host_file_pull_not_flagged(self, coi_binary, workspace_dir, tmp_path):
+        """`incus file pull` of /etc/shadow from the host raises no threat; a read inside the container does.
+
+        The pull opens the watched inode from the Incus daemon, outside the
+        container's cgroup; the watcher drops opens whose opener is
+        positively on the host. No shadow read is logged while the pulls
+        repeat, and none is expected: the watcher is proven live by a write
+        before the pulls and a read after them, on either side of the window.
+        """
+
+        def is_shadow_read(e):
+            return (
+                _sensitive_file(e).get("path") == "etc/shadow"
+                and _sensitive_file(e).get("access") == "read"
+            )
+
+        with monitored_shell(workspace_dir, coi_binary, 76, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            # The watcher is live: a write inside the container is flagged.
+            # A different file than the pulled one, so no read of the pulled
+            # file is in flight when the pulls start.
+            live = _trigger_until_detected(
+                container_name,
+                "echo '# coi-test' >> /etc/sudoers",
+                lambda e: (
+                    e.get("category") == "persistence"
+                    and "sudoers" in _sensitive_file(e).get("path", "")
+                    and _sensitive_file(e).get("access") == "write"
+                ),
+            )
+            assert live, (
+                "The watcher was not live before the pulls. Events: "
+                f"{get_threat_events(container_name)}{coi_session_logs(container_name)}"
+            )
+
+            # Pulls from the host raise nothing for the watched file.
+            dest = tmp_path / "shadow-copy"
+
+            def pull():
+                result = subprocess.run(
+                    ["incus", "file", "pull", f"{container_name}/etc/shadow", str(dest)],
+                    capture_output=True,
+                    timeout=15,
+                )
+                assert result.returncode == 0, (
+                    f"incus file pull of /etc/shadow failed: {result.stderr!r}"
+                )
+                assert dest.stat().st_size > 0, "the pull copied an empty /etc/shadow"
+
+            flagged = wait_for_threats(
+                container_name, is_shadow_read, max_wait=_PULL_WINDOW, action=pull
+            )
+            assert not flagged, f"host-side pull of /etc/shadow was flagged: {flagged}"
+
+            # The watcher was live during the pulls: a read inside the
+            # container now raises a threat.
+            threats = _trigger_until_detected(
+                container_name, "cat /etc/shadow > /dev/null", is_shadow_read
+            )
+            assert threats, (
+                "No /etc/shadow read threat after the pulls, so the watcher "
+                f"was not live during them. Events: {get_threat_events(container_name)}"
                 f"{coi_session_logs(container_name)}"
             )
 
