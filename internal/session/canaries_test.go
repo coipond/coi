@@ -260,6 +260,25 @@ func assertNothingAt(rel string) func(*testing.T, *canaryEnv) {
 	}
 }
 
+// A file made between the check and the write is not overwritten: the fake
+// mkdir makes one after the check.
+func TestPlantCanaries_FileAppearsAfterCheck(t *testing.T) {
+	e := newCanaryEnv(t)
+	bin := t.TempDir()
+	target := e.path(".aws/credentials.bak")
+	script := "#!/bin/sh\nPATH=/usr/bin:/bin\nmkdir \"$@\" && printf mine > '" + target + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "mkdir"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e.mustPlant(false, ".aws/credentials.bak")
+	if got := string(e.read(".aws/credentials.bak")); got != "mine" {
+		t.Errorf("content = %q, want the file left alone", got)
+	}
+	e.assertRecorded()
+	e.assertLogged("could not be written")
+}
+
 // The kernel escapes blanks in mountinfo paths.
 func TestPlantCanaries_MountWithBlankInPath(t *testing.T) {
 	e := newCanaryEnv(t)
