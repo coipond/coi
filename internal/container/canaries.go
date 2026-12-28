@@ -7,9 +7,8 @@ import (
 )
 
 // CanariesConfigKey records the decoy files coi planted in a container, as a
-// JSON list of Canary. The guest cannot read it where security.guestapi is
-// false, which coi sets only when it creates a container: one that coi did not
-// create, or created before it set that key, serves user.* keys to the guest.
+// JSON list of Canary. The Incus guest API serves user.* keys to the guest, so
+// decoys are only planted, and recorded, where GuestAPIOff.
 const CanariesConfigKey = "user.coi.canaries"
 
 // Canary is one decoy file coi planted.
@@ -18,9 +17,18 @@ type Canary struct {
 	SHA256 string `json:"sha256"` // of the content coi wrote, in hex
 }
 
-// RecordedCanaries returns the decoys recorded on the container.
+// GuestAPIOff reports whether the container's processes cannot use the Incus
+// guest API, its profiles included. Incus has it on unless security.guestapi
+// is false, which coi sets on the containers it creates.
+func GuestAPIOff(ctx context.Context, containerName string) (bool, error) {
+	val, err := ConfigGetExpanded(ctx, containerName, "security.guestapi")
+	return isFalse(val), err
+}
+
+// RecordedCanaries returns the decoys recorded on the container. It reads the
+// expanded config, as GuestAPIOff does, so both cost one `config show`.
 func RecordedCanaries(ctx context.Context, containerName string) ([]Canary, error) {
-	val, err := ConfigGet(ctx, containerName, CanariesConfigKey)
+	val, err := ConfigGetExpanded(ctx, containerName, CanariesConfigKey)
 	if err != nil || val == "" {
 		return nil, err
 	}

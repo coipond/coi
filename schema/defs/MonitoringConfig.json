@@ -57,7 +57,7 @@
     },
     "canary_files": {
       "type": "boolean",
-      "description": "Plant decoy credential files (canaries) in the code user's home at session start, with new random content in every new container. Planted only with enabled = true; an existing file is never overwritten, and nothing is written on or below a mount. From a project config or project profile, true applies and false over true is ignored with a warning. Default: false; on in the built-in 'hardened' profile."
+      "description": "Plant decoy credential files (canaries) in the code user's home at session start, with new random content in every new container. Planted only with enabled = true; an existing file is never overwritten, and nothing is written on or below a mount. In a container that has the Incus guest API on (security.guestapi is not false), nothing is planted and a warning is printed. From a project config or project profile, true applies and false over true is ignored with a warning. Default: false; on in the built-in 'hardened' profile."
     },
     "canary_paths": {
       "type": "array",

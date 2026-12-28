@@ -71,7 +71,7 @@ func TestRunPhases_PlantCanariesBeforeMonitor(t *testing.T) {
 			home := "/home/" + container.CodeUser
 			record := `user.coi.canaries=[{"path":"` + home + `/notes.txt"`
 			planted := "Planted canary file " + home + "/notes.txt"
-			unread := "Warning: read the planted canary files"
+			unread := "Warning: no canary files planted: read the ones planted before"
 			if got := strings.Contains(atStart, record); got == restarted {
 				t.Errorf("recorded before the monitor started = %v, want %v:\n%s", got, !restarted, atStart)
 			}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,8 +61,8 @@ func newCanaryEnv(t *testing.T) *canaryEnv {
 	}
 	fakeChownOnPath(t)
 	e := &canaryEnv{t: t, home: home, name: "canary-" + strings.ReplaceAll(filepath.Base(filepath.Dir(home)), "_", "-")}
-	e.incusLog = fakeLimitsIncusCases(t, e.name, "config: {}\n", "", `  *"config set "*user.coi.canaries=*) v="$*"; v="${v#*user.coi.canaries=}"; [ -f "$d/fail-set" ] && exit 1; printf "config:\n  user.coi.canaries: '%s'\n" "$v" > "$d/config.yaml" ;;
-  *"config unset "*user.coi.canaries) echo "config: {}" > "$d/config.yaml" ;;
+	e.incusLog = fakeLimitsIncusCases(t, e.name, "config:\n  security.guestapi: \"false\"\n", "", `  *"config set "*user.coi.canaries=*) v="$*"; v="${v#*user.coi.canaries=}"; [ -f "$d/fail-set" ] && exit 1; printf "config:\n  security.guestapi: 'false'\n  user.coi.canaries: '%s'\n" "$v" > "$d/config.yaml" ;;
+  *"config unset "*user.coi.canaries) printf "config:\n  security.guestapi: 'false'\n" > "$d/config.yaml" ;;
 `)
 	e.mgr = &canaryShell{}
 	bin := t.TempDir()
@@ -468,12 +469,158 @@ func TestPlantCanaries_UnreadableRecord(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("config:\n  user.coi.canaries: edited\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.plant(false, "password.txt"); err == nil || !strings.Contains(err.Error(), "read the planted canary files") {
+	if err := e.plant(false, "password.txt"); err == nil || !strings.Contains(err.Error(), "no canary files planted: read the ones planted before") {
 		t.Errorf("err = %v, want the unreadable record", err)
 	}
 	if e.mgr.scripts != 0 || len(limitWrites(t, e.incusLog)) != 0 {
 		t.Error("an unreadable record must stop the planting")
 	}
+}
+
+// setConfig replaces the container's config: its own keys, and those with its
+// profiles' added.
+func (e *canaryEnv) setConfig(local, expanded string) {
+	e.t.Helper()
+	dir := filepath.Dir(e.incusLog)
+	script, err := os.ReadFile(filepath.Join(dir, "incus"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	const marker = "case \"$*\" in *\"config show --expanded \"*) cat \"$d/expanded.yaml\"; exit ;; esac\n"
+	if !bytes.Contains(script, []byte(marker)) {
+		head, tail, _ := bytes.Cut(script, []byte("case "))
+		script = append(append(append([]byte{}, head...), marker+"case "...), tail...)
+	}
+	for name, content := range map[string]string{"config.yaml": local, "expanded.yaml": expanded, "incus": string(script)} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	// Any write drops coi's cached copy.
+	if err := container.IncusExecQuietContext(context.Background(), "config", "set", e.name, "user.test=1"); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(e.incusLog, nil, 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// Decoys are only planted where the container's processes cannot read the
+// record, for which the config with its profiles counts.
+func TestPlantCanaries_GuestAPI(t *testing.T) {
+	const guestAPIOn = "the container has the Incus guest API on"
+	config := func(guestAPI string) string {
+		if guestAPI == "" {
+			return "config:\n  user.other: x\n"
+		}
+		return "config:\n  security.guestapi: \"" + guestAPI + "\"\n"
+	}
+	for name, tt := range map[string]struct {
+		local, expanded string
+		wantErr         string
+	}{
+		"unset":                   {wantErr: guestAPIOn},
+		"true":                    {local: "true", expanded: "true", wantErr: guestAPIOn},
+		"false":                   {local: "false", expanded: "false"},
+		"off, in another case":    {local: "OFF", expanded: "OFF"},
+		"false through a profile": {expanded: "false"},
+		"true through a profile":  {expanded: "true", wantErr: guestAPIOn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newCanaryEnv(t)
+			e.setConfig(config(tt.local), config(tt.expanded))
+			err := e.plant(false, "password.txt")
+			calls, readErr := os.ReadFile(e.incusLog)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if n := bytes.Count(calls, []byte("config show ")); n != 1 {
+				t.Errorf("%d config reads, want 1:\n%s", n, calls)
+			}
+			if tt.wantErr == "" {
+				if err != nil || !bytes.Contains(calls, []byte("user.coi.canaries=")) {
+					t.Errorf("err = %v, want the decoy planted and recorded:\n%s", err, calls)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want %q", err, tt.wantErr)
+			}
+			assertNothingAt("password.txt")(t, e)
+			if w := limitWrites(t, e.incusLog); len(w) != 0 || e.mgr.scripts != 0 {
+				t.Errorf("config writes %q and %d guest scripts, want none", w, e.mgr.scripts)
+			}
+		})
+	}
+}
+
+// Decoys recorded before the guest API was turned on stay as they are, even a
+// changed one, and coi still says why it plants nothing.
+func TestPlantCanaries_GuestAPITurnedOn(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		for _, paths := range [][]string{{"password.txt", ".ssh/id_rsa_prod"}, {"password.txt"}, nil} {
+			t.Run(fmt.Sprintf("running=%v paths=%v", running, paths), func(t *testing.T) {
+				e := newCanaryEnv(t)
+				e.mustPlant(false, "password.txt")
+				before, err := container.RecordedCanaries(context.Background(), e.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.write("password.txt", "edited")
+				config, err := os.ReadFile(filepath.Join(filepath.Dir(e.incusLog), "config.yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				on := strings.Replace(string(config), "guestapi: 'false'", "guestapi: 'true'", 1)
+				e.setConfig(on, on)
+				e.mgr.scripts = 0
+
+				if err := e.plant(running, paths...); !errors.Is(err, errGuestAPIOn) {
+					t.Errorf("err = %v, want %v", err, errGuestAPIOn)
+				}
+				after, err := container.RecordedCanaries(context.Background(), e.name)
+				if err != nil || !reflect.DeepEqual(after, before) {
+					t.Errorf("recorded = %+v, %v, want %+v", after, err, before)
+				}
+				if got := string(e.read("password.txt")); got != "edited" || e.mgr.scripts != 0 {
+					t.Errorf("password.txt = %q after %d guest scripts, want it left alone", got, e.mgr.scripts)
+				}
+				assertNothingAt(".ssh/id_rsa_prod")(t, e)
+			})
+		}
+	}
+}
+
+// Without an answer from Incus the guest API may be on.
+func TestPlantCanaries_UnreadableConfig(t *testing.T) {
+	for key, wantErr := range map[string]string{
+		container.CanariesConfigKey: "no canary files planted: read the ones planted before: ",
+		"security.guestapi":         "no canary files planted: read security.guestapi: ",
+	} {
+		t.Run(key, func(t *testing.T) {
+			e := newCanaryEnv(t)
+			e.setConfig("", "")
+			// Each key is read on its own when the whole config cannot be.
+			script := "#!/bin/sh\ncase \"$*\" in *\"config show \"*|*\" " + key + "\") exit 1 ;; esac\n"
+			if err := os.WriteFile(filepath.Join(filepath.Dir(e.incusLog), "incus"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.plant(false, "password.txt"); err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("err = %v, want %q", err, wantErr)
+			}
+			assertNothingAt("password.txt")(t, e)
+			if e.mgr.scripts != 0 {
+				t.Errorf("%d guest scripts, want none", e.mgr.scripts)
+			}
+		})
+	}
+}
+
+// With no path to plant and none recorded there is nothing to warn about.
+func TestPlantCanaries_GuestAPIOnNothingToPlant(t *testing.T) {
+	e := newCanaryEnv(t)
+	e.setConfig("config: {}\n", "config: {}\n")
+	e.mustPlant(false)
 }
 
 func TestPlantCanaries_NothingToDo(t *testing.T) {
@@ -642,7 +789,7 @@ func TestPhaseInjectContext_NewContainerReadsNoCanaryRecord(t *testing.T) {
 		if _, err := st.phaseInjectContext(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(strings.Join(logged, "\n"), "Warning: read the planted canary files"); got != reused {
+		if got := strings.Contains(strings.Join(logged, "\n"), "Warning: no canary files planted: read"); got != reused {
 			t.Errorf("reused=%v: the record was read = %v; logged %q", reused, got, logged)
 		}
 	}

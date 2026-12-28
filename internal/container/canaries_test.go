@@ -68,3 +68,18 @@ func TestRecordedCanaries_ReturnsIncusError(t *testing.T) {
 		t.Error("err = nil, want the failed read")
 	}
 }
+
+func TestGuestAPIOff(t *testing.T) {
+	for val, want := range map[string]bool{"false": true, "0": true, "no": true, "Off": true, "true": false, "1": false, "": false} {
+		invalidateConfigCache()
+		fakeIncusScript(t, `case "$*" in *"config show --expanded "*) printf 'config:\n  security.guestapi: "`+val+`"\n' ;; esac`)
+		if got, err := GuestAPIOff(context.Background(), "c1"); err != nil || got != want {
+			t.Errorf("security.guestapi %q: off = %v, %v, want %v", val, got, err, want)
+		}
+	}
+	invalidateConfigCache()
+	fakeIncusScript(t, "exit 1")
+	if off, err := GuestAPIOff(context.Background(), "c1"); err == nil || off {
+		t.Errorf("failed read: off = %v, %v, want an error", off, err)
+	}
+}

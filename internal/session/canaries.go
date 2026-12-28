@@ -75,13 +75,20 @@ type CanaryPlan struct {
 	targets       []canaryTarget
 }
 
+// errGuestAPIOn is why PlanCanaries plans nothing in a container coi did not
+// create with the guest API off.
+var errGuestAPIOn = errors.New("no canary files planted: the container has the Incus guest API on (security.guestapi is not false), so its processes could read which files are planted")
+
 // PlanCanaries plans the missing decoys of opts in homeDir. An existing file
 // is never overwritten. A recorded decoy stays recorded while its hash
 // matches; one that was changed or replaced leaves the record, and a deleted
 // one is planted again if opts still names it.
 //
-// newContainer is set for a container this launch created: it has no record
-// to read. running is set for one that ran before this launch. Its monitor may
+// A container with the Incus guest API on gets no plan but an error: its
+// processes could read the record. Files and record there stay as they are.
+//
+// newContainer is set for a container this launch created: its guest API is
+// off and it has no record, so neither is read. running is set for one that ran before this launch. Its monitor may
 // be watching the recorded decoys, so they are kept without being opened.
 func PlanCanaries(ctx context.Context, containerName, homeDir string, opts CanaryOptions, newContainer, running bool) (*CanaryPlan, error) {
 	if !opts.Enabled {
@@ -91,7 +98,17 @@ func PlanCanaries(ctx context.Context, containerName, homeDir string, opts Canar
 	if !newContainer {
 		var err error
 		if p.recorded, err = container.RecordedCanaries(ctx, containerName); err != nil {
-			return nil, fmt.Errorf("read the planted canary files: %w", err)
+			return nil, fmt.Errorf("no canary files planted: read the ones planted before: %w", err)
+		}
+		if len(p.recorded) == 0 && len(opts.Paths) == 0 {
+			return nil, nil
+		}
+		off, err := container.GuestAPIOff(ctx, containerName)
+		if err != nil {
+			return nil, fmt.Errorf("no canary files planted: read security.guestapi: %w", err)
+		}
+		if !off {
+			return nil, errGuestAPIOn
 		}
 	}
 
