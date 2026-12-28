@@ -60,7 +60,7 @@ func newCanaryEnv(t *testing.T) *canaryEnv {
 	}
 	fakeChownOnPath(t)
 	e := &canaryEnv{t: t, home: home, name: "canary-" + strings.ReplaceAll(filepath.Base(filepath.Dir(home)), "_", "-")}
-	e.incusLog = fakeLimitsIncusCases(t, e.name, "config: {}\n", "", `  *"config set "*user.coi.canaries=*) v="${*#*user.coi.canaries=}"; [ -f "$d/fail-set" ] && exit 1; printf "config:\n  user.coi.canaries: '%s'\n" "$v" > "$d/config.yaml" ;;
+	e.incusLog = fakeLimitsIncusCases(t, e.name, "config: {}\n", "", `  *"config set "*user.coi.canaries=*) v="$*"; v="${v#*user.coi.canaries=}"; [ -f "$d/fail-set" ] && exit 1; printf "config:\n  user.coi.canaries: '%s'\n" "$v" > "$d/config.yaml" ;;
   *"config unset "*user.coi.canaries) echo "config: {}" > "$d/config.yaml" ;;
 `)
 	e.mgr = &canaryShell{mountinfo: filepath.Join(t.TempDir(), "mountinfo")}
