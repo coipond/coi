@@ -115,31 +115,46 @@ func incusArgvCalls(t *testing.T, logPath string) [][]string {
 
 // coi tmux send passes the text to tmux as one argv element typed with
 // send-keys -l --: no bash -c string, so nothing expands it, and a trailing
-// ';' is escaped so tmux keeps it as text instead of ending the command.
+// ';' is escaped so tmux keeps it as text instead of ending the command. A
+// text starting with '-' reaches the CLI only behind `--`, which the CLI's
+// own flag parser strips. The empty text keeps the submitting Enter.
 func TestTmuxSend_TypesTextAsArgv(t *testing.T) {
-	logPath := fakeTmuxSendIncus(t)
+	tests := []struct {
+		name string
+		args []string // after "tmux send c1"
+		text string   // the text as it must reach tmux
+	}{
+		{"literal", []string{"costs $5 `d` x;"}, "costs $5 `d` x\\;"},
+		{"dash behind --", []string{"--", "-n"}, "-n"},
+		{"empty behind --", []string{"--", ""}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath := fakeTmuxSendIncus(t)
+			args := append([]string{"tmux", "send", "c1"}, tt.args...)
+			if err := executeWithProfiles(t, nil, "", args...); err != nil {
+				t.Fatalf("coi %v: %v", args, err)
+			}
 
-	if err := executeWithProfiles(t, nil, "", "tmux", "send", "c1", "costs $5 `d` x;"); err != nil {
-		t.Fatalf("coi tmux send: %v", err)
+			want := []string{
+				"--project", "default", "exec", "c1", "--user", "1000", "--group", "1000", "--",
+				"tmux", "copy-mode", "-q", "-t", "=coi-c1:", ";",
+				"send-keys", "-t", "=coi-c1:", "-l", "--", tt.text, ";",
+				"send-keys", "-t", "=coi-c1:", "Enter",
+			}
+			got := incusArgvCalls(t, logPath)
+			for _, call := range got {
+				if slices.Equal(call, want) {
+					return
+				}
+			}
+			var dump []string
+			for _, c := range got {
+				dump = append(dump, strings.Join(c, " | "))
+			}
+			t.Errorf("no incus call matches the send; calls:\n%s", strings.Join(dump, "\n"))
+		})
 	}
-
-	want := []string{
-		"--project", "default", "exec", "c1", "--user", "1000", "--group", "1000", "--",
-		"tmux", "copy-mode", "-q", "-t", "=coi-c1:", ";",
-		"send-keys", "-t", "=coi-c1:", "-l", "--", "costs $5 `d` x\\;", ";",
-		"send-keys", "-t", "=coi-c1:", "Enter",
-	}
-	got := incusArgvCalls(t, logPath)
-	for _, call := range got {
-		if slices.Equal(call, want) {
-			return
-		}
-	}
-	var dump []string
-	for _, c := range got {
-		dump = append(dump, strings.Join(c, " | "))
-	}
-	t.Errorf("no incus call matches the send; calls:\n%s", strings.Join(dump, "\n"))
 }
 
 // coi shell --background into a running session sends the tool command

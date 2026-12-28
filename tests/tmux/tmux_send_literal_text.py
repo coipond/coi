@@ -14,8 +14,10 @@ from support.helpers import calculate_container_name, exec_in, tmux_as_code_user
 
 
 def _send(coi_binary, container_name, text):
+    # -- so a text starting with - reaches the command instead of being
+    # read as a flag by coi's own parser.
     return subprocess.run(
-        [coi_binary, "tmux", "send", container_name, text],
+        [coi_binary, "tmux", "send", container_name, "--", text],
         capture_output=True,
         text=True,
         timeout=30,
@@ -38,7 +40,7 @@ def test_tmux_send_literal_text(coi_binary, cleanup_containers, workspace_dir):
     coi tmux send types the text exactly as given: no shell expands $ or
     backticks, a text equal to a key name is typed as text, a trailing ';'
     survives, multi-line text arrives line by line, and empty text types
-    nothing but submits.
+    nothing.
 
     Flow:
     1. Launch a container and start a tmux session running cat as the code
