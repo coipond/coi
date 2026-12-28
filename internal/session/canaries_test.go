@@ -168,6 +168,7 @@ func TestPlantCanaries_FreshContainer(t *testing.T) {
 	e.assertRecorded(testCanaryPaths...)
 	now := time.Now()
 	for _, p := range testCanaryPaths {
+		e.assertLogged("Planted canary file " + e.path(p))
 		fi, err := os.Lstat(e.path(p))
 		if err != nil {
 			t.Fatal(err)
@@ -208,7 +209,7 @@ func TestPlantCanaries_LeavesOtherPathsAlone(t *testing.T) {
 	}{
 		"file": {
 			setup:  func(_ *testing.T, e *canaryEnv) { e.write(".aws/credentials.bak", own) },
-			reason: "a file exists there",
+			reason: ": a file exists there",
 			check: func(t *testing.T, e *canaryEnv) {
 				if got := string(e.read(".aws/credentials.bak")); got != own {
 					t.Errorf("content = %q, want %q", got, own)
@@ -222,7 +223,7 @@ func TestPlantCanaries_LeavesOtherPathsAlone(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			reason: "symlink",
+			reason: ": it is or lies below a symlink",
 			check:  assertNothingAt("target"),
 		},
 		"symlinked parent": {
@@ -232,7 +233,7 @@ func TestPlantCanaries_LeavesOtherPathsAlone(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			reason: "symlink",
+			reason: ": it is or lies below a symlink",
 			check:  assertNothingAt("elsewhere/credentials.bak"),
 		},
 		"parent is a mount": {
@@ -240,17 +241,17 @@ func TestPlantCanaries_LeavesOtherPathsAlone(t *testing.T) {
 				e.write(".aws/other", own)
 				e.mounts(e.path(".aws"))
 			},
-			reason: "on a mount",
+			reason: ": it is on a mount",
 			check:  assertNothingAt(".aws/credentials.bak"),
 		},
 		"home is a mount": {
 			setup:  func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) },
-			reason: "on a mount",
+			reason: ": it is on a mount",
 			check:  assertNothingAt(".aws"),
 		},
 		"parent is a file": {
 			setup:  func(_ *testing.T, e *canaryEnv) { e.write(".aws", own) },
-			reason: "could not be written",
+			reason: ": it could not be written",
 			check: func(t *testing.T, e *canaryEnv) {
 				if got := string(e.read(".aws")); got != own {
 					t.Errorf(".aws = %q, want %q", got, own)
@@ -372,16 +373,16 @@ func TestPlantCanaries_Restarted(t *testing.T) {
 	}{
 		"unchanged":             {paths: []string{p}, recorded: true},
 		"unchanged, not named":  {recorded: true},
-		"edited":                {change: func(_ *testing.T, e *canaryEnv) { e.write(p, "mine") }, paths: []string{p}, reason: "its content changed"},
+		"edited":                {change: func(_ *testing.T, e *canaryEnv) { e.write(p, "mine") }, paths: []string{p}, reason: ": its content changed"},
 		"deleted":               {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(string) error { return nil }) }, paths: []string{p}, recorded: true, replanted: true},
-		"deleted, not named":    {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(string) error { return nil }) }, reason: "it was deleted"},
-		"replaced by a symlink": {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(q string) error { return os.Symlink("x", q) }) }, paths: []string{p}, reason: "symlink"},
+		"deleted, not named":    {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(string) error { return nil }) }, reason: ": it was deleted"},
+		"replaced by a symlink": {change: func(t *testing.T, e *canaryEnv) { replace(t, e, func(q string) error { return os.Symlink("x", q) }) }, paths: []string{p}, reason: ": it is or lies below a symlink"},
 		"replaced by a FIFO": {change: func(t *testing.T, e *canaryEnv) {
 			replace(t, e, func(q string) error { return syscall.Mkfifo(q, 0o600) })
-		}, paths: []string{p}, reason: "a file exists there"},
-		"now on a mount":              {change: func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) }, paths: []string{p}, reason: "on a mount"},
-		"grown past the read limit":   {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+strings.Repeat("x", canaryReadLimit)) }, paths: []string{p}, reason: "its content changed"},
-		"grown within the read limit": {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+"x") }, paths: []string{p}, reason: "its content changed"},
+		}, paths: []string{p}, reason: ": a file exists there"},
+		"now on a mount":              {change: func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) }, paths: []string{p}, reason: ": it is on a mount"},
+		"grown past the read limit":   {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+strings.Repeat("x", canaryReadLimit)) }, paths: []string{p}, reason: ": its content changed"},
+		"grown within the read limit": {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+"x") }, paths: []string{p}, reason: ": its content changed"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -518,19 +519,40 @@ func TestCanaryPlan_PassesOnlyStatusLines(t *testing.T) {
 	}
 }
 
-// The session user can forge its script's output. "planted" for a decoy coi
-// only checked, having no content for it, must not stay in the record.
-func TestCanaryPlan_ForgedPlanted(t *testing.T) {
-	e := newCanaryEnv(t)
-	e.mustPlant(false, "password.txt")
-	plan, err := PlanCanaries(context.Background(), e.name, e.home, CanaryOptions{Enabled: true}, false, false)
-	if err != nil {
-		t.Fatal(err)
+// Output that no honest script prints adds nothing to the record: the session
+// user can forge status lines, and other ops print to the same batch.
+func TestCanaryPlan_UnexpectedOutput(t *testing.T) {
+	for name, tt := range map[string]struct {
+		planted bool // password.txt is recorded, but no longer configured
+		out     string
+	}{
+		"planted, but only checked": {planted: true, out: "coi:canary 0 planted\n"},
+		"a hash, but not recorded":  {out: "coi:canary 0 sha256:\n"},
+		"another op's line":         {out: "coi:other 0 planted\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newCanaryEnv(t)
+			opts := CanaryOptions{Enabled: true, Paths: []string{"password.txt"}}
+			if tt.planted {
+				e.mustPlant(false, opts.Paths...)
+				opts.Paths = nil
+			}
+			plan, err := PlanCanaries(context.Background(), e.name, e.home, opts, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = plan.finish(context.Background(), tt.out, func(string) {})
+			e.assertRecorded()
+		})
 	}
-	if err := plan.finish(context.Background(), "coi:canary 0 planted\n", func(string) {}); err != nil {
-		t.Fatal(err)
+}
+
+// The user may have replaced a decoy with a file of any size.
+func TestCanaryOps_BoundsTheRead(t *testing.T) {
+	ops := canaryOps([]canaryTarget{{path: "/home/code/a", recorded: "ab12"}}, "/home/code")
+	if script := renderGuestScript(ops); !strings.Contains(script, `head -c 65536 "$p" | sha256sum`) {
+		t.Errorf("the recorded decoy is hashed without a bound:\n%s", script)
 	}
-	e.assertRecorded()
 }
 
 // A canary script that cannot run does not fail the batch.
