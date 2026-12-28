@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
@@ -34,7 +35,8 @@ var tmuxSendCmd = &cobra.Command{
 	Use:   "send <session-name> <command>",
 	Short: "Send a command to a tmux session",
 	Long: `Send a command to a running tmux session in a container.
-The session name should be the container name (e.g., coi-abc123-1).`,
+The session name should be the container name (e.g., coi-abc123-1).
+The text is typed as given; pass -- before a text that starts with "-".`,
 	Args: usageArgs(cobra.ExactArgs(2)),
 	RunE: tmuxSendCommand,
 }
@@ -89,7 +91,7 @@ func tmuxSendCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	tmuxCmd := tmuxSendKeysCmd(containerName, command)
+	tmuxArgs := tmuxSendKeysArgs(containerName, command)
 
 	opts := container.ExecCommandOptions{
 		Interactive: false,
@@ -97,7 +99,7 @@ func tmuxSendCommand(cmd *cobra.Command, args []string) error {
 		User:        user,
 	}
 
-	_, err = mgr.ExecCommand(tmuxCmd, opts)
+	_, err = mgr.ExecArgsCapture(tmuxArgs, opts)
 	if err != nil {
 		return fmt.Errorf("failed to send command to tmux session: %w", err)
 	}
@@ -106,12 +108,27 @@ func tmuxSendCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// tmuxSendKeysCmd types command and Enter into the tool's pane. With mouse
-// mode on, a wheel scroll leaves the pane in copy mode, which would swallow
-// the keys, so it leaves any mode first.
-func tmuxSendKeysCmd(containerName, command string) string {
-	pane := container.ShellQuote(session.TmuxPaneTarget(containerName))
-	return fmt.Sprintf("tmux copy-mode -q -t %s \\; send-keys -t %s %q Enter", pane, pane, command)
+// tmuxSendKeysArgs builds the tmux argv that types text into the tool's pane
+// and submits it with Enter. The text travels as one argv element to
+// `send-keys -l --`: no shell expands it, and tmux does not read a text equal
+// to a key name (Enter, C-c) as that key, so the pane gets the bytes given.
+// The submitting Enter stays a key. ';' chains the tmux commands: tmux drops
+// the rest of the sequence when a command fails, so a failed text send never
+// submits. With mouse mode on, a wheel scroll leaves the pane in copy mode,
+// which would swallow the keys, so it leaves any mode first.
+func tmuxSendKeysArgs(containerName, text string) []string {
+	pane := session.TmuxPaneTarget(containerName)
+	// tmux ends a command at an argument's trailing ';' and eats it
+	// (cmd_parse_from_arguments): a backslash before it keeps the ';' as
+	// text and stops the split.
+	if strings.HasSuffix(text, ";") {
+		text = strings.TrimSuffix(text, ";") + `\;`
+	}
+	return []string{
+		"tmux", "copy-mode", "-q", "-t", pane, ";",
+		"send-keys", "-t", pane, "-l", "--", text, ";",
+		"send-keys", "-t", pane, "Enter",
+	}
 }
 
 func tmuxCaptureCommand(cmd *cobra.Command, args []string) error {

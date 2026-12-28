@@ -189,11 +189,14 @@ type fakeAttachManager struct {
 	running bool
 	argv    []string
 	opts    container.ExecCommandOptions
+	// captureArgv records the argv of every ExecArgsCapture call.
+	captureArgv [][]string
 }
 
 func (f *fakeAttachManager) GetWorkspacePath() string { return "/workspace" }
 
-func (f *fakeAttachManager) ExecArgsCapture(_ []string, _ container.ExecCommandOptions) (string, error) {
+func (f *fakeAttachManager) ExecArgsCapture(argv []string, _ container.ExecCommandOptions) (string, error) {
+	f.captureArgv = append(f.captureArgv, argv)
 	return "1000\n", nil
 }
 

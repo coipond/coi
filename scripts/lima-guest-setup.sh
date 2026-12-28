@@ -136,6 +136,20 @@ sudo chmod 666 /var/lib/incus/unix.socket
 sudo usermod -aG incus-admin "$USER"
 incus network list
 
+# The Ubuntu-archive fallback (6.0.0 on 24.04) must not pass unnoticed: Coi
+# accepts 6.0, so refuse a server below 6.1 here, where the fallback happens.
+v="$(incus version | sed -n 's/^Server version: //p')"
+case "$v" in
+    ''|*[!0-9.]*)
+        echo "FATAL: Incus server version '$v' is not a version number; the daemon did not answer one"
+        exit 1
+        ;;
+esac
+if ! printf '6.1\n%s\n' "$v" | sort -V -C; then
+    echo "FATAL: Incus server $v is below 6.1: Zabbly was unreachable or its package failed to install and the Ubuntu-archive fallback is too old; the guest tests Zabbly Incus"
+    exit 1
+fi
+
 # Open mode still adds nft ACCEPT rules (internal/network); mirror the native
 # lanes' passwordless nft sudo rule (visudo-validated, atomic install).
 bash "$REPO_DIR/scripts/install-sudoers-dropin.sh" "#$(id -u) ALL=(ALL) NOPASSWD: /usr/sbin/nft *" /etc/sudoers.d/coi-nft

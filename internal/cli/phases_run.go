@@ -272,7 +272,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			pc := ParsePortConfig(a.cfg)
 			// The last config merge is done: add the approved allowed_domains of
 			// project sources before applyNetworkIsolation reads the list.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
 				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
@@ -743,6 +743,12 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 				return nil, err
 			}
 			s.networkApplied = true
+			// Record the policy this run applies: the same saved policy the
+			// unfreeze gate reads (a run container can be frozen by its
+			// monitor before cleanup removes it).
+			if err := writeSavedPolicy(a.cfg, s.containerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the run's network policy for coi unfreeze: %v\n", err)
+			}
 
 			// Timezone ("" = UTC, resetting a reused container), workspace
 			// mise trust and the canary files in one exec. The canary skips
@@ -1040,9 +1046,10 @@ func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.Lim
 }
 
 // buildPromptRunScript builds the headless (print-mode) launch command for
-// coi run --prompt, guarded so a tool missing from the image says so. A fresh
-// session per fire (Resume:false) is the right cron default — deterministic,
-// no accumulating conversation state.
+// coi run --prompt, guarded so a tool missing from the image says so, and
+// followed by a cleanup that removes the staged prompt file once the agent
+// exits. A fresh session per fire (Resume:false) is the right cron default —
+// deterministic, no accumulating conversation state.
 func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, error) {
 	argv, outOfBand, err := buildToolLaunchArgv(t, tool.LaunchSpec{
 		SessionID:  sessionID,
@@ -1058,7 +1065,16 @@ func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, er
 		return "", &ExitCodeError{Code: 2, Message: fmt.Sprintf(
 			"tool %q cannot run a prompt headlessly via coi run", t.Name())}
 	}
-	return guardToolInstalled(t.Name(), strings.Join(argv, " ")), nil
+	// Remove the staged prompt once this fire's agent exits (any code, or a
+	// missing tool), so a persistent container does not keep one file per
+	// fire; rc carries the agent's exit code across the cleanup unchanged.
+	// The delete cannot race a reader: the launch shell opens the prompt
+	// file before the agent starts (see stdinPrompt), so the background
+	// prompt reader works from an open descriptor, not the path, and an
+	// agent that exits without reading leaves no reader that could still
+	// open the file.
+	guarded := guardToolInstalled(t.Name(), strings.Join(argv, " "))
+	return guarded + "; rc=$?; rm -f -- " + container.ShellQuote(promptPath) + "; exit $rc", nil
 }
 
 // seedSecurityOptions are the security facts SeedToolConfigForRun writes into
