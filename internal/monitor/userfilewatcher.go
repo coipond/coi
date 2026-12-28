@@ -253,11 +253,11 @@ func (w *UserFileWatcher) handle(ifd int, ev fanFidEvent, st *userWatchState) {
 }
 
 // flag raises the threat for a write to f by host process pid, unless it
-// is in the grace period, from a process outside the container, or raised
+// is in the grace period, from a process positively on the host, or raised
 // for f and pid in the last refireAfter.
 func (w *UserFileWatcher) flag(f *monitoredFile, pid int, st *userWatchState) {
 	now := time.Now()
-	if f == nil || now.Before(st.graceUntil) || fromHost(pid, st.relCgroup) {
+	if f == nil || now.Before(st.graceUntil) || hostOpener(pid, st.relCgroup, st.pid) {
 		return
 	}
 	key := fmt.Sprintf("%s\x00%d", f.rel, pid)
@@ -298,7 +298,7 @@ func (w *UserFileWatcher) newRegularFile(pid int, rel string) bool {
 // it to tell a host opener from a container one. A new PID (first pass,
 // container restart) starts the grace period.
 func (w *UserFileWatcher) mark(ifd, pid int, st *userWatchState) {
-	st.relCgroup = relCgroupFor(pid, st.pid, st.relCgroup)
+	st.relCgroup = relCgroupFor(w.containerName, pid, st.pid, st.relCgroup)
 	if pid != st.pid {
 		st.pid = pid
 		st.graceUntil = time.Now().Add(30 * time.Second)

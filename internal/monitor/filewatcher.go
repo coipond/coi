@@ -242,7 +242,7 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 		return
 	}
 	defer unix.Close(ev.fd)
-	if ev.pid == selfPID || hostOpener(ev.pid, st) {
+	if ev.pid == selfPID || hostOpener(ev.pid, st.relCgroup, st.lastPID) {
 		return
 	}
 	// Suppress events during the post-boot grace period to avoid
@@ -258,19 +258,6 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 	if entry, ok := st.inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}]; ok {
 		w.handle(entry, ev)
 	}
-}
-
-// hostOpener reports whether pid is positively on the host: it runs outside
-// the cached container cgroup, and that cgroup still holds the init PID it
-// was resolved for. A gone opener, an unresolved cgroup and a cache a
-// container restart has left stale all count as not on the host, so their
-// events are kept; the next mark pass re-resolves the cgroup.
-func hostOpener(pid int, st *watchState) bool {
-	if !fromHost(pid, st.relCgroup) {
-		return false
-	}
-	initRel, ok := procRelCgroup(st.lastPID)
-	return ok && inCgroupSubtree(initRel, st.relCgroup)
 }
 
 // readEvents polls the fanotify fd and decodes events into evCh until ctx is
@@ -354,7 +341,7 @@ type watchState struct {
 // container restart) starts the grace period: system daemons (PAM, sshd,
 // cron) open /etc/shadow and other sensitive files during boot.
 func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
-	st.relCgroup = relCgroupFor(pid, st.lastPID, st.relCgroup)
+	st.relCgroup = relCgroupFor(w.containerName, pid, st.lastPID, st.relCgroup)
 	st.inodes = w.markFiles(ifd, pid)
 	if pid != st.lastPID {
 		st.lastPID = pid

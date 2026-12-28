@@ -149,6 +149,19 @@ func (h *watchHarness) setCgroup(cg string) {
 	}
 }
 
+// setInitCgroup writes the cgroup of the init PID (1) and re-runs the mark
+// pass from a fresh state, as a watcher starting now would: the subtree the
+// event path compares openers against comes from that PID.
+func (h *watchHarness) setInitCgroup(cgroup string) {
+	h.t.Helper()
+	if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, 1), []byte("0::"+cgroup+"\n"), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	h.st = newUserWatchState()
+	h.w.mark(h.ifd, 1, h.st)
+	h.st.graceUntil = time.Time{}
+}
+
 // write writes data to rel (under the temp root).
 func (h *watchHarness) write(rel, data string) {
 	h.t.Helper()
@@ -239,6 +252,50 @@ func TestUserFileWatcherEvents(t *testing.T) {
 	if got := h.quiet(500 * time.Millisecond); len(got) != 0 {
 		t.Errorf("host-side write raised a threat: %+v", got)
 	}
+}
+
+// TestUserFileWatcherWriteFromAnyPIDPosition checks a container write is
+// flagged wherever the PID the mark pass resolved sits in the container's
+// cgroup, and that a process outside it is not: UserFileWatcher resolves the
+// same subtree through its own mark pass.
+func TestUserFileWatcherWriteFromAnyPIDPosition(t *testing.T) {
+	for _, tc := range []struct{ name, initPID, opener string }{
+		{"root", "/lxc.payload.c", "/lxc.payload.c/x"},
+		{"service PID below PID 1", "/lxc.payload.c/system.slice/cron.service", "/lxc.payload.c/x"},
+		{"PID 1 in a sub-cgroup", "/lxc.payload.c/evil", "/lxc.payload.c/x"},
+		{"leftover cgroup, service PID", "/lxc.payload.c-1/system.slice/cron.service", "/lxc.payload.c-1/x"},
+		{"leftover cgroup, PID 1 in a sub-cgroup", "/lxc.payload.c-1/evil", "/lxc.payload.c-1/x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWatchHarness(t, nil).start(64)
+			h.setInitCgroup(tc.initPID)
+			h.setCgroup("0::" + tc.opener + "\n")
+			h.write("home/code/.bashrc", "x")
+			h.waitFor("home/code/.bashrc")
+
+			h.setCgroup("0::/system.slice/incus.service\n")
+			h.write("home/code/.bashrc", "xx")
+			if got := h.quiet(500 * time.Millisecond); len(got) != 0 {
+				t.Errorf("host-side write raised a threat: %+v", got)
+			}
+		})
+	}
+}
+
+// TestUserFileWatcherRestartBeforeMarkKeepsWrites checks a container write is
+// flagged while the cached subtree and the container's live cgroup disagree:
+// an opener outside the cached subtree is not positively on the host, so its
+// event is kept until a mark pass resolves the live one.
+func TestUserFileWatcherRestartBeforeMarkKeepsWrites(t *testing.T) {
+	h := newWatchHarness(t, nil).start(64)
+	// PID 1 and its processes are in a fresh cgroup; the cached subtree is
+	// the one the last mark pass resolved.
+	h.setCgroup("0::/lxc.payload.c-1/x\n")
+	if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, 1), []byte("0::/lxc.payload.c-1/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.write("home/code/.bashrc", "x")
+	h.waitFor("home/code/.bashrc")
 }
 
 // TestUserFileWatcherRootHomeInCodeSession checks that root's credential

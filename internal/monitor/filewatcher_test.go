@@ -533,13 +533,13 @@ func TestFileWatcherMarkResolvesContainerCgroup(t *testing.T) {
 	}
 }
 
-// TestFileWatcherLeftoverCgroupKeepsContainerRead covers liblxc 7.0, which
-// starts a container in lxc.payload.<name>-1 when a leftover empty
-// lxc.payload.<name> of an earlier run is still there. The mark pass takes
-// the cgroup from the init PID, so a read by a process of the live subtree
-// is flagged; a lookup by container name would resolve the leftover and drop
-// every read of the container.
-func TestFileWatcherLeftoverCgroupKeepsContainerRead(t *testing.T) {
+// TestFileWatcherContainerReadFromAnyPIDPosition flags a container read
+// wherever the PID the mark pass resolved sits in the container's cgroup: a
+// service with a PID below PID 1, a PID 1 moved into a sub-cgroup, or a
+// leftover empty lxc.payload.<name> of an earlier run that pushed the live
+// container to lxc.payload.<name>-1. Narrowing the subtree to the part around
+// that PID would drop every other read of the container.
+func TestFileWatcherContainerReadFromAnyPIDPosition(t *testing.T) {
 	root := fakeProcRoot(t)
 	ifd := fidGroup(t)
 	shadow := filepath.Join(root, "etc", "shadow")
@@ -551,30 +551,37 @@ func TestFileWatcherLeftoverCgroupKeepsContainerRead(t *testing.T) {
 	old := procCgroupFmt
 	procCgroupFmt = dir + "/cgroup-%d"
 	t.Cleanup(func() { procCgroupFmt = old })
-	for _, c := range []struct {
-		pid    int
-		cgroup string
-	}{
-		{1, "0::/lxc.payload.probe-1/init.scope\n"}, // the live subtree
-		{7, "0::/lxc.payload.probe-1/app.slice\n"},  // a process of the container
-	} {
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("cgroup-%d", c.pid)), []byte(c.cgroup), 0o644); err != nil {
+	write := func(pid int, cgroup string) {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("cgroup-%d", pid)), []byte("0::"+cgroup+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	var got []ThreatEvent
-	w := NewFileWatcher("probe", func(e ThreatEvent) { got = append(got, e) }, nil)
-	st := watchState{}
-	w.mark(ifd, 1, &st)
-	if st.relCgroup != "/lxc.payload.probe-1" {
-		t.Fatalf("relCgroup = %q, want the live /lxc.payload.probe-1", st.relCgroup)
-	}
-	st.graceUntil = time.Time{} // past boot: this test is about the cgroup
-	fd := openFD(t, shadow)
-	w.handleEvent(rawFanEvent{mask: unix.FAN_OPEN, fd: fd, pid: 7}, &st, os.Getpid()+1)
-	if len(got) == 0 {
-		t.Error("a read by a process in the live cgroup was dropped")
+	for _, tc := range []struct{ name, initPID, opener, want string }{
+		{"root", "/lxc.payload.probe", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"init.scope", "/lxc.payload.probe/init.scope", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"service PID below PID 1", "/lxc.payload.probe/system.slice/cron.service", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"PID 1 in a sub-cgroup", "/lxc.payload.probe/evil", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"leftover cgroup, service PID", "/lxc.payload.probe-1/system.slice/cron.service", "/lxc.payload.probe-1/.lxc", "/lxc.payload.probe-1"},
+		{"leftover cgroup, PID 1 in a sub-cgroup", "/lxc.payload.probe-1/evil", "/lxc.payload.probe-1/.lxc", "/lxc.payload.probe-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(1, tc.initPID)
+			write(7, tc.opener)
+			var got []ThreatEvent
+			w := NewFileWatcher("probe", func(e ThreatEvent) { got = append(got, e) }, nil)
+			st := watchState{}
+			w.mark(ifd, 1, &st)
+			if st.relCgroup != tc.want {
+				t.Fatalf("relCgroup = %q, want %q", st.relCgroup, tc.want)
+			}
+			st.graceUntil = time.Time{} // past boot: this test is about the cgroup
+			fd := openFD(t, shadow)
+			w.handleEvent(rawFanEvent{mask: unix.FAN_OPEN, fd: fd, pid: 7}, &st, os.Getpid()+1)
+			if len(got) == 0 {
+				t.Error("a read by a process of the container was dropped")
+			}
+		})
 	}
 }
 

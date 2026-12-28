@@ -456,11 +456,13 @@ func TestIODeltaMBPerDeviceDelta(t *testing.T) {
 	}
 }
 
-// TestRelCgroupFor checks the container cgroup is read from the init PID's
-// own cgroup, so a leftover empty lxc.payload.<name> of an earlier run never
-// shadows the live subtree, and that the resolved value is kept while the
-// init PID does not change and re-resolved for a new PID or when the
-// previous resolution failed.
+// TestRelCgroupFor checks the container cgroup the watchers compare openers
+// against: the container's own cgroup, wherever the PID they resolved for the
+// container sits inside it, so a service with a lower PID than PID 1, a PID 1
+// moved into a sub-cgroup, or a leftover empty lxc.payload.<name> of an
+// earlier run never narrows or shadows the subtree. A path that is not the
+// container's is unresolved rather than guessed, and the resolved value is
+// kept while the PID does not change and re-resolved for a new PID.
 func TestRelCgroupFor(t *testing.T) {
 	dir := t.TempDir()
 	old := procCgroupFmt
@@ -471,26 +473,66 @@ func TestRelCgroupFor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(10, "0::/lxc.payload.c1/init.scope\n")
-	write(11, "0::/lxc.payload.c1-2\n") // liblxc 7.0 after a leftover c1
+	for i, c := range []string{
+		"/lxc.payload.probe",
+		"/lxc.payload.probe/init.scope",
+		"/lxc.payload.probe/system.slice/cron.service", // a service PID below PID 1
+		"/lxc.payload.probe/.lxc",
+		"/lxc.payload.probe/a/b",                         // PID 1 moved into a sub-cgroup
+		"/lxc.payload.probe-1/system.slice/cron.service", // liblxc 7.0 after a leftover probe
+		"/lxc.payload.probe-1/.lxc",
+		"/system.slice/incus.service", // not the container's cgroup
+		"/lxc.payload.other/a",        // a sibling container
+		"/lxc.payload.probeX/a",       // a name that only starts alike
+		"/lxc.payload.probe-x/a",      // and one with a non-numeric suffix
+	} {
+		write(10+i, "0::"+c+"\n")
+	}
+	// A restart into a fresh cgroup re-resolves.
+	write(30, "0::/lxc.payload.probe-2\n")
 
-	if got := relCgroupFor(10, 0, ""); got != "/lxc.payload.c1" {
-		t.Errorf("init PID cgroup = %q, want /lxc.payload.c1", got)
+	for _, tc := range []struct {
+		pid  int
+		want string
+	}{
+		{10, "/lxc.payload.probe"},
+		{11, "/lxc.payload.probe"},
+		{12, "/lxc.payload.probe"},
+		{13, "/lxc.payload.probe"},
+		{14, "/lxc.payload.probe"},
+		{15, "/lxc.payload.probe-1"},
+		{16, "/lxc.payload.probe-1"},
+		{17, ""},
+		{18, ""},
+		{19, ""},
+		{20, ""},
+		{21, ""}, // no such PID
+	} {
+		if got := relCgroupFor("probe", tc.pid, 0, ""); got != tc.want {
+			t.Errorf("relCgroupFor(pid %d) = %q, want %q", tc.pid, got, tc.want)
+		}
 	}
-	if got := relCgroupFor(11, 10, "/lxc.payload.c1"); got != "/lxc.payload.c1-2" {
-		t.Errorf("init PID in the restarted cgroup = %q, want /lxc.payload.c1-2", got)
+
+	// A container name that ends in a number keeps its own cgroup: the -<N>
+	// suffix liblxc adds is a restart, not part of the name.
+	write(40, "0::/lxc.payload.coi-1/system.slice/x.service\n")
+	if got := relCgroupFor("coi-1", 40, 0, ""); got != "/lxc.payload.coi-1" {
+		t.Errorf("container named coi-1 = %q, want /lxc.payload.coi-1", got)
 	}
-	if got := relCgroupFor(11, 11, "/kept"); got != "/kept" {
-		t.Errorf("unchanged init PID = %q, want the kept /kept", got)
+
+	if got := relCgroupFor("probe", 10, 10, "/kept"); got != "/kept" {
+		t.Errorf("unchanged PID = %q, want the kept /kept", got)
 	}
-	if got := relCgroupFor(12, 11, ""); got != "" {
-		t.Errorf("unreadable init cgroup = %q, want empty", got)
+	if got := relCgroupFor("probe", 30, 10, "/lxc.payload.probe"); got != "/lxc.payload.probe-2" {
+		t.Errorf("restarted container = %q, want /lxc.payload.probe-2", got)
 	}
 }
 
-// TestRelContainerRoot checks the systemd leaf of a container cgroup relative
-// to /sys/fs/cgroup: exactly one scope or service segment goes, and a leaf
-// under the root stays, because an empty subtree matches every process.
+// TestRelContainerRoot checks the leaf strip containerRelCgroup does on the
+// cgroup GetCgroupPath found in cgroupfs: exactly one systemd scope or service
+// segment goes, and a leaf under the root stays, because an empty subtree
+// matches every process. The file watchers do not use it; they resolve the
+// container's own cgroup (TestRelCgroupFor).
 func TestRelContainerRoot(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"/lxc.payload.c1/init.scope", "/lxc.payload.c1"},
