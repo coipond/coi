@@ -413,7 +413,7 @@ const sessionMarkFile = ".coi-last-session"
 // session leaves its own claim, not a stale one: a later fresh resume of a
 // different session sees the mark does not name it and restores its own
 // saved copy instead of adopting the crashed session's memory.
-func MarkSessionInContainer(mgr containerCommandRunner, containerName, homeDir, sessionID string) error {
+func MarkSessionInContainer(mgr container.ContainerManager, containerName, homeDir, sessionID string) error {
 	if ValidateSessionID(sessionID) != nil {
 		return fmt.Errorf("invalid session id %q", sessionID)
 	}

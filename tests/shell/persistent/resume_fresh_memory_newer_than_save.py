@@ -62,12 +62,12 @@ def _text(child):
     return " ".join(re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", child_output(child)).split())
 
 
-SAVED_AT = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+RFC3339 = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 
 
 def _rfc3339(stamp):
     """Return an RFC3339 timestamp as a host timestamp."""
-    match = SAVED_AT.match(stamp)
+    match = RFC3339.match(stamp)
     if not match:
         raise ValueError(f"unparsable timestamp: {stamp!r}")
     # strptime's %f takes at most 6 digits: cut the RFC3339Nano fraction to it.
