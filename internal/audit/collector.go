@@ -151,20 +151,21 @@ func copyHostAuditLines(ctx context.Context, r io.Reader, sessionID, container s
 }
 
 // hostAuditCopier is the incremental form of copyHostAuditLines used by the
-// dump and --follow paths. It reads with bufio.Reader rather than
-// bufio.Scanner so that (a) a record has no length cap (a monitor snapshot
-// lists every process's full command line and can exceed any fixed token
-// limit, which would abort the whole dump), and (b) a record the monitor is
-// still writing when we hit EOF is held in pending instead of being split
-// into two invalid halves and dropped.
+// dump, the --follow path and the HostAuditPoller. It reads with bufio.Reader
+// rather than bufio.Scanner so that (a) a record has no length cap (a monitor
+// snapshot lists every process's full command line and can exceed any fixed
+// token limit, which would abort the whole dump), and (b) a record the
+// monitor is still writing when we hit EOF is held in pending instead of
+// being split into two invalid halves and dropped.
 type hostAuditCopier struct {
 	ctx       context.Context
 	br        *bufio.Reader
-	f         *os.File // set on the follow path; tailFollow reopens it on rotation
+	f         *os.File // set on the follow and poller paths; they reopen it on rotation
 	path      string   // f's path, for the rotation check
 	pending   []byte
-	last      []byte // last complete line emitted; the resume point after a rotation
-	skipUntil []byte // set on reopen: drop lines until this one passes
+	last      []byte            // last complete line emitted; the resume point after a rotation
+	skipUntil []byte            // set on reopen: drop lines until this one passes
+	each      func(line []byte) // set by the poller: lines go here instead of out
 	enc       *json.Encoder
 	out       io.Writer
 	sessionID string
@@ -247,6 +248,12 @@ func (c *hostAuditCopier) emit(raw []byte) error {
 	line := strings.TrimSpace(string(raw))
 	if line != "" {
 		c.last = []byte(line)
+	}
+	if c.each != nil {
+		if line != "" {
+			c.each(c.last)
+		}
+		return nil
 	}
 	// ParseLine turns non-JSON lines into agent.stderr audit events, as the
 	// dump did before monitor records were passed through.

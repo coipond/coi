@@ -31,6 +31,19 @@ type ThreatEvent struct {
 	Action      string      `json:"action"`      // "logged", "alerted", "paused", "killed"
 }
 
+// dedupeKey returns the key that identifies this threat for deduplication:
+// level, category, title and an evidence summary. The level is in the key,
+// so a HIGH after a WARNING for the same evidence (a rejected-attempt burst)
+// is not deduplicated.
+func (t ThreatEvent) dedupeKey() string {
+	key := string(t.Level) + ":" + t.Category + ":" + t.Title
+	if s := t.Evidence.String(); s != "" {
+		// Include evidence summary in key for more precise deduplication
+		key += ":" + s
+	}
+	return key
+}
+
 // NetworkThreat represents suspicious network activity
 type NetworkThreat struct {
 	Connection Connection `json:"connection"`
@@ -76,6 +89,11 @@ type SensitiveFileThreat struct {
 	Path   string `json:"path"`   // container-relative path, e.g. "etc/shadow"
 	Access string `json:"access"` // "read" or "write"
 	Pid    int    `json:"pid"`    // host PID of the accessing process
+	// The process fields are set by writers that capture the accessing
+	// process; a record without them shows no process line.
+	Comm         string `json:"comm,omitempty"`          // process name as the host sees it
+	ContainerPID int    `json:"container_pid,omitempty"` // PID inside the container
+	Cmdline      string `json:"cmdline,omitempty"`       // full command line
 }
 
 // AuthLogThreat records a security-relevant line from auth.log or syslog.
