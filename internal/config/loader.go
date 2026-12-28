@@ -733,10 +733,9 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 			*v = 0
 		}
 	}
-	// poll_interval_sec sets the window the per-poll checks count over, so
-	// any set value other than the effective one changes what they catch,
-	// shorter as well as longer. A negative value is invalid, as in
-	// raisedWeaker.
+	// poll_interval_sec is set by trusted config only: any value other
+	// than the effective one is dropped. A negative value is invalid, as
+	// in raisedWeaker.
 	if v := m.PollIntervalSec; v < 0 || (v != 0 && cur.PollIntervalSec != 0 && v != cur.PollIntervalSec) {
 		refuse("monitoring.poll_interval_sec", "it would change how often monitoring collects stats")
 		m.PollIntervalSec = 0
@@ -799,10 +798,8 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //     true;
 //   - canary_paths: any value, it replaces the decoys to plant;
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec: any value different from the effective one (the
-//     per-poll checks count over one interval, so a shorter one changes
-//     what they catch just as a longer one does; a negative value panics
-//     the monitor's ticker);
+//   - poll_interval_sec: any value different from the effective one (a
+//     negative value panics the monitor's ticker);
 //   - file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
 //     nft.dns_query_threshold: raised over the effective value, or negative
@@ -946,7 +943,7 @@ func oneLinerRank(mode string) int {
 
 // raisedWeaker reports whether a project config's numeric monitoring value
 // delays an alert over the effective one. A negative value is invalid and
-// always weakens: it switches a detector off or panics the poll ticker.
+// always weakens: it switches a detector off.
 // A NaN float compares false against everything and would slip a disabled
 // detector through; x != x is its only true test. A 0 on either side is
 // "unset": merging never applies a project 0 over a set value.
