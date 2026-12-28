@@ -638,13 +638,24 @@ func TestSecurityAppliedAt_IsBeforeTheStart(t *testing.T) {
 			ws := t.TempDir()
 			started := filepath.Join(t.TempDir(), "started")
 			fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n", "",
-				`  *"start `+name+`"*) sleep 0.05; touch `+started+`; exit 1 ;;
+				`  *"start `+name+`"*) sleep 0.05; touch `+started+` ;;
 `)
 			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
 			opts := &SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
 			opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
 			before := time.Now()
-			err := start(t.Context(), result, opts, name)
+			ctx, cancel := context.WithCancel(t.Context())
+			go func() { // what follows the start does not matter here
+				defer cancel()
+				for ctx.Err() == nil {
+					if _, err := os.Stat(started); err == nil {
+						return
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
+			err := start(ctx, result, opts, name)
+			cancel()
 			st, statErr := os.Stat(started)
 			if statErr != nil {
 				t.Fatalf("not started: %v (start error: %v)", statErr, err)
