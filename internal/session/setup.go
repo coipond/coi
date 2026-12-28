@@ -722,6 +722,15 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 		}
 	}
 
+	// Fail closed BEFORE first boot when an attached Incus profile pins a key
+	// the policy needs unset: the instance-local values written at init cannot
+	// override profile config, and booting anyway would silently defeat the
+	// requested hardening. The create-container phase's teardown removes the
+	// container init above created when this fails.
+	if err := container.VerifyKernelSurfacePolicy(result.ContainerName, policy); err != nil {
+		return err
+	}
+
 	// Detect a git worktree checkout (.git is a file whose real git internals
 	// live outside the workspace) BEFORE the UID-mapping decision: the common
 	// dir is mounted as its own shift-carrying disk device, so its filesystem

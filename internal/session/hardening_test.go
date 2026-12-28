@@ -77,3 +77,82 @@ func TestWarnHardeningMismatch_RemedyKeepsContainer(t *testing.T) {
 		t.Errorf("log = %q, want one warning naming coi container stop", logged)
 	}
 }
+
+// expandedSurfaceCase is a fakeLimitsIncusCases arm answering the expanded
+// config show with the base deny list as init writes it, plus a pinned
+// security.nesting when nesting is true — the surface VerifyKernelSurfacePolicy
+// sees.
+func expandedSurfaceCase(name string, nesting bool) string {
+	var b strings.Builder
+	b.WriteString(`  *"config show --expanded "*` + name + `) printf 'config:\n`)
+	if nesting {
+		b.WriteString(`  security.nesting: "true"\n`)
+	}
+	b.WriteString("  security.syscalls.deny: |-\\n")
+	for _, s := range strings.Fields(container.KernelSurfaceDenySyscalls) {
+		b.WriteString("    " + s + ` errno 1\n`)
+	}
+	b.WriteString("devices: {}\\n' ;;\n")
+	return b.String()
+}
+
+// A fresh coi shell refuses to boot when an attached Incus profile pins a
+// kernel-surface key the policy needs unset: the check runs after init and
+// before the start, and the error names the key.
+func TestCreateAndStartContainer_RefusesProfilePinnedSurface(t *testing.T) {
+	logPath := fakeLimitsIncusCases(t, "ks-refuse", "config: {}\ndevices: {}\n", "",
+		expandedSurfaceCase("ks-refuse", true))
+	opts := &SetupOptions{Logger: func(string) {}}
+	opts.Security.ReduceKernelSurface = true
+	result := &SetupResult{ContainerName: "ks-refuse", Manager: container.NewManager("ks-refuse")}
+
+	err := createAndStartContainer(context.Background(), result, opts, "img", "ks-refuse")
+	if err == nil || !strings.Contains(err.Error(), "kernel-surface policy cannot be enforced") ||
+		!strings.Contains(err.Error(), "security.nesting=true") {
+		t.Fatalf("want the profile-violation refusal, got %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "start ks-refuse") {
+		t.Errorf("container started despite the violation; calls:\n%s", b)
+	}
+}
+
+// With the hardening on and no profile pinning a surface key, the check
+// passes and the fresh shell boots the container.
+func TestCreateAndStartContainer_StartsWithCleanProfileUnderHardening(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeLimitsIncusCases(t, "ks-clean", "config: {}\ndevices: {}\n", "",
+		expandedSurfaceCase("ks-clean", false))
+	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+	opts.Security.ReduceKernelSurface = true
+	result := &SetupResult{ContainerName: "ks-clean", Manager: container.NewManager("ks-clean")}
+
+	if err := createAndStartContainer(context.Background(), result, opts, "img", "ks-clean"); err != nil {
+		t.Fatalf("clean expanded config must pass the check: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "start ks-clean") {
+		t.Errorf("container was not started; calls:\n%s", b)
+	}
+}
+
+// The default (docker-on) policy performs no expanded reads: the check is
+// free when no hardening tier is requested.
+func TestCreateAndStartContainer_DefaultPolicySkipsSurfaceReads(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	logPath := fakeLimitsIncus(t, "ks-default", "config: {}\ndevices: {}\n")
+	opts := &SetupOptions{WorkspacePath: t.TempDir(), Logger: func(string) {}}
+	opts.Security.Docker = true
+	result := &SetupResult{ContainerName: "ks-default", Manager: container.NewManager("ks-default")}
+
+	if err := createAndStartContainer(context.Background(), result, opts, "img", "ks-default"); err != nil {
+		t.Fatalf("default policy must start: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "config show --expanded") {
+		t.Errorf("default policy must not read the expanded config; calls:\n%s", b)
+	}
+	if !strings.Contains(string(b), "start ks-default") {
+		t.Errorf("container was not started; calls:\n%s", b)
+	}
+}
