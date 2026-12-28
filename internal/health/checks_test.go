@@ -501,3 +501,40 @@ func TestEvaluateIncusVersion_BelowRecommendedStaysOK(t *testing.T) {
 		t.Errorf("7.6.0 should pass without a note, got %s: %s", result.Status, result.Message)
 	}
 }
+
+func TestEvaluateIncusVersion_Minimum(t *testing.T) {
+	tests := []struct {
+		name    string
+		version string
+		status  CheckStatus
+	}{
+		{"6.0.0 meets the minimum", "6.0.0", StatusOK},
+		{"6.0.5 meets the minimum", "6.0.5", StatusOK},
+		{"5.21 is below the minimum", "5.21", StatusWarning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := evaluateIncusVersion("Server version: " + tt.version)
+			if result.Status != tt.status {
+				t.Errorf("status = %s, want %s: %s", result.Status, tt.status, result.Message)
+			}
+			if result.Details["version"] != tt.version {
+				t.Errorf("details version = %v, want %q", result.Details["version"], tt.version)
+			}
+			switch tt.status {
+			case StatusOK:
+				if !strings.Contains(result.Message, "7.6+ is recommended") {
+					t.Errorf("message should recommend 7.6+, got %q", result.Message)
+				}
+			case StatusWarning:
+				if !strings.Contains(result.Message, "below the minimum required 6.0") {
+					t.Errorf("message should state the minimum, got %q", result.Message)
+				}
+				if strings.Contains(result.Message, "idmapping") {
+					t.Errorf("message should not claim idmapping problems, got %q", result.Message)
+				}
+			}
+		})
+	}
+}
