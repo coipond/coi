@@ -14,7 +14,7 @@
     },
     "block_metadata_endpoint": {
       "type": "boolean",
-      "description": "Block access to cloud instance metadata endpoints (169.254.0.0/16, e.g. 169.254.169.254) in every network mode, also with allow_local_network_access. Needs nft with passwordless sudo, also in open mode: when coi cannot install the block, the container does not start."
+      "description": "Block access to cloud instance metadata endpoints (169.254.0.0/16, e.g. 169.254.169.254) in every network mode, also with allow_local_network_access. Needs nft with passwordless sudo, also in open mode: when coi cannot install the block, the launch stops."
     },
     "allowed_domains": {
       "type": "array",
