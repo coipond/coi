@@ -272,7 +272,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			pc := ParsePortConfig(a.cfg)
 			// The last config merge is done: add the approved allowed_domains of
 			// project sources before applyNetworkIsolation reads the list.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
 				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
@@ -742,6 +742,12 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 				return nil, err
 			}
 			s.networkApplied = true
+			// Record the policy this run applies: the same saved policy the
+			// unfreeze gate reads (a run container can be frozen by its
+			// monitor before cleanup removes it).
+			if err := writeSavedPolicy(a.cfg, s.containerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the run's network policy for coi unfreeze: %v\n", err)
+			}
 
 			// Timezone ("" = UTC, resetting a reused container) and workspace
 			// mise trust in one exec.
