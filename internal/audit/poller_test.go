@@ -115,6 +115,18 @@ func TestHostAuditPollerDayFiles(t *testing.T) {
 	if got := strings.Join(*lines, ","); got != "d1,d2" {
 		t.Fatalf("lines = %q after the delete, want d1,d2", got)
 	}
+
+	// A file that appears again at a dropped path is read from its start:
+	// the poller must not sit on the gone file's handle.
+	if err := os.WriteFile(tomorrow, []byte("d3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(*lines, ","); got != "d1,d2,d3" {
+		t.Fatalf("lines = %q after the recreate, want d1,d2,d3", got)
+	}
 }
 
 // A file nobody wrote within the window holds no record newer than the
