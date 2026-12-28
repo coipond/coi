@@ -155,6 +155,12 @@ func mergeMonitoring(base *MonitoringConfig, other *MonitoringConfig) {
 	if other.ForensicsOnKill != nil {
 		base.ForensicsOnKill = other.ForensicsOnKill
 	}
+	if other.CanaryFiles != nil {
+		base.CanaryFiles = other.CanaryFiles
+	}
+	if other.CanaryPaths != nil {
+		base.CanaryPaths = other.CanaryPaths
+	}
 	if other.ReverseShellOneLiners != nil {
 		base.ReverseShellOneLiners = other.ReverseShellOneLiners
 	}

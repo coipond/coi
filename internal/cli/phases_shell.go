@@ -205,6 +205,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err != nil {
 				return nil, err
 			}
+			// The last profile is applied: canary_paths is final.
+			if err := a.cfg.ValidateCanaryPaths(s.absWorkspace); err != nil {
+				return nil, err
+			}
 			s.resumeID = resumeID
 			resumeFlagSet := cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue")
 
@@ -395,6 +399,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 					JSONFilePath:     a.cfg.Tool.ContextJSONFile,
 					ForwardedEnvVars: resolvedForwardedEnvVars,
 				},
+				Canaries: canaryOptions(a.cfg),
 			}
 			warnDockerHardeningConflict(a.cfg)
 			// Teardown releases the lock if setup never reached container-up.

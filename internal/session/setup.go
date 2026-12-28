@@ -113,6 +113,7 @@ type SetupOptions struct {
 	Security SecurityOptions // Read-only/masked paths, host immutability, docker/kernel-surface hardening
 	Network  NetworkOptions  // Network isolation + host<->container forwarding (ports, sockets, ssh-agent)
 	Context  ContextOptions  // Sandbox-context file injection
+	Canaries CanaryOptions   // Decoy files planted in the session user's home
 }
 
 // SetupResult contains the result of setup
@@ -1006,10 +1007,10 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 // auto-load file, all in ONE exec. Runs for both new and resumed sessions so
 // dynamic info stays current.
 //
-// preOps run first in the same exec (other phases' deferred steps); the
+// preOps run first and postOps last in the same exec (other steps' work); the
 // combined output is returned so their callers can report what happened,
 // along with the context facts the files were written from.
-func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ...guestOp) (string, tool.ContextInfo) {
+func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps, postOps []guestOp) (string, tool.ContextInfo) {
 	contextContent, contextOps, ctxInfo := sandboxContextOps(result, opts)
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
@@ -1022,6 +1023,7 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 			}
 		}
 	}
+	ops = append(ops, postOps...)
 	if len(ops) == 0 {
 		return "", ctxInfo
 	}

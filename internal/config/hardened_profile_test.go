@@ -45,6 +45,9 @@ func TestHardenedProfile_HardensResolvedConfig(t *testing.T) {
 	if !BoolVal(cfg.Monitoring.Enabled) || !BoolVal(cfg.Monitoring.NFT.Enabled) {
 		t.Error("monitoring + nft monitoring should be enabled")
 	}
+	if !cfg.Monitoring.IsCanaryFilesEnabled() {
+		t.Error("canary_files should be true")
+	}
 	if !cfg.Security.IsReduceKernelSurfaceEnabled() {
 		t.Error("reduce_kernel_surface should be true")
 	}

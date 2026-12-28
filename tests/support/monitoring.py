@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_prefix
+from support.helpers import container_config_get, container_prefix
 
 
 def get_container_name_from_workspace(workspace, slot=1):
@@ -1104,3 +1104,51 @@ def wait_for_monitor_command_threats(coi_binary, container_name, destination, ma
         if found or time.monotonic() >= deadline:
             return found
         time.sleep(2)
+
+
+CANARY_PATHS = [
+    "/home/code/password.txt",
+    "/home/code/.aws/credentials.bak",
+    "/home/code/.ssh/id_rsa_prod",
+]
+
+# Prints "<mode> <owner>:<group> <path>" and "<sha256>  <path>" per canary file
+# that exists.
+CANARY_PROBE = (
+    f"for f in {' '.join(CANARY_PATHS)}; do "
+    "if [ -e $f ]; then stat -c '%a %U:%G %n' $f; sha256sum $f; fi; done"
+)
+
+
+def canary_config(**monitoring):
+    """Return a config with open network, monitoring on (alerts never pause or
+    kill) and the given extra [monitoring] keys, as TOML literals."""
+    extra = "".join(f"{k} = {v}\n" for k, v in monitoring.items())
+    return (
+        '[network]\nmode = "open"\n\n[monitoring]\nenabled = true\n'
+        f"auto_pause_on_high = false\nauto_kill_on_critical = false\n{extra}"
+    )
+
+
+def recorded_canaries(container_name):
+    """Return {path: sha256} of the canary files coi recorded on the container."""
+    value = container_config_get(container_name, "user.coi.canaries")
+    assert value is not None, f"cannot read the config of {container_name}"
+    return {c["path"]: c["sha256"] for c in json.loads(value or "[]")}
+
+
+def wait_for_recorded_canaries(container_name, timeout=90, poll_interval=0.5):
+    """Poll recorded_canaries until it is not empty and return it. The record is
+    the last step of planting, so the files are there by then."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        recorded = recorded_canaries(container_name)
+        if recorded:
+            return recorded
+        time.sleep(poll_interval)
+    raise AssertionError(f"no canary files recorded on {container_name} within {timeout}s")
+
+
+def probed_canary_hashes(output):
+    """Return {path: sha256} from CANARY_PROBE's output."""
+    return {p: h for h, p in re.findall(r"^([0-9a-f]{64})  (\S+)$", output, re.MULTILINE)}
