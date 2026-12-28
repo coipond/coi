@@ -308,7 +308,7 @@ func TestOpencodeTool_ContainerEnvIsEmpty(t *testing.T) {
 
 	twce, ok := oc.(ToolWithContainerEnv)
 	if !ok {
-		t.Fatal("OpencodeTool should keep implementing ToolWithContainerEnv so stale XDG env gets unset")
+		t.Fatal("OpencodeTool should keep implementing ToolWithContainerEnv: the empty map is its declaration that it needs no container env")
 	}
 	if env := twce.GetContainerEnv("/workspace"); len(env) != 0 {
 		t.Errorf("GetContainerEnv() = %v, want empty: data dirs are host mounts now, not workspace redirects (#929)", env)

@@ -32,10 +32,7 @@ const toolEnvMarkerKey = "user.coi.tool_env_keys"
 // env var degrades to the tool's default, which must never block a session
 // from coming up.
 func applyToolContainerEnv(ctx context.Context, containerName, workspacePath string, t tool.Tool, logger func(string)) {
-	var desired map[string]string
-	if twce, ok := t.(tool.ToolWithContainerEnv); ok {
-		desired = twce.GetContainerEnv(workspacePath)
-	}
+	desired := ToolContainerEnv(t, workspacePath)
 	prevMarker, _ := container.ConfigGet(ctx, containerName, toolEnvMarkerKey)
 	plan := planContainerEnv(prevMarker, desired)
 
