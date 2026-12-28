@@ -111,20 +111,20 @@ func stubNftUsable(t *testing.T, usable bool) {
 func TestUnfreezeContainer_RefusesWhenPolicyCannotBeEnforced(t *testing.T) {
 	const name = "coi-abc12345-1"
 	for _, tc := range []struct {
-		name    string
-		saved   *config.NetworkConfig // nil: no saved policy
-		wantErr string
+		name     string
+		saved    *config.NetworkConfig // nil: no saved policy
+		wantErrs []string
 	}{
-		{name: "no saved policy refuses", saved: nil, wantErr: "no saved network policy"},
+		{name: "no saved policy refuses", saved: nil, wantErrs: []string{"no saved network policy"}},
 		{
-			name:    "restricted without usable nft refuses",
-			saved:   &config.NetworkConfig{Mode: config.NetworkModeRestricted},
-			wantErr: "passwordless sudo",
+			name:     "restricted without usable nft refuses",
+			saved:    &config.NetworkConfig{Mode: config.NetworkModeRestricted},
+			wantErrs: []string{"passwordless sudo"},
 		},
 		{
-			name:    "open mode blocking metadata without usable nft refuses",
-			saved:   &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: boolPtr(true)},
-			wantErr: "cannot block the cloud metadata endpoint",
+			name:     "open mode blocking metadata without usable nft refuses",
+			saved:    &config.NetworkConfig{Mode: config.NetworkModeOpen, BlockMetadataEndpoint: boolPtr(true)},
+			wantErrs: []string{"cannot block the cloud metadata endpoint", "so coi refuses to continue without it"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,8 +135,10 @@ func TestUnfreezeContainer_RefusesWhenPolicyCannotBeEnforced(t *testing.T) {
 			}
 
 			err := executeArgs(t, "unfreeze", name)
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			for _, want := range tc.wantErrs {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want %q", err, want)
+				}
 			}
 			b, _ := os.ReadFile(logPath)
 			if callIndex(string(b), "start "+name) >= 0 {
