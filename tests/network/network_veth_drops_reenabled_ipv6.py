@@ -36,6 +36,7 @@ from support.helpers import (
     free_host_port,
     host_veth,
     launch_with_network,
+    legacy_ip6_chain,
     outside_host,
     sudo_run,
     veth_bridge,
@@ -111,7 +112,7 @@ def test_reenabled_ipv6_is_dropped_at_the_veth(
                 ),
             )
             rc, out = exec_in(coi_binary, name, attempts["tcp host"], timeout=30)
-            old = sudo_run("nft", "list", "chain", "ip6", "coi", "forward").stdout
+            old = legacy_ip6_chain()
             assert peers, f"control: the host attempt should get through the old rule: {out}"
             assert re.search(rf"counter packets 0 bytes 0 drop comment \"{chain}\"", old), (
                 f"control: the old forward-hook rule should match nothing:\n{old}"
@@ -130,7 +131,7 @@ def test_reenabled_ipv6_is_dropped_at_the_veth(
         assert kill.returncode == 0, f"coi kill failed: {kill.stderr}"
         deadline = time.monotonic() + 15
         while True:
-            left = sudo_run("nft", "list", "chain", "ip6", "coi", "forward", check=False).stdout
+            left = legacy_ip6_chain()
             if f'comment "{chain}"' not in left or time.monotonic() > deadline:
                 break
             time.sleep(0.5)

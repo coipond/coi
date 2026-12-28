@@ -75,6 +75,16 @@ func TestLockFreeze(t *testing.T) {
 	release = <-got
 	defer release()
 
+	// A lock that cannot be taken at all does not make the caller wait.
+	if err := os.Mkdir(filepath.Join(filepath.Dir(path), "c3.freeze.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	LockFreeze(t.Context(), "c3")()
+	if d := time.Since(start); d > freezeLockWait/2 {
+		t.Errorf("waited %s for a lock that cannot be opened", d)
+	}
+
 	// A lock held for longer than the wait does not stop the caller.
 	freezeLockWait = 20 * time.Millisecond
 	LockFreeze(t.Context(), "c1")()

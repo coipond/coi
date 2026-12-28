@@ -205,6 +205,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err != nil {
 				return nil, err
 			}
+			// The last profile is applied: canary_paths is final.
+			if err := a.cfg.ValidateCanaryPaths(s.absWorkspace); err != nil {
+				return nil, err
+			}
 			s.resumeID = resumeID
 			resumeFlagSet := cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue")
 
@@ -278,7 +282,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			// Build config-derived options. The last config merge is done: add the
 			// approved allowed_domains of project sources before the network
 			// config is read.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			networkConfig := a.cfg.Network
 			limitsConfig := &a.cfg.Limits
 			var protectedPaths []string
@@ -395,6 +399,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 					JSONFilePath:     a.cfg.Tool.ContextJSONFile,
 					ForwardedEnvVars: resolvedForwardedEnvVars,
 				},
+				Canaries: canaryOptions(a.cfg),
 			}
 			warnDockerHardeningConflict(a.cfg)
 			// Teardown releases the lock if setup never reached container-up.
@@ -524,6 +529,11 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 					return nil, nil
 				}
 				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring, the runtime limit and the secret_paths watch stop when this command exits\n", err)
+			}
+			// No supervisor means no state write: record the policy this
+			// session applies so `coi unfreeze` can rebuild it later.
+			if err := writeSavedPolicy(a.cfg, s.result.ContainerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the session's network policy for coi unfreeze: %v\n", err)
 			}
 			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
 			if masks == nil {

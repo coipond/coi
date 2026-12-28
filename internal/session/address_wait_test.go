@@ -598,14 +598,6 @@ func TestReconcileExisting_SetsContainerStarted(t *testing.T) {
 	}
 }
 
-// Guest output is not trusted: control characters (except newline) never
-// reach the log.
-func TestSanitizeGuestOutput(t *testing.T) {
-	if got := sanitizeGuestOutput("a\x00b\x1bc\nd"); got != "abc\nd" {
-		t.Errorf("got %q", got)
-	}
-}
-
 // The address wait runs after the setup steps that survive a restart (they
 // write to disk or the Incus config, so a slow-but-healthy DHCP overlaps
 // with them) and before every step a restart would undo: the forwarded

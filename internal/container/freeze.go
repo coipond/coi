@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -37,8 +38,12 @@ func LockFreeze(ctx context.Context, containerName string) (release func()) {
 	ctx, cancel := context.WithTimeout(ctx, freezeLockWait)
 	defer cancel()
 	for {
-		if f, err := flock.TryLock(path); err == nil {
+		f, err := flock.TryLock(path)
+		if err == nil {
 			return func() { _ = f.Close() }
+		}
+		if !errors.Is(err, flock.ErrBusy) {
+			return func() {}
 		}
 		select {
 		case <-ctx.Done():

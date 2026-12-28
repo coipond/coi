@@ -716,6 +716,7 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 	dropFalse("monitoring.auto_pause_on_high", &m.AutoPauseOnHigh, BoolVal(cur.AutoPauseOnHigh))
 	dropFalse("monitoring.auto_kill_on_critical", &m.AutoKillOnCritical, BoolVal(cur.AutoKillOnCritical))
 	dropFalse("monitoring.forensics_on_kill", &m.ForensicsOnKill, BoolVal(cur.ForensicsOnKill))
+	dropFalse("monitoring.canary_files", &m.CanaryFiles, BoolVal(cur.CanaryFiles))
 	dropFalse("monitoring.nft.enabled", &m.NFT.Enabled, BoolVal(cur.NFT.Enabled))
 	dropFalse("monitoring.nft.log_dns_queries", &m.NFT.LogDNSQueries, BoolVal(cur.NFT.LogDNSQueries))
 
@@ -768,6 +769,11 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 		}
 	}
 
+	if m.CanaryPaths != nil {
+		refuse("monitoring.canary_paths", "it would choose which decoy files are planted")
+		m.CanaryPaths = nil
+	}
+
 	if m.NFT.LimaHost != "" {
 		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
 		m.NFT.LimaHost = ""
@@ -782,7 +788,9 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 // one-liner mode, shorten the session limit or keep audit evidence longer.
 // Weaker values are dropped so the user's own settings stay in force:
 //   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
-//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//     canary_files, nft.enabled, nft.log_dns_queries: false over an effective
+//     true;
+//   - canary_paths: any value, it replaces the decoys to plant;
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
 //   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
@@ -1017,6 +1025,28 @@ func validateDeleteProtection(c *ContainerConfig) error {
 // persistent = false.
 func (c *Config) ValidateContainer() error {
 	return validateDeleteProtection(&c.Container)
+}
+
+// ValidateCanaryPaths checks [monitoring] canary_paths of a fully merged
+// config for a session on workspace (an absolute host path): each names a file
+// below the code user's home, outside the workspace. A path under the
+// workspace's host path is refused even when the workspace is mounted at
+// /workspace: a git worktree is mounted at its host path without
+// preserve_workspace_path.
+func (c *Config) ValidateCanaryPaths(workspace string) error {
+	if c.Monitoring.CanaryPaths == nil {
+		return nil
+	}
+	home := filepath.Join("/home", c.Incus.CodeUser)
+	for _, p := range *c.Monitoring.CanaryPaths {
+		if p == "." || strings.HasPrefix(p, "~") || !filepath.IsLocal(p) || filepath.Clean(p) != p {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: must be a file path relative to the code user's home, without \"~\", \".\" or \"..\" elements", p)}
+		}
+		if rel, err := filepath.Rel(workspace, filepath.Join(home, p)); err == nil && filepath.IsLocal(rel) {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: it is in the workspace %s", p, workspace)}
+		}
+	}
+	return nil
 }
 
 // validateToolMemory rejects a [tool] memory value other than "keep" or

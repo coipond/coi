@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/flock"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/session"
+	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
 
@@ -248,34 +251,46 @@ func TestRunSupervisor_WatchesSecretMasks(t *testing.T) {
 	}
 }
 
-// A container frozen because a file could not be hidden is resumed only once
-// the file is hidden, by coi unfreeze and by coi container start.
+// A frozen coi container with secret masks is resumed only once they are set
+// again, by coi unfreeze and by coi container start.
 func TestResume_HidesSecretsFirst(t *testing.T) {
 	slot := 10
 	for _, args := range [][]string{{"unfreeze"}, {"container", "start"}} {
 		for _, tt := range []struct {
-			reason    string
+			name      string
+			prefix    string
+			masks     bool
 			patchFail bool
 			wantHide  bool
 			wantStart bool
 		}{
-			{reason: "secret_paths", wantHide: true, wantStart: true},
-			{reason: "secret_paths", patchFail: true, wantHide: true},
-			{reason: "user", wantStart: true},
+			{name: "masks", prefix: "coi-abc12345-", masks: true, wantHide: true, wantStart: true},
+			{name: "masks fail", prefix: "coi-abc12345-", masks: true, patchFail: true, wantHide: true},
+			{name: "no masks", prefix: "coi-abc12345-", wantStart: true},
+			{name: "not coi", prefix: "web-", masks: true, wantStart: true},
 		} {
 			slot++ // the config cache is per name
-			name := fmt.Sprintf("coi-abc12345-%d", slot)
-			t.Run(fmt.Sprintf("%s/%s/fails=%v", strings.Join(args, " "), tt.reason, tt.patchFail), func(t *testing.T) {
+			name := fmt.Sprintf("%s%d", tt.prefix, slot)
+			t.Run(strings.Join(args, " ")+"/"+tt.name, func(t *testing.T) {
 				setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
-				cases := `  *"config get ` + name + ` user.coi.state_reason") echo ` + tt.reason + ` ;;
-`
+				stubPolicyIntact(t, true, true)
+				yaml, cases := "config: {}\ndevices: {}\n", ""
+				if tt.masks {
+					yaml = maskedContainerYAML(maskedWorkspace(t))
+				}
 				if tt.patchFail {
-					cases += `  *"-X PATCH"*) echo "Error: no space" >&2; exit 1 ;;
+					cases = `  *"-X PATCH"*) echo "Error: no space" >&2; exit 1 ;;
 `
 				}
-				logPath := fakeIncusCases(t, name, maskedContainerYAML(maskedWorkspace(t)), "FROZEN", cases)
+				logPath := fakeIncusCases(t, name, yaml, "FROZEN", cases)
 				var err error
-				captureOutput(t, &os.Stderr, func() { err = executeArgs(t, append(slices.Clone(args), name)...) })
+				captureOutput(t, &os.Stderr, func() {
+					if args[0] == "unfreeze" { // the command refuses names outside coi's
+						err = app.unfreezeContainer(freezeTestCmd(t), name)
+					} else {
+						err = executeArgs(t, append(slices.Clone(args), name)...)
+					}
+				})
 				if (err == nil) != tt.wantStart {
 					t.Errorf("err = %v, want success = %v", err, tt.wantStart)
 				}
@@ -292,28 +307,27 @@ func TestResume_HidesSecretsFirst(t *testing.T) {
 	}
 }
 
-// Freezing and unfreezing wait for a freeze that lasts only for a moment.
-func TestFreezeAndUnfreeze_WaitForTheFreezeLock(t *testing.T) {
+// Whatever freezes or resumes a container waits for a freeze that lasts only
+// for a moment.
+func TestFreezeAndResume_WaitForTheFreezeLock(t *testing.T) {
 	const name = "coi-abc12345-5"
-	for cmd, status := range map[string]string{"freeze": "RUNNING", "unfreeze": "FROZEN"} {
+	for cmd, status := range map[string]string{"freeze": "RUNNING", "unfreeze": "FROZEN", "container start": "FROZEN"} {
 		t.Run(cmd, func(t *testing.T) {
-			setupProfilesHome(t, nil, "")
+			setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+			stubPolicyIntact(t, true, true)
 			logPath := fakeIncusCases(t, name, "config: {}\ndevices: {}\n", status, "")
 			release := container.LockFreeze(t.Context(), name)
-			fn := map[string]func() error{
-				"freeze":   func() error { return freezeContainer(freezeTestCmd(t), name) },
-				"unfreeze": func() error { return unfreezeContainer(name) },
-			}[cmd]
 			done := make(chan error, 1)
 			captureOutput(t, &os.Stderr, func() {
-				go func() { done <- fn() }()
+				go func() { done <- executeArgs(t, append(strings.Fields(cmd), name)...) }()
 				select {
 				case err := <-done:
 					t.Errorf("returned %v while the lock was held", err)
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(200 * time.Millisecond):
 				}
-				if b, _ := os.ReadFile(logPath); len(b) != 0 {
-					t.Errorf("calls while the lock was held: %s", b)
+				b, _ := os.ReadFile(logPath)
+				if strings.Contains(string(b), " start "+name) || strings.Contains(string(b), "pause "+name) {
+					t.Errorf("calls while the lock was held:\n%s", b)
 				}
 				release()
 				if err := <-done; err != nil {
@@ -321,6 +335,48 @@ func TestFreezeAndUnfreeze_WaitForTheFreezeLock(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// The container runs while its network policy is rebuilt, so the freeze lock
+// is free then. A failed rebuild takes it again to refreeze the container,
+// which keeps its reason.
+func TestUnfreeze_FreezeLockDuringARebuild(t *testing.T) {
+	const name = "coi-abc12345-4"
+	setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
+	logPath := fakeIncusCases(t, name, "config:\n  user.coi.state_reason: monitor:x\ndevices: {}\n", "FROZEN", "")
+	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
+	stubPolicyIntact(t, false, true)
+	stubNftUsable(t, true)
+	prevPre, prevApply := preStartIsolation, applyStartedIsolation
+	t.Cleanup(func() { preStartIsolation, applyStartedIsolation = prevPre, prevApply })
+	preStartIsolation = func(*App, *cobra.Command, string, *config.Config, bool) error { return nil }
+	released := make(chan string, 1)
+	applyStartedIsolation = func(*cobra.Command, string, *config.Config) error {
+		probe, lockErr := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", name+".freeze.lock"))
+		if lockErr != nil {
+			t.Fatalf("the lock is held during the rebuild: %v", lockErr)
+		}
+		_ = probe.Close()
+		release := container.LockFreeze(context.Background(), name)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			b, _ := os.ReadFile(logPath)
+			released <- string(b)
+			release()
+		}()
+		return errors.New("setup failed")
+	}
+	if err := executeArgs(t, "unfreeze", name); err == nil || !strings.Contains(err.Error(), "container left frozen") {
+		t.Errorf("err = %v, want the left-frozen error", err)
+	}
+	if calls := <-released; strings.Contains(calls, "pause "+name) {
+		t.Errorf("refrozen without the lock:\n%s", calls)
+	}
+	b, _ := os.ReadFile(logPath)
+	unset, pause, set := strings.Index(string(b), "config unset "+name), strings.Index(string(b), "pause "+name), strings.Index(string(b), "config set "+name+" user.coi.state_reason=monitor:x")
+	if unset < 0 || pause < unset || set < pause {
+		t.Errorf("want the reason cleared at %d, a freeze at %d and the reason set at %d, in this order:\n%s", unset, pause, set, b)
 	}
 }
 

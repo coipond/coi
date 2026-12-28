@@ -576,22 +576,33 @@ func TestSecretMaskWatcher_OnePerContainer(t *testing.T) {
 	}
 }
 
-// Incus mounts a device again only when its config changed.
+// Incus mounts a device again only when its config changed, also when another
+// process (coi unfreeze) set the mask in between.
 func TestSecretMaskWatcher_EveryMaskChangesTheDevice(t *testing.T) {
 	f := newWatchFixture(t, "watch-source", ".env")
+	f.touch("on-patch", `src=$(grep -- "-X PATCH" $d/calls | tail -1 | sed 's/.*"source":"\([^"]*\)".*/\1/')
+sed -i "s|source: .*/masks/.*|source: $src|" $d/config.yaml
+`)
+	t.Setenv("d", f.dir)
 	w := f.loaded()
-	sources := []string{}
-	for range 3 {
-		f.replace(".env")
-		w.check(t.Context())
-		receive(t, f.rehidden, "report")
+	last := "/masks/x"
+	for i := range 4 {
+		if i == 2 {
+			if err := RehideSecrets(f.name); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.replace(".env")
+			w.check(t.Context())
+			receive(t, f.rehidden, "report")
+		}
 		calls := f.calls()
-		_, last, _ := strings.Cut(calls[strings.LastIndex(calls, "-X PATCH"):], `"source":"`)
-		last, _, _ = strings.Cut(last, `"`)
-		sources = append(sources, last)
-	}
-	if sources[0] == sources[1] || sources[1] == sources[2] || filepath.Clean(sources[1]) != sources[0] {
-		t.Errorf("sources = %q, want two spellings of one path in turn", sources)
+		_, source, _ := strings.Cut(calls[strings.LastIndex(calls, "-X PATCH"):], `"source":"`)
+		source, _, _ = strings.Cut(source, `"`)
+		if source == last || filepath.Base(source) != "empty-file" {
+			t.Errorf("change %d: source %q after %q, want another spelling of the empty file", i, source, last)
+		}
+		last = source
 	}
 }
 

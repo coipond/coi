@@ -1265,7 +1265,30 @@ type MonitoringConfig struct {
 	ReverseShellOneLiners     *string             `toml:"reverse_shell_one_liners"`     // Severity for interpreter one-liner reverse-shell matches (python -c, perl -e, ...): "critical" (default, auto-kill), "warn" (audit only), or "off" (do not flag). #842
 	RejectedBurstThreshold    int                 `toml:"rejected_burst_threshold"`     // Firewall-rejected attempts are WARNING; to this many distinct destinations within rejected_burst_window_sec, HIGH (default 10)
 	RejectedBurstWindowSec    int                 `toml:"rejected_burst_window_sec"`    // Window for rejected_burst_threshold (default 60)
+	CanaryFiles               *bool               `toml:"canary_files"`                 // Plant decoy credential files in the code user's home; needs enabled = true (default: false)
+	CanaryPaths               *[]string           `toml:"canary_paths"`                 // Decoys to plant, relative to the code user's home; replaces the built-in set, [] = none, nil = the built-in set. Trusted scope only; read it with EffectiveCanaryPaths
 	NFT                       NFTMonitoringConfig `toml:"nft"`                          // nftables network monitoring
+}
+
+// defaultCanaryPaths are the decoys planted when canary_paths is not set. No
+// tool opens these names by itself: the AWS SDKs read ~/.aws/credentials and
+// ssh only the default ~/.ssh/id_* names.
+var defaultCanaryPaths = []string{"password.txt", ".aws/credentials.bak", ".ssh/id_rsa_prod"}
+
+// IsCanaryFilesEnabled reports whether decoy files are switched on. They are
+// planted only when monitoring is enabled too.
+func (m *MonitoringConfig) IsCanaryFilesEnabled() bool {
+	return m != nil && BoolVal(m.CanaryFiles)
+}
+
+// EffectiveCanaryPaths returns the decoys to plant, relative to the code
+// user's home, without duplicates: canary_paths when set, an empty list
+// included, else the built-in set.
+func (m *MonitoringConfig) EffectiveCanaryPaths() []string {
+	if m == nil || m.CanaryPaths == nil {
+		return cloneSlice(defaultCanaryPaths)
+	}
+	return MergeStringSliceUnique(nil, *m.CanaryPaths)
 }
 
 // IsForensicsOnKillEnabled reports whether the responder should preserve a

@@ -123,6 +123,10 @@ func TestBuildPromptRunScript_Guarded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "agent"), []byte("#!/bin/sh\necho \"ran $* $(cat)\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// the missing-tool fire removed the staged file; stage it again for this fire
+	if err := os.WriteFile(promptPath, []byte("do it"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	script, err = buildPromptRunScript(claude("agent"), "sid", promptPath)
 	if err != nil {
 		t.Fatal(err)
@@ -202,12 +206,12 @@ func TestGuardToolInstalled_Tmux(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(), "TMUX_TMPDIR="+dir, "TMUX=")
-	sh := func(script string) {
+	run := func(args ...string) {
 		t.Helper()
-		c := exec.Command("bash", "-c", script)
+		c := exec.Command(args[0], args[1:]...)
 		c.Env = env
 		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v: %s", script, err, out)
+			t.Fatalf("%v: %v: %s", args, err, out)
 		}
 	}
 	t.Cleanup(func() {
@@ -240,7 +244,7 @@ func TestGuardToolInstalled_Tmux(t *testing.T) {
 		}
 	}
 	waitForHints(1)
-	sh(tmuxSendKeysCmd("c1", guarded))
+	run(tmuxSendKeysArgs("c1", guarded)...)
 	waitForHints(2)
 }
 

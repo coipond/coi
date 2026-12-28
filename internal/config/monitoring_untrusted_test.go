@@ -15,7 +15,7 @@ func monI(i int) *int       { return &i }
 func monS(s string) *string { return &s }
 func monStrict() MonitoringConfig {
 	return MonitoringConfig{
-		Enabled: monB(true), AutoPauseOnHigh: monB(true), AutoKillOnCritical: monB(true), ForensicsOnKill: monB(true),
+		Enabled: monB(true), AutoPauseOnHigh: monB(true), AutoKillOnCritical: monB(true), ForensicsOnKill: monB(true), CanaryFiles: monB(true),
 		ReverseShellOneLiners: monS("critical"), PollIntervalSec: 2, FileReadThresholdMB: 50, FileReadRateMBPerSec: 10,
 		ProcessCountThreshold: 500, ProcessSpawnRateThreshold: monI(100), AuditLogRetentionDays: monI(30),
 		RejectedBurstThreshold: 10, RejectedBurstWindowSec: 60,
@@ -39,6 +39,10 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "pause", in: func(m *MonitoringConfig) { m.AutoPauseOnHigh = monB(false) }, dropped: "auto_pause_on_high"},
 		{name: "kill", in: func(m *MonitoringConfig) { m.AutoKillOnCritical = monB(false) }, dropped: "auto_kill_on_critical"},
 		{name: "forensics", in: func(m *MonitoringConfig) { m.ForensicsOnKill = monB(false) }, dropped: "forensics_on_kill"},
+		{name: "canaries off", in: func(m *MonitoringConfig) { m.CanaryFiles = monB(false) }, dropped: "canary_files"},
+		{name: "canaries on over unset base", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.CanaryFiles = monB(true) }},
+		{name: "canary paths", in: func(m *MonitoringConfig) { m.CanaryPaths = &[]string{"notes.txt"} }, dropped: "canary_paths"},
+		{name: "no canary paths over unset base", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.CanaryPaths = &[]string{} }, dropped: "canary_paths"},
 		{name: "nft enabled", in: func(m *MonitoringConfig) { m.NFT.Enabled = monB(false) }, dropped: "nft.enabled"},
 		{name: "nft log dns", in: func(m *MonitoringConfig) { m.NFT.LogDNSQueries = monB(false) }, dropped: "nft.log_dns_queries"},
 		{name: "one-liners off", in: func(m *MonitoringConfig) { m.ReverseShellOneLiners = monS("off") }, dropped: "reverse_shell_one_liners"},
@@ -92,12 +96,13 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "everything weaker at once", in: func(m *MonitoringConfig) {
 			*m = MonitoringConfig{
 				Enabled: monB(false), AutoPauseOnHigh: monB(false), AutoKillOnCritical: monB(false), ForensicsOnKill: monB(false),
+				CanaryFiles: monB(false), CanaryPaths: &[]string{},
 				ReverseShellOneLiners: monS("off"), PollIntervalSec: 3600, FileReadThresholdMB: 1e6, FileReadRateMBPerSec: 1e6,
 				ProcessCountThreshold: 1e6, ProcessSpawnRateThreshold: monI(0), AuditLogRetentionDays: monI(1),
 				RejectedBurstThreshold: 1e6, RejectedBurstWindowSec: 1,
 				NFT: NFTMonitoringConfig{Enabled: monB(false), RateLimitPerSecond: 1, DNSQueryThreshold: 1e6, LogDNSQueries: monB(false), LimaHost: "x"},
 			}
-		}, dropped: "audit_log_retention_days,auto_kill_on_critical,auto_pause_on_high,enabled,file_read_rate_mb_per_sec,file_read_threshold_mb," +
+		}, dropped: "audit_log_retention_days,auto_kill_on_critical,auto_pause_on_high,canary_files,canary_paths,enabled,file_read_rate_mb_per_sec,file_read_threshold_mb," +
 			"forensics_on_kill,nft.dns_query_threshold,nft.enabled,nft.lima_host,nft.log_dns_queries,nft.rate_limit_per_second,poll_interval_sec," +
 			"process_count_threshold,process_spawn_rate_threshold,rejected_burst_threshold,rejected_burst_window_sec,reverse_shell_one_liners"},
 	}
@@ -242,6 +247,7 @@ enabled = true
 auto_pause_on_high = true
 auto_kill_on_critical = true
 forensics_on_kill = true
+canary_files = true
 reverse_shell_one_liners = "critical"
 audit_log_retention_days = 30
 [monitoring.nft]
@@ -255,6 +261,8 @@ enabled = false
 auto_pause_on_high = false
 auto_kill_on_critical = false
 forensics_on_kill = false
+canary_files = false
+canary_paths = []
 reverse_shell_one_liners = "off"
 poll_interval_sec = 3600
 file_read_threshold_mb = 1000000.0
@@ -286,8 +294,11 @@ func assertMonitoringStrict(t *testing.T, cfg *Config) {
 	t.Helper()
 	m := cfg.Monitoring
 	if !BoolVal(m.Enabled) || !BoolVal(m.AutoPauseOnHigh) || !BoolVal(m.AutoKillOnCritical) || !BoolVal(m.ForensicsOnKill) ||
-		!BoolVal(m.NFT.Enabled) || !BoolVal(m.NFT.LogDNSQueries) {
+		!BoolVal(m.CanaryFiles) || !BoolVal(m.NFT.Enabled) || !BoolVal(m.NFT.LogDNSQueries) {
 		t.Errorf("a switch was turned off: %+v", m)
+	}
+	if m.CanaryPaths != nil {
+		t.Errorf("canary_paths = %q, want unset", *m.CanaryPaths)
 	}
 	if got := StringVal(m.ReverseShellOneLiners); got != "critical" {
 		t.Errorf("reverse_shell_one_liners = %q", got)

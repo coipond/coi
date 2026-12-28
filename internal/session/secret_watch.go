@@ -61,7 +61,6 @@ type secretMaskSet struct {
 	shift              bool
 	paths              []string              // workspace-relative
 	covered            map[string]maskedFile // by path; an entry that differs from the host is stale
-	sources            map[string]string     // by mask device name
 }
 
 // HasSecretMasks reports whether the container has secret mask devices. A
@@ -96,7 +95,7 @@ func loadSecretMasks(containerName string) (*secretMaskSet, error) {
 	}
 	s := &secretMaskSet{
 		mgr: mgr, workspace: ws.Source, workspaceResolved: resolved,
-		containerWorkspace: ws.Path, covered: map[string]maskedFile{}, sources: map[string]string{},
+		containerWorkspace: ws.Path, covered: map[string]maskedFile{},
 	}
 	for name, d := range disks {
 		if !strings.HasPrefix(name, maskDevicePrefix) {
@@ -107,7 +106,6 @@ func loadSecretMasks(containerName string) (*secretMaskSet, error) {
 			return nil, err
 		}
 		s.shift = d.Shift
-		s.sources[name] = d.Source
 		s.paths = append(s.paths, rel)
 	}
 	sort.Strings(s.paths)
@@ -219,6 +217,11 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 	if err != nil {
 		return err
 	}
+	// Read now, not remembered: another process may have set the masks again.
+	current, err := s.mgr.DiskDevices()
+	if err != nil {
+		return fmt.Errorf("read the devices of %s: %w", s.mgr.ContainerName, err)
+	}
 	var devices []container.DiskMount
 	for path, f := range stale {
 		s.covered[path] = f
@@ -237,7 +240,7 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 		}
 		// Incus mounts a device again only when its config changes, so
 		// switch between two spellings of the source.
-		if s.sources[d.Name] == d.Source {
+		if current[d.Name].Source == d.Source {
 			d.Source = filepath.Dir(d.Source) + "/./" + filepath.Base(d.Source)
 		}
 		devices = append(devices, d)
@@ -247,9 +250,6 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 			delete(s.covered, path)
 		}
 		return err
-	}
-	for _, d := range devices {
-		s.sources[d.Name] = d.Source
 	}
 	return nil
 }
