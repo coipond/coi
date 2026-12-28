@@ -203,3 +203,28 @@ func TestFormatSnapshotDoesNotChangeLiveThreats(t *testing.T) {
 		t.Errorf("the live threat was changed to %q", snap.Threats[0].Action)
 	}
 }
+
+// Process command lines are container-controlled text: the table prints
+// them on one line, shortened, so a process cannot write escape sequences
+// into the terminal coi monitor runs in.
+func TestFormatSnapshotProcessCommandOneLine(t *testing.T) {
+	snapshot := MonitorSnapshot{
+		ContainerName: "c1",
+		Timestamp:     time.Now(),
+		Processes: ProcessStats{
+			Available:  true,
+			TotalCount: 1,
+			Processes: []Process{{
+				PID: 7, User: "1000",
+				Command: "evil\x1b]0;pwned\x07\nnext line",
+			}},
+		},
+	}
+	out := FormatSnapshot(snapshot, nil)
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\x07") {
+		t.Errorf("control characters reached the output:\n%s", out)
+	}
+	if !strings.Contains(out, "evil]0;pwned next line") {
+		t.Errorf("the command did not print on one line:\n%s", out)
+	}
+}

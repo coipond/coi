@@ -295,7 +295,7 @@ func seekWindowStart(f *os.File, cutoff time.Time) (int64, error) {
 			return true
 		}
 		br := bufio.NewReader(f)
-		br.ReadBytes('\n') // the boundary's remainder, maybe mid-line
+		_, _ = br.ReadBytes('\n') // the boundary's remainder, maybe mid-line
 		line, err := br.ReadBytes('\n')
 		if err != nil && len(line) == 0 {
 			return true // nothing after the boundary: the window starts earlier
