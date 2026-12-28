@@ -560,12 +560,18 @@ func (c *ClaudeTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 	return cmd, nil
 }
 
-// stdinPrompt returns a bash `< <(...)` redirect that feeds `claude -p` the
-// file at path on stdin. Input piped into the caller follows after a newline
-// when it starts within 3s: the wait and join claude -p applies to stdin next
-// to a positional prompt.
+// stdinPrompt returns bash redirects that feed `claude -p` the file at path
+// on stdin. The prompt file is opened on fd 3 by the launching shell BEFORE
+// the agent starts (bash applies redirects left to right, and the process
+// substitution sees the earlier `3<`), so the background reader reads an
+// already-open descriptor and never reopens the path: `coi run` can delete
+// the file the moment the agent exits without racing a reader that has not
+// opened it yet, even an agent that exits without reading. `3<&-` keeps the
+// descriptor out of the agent. Input piped into the caller follows after a
+// newline when it starts within 3s: the wait and join claude -p applies to
+// stdin next to a positional prompt.
 func stdinPrompt(path string) string {
-	return `< <(cat ` + path + `; IFS= read -r -d '' -n 1 -t 3 c && { printf '\n%s' "$c"; cat; })`
+	return `3<` + path + ` < <(cat <&3; IFS= read -r -d '' -n 1 -t 3 c && { printf '\n%s' "$c"; cat; }) 3<&-`
 }
 
 // removeArg returns cmd with the first occurrence of arg removed. Used to drop

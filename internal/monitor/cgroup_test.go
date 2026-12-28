@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -452,5 +453,102 @@ func TestIODeltaMBPerDeviceDelta(t *testing.T) {
 	// A sample without per-device counters (io.stat unreadable) reports none.
 	if read, write := IODeltaMB(ResourceStats{}, after); read != 0 || write != 0 {
 		t.Errorf("IODeltaMB without a baseline = %v, %v, want 0 and 0", read, write)
+	}
+}
+
+// TestRelCgroupFor checks the container cgroup the watchers compare openers
+// against: the container's own cgroup, wherever the PID they resolved for the
+// container sits inside it, so a service with a lower PID than PID 1, a PID 1
+// moved into a sub-cgroup, or a leftover empty lxc.payload.<name> of an
+// earlier run never narrows or shadows the subtree. A path that is not the
+// container's is unresolved rather than guessed, and the resolved value is
+// kept while the PID does not change and re-resolved for a new PID.
+func TestRelCgroupFor(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	write := func(pid int, cgroup string) {
+		if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, pid), []byte(cgroup), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range []string{
+		"/lxc.payload.probe",
+		"/lxc.payload.probe/init.scope",
+		// A service with a PID below PID 1, and PID 1 moved into a
+		// sub-cgroup: neither position is the container's root.
+		"/lxc.payload.probe/system.slice/cron.service",
+		"/lxc.payload.probe/.lxc",
+		"/lxc.payload.probe/a/b",
+		// liblxc 7.0 starts over a leftover empty lxc.payload.probe.
+		"/lxc.payload.probe-1/system.slice/cron.service",
+		"/lxc.payload.probe-1/.lxc",
+		// Not the container's cgroup: a host path, a sibling container,
+		// and two names that only start alike.
+		"/system.slice/incus.service",
+		"/lxc.payload.other/a",
+		"/lxc.payload.probeX/a",
+		"/lxc.payload.probe-x/a",
+	} {
+		write(10+i, "0::"+c+"\n")
+	}
+	// A restart into a fresh cgroup re-resolves.
+	write(30, "0::/lxc.payload.probe-2\n")
+
+	for _, tc := range []struct {
+		pid  int
+		want string
+	}{
+		{10, "/lxc.payload.probe"},
+		{11, "/lxc.payload.probe"},
+		{12, "/lxc.payload.probe"},
+		{13, "/lxc.payload.probe"},
+		{14, "/lxc.payload.probe"},
+		{15, "/lxc.payload.probe-1"},
+		{16, "/lxc.payload.probe-1"},
+		{17, ""},
+		{18, ""},
+		{19, ""},
+		{20, ""},
+		{21, ""}, // no such PID
+	} {
+		if got := relCgroupFor("probe", tc.pid, 0, ""); got != tc.want {
+			t.Errorf("relCgroupFor(pid %d) = %q, want %q", tc.pid, got, tc.want)
+		}
+	}
+
+	// A container name that ends in a number keeps its own cgroup: the -<N>
+	// suffix liblxc adds is a restart, not part of the name.
+	write(40, "0::/lxc.payload.coi-1/system.slice/x.service\n")
+	if got := relCgroupFor("coi-1", 40, 0, ""); got != "/lxc.payload.coi-1" {
+		t.Errorf("container named coi-1 = %q, want /lxc.payload.coi-1", got)
+	}
+
+	if got := relCgroupFor("probe", 10, 10, "/kept"); got != "/kept" {
+		t.Errorf("unchanged PID = %q, want the kept /kept", got)
+	}
+	if got := relCgroupFor("probe", 30, 10, "/lxc.payload.probe"); got != "/lxc.payload.probe-2" {
+		t.Errorf("restarted container = %q, want /lxc.payload.probe-2", got)
+	}
+}
+
+// TestRelContainerRoot checks the leaf strip containerRelCgroup does on the
+// cgroup GetCgroupPath found in cgroupfs: exactly one systemd scope or service
+// segment goes, and a leaf under the root stays, because an empty subtree
+// matches every process. The file watchers do not use it; they resolve the
+// container's own cgroup (TestRelCgroupFor).
+func TestRelContainerRoot(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"/lxc.payload.c1/init.scope", "/lxc.payload.c1"},
+		{"/lxc.payload.c1/init.service", "/lxc.payload.c1"},
+		{"/lxc.payload.c1-2", "/lxc.payload.c1-2"},
+		{"/lxc.payload.c1/system.slice/x.service", "/lxc.payload.c1/system.slice"},
+		{"/init.scope", "/init.scope"},
+		{"", ""},
+	} {
+		if got := relContainerRoot(tc.in); got != tc.want {
+			t.Errorf("relContainerRoot(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

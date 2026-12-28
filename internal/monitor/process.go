@@ -119,11 +119,8 @@ func hostProcProcesses(ctx context.Context, containerName string) ([]Process, er
 // Cgroup v2 format: "0::<relative-path>"
 func processBelongsToContainerCgroup(cgroupContent, containerRelCgroup string) bool {
 	for _, line := range strings.Split(cgroupContent, "\n") {
-		if !strings.HasPrefix(line, "0::") {
-			continue
-		}
-		procCgroup := strings.TrimSpace(strings.TrimPrefix(line, "0::"))
-		if procCgroup == containerRelCgroup || strings.HasPrefix(procCgroup, containerRelCgroup+"/") {
+		rel, ok := strings.CutPrefix(line, "0::")
+		if ok && inCgroupSubtree(strings.TrimSpace(rel), containerRelCgroup) {
 			return true
 		}
 	}

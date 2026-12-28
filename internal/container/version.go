@@ -11,7 +11,7 @@ const (
 	// MinIncusVersionMajor is the minimum required Incus major version
 	MinIncusVersionMajor = 6
 	// MinIncusVersionMinor is the minimum required Incus minor version
-	MinIncusVersionMinor = 1
+	MinIncusVersionMinor = 0
 
 	// RecommendedIncusVersionMajor and RecommendedIncusVersionMinor give the
 	// version below which `coi shell`, `coi run` and `coi build` print a
@@ -84,7 +84,8 @@ func ExtractServerVersion(output string) (string, error) {
 	return strings.TrimSpace(strings.Split(output, "\n")[0]), nil
 }
 
-// MeetsMinimumVersion checks if the given version meets the minimum requirement (>= 6.1)
+// MeetsMinimumVersion checks if the given version meets the minimum
+// requirement (>= 6.0)
 func MeetsMinimumVersion(v *IncusVersion) bool {
 	if v.Major > MinIncusVersionMajor {
 		return true
@@ -155,7 +156,6 @@ func FormatRecommendedVersionWarning(v *IncusVersion) string {
 func FormatMinVersionError(v *IncusVersion) string {
 	return fmt.Sprintf(
 		"Incus version %s is below the minimum required %d.%d. "+
-			"Ubuntu ships Incus 6.0.x which lacks required idmapping support. "+
 			"Please install Incus >= %d.%d from the Zabbly repository: "+
 			"https://github.com/zabbly/incus",
 		v.Raw, MinIncusVersionMajor, MinIncusVersionMinor,

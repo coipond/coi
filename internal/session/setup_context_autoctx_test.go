@@ -379,7 +379,7 @@ func TestInjectSandboxContextFiles_DeclaredToolWithoutAutoContextFile(t *testing
 		Logger:  func(string) {},
 	}
 
-	injectSandboxContextFiles(result, opts)
+	injectSandboxContextFiles(result, opts, nil, nil)
 
 	if _, ok := mgr.files["/home/code/SANDBOX_CONTEXT.md"]; !ok {
 		t.Fatalf("SANDBOX_CONTEXT.md not written; files: %v", mgr.files)

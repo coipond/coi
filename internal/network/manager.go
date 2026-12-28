@@ -1163,6 +1163,76 @@ func (m *Manager) GetMode() config.NetworkMode {
 	return m.config.Mode
 }
 
+// PolicyIntact reports whether the container's full policy for mode is in
+// place. Every mode installs forward rules commented coi-<IP>; the enforcing
+// modes also need the bridge isolation chain and the IPv6 drop, and no mode
+// may carry the boot block of an interrupted rebuild — a leftover coi-boot
+// chain means the last setup never finished and the container would resume
+// with egress dropped. known is false when the container's IP or the chains
+// cannot be read (no nft access, no lease); a caller then fails closed rather
+// than guessing. The reads are single lookups: a frozen container already
+// holds its lease and its veth, so there is nothing to wait for.
+func PolicyIntact(containerName string, mode config.NetworkMode) (intact, known bool) {
+	ip, err := policyContainerIP(containerName)
+	if err != nil {
+		return false, false
+	}
+	rules, _, err := coiChainRules("coi-" + ip)
+	if err != nil {
+		return false, false
+	}
+	if len(rules["forward"]) == 0 {
+		return false, true
+	}
+	if left, err := nftChainPresent("netdev", bootBlockComment(containerName)); err != nil {
+		return false, false
+	} else if left {
+		return false, true // an interrupted rebuild: the boot block is still dropping egress
+	}
+	if mode.IsOpen() {
+		return true, true
+	}
+	if present, err := nftChainPresent("bridge", bridgeIsolationChain(containerName)); err != nil {
+		return false, false
+	} else if !present {
+		return false, true
+	}
+	if present, err := nftChainPresent("netdev", ipv6BlockComment(containerName)); err != nil {
+		return false, false
+	} else if !present {
+		return false, true
+	}
+	return true, true
+}
+
+// policyContainerIP is the container IP read of PolicyIntact. A package var
+// so tests can pin it (the real one queries Incus and checks the veth).
+var policyContainerIP = getContainerIPOnce
+
+// nftChainPresent reports whether chain of family is in the coi table. A
+// missing chain is false with no error; a failed nft call is an error.
+func nftChainPresent(family, chain string) (bool, error) {
+	_, err := runNFTCommand("list", "chain", family, "coi", chain)
+	if err != nil {
+		if strings.Contains(err.Error(), "No such file or directory") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// PolicyEnforceError is the user-facing error for resuming a container whose
+// mode needs host rules while nft cannot enforce them: the same texts
+// SetupForContainer returns — errNftNotAvailable for the enforcing modes,
+// errMetadataNotEnforced for open mode with the metadata block.
+func PolicyEnforceError(cfg *config.NetworkConfig) error {
+	if cfg.Mode.IsOpen() {
+		return metadataNotEnforced(errNftNotUsable)
+	}
+	return fmt.Errorf("%s", errNftNotAvailable)
+}
+
 // GetContainerGatewayIP exports the gateway IP detection for external use
 func GetContainerGatewayIP(containerName string) (string, error) {
 	return getContainerGatewayIP(containerName)

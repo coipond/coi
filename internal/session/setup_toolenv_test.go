@@ -2,11 +2,13 @@ package session
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -196,6 +198,129 @@ func TestApplyToolContainerEnv_StaleKeyUnset(t *testing.T) {
 	}
 	if !strings.Contains(body, "environment.ANTHROPIC_MODEL: "+model) {
 		t.Errorf("new key missing:\n%s", body)
+	}
+}
+
+// Switching a persistent container to a tool without container env (codex)
+// reconciles away the previous tool's keys: the marker lists what an earlier
+// launch set, and only those keys go — other environment.* keys (the git
+// identity's) stay.
+func TestApplyToolContainerEnv_SwitchToCodexUnsetsToolEnv(t *testing.T) {
+	_, editPath := fakeEnvIncus(t, "te-codex", "config:\n"+
+		"  environment.ANTHROPIC_MODEL: opus\n"+
+		"  environment.CLAUDE_CODE_EFFORT_LEVEL: high\n"+
+		"  environment.GIT_AUTHOR_NAME: A Coder\n"+
+		"  user.coi.git_env_keys: GIT_AUTHOR_NAME\n"+
+		"  user.coi.tool_env_keys: ANTHROPIC_MODEL,CLAUDE_CODE_EFFORT_LEVEL\ndevices: {}\n")
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), "te-codex", "/workspace", tool.NewCodex(), func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	body := mustRead(t, editPath)
+	for _, gone := range []string{"ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL", "user.coi.tool_env_keys"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("%s survived the switch:\n%s", gone, body)
+		}
+	}
+	for _, keep := range []string{"environment.GIT_AUTHOR_NAME: A Coder", "user.coi.git_env_keys: GIT_AUTHOR_NAME"} {
+		if !strings.Contains(body, keep) {
+			t.Errorf("unrelated key dropped (%s):\n%s", keep, body)
+		}
+	}
+}
+
+// GOOSE_MODE left by an interactive goose session goes with a codex switch.
+func TestApplyToolContainerEnv_SwitchToCodexUnsetsGooseMode(t *testing.T) {
+	_, editPath := fakeEnvIncus(t, "te-goose-codex", "config:\n"+
+		"  environment.GOOSE_MODE: approve\n"+
+		"  user.coi.tool_env_keys: GOOSE_MODE\ndevices: {}\n")
+
+	applyToolContainerEnv(context.Background(), "te-goose-codex", "/workspace", tool.NewCodex(), func(string) {})
+
+	body := mustRead(t, editPath)
+	if strings.Contains(body, "GOOSE_MODE") {
+		t.Errorf("GOOSE_MODE survived the switch:\n%s", body)
+	}
+}
+
+// A marker naming a key that is already gone is still cleared: leaving it would
+// make every later launch reconcile a missing key.
+func TestApplyToolContainerEnv_SwitchToCodexClearsGhostMarker(t *testing.T) {
+	_, editPath := fakeEnvIncus(t, "te-codex-ghost", "config:\n"+
+		"  user.coi.tool_env_keys: GONE_KEY\ndevices: {}\n")
+
+	applyToolContainerEnv(context.Background(), "te-codex-ghost", "/workspace", tool.NewCodex(), func(string) {})
+
+	body := mustRead(t, editPath)
+	if strings.Contains(body, "tool_env_keys") || strings.Contains(body, "GONE_KEY") {
+		t.Errorf("ghost marker not cleared:\n%s", body)
+	}
+}
+
+// The normal codex launch — nothing was ever set — costs no write.
+func TestApplyToolContainerEnv_CodexWithoutMarkerWritesNothing(t *testing.T) {
+	logPath, _ := fakeEnvIncus(t, "te-codex-clean", "config:\n  limits.memory: 2GiB\ndevices: {}\n")
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var warnings []string
+	applyToolContainerEnv(context.Background(), "te-codex-clean", "/workspace", tool.NewCodex(), func(s string) { warnings = append(warnings, s) })
+
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none", warnings)
+	}
+	logged := mustRead(t, logPath)
+	for _, verb := range []string{"config set ", "config unset ", "config edit "} {
+		if strings.Contains(logged, verb) {
+			t.Errorf("clean codex launch wrote (%s):\n%s", verb, logged)
+		}
+	}
+}
+
+// The coi shell setup phase reaches the reconcile: a codex launch through
+// phaseApplyToolEnv unsets the stale key. Deleting the phase's call, or
+// skipping codex there, fails this test.
+func TestPhaseApplyToolEnv_CodexSwitchUnsetsToolEnv(t *testing.T) {
+	name := "te-wire-shell"
+	_, editPath := fakeEnvIncus(t, name, "config:\n"+
+		"  environment.ANTHROPIC_MODEL: opus\n"+
+		"  user.coi.tool_env_keys: ANTHROPIC_MODEL\ndevices: {}\n")
+	st := &setupState{
+		opts:   SetupOptions{Tool: tool.NewCodex(), Logger: func(string) {}},
+		result: &SetupResult{Manager: container.NewManager(name), ContainerName: name, ContainerWorkspacePath: "/workspace"},
+	}
+	if _, err := st.phaseApplyToolEnv(context.Background()); err != nil {
+		t.Fatalf("phaseApplyToolEnv: %v", err)
+	}
+	st.awaitApplied()
+
+	body := mustRead(t, editPath)
+	if strings.Contains(body, "ANTHROPIC_MODEL") || strings.Contains(body, "tool_env_keys") {
+		t.Errorf("the setup phase did not reconcile the stale key:\n%s", body)
+	}
+}
+
+// The headless `coi run --prompt` seed reaches the reconcile: a codex launch
+// through SeedToolConfigForRun unsets the stale key. Deleting the call there
+// fails this test.
+func TestSeedToolConfigForRun_CodexSwitchUnsetsToolEnv(t *testing.T) {
+	name := "te-wire-run"
+	_, editPath := fakeEnvIncus(t, name, "config:\n"+
+		"  environment.GOOSE_MODE: approve\n"+
+		"  user.coi.tool_env_keys: GOOSE_MODE\ndevices: {}\n")
+	result := &SetupResult{Manager: container.NewManager(name), HomeDir: "/home/code", ContainerName: name, ContainerWorkspacePath: "/workspace"}
+	opts := SetupOptions{Tool: tool.NewCodex(), Logger: func(string) {}}
+
+	if err := SeedToolConfigForRun(context.Background(), result, opts); err != nil {
+		t.Fatalf("SeedToolConfigForRun: %v", err)
+	}
+	body := mustRead(t, editPath)
+	if strings.Contains(body, "GOOSE_MODE") {
+		t.Errorf("the run seed did not reconcile the stale key:\n%s", body)
 	}
 }
 

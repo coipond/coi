@@ -545,6 +545,16 @@ func isTrue(v string) bool {
 	return false
 }
 
+// isFalse reads an Incus boolean config value. An unset one is neither true
+// nor false: the key's default applies.
+func isFalse(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "false", "0", "no", "off":
+		return true
+	}
+	return false
+}
+
 // buildTmpMountUnit returns a systemd tmp.mount unit that mounts /tmp as a
 // tmpfs of the given size in bytes. Kept pure so it is unit-testable.
 func buildTmpMountUnit(sizeBytes int64) string {
