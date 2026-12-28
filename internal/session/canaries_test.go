@@ -489,6 +489,24 @@ func TestCanaryPlan_PassesOnlyStatusLines(t *testing.T) {
 	}
 }
 
+// A canary script that cannot run does not fail the batch.
+func TestCanaryPlan_FailureKeepsTheBatch(t *testing.T) {
+	e := newCanaryEnv(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "setpriv"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	plan, err := PlanCanaries(context.Background(), e.name, e.home, CanaryOptions{Enabled: true, Paths: []string{"a"}}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runGuestOpsOutput(e.mgr, append(plan.ops(), guestCmd("echo after")), container.ExecCommandOptions{})
+	if err != nil || out != "after\n" {
+		t.Errorf("batch output = %q, %v, want the next op's", out, err)
+	}
+}
+
 // phaseInjectContext plants in its own exec, after its files, tells a
 // container this launch started from one that already ran, and does not fail
 // the session.
@@ -534,16 +552,33 @@ func TestPhaseInjectContext_PlantsCanaries(t *testing.T) {
 	if got := strings.Join(logged, "\n"); !strings.Contains(got, "Warning: the planting of canary files did not finish") {
 		t.Errorf("logged = %q, want a warning", got)
 	}
+}
 
-	// A new container's record is not read, so an unreadable one is no error.
-	cfg := filepath.Join(filepath.Dir(e.incusLog), "config.yaml")
-	if err := os.WriteFile(cfg, []byte("config:\n  user.coi.canaries: edited\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st.skipLaunch = false
-	run()
-	if got := strings.Join(logged, "\n"); strings.Contains(got, "read the planted canary files") {
-		t.Errorf("logged = %q, want no read of the record", got)
+// A new container's record is not read, so an unreadable one is no error.
+func TestPhaseInjectContext_NewContainerReadsNoCanaryRecord(t *testing.T) {
+	for _, reused := range []bool{false, true} {
+		e := newCanaryEnv(t)
+		e.mgr.execErr = errors.New("boom")
+		cfg := filepath.Join(filepath.Dir(e.incusLog), "config.yaml")
+		if err := os.WriteFile(cfg, []byte("config:\n  user.coi.canaries: edited\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var logged []string
+		st := &setupState{
+			opts: SetupOptions{
+				Canaries: CanaryOptions{Enabled: true, Paths: []string{"password.txt"}},
+				Logger:   func(m string) { logged = append(logged, m) },
+			},
+			result:           &SetupResult{Manager: e.mgr, ContainerName: e.name, HomeDir: e.home},
+			skipLaunch:       reused,
+			containerStarted: true,
+		}
+		if _, err := st.phaseInjectContext(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(logged, "\n"), "Warning: read the planted canary files"); got != reused {
+			t.Errorf("reused=%v: the record was read = %v; logged %q", reused, got, logged)
+		}
 	}
 }
 

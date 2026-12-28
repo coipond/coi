@@ -42,7 +42,7 @@ func TestRunPhases_PlantCanariesBeforeMonitor(t *testing.T) {
 		t.Run(fmt.Sprintf("restarted=%v", restarted), func(t *testing.T) {
 			name := fmt.Sprintf("run-canary-%v", restarted)
 			fakeBridgeHost(t, name, "incusbr0")
-			logPath := fakeIncusCases(t, name, "config:\n  user.coi.canaries: edited\n", "", `  *"exec "*" bash -s") cat >/dev/null; echo "coi:canary 0 planted" ;;
+			logPath := fakeIncusCases(t, name, "config:\n  user.coi.canaries: edited\n", "", `  *"exec "*" bash -s") grep -q setpriv && echo "coi:canary 0 planted"; exit 0 ;;
 `)
 			atStart := ""
 			prev := startMonitorDaemon
