@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -23,6 +24,7 @@ type watchFixture struct {
 	since    time.Time
 	rehidden chan []string
 	failed   chan bool
+	warned   chan string
 }
 
 // newWatchFixture creates files (a trailing "/" makes a directory) and a
@@ -59,6 +61,7 @@ func newWatchFixture(t *testing.T, name string, files ...string) *watchFixture {
 	return &watchFixture{
 		t: t, name: name, ws: ws, dir: filepath.Dir(logPath), logPath: logPath,
 		since: time.Now(), rehidden: make(chan []string, 20), failed: make(chan bool, 20),
+		warned: make(chan string, 20),
 	}
 }
 
@@ -77,7 +80,7 @@ func (f *watchFixture) watcher() *SecretMaskWatcher {
 		ContainerName: f.name, Since: f.since,
 		OnRehidden: func(paths []string) { f.rehidden <- paths },
 		OnFailed:   func(_ error, frozen bool) { f.failed <- frozen },
-		Warn:       func(string) {},
+		Warn:       func(m string) { f.warned <- m },
 	}
 }
 
@@ -329,6 +332,7 @@ func TestSecretMaskWatcher_ReplacedAgainDuringTheChange(t *testing.T) {
 		if !receive(t, f.failed, "failure") || !f.frozen() {
 			t.Error("the container is not left frozen")
 		}
+		f.wantChanges("pause" + strings.Repeat(" patch", secretMaskAttempts))
 	})
 }
 
@@ -384,6 +388,39 @@ func TestSecretMaskWatcher_FreezeFails(t *testing.T) {
 			t.Error("reported as frozen")
 		}
 	})
+	t.Run("only the second freeze works", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-freeze-late", ".env")
+		w := f.loaded()
+		f.touch("pause-fails", "")
+		f.touch("patch-fails", "")
+		f.touch("on-patch", "rm -f $d/pause-fails")
+		t.Setenv("d", f.dir)
+		f.replace(".env")
+		w.check(t.Context())
+		if !receive(t, f.failed, "failure") || !f.frozen() {
+			t.Error("the container is not left frozen")
+		}
+	})
+}
+
+// Someone who holds the freeze lock is changing the frozen state: the watcher
+// waits for them.
+func TestSecretMaskWatcher_WaitsForTheFreezeLock(t *testing.T) {
+	f := newWatchFixture(t, "watch-lock", ".env")
+	w := f.loaded()
+	f.replace(".env")
+	release := container.LockFreeze(t.Context(), f.name)
+	done := make(chan struct{})
+	go func() { defer close(done); w.check(t.Context()) }()
+	select {
+	case <-done:
+		t.Error("the check did not wait for the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	f.wantChanges("")
+	release()
+	<-done
+	f.wantChanges("pause patch unfreeze")
 }
 
 // A container that stopped meanwhile exposes nothing: no report, no resume.
@@ -396,6 +433,7 @@ func TestSecretMaskWatcher_ContainerStopped(t *testing.T) {
 			f.touch("status", "Stopped")
 			f.replace(".env")
 			w.check(t.Context())
+			w.reports.Wait()
 			if len(f.failed)+len(f.rehidden) != 0 {
 				t.Error("a stopped container was reported")
 			}
@@ -430,6 +468,26 @@ func TestSecretMaskWatcher_StopFinishesTheChange(t *testing.T) {
 	cancel()
 	w.check(ctx)
 	f.wantChanges("pause patch unfreeze")
+}
+
+// The report of the last change is not lost when the watcher stops.
+func TestSecretMaskWatcher_StopWaitsForTheReport(t *testing.T) {
+	f := newWatchFixture(t, "watch-stop-report", ".env")
+	w := f.watcher()
+	reporting, reported := make(chan bool, 1), false
+	w.OnRehidden = func([]string) {
+		reporting <- true
+		time.Sleep(100 * time.Millisecond)
+		reported = true
+	}
+	f.replace(".env")
+	w.Since = time.Time{}
+	stop := w.Start(t.Context())
+	receive(t, reporting, "report")
+	stop()
+	if !reported {
+		t.Error("stop returned before the report was done")
+	}
 }
 
 func TestSecretMaskWatcher_FileTypeChanges(t *testing.T) {
@@ -511,6 +569,11 @@ func TestSecretMaskWatcher_OnePerContainer(t *testing.T) {
 	if n := strings.Count(strings.Join(f.changes(), " "), "pause"); n != 2 {
 		t.Errorf("%d freezes for 2 replacements", n)
 	}
+	for len(f.warned) > 0 {
+		if m := <-f.warned; strings.Contains(m, "without its lock") {
+			t.Errorf("the second watcher did not wait: %s", m)
+		}
+	}
 }
 
 // Incus mounts a device again only when its config changed.
@@ -558,5 +621,37 @@ func TestHasSecretMasks(t *testing.T) {
 	fakeLimitsIncusCases(t, "unreadable", "", "", "  *\"config show \"*) exit 1 ;;\n")
 	if !HasSecretMasks("unreadable") {
 		t.Error("HasSecretMasks = false for unreadable devices")
+	}
+}
+
+// Both start paths of coi shell record when the masks were set, before the
+// container starts: a file replaced after that is masked again.
+func TestSecurityAppliedAt_IsBeforeTheStart(t *testing.T) {
+	for name, start := range map[string]func(context.Context, *SetupResult, *SetupOptions, string) error{
+		"applied-fresh": func(ctx context.Context, r *SetupResult, o *SetupOptions, c string) error {
+			return createAndStartContainer(ctx, r, o, "img", c)
+		},
+		"applied-reuse": restartStoppedContainer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws := t.TempDir()
+			started := filepath.Join(t.TempDir(), "started")
+			fakeLimitsIncusCases(t, name, "config: {}\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n", "",
+				`  *"start `+name+`"*) sleep 0.05; touch `+started+`; exit 1 ;;
+`)
+			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+			opts := &SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+			opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+			before := time.Now()
+			err := start(t.Context(), result, opts, name)
+			st, statErr := os.Stat(started)
+			if statErr != nil {
+				t.Fatalf("not started: %v (start error: %v)", statErr, err)
+			}
+			if at := result.SecurityAppliedAt; at.Before(before) || !at.Before(st.ModTime()) {
+				t.Errorf("SecurityAppliedAt = %v, want between %v and the start at %v", at, before, st.ModTime())
+			}
+		})
 	}
 }

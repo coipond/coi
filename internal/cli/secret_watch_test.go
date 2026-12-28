@@ -157,21 +157,25 @@ func TestStartMonitoringRunPhase_WatchesSecretMasks(t *testing.T) {
 	}
 }
 
-// The launch records when the masks were attached, before the start.
+// Both launches of coi run record when the masks were set.
 func TestLaunchContainerRunPhase_RecordsWhenMasksWereSet(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	ws := maskedWorkspace(t)
-	fakeStoppedIncus(t, "run-since", maskedContainerYAML(ws))
-	cfg := config.GetDefaultConfig()
-	cfg.Network.Mode = config.NetworkModeOpen
-	cfg.Security.DisableProtection = true
-	before := time.Now()
-	s := &runState{absWorkspace: ws, containerName: "run-since", img: "coi-default", slot: 1}
-	if _, err := (&App{cfg: cfg, persistent: true}).launchContainerRunPhase(s).Run(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if s.securityAppliedAt.Before(before) {
-		t.Errorf("securityAppliedAt = %v, want the time of this launch", s.securityAppliedAt)
+	for _, status := range []string{"", "STOPPED"} {
+		t.Run("status="+status, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws, name := maskedWorkspace(t), "run-since"+strings.ToLower(status)
+			fakeIncusCases(t, name, maskedContainerYAML(ws), status, "")
+			cfg := config.GetDefaultConfig()
+			cfg.Network.Mode = config.NetworkModeOpen
+			cfg.Security.DisableProtection = true
+			before := time.Now()
+			s := &runState{absWorkspace: ws, containerName: name, img: "coi-default", slot: 1}
+			if _, err := (&App{cfg: cfg, persistent: status != ""}).launchContainerRunPhase(s).Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if s.securityAppliedAt.Before(before) {
+				t.Errorf("securityAppliedAt = %v, want the time of this launch", s.securityAppliedAt)
+			}
+		})
 	}
 }
 
