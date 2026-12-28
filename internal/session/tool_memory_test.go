@@ -681,6 +681,7 @@ func writeSavedMemorySave(t *testing.T, sessions, savedAt string) {
 	}
 }
 
+// logged reports whether the phase logs hold want as one whole line.
 func logged(logs []string, want string) bool {
 	for _, l := range logs {
 		if l == want {

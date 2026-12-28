@@ -28,6 +28,7 @@ import pytest
 
 from support.helpers import (
     calculate_container_name,
+    child_output,
     container_cat,
     exec_in,
     exit_tool_to_bash,
@@ -59,8 +60,7 @@ TOOLS = {
 def _text(child):
     """Everything the spawned coi has printed, ANSI stripped and unwrapped:
     the pty breaks long lines, so collapse whitespace before searching."""
-    raw = child.logfile_read.get_raw_output()
-    return " ".join(re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", raw).split())
+    return " ".join(re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", child_output(child)).split())
 
 
 SAVED_AT = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
@@ -71,7 +71,7 @@ def _saved_at(metadata):
     match = SAVED_AT.match(metadata["saved_at"])
     if not match:
         raise ValueError(f"unparsable saved_at: {metadata['saved_at']!r}")
-    # time.Parse in Go keeps microseconds; a longer fraction is cut to it.
+    # strptime's %f takes at most 6 digits: cut the RFC3339Nano fraction to it.
     fraction = (match.group(2) or "")[:7]
     stamp = match.group(1) + fraction + match.group(3)
     fmt = "%Y-%m-%dT%H:%M:%S%z" if not fraction else "%Y-%m-%dT%H:%M:%S.%f%z"
