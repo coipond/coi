@@ -88,8 +88,9 @@ var errGuestAPIOn = errors.New("no canary files planted: the container has the I
 // processes could read the record. Files and record there stay as they are.
 //
 // newContainer is set for a container this launch created: its guest API is
-// off and it has no record, so neither is read. running is set for one that ran before this launch. Its monitor may
-// be watching the recorded decoys, so they are kept without being opened.
+// off and it has no record, so neither is read. running is set for one that
+// ran before this launch. Its monitor may be watching the recorded decoys, so
+// they are kept without being opened.
 func PlanCanaries(ctx context.Context, containerName, homeDir string, opts CanaryOptions, newContainer, running bool) (*CanaryPlan, error) {
 	if !opts.Enabled {
 		return nil, nil
