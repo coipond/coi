@@ -115,6 +115,71 @@ func TestThreatHistoryDeduplicatedRepeatOfNothingHeldIsSkipped(t *testing.T) {
 	}
 }
 
+// A threat first logged while the container is already paused gets its own
+// row: its record says "logged (already paused)", nothing else holds that
+// threat, and dropping the record would hide the threat entirely.
+func TestThreatHistoryAlreadyPausedThreatsGetTheirRows(t *testing.T) {
+	now := time.Now()
+	file := func(path string) ThreatEvent {
+		ev := testThreat(ThreatLevelHigh, "credential_access", "Sensitive file read", "logged (already paused)", now)
+		ev.Evidence = Evidence{SensitiveFile: &SensitiveFileThreat{Path: path, Access: "read"}}
+		return ev
+	}
+
+	// The container was running for the first threat and paused for the
+	// second: the log holds "paused" and "logged (already paused)".
+	h := NewThreatHistory()
+	first := file("etc/shadow")
+	first.Action = "paused"
+	h.AddRecord(threatLine(t, first))
+	h.AddRecord(threatLine(t, file("home/code/.ssh/id_rsa")))
+	if got := h.Recent(now); len(got) != 2 {
+		t.Errorf("running container: history = %v, want both threats", titles(got))
+	}
+
+	// The container was already frozen before both threats: both records
+	// say "logged (already paused)" and both are held.
+	h2 := NewThreatHistory()
+	h2.AddRecord(threatLine(t, file("etc/shadow")))
+	h2.AddRecord(threatLine(t, file("home/code/.ssh/id_rsa")))
+	if got := h2.Recent(now); len(got) != 2 {
+		t.Errorf("frozen container: history = %v, want both threats", titles(got))
+	}
+
+	// A repeat of a held threat keeps the first record and adds no row.
+	h2.AddRecord(threatLine(t, file("etc/shadow")))
+	if got := h2.Recent(now); len(got) != 2 {
+		t.Errorf("after a repeat: history = %v, want both threats", titles(got))
+	}
+}
+
+// At one level, a record that only logged a threat while the container was
+// already paused is evicted before one whose alert acted: repeats of a
+// threat whose acted record left the history cannot push the acted rows
+// out.
+func TestThreatHistoryEvictionKeepsActedRows(t *testing.T) {
+	now := time.Now()
+	h := NewThreatHistory()
+	// The acted record is the oldest HIGH, then the cap in logged-only
+	// records, then one more to force an eviction.
+	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "acted", "paused",
+		now.Add(-time.Duration(threatHistoryMax+2)*time.Minute))))
+	for i := 0; i < threatHistoryMax; i++ {
+		h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access",
+			fmt.Sprintf("logged-%d", i), "logged (already paused)",
+			now.Add(-time.Duration(threatHistoryMax-i)*time.Minute))))
+	}
+	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "logged-new", "logged (already paused)", now)))
+
+	names := fmt.Sprint(titles(h.Recent(now)))
+	if !strings.Contains(names, "acted") {
+		t.Errorf("the acted record was evicted: %v", names)
+	}
+	if strings.Contains(names, "logged-0") {
+		t.Errorf("the oldest logged-only record survived eviction: %v", names)
+	}
+}
+
 // With more distinct threats than the cap, the repeats the responder writes
 // for every threat it still sees do not displace the acted records: the
 // rows keep the real actions, not "deduplicated".
@@ -233,8 +298,8 @@ func TestThreatHistoryRecentAgesOut(t *testing.T) {
 }
 
 // Aged threats are dropped when a record is added: they do not hold their
-// slots against fresh threats, and a repeat of an aged threat does not come
-// back holding only the repeat's action.
+// slots against fresh threats, and a fresh record of an aged threat is held
+// as that threat's own record.
 func TestThreatHistoryAgedThreatsFreeTheirSlots(t *testing.T) {
 	t0 := time.Now()
 	h := NewThreatHistory()
@@ -246,11 +311,12 @@ func TestThreatHistoryAgedThreatsFreeTheirSlots(t *testing.T) {
 	h.now = func() time.Time { return t0.Add(ThreatHistoryWindow + time.Hour) }
 	later := t0.Add(ThreatHistoryWindow + time.Hour)
 
-	// A repeat of one aged threat: its acted record left with it, so the
-	// repeat holds nothing.
+	// A fresh record of one aged threat: its acted record left with it, so
+	// this record is the threat's only one and is held.
 	h.AddRecord(threatLine(t, testThreat(ThreatLevelHigh, "credential_access", "aged-0", "logged (already paused)", later)))
-	if got := h.Recent(later); len(got) != 0 {
-		t.Fatalf("history = %v, want the aged records dropped and the repeat not held alone", titles(got))
+	got := h.Recent(later)
+	if len(got) != 1 || got[0].Title != "aged-0" {
+		t.Fatalf("history = %v, want the aged records dropped and the fresh record held", titles(got))
 	}
 
 	// With the aged records gone, the fresh threats fit under the cap.
@@ -258,8 +324,8 @@ func TestThreatHistoryAgedThreatsFreeTheirSlots(t *testing.T) {
 		h.AddRecord(threatLine(t, testThreat(ThreatLevelWarning, "network",
 			fmt.Sprintf("fresh-%d", i), "logged", later)))
 	}
-	if got := h.Recent(later); len(got) != 3 {
-		t.Errorf("history = %v, want the three fresh threats", titles(got))
+	if got := h.Recent(later); len(got) != 4 {
+		t.Errorf("history = %v, want the fresh record and the three fresh threats", titles(got))
 	}
 }
 

@@ -41,12 +41,14 @@ func NewThreatHistory() *ThreatHistory {
 
 // AddRecord parses one audit-log line and holds it when it is a threat
 // record. Anything else — a snapshot, a policy decision, an agent event, a
-// half-written or malformed line — is skipped. A repeat whose action only
-// re-alerts or re-pauses never enters: the held record keeps the row, with
-// the action and the time of the alert that acted, and a repeat of a threat
-// not held adds nothing, because the repeat alone would show an action that
-// never acted. Records older than the window are dropped on every add, so
-// they neither hold a slot nor answer a repeat.
+// half-written or malformed line — is skipped. A "deduplicated" record
+// never enters: the acted record it repeats is held and keeps the row, with
+// the action and the time of the alert that acted. A "logged (already
+// paused)" record enters when its threat is not held: it is then that
+// threat's only record — the container was already paused when the threat
+// fired — and dropping it would hide the threat; while the threat is held,
+// the acted record keeps the row. Records older than the window are dropped
+// on every add, so they neither hold a slot nor answer a repeat.
 func (h *ThreatHistory) AddRecord(line []byte) {
 	if !strings.HasPrefix(string(line), ThreatRecordPrefix) {
 		return
@@ -59,10 +61,16 @@ func (h *ThreatHistory) AddRecord(line []byte) {
 		return
 	}
 	h.purgeAged(h.now())
-	if threat.Action == "deduplicated" || threat.Action == "logged (already paused)" {
+	key := threat.dedupeKey()
+	if threat.Action == "deduplicated" {
 		return
 	}
-	h.byKey[threat.dedupeKey()] = threat
+	if threat.Action == "logged (already paused)" {
+		if _, held := h.byKey[key]; held {
+			return
+		}
+	}
+	h.byKey[key] = threat
 	if len(h.byKey) > threatHistoryMax {
 		h.evict()
 	}
@@ -109,13 +117,20 @@ func (h *ThreatHistory) evict() {
 	delete(h.byKey, worstKey)
 }
 
-// evictBefore reports whether a is evicted before b: lower level first, then
-// the older one. Levels are compared by rank, not name, so two levels of the
-// same rank fall to the timestamp instead of a map-order tie.
+// evictBefore reports whether a is evicted before b: lower level first,
+// then a record that only logged a threat while the container was already
+// paused before one whose alert acted, then the older one. Levels are
+// compared by rank, not name, so two levels of the same rank fall to these
+// rules instead of a map-order tie.
 func evictBefore(a, b ThreatEvent) bool {
 	ra, rb := levelRank(a.Level), levelRank(b.Level)
 	if ra != rb {
 		return ra < rb
+	}
+	pa := a.Action == "logged (already paused)"
+	pb := b.Action == "logged (already paused)"
+	if pa != pb {
+		return pa
 	}
 	return a.Timestamp.Before(b.Timestamp)
 }
