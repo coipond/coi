@@ -859,6 +859,7 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		ProfileName:        profileName,
 		Workspace:          workspace,
 		SavedAt:            getCurrentTime(),
+		MemoryMatchedAt:    getCurrentTime(),
 		ProfileFromDefault: profileFromDefault,
 	}
 
@@ -923,6 +924,14 @@ type SessionMetadata struct {
 	ProfileName   string `json:"profile_name"`
 	Workspace     string `json:"workspace"`
 	SavedAt       string `json:"saved_at"`
+	// MemoryMatchedAt is when the container's tool memory and this saved copy
+	// last matched: a save or a restore stamps it, a resume that keeps the
+	// container's memory carries it across. saved_at is no such thing -
+	// SaveMetadataEarly rewrites it at every session start, including a resume
+	// that changed nothing - so the fresh-resume newer-memory check weighs
+	// against this instead. Empty on sessions saved before coi
+	// tracked it; saved_at is the fallback for those.
+	MemoryMatchedAt string `json:"memory_matched_at,omitempty"`
 	// ProfileFromDefault is set when ProfileName came only from [defaults]
 	// profile.
 	ProfileFromDefault bool `json:"profile_from_default,omitempty"`
@@ -1001,7 +1010,46 @@ func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, 
 	}
 
 	metadataPath := filepath.Join(sessionDir, "metadata.json")
+	// The session start records the provenance and carries the memory match
+	// time across: this launch has not made the container's memory and the
+	// saved copy match or part, a save or a restore is what stamps that.
+	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
+		metadata.MemoryMatchedAt = prev.MemoryMatchedAt
+	}
 	return saveMetadata(metadataPath, metadata)
+}
+
+// stampMemoryMatched sets metadata's memory_matched_at to now: a restore just
+// made the container's memory and the saved copy match at this moment. A
+// failure is the caller's to log: without the stamp the next resume may keep
+// the restored files as if newer (same content, a warning), never lose them.
+func stampMemoryMatched(sessionsDir, sessionID string) error {
+	return rewriteMemoryMatched(sessionsDir, sessionID, getCurrentTime())
+}
+
+// carryMemoryMatched materializes metadata's memory_matched_at from saved_at,
+// the fallback a fresh-resume keep weighed against: a session saved before
+// coi tracked the match time gets it recorded, so the next resume compares
+// against the same moment instead of against a saved_at that a keeping resume
+// has since moved on. An existing value is left alone.
+func carryMemoryMatched(sessionsDir, sessionID string, matched time.Time) error {
+	md, err := LoadSessionMetadata(filepath.Join(sessionsDir, sessionID, "metadata.json"))
+	if err != nil || md.MemoryMatchedAt != "" {
+		return err
+	}
+	return rewriteMemoryMatched(sessionsDir, sessionID, matched.Format(time.RFC3339Nano))
+}
+
+// rewriteMemoryMatched writes memory_matched_at into the session's metadata,
+// keeping every other field as it is.
+func rewriteMemoryMatched(sessionsDir, sessionID, matchedAt string) error {
+	path := filepath.Join(sessionsDir, sessionID, "metadata.json")
+	md, err := LoadSessionMetadata(path)
+	if err != nil {
+		return err
+	}
+	md.MemoryMatchedAt = matchedAt
+	return saveMetadata(path, *md)
 }
 
 // SessionExists checks if a session with the given ID exists and is valid

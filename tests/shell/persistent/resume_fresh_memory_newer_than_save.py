@@ -18,7 +18,6 @@ Flow:
 """
 
 import json
-import math
 import re
 import signal
 import subprocess
@@ -66,11 +65,11 @@ def _text(child):
 SAVED_AT = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
 
 
-def _saved_at(metadata):
-    """Return the session's saved_at as a host timestamp."""
-    match = SAVED_AT.match(metadata["saved_at"])
+def _rfc3339(stamp):
+    """Return an RFC3339 timestamp as a host timestamp."""
+    match = SAVED_AT.match(stamp)
     if not match:
-        raise ValueError(f"unparsable saved_at: {metadata['saved_at']!r}")
+        raise ValueError(f"unparsable timestamp: {stamp!r}")
     # strptime's %f takes at most 6 digits: cut the RFC3339Nano fraction to it.
     fraction = (match.group(2) or "")[:7]
     stamp = match.group(1) + fraction + match.group(3)
@@ -78,29 +77,29 @@ def _saved_at(metadata):
     return datetime.strptime(stamp, fmt).timestamp()
 
 
-def _read_saved_at(session_dir):
-    """Return the session's saved_at, or None while it cannot be read."""
+def _read_matched_at(session_dir):
+    """Return the session's memory match time, or None while unreadable."""
     try:
         with open(session_dir / "metadata.json", encoding="utf-8") as f:
-            return _saved_at(json.load(f))
-    except (OSError, ValueError, KeyError):
+            return _rfc3339(json.load(f)["memory_matched_at"])
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def _wait_saved_at(session_dir, timeout=30):
-    """Wait until the session's metadata holds a readable saved_at; return it."""
+def _wait_matched_at(session_dir, timeout=30):
+    """Wait until the session's metadata holds a readable match time; return it."""
     stamp = []
 
     def readable():
         stamp.clear()
-        value = _read_saved_at(session_dir)
+        value = _read_matched_at(session_dir)
         if value is None:
             return False
         stamp.append(value)
         return True
 
     if not wait_for(readable, timeout=timeout):
-        raise ValueError(f"no readable saved_at in {session_dir} within {timeout}s")
+        raise ValueError(f"no readable memory_matched_at in {session_dir} within {timeout}s")
     return stamp[0]
 
 
@@ -168,21 +167,21 @@ def test_resume_fresh_memory_newer_than_save(
         assert ok and content.strip() == OLD, (
             f"--resume should have restored the saved memory: {content!r}"
         )
-        # The resume rewrites saved_at at its start, after its restore pushed.
-        # coi weighs the container's memory against saved_at rounded up to the
-        # next whole second: write the newer turn and rewrite it until the
-        # container's own clock puts it past that threshold.
-        threshold = math.ceil(_wait_saved_at(sessions_dir / first_session))
+        # The resume stamps memory_matched_at once its restore has pushed.
+        # coi weighs the container's memory against that exact moment (find
+        # compares fractional seconds): write the newer turn and rewrite it
+        # until the container's own clock puts it past the match time.
+        threshold = _wait_matched_at(sessions_dir / first_session)
 
         def newer_turn():
             rc, _ = exec_in(coi_binary, container, f"echo {NEW} >> {memory}", user=1000)
             if rc != 0:
                 return False
-            rc, out = exec_in(coi_binary, container, f"stat -c %Y {memory}", user=1000)
-            return rc == 0 and int(out.strip()) > threshold
+            rc, out = exec_in(coi_binary, container, f"stat -c %.Y {memory}", user=1000)
+            return rc == 0 and float(out.strip()) > threshold
 
         assert wait_for(newer_turn, timeout=30), (
-            f"the newer turn never landed after saved_at+{threshold}"
+            f"the newer turn never landed after the match time {threshold}"
         )
         child.kill(signal.SIGKILL)  # coi dies: no save of the newer memory
         child.close()

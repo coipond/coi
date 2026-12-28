@@ -158,6 +158,13 @@ func (m *memoryManager) PushFileWithOwner(src, dest string, uid, gid int, mode s
 	return nil
 }
 
+// PullDirectory stands for the save's config dir pull: it just makes the
+// staging dir, enough for saveSessionData to swap it in.
+func (m *memoryManager) PullDirectory(src, dest string) error {
+	m.log = append(m.log, "pull "+src)
+	return os.MkdirAll(dest, 0o755)
+}
+
 func TestToolSessionLive(t *testing.T) {
 	ti := mustTool(t, "claude")
 	cases := []struct {
@@ -724,12 +731,12 @@ func TestPhaseResumeRestore_FreshContainerMemoryNewerKeeps(t *testing.T) {
 			probe = e
 		}
 	}
-	// The probe compares the memory paths against saved_at rounded up to the
-	// next whole second: find weighs whole seconds and a restore's push can
-	// share the saved_at's second.
+	// The probe compares the memory paths against the match time with its
+	// fraction: find weighs fractional seconds (GNU findutils 4.10), and a
+	// restore's push finishes before the match time is stamped.
 	if probe == "" || !strings.Contains(probe, "/home/code/.claude/projects") ||
-		!strings.Contains(probe, "@1750000001") {
-		t.Errorf("want a find probe of the memory paths against @1750000001, got %q", probe)
+		!strings.Contains(probe, "@1750000000.500000000") {
+		t.Errorf("want a find probe of the memory paths against @1750000000.500000000, got %q", probe)
 	}
 	if u := m.users[len(m.users)-1]; u == nil || *u != container.CodeUID {
 		t.Errorf("the probe must run as the code user (uid %d), got %v", container.CodeUID, u)
@@ -765,6 +772,59 @@ func TestPhaseResumeRestore_FreshContainerMemoryNotNewerRestores(t *testing.T) {
 		if strings.Contains(l, "keeping the memory") {
 			t.Errorf("no keep warning when the saved copy is not older, got %q", logs)
 		}
+	}
+	// The restore made the container's memory and the saved copy match: the
+	// match time must be stamped, or the restored files would look newer to
+	// the next resume.
+	md, err := LoadSessionMetadata(filepath.Join(sessions, "s1", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.MemoryMatchedAt == "" {
+		t.Error("the restore must stamp the match time")
+	}
+}
+
+// A resume into a recreated container pushes the whole saved config dir:
+// the container's memory is the saved copy now, so the match time is stamped
+// for the next resume to weigh against.
+func TestPhaseResumeRestore_RecreatedContainerStampsMatch(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	var logs []string
+	m := &memoryManager{probe: "idle"}
+	st := freshResumeState(t, sessions, m, &logs)
+	st.skipLaunch = false
+
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	md, err := LoadSessionMetadata(filepath.Join(sessions, "s1", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.MemoryMatchedAt == "" {
+		t.Errorf("the whole-dir restore must stamp the match time: %+v", md)
+	}
+}
+
+// A save pulls the container's memory into the copy: the match time is
+// stamped, so the next resume weighs the container against the save moment
+// and not a later saved_at.
+func TestSaveSessionDataStampsMatch(t *testing.T) {
+	sessions := t.TempDir()
+	m := &memoryManager{probe: "idle"}
+	err := saveSessionData(m, "coi-abc-1", "s1", true, "", false, "/w", sessions,
+		mustTool(t, "claude"), func(string) {}, func(string) {})
+	if err != nil {
+		t.Fatalf("saveSessionData: %v", err)
+	}
+	md, err := LoadSessionMetadata(filepath.Join(sessions, "s1", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.MemoryMatchedAt == "" {
+		t.Errorf("the save must stamp the match time: %+v", md)
 	}
 }
 
@@ -828,23 +888,14 @@ func TestPhaseResumeRestore_FreshSavedAtUnreadableKeeps(t *testing.T) {
 	}
 }
 
-// A later session took the container after the resumed one: its memory is
-// newer than the resumed session's saved copy but belongs to that later
-// session, so the resume clears it and restores as before.
-func TestPhaseResumeRestore_FreshLaterSessionTookContainerRestores(t *testing.T) {
+// The mark names another session (a later session took the container, or a
+// crashed one left it standing there): the memory is not the resumed
+// session's, so the resume clears it and restores as before, no warning.
+func TestPhaseResumeRestore_FreshOtherSessionMarkRestores(t *testing.T) {
 	sessions := t.TempDir()
 	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 500000000).Format(time.RFC3339Nano))
-	later := time.Unix(1750000100, 0).Format(time.RFC3339Nano)
-	s2 := filepath.Join(sessions, "s2")
-	if err := os.MkdirAll(s2, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	md := fmt.Sprintf(`{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": %q}`, later)
-	if err := os.WriteFile(filepath.Join(s2, "metadata.json"), []byte(md), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var logs []string
-	m := &memoryManager{probe: "idle", memProbe: "newer"}
+	m := &memoryManager{probe: "idle", memProbe: "notowner"}
 	st := freshResumeState(t, sessions, m, &logs)
 
 	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
@@ -860,18 +911,18 @@ func TestPhaseResumeRestore_FreshLaterSessionTookContainerRestores(t *testing.T)
 		}
 	}
 	if rm < 0 || push < 0 || rm > push {
-		t.Errorf("want the later session's memory removed, then the saved projects/ pushed; calls: %q", m.log)
+		t.Errorf("want the other session's memory removed, then the saved projects/ pushed; calls: %q", m.log)
 	}
 	for _, l := range logs {
 		if strings.Contains(l, "keeping the memory") {
-			t.Errorf("no keep warning for a later session's memory, got %q", logs)
+			t.Errorf("no keep warning for another session's memory, got %q", logs)
 		}
 	}
 }
 
-// The keep check: the probe verdicts, an unreadable saved_at, and the
-// threshold — saved_at rounded up to the next whole second, so a restore's
-// push sharing the saved_at's second is not mistaken for newer memory.
+// The keep check: the probe verdicts (the mark and the age), an unreadable
+// match time, and the threshold — the match time with its fraction, which
+// find compares exactly.
 func TestContainerMemoryNewer(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -882,11 +933,12 @@ func TestContainerMemoryNewer(t *testing.T) {
 		wantKnown bool
 		wantEpoch string
 	}{
-		{"newer", "2025-06-15T15:06:40Z", "newer", nil, true, true, "@1750000000"},
-		{"older", "2025-06-15T15:06:40Z", "older", nil, false, true, "@1750000000"},
-		{"fraction rounds up", "2025-06-15T15:06:40.5Z", "older", nil, false, true, "@1750000001"},
-		{"unparsable answer", "2025-06-15T15:06:40Z", "junk", nil, true, false, "@1750000000"},
-		{"probe fails", "2025-06-15T15:06:40Z", "", errors.New("exec failed"), true, false, "@1750000000"},
+		{"newer", "2025-06-15T15:06:40Z", "newer", nil, true, true, "@1750000000.000000000"},
+		{"older", "2025-06-15T15:06:40Z", "older", nil, false, true, "@1750000000.000000000"},
+		{"notowner", "2025-06-15T15:06:40Z", "notowner", nil, false, true, "@1750000000.000000000"},
+		{"fraction passes", "2025-06-15T15:06:40.5Z", "older", nil, false, true, "@1750000000.500000000"},
+		{"unparsable answer", "2025-06-15T15:06:40Z", "junk", nil, true, false, "@1750000000.000000000"},
+		{"probe fails", "2025-06-15T15:06:40Z", "", errors.New("exec failed"), true, false, "@1750000000.000000000"},
 		{"no metadata", "", "newer", nil, true, false, ""},
 	}
 	for _, c := range cases {
@@ -932,62 +984,177 @@ func TestContainerMemoryNewer_ToolWithoutMemoryPaths(t *testing.T) {
 	}
 }
 
-// A later session counts only when its metadata names this container with a
-// saved_at after the resumed session's; unreadable entries prove nothing.
-func TestLaterSessionForContainer(t *testing.T) {
-	base := time.Unix(1750000000, 0)
+// A resume id that is not a safe token never reaches the probe: the age
+// stays unknown, so the memory is kept and nothing is interpolated into the
+// container's shell command.
+func TestContainerMemoryNewer_UnsafeResumeIDKeeps(t *testing.T) {
+	sessions := t.TempDir()
+	bad := `s1; rm -rf /`
+	if err := os.MkdirAll(filepath.Join(sessions, bad, ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := `{"session_id": "s1", "container_name": "coi-abc-1", "saved_at": "2025-06-15T15:06:40Z"}`
+	if err := os.WriteFile(filepath.Join(sessions, bad, "metadata.json"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{memProbe: "older"}
+	keep, known := containerMemoryNewer(m, "/home/code", sessions, bad, "coi-abc-1", mustTool(t, "claude"))
+	if !keep || known {
+		t.Errorf("containerMemoryNewer = %v, %v; want true, false", keep, known)
+	}
+	for _, e := range m.execs {
+		if strings.Contains(e, "newermt") {
+			t.Errorf("no probe with an unsafe resume id: %q", e)
+		}
+	}
+}
+
+// The threshold is memory_matched_at when metadata has it: a keeping resume
+// moved saved_at on, the match time did not move with it.
+func TestContainerMemoryNewer_MatchTimeBeatsSavedAt(t *testing.T) {
+	sessions := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sessions, "s1", ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := `{"session_id": "s1", "container_name": "coi-abc-1", "saved_at": "2025-06-15T15:11:40Z", "memory_matched_at": "2025-06-15T15:06:40Z"}`
+	if err := os.WriteFile(filepath.Join(sessions, "s1", "metadata.json"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &memoryManager{memProbe: "older"}
+	keep, known := containerMemoryNewer(m, "/home/code", sessions, "s1", "coi-abc-1", mustTool(t, "claude"))
+	if keep || !known {
+		t.Errorf("containerMemoryNewer = %v, %v; want false, true", keep, known)
+	}
+	probe := ""
+	for _, e := range m.execs {
+		if strings.Contains(e, "newermt") {
+			probe = e
+		}
+	}
+	if !strings.Contains(probe, "@1750000000.000000000") {
+		t.Errorf("probe must weigh the match time, not the later saved_at: %q", probe)
+	}
+}
+
+// A keep followed by another crash: the keeping resume's session start
+// rewrote saved_at, so the next resume must compare against the match time
+// the keep left - metadata's memory_matched_at, carried across the real
+// SaveMetadataEarly - not against the moved saved_at, or the kept turns
+// would look old and be replaced by the saved copy.
+func TestPhaseResumeRestore_SecondCrashKeepsAcrossSaveMetadataEarly(t *testing.T) {
 	cases := []struct {
-		name string
-		md   string // s2's metadata.json; "" writes none, "junk" an unparsable one
-		want bool
+		name    string
+		matched string // memory_matched_at in the save; "" leaves it untracked
 	}{
-		{"later names the container", `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T15:11:40Z"}`, true},
-		{"older", `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T15:01:40Z"}`, false},
-		{"equal", `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T15:06:40Z"}`, false},
-		{"other container", `{"session_id": "s2", "container_name": "coi-other-1", "saved_at": "2025-06-15T15:11:40Z"}`, false},
-		{"unreadable metadata", "junk", false},
-		{"unreadable saved_at", `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "nope"}`, false},
-		{"no other session", "", false},
+		{"tracked", "2025-06-15T15:06:40Z"},
+		{"untracked save falls back to saved_at", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			sessions := t.TempDir()
-			if c.md != "" {
-				s2 := filepath.Join(sessions, "s2")
-				if err := os.MkdirAll(s2, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(s2, "metadata.json"), []byte(c.md), 0o600); err != nil {
+			writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+			if c.matched != "" {
+				if err := rewriteMemoryMatched(sessions, "s1", c.matched); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := laterSessionForContainer(sessions, "coi-abc-1", base); got != c.want {
-				t.Errorf("laterSessionForContainer = %v, want %v", got, c.want)
+			m := &memoryManager{probe: "idle", memProbe: "newer"}
+			var logs []string
+			for resume := 1; resume <= 2; resume++ {
+				st := freshResumeState(t, sessions, m, &logs)
+				if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+					t.Fatalf("resume %d: %v", resume, err)
+				}
+				// The session start that follows this resume's setup: the
+				// real SaveMetadataEarly, rewriting saved_at to now.
+				if err := SaveMetadataEarly(sessions, "s1", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			probe := ""
+			for _, e := range m.execs {
+				if strings.Contains(e, "newermt") {
+					probe = e
+				}
+			}
+			if !strings.Contains(probe, "@1750000000.000000000") {
+				t.Errorf("the second resume must weigh the match time, not the moved saved_at: %q", probe)
+			}
+			for _, e := range m.log {
+				if strings.HasPrefix(e, "rm -rf -- ") {
+					t.Errorf("neither resume may clear the kept memory: %q", m.log)
+				}
 			}
 		})
 	}
 }
 
-// A sessions dir that cannot be scanned proves no later session.
-func TestLaterSessionForContainer_UnreadableDir(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root reads any mode")
-	}
-	sessions := t.TempDir()
-	if err := os.Chmod(sessions, 0o000); err != nil {
+// The mark write records the session id as the code user; an id that is not
+// a safe token is refused before anything runs.
+func TestMarkSessionInContainer(t *testing.T) {
+	m := &memoryManager{}
+	if err := MarkSessionInContainer(m, "coi-abc-1", "/home/code", "s1"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(sessions, 0o755) })
-	if laterSessionForContainer(sessions, "coi-abc-1", time.Unix(1750000000, 0)) {
-		t.Error("an unscannable dir must prove no later session")
+	if len(m.execs) != 1 || m.execs[0] != "printf %s s1 > /home/code/.coi-last-session" {
+		t.Errorf("mark exec = %q", m.execs)
+	}
+	if u := m.users[0]; u == nil || *u != container.CodeUID {
+		t.Errorf("the mark must be written as the code user, got %v", u)
+	}
+	if err := MarkSessionInContainer(m, "coi-abc-1", "/home/code", "bad;id"); err == nil {
+		t.Error("an unsafe session id must be refused")
+	}
+}
+
+// The mark phase records the session on persistent launches only; an
+// ephemeral launch or one without an id leaves the container alone.
+func TestPhaseSessionMark(t *testing.T) {
+	var logs []string
+	m := &memoryManager{}
+	newState := func(persistent bool, id string) *setupState {
+		st := &setupState{result: &SetupResult{ContainerName: "coi-abc-1", Manager: m, HomeDir: "/home/code"}}
+		st.opts.Persistent = persistent
+		st.opts.SessionID = id
+		st.opts.Logger = func(s string) { logs = append(logs, s) }
+		return st
+	}
+	if _, err := newState(true, "s1").phaseSessionMark(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.execs) != 1 || !strings.Contains(m.execs[0], "printf %s s1 > /home/code/.coi-last-session") {
+		t.Errorf("want the mark exec, got %q", m.execs)
+	}
+	if _, err := newState(false, "s1").phaseSessionMark(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newState(true, "").phaseSessionMark(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.execs) != 1 {
+		t.Errorf("an ephemeral or id-less launch must not mark: %q", m.execs)
 	}
 }
 
 // The probe is plain sh and find: run it on the host against trees with
-// controlled mtimes — a missing path, nothing newer, a newer file in a
-// subdir, a newer file itself, and a find that fails.
+// controlled mtimes — the mark (another session's, missing, unreadable), a
+// missing path, nothing newer, a newer file in a subdir, a newer file
+// itself, a find that fails, and a fractional threshold (GNU findutils
+// 4.10 compares fractions).
 func TestContainerMemoryNewerProbe(t *testing.T) {
 	root := t.TempDir()
+	mark := filepath.Join(root, sessionMarkFile)
+	if err := os.WriteFile(mark, []byte("s1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "other-mark")
+	if err := os.WriteFile(other, []byte("sx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(root, "unreadable-mark")
+	if err := os.WriteFile(unreadable, []byte("s1"), 0o000); err != nil {
+		t.Fatal(err)
+	}
 	old := filepath.Join(root, "old")
 	if err := os.MkdirAll(filepath.Join(old, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1030,6 +1197,16 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 	if err := os.Chtimes(fresh, hence, hence); err != nil {
 		t.Fatal(err)
 	}
+	// A file at .3 of a second: find must call it newer than @.2 and not
+	// newer than @.5 - find compares fractions, so the threshold keeps its.
+	frac := filepath.Join(root, "frac.jsonl")
+	if err := os.WriteFile(frac, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fracTime := time.Unix(1750000000, 300000000)
+	if err := os.Chtimes(frac, fracTime, fracTime); err != nil {
+		t.Fatal(err)
+	}
 	if os.Getuid() != 0 {
 		if err := os.Chmod(filepath.Join(broken, "hidden"), 0o000); err != nil {
 			t.Fatal(err)
@@ -1040,22 +1217,29 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 	cases := []struct {
 		name  string
 		paths []string
+		mark  string
+		thr   time.Time
 		want  string
 		skip  bool
 	}{
-		{"missing path", []string{root + "/gone"}, "older", false},
-		{"nothing newer", []string{old}, "older", false},
-		{"newer in a subdir", []string{newer}, "newer", false},
-		{"newer file itself", []string{fresh}, "newer", false},
-		{"old then newer", []string{old, fresh}, "newer", false},
-		{"unreadable dir", []string{broken}, "unknown", os.Getuid() == 0},
+		{"mark names another session", []string{old}, other, threshold, "notowner", false},
+		{"mark missing", []string{old}, root + "/gone-mark", threshold, "notowner", false},
+		{"mark unreadable", []string{old}, unreadable, threshold, "unknown", os.Getuid() == 0},
+		{"missing path", []string{root + "/gone"}, mark, threshold, "older", false},
+		{"nothing newer", []string{old}, mark, threshold, "older", false},
+		{"newer in a subdir", []string{newer}, mark, threshold, "newer", false},
+		{"newer file itself", []string{fresh}, mark, threshold, "newer", false},
+		{"old then newer", []string{old, fresh}, mark, threshold, "newer", false},
+		{"unreadable dir", []string{broken}, mark, threshold, "unknown", os.Getuid() == 0},
+		{"fraction: .3 newer than .2", []string{frac}, mark, time.Unix(1750000000, 200000000), "newer", false},
+		{"fraction: .3 not newer than .5", []string{frac}, mark, time.Unix(1750000000, 500000000), "older", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if c.skip {
 				t.Skip("root reads any mode")
 			}
-			out, err := exec.Command("sh", "-c", containerMemoryNewerProbe(c.paths, threshold)).Output()
+			out, err := exec.Command("sh", "-c", containerMemoryNewerProbe(c.paths, c.mark, "s1", c.thr)).Output()
 			if err != nil {
 				t.Fatalf("probe run: %v", err)
 			}

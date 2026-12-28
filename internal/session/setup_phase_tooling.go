@@ -25,6 +25,10 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 			if pushed {
 				st.restoredFiles = restoredToolFiles(st.opts.SessionsDir, st.opts.ResumeFromID, st.result.HomeDir, st.opts.Tool)
 			}
+			// The container was recreated: its memory is the saved copy now
+			// (or the push failed and the next resume retries it, finding
+			// nothing newer than this stamp either way).
+			st.stampMatchedMemory()
 		} else if st.freshMemory() && st.opts.SessionsDir != "" {
 			// With [tool] memory = "fresh" the container may hold another
 			// session's memory (a later fresh session removed this one's), so
@@ -39,10 +43,10 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 					// say so instead of clearing it.
 					st.opts.Logger(fmt.Sprintf("Warning: No saved memory found for session %s; keeping the memory already in the container", st.opts.ResumeFromID))
 				} else if keep, known := containerMemoryNewer(st.result.Manager, st.result.HomeDir, st.opts.SessionsDir, st.opts.ResumeFromID, st.result.ContainerName, st.opts.Tool); keep {
-					// The container holds this session's memory from after
-					// its last save (coi died before saving it again):
-					// restoring the saved copy would drop the turns since
-					// that save, so keep the container's and say so.
+					// The mark proves the memory is this session's and it was
+					// written after the saved copy last matched (coi died
+					// before saving again): restoring the saved copy would
+					// drop the turns since, so keep the container's and say so.
 					if known {
 						st.opts.Logger(fmt.Sprintf("Warning: The container holds memory newer than the saved copy of session %s; keeping the memory already in the container", st.opts.ResumeFromID))
 					} else {
@@ -55,6 +59,10 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 					if err := restoreToolMemory(st.result.Manager, st.opts.ResumeFromID, st.result.HomeDir, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger); err != nil {
 						st.opts.Logger(fmt.Sprintf("Warning: Could not restore session memory: %v", err))
 					}
+					// The container's memory is the saved copy now (or the
+					// push failed and the next resume retries it: whatever
+					// landed is older than this stamp).
+					st.stampMatchedMemory()
 				}
 			}
 		}
@@ -82,6 +90,30 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 			st.opts.Logger(fmt.Sprintf("Warning: Could not refresh credentials: %v", err))
 		}
 		st.copiedCredentials = copied
+	}
+	return nil, nil
+}
+
+// stampMatchedMemory records that the container's memory and the resumed
+// session's saved copy now match, so a later fresh resume weighs the
+// container against this moment and not against a saved_at that keeping
+// resumes have moved on from (see memoryMatchTime).
+func (st *setupState) stampMatchedMemory() {
+	if err := stampMemoryMatched(st.opts.SessionsDir, st.opts.ResumeFromID); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not record the memory match: %v", err))
+	}
+}
+
+// phaseSessionMark records this session as the container's last user, so a
+// later fresh resume can tell whose memory the container holds (see
+// containerMemoryNewer). Persistent containers only: an ephemeral one dies
+// with the session and nothing resumes into it.
+func (st *setupState) phaseSessionMark(_ context.Context) (Teardown, error) {
+	if !st.opts.Persistent || st.opts.SessionID == "" {
+		return nil, nil
+	}
+	if err := MarkSessionInContainer(st.result.Manager, st.result.ContainerName, st.result.HomeDir, st.opts.SessionID); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not record the session in the container: %v", err))
 	}
 	return nil, nil
 }
