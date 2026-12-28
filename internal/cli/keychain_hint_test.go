@@ -19,6 +19,16 @@ func TestFormatMacKeychainHint(t *testing.T) {
 	if !strings.Contains(got, wantCmd) {
 		t.Errorf("hint missing the materialize command.\n got:\n%s\n want substring:\n%s", got, wantCmd)
 	}
+	// A plain restart of a reused persistent container copies no host config
+	// files, so the hint must name the command that does and its condition.
+	wantResume := "In a reused persistent container, coi shell --resume copies the new file in; it needs a saved claude session."
+	if !strings.Contains(got, wantResume) {
+		t.Errorf("hint missing the reused-container line.\n got:\n%s\n want substring:\n%s", got, wantResume)
+	}
+	// The reused-container line names the tool it was built for, not a fixed one.
+	if other := formatMacKeychainHint("goose", ".goose", "svc", ".cred"); !strings.Contains(other, "it needs a saved goose session.") {
+		t.Errorf("reused-container line does not name the tool.\n got:\n%s", other)
+	}
 	for _, want := range []string{"claude", "Keychain", "ON YOUR MAC"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("hint missing %q; got:\n%s", want, got)
