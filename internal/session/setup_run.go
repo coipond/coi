@@ -83,7 +83,7 @@ func SeedToolConfigForRun(ctx context.Context, result *SetupResult, opts SetupOp
 	if op, ok := sealedCredentialsOp(opts.Tool, result.HomeDir, copied); ok {
 		ops = append(ops, op)
 	}
-	out, _ := injectSandboxContextFiles(result, opts, ops...)
+	out, _ := injectSandboxContextFiles(result, opts, ops, nil)
 	reportSealedCredentials(out, opts.Tool, opts.Logger)
 
 	return nil

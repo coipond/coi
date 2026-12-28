@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -34,38 +35,50 @@ func TestCanaryOptions(t *testing.T) {
 	}
 }
 
-// coi run plants and records the decoys before the monitor starts.
-func TestStartMonitoringRunPhase_PlantsCanariesFirst(t *testing.T) {
-	logPath := fakeIncusCases(t, "run-canary", "config: {}\n", "", `  *"exec "*" bash -s") cat >/dev/null; echo "coi:canary 0 planted" ;;
+// coi run plants and records the decoys in the timezone exec, before the
+// monitor starts. Only a reused container has a record to read.
+func TestRunPhases_PlantCanariesBeforeMonitor(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted=%v", restarted), func(t *testing.T) {
+			name := fmt.Sprintf("run-canary-%v", restarted)
+			fakeBridgeHost(t, name, "incusbr0")
+			logPath := fakeIncusCases(t, name, "config:\n  user.coi.canaries: edited\n", "", `  *"exec "*" bash -s") cat >/dev/null; echo "coi:canary 0 planted" ;;
 `)
-	atStart := ""
-	prev := startMonitorDaemon
-	t.Cleanup(func() { startMonitorDaemon = prev })
-	startMonitorDaemon = func(context.Context, monitor.DaemonConfig) (monitor.MonitorDaemon, error) {
-		b, _ := os.ReadFile(logPath)
-		atStart = string(b)
-		return fakeMonitorDaemon{}, nil
-	}
-	cfg := ioWindowTestConfig()
-	cfg.Monitoring.CanaryFiles = boolPtr(true)
-	cfg.Monitoring.CanaryPaths = &[]string{"notes.txt"}
-	a := &App{cfg: cfg}
-	s := &runState{containerName: "run-canary", absWorkspace: t.TempDir(), mgr: container.NewManager("run-canary")}
-	var teardown session.Teardown
-	stderr := captureOutput(t, &os.Stderr, func() {
-		var err error
-		if teardown, err = a.startMonitoringRunPhase(s).Run(t.Context()); err != nil {
-			t.Error(err)
-		}
-	})
-	if teardown != nil {
-		teardown()
-	}
-	if want := `user.coi.canaries=[{"path":"/home/` + container.CodeUser + `/notes.txt"`; !strings.Contains(atStart, want) {
-		t.Errorf("incus calls before the monitor started lack %q:\n%s", want, atStart)
-	}
-	if !strings.Contains(stderr, "Planted canary file /home/"+container.CodeUser+"/notes.txt") {
-		t.Errorf("stderr = %q, want the planted file", stderr)
+			atStart := ""
+			prev := startMonitorDaemon
+			t.Cleanup(func() { startMonitorDaemon = prev })
+			startMonitorDaemon = func(context.Context, monitor.DaemonConfig) (monitor.MonitorDaemon, error) {
+				b, _ := os.ReadFile(logPath)
+				atStart = string(b)
+				return fakeMonitorDaemon{}, nil
+			}
+			cfg := ioWindowTestConfig()
+			cfg.Network.Mode = config.NetworkModeOpen
+			cfg.Monitoring.CanaryFiles = boolPtr(true)
+			cfg.Monitoring.CanaryPaths = &[]string{"notes.txt"}
+			a := &App{cfg: cfg}
+			s := &runState{containerName: name, absWorkspace: t.TempDir(), mgr: container.NewManager(name), wasRestarted: restarted}
+			p := &session.Pipeline{}
+			defer p.Teardown()
+			stderr := captureOutput(t, &os.Stderr, func() {
+				if err := p.Run(t.Context(), a.applyNetworkRunPhase(s), a.startMonitoringRunPhase(s)); err != nil {
+					t.Error(err)
+				}
+			})
+			if n := strings.Count(atStart, " bash -s\n"); n != 1 {
+				t.Errorf("%d guest scripts before the monitor started, want 1:\n%s", n, atStart)
+			}
+			home := "/home/" + container.CodeUser
+			record := `user.coi.canaries=[{"path":"` + home + `/notes.txt"`
+			planted := "Planted canary file " + home + "/notes.txt"
+			unread := "Warning: read the planted canary files"
+			if got := strings.Contains(atStart, record); got == restarted {
+				t.Errorf("recorded before the monitor started = %v, want %v:\n%s", got, !restarted, atStart)
+			}
+			if strings.Contains(stderr, planted) == restarted || strings.Contains(stderr, unread) != restarted {
+				t.Errorf("stderr = %q, want the plant on a new container, the unreadable record on a reused one", stderr)
+			}
+		})
 	}
 }
 

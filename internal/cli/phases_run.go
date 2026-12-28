@@ -717,8 +717,9 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 }
 
 // applyNetworkRunPhase forwards the SSH agent and any configured [[sockets]],
-// installs network isolation rules, configures the timezone, and trusts mise
-// config. Its teardown removes the firewall rules before the container is deleted.
+// installs network isolation rules, configures the timezone, trusts mise
+// config and plants the canary files. Its teardown removes the firewall rules
+// before the container is deleted.
 func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "apply-network",
@@ -743,10 +744,15 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 			}
 			s.networkApplied = true
 
-			// Timezone ("" = UTC, resetting a reused container) and workspace
-			// mise trust in one exec.
+			// Timezone ("" = UTC, resetting a reused container), workspace
+			// mise trust and the canary files in one exec. The canary skips
+			// are printed: run has no session log.
 			s.tz = resolveTimezone(a.cfg)
-			session.ConfigureTimezoneAndMiseTrust(s.mgr, s.tz, s.containerWorkspace, s.copiedCredentials, !s.wasRestarted, a.cfg.Security.IsPasswordlessSudoEnabled(), logFn)
+			canaries, err := session.PlanCanaries(ctx, s.containerName, "/home/"+container.CodeUser, canaryOptions(a.cfg), !s.wasRestarted, false)
+			if err != nil {
+				logFn(fmt.Sprintf("Warning: %v", err))
+			}
+			session.ConfigureTimezoneAndMiseTrust(ctx, s.mgr, s.tz, s.containerWorkspace, s.copiedCredentials, !s.wasRestarted, a.cfg.Security.IsPasswordlessSudoEnabled(), canaries, logFn)
 
 			if nm == nil {
 				return nil, nil
@@ -773,8 +779,7 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 	}
 }
 
-// startMonitoringRunPhase plants the canary files, whose skips are printed
-// (run has no session log), then starts the security monitors for the run
+// startMonitoringRunPhase starts the security monitors for the run
 // container via the shared startSessionMonitoring helper (same watchers as an
 // agent session). Threat events land in the audit log via the responder;
 // diagnostics use a discard logger (run has no session log file).
@@ -783,9 +788,6 @@ func (a *App) startMonitoringRunPhase(s *runState) session.Phase {
 		PhaseName: "start-monitoring",
 		RunFn: func(ctx context.Context) (session.Teardown, error) {
 			printMonitoringOffHint(a.cfg)
-			if err := session.PlantCanaries(ctx, s.mgr, s.containerName, "/home/"+container.CodeUser, canaryOptions(a.cfg), false, stderrLogFn); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
-			}
 			teardown := a.startSessionMonitoring(ctx, s.containerName, s.absWorkspace, s.promptMode, logger.NewDiscard(), &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},

@@ -21,24 +21,19 @@ import (
 
 var testCanaryPaths = []string{"password.txt", ".aws/credentials.bak", ".ssh/id_rsa_prod"}
 
-// canaryShell runs the guest script on the host against a fake mount table.
+// canaryShell runs the guest scripts on the host.
 type canaryShell struct {
 	fakeShellManager
-	mountinfo string // file read in place of /proc/self/mountinfo
-	users     []int  // the user of each script run
-	execErr   error  // returned instead of running the script
+	scripts int   // scripts run
+	execErr error // returned instead of running a script
 }
 
 func (m *canaryShell) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
-	user := 0
-	if opts.User != nil {
-		user = *opts.User
-	}
-	m.users = append(m.users, user)
+	m.scripts++
 	if m.execErr != nil {
 		return "", m.execErr
 	}
-	return m.ExecCommand(strings.ReplaceAll(script, "/proc/self/mountinfo", m.mountinfo), opts)
+	return m.ExecCommand(script, opts)
 }
 
 // canaryEnv is a fake container: a home on the host, a mount table and an
@@ -49,7 +44,11 @@ type canaryEnv struct {
 	name     string
 	mgr      *canaryShell
 	incusLog string
-	log      []string
+	// mountinfo is the file read in place of /proc/self/mountinfo.
+	mountinfo string
+	// setprivLog lists the arguments of each setpriv call.
+	setprivLog string
+	log        []string
 }
 
 func newCanaryEnv(t *testing.T) *canaryEnv {
@@ -63,8 +62,18 @@ func newCanaryEnv(t *testing.T) *canaryEnv {
 	e.incusLog = fakeLimitsIncusCases(t, e.name, "config: {}\n", "", `  *"config set "*user.coi.canaries=*) v="$*"; v="${v#*user.coi.canaries=}"; [ -f "$d/fail-set" ] && exit 1; printf "config:\n  user.coi.canaries: '%s'\n" "$v" > "$d/config.yaml" ;;
   *"config unset "*user.coi.canaries) echo "config: {}" > "$d/config.yaml" ;;
 `)
-	e.mgr = &canaryShell{mountinfo: filepath.Join(t.TempDir(), "mountinfo")}
+	e.mgr = &canaryShell{}
+	bin := t.TempDir()
+	e.mountinfo, e.setprivLog = filepath.Join(bin, "mountinfo"), filepath.Join(bin, "setpriv.log")
 	e.mounts()
+	// A setpriv that cannot switch users in a test, and swaps the mount table
+	// in the script on its stdin.
+	script := "#!/bin/sh\necho \"$*\" >> '" + e.setprivLog + "'\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\n" +
+		"sed 's#/proc/self/mountinfo#" + e.mountinfo + "#' | \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "setpriv"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return e
 }
 
@@ -76,15 +85,26 @@ func (e *canaryEnv) mounts(points ...string) {
 	for _, p := range append([]string{"/"}, points...) {
 		b.WriteString("36 35 98:0 /src " + p + " rw,noatime master:1 - ext4 /dev/root rw\n")
 	}
-	if err := os.WriteFile(e.mgr.mountinfo, []byte(b.String()), 0o644); err != nil {
+	if err := os.WriteFile(e.mountinfo, []byte(b.String()), 0o644); err != nil {
 		e.t.Fatal(err)
 	}
 }
 
+// plant runs one launch's planting as the last op of a batch, as the launch
+// paths do. The container has run before this launch if running, else it was
+// restarted.
 func (e *canaryEnv) plant(running bool, paths ...string) error {
 	e.log = nil
-	return PlantCanaries(context.Background(), e.mgr, e.name, e.home, CanaryOptions{Enabled: true, Paths: paths}, running,
-		func(m string) { e.log = append(e.log, m) })
+	ctx := context.Background()
+	plan, err := PlanCanaries(ctx, e.name, e.home, CanaryOptions{Enabled: true, Paths: paths}, false, running)
+	if err != nil {
+		return err
+	}
+	out := ""
+	if ops := plan.ops(); len(ops) > 0 {
+		out, _ = runGuestOpsOutput(e.mgr, append([]guestOp{guestCmd("true")}, ops...), container.ExecCommandOptions{})
+	}
+	return plan.finish(ctx, out, func(m string) { e.log = append(e.log, m) })
 }
 
 func (e *canaryEnv) mustPlant(running bool, paths ...string) {
@@ -163,8 +183,8 @@ func TestPlantCanaries_FreshContainer(t *testing.T) {
 			t.Errorf("%s = %v, %v, want mode 0700", d, fi, err)
 		}
 	}
-	if want := []int{container.CodeUID}; !reflect.DeepEqual(e.mgr.users, want) {
-		t.Errorf("script users = %v, want one run as %v", e.mgr.users, want)
+	if got, err := os.ReadFile(e.setprivLog); err != nil || string(got) != "--reuid=1000 --regid=1000 --clear-groups bash -s\n" {
+		t.Errorf("setpriv calls = %q, %v, want one as the code user", got, err)
 	}
 	calls, err := os.ReadFile(e.incusLog)
 	if err != nil {
@@ -292,7 +312,7 @@ func TestPlantCanaries_MountWithBlankInPath(t *testing.T) {
 // Without a mount table nothing is known to be safe to write.
 func TestPlantCanaries_NoMountTable(t *testing.T) {
 	e := newCanaryEnv(t)
-	if err := os.WriteFile(e.mgr.mountinfo, nil, 0o644); err != nil {
+	if err := os.WriteFile(e.mountinfo, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.plant(false, "password.txt"); err == nil {
@@ -330,9 +350,9 @@ func TestPlantCanaries_Restarted(t *testing.T) {
 		"replaced by a FIFO": {change: func(t *testing.T, e *canaryEnv) {
 			replace(t, e, func(q string) error { return syscall.Mkfifo(q, 0o600) })
 		}, paths: []string{p}, reason: "a file exists there"},
-		"now on a mount":             {change: func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) }, paths: []string{p}, reason: "on a mount"},
-		"grown past the read limit":  {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+strings.Repeat("x", canaryReadLimit)) }, paths: []string{p}, reason: "its content changed"},
-		"grown within the read limt": {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+"x") }, paths: []string{p}, reason: "its content changed"},
+		"now on a mount":              {change: func(_ *testing.T, e *canaryEnv) { e.mounts(e.home) }, paths: []string{p}, reason: "on a mount"},
+		"grown past the read limit":   {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+strings.Repeat("x", canaryReadLimit)) }, paths: []string{p}, reason: "its content changed"},
+		"grown within the read limit": {change: func(_ *testing.T, e *canaryEnv) { e.write(p, string(e.read(p))+"x") }, paths: []string{p}, reason: "its content changed"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -372,10 +392,10 @@ func TestPlantCanaries_RunningContainer(t *testing.T) {
 	}
 	e.write("password.txt", "edited")
 
-	e.mgr.users = nil
+	e.mgr.scripts = 0
 	e.mustPlant(true, "password.txt")
-	if len(e.mgr.users) != 0 {
-		t.Errorf("%d guest scripts with nothing to plant, want none", len(e.mgr.users))
+	if e.mgr.scripts != 0 {
+		t.Errorf("%d guest scripts with nothing to plant, want none", e.mgr.scripts)
 	}
 
 	e.mustPlant(true, "password.txt", ".ssh/id_rsa_prod")
@@ -395,8 +415,8 @@ func TestPlantCanaries_ExecFails(t *testing.T) {
 	e := newCanaryEnv(t)
 	e.mustPlant(false, "password.txt")
 	e.mgr.execErr = errors.New("boom")
-	if err := e.plant(false, "password.txt", ".ssh/id_rsa_prod"); err == nil || !strings.Contains(err.Error(), "plant canary files: boom") {
-		t.Errorf("err = %v, want the exec's", err)
+	if err := e.plant(false, "password.txt", ".ssh/id_rsa_prod"); err == nil || !strings.Contains(err.Error(), "did not finish, unknown: "+e.path("password.txt")+", "+e.path(".ssh/id_rsa_prod")) {
+		t.Errorf("err = %v, want both paths", err)
 	}
 	e.assertRecorded("password.txt")
 }
@@ -421,7 +441,7 @@ func TestPlantCanaries_UnreadableRecord(t *testing.T) {
 	if err := e.plant(false, "password.txt"); err == nil || !strings.Contains(err.Error(), "read the planted canary files") {
 		t.Errorf("err = %v, want the unreadable record", err)
 	}
-	if len(e.mgr.users) != 0 || len(limitWrites(t, e.incusLog)) != 0 {
+	if e.mgr.scripts != 0 || len(limitWrites(t, e.incusLog)) != 0 {
 		t.Error("an unreadable record must stop the planting")
 	}
 }
@@ -429,52 +449,101 @@ func TestPlantCanaries_UnreadableRecord(t *testing.T) {
 func TestPlantCanaries_NothingToDo(t *testing.T) {
 	e := newCanaryEnv(t)
 	e.mustPlant(false)
-	if err := PlantCanaries(context.Background(), e.mgr, e.name, e.home, CanaryOptions{Paths: testCanaryPaths}, false, func(string) {}); err != nil {
-		t.Fatal(err)
+	if plan, err := PlanCanaries(context.Background(), e.name, e.home, CanaryOptions{Paths: testCanaryPaths}, false, false); err != nil || plan != nil {
+		t.Errorf("disabled: plan = %+v, %v, want none", plan, err)
 	}
-	if len(e.mgr.users) != 0 || len(limitWrites(t, e.incusLog)) != 0 {
+	if e.mgr.scripts != 0 || len(limitWrites(t, e.incusLog)) != 0 {
 		t.Error("an empty set and disabled canaries must run and write nothing")
 	}
 }
 
-// The setup phase plants last, tells a container this launch started from one
-// that already ran, and does not fail the session.
-func TestPhasePlantCanaries(t *testing.T) {
+// A container this launch created has no record, so none is read.
+func TestPlanCanaries_NewContainerReadsNoRecord(t *testing.T) {
+	e := newCanaryEnv(t)
+	plan, err := PlanCanaries(context.Background(), e.name, e.home, CanaryOptions{Enabled: true, Paths: testCanaryPaths}, true, false)
+	if err != nil || len(plan.targets) != len(testCanaryPaths) {
+		t.Errorf("plan = %+v, %v, want every path", plan, err)
+	}
+	if calls, err := os.ReadFile(e.incusLog); err == nil {
+		t.Errorf("incus calls:\n%s", calls)
+	}
+}
+
+// The session user can write to its own script's output. Only status lines
+// may reach the batch's output, where the other ops report too.
+func TestCanaryPlan_PassesOnlyStatusLines(t *testing.T) {
+	e := newCanaryEnv(t)
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho coi:other\necho 'x coi:canary 0 gone'\necho 'coi:canary 0 planted'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "setpriv"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	plan, err := PlanCanaries(context.Background(), e.name, e.home, CanaryOptions{Enabled: true, Paths: []string{"a"}}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runGuestOpsOutput(e.mgr, append(plan.ops(), guestCmd("echo after")), container.ExecCommandOptions{})
+	if err != nil || out != "coi:canary 0 planted\nafter\n" {
+		t.Errorf("batch output = %q, %v, want the status line and the next op's", out, err)
+	}
+}
+
+// phaseInjectContext plants in its own exec, after its files, tells a
+// container this launch started from one that already ran, and does not fail
+// the session.
+func TestPhaseInjectContext_PlantsCanaries(t *testing.T) {
 	e := newCanaryEnv(t)
 	var logged []string
 	st := &setupState{
 		opts: SetupOptions{
-			Canaries: CanaryOptions{Enabled: true, Paths: []string{"password.txt"}},
+			Canaries: CanaryOptions{Enabled: true, Paths: []string{"SANDBOX_CONTEXT.md", "password.txt"}},
 			Logger:   func(m string) { logged = append(logged, m) },
 		},
 		result:           &SetupResult{Manager: e.mgr, ContainerName: e.name, HomeDir: e.home},
+		skipLaunch:       true,
 		containerStarted: true,
-	}
-	phases := st.phases()
-	last := phases[len(phases)-1]
-	if last.Name() != "plant-canaries" {
-		t.Fatalf("last setup phase = %s, want plant-canaries", last.Name())
 	}
 	run := func() {
 		t.Helper()
-		if _, err := last.Run(context.Background()); err != nil {
+		logged, e.mgr.scripts = nil, 0
+		if _, err := st.phaseInjectContext(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		if e.mgr.scripts != 1 {
+			t.Errorf("%d guest scripts, want one", e.mgr.scripts)
+		}
+	}
+	setprivCalls := func() int {
+		b, _ := os.ReadFile(e.setprivLog)
+		return bytes.Count(b, []byte("\n"))
 	}
 	run()
 	e.assertRecorded("password.txt")
 
 	st.containerStarted = false
+	st.opts.Canaries.Paths = []string{"password.txt"}
 	run()
-	if len(e.mgr.users) != 1 {
-		t.Errorf("%d guest scripts, want none for a container that already ran", len(e.mgr.users)-1)
+	if n := setprivCalls(); n != 1 {
+		t.Errorf("%d canary scripts, want none for a container that already ran", n-1)
 	}
 
 	st.containerStarted = true
 	e.mgr.execErr = errors.New("boom")
 	run()
-	if len(logged) != 1 || logged[0] != "Warning: plant canary files: boom" {
-		t.Errorf("logged = %q, want one warning", logged)
+	if got := strings.Join(logged, "\n"); !strings.Contains(got, "Warning: the planting of canary files did not finish") {
+		t.Errorf("logged = %q, want a warning", got)
+	}
+
+	// A new container's record is not read, so an unreadable one is no error.
+	cfg := filepath.Join(filepath.Dir(e.incusLog), "config.yaml")
+	if err := os.WriteFile(cfg, []byte("config:\n  user.coi.canaries: edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.skipLaunch = false
+	run()
+	if got := strings.Join(logged, "\n"); strings.Contains(got, "read the planted canary files") {
+		t.Errorf("logged = %q, want no read of the record", got)
 	}
 }
 

@@ -207,7 +207,8 @@ func (st *setupState) phaseSetupCredentials(_ context.Context) (Teardown, error)
 
 // 12 / 13 Inject the sandbox context file (~/SANDBOX_CONTEXT.md) and, for tools
 // that support it, the native auto-context file (e.g. Claude's ~/.claude/CLAUDE.md).
-func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
+// The canary files are planted in the same exec.
+func (st *setupState) phaseInjectContext(ctx context.Context) (Teardown, error) {
 	// Runs for both new and resumed sessions so dynamic info stays current.
 	// The context files state whether Docker works, from the applied config.
 	st.awaitApplied()
@@ -229,7 +230,11 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 		ops = append(ops, op)
 	}
 	ops = append(ops, st.pendingGuestOps...)
-	out, ctxInfo := injectSandboxContextFiles(st.result, st.opts, ops...)
+	canaries, err := PlanCanaries(ctx, st.result.ContainerName, st.result.HomeDir, st.opts.Canaries, !st.skipLaunch, !st.containerStarted)
+	if err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: %v", err))
+	}
+	out, ctxInfo := injectSandboxContextFiles(st.result, st.opts, ops, canaries.ops())
 	st.leftovers.parse(out)
 	st.contextInfo = ctxInfo
 	st.pendingGuestOps = nil
@@ -237,13 +242,7 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 	reportMiseTrust(out, st.opts.Logger)
 	reportSudoRestore(out, st.opts.Logger)
 	reportSealedCredentials(out, st.opts.Tool, st.opts.Logger)
-	return nil, nil
-}
-
-// 14. Plant the canary files. Last, so a file an earlier step copied to a
-// decoy's path is there first and is left alone.
-func (st *setupState) phasePlantCanaries(ctx context.Context) (Teardown, error) {
-	if err := PlantCanaries(ctx, st.result.Manager, st.result.ContainerName, st.result.HomeDir, st.opts.Canaries, !st.containerStarted, st.sessionDebug); err != nil {
+	if err := canaries.finish(ctx, out, st.sessionDebug); err != nil {
 		st.opts.Logger(fmt.Sprintf("Warning: %v", err))
 	}
 	return nil, nil

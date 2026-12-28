@@ -1007,10 +1007,10 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 // auto-load file, all in ONE exec. Runs for both new and resumed sessions so
 // dynamic info stays current.
 //
-// preOps run first in the same exec (other phases' deferred steps); the
+// preOps run first and postOps last in the same exec (other steps' work); the
 // combined output is returned so their callers can report what happened,
 // along with the context facts the files were written from.
-func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ...guestOp) (string, tool.ContextInfo) {
+func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps, postOps []guestOp) (string, tool.ContextInfo) {
 	contextContent, contextOps, ctxInfo := sandboxContextOps(result, opts)
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
@@ -1023,6 +1023,7 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 			}
 		}
 	}
+	ops = append(ops, postOps...)
 	if len(ops) == 0 {
 		return "", ctxInfo
 	}
@@ -1176,6 +1177,5 @@ func (st *setupState) phases() []Phase {
 		phase("apply-tool-env", st.phaseApplyToolEnv),
 		phase("setup-credentials", st.phaseSetupCredentials),
 		phase("inject-context", st.phaseInjectContext),
-		phase("plant-canaries", st.phasePlantCanaries),
 	}
 }

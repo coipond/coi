@@ -62,64 +62,97 @@ type canaryTarget struct {
 	content  []byte // planted when nothing is at path; nil = only check it
 }
 
-// PlantCanaries plants the missing decoys of opts in homeDir and records what
-// it planted on the container (container.CanariesConfigKey). It must end
-// before the container's monitor starts. An existing file is never
-// overwritten. A recorded decoy stays recorded while its hash matches; one
-// that was changed or replaced leaves the record, and a deleted one is
-// planted again if opts still names it.
+// CanaryPlan is the planting of one launch. Its guest work is an op of a
+// batch the launch path runs anyway: op must be that batch's last, so files of
+// the earlier ops are there first and are left alone, and the batch must end
+// before the container's monitor starts. finish then reads what it printed. A
+// nil plan has nothing to do.
+type CanaryPlan struct {
+	containerName string
+	homeDir       string
+	recorded      []container.Canary // the record before this launch
+	keep          []container.Canary // recorded decoys kept without a look
+	targets       []canaryTarget
+}
+
+// PlanCanaries plans the missing decoys of opts in homeDir. An existing file
+// is never overwritten. A recorded decoy stays recorded while its hash
+// matches; one that was changed or replaced leaves the record, and a deleted
+// one is planted again if opts still names it.
 //
-// running is set for a container that ran before this launch. Its monitor may
+// newContainer is set for a container this launch created: it has no record
+// to read. running is set for one that ran before this launch. Its monitor may
 // be watching the recorded decoys, so they are kept without being opened.
-func PlantCanaries(ctx context.Context, mgr container.ContainerManager, containerName, homeDir string, opts CanaryOptions, running bool, log func(string)) error {
+func PlanCanaries(ctx context.Context, containerName, homeDir string, opts CanaryOptions, newContainer, running bool) (*CanaryPlan, error) {
 	if !opts.Enabled {
-		return nil
+		return nil, nil
 	}
-	recorded, err := container.RecordedCanaries(ctx, containerName)
-	if err != nil {
-		return fmt.Errorf("read the planted canary files: %w", err)
+	p := &CanaryPlan{containerName: containerName, homeDir: homeDir}
+	if !newContainer {
+		var err error
+		if p.recorded, err = container.RecordedCanaries(ctx, containerName); err != nil {
+			return nil, fmt.Errorf("read the planted canary files: %w", err)
+		}
 	}
 
-	var keep []container.Canary
-	var targets []canaryTarget
 	missing := make([]string, 0, len(opts.Paths))
-	for _, p := range opts.Paths {
-		missing = append(missing, filepath.Join(homeDir, p))
+	for _, rel := range opts.Paths {
+		missing = append(missing, filepath.Join(homeDir, rel))
 	}
-	for _, c := range recorded {
+	for _, c := range p.recorded {
 		i := slices.Index(missing, c.Path)
 		if i >= 0 {
 			missing = slices.Delete(missing, i, i+1)
 		}
 		if running {
-			keep = append(keep, c)
+			p.keep = append(p.keep, c)
 			continue
 		}
 		t := canaryTarget{path: c.Path, recorded: c.SHA256}
 		if i >= 0 {
 			t.content = canaryContent(c.Path)
 		}
-		targets = append(targets, t)
+		p.targets = append(p.targets, t)
 	}
-	for _, p := range missing {
-		targets = append(targets, canaryTarget{path: p, content: canaryContent(p)})
+	for _, path := range missing {
+		p.targets = append(p.targets, canaryTarget{path: path, content: canaryContent(path)})
 	}
-	if len(targets) == 0 {
+	if len(p.targets) == 0 {
+		return nil, nil
+	}
+	return p, nil
+}
+
+// ops returns the guest work as at most one op of a batch that runs as root.
+// It drops to the session user: that user controls the home, so a root write
+// could be redirected through a symlink swapped in after the check. The user
+// can write to its own processes' output, so only status lines are passed on
+// and none can pass for another op's. A failure does not fail the batch.
+func (p *CanaryPlan) ops() []guestOp {
+	if p == nil {
 		return nil
 	}
+	owner := homeFileOwner(p.homeDir)
+	script := renderGuestScript(canaryOps(p.targets, p.homeDir))
+	return []guestOp{guestCmd(fmt.Sprintf(
+		"printf '%%s' '%s' | base64 -d | setpriv --reuid=%d --regid=%d --clear-groups bash -s | grep '^%s ' || true",
+		base64.StdEncoding.EncodeToString([]byte(script)), owner, owner, canaryMarker))}
+}
 
-	// As the session user, not root: that user controls the home, so a root
-	// write could be redirected through a symlink swapped in after the check.
-	owner := homeFileOwner(homeDir)
-	out, execErr := runGuestOpsOutput(mgr, canaryOps(targets, homeDir), container.ExecCommandOptions{User: &owner})
-	if execErr != nil {
-		execErr = fmt.Errorf("plant canary files: %w", execErr)
+// finish reads the batch's output, logs each planted and skipped path, and
+// records the decoys on the container (container.CanariesConfigKey).
+func (p *CanaryPlan) finish(ctx context.Context, out string, log func(string)) error {
+	if p == nil {
+		return nil
 	}
+	keep := slices.Clone(p.keep)
+	var unanswered []string
 	statuses := parseCanaryStatuses(out)
-	for i, t := range targets {
+	for i, t := range p.targets {
 		status, answered := statuses[i]
 		switch {
 		case !answered:
+			unanswered = append(unanswered, t.path)
 			if t.recorded != "" {
 				keep = append(keep, container.Canary{Path: t.path, SHA256: t.recorded})
 			}
@@ -137,13 +170,17 @@ func PlantCanaries(ctx context.Context, mgr container.ContainerManager, containe
 			log(fmt.Sprintf("Skipped canary file %s: %s", t.path, reason))
 		}
 	}
-	if slices.Equal(keep, recorded) {
-		return execErr
+	var err error
+	if len(unanswered) > 0 {
+		err = fmt.Errorf("the planting of canary files did not finish, unknown: %s", strings.Join(unanswered, ", "))
 	}
-	if err := container.RecordCanaries(ctx, containerName, keep); err != nil {
-		return errors.Join(execErr, fmt.Errorf("record the planted canary files: %w", err))
+	if slices.Equal(keep, p.recorded) {
+		return err
 	}
-	return execErr
+	if recErr := container.RecordCanaries(ctx, p.containerName, keep); recErr != nil {
+		return errors.Join(err, fmt.Errorf("record the planted canary files: %w", recErr))
+	}
+	return err
 }
 
 // canaryPrelude defines the guest script's helpers. blocked sets why and
