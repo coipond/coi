@@ -236,10 +236,11 @@ func TestSetupSecurityMounts_PinCollisionKeepsNestedGit(t *testing.T) {
 // incusLikeManager refuses, like Incus, a device whose name or path is taken.
 type incusLikeManager struct {
 	container.ContainerManager
-	paths map[string]string // device name -> path
+	paths    map[string]string // device name -> path
+	readonly map[string]bool   // device name -> readonly, recorded when non-nil
 }
 
-func (m *incusLikeManager) MountDisk(name, _, path string, _, _ bool) error {
+func (m *incusLikeManager) MountDisk(name, _, path string, _, readonly bool) error {
 	if _, ok := m.paths[name]; ok {
 		return errors.New("The device already exists")
 	}
@@ -249,6 +250,9 @@ func (m *incusLikeManager) MountDisk(name, _, path string, _, _ bool) error {
 		}
 	}
 	m.paths[name] = path
+	if m.readonly != nil {
+		m.readonly[name] = readonly
+	}
 	return nil
 }
 
