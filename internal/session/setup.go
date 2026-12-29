@@ -76,14 +76,19 @@ type ContextOptions struct {
 // related settings live in sub-structs (Git, Security, Network, Context); the
 // remaining fields are session/container basics that don't cluster.
 type SetupOptions struct {
-	WorkspacePath         string
-	SessionName           string // [container] session_name: keys the session identity instead of the workspace path when set
-	Image                 string
-	StoragePool           string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
-	Persistent            bool     // Keep container between sessions (don't delete on cleanup)
-	DeleteProtection      bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
-	FreshToolMemory       bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
-	Skills                []string // [tool] skills: host skill folders copied into the tool's skills dir
+	WorkspacePath    string
+	SessionName      string // [container] session_name: keys the session identity instead of the workspace path when set
+	Image            string
+	StoragePool      string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
+	Persistent       bool     // Keep container between sessions (don't delete on cleanup)
+	DeleteProtection bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
+	FreshToolMemory  bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	Skills           []string // [tool] skills: host skill folders copied into the tool's skills dir
+	// SessionID identifies this launch (a new id, or the resumed one). The
+	// session-mark phase records a new session's id in a container the launch
+	// creates, so a later fresh resume can tell whose memory the container
+	// holds; empty skips the mark.
+	SessionID             string
 	ResumeFromID          string
 	Slot                  int
 	MountConfig           *MountConfig              // Multi-mount support
@@ -1171,6 +1176,7 @@ func (st *setupState) phases() []Phase {
 		phase("start-timeout-monitor", st.phaseStartTimeoutMonitor),
 		phase("setup-network", st.phaseSetupNetwork),
 		phase("resume-restore", st.phaseResumeRestore),
+		phase("session-mark", st.phaseSessionMark),
 		phase("mounts-context-path", st.phaseMountsAndContextPath),
 		phase("setup-cli-config", st.phaseSetupCLIConfig),
 		phase("install-skills", st.phaseInstallSkills),
