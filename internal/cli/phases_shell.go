@@ -574,7 +574,7 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("slot %d is occupied and failed to find next available slot: %w", slotNum, err)
 	}
 	fmt.Fprintf(os.Stderr, "Slot %d is occupied, using slot %d instead\n", slotNum, next)
-	warnNamedSessionFork(workspace, a.sessionName(), next, a.cfg.Container.Persistent)
+	warnNamedSessionFork(workspace, a.sessionName(), next, a.cfg.Container)
 	return next, nil
 }
 
@@ -603,7 +603,7 @@ func (a *App) autoAllocateSlot(workspace, reuseFormat string) (int, error) {
 		return slotNum, nil
 	}
 	fmt.Fprintf(os.Stderr, "Auto-allocated slot %d\n", slotNum)
-	warnNamedSessionFork(workspace, a.sessionName(), slotNum, a.cfg.Container.Persistent)
+	warnNamedSessionFork(workspace, a.sessionName(), slotNum, a.cfg.Container)
 	return slotNum, nil
 }
 

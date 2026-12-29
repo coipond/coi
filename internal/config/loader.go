@@ -318,8 +318,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	}
 
 	// Refuse keys coi does not know, like a profile's schema validation does,
-	// so a typo or a renamed key fails loudly instead of being ignored.
-	if err := rejectUnknownConfigKeys(md); err != nil {
+	// so a typo or a renamed key fails loudly instead of being ignored. The
+	// mount decoder collected the unknown keys of [mounts], which Undecoded
+	// cannot see.
+	if err := rejectUnknownConfigKeys(md, fileCfg.Mounts.rejectedKeys); err != nil {
 		return err
 	}
 

@@ -765,7 +765,7 @@ var containerInfoCmd = &cobra.Command{
 		var err error
 
 		if format == "json" {
-			output, err = container.IncusOutput("info", name, "--format=json")
+			output, err = container.ContainerFullJSON(name)
 		} else {
 			output, err = container.IncusOutput("info", name)
 		}
