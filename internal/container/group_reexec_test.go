@@ -500,100 +500,65 @@ func TestReexecUnderIncusGroup_SudoStartFailureRemovesFile(t *testing.T) {
 	assertNoReexecEnvFile(t, tmp)
 }
 
-// The nohup case: a process started with SIGHUP ignored must hand the child
-// SIGHUP ignored too — nohup's protection survives the re-exec. Go reads
-// the inherited disposition at process start, so the waiter runs in a
-// fresh helper process. A shell sets the ignore for it: signal.Reset does
-// not undo signal.Ignore, so ignoring SIGHUP in the test process would
-// leak into every later test.
+// A signal the caller started with ignored reaches the child only when the
+// waiter leaves it alone: SIGHUP ignored is nohup's protection and must
+// survive the re-exec; SIGINT ignored is what a non-interactive shell hands
+// a backgrounded command, and the waiter takes that one over so a script's
+// kill -INT is answered — the child then starts with SIGINT at its default.
+// Go reads the inherited disposition at process start, so each case runs
+// the waiter in a fresh helper process. A shell trap sets the ignore for
+// it: signal.Reset does not undo signal.Ignore, so ignoring a signal in the
+// test process would leak into every later test.
 func TestReexecExec_InheritedIgnoredSignal(t *testing.T) {
-	report := filepath.Join(t.TempDir(), "sigign")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		sig  string // signal name, for the shell trap and the subtest
+		bit  uint64 // the signal's bit in the SigIgn mask
+		want bool   // whether the child must still ignore it
+		why  string // what a violation breaks
+	}{
+		{"HUP", 1, true, "the waiter must leave signals the caller ignores alone (nohup)"},
+		{"INT", 2, false, "the waiter must catch SIGINT even when the caller ignores it"},
 	}
-	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" "$@"`,
-		exe, "-test.run=^TestReexecIgnoredSignalHelperProcess$", "-test.v")
-	cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("helper failed: %v\n%s", err, out)
-	}
-	data, err := os.ReadFile(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) != 2 {
-		t.Fatalf("no SigIgn line: %q", data)
-	}
-	mask, err := strconv.ParseUint(fields[1], 16, 64)
-	if err != nil {
-		t.Fatalf("bad SigIgn: %q", data)
-	}
-	// SIGHUP is bit 0.
-	if mask&1 == 0 {
-		t.Errorf("the child lost the inherited ignored SIGHUP (SigIgn=%s): the waiter must leave signals the caller ignores alone (nohup)", fields[1])
+	for _, tc := range cases {
+		t.Run("SIG"+tc.sig, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "sigign")
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("/bin/sh", "-c", `trap "" `+tc.sig+`; exec "$0" "$@"`,
+				exe, "-test.run=^TestReexecIgnoredSignalHelperProcess$", "-test.v")
+			cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("helper failed: %v\n%s", err, out)
+			}
+			data, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := strings.Fields(string(data))
+			if len(fields) != 2 {
+				t.Fatalf("no SigIgn line: %q", data)
+			}
+			mask, err := strconv.ParseUint(fields[1], 16, 64)
+			if err != nil {
+				t.Fatalf("bad SigIgn: %q", fields[1])
+			}
+			if got := mask&tc.bit != 0; got != tc.want {
+				t.Errorf("child ignores SIG%s: got %v, want %v (SigIgn=%s): %s",
+					tc.sig, got, tc.want, fields[1], tc.why)
+			}
+		})
 	}
 }
 
 // TestReexecIgnoredSignalHelperProcess is the waiter half of
-// TestReexecExec_InheritedIgnoredSignal: it starts with SIGHUP ignored and
-// reports the fake sudo child's inherited dispositions.
+// TestReexecExec_InheritedIgnoredSignal: it starts with the signal the
+// parent's shell trap ignored and reports the fake sudo child's inherited
+// dispositions.
 func TestReexecIgnoredSignalHelperProcess(t *testing.T) {
 	if os.Getenv(reexecHelperMarker) == "" {
 		t.Skip("re-exec helper — runs only when started by TestReexecExec_InheritedIgnoredSignal")
-	}
-	report := os.Getenv("COI_T_REPORT")
-	if report == "" {
-		t.Fatal("COI_T_REPORT must be set")
-	}
-	fakeSudo := fakeSudoScript(t, "grep SigIgn /proc/self/status > "+report)
-	if err := reexecExec(fakeSudo, []string{fakeSudo}, []string{"PATH=/usr/bin:/bin"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The script case: a non-interactive shell backgrounds a command with
-// SIGINT ignored, and a script that stops coi with kill -INT must still be
-// answered. The waiter takes that SIGINT over, so the child starts with
-// SIGINT at its default and the forwarded signal reaches it. Unlike
-// SIGHUP, where the ignore is nohup's protection and must survive.
-func TestReexecExec_InheritedIgnoredSigint(t *testing.T) {
-	report := filepath.Join(t.TempDir(), "sigign")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$0" "$@"`,
-		exe, "-test.run=^TestReexecIgnoredSigintHelperProcess$", "-test.v")
-	cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("helper failed: %v\n%s", err, out)
-	}
-	data, err := os.ReadFile(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) != 2 {
-		t.Fatalf("no SigIgn line: %q", data)
-	}
-	mask, err := strconv.ParseUint(fields[1], 16, 64)
-	if err != nil {
-		t.Fatalf("bad SigIgn: %q", fields[1])
-	}
-	// SIGINT is bit 1.
-	if mask&2 != 0 {
-		t.Errorf("the child inherited the ignored SIGINT (SigIgn=%s): the waiter must catch SIGINT even when the caller ignores it", fields[1])
-	}
-}
-
-// TestReexecIgnoredSigintHelperProcess is the waiter half of
-// TestReexecExec_InheritedIgnoredSigint: it starts with SIGINT ignored and
-// reports the fake sudo child's inherited dispositions.
-func TestReexecIgnoredSigintHelperProcess(t *testing.T) {
-	if os.Getenv(reexecHelperMarker) == "" {
-		t.Skip("re-exec helper — runs only when started by TestReexecExec_InheritedIgnoredSigint")
 	}
 	report := os.Getenv("COI_T_REPORT")
 	if report == "" {
