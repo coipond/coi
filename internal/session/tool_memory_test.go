@@ -992,7 +992,9 @@ func TestSaveSessionData_StampPrecedesThePull(t *testing.T) {
 // of replacing it with the partial copy.
 func TestSaveSessionData_StoppedSaveKeepsMatchTime(t *testing.T) {
 	sessions := t.TempDir()
-	writeSavedMemorySave(t, sessions, "2025-06-15T15:06:40Z")
+	// saved_at past the match time, as after a resume that kept: equal times
+	// would hide a save that takes saved_at instead of the match time.
+	writeSavedMemorySave(t, sessions, "2025-06-15T16:06:40Z")
 	if err := rewriteMemoryMatched(sessions, "s1", "2025-06-15T15:06:40Z"); err != nil {
 		t.Fatal(err)
 	}
@@ -1009,7 +1011,7 @@ func TestSaveSessionData_StoppedSaveKeepsMatchTime(t *testing.T) {
 	if md.MemoryMatchedAt != "2025-06-15T15:06:40Z" {
 		t.Errorf("a stopped save must not move the match time: %+v", md)
 	}
-	if md.SavedAt == "2025-06-15T15:06:40Z" {
+	if md.SavedAt == "2025-06-15T16:06:40Z" {
 		t.Error("sanity: saved_at should have moved")
 	}
 }
