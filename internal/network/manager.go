@@ -47,7 +47,7 @@ that restricted/allowlist modes cannot be enforced without it — use open mode.
 const errMetadataNotEnforced = `cannot block the cloud metadata endpoint (169.254.0.0/16) in open mode: %s
 
 block_metadata_endpoint = true (the default) needs nftables (nft) with
-passwordless sudo, also in open mode, so coi does not start the container.
+passwordless sudo, also in open mode, so coi refuses to continue without it.
 
 To fix this:
   1. Install nftables: sudo apt install nftables
