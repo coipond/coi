@@ -170,17 +170,19 @@ func (s *Settings) NeedsAWSHome(cfg ConfigEnv) bool {
 	if has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY") {
 		return false
 	}
-	// The gateway flag is read by value where a value is known, the settings
-	// env last applied as Claude Code applies it; only an env_commands name,
-	// whose value no one has seen, counts as on by itself.
+	// The gateway flag is read by value where a value is known, in the order
+	// the container ends up applying it: the settings env last, as Claude
+	// Code applies it there, then env_commands over the config values, as
+	// applyConfigEnv layers them. An env_commands name wins even though its
+	// value is unknown: it counts as on.
 	if flag, ok := s.env["CLAUDE_CODE_SKIP_BEDROCK_AUTH"]; ok {
-		return !envFlagOn(flag)
-	}
-	if flag, ok := cfg.Values["CLAUDE_CODE_SKIP_BEDROCK_AUTH"]; ok {
 		return !envFlagOn(flag)
 	}
 	if slices.Contains(cfg.Names, "CLAUDE_CODE_SKIP_BEDROCK_AUTH") {
 		return false
+	}
+	if flag, ok := cfg.Values["CLAUDE_CODE_SKIP_BEDROCK_AUTH"]; ok {
+		return !envFlagOn(flag)
 	}
 	return true
 }
@@ -316,8 +318,10 @@ func ValidateColimaBedrockSetup(settings *Settings, cfg ConfigEnv) *ValidationRe
 		}
 	}
 
-	// Check 5: Validate AWS credentials work
-	if !testAWSCredentials(cfg.Values, settings.env) {
+	// Check 5: Validate AWS credentials work. Only the profile travels to
+	// the call; a profile minted by an env_commands is unknown here, so the
+	// call cannot judge the sign-in and is skipped rather than refusing it.
+	if profile, test := settings.stsProfile(cfg); test && !testAWSCredentials(profile) {
 		result.Issues = append(result.Issues, ValidationIssue{
 			Severity: "error",
 			Message:  "AWS credentials not working",
@@ -334,18 +338,31 @@ func isAWSCLIInstalled() bool {
 	return err == nil
 }
 
-// testAWSCredentials tests if AWS credentials are valid. The call runs the
-// way the container will see them: the process environment, then coi's own
-// config values, then the settings env on top — the order Claude Code
-// applies them in, so a profile named in either layer is the profile tested.
-func testAWSCredentials(configEnv, settingsEnv map[string]string) bool {
+// stsProfile resolves the profile the sts check can test in the VM. The
+// settings env wins, as Claude Code applies it last; an env_commands name
+// wins over the config values, as applyConfigEnv layers them, but its value
+// is minted only at start, so no profile is known and test is false; else a
+// profile in the config values, else the default profile.
+func (s *Settings) stsProfile(cfg ConfigEnv) (profile string, test bool) {
+	if p, ok := s.env["AWS_PROFILE"]; ok {
+		return p, true
+	}
+	if slices.Contains(cfg.Names, "AWS_PROFILE") {
+		return "", false
+	}
+	return cfg.Values["AWS_PROFILE"], true
+}
+
+// testAWSCredentials tests if AWS credentials are valid, for the profile the
+// sign-in names (empty: the default profile). The call runs in the VM with
+// the process environment plus that profile: the other config values belong
+// to the container and may name paths that do not exist here, such as
+// AWS_SHARED_CREDENTIALS_FILE, so they must not reach the call.
+func testAWSCredentials(profile string) bool {
 	cmd := exec.Command("aws", "sts", "get-caller-identity")
 	cmd.Env = os.Environ()
-	for k, v := range configEnv {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	for k, v := range settingsEnv {
-		cmd.Env = append(cmd.Env, k+"="+v)
+	if profile != "" {
+		cmd.Env = append(cmd.Env, "AWS_PROFILE="+profile)
 	}
 	err := cmd.Run()
 	return err == nil

@@ -203,6 +203,7 @@ func TestSettingsNeedsAWSHome(t *testing.T) {
 		{"gateway sign-in off in config", map[string]string{}, map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "0"}, nil, false, true},
 		{"settings env wins over config value", map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "0"}, map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1"}, nil, false, true},
 		{"gateway sign-in from env_commands name", map[string]string{}, nil, []string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH"}, false, false},
+		{"env_commands wins over config value", map[string]string{}, map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "0"}, []string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH"}, false, false},
 		{"credential export command", map[string]string{}, nil, nil, true, false},
 	}
 
@@ -347,6 +348,60 @@ func TestValidateColimaBedrockSetup_STSUsesEveryEnvLayer(t *testing.T) {
 	result = ValidateColimaBedrockSetup(&Settings{}, ConfigEnv{})
 	if !result.HasErrors() {
 		t.Error("want the unsigned default profile refused")
+	}
+}
+
+// The sts call runs in the VM, so only AWS_PROFILE may travel to it: the
+// other config values belong to the container and may name paths that do not
+// exist here — AWS_SHARED_CREDENTIALS_FILE pointing at a container path must
+// not break a sign-in that works in the VM.
+func TestValidateColimaBedrockSetup_STSOnlyTakesProfile(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	// The stub fails exactly when handed a credentials file that is not
+	// there: proof the container-only variable did not reach the call.
+	dir := t.TempDir()
+	script := filepath.Join(dir, "aws")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ -n \"$AWS_SHARED_CREDENTIALS_FILE\" ] && [ ! -f \"$AWS_SHARED_CREDENTIALS_FILE\" ]; then exit 1; fi\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	missing := filepath.Join(t.TempDir(), "container-only", "credentials")
+	result := ValidateColimaBedrockSetup(
+		&Settings{env: map[string]string{"AWS_SHARED_CREDENTIALS_FILE": missing}},
+		ConfigEnv{Values: map[string]string{"AWS_SHARED_CREDENTIALS_FILE": missing, "AWS_REGION": "eu-central-1"}},
+	)
+	if result.HasErrors() {
+		t.Errorf("container-only paths must not reach the VM sts call, got: %s", result.FormatError())
+	}
+}
+
+// A profile minted by an env_commands is unknown to the check: the sts
+// result must not refuse the start, even when the default profile is
+// unsigned. The settings env naming a profile still gets tested.
+func TestValidateColimaBedrockSetup_STSUnknownProfileSkipped(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("AWS_PROFILE", "")
+	fakeAWSCli(t, 1)
+
+	result := ValidateColimaBedrockSetup(&Settings{}, ConfigEnv{Names: []string{"AWS_PROFILE"}})
+	if result.HasErrors() {
+		t.Errorf("an env_commands profile is unknown, the sts result must not refuse: %s", result.FormatError())
+	}
+
+	// The same name in the config values is known: still tested, still refused.
+	result = ValidateColimaBedrockSetup(&Settings{}, ConfigEnv{Values: map[string]string{"AWS_PROFILE": "work"}})
+	if !result.HasErrors() {
+		t.Error("a config-value profile must still be tested and refused when broken")
 	}
 }
 
