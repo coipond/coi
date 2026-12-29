@@ -63,7 +63,7 @@ func (o *OmpTool) PreLaunch() [][]string {
 
 // DiscoverSessionID returns "" because omp resumes its last session itself
 // via --continue.
-func (o *OmpTool) DiscoverSessionID(stateDir string) string { return "" }
+func (o *OmpTool) DiscoverSessionID(stateDir, _ string) string { return "" }
 
 // GetSandboxSettings returns an empty map; omp needs no settings injection.
 // Context injection is handled via PreLaunch (symlinks APPEND_SYSTEM.md).

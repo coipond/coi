@@ -121,7 +121,7 @@ func TestBuildCLICommand_Codex_NewSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", c)
+	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", "/workspace", c)
 	if cmd != "codex --dangerously-bypass-approvals-and-sandbox" {
 		t.Errorf("buildCLICommand(new session) = %q", cmd)
 	}
@@ -134,7 +134,7 @@ func TestBuildCLICommand_Codex_ResumeWithoutSavedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := buildCLICommand("", true, false, t.TempDir(), "prev-session", c)
+	cmd := buildCLICommand("", true, false, t.TempDir(), "prev-session", "/workspace", c)
 	if cmd != "codex resume --last --dangerously-bypass-approvals-and-sandbox" {
 		t.Errorf("buildCLICommand(resume, no saved state) = %q", cmd)
 	}
@@ -158,7 +158,7 @@ func TestBuildCLICommand_Codex_ResumeDiscoversRolloutUUID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := buildCLICommand("", true, false, sessionsDir, "prev-session", c)
+	cmd := buildCLICommand("", true, false, sessionsDir, "prev-session", "/workspace", c)
 	want := "codex resume " + uuid + " --dangerously-bypass-approvals-and-sandbox"
 	if cmd != want {
 		t.Errorf("buildCLICommand(resume with saved state) = %q, want %q", cmd, want)
@@ -172,7 +172,7 @@ func TestBuildCLICommand_Codex_DummyMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", c)
+	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", "/workspace", c)
 	if cmd != "dummy --dangerously-bypass-approvals-and-sandbox" {
 		t.Errorf("buildCLICommand(dummy) = %q", cmd)
 	}

@@ -10,7 +10,7 @@ import (
 // command when starting a new session (no resume flags).
 func TestBuildCLICommand_Opencode_NewSession(t *testing.T) {
 	oc := tool.NewOpencode()
-	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", oc)
+	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", "/workspace", oc)
 	if cmd != "opencode --auto" {
 		t.Errorf("buildCLICommand(new session) = %q, want %q", cmd, "opencode --auto")
 	}
@@ -20,7 +20,7 @@ func TestBuildCLICommand_Opencode_NewSession(t *testing.T) {
 // when resuming without a specific session ID.
 func TestBuildCLICommand_Opencode_Resume(t *testing.T) {
 	oc := tool.NewOpencode()
-	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", oc)
+	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", "/workspace", oc)
 	if cmd != "opencode --auto --continue" {
 		t.Errorf("buildCLICommand(resume) = %q, want %q", cmd, "opencode --auto --continue")
 	}
@@ -30,7 +30,7 @@ func TestBuildCLICommand_Opencode_Resume(t *testing.T) {
 // when restoring from saved state (ephemeral container recreation).
 func TestBuildCLICommand_Opencode_RestoreOnly(t *testing.T) {
 	oc := tool.NewOpencode()
-	cmd := buildCLICommand("", false, true, "/tmp/sessions", "prev-session", oc)
+	cmd := buildCLICommand("", false, true, "/tmp/sessions", "prev-session", "/workspace", oc)
 	if cmd != "opencode --auto --continue" {
 		t.Errorf("buildCLICommand(restoreOnly) = %q, want %q", cmd, "opencode --auto --continue")
 	}
@@ -42,7 +42,7 @@ func TestBuildCLICommand_Opencode_DummyMode(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "1")
 
 	oc := tool.NewOpencode()
-	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", oc)
+	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", "/workspace", oc)
 	if cmd != "dummy --auto" {
 		t.Errorf("buildCLICommand(dummy) = %q, want %q", cmd, "dummy --auto")
 	}
@@ -54,7 +54,7 @@ func TestBuildCLICommand_Opencode_DummyModeResume(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "1")
 
 	oc := tool.NewOpencode()
-	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", oc)
+	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", "/workspace", oc)
 	if cmd != "dummy --auto --continue" {
 		t.Errorf("buildCLICommand(dummy resume) = %q, want %q", cmd, "dummy --auto --continue")
 	}
