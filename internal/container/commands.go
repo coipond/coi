@@ -1773,6 +1773,22 @@ func ContainerFullJSON(containerName string) (string, error) {
 	return incusQuery(query)
 }
 
+// ImageJSON returns the `/1.0/images/<fingerprint>` JSON of one image (ref: a
+// fingerprint or an alias): its fingerprint, size, architecture, aliases and
+// properties. The endpoint takes a fingerprint only, so an alias is resolved
+// first, the way `incus image info` does; a name with no alias queries as
+// given, so a fingerprint keeps working and an unknown name keeps the
+// endpoint's own not-found error.
+func ImageJSON(ref string) (string, error) {
+	if fp, err := ImageFingerprint(ref); err == nil && fp != "" {
+		ref = fp
+	}
+	// `incus query` rejects --project, so the project goes in the URL.
+	query := fmt.Sprintf("/1.0/images/%s?project=%s",
+		url.PathEscape(ref), url.QueryEscape(IncusProject))
+	return incusQuery(query)
+}
+
 // buildIncusCommand builds the incus argv (project flag first, then args). The
 // result is passed straight to exec.Command — no shell parses it, so arguments
 // need no quoting or escaping regardless of the characters they contain.
