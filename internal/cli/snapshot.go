@@ -393,8 +393,8 @@ func listAllSnapshots() error {
 	if len(failed) > 0 {
 		return &ExitCodeError{
 			Code: ExitIncusUnavailable,
-			Message: fmt.Sprintf("failed to list snapshots for %d container(s): %s",
-				len(failed), strings.Join(failed, ", ")),
+			Message: fmt.Sprintf("failed to list snapshots for %d of %d container(s): %s",
+				len(failed), len(containers), strings.Join(failed, ", ")),
 		}
 	}
 	return nil
@@ -553,8 +553,8 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 		if len(failed) > 0 {
 			return &ExitCodeError{
 				Code: ExitIncusUnavailable,
-				Message: fmt.Sprintf("failed to delete %d snapshot(s) for container '%s': %s",
-					len(failed), containerName, strings.Join(failed, ", ")),
+				Message: fmt.Sprintf("failed to delete %d of %d snapshot(s) for container '%s': %s",
+					len(failed), len(snapshots), containerName, strings.Join(failed, ", ")),
 			}
 		}
 		return nil

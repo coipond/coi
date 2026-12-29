@@ -205,6 +205,9 @@ func TestSnapshotListAll_FailedContainerExits3(t *testing.T) {
 	if got := ExitCodeFor(err); got != ExitIncusUnavailable {
 		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
 	}
+	if err == nil || err.Error() != "failed to list snapshots for 1 of 2 container(s): coi-a1" {
+		t.Errorf("err = %v, want the failed-of-total summary", err)
+	}
 	if !strings.Contains(stderr, "Container coi-a1: (error listing snapshots)") {
 		t.Errorf("stderr = %q, want the failed container named", stderr)
 	}
@@ -303,6 +306,9 @@ func TestSnapshotDeleteAll_FailedSnapshotExits3(t *testing.T) {
 	})
 	if got := ExitCodeFor(err); got != ExitIncusUnavailable {
 		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
+	}
+	if err == nil || err.Error() != "failed to delete 1 of 2 snapshot(s) for container 'coi-abc12345-1': snap1" {
+		t.Errorf("err = %v, want the failed-of-total summary", err)
 	}
 	if !strings.Contains(stderr, "Deleted snapshot 'snap2'") {
 		t.Errorf("stderr = %q, want the later snapshot still deleted", stderr)
