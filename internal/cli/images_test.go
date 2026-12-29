@@ -47,6 +47,21 @@ func TestImagePublish_ExitCodes(t *testing.T) {
 	}
 }
 
+// A publish whose container could not be deleted is not reported as a failed
+// publish: the image exists.
+func TestImagePublish_DeleteFails(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	fakeIncusCases(t, "pub-c", "", "", `  *"publish "*) echo "fingerprint: abc123" ;;
+`+incusFailCase("delete pub-c", "Instance has delete protection enabled"))
+	err := executeArgs(t, "image", "publish", "pub-c", "pub-alias")
+	if got := ExitCodeFor(err); got != 1 {
+		t.Fatalf("exit code = %d (err %v), want 1", got, err)
+	}
+	if !strings.HasPrefix(err.Error(), "image pub-alias was published (fingerprint abc123), but container pub-c was not deleted") {
+		t.Errorf("err = %q, want it to start with the published image", err)
+	}
+}
+
 func TestImageDelete_ExitCodes(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -34,6 +34,12 @@ func SetPersistent(ctx context.Context, containerName string, on bool) error {
 	return err
 }
 
+// setPersistentMark writes the persistence key as given; "" unsets it. The
+// error carries Incus's message and matches its sentinel.
+func setPersistentMark(ctx context.Context, containerName, value string) error {
+	return IncusExecQuietContext(ctx, "config", "set", containerName, persistentConfigKey+"="+value)
+}
+
 // MarkPersistent marks the container kept with one unconditional write and
 // no read first: for callers whose listing already showed the key absent,
 // a read would be one more Incus process per container and could never

@@ -7,7 +7,12 @@ set -euo pipefail
 
 # Configuration
 STATE_DIR="${HOME}/.claude"
-PROJECTS_DIR="${STATE_DIR}/projects/-workspace"
+# Claude Code names each workspace's project directory after the workspace
+# path with every non-alphanumeric byte replaced by "-" (the real encoding
+# also hashes names over 200 characters; e2e paths stay under that). The
+# stub runs with the container's workspace as its cwd, so a workspace
+# mounted at its host path saves under that path's project directory.
+PROJECTS_DIR="${STATE_DIR}/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
 
 # Parse arguments
 RESUME_MODE=false

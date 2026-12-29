@@ -166,7 +166,7 @@ func TestCodexTool_DiscoverSessionID_NewestWins(t *testing.T) {
 	writeRollout(t, dir, "2026/08/11", "rollout-2026-08-11T10-00-00-11111111-1111-4111-8111-111111111111.jsonl", base)
 	writeRollout(t, dir, "2026/08/12", "rollout-2026-08-12T09-30-00-22222222-2222-4222-8222-222222222222.jsonl", base)
 
-	got := c.DiscoverSessionID(dir)
+	got := c.DiscoverSessionID(dir, "")
 	if got != "22222222-2222-4222-8222-222222222222" {
 		t.Errorf("DiscoverSessionID() = %q, want newest (later-dated path) session UUID", got)
 	}
@@ -182,7 +182,7 @@ func TestCodexTool_DiscoverSessionID_SkipsMalformedNames(t *testing.T) {
 	writeRollout(t, dir, "2026/08/12", "rollout-2026-08-12T10-00-00.jsonl", base.Add(time.Minute))
 	writeRollout(t, dir, "2026/08/12", "history.jsonl", base.Add(time.Minute))
 
-	got := c.DiscoverSessionID(dir)
+	got := c.DiscoverSessionID(dir, "")
 	if got != "33333333-3333-4333-8333-333333333333" {
 		t.Errorf("DiscoverSessionID() = %q, want the only well-formed session UUID", got)
 	}
@@ -190,7 +190,7 @@ func TestCodexTool_DiscoverSessionID_SkipsMalformedNames(t *testing.T) {
 
 func TestCodexTool_DiscoverSessionID_MissingDir(t *testing.T) {
 	c := NewCodex()
-	if got := c.DiscoverSessionID(filepath.Join(t.TempDir(), "does-not-exist")); got != "" {
+	if got := c.DiscoverSessionID(filepath.Join(t.TempDir(), "does-not-exist"), ""); got != "" {
 		t.Errorf("DiscoverSessionID(missing dir) = %q, want \"\"", got)
 	}
 }
@@ -208,7 +208,7 @@ func TestCodexTool_DiscoverSessionID_IgnoresMtime(t *testing.T) {
 	writeRollout(t, dir, "2026/08/11", "rollout-2026-08-11T10-00-00-55555555-5555-4555-8555-555555555555.jsonl", base.Add(time.Minute))
 	writeRollout(t, dir, "2026/08/12", "rollout-2026-08-12T10-00-00-66666666-6666-4666-8666-666666666666.jsonl", base)
 
-	if got := c.DiscoverSessionID(dir); got != "66666666-6666-4666-8666-666666666666" {
+	if got := c.DiscoverSessionID(dir, ""); got != "66666666-6666-4666-8666-666666666666" {
 		t.Errorf("DiscoverSessionID = %q, want the later-dated session regardless of mtimes", got)
 	}
 }
@@ -321,11 +321,11 @@ func TestDefaultBuildAgents_ExcludesCodex(t *testing.T) {
 func TestCodexTool_HasConversation(t *testing.T) {
 	c := NewCodex().(ConversationChecker)
 	dir := t.TempDir()
-	if c.HasConversation(dir) {
+	if c.HasConversation(dir, "") {
 		t.Error("HasConversation(empty) = true, want false")
 	}
 	writeRollout(t, dir, "2026/12/10", "rollout-2026-12-10T10-00-00-55555555-5555-4555-8555-555555555555.jsonl", time.Now())
-	if !c.HasConversation(dir) {
+	if !c.HasConversation(dir, "") {
 		t.Error("HasConversation() = false with a saved rollout, want true")
 	}
 }

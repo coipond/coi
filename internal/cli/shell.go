@@ -273,8 +273,10 @@ func gitIdentityFrom(env []string, extra ...string) session.GitIdentity {
 }
 
 // buildCLICommand builds the CLI command string to execute in the container.
-// It handles --no-tool (bash instead of the tool), session ID discovery, tool command building, and dummy mode override.
-func buildCLICommand(sessionID string, useResumeFlag, restoreOnly bool, sessionsDir, resumeID string, t tool.Tool) string {
+// It handles --no-tool (bash instead of the tool), session ID discovery, tool
+// command building, and dummy mode override. workspacePath is the workspace
+// path inside the container, where the tool stored its conversations.
+func buildCLICommand(sessionID string, useResumeFlag, restoreOnly bool, sessionsDir, resumeID, workspacePath string, t tool.Tool) string {
 	if noTool {
 		return "bash"
 	}
@@ -284,15 +286,15 @@ func buildCLICommand(sessionID string, useResumeFlag, restoreOnly bool, sessions
 	if useResumeFlag || restoreOnly {
 		// Try to discover the tool's internal session ID from saved state
 		// The exact discovery mechanism is tool-specific (e.g. some tools read
-		// config files, others use environment variables) and may return ""
-		// if no previous session can be found (start fresh).
+		// config files, others the project directory of workspacePath) and
+		// may return "" if no previous session can be found (start fresh).
 		var sessionStatePath string
 		if configDir := t.ConfigDirName(); configDir != "" {
 			sessionStatePath = filepath.Join(sessionsDir, resumeID, configDir)
 		} else {
 			sessionStatePath = filepath.Join(sessionsDir, resumeID)
 		}
-		cliSessionID = t.DiscoverSessionID(sessionStatePath)
+		cliSessionID = t.DiscoverSessionID(sessionStatePath, workspacePath)
 	}
 
 	// Build command using tool abstraction
@@ -560,7 +562,7 @@ func (a *App) prepareDirect(result *session.SetupResult, containerEnv map[string
 		Cwd:  workspacePath,
 		Env:  containerEnv,
 	})
-	cmdToRun := guardToolInstalled(t.Name(), buildCLICommand(sessionID, useResumeFlag, restoreOnly, sessionsDir, resumeID, t))
+	cmdToRun := guardToolInstalled(t.Name(), buildCLICommand(sessionID, useResumeFlag, restoreOnly, sessionsDir, resumeID, workspacePath, t))
 
 	// Run pre-launch commands (e.g., symlink creation) before the tool starts
 	if err := runPreLaunch(result.Manager, t, container.ExecCommandOptions{
@@ -704,7 +706,7 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 		Cwd:  l.workspacePath,
 		Env:  containerEnv,
 	})
-	cliCmd := guardToolInstalled(t.Name(), buildCLICommand(sessionID, useResumeFlag, restoreOnly, sessionsDir, resumeID, t))
+	cliCmd := guardToolInstalled(t.Name(), buildCLICommand(sessionID, useResumeFlag, restoreOnly, sessionsDir, resumeID, l.workspacePath, t))
 
 	// Run pre-launch commands (e.g., symlink creation) before the tool starts
 	if err := runPreLaunch(result.Manager, t, container.ExecCommandOptions{

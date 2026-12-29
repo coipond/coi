@@ -441,7 +441,7 @@ func (d *Definition) command(binary, sessionID string, resume bool, resumeSessio
 // DiscoverSessionID returns the base name, without extension, of the newest
 // file matching [session] files in stateDir, or "" when none matches or the
 // name is not a safe argument.
-func (d *DeclaredTool) DiscoverSessionID(stateDir string) string {
+func (d *DeclaredTool) DiscoverSessionID(stateDir, _ string) string {
 	if d.def.Session.Files == "" {
 		return ""
 	}

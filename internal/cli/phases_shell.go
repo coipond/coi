@@ -350,6 +350,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				DeleteProtection:      a.cfg.Container.IsDeleteProtectionEnabled(),
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
 				Skills:                a.cfg.Tool.Skills,
+				SessionID:             s.sessionID,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
