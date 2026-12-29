@@ -27,14 +27,26 @@ func TestConfigFile_UnknownKeysRejected(t *testing.T) {
 		"bogus = 1\n[tool]\nbogus2 = \"x\"\n":               "bogus, tool.bogus2",
 		"[network.logging]\nenabled = true\npath = \"x\"\n": "network.logging",
 		// mounts decode through a custom UnmarshalTOML, which hides its
-		// subtree from Undecoded; the mount decoder rejects typos itself.
-		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n":                          "mounts.readonlye",
-		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\n[[mounts]]\nhost = \"/h2\"\nshiftt = true\n": "mounts.shiftt",
-		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\nshiftt = true\n":           "mounts.readonlye, mounts.shiftt",
-		"[[mounts.default]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n":                  "mounts.default.readonlye",
-		"[mounts]\ndefault = [{ host = \"/h\", container = \"/c\", shiftt = true }]\n":               "mounts.default.shiftt",
-		"mounts = [{ host = \"/h\", container = \"/c\", readonlye = true }]\n":                       "mounts.readonlye",
-		"[mounts]\ndefault = []\nreadonlye = true\n":                                                 "mounts.readonlye",
+		// subtree from Undecoded; the decoder collects the typos and the
+		// loader reports them with the rest, in file order of the others.
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n":                                                                    "mounts.readonlye",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\n[[mounts]]\nhost = \"/h2\"\nshiftt = true\n":                                           "mounts.shiftt",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\nshiftt = true\n":                                                     "mounts.readonlye, mounts.shiftt",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n[[mounts]]\nhost = \"/h2\"\ncontainer = \"/c2\"\nshiftt = true\n":    "mounts.readonlye, mounts.shiftt",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n[[mounts]]\nhost = \"/h2\"\ncontainer = \"/c2\"\nreadonlye = true\n": "mounts.readonlye",
+		"[[mounts.default]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n":                                                            "mounts.default.readonlye",
+		"[mounts]\ndefault = [{ host = \"/h\", container = \"/c\", shiftt = true }]\n":                                                         "mounts.default.shiftt",
+		"mounts = [{ host = \"/h\", container = \"/c\", readonlye = true }]\n":                                                                 "mounts.readonlye",
+		"[mounts]\ndefault = []\nreadonlye = true\n":                                                                                           "mounts.readonlye",
+		"[mounts]\nreadonlye = true\n":                            "mounts.readonlye",
+		"[[mounts.defualt]]\nhost = \"/h\"\ncontainer = \"/c\"\n": "mounts.defualt",
+		// a mount typo is reported together with the unknown keys of other
+		// sections, and never hides them
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n[tool]\nnamee = \"x\"\n": "tool.namee, mounts.readonlye",
+		// a typo'd section next to mounts is still named (the skip is exact)
+		"[mountss]\nx = 1\n": "mountss",
+		// a valid inline mount array must not stop the scan for other typos
+		"mounts = [{ host = \"/h\", container = \"/c\" }]\n[tool]\nnamee = \"x\"\n": "tool.namee",
 	}
 	for body, want := range cases {
 		err := loadTestConfigFile(t, body)
@@ -51,6 +63,8 @@ func TestConfigFile_KnownKeysAccepted(t *testing.T) {
 		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonly = true\nshift = false\n",
 		"[mounts]\ndefault = [{ host = \"/h\", container = \"/c\", readonly = false, shift = true }]\n",
 		"mounts = [{ host = \"/h\", container = \"/c\" }]\n",
+		// BurntSushi matches the section name case-insensitively
+		"[Mounts]\ndefault = [{ host = \"/h\", container = \"/c\" }]\n",
 	} {
 		if err := loadTestConfigFile(t, body); err != nil {
 			t.Errorf("%q: want it to load, got %v", body, err)
@@ -92,27 +106,28 @@ func TestProfile_RemovedNetworkLoggingRejected(t *testing.T) {
 	}
 }
 
-// An unknown mount key fails a profile too, named once: the mount decoder
-// rejects it while parsing, before schema validation runs.
-func TestProfile_UnknownMountKeyRejected(t *testing.T) {
+// Unknown mount keys in a profile keep the schema validation report: every
+// problem is named with its entry path, not just the first. The mount
+// decoder leaves them to the schema instead of aborting the parse.
+func TestProfile_UnknownMountKeysRejected(t *testing.T) {
 	dir := t.TempDir()
 	profileDir := filepath.Join(dir, "profiles", "mounttypo")
 	if err := os.MkdirAll(profileDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(profileDir, "config.toml")
-	if err := os.WriteFile(path,
-		[]byte("[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n"), 0o644); err != nil {
+	body := "[[mounts.default]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n" +
+		"[[mounts.default]]\nhost = \"/h2\"\ncontainer = \"/c2\"\nshiftt = true\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err := loadProfileDirectories(GetDefaultConfig(), dir, true)
-	if err == nil || !strings.Contains(err.Error(), "unknown key(s): mounts.readonlye") {
-		t.Fatalf("want unknown-key error naming mounts.readonlye, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "schema validation") {
+		t.Fatalf("want schema validation error, got %v", err)
 	}
-	if !strings.Contains(err.Error(), path) {
-		t.Errorf("error does not name the file: %v", err)
-	}
-	if n := strings.Count(err.Error(), "readonlye"); n != 1 {
-		t.Errorf("key reported %d times, want once: %v", n, err)
+	for _, want := range []string{"readonlye", "shiftt", path} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
+		}
 	}
 }
