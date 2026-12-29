@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -64,39 +65,103 @@ func (vr *ValidationResult) FormatError() string {
 	return sb.String()
 }
 
-// IsBedrockConfigured checks if settings.json contains Bedrock configuration
-func IsBedrockConfigured(settingsPath string) (bool, error) {
+// Settings holds the parts of a Claude Code settings file that decide whether
+// the tool runs on Amazon Bedrock and how it signs in to AWS.
+type Settings struct {
+	// Env is the file's env block: the variables Claude Code applies to every
+	// session, including those that turn Bedrock on and carry its sign-in.
+	// Non-string values are dropped.
+	Env map[string]string
+
+	// bedrockOn is set by either documented Bedrock switch in the file.
+	bedrockOn bool
+}
+
+// LoadSettings parses the Bedrock-relevant parts of the Claude Code settings
+// file at settingsPath. A missing file is not an error: it turns no Bedrock on.
+func LoadSettings(settingsPath string) (*Settings, error) {
+	s := &Settings{}
 	data, err := os.ReadFile(settingsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return false, nil
+			return s, nil
 		}
-		return false, err
+		return nil, err
 	}
 
 	var settings map[string]interface{}
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return false, err
+		return nil, err
 	}
 
-	// Check for anthropic.apiProvider = "bedrock"
-	anthropic, ok := settings["anthropic"].(map[string]interface{})
-	if !ok {
-		return false, nil
+	if anthropic, ok := settings["anthropic"].(map[string]interface{}); ok {
+		if provider, ok := anthropic["apiProvider"].(string); ok && provider == "bedrock" {
+			s.bedrockOn = true
+		}
 	}
 
-	apiProvider, ok := anthropic["apiProvider"].(string)
-	if !ok {
-		return false, nil
+	if env, ok := settings["env"].(map[string]interface{}); ok {
+		s.Env = make(map[string]string, len(env))
+		for k, v := range env {
+			if sv, ok := v.(string); ok {
+				s.Env[k] = sv
+			}
+		}
 	}
 
-	return apiProvider == "bedrock", nil
+	if envFlagOn(s.Env["CLAUDE_CODE_USE_BEDROCK"]) {
+		s.bedrockOn = true
+	}
+
+	return s, nil
 }
 
+// UsesBedrock reports whether the settings file turns Bedrock on: the legacy
+// anthropic.apiProvider = "bedrock", or CLAUDE_CODE_USE_BEDROCK set to a
+// truthy value in the env block, the switch Claude Code documents.
+func (s *Settings) UsesBedrock() bool {
+	return s.bedrockOn
+}
+
+// NeedsAWSHome reports whether the sign-in the file configures reads ~/.aws.
+// A Bedrock API key or an access key pair authenticates without it, so the
+// AWS CLI, sign-in and mount checks do not apply.
+func (s *Settings) NeedsAWSHome() bool {
+	if s.Env["AWS_BEARER_TOKEN_BEDROCK"] != "" {
+		return false
+	}
+	if s.Env["AWS_ACCESS_KEY_ID"] != "" && s.Env["AWS_SECRET_ACCESS_KEY"] != "" {
+		return false
+	}
+	return true
+}
+
+// envFlagOn reports whether an env value turns a Claude Code flag on. The
+// Bedrock docs enable with "1" and treat a value that does not parse as a
+// truthy boolean as off.
+func envFlagOn(value string) bool {
+	on, err := strconv.ParseBool(strings.TrimSpace(value))
+	return err == nil && on
+}
+
+// Home roots the dual-location check compares. Tests point them at temp dirs:
+// /home/lima and /Users cannot be created in a test environment.
+var (
+	limaHomeRoot = "/home/lima"
+	macUsersRoot = "/Users"
+)
+
 // ValidateColimaBedrockSetup validates AWS Bedrock setup in Colima environment
-func ValidateColimaBedrockSetup() *ValidationResult {
+// for the sign-in the settings configure.
+func ValidateColimaBedrockSetup(settings *Settings) *ValidationResult {
 	result := &ValidationResult{
 		Issues: []ValidationIssue{},
+	}
+
+	// A Bedrock API key or an access key pair authenticates without ~/.aws,
+	// so none of the sign-in checks below apply.
+	if !settings.NeedsAWSHome() {
+		return result
 	}
 
 	homeDir, err := os.UserHomeDir()
@@ -121,10 +186,10 @@ func ValidateColimaBedrockSetup() *ValidationResult {
 
 	// Check 2: Detect dual .aws paths
 	limaPath := filepath.Join(homeDir, ".aws")
-	macPath := "/Users"
+	macPath := macUsersRoot
 
 	// Check if we're in Lima (homeDir would be /home/lima)
-	isLima := strings.HasPrefix(homeDir, "/home/lima")
+	isLima := strings.HasPrefix(homeDir, limaHomeRoot)
 
 	if isLima {
 		// Try to detect macOS username by looking at /Users
@@ -154,7 +219,7 @@ func ValidateColimaBedrockSetup() *ValidationResult {
 		if limaExists && macHomeFound {
 			result.Issues = append(result.Issues, ValidationIssue{
 				Severity: "warning",
-				Message:  fmt.Sprintf("Found .aws directories in TWO locations:\n   • %s (Lima VM home)\n   • %s (macOS home)\n   \n   These can get out of sync! Recommendation:\n   - Use macOS path: %s\n   - Run \"aws sso login\" on macOS (not inside Colima)\n   - Ensure it's mounted to container", limaPath, macAWSPath, macAWSPath),
+				Message:  fmt.Sprintf("Found .aws directories in TWO locations:\n   • %s (Lima VM home)\n   • %s (macOS home)\n   \n   These can get out of sync! Recommendation:\n   - Use VM path: %s\n   - Run \"aws sso login\" inside the VM (not on macOS)\n   - Ensure it's mounted to container", limaPath, macAWSPath, limaPath),
 				Fix:      "",
 			})
 		}
