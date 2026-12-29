@@ -157,7 +157,7 @@ func (c *CodexTool) BuildCommandLaunch(spec LaunchSpec) ([]string, error) {
 // pull-time mtime in transfer order, so mtimes carry no session-recency signal.
 // Returns "" when nothing is found — BuildCommand then falls back to
 // `codex resume --last`, which is independent of the sessions layout.
-func (c *CodexTool) DiscoverSessionID(stateDir string) string {
+func (c *CodexTool) DiscoverSessionID(stateDir, _ string) string {
 	sessionsDir := filepath.Join(stateDir, "sessions")
 
 	var newestPath, newestID string
@@ -176,7 +176,9 @@ func (c *CodexTool) DiscoverSessionID(stateDir string) string {
 }
 
 // HasConversation reports whether stateDir holds a codex session to resume.
-func (c *CodexTool) HasConversation(stateDir string) bool { return c.DiscoverSessionID(stateDir) != "" }
+func (c *CodexTool) HasConversation(stateDir, _ string) bool {
+	return c.DiscoverSessionID(stateDir, "") != ""
+}
 
 // GetSandboxSettings returns no settings for codex. Unlike claude/opencode,
 // codex's config file (~/.codex/config.toml) is TOML while coi's settings

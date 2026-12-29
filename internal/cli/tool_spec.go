@@ -231,7 +231,7 @@ func (a *App) toolSpecCommand(cmd *cobra.Command) error {
 			return fmt.Errorf("failed to get home directory: %w", err)
 		}
 		sessionsDir := session.GetSessionsDir(filepath.Join(hostHome, ".coi"), t)
-		if prior := discoverResumeSessionID(t, sessionsDir, discoverResumeID); prior != "" {
+		if prior := discoverResumeSessionID(t, sessionsDir, discoverResumeID, mgr.GetWorkspacePath()); prior != "" {
 			spec.Resume = true
 			spec.ResumeSessionID = prior
 		}
@@ -402,12 +402,12 @@ func countTrue(bs ...bool) int {
 // discoverResumeSessionID mirrors buildCLICommand's resume discovery: it looks
 // up the tool's internal session id from saved state, returning "" when none
 // exists (so resume degrades to a fresh start).
-func discoverResumeSessionID(t tool.Tool, sessionsDir, resumeID string) string {
+func discoverResumeSessionID(t tool.Tool, sessionsDir, resumeID, workspacePath string) string {
 	var statePath string
 	if configDir := t.ConfigDirName(); configDir != "" {
 		statePath = filepath.Join(sessionsDir, resumeID, configDir)
 	} else {
 		statePath = filepath.Join(sessionsDir, resumeID)
 	}
-	return t.DiscoverSessionID(statePath)
+	return t.DiscoverSessionID(statePath, workspacePath)
 }

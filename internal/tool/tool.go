@@ -17,6 +17,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf16"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/tool/credentials"
@@ -43,8 +44,10 @@ func mustBundle(name string) credentials.Bundle {
 // resumes "the latest" with no ID, such as pi or omp) is always resumed.
 type ConversationChecker interface {
 	// HasConversation reports whether stateDir (the saved config directory)
-	// holds a conversation the tool can resume.
-	HasConversation(stateDir string) bool
+	// holds a conversation the tool can resume in the project of
+	// workspacePath, the workspace path inside the container the session
+	// ran in (see Tool.DiscoverSessionID).
+	HasConversation(stateDir, workspacePath string) bool
 }
 
 // Tool represents an AI coding tool that can be run in Coi containers
@@ -71,8 +74,13 @@ type Tool interface {
 
 	// DiscoverSessionID finds the tool's internal session ID from saved state
 	// stateDir: path to the tool's config directory with saved state
+	// workspacePath: the workspace path inside the container the session ran
+	// in ("/workspace" by default, the host path with preserve_workspace_path
+	// or a linked worktree). Tools that store conversations per project
+	// directory (Claude) look only in the one this path names; others ignore
+	// it.
 	// Return "" if tool doesn't support session resume (will start fresh each time)
-	DiscoverSessionID(stateDir string) string
+	DiscoverSessionID(stateDir, workspacePath string) string
 
 	// GetSandboxSettings returns settings to inject for sandbox/bypass permissions
 	// Return empty map if tool doesn't need settings injection
@@ -205,11 +213,54 @@ const uuidPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 // (`;`, `$(`, quotes, spaces, a leading `-`, a trailing newline) is ignored.
 var claudeTranscriptFile = regexp.MustCompile(`^(` + uuidPattern + `)\.jsonl$`)
 
-// claudeTranscripts scans the UUID-named transcripts in
-// stateDir/projects/-workspace; both DiscoverSessionID and HasConversation use
-// it, so they cannot disagree about which files count.
-func claudeTranscripts(stateDir string) []claudeTranscript {
-	projectsDir := filepath.Join(stateDir, "projects", "-workspace")
+// claudeProjectDirMax is the length Claude Code allows a projects/ directory
+// name before it cuts it to this many characters and appends a hash of the
+// full path (see claudePathHash).
+const claudeProjectDirMax = 200
+
+// claudeProjectDirName returns the name Claude Code gives the projects/
+// directory of the workspace at workspacePath: every non-alphanumeric UTF-16
+// code unit becomes "-", and a name longer than claudeProjectDirMax is cut
+// to it with claudePathHash appended. An empty workspacePath names no
+// directory and finds nothing. Verified against Claude Code 2.1.346, the
+// version internal/image/build.sh installs.
+func claudeProjectDirName(workspacePath string) string {
+	units := utf16.Encode([]rune(workspacePath))
+	name := make([]byte, 0, len(units))
+	for _, u := range units {
+		if (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') {
+			name = append(name, byte(u))
+		} else {
+			name = append(name, '-')
+		}
+	}
+	if len(name) > claudeProjectDirMax {
+		h := int64(claudePathHash(workspacePath))
+		if h < 0 {
+			h = -h // JS Math.abs(-2147483648) is 2147483648
+		}
+		return string(name[:claudeProjectDirMax]) + "-" + strconv.FormatInt(h, 36)
+	}
+	return string(name)
+}
+
+// claudePathHash is the hash Claude Code appends to a cut projects/ directory
+// name: h = 31*h + code unit over the raw path's UTF-16 code units, wrapping
+// at 32 bits like the JS it runs in.
+func claudePathHash(path string) int32 {
+	var h int32
+	for _, u := range utf16.Encode([]rune(path)) {
+		h = h*31 + int32(u)
+	}
+	return h
+}
+
+// claudeTranscripts scans the UUID-named transcripts in the projects
+// directory of workspacePath (see claudeProjectDirName); both
+// DiscoverSessionID and HasConversation use it, so they cannot disagree about
+// which files count.
+func claudeTranscripts(stateDir, workspacePath string) []claudeTranscript {
+	projectsDir := filepath.Join(stateDir, "projects", claudeProjectDirName(workspacePath))
 	entries, err := os.ReadDir(projectsDir)
 	if err != nil {
 		return nil
@@ -225,18 +276,23 @@ func claudeTranscripts(stateDir string) []claudeTranscript {
 	return out
 }
 
-// DiscoverSessionID returns the ID of the most recently active conversation in
-// stateDir/projects/-workspace, or "" if there is none. Only <uuid>.jsonl files
-// count (see claudeTranscriptFile). One saved session can
-// hold several transcripts — `/clear` and resuming another conversation each
-// start a new <id>.jsonl — so the latest one is picked, not the first by name
+// DiscoverSessionID returns the ID of the most recently active conversation
+// in the projects directory of workspacePath, or "" if there is none. Only
+// that directory is searched: coi never resumes a conversation saved under
+// another project directory, even though Claude itself also finds an ID
+// saved in another worktree of the same git repository — keeping each
+// workspace's conversation its own is coi's choice, not a Claude limit.
+// Only <uuid>.jsonl files count (see claudeTranscriptFile). One saved
+// session can hold several transcripts — `/clear` and resuming another
+// conversation each start a new <id>.jsonl — so the latest one is picked,
+// not the first by name
 // (which could resume a stale or empty conversation Claude then refuses with
 // "No conversation found"). Transcripts with a user/assistant message beat
 // those without; recency is the newest message timestamp inside the file,
 // falling back to mtime (a session saved by `incus file pull` may not keep it).
-func (c *ClaudeTool) DiscoverSessionID(stateDir string) string {
+func (c *ClaudeTool) DiscoverSessionID(stateDir, workspacePath string) string {
 	var best claudeTranscript
-	for _, t := range claudeTranscripts(stateDir) {
+	for _, t := range claudeTranscripts(stateDir, workspacePath) {
 		if best.id == "" || t.newerThan(best) {
 			best = t
 		}
@@ -244,11 +300,12 @@ func (c *ClaudeTool) DiscoverSessionID(stateDir string) string {
 	return best.id
 }
 
-// HasConversation reports whether stateDir/projects/-workspace holds a
-// UUID-named transcript with a user or assistant message. One without (a session
-// left before anything was sent) is refused by Claude with "No conversation found".
-func (c *ClaudeTool) HasConversation(stateDir string) bool {
-	for _, t := range claudeTranscripts(stateDir) {
+// HasConversation reports whether the projects directory of workspacePath
+// holds a UUID-named transcript with a user or assistant message. One without
+// (a session left before anything was sent) is refused by Claude with "No
+// conversation found".
+func (c *ClaudeTool) HasConversation(stateDir, workspacePath string) bool {
+	for _, t := range claudeTranscripts(stateDir, workspacePath) {
 		if t.hasMessages {
 			return true
 		}
