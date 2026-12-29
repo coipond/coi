@@ -1,11 +1,19 @@
 """
-Test for coi shell - restart_on_max_duration in a linked git worktree.
+Test for coi shell - restart_on_max_duration restarts a persistent container
+started from a linked git worktree.
 
 A linked worktree is mounted at its host path (preserve-path is auto-forced),
 so the tool saves its conversation under the projects directory of that
-path, not of /workspace. The restart at max_duration must look there: with
-the old /workspace-only lookup the save looked like it held no conversation
-and the restart started a new session instead of resuming.
+path, not of /workspace.
+
+Tests that:
+1. A persistent coi shell started from a linked worktree answers a message
+   before the limit
+2. The restart at max_duration restarts the same session (restarting, not
+   starting a new one - a lookup of /workspace only would find no
+   conversation there)
+3. The restarted tool shows the conversation saved under the worktree's
+   host path
 """
 
 import re
@@ -15,6 +23,7 @@ from support.helpers import (
     calculate_container_name,
     child_output,
     expect_pattern,
+    git,
     kill_coi_and_stop_container,
     send_prompt,
     spawn_coi,
@@ -30,16 +39,6 @@ from support.helpers import (
 MESSAGE = "worktreelimit"
 
 
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.email=t@t.dev", "-c", "user.name=t", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-
 def test_max_duration_restart_worktree_persistent(coi_binary, tmp_path):
     """
     Flow:
@@ -53,10 +52,10 @@ def test_max_duration_restart_worktree_persistent(coi_binary, tmp_path):
     """
     main = tmp_path / "main"
     main.mkdir()
-    _git("init", "-q", str(main))
-    _git("commit", "-q", "--allow-empty", "-m", "init", cwd=str(main))
+    git("init", "-q", str(main))
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=str(main))
     wt = tmp_path / "wt"
-    _git("worktree", "add", "-q", str(wt), cwd=str(main))
+    git("worktree", "add", "-q", str(wt), cwd=str(main))
 
     (wt / ".coi").mkdir()
     (wt / ".coi" / "config.toml").write_text(
@@ -91,8 +90,6 @@ max_duration = "60s"
             )
 
         # === Phase 2: the limit stops the container, coi restarts it ===
-        # With a /workspace-only lookup the save looked empty and this line
-        # said "starting a new session" instead.
         expect_pattern(child, r"max_duration reached: restarting session", timeout=150)
         # Only a resumed launch prints "Resume mode:"; the first run's
         # "Starting session" can still be on the screen.
