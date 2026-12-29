@@ -1253,7 +1253,7 @@ type MonitoringConfig struct {
 	Enabled                   *bool               `toml:"enabled"`                      // Enable background monitoring
 	AutoPauseOnHigh           *bool               `toml:"auto_pause_on_high"`           // Pause container on high-severity threats
 	AutoKillOnCritical        *bool               `toml:"auto_kill_on_critical"`        // Kill container on critical threats; a persistent one is paused instead
-	PollIntervalSec           int                 `toml:"poll_interval_sec"`            // How often to collect stats
+	PollIntervalSec           int                 `toml:"poll_interval_sec"`            // How often to collect stats; a project config cannot change it (see sanitizeUntrustedMonitoring)
 	FileReadThresholdMB       float64             `toml:"file_read_threshold_mb"`       // MB read in poll interval before alert; not checked while a session's monitor starts up (at most 30 s)
 	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert; not checked while a session's monitor starts up (at most 30 s)
 	ProcessCountThreshold     int                 `toml:"process_count_threshold"`      // Max processes before fork-bomb alert (0 = disabled)

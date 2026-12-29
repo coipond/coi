@@ -246,7 +246,7 @@
 
 # From a project ./.coi/config.toml or project profile only STRICTER values apply (monitoring on,
 # responses on, a lower threshold, a longer retention); a weaker one is ignored with a warning.
-# nft.lima_host and canary_paths are trusted-scope only. Set a weaker value here or in a profile under ~/.coi/profiles.
+# nft.lima_host, canary_paths and poll_interval_sec are trusted-scope only. Set a weaker value here or in a profile under ~/.coi/profiles.
 [monitoring]
 # enabled = false                # background threat monitoring
 # auto_pause_on_high = true
