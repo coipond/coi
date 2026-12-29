@@ -181,8 +181,9 @@ func TestLogReaderConcurrentClose(t *testing.T) {
 // fakeJournal models the sd-journal cursor for the calls the reader makes.
 // Its cursor states mirror sd_journal (v255 and v259): from the position
 // SeekTail leaves, Previous() yields the last entry or 0 when nothing
-// matches, and Next() from a position past the last entry never advances,
-// even when entries are appended later.
+// matches and Next() never advances, even when entries are appended later;
+// from any other position, a Next() that returns 0 leaves the cursor where
+// it is and finds entries appended later.
 type fakeJournal struct {
 	mu        sync.Mutex
 	entries   []string // MESSAGE values of the matching entries
@@ -191,6 +192,7 @@ type fakeJournal struct {
 	match     string
 	seekHeads int
 	prevErr   error
+	seekErr   error
 	appended  chan struct{}
 	closed    bool
 }
@@ -226,8 +228,11 @@ func (f *fakeJournal) SeekTail() error {
 func (f *fakeJournal) SeekHead() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.at = "head"
 	f.seekHeads++
+	if f.seekErr != nil {
+		return f.seekErr
+	}
+	f.at = "head"
 	return nil
 }
 
@@ -270,8 +275,7 @@ func (f *fakeJournal) Next() (uint64, error) {
 		return 1, nil
 	default:
 		if f.idx+1 >= len(f.entries) {
-			f.at = "tail"
-			return 0, nil
+			return 0, nil // the cursor stays: entries appended later are found
 		}
 		f.idx++
 		return 1, nil
@@ -306,6 +310,8 @@ func (f *fakeJournal) Close() error {
 // useFakeJournal points journalOpen at f for the duration of t.
 func useFakeJournal(t *testing.T, f *fakeJournal) {
 	t.Helper()
+	// keep the kernel filter on whatever the developer's env sets: the
+	// tests assert the match the reader adds
 	t.Setenv("COI_NFT_NO_FILTER", "")
 	orig := journalOpen
 	journalOpen = func() (journalHandle, error) { return f, nil }
@@ -314,7 +320,8 @@ func useFakeJournal(t *testing.T, f *fakeJournal) {
 
 // TestNewJournalReaderSeeksHeadWhenNoEntryMatches: with no matching entry at
 // start the cursor would stay past the last entry and StreamLogs would never
-// deliver the first new one; the reader must rewind to the journal head.
+// deliver the first new one; the reader must rewind to the journal head and
+// then deliver every entry appended after it.
 func TestNewJournalReaderSeeksHeadWhenNoEntryMatches(t *testing.T) {
 	fake := newFakeJournal()
 	useFakeJournal(t, fake)
@@ -350,6 +357,16 @@ func TestNewJournalReaderSeeksHeadWhenNoEntryMatches(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the entry appended after start was never delivered")
+	}
+
+	fake.append("second kernel event")
+	select {
+	case got := <-msgs:
+		if got != "second kernel event" {
+			t.Errorf("delivered %q, want the second entry appended after start", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second entry appended after start was never delivered")
 	}
 }
 
@@ -407,6 +424,28 @@ func TestNewJournalReaderPreviousError(t *testing.T) {
 	}
 	if !errors.Is(err, fake.prevErr) {
 		t.Errorf("error %v does not wrap the Previous() failure", err)
+	}
+	if !fake.closed {
+		t.Error("journal not closed after the failed open")
+	}
+	if jr != nil {
+		t.Error("reader returned despite the failed open")
+	}
+}
+
+// TestNewJournalReaderSeekHeadError: when nothing matches at start the open
+// must fail if the rewind to the head fails, not stream from nowhere.
+func TestNewJournalReaderSeekHeadError(t *testing.T) {
+	fake := newFakeJournal()
+	fake.seekErr = errors.New("journal seek failed")
+	useFakeJournal(t, fake)
+
+	jr, err := newJournalReaderInternal()
+	if err == nil {
+		t.Fatal("newJournalReaderInternal succeeded despite a failing SeekHead()")
+	}
+	if !errors.Is(err, fake.seekErr) {
+		t.Errorf("error %v does not wrap the SeekHead() failure", err)
 	}
 	if !fake.closed {
 		t.Error("journal not closed after the failed open")
