@@ -51,14 +51,15 @@ func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, 
 	}
 }
 
-// launchReusesStopped reports whether a launch pointed at the stopped
-// container (with --slot N or --resume) restarts it instead of deleting it
-// as a leftover: an explicit [container] persistent decides, delete
-// protection implies a restart when the setting is unset (as
-// IsPersistentEnabled does), and otherwise only a container marked
-// persistent is restarted. A mark that cannot be read counts as not
-// restarted: naming the container for a --container launch cannot delete it
-// whatever the mark turns out to be.
+// launchReusesStopped reports whether a --slot N launch restarts the stopped
+// container instead of deleting it as a leftover: an explicit [container]
+// persistent decides, delete protection implies a restart when the setting
+// is unset (as IsPersistentEnabled does), and otherwise only a container
+// marked persistent is restarted. Where it does, --resume restarts it too;
+// elsewhere --resume restarts it only when the saved session is persistent
+// and the config does not say otherwise. A mark that cannot be read counts
+// as not restarted: naming the container for a --container launch cannot
+// delete it whatever the mark turns out to be.
 func launchReusesStopped(name string, cfg config.ContainerConfig) bool {
 	if cfg.Persistent != nil {
 		return *cfg.Persistent
