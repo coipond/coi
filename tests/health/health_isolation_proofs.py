@@ -69,7 +69,8 @@ def test_host_credential_isolation_check_present(health_json):
 
 def test_host_credentials_not_leaked(health_json):
     """When the probe ran, a decoy planted in the host home must NOT be readable
-    inside the container (Coi's 'credentials never exposed' guarantee)."""
+    inside the container (host credentials outside the project never enter it
+    unless you mount or forward them)."""
     c = _check(health_json, "host_credential_isolation")
     status = c.get("status")
     if status not in ("ok", "failed"):
