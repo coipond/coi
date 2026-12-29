@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -943,8 +944,9 @@ func (m *MountList) UnmarshalTOML(v interface{}) error {
 //   - flat `[[mounts]]`          -> []map[string]interface{}
 //   - nested `[[mounts.default]]`-> map[string]interface{}{"default": [...]}
 //
-// Unknown keys inside an entry are ignored, matching the non-strict struct
-// decode this replaces (the loader ignores decoder metadata).
+// Unknown keys are rejected here: a custom UnmarshalTOML makes BurntSushi
+// mark the whole subtree decoded, so the loader's rejectUnknownConfigKeys
+// never sees a typo in this section (it skips mounts.* instead).
 func decodeMountEntries(v interface{}) ([]MountEntry, error) {
 	if t, ok := v.(map[string]interface{}); ok { // nested { default = [...] }
 		if len(t) == 0 {
@@ -954,18 +956,43 @@ func decodeMountEntries(v interface{}) ([]MountEntry, error) {
 		if !ok {
 			return nil, fmt.Errorf("[mounts] table must use `default = [...]` (or the flat [[mounts]] form)")
 		}
+		if err := rejectUnknownMountKeys(t, "mounts", map[string]struct{}{"default": {}}); err != nil {
+			return nil, err
+		}
 		maps, err := mountMapSlice(raw)
 		if err != nil {
 			return nil, fmt.Errorf("[mounts] default: %w", err)
 		}
-		return mountEntriesFromMaps(maps)
+		return mountEntriesFromMaps(maps, "mounts.default")
 	}
 	// flat array form ([[mounts]])
 	maps, err := mountMapSlice(v)
 	if err != nil {
 		return nil, err
 	}
-	return mountEntriesFromMaps(maps)
+	return mountEntriesFromMaps(maps, "mounts")
+}
+
+// mountEntryKeys are the keys a mount table accepts — the same set
+// mountEntriesFromMaps decodes.
+var mountEntryKeys = map[string]struct{}{
+	"host":      {},
+	"container": {},
+	"readonly":  {},
+	"shift":     {},
+}
+
+// rejectUnknownMountKeys returns the unknown-key error for a mounts table:
+// every key of t that is not in known, named by its dotted config path.
+func rejectUnknownMountKeys(t map[string]interface{}, path string, known map[string]struct{}) error {
+	var unknown []string
+	for k := range t {
+		if _, ok := known[k]; !ok {
+			unknown = append(unknown, path+"."+k)
+		}
+	}
+	sort.Strings(unknown)
+	return unknownKeysError(unknown)
 }
 
 // mountMapSlice normalizes an array value into []map[string]interface{},
@@ -990,10 +1017,14 @@ func mountMapSlice(v interface{}) ([]map[string]interface{}, error) {
 }
 
 // mountEntriesFromMaps builds MountEntry values from decoded TOML tables,
-// validating the type of each recognized key.
-func mountEntriesFromMaps(maps []map[string]interface{}) ([]MountEntry, error) {
+// rejecting keys outside mountEntryKeys and validating the type of each
+// recognized key. path names the mounts section for the unknown-key error.
+func mountEntriesFromMaps(maps []map[string]interface{}, path string) ([]MountEntry, error) {
 	entries := make([]MountEntry, 0, len(maps))
 	for _, m := range maps {
+		if err := rejectUnknownMountKeys(m, path, mountEntryKeys); err != nil {
+			return nil, err
+		}
 		var e MountEntry
 		if raw, ok := m["host"]; ok {
 			s, ok := raw.(string)

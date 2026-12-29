@@ -26,6 +26,15 @@ func TestConfigFile_UnknownKeysRejected(t *testing.T) {
 		"[shell.tmux]\nmouse = true\n":                      "shell.tmux.mouse",
 		"bogus = 1\n[tool]\nbogus2 = \"x\"\n":               "bogus, tool.bogus2",
 		"[network.logging]\nenabled = true\npath = \"x\"\n": "network.logging",
+		// mounts decode through a custom UnmarshalTOML, which hides its
+		// subtree from Undecoded; the mount decoder rejects typos itself.
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n":                          "mounts.readonlye",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\n[[mounts]]\nhost = \"/h2\"\nshiftt = true\n": "mounts.shiftt",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\nshiftt = true\n":           "mounts.readonlye, mounts.shiftt",
+		"[[mounts.default]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n":                  "mounts.default.readonlye",
+		"[mounts]\ndefault = [{ host = \"/h\", container = \"/c\", shiftt = true }]\n":               "mounts.default.shiftt",
+		"mounts = [{ host = \"/h\", container = \"/c\", readonlye = true }]\n":                       "mounts.readonlye",
+		"[mounts]\ndefault = []\nreadonlye = true\n":                                                 "mounts.readonlye",
 	}
 	for body, want := range cases {
 		err := loadTestConfigFile(t, body)
@@ -39,6 +48,9 @@ func TestConfigFile_KnownKeysAccepted(t *testing.T) {
 	for _, body := range []string{
 		"[shell.tmux]\nenabled = false\nright_click_menu = true\n",
 		"[prompts]\ninline = \"do the thing\"\ntriage = { file = \"prompts/triage.md\" }\n",
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonly = true\nshift = false\n",
+		"[mounts]\ndefault = [{ host = \"/h\", container = \"/c\", readonly = false, shift = true }]\n",
+		"mounts = [{ host = \"/h\", container = \"/c\" }]\n",
 	} {
 		if err := loadTestConfigFile(t, body); err != nil {
 			t.Errorf("%q: want it to load, got %v", body, err)
@@ -77,5 +89,30 @@ func TestProfile_RemovedNetworkLoggingRejected(t *testing.T) {
 	err := loadProfileDirectories(GetDefaultConfig(), dir, true)
 	if err == nil || !strings.Contains(err.Error(), "schema validation") || !strings.Contains(err.Error(), "logging") {
 		t.Errorf("want schema validation error naming logging, got %v", err)
+	}
+}
+
+// An unknown mount key fails a profile too, named once: the mount decoder
+// rejects it while parsing, before schema validation runs.
+func TestProfile_UnknownMountKeyRejected(t *testing.T) {
+	dir := t.TempDir()
+	profileDir := filepath.Join(dir, "profiles", "mounttypo")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(profileDir, "config.toml")
+	if err := os.WriteFile(path,
+		[]byte("[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := loadProfileDirectories(GetDefaultConfig(), dir, true)
+	if err == nil || !strings.Contains(err.Error(), "unknown key(s): mounts.readonlye") {
+		t.Fatalf("want unknown-key error naming mounts.readonlye, got %v", err)
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("error does not name the file: %v", err)
+	}
+	if n := strings.Count(err.Error(), "readonlye"); n != 1 {
+		t.Errorf("key reported %d times, want once: %v", n, err)
 	}
 }

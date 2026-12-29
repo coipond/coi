@@ -18,13 +18,26 @@ func rejectUnknownConfigKeys(md toml.MetaData) error {
 	var unknown []string
 	for _, key := range md.Undecoded() {
 		name := key.String()
+		// [mounts] validates its own keys in decodeMountEntries. BurntSushi
+		// marks a custom unmarshaler's subtree decoded but not the tables
+		// inside an inline array, so `default = [{...}]` leaves even valid
+		// mount keys undecoded here.
+		if name == "mounts" || strings.HasPrefix(name, "mounts.") {
+			continue
+		}
 		if len(unknown) > 0 && strings.HasPrefix(name, unknown[len(unknown)-1]+".") {
 			continue
 		}
 		unknown = append(unknown, name)
 	}
-	if len(unknown) == 0 {
+	return unknownKeysError(unknown)
+}
+
+// unknownKeysError is the shared form of the unknown-key rejection; the load
+// path wraps it with the file it read.
+func unknownKeysError(keys []string) error {
+	if len(keys) == 0 {
 		return nil
 	}
-	return fmt.Errorf("unknown key(s): %s", strings.Join(unknown, ", "))
+	return fmt.Errorf("unknown key(s): %s", strings.Join(keys, ", "))
 }
