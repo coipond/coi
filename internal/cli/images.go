@@ -193,7 +193,7 @@ var imageInfoCmd = &cobra.Command{
 		var err error
 
 		if format == "json" {
-			output, err = container.IncusOutput("image", "info", alias, "--format=json")
+			output, err = container.ImageJSON(alias)
 		} else {
 			output, err = container.IncusOutput("image", "info", alias)
 		}

@@ -1703,6 +1703,17 @@ func ContainerFullJSON(containerName string) (string, error) {
 	return incusQuery(query)
 }
 
+// ImageJSON returns the `/1.0/images/<ref>` JSON of one image (ref: a
+// fingerprint or an alias): its fingerprint, size, architecture, aliases and
+// properties. `incus image info` renders this record as text and has no JSON
+// output, so the JSON comes from the API endpoint it reads.
+func ImageJSON(ref string) (string, error) {
+	// `incus query` rejects --project, so the project goes in the URL.
+	query := fmt.Sprintf("/1.0/images/%s?project=%s",
+		url.PathEscape(ref), url.QueryEscape(IncusProject))
+	return incusQuery(query)
+}
+
 // buildIncusCommand builds the incus argv (project flag first, then args). The
 // result is passed straight to exec.Command — no shell parses it, so arguments
 // need no quoting or escaping regardless of the characters they contain.
