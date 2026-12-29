@@ -959,16 +959,13 @@ func (m *MountList) UnmarshalTOML(v interface{}) error {
 // the collected keys together with the unknown keys of every other section.
 func decodeMountEntries(v interface{}) ([]MountEntry, []string, error) {
 	if t, ok := v.(map[string]interface{}); ok { // nested { default = [...] }
-		if len(t) == 0 {
-			return nil, nil, nil // bare [mounts] with no entries
-		}
 		unknown := unknownMountKeys(t, "mounts", map[string]struct{}{"default": {}})
 		raw, ok := t["default"]
 		if !ok {
-			if len(unknown) > 0 {
-				return nil, unknown, nil // name the typo, not the shape error
-			}
-			return nil, nil, fmt.Errorf("[mounts] table must use `default = [...]` (or the flat [[mounts]] form)")
+			// Without `default` every key of the table is unknown (a bare
+			// [mounts] has none): name the typos, there is no shape left
+			// to report.
+			return nil, unknown, nil
 		}
 		maps, err := mountMapSlice(raw)
 		if err != nil {

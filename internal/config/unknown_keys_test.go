@@ -58,12 +58,30 @@ func TestConfigFile_UnknownKeysRejected(t *testing.T) {
 	}
 }
 
+// The pre-0.8.0 migration help must win over the unknown-key report: the
+// deprecated-field check runs first in loadConfigFileScoped, so the user
+// learns how to move the old layout instead of only being told about a
+// typo. Reporting the mount keys first would hide this help.
+func TestConfigFile_DeprecatedLayoutBeatsMountTypo(t *testing.T) {
+	err := loadTestConfigFile(t, "[defaults]\nimage = \"img\"\n\n"+
+		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n")
+	if err == nil {
+		t.Fatal("want the migration error, got nil")
+	}
+	for _, want := range []string{"[defaults] image", "no longer supported in 0.8.0", "[container]"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q: %v", want, err)
+		}
+	}
+}
+
 func TestConfigFile_KnownKeysAccepted(t *testing.T) {
 	for _, body := range []string{
 		"[shell.tmux]\nenabled = false\nright_click_menu = true\n",
 		"[prompts]\ninline = \"do the thing\"\ntriage = { file = \"prompts/triage.md\" }\n",
 		"[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonly = true\nshift = false\n",
 		"[mounts]\ndefault = [{ host = \"/h\", container = \"/c\", readonly = false, shift = true }]\n",
+		"[mounts]\n",
 		"mounts = [{ host = \"/h\", container = \"/c\" }]\n",
 		// BurntSushi matches the section name case-insensitively
 		"[Mounts]\ndefault = [{ host = \"/h\", container = \"/c\" }]\n",

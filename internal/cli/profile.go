@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	coischema "github.com/coipond/coi/schema"
 	"github.com/spf13/cobra"
 )
 
@@ -484,14 +485,31 @@ func (a *App) profileEditRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("editor exited with error: %w", err)
 	}
 
-	// Re-parse and validate
+	// Re-parse and validate. Parse once; the struct decode and the schema
+	// check each decode that one parse (same pattern as the profile loader).
+	var doc toml.Primitive
+	md, err := toml.DecodeFile(sourcePath, &doc)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %s contains invalid TOML: %v\n", sourcePath, err)
+		return nil
+	}
 	var profileCfg config.ProfileConfig
-	if _, err := toml.DecodeFile(sourcePath, &profileCfg); err != nil {
+	if err := md.PrimitiveDecode(doc, &profileCfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %s contains invalid TOML: %v\n", sourcePath, err)
 		return nil
 	}
 	if err := profileCfg.Validate(name); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", err)
+	}
+	// The struct decode cannot see unknown keys inside [mounts] — its custom
+	// decoder collects them without failing — so run the same schema check
+	// the loader does: a misspelled key must warn here, not only break the
+	// next coi command that loads this profile.
+	var rawMap map[string]any
+	if err := md.PrimitiveDecode(doc, &rawMap); err == nil {
+		if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", schemaErr)
+		}
 	}
 
 	return nil
