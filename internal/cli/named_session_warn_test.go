@@ -9,17 +9,18 @@ import (
 	"github.com/coipond/coi/internal/session"
 )
 
-// The fork warning of a stopped container suggests --slot N only where that
-// launch restarts the container: an explicit [container] persistent decides
-// (true restarts, false deletes the container as a leftover — and so does
-// --resume, which restores the conversation into a NEW container), and with
-// the setting unset only a container marked persistent is restarted. Every
-// other stopped container gets the `coi shell --container` remedy, which
-// keeps it: one with the mark false or absent (an absent mark can still be
-// an older persistent container), and one whose mark cannot be read. The
-// mark is read only when the setting is unset and the container is stopped.
-// A launch that names the container with --container attaches to it and gets
-// no fork warning.
+// The fork warning of a stopped container suggests --slot N only where a
+// launch pointed at that slot restarts the container: an explicit
+// [container] persistent decides (true restarts; false can delete it as a
+// leftover — and so can --resume, which restores the conversation into a
+// NEW container); with the setting unset, delete_protection restarts it,
+// else only a container whose persistent mark reads true is. Every other
+// stopped container gets the `coi shell --container` remedy, which restarts
+// it at that launch: mark false, absent (an absent mark can still be an
+// older persistent container) or unreadable. The mark is read only when the
+// setting is unset, delete_protection is off, and the container is stopped.
+// A launch that names the container with --container attaches to it and
+// gets no fork warning.
 func TestWarnNamedSessionFork_StoppedRemedy(t *testing.T) {
 	t.Setenv("COI_CONTAINER_PREFIX", "")
 	workspace := "/home/u/fork"
@@ -30,6 +31,7 @@ func TestWarnNamedSessionFork_StoppedRemedy(t *testing.T) {
 		name       string
 		slot       int
 		cfg        *bool
+		protect    *bool
 		container  string
 		rows       string
 		warn       string
@@ -61,6 +63,21 @@ func TestWarnNamedSessionFork_StoppedRemedy(t *testing.T) {
 			name: "config unset, running: no mark read", rows: slot1 + ",RUNNING,true\n",
 			warn: `named session "named" already has a RUNNING container on slot 1`,
 			want: "attach to it (coi attach --slot 1) or stop it first", noMarkRead: true,
+		},
+		{
+			name: "delete_protection on, no mark", slot: 1, protect: &yes, rows: slot1 + ",RUNNING,\n" + slot2 + ",STOPPED,\n",
+			warn: `named session "named" already has a stopped container on slot 2`,
+			want: "reuse it with --slot 2 or --resume", deny: "coi shell --container", noMarkRead: true,
+		},
+		{
+			name: "delete_protection on, mark false", slot: 1, protect: &yes, rows: slot1 + ",RUNNING,false\n" + slot2 + ",STOPPED,false\n",
+			warn: `named session "named" already has a stopped container on slot 2`,
+			want: "reuse it with --slot 2 or --resume", deny: "coi shell --container", noMarkRead: true,
+		},
+		{
+			name: "delete_protection on, mark unreadable", slot: 1, protect: &yes, rows: slot1 + ",RUNNING,ERR\n" + slot2 + ",STOPPED,ERR\n",
+			warn: `named session "named" already has a stopped container on slot 2`,
+			want: "reuse it with --slot 2 or --resume", deny: "coi shell --container", noMarkRead: true,
 		},
 		{
 			name: "explicit persistent = false", cfg: &no, rows: slot1 + ",STOPPED,true\n",
@@ -99,6 +116,7 @@ func TestWarnNamedSessionFork_StoppedRemedy(t *testing.T) {
 			}
 			a := &App{cfg: &config.Config{}, slot: tt.slot}
 			a.cfg.Container.Persistent = tt.cfg
+			a.cfg.Container.DeleteProtection = tt.protect
 			a.cfg.Container.SessionName = "named"
 			out := captureOutput(t, &os.Stderr, func() {
 				if _, err := a.chooseShellSlot(workspace, 0); err != nil {

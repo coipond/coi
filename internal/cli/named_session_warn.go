@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 )
@@ -15,16 +16,15 @@ import (
 // a named session it FORKS the identity into a container with none of the
 // session's state. The message distinguishes a merely-existing (stopped)
 // container from an actively running one so the suggested remedy is real.
-// persistent is the raw [container] persistent config value: with an explicit
-// false, neither --slot N nor --resume reuses a stopped container — the
-// launch deletes it as a leftover (after saving the session) — so the remedy
-// for one must not name the slot and must not offer --resume as reuse. With
-// the setting unset the container's own persistent mark decides, so the
-// warning reads it and gives the same remedy to a stopped container that
-// --slot N would delete.
+// The remedy for a stopped container must name a launch that restarts it:
+// --slot N and --resume can delete a container the pointed launch does not
+// restart (as a leftover, after saving the session), so the slot advice
+// stays only where the launch restarts the container (launchReusesStopped)
+// and the alternative names the container for a `coi shell --container`
+// restart instead.
 // A launch that names a container with --container attaches to that container
 // instead of forking, so it gets no warning.
-func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, persistent *bool) {
+func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, cfg config.ContainerConfig) {
 	if sessionName == "" || containerName != "" {
 		return
 	}
@@ -42,7 +42,7 @@ func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, 
 		if running, err := container.ContainerRunning(name); err == nil && running {
 			state = "a RUNNING"
 			remedy = fmt.Sprintf("attach to it (coi attach --slot %d) or stop it first", slot)
-		} else if !launchReusesStopped(name, persistent) {
+		} else if !launchReusesStopped(name, cfg) {
 			remedy = fmt.Sprintf("restart it with 'coi shell --container %s'", name)
 		}
 		fmt.Fprintf(os.Stderr,
@@ -53,13 +53,18 @@ func warnNamedSessionFork(workspacePath, sessionName string, allocatedSlot int, 
 
 // launchReusesStopped reports whether a launch pointed at the stopped
 // container (with --slot N or --resume) restarts it instead of deleting it
-// as a leftover: an explicit [container] persistent decides, and with the
-// setting unset only a container marked persistent is restarted. A mark that
-// cannot be read counts as not reused: the remedy that names the container
-// keeps it whatever the mark turns out to be.
-func launchReusesStopped(name string, persistent *bool) bool {
-	if persistent != nil {
-		return *persistent
+// as a leftover: an explicit [container] persistent decides, delete
+// protection implies a restart when the setting is unset (as
+// IsPersistentEnabled does), and otherwise only a container marked
+// persistent is restarted. A mark that cannot be read counts as not
+// restarted: naming the container for a --container launch cannot delete it
+// whatever the mark turns out to be.
+func launchReusesStopped(name string, cfg config.ContainerConfig) bool {
+	if cfg.Persistent != nil {
+		return *cfg.Persistent
+	}
+	if cfg.IsDeleteProtectionEnabled() {
+		return true
 	}
 	marked, err := container.IsPersistent(context.Background(), name)
 	return err == nil && marked
