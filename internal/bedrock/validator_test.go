@@ -65,14 +65,34 @@ func TestLoadSettings(t *testing.T) {
 			expectOn:     false,
 		},
 		{
-			name:         "env switch does not parse as a boolean",
-			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": "yes"}}`,
+			name:         "env switch off: t",
+			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": "t"}}`,
 			expectOn:     false,
 		},
 		{
-			name:         "env switch value is not a string",
+			name:         "env switch on: yes",
+			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": "yes"}}`,
+			expectOn:     true,
+		},
+		{
+			name:         "env switch on: on",
+			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": "on"}}`,
+			expectOn:     true,
+		},
+		{
+			name:         "env switch on: padded 1",
+			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": " 1 "}}`,
+			expectOn:     true,
+		},
+		{
+			name:         "env switch on: JSON number 1",
 			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": 1}}`,
-			expectOn:     false,
+			expectOn:     true,
+		},
+		{
+			name:         "env switch on: JSON boolean true",
+			settingsJSON: `{"env": {"CLAUDE_CODE_USE_BEDROCK": true}}`,
+			expectOn:     true,
 		},
 		{
 			name:         "File doesn't exist",
@@ -115,10 +135,11 @@ func TestLoadSettings(t *testing.T) {
 }
 
 // The env block carries the sign-in variables the setup checks read, so they
-// must survive parsing.
+// must survive parsing; Claude Code also accepts JSON numbers and booleans,
+// kept as their text.
 func TestLoadSettings_CapturesEnvBlock(t *testing.T) {
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
-	content := `{"env": {"AWS_PROFILE": "bedrock-users", "CLAUDE_CODE_USE_BEDROCK": "1", "count": 3}}`
+	content := `{"env": {"AWS_PROFILE": "bedrock-users", "CLAUDE_CODE_USE_BEDROCK": "1", "count": 3, "nothing": null}}`
 	if err := os.WriteFile(settingsPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
@@ -127,33 +148,46 @@ func TestLoadSettings_CapturesEnvBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
-	if settings.Env["AWS_PROFILE"] != "bedrock-users" {
-		t.Errorf("Env[AWS_PROFILE] = %q, want bedrock-users", settings.Env["AWS_PROFILE"])
+	if settings.env["AWS_PROFILE"] != "bedrock-users" {
+		t.Errorf("env[AWS_PROFILE] = %q, want bedrock-users", settings.env["AWS_PROFILE"])
 	}
-	if _, ok := settings.Env["count"]; ok {
-		t.Error("non-string env value must be dropped")
+	if settings.env["count"] != "3" {
+		t.Errorf("env[count] = %q, want 3 (number converted)", settings.env["count"])
+	}
+	if _, ok := settings.env["nothing"]; ok {
+		t.Error("null env value must be dropped")
 	}
 }
 
 func TestSettingsNeedsAWSHome(t *testing.T) {
 	tests := []struct {
-		name   string
-		env    map[string]string
-		expect bool
+		name        string
+		env         map[string]string
+		launcherEnv []string
+		credExport  bool
+		expect      bool
 	}{
-		{"no sign-in vars", map[string]string{}, true},
-		{"SSO profile", map[string]string{"AWS_PROFILE": "p"}, true},
-		{"empty bearer token", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": ""}, true},
-		{"bearer token", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok"}, false},
-		{"access key pair", map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "secret"}, false},
-		{"access key id only", map[string]string{"AWS_ACCESS_KEY_ID": "id"}, true},
-		{"secret only", map[string]string{"AWS_SECRET_ACCESS_KEY": "secret"}, true},
+		{"no sign-in vars", map[string]string{}, nil, false, true},
+		{"SSO profile", map[string]string{"AWS_PROFILE": "p"}, nil, false, true},
+		{"empty bearer token", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": ""}, nil, false, true},
+		{"bearer token", map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok"}, nil, false, false},
+		{"access key pair", map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "secret"}, nil, false, false},
+		{"access key id only", map[string]string{"AWS_ACCESS_KEY_ID": "id"}, nil, false, true},
+		{"secret only", map[string]string{"AWS_SECRET_ACCESS_KEY": "secret"}, nil, false, true},
+		{"bearer token from launcher env", map[string]string{}, []string{"AWS_BEARER_TOKEN_BEDROCK"}, false, false},
+		{"access key pair from launcher env", map[string]string{}, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, false, false},
+		{"access key half settings half launcher", map[string]string{"AWS_ACCESS_KEY_ID": "id"}, []string{"AWS_SECRET_ACCESS_KEY"}, false, false},
+		{"access key id from launcher only", map[string]string{}, []string{"AWS_ACCESS_KEY_ID"}, false, true},
+		{"gateway sign-in in settings env", map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1"}, nil, false, false},
+		{"gateway sign-in off", map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "0"}, nil, false, true},
+		{"gateway sign-in from launcher env", map[string]string{}, []string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH"}, false, false},
+		{"credential export command", map[string]string{}, nil, true, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &Settings{Env: tt.env}
-			if got := s.NeedsAWSHome(); got != tt.expect {
+			s := &Settings{env: tt.env, credentialExport: tt.credExport}
+			if got := s.NeedsAWSHome(tt.launcherEnv); got != tt.expect {
 				t.Errorf("NeedsAWSHome() = %v, want %v", got, tt.expect)
 			}
 		})
@@ -181,19 +215,56 @@ func withHomeRoots(t *testing.T, limaRoot, macRoot string) {
 }
 
 // A Bedrock API key or an access key pair signs in without ~/.aws, so the
-// setup checks must not refuse the start even with no ~/.aws anywhere.
+// setup checks must not refuse the start even with no ~/.aws anywhere. The
+// sign-in may also arrive through the launcher's own config layers, by name.
 func TestValidateColimaBedrockSetup_TokenSignInNeedsNoAWSHome(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fakeAWSCli(t, 1)
 
-	for _, env := range []map[string]string{
-		{"AWS_BEARER_TOKEN_BEDROCK": "tok"},
-		{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "secret"},
-	} {
-		result := ValidateColimaBedrockSetup(&Settings{Env: env})
+	cases := []struct {
+		env         map[string]string
+		launcherEnv []string
+	}{
+		{map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok"}, nil},
+		{map[string]string{"AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "secret"}, nil},
+		{map[string]string{}, []string{"AWS_BEARER_TOKEN_BEDROCK"}},
+		{map[string]string{}, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}},
+	}
+	for _, tc := range cases {
+		result := ValidateColimaBedrockSetup(&Settings{env: tc.env}, tc.launcherEnv)
 		if len(result.Issues) != 0 {
-			t.Errorf("env %v: want no issues, got %+v", env, result.Issues)
+			t.Errorf("env %v launcher %v: want no issues, got %+v", tc.env, tc.launcherEnv, result.Issues)
 		}
+	}
+}
+
+// A named profile in the settings env is the sign-in /setup-bedrock saves:
+// the STS check must run with that env applied, or it tests the wrong profile.
+func TestValidateColimaBedrockSetup_STSUsesSettingsEnv(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	// The stub succeeds only for the work profile.
+	dir := t.TempDir()
+	script := filepath.Join(dir, "aws")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n[ \"$AWS_PROFILE\" = work ] && exit 0\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("AWS_PROFILE", "")
+
+	result := ValidateColimaBedrockSetup(&Settings{env: map[string]string{"AWS_PROFILE": "work"}}, nil)
+	if result.HasErrors() {
+		t.Errorf("the work profile sign-in must pass, got: %s", result.FormatError())
+	}
+
+	// Without the settings env the same stub fails: proof the env is applied.
+	result = ValidateColimaBedrockSetup(&Settings{}, nil)
+	if !result.HasErrors() {
+		t.Error("want the unsigned default profile refused")
 	}
 }
 
@@ -203,7 +274,7 @@ func TestValidateColimaBedrockSetup_MissingAWSHomeIsRefused(t *testing.T) {
 	t.Setenv("HOME", home)
 	fakeAWSCli(t, 0)
 
-	result := ValidateColimaBedrockSetup(&Settings{})
+	result := ValidateColimaBedrockSetup(&Settings{}, nil)
 	if !result.HasErrors() {
 		t.Fatal("want an error when ~/.aws is missing")
 	}
@@ -222,7 +293,7 @@ func TestValidateColimaBedrockSetup_FailedCredentials(t *testing.T) {
 	t.Setenv("HOME", home)
 	fakeAWSCli(t, 1)
 
-	result := ValidateColimaBedrockSetup(&Settings{})
+	result := ValidateColimaBedrockSetup(&Settings{}, nil)
 	if !result.HasErrors() {
 		t.Fatal("want an error when the credentials fail")
 	}
@@ -232,8 +303,8 @@ func TestValidateColimaBedrockSetup_FailedCredentials(t *testing.T) {
 }
 
 // With .aws in both the VM home and the mounted macOS home, the warning must
-// recommend the VM path: that is the one the checks accept, and the macOS
-// path is the one the next check rejects as missing.
+// recommend the VM path: that is the one the checks accept, and pointing at
+// the Mac path sends the user to a location the checks do not read.
 func TestValidateColimaBedrockSetup_DualLocationRecommendsVMPath(t *testing.T) {
 	limaRoot := filepath.Join(t.TempDir(), "home", "lima")
 	macRoot := filepath.Join(t.TempDir(), "Users")
@@ -250,7 +321,7 @@ func TestValidateColimaBedrockSetup_DualLocationRecommendsVMPath(t *testing.T) {
 	t.Setenv("HOME", home)
 	fakeAWSCli(t, 0)
 
-	result := ValidateColimaBedrockSetup(&Settings{})
+	result := ValidateColimaBedrockSetup(&Settings{}, nil)
 
 	var warning string
 	for _, issue := range result.Issues {

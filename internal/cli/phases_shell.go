@@ -357,6 +357,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				UntrustedRefusals:     a.cfg.UntrustedRefusals(),
 				UnapprovedDomains:     unapprovedDomains,
 				CredentialConfig:      credConfig,
+				ConfigEnvNames:        a.configEnvNames(),
 				SessionsDir:           sessionsDir,
 				CLIConfigPath:         cliConfigPath,
 				Tool:                  ti,

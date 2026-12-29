@@ -52,14 +52,23 @@ func (st *setupState) phaseValidateBedrock(_ context.Context) (Teardown, error) 
 			st.opts.Logger("Detected AWS Bedrock configuration, validating setup...")
 
 			// Validate Bedrock setup
-			validationResult := bedrock.ValidateColimaBedrockSetup(settings)
+			validationResult := bedrock.ValidateColimaBedrockSetup(settings, st.opts.ConfigEnvNames)
 
-			// Check if .aws is mounted. A sign-in that needs no ~/.aws
-			// (Bedrock API key, access key pair) needs no mount either.
-			if settings.NeedsAWSHome() && st.opts.MountConfig != nil {
+			// Check if .aws reaches the container: a mount or a [[credentials]]
+			// entry under .aws. A sign-in that needs no ~/.aws (Bedrock API
+			// key, access key pair, gateway sign-in, credential export) needs
+			// neither.
+			if settings.NeedsAWSHome(st.opts.ConfigEnvNames) && (st.opts.MountConfig != nil || st.opts.CredentialConfig != nil) {
 				var mountPaths []string
-				for _, mount := range st.opts.MountConfig.Mounts {
-					mountPaths = append(mountPaths, mount.HostPath)
+				if st.opts.MountConfig != nil {
+					for _, mount := range st.opts.MountConfig.Mounts {
+						mountPaths = append(mountPaths, mount.HostPath)
+					}
+				}
+				if st.opts.CredentialConfig != nil {
+					for _, cred := range st.opts.CredentialConfig.Entries {
+						mountPaths = append(mountPaths, cred.HostPath)
+					}
 				}
 				if mountIssue := bedrock.CheckMountConfiguration(mountPaths); mountIssue != nil {
 					validationResult.Issues = append(validationResult.Issues, *mountIssue)

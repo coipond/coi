@@ -114,6 +114,65 @@ func TestPhaseValidateBedrock_BearerTokenStartsWithoutAWSHome(t *testing.T) {
 	}
 }
 
+// A token delivered by coi's own config layers (forward_env, environment,
+// env_commands) signs in without ~/.aws too: the phase sees the names.
+func TestPhaseValidateBedrock_LauncherEnvTokenStarts(t *testing.T) {
+	limaVMHost(t)
+	emptyPATH(t)
+
+	st, _ := newBedrockPhaseState(writeBedrockSettings(t, `{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}`), nil)
+	st.opts.ConfigEnvNames = []string{"AWS_BEARER_TOKEN_BEDROCK"}
+	if _, err := st.phaseValidateBedrock(context.Background()); err != nil {
+		t.Fatalf("a token from coi's env config must start, got: %v", err)
+	}
+}
+
+// signedInVM puts a working aws stub on PATH and a ~/.aws in the VM home.
+func signedInVM(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "aws"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	return home
+}
+
+// With a signed-in ~/.aws in the VM, the session still needs it delivered to
+// the container: a mount or a [[credentials]] entry under .aws starts it,
+// neither refuses.
+func TestPhaseValidateBedrock_AWSHomeDelivery(t *testing.T) {
+	limaVMHost(t)
+	home := signedInVM(t)
+	settings := `{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}`
+	awsHome := filepath.Join(home, ".aws")
+
+	st, _ := newBedrockPhaseState(writeBedrockSettings(t, settings), &MountConfig{Mounts: []MountEntry{{HostPath: "/workspace"}}})
+	_, err := st.phaseValidateBedrock(context.Background())
+	if err == nil {
+		t.Fatal("want the start refused when nothing delivers .aws")
+	}
+	if !strings.Contains(err.Error(), "~/.aws not mounted to container") {
+		t.Errorf("want the mount error, got: %v", err)
+	}
+
+	st, _ = newBedrockPhaseState(writeBedrockSettings(t, settings), &MountConfig{Mounts: []MountEntry{{HostPath: "/workspace"}, {HostPath: awsHome}}})
+	if _, err := st.phaseValidateBedrock(context.Background()); err != nil {
+		t.Fatalf("a .aws mount must start the session, got: %v", err)
+	}
+
+	st, _ = newBedrockPhaseState(writeBedrockSettings(t, settings), &MountConfig{Mounts: []MountEntry{{HostPath: "/workspace"}}})
+	st.opts.CredentialConfig = &CredentialConfig{Entries: []CredentialEntry{{HostPath: filepath.Join(awsHome, "credentials")}}}
+	if _, err := st.phaseValidateBedrock(context.Background()); err != nil {
+		t.Fatalf("a [[credentials]] entry under .aws must start the session, got: %v", err)
+	}
+}
+
 // An unreadable settings.json only warns: the session still starts.
 func TestPhaseValidateBedrock_InvalidSettingsWarns(t *testing.T) {
 	limaVMHost(t)

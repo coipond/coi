@@ -119,6 +119,35 @@ func (a *App) applyConfigEnv(env map[string]string) (session.EnvGrants, error) {
 	return g, nil
 }
 
+// configEnvNames lists the variable names applyConfigEnv's layers deliver to
+// the container: [defaults.environment] entries with a non-empty value,
+// forward_env names set on the host, and env_commands names. Values are not
+// read: env_commands must not run just to answer a name question, so a name
+// alone marks "this variable will carry a value in the container". The Bedrock
+// check uses this to spot a token sign-in delivered by coi's own config.
+func (a *App) configEnvNames() []string {
+	set := map[string]bool{}
+	for k, v := range a.cfg.Defaults.Environment {
+		if v != "" {
+			set[k] = true
+		}
+	}
+	for _, name := range a.cfg.Defaults.ForwardEnv {
+		if os.Getenv(name) != "" {
+			set[name] = true
+		}
+	}
+	for name := range a.cfg.Defaults.EnvCommands {
+		set[name] = true
+	}
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // runPipelineWithSignals installs a SIGINT/SIGTERM handler that triggers
 // pipeline.Teardown immediately — so cleanup runs even while a blocking incus
 // exec ignores ctx cancellation — then runs the pipeline. A dedicated sigChan
