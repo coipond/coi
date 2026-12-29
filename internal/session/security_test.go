@@ -474,7 +474,7 @@ func TestDefaultProtectedPaths(t *testing.T) {
 // hostAutoRunProtectedPaths are the default protected paths that host tools
 // run or load without a prompt. They are protected only when present.
 var hostAutoRunProtectedPaths = []string{
-	".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml",
+	".claude/hooks", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml",
 	".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json",
 	".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml",
 	".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml",
@@ -532,7 +532,7 @@ func mkHostAutoRunPaths(t *testing.T, dir string) {
 		}
 		var err error
 		switch p {
-		case ".lefthook", ".lefthook-local", ".idea", ".devcontainer":
+		case ".claude/hooks", ".lefthook", ".lefthook-local", ".idea", ".devcontainer":
 			err = os.Mkdir(host, 0o755)
 		default:
 			err = os.WriteFile(host, []byte("x"), 0o644)
@@ -540,6 +540,42 @@ func mkHostAutoRunPaths(t *testing.T, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// With .claude present, .claude/hooks and the settings files are mounted
+// read-only while .claude itself stays writable: only the listed paths are
+// read-only, the parent is pinned read-write.
+func TestSetupSecurityMounts_ClaudeDirStaysWritableAroundProtectedEntries(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".claude", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".claude", "hooks", "x.sh"), []byte("x\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".claude", "notes.txt"), []byte("n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingDevices{}
+	if _, err := SetupSecurityMounts(rec, ws, "/workspace", config.GetDefaultConfig().Security.ProtectedPaths, false, nil, NestedGitScan{}, false); err != nil {
+		t.Fatalf("SetupSecurityMounts: %v", err)
+	}
+	readonly := map[string]bool{}
+	for _, m := range rec.mounts {
+		readonly[m.path] = readonly[m.path] || m.readonly
+	}
+	for _, p := range []string{
+		"/workspace/.claude/hooks",
+		"/workspace/.claude/settings.json",
+		"/workspace/.claude/settings.local.json",
+	} {
+		if !readonly[p] {
+			t.Errorf("%s must be mounted read-only", p)
+		}
+	}
+	if readonly["/workspace/.claude"] {
+		t.Error("/workspace/.claude must stay writable (not mounted read-only)")
 	}
 }
 
@@ -612,6 +648,43 @@ func TestApplySessionSecurity_SecretMaskCoversProtectedPath(t *testing.T) {
 	}
 	if !slices.Contains(slices.Collect(maps.Values(dev.paths)), "/workspace/.npmrc") {
 		t.Errorf(".npmrc not masked, devices %v", dev.paths)
+	}
+}
+
+// The default protected paths are mounted through applySessionSecurity, not
+// only through SetupSecurityMounts: `coi shell` runs the security layer here
+// with the really loaded config, so a path proven only on the direct call is
+// not yet covered on the path a session takes.
+func TestApplySessionSecurity_DefaultPathsMountedReadOnly(t *testing.T) {
+	ws := t.TempDir()
+	mkHostAutoRunPaths(t, ws)
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.GetDefaultConfig()
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+	opts.Security.ProtectedPaths = cfg.Security.ProtectedPaths
+	opts.Security.Config = &cfg.Security
+	dev := &incusLikeManager{paths: map[string]string{}, readonly: map[string]bool{}}
+
+	if _, _, err := applySessionSecurity(dev, opts, "/workspace", false, nil, false, "c1", NestedGitScan{}); err != nil {
+		t.Fatalf("applySessionSecurity: %v", err)
+	}
+	for _, p := range append([]string{".git/hooks"}, hostAutoRunProtectedPaths...) {
+		want := filepath.Join("/workspace", p)
+		var found bool
+		for name, path := range dev.paths {
+			if path != want {
+				continue
+			}
+			found = true
+			if !dev.readonly[name] {
+				t.Errorf("%s mounted read-write, want read-only", p)
+			}
+		}
+		if !found {
+			t.Errorf("%s not mounted, devices %v", p, dev.paths)
+		}
 	}
 }
 
