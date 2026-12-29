@@ -250,7 +250,7 @@ func TestReapplyProfileOverWorkspace_ProjectProfileRuntimeLimits(t *testing.T) {
 		"a chain that tightens twice":      {parent: "[limits.runtime]\nmax_duration = \"2h\"\n", child: "inherits = \"parent\"\n[limits.runtime]\nmax_duration = \"1h\"\n", want: "1h"},
 		"stricter workspace config wins":   {child: "[limits.runtime]\nmax_duration = \"2h\"\n", overlay: "[limits.runtime]\nmax_duration = \"30m\"\n", want: "30m"},
 		"stricter workspace, default kid":  {user: runtimeUser, child: "inherits = \"default\"\n", overlay: "[limits.runtime]\nmax_duration = \"30m\"\n", want: "30m"},
-		"monitoring chain, no new warning": {parent: "[monitoring]\npoll_interval_sec = 2\n", child: "inherits = \"parent\"\n[monitoring]\npoll_interval_sec = 1\n", want: ""},
+		"monitoring chain, no new warning": {parent: "[monitoring]\npoll_interval_sec = 2\n", child: "inherits = \"parent\"\n[monitoring]\npoll_interval_sec = 1\n", want: "", refused: []string{"monitoring.poll_interval_sec"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
