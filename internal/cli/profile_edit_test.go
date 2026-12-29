@@ -80,10 +80,56 @@ func TestProfileEdit_ValidFileNoWarning(t *testing.T) {
 	}
 }
 
+// A relative [container.build] script is the documented form: only the
+// loader resolves it against the profile directory, so Validate fails on
+// it here. The schema check must name a mount typo anyway, so it runs
+// before Validate; a Validate finding the schema shares (a bad network
+// mode) must not hide the typo either.
+func TestProfileEdit_SchemaCheckNamesTyposDespiteValidateFail(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			"relative script",
+			"[container.build]\nscript = \"build.sh\"\n\n[[mounts.defualt]]\nhost = \"/h\"\ncontainer = \"/c\"\n",
+			"additional properties 'defualt' not allowed",
+		},
+		{
+			"bad network mode",
+			"[network]\nmode = \"bogus\"\n\n[[mounts]]\nhost = \"/h\"\ncontainer = \"/c\"\nreadonlye = true\n",
+			"additional properties 'readonlye' not allowed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := diskProfile(t, filepath.Join(t.TempDir(), ".coi"), "relscript")
+			if err := os.WriteFile(filepath.Join(filepath.Dir(p.Source), "build.sh"),
+				[]byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("VISUAL", "")
+			t.Setenv("EDITOR", fakeEditor(t, tc.body))
+			a := &App{cfg: &config.Config{
+				Profiles: map[string]config.ProfileConfig{"relscript": p},
+			}}
+			stderr := captureOutput(t, &os.Stderr, func() {
+				if err := a.profileEditRunE(&cobra.Command{}, []string{"relscript"}); err != nil {
+					t.Errorf("profileEditRunE: %v", err)
+				}
+			})
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("want a warning containing %q, got %q", tc.want, stderr)
+			}
+		})
+	}
+}
+
 // A syntactically broken save, and one whose values the struct decode
-// rejects (wrong types, an unusable mount shape), must warn the way the
-// command always did: both stop before the schema check, so without the
-// warning the typo would edit clean and only break the next coi command.
+// rejects (wrong types, an unusable mount shape), must warn: both stop
+// before the schema check, so without this warning the bad value would
+// edit clean and only break the next coi command.
 func TestProfileEdit_WarnsOnInvalidTOML(t *testing.T) {
 	bodies := []string{
 		"[[mounts\n",       // syntax error
@@ -109,12 +155,14 @@ func TestProfileEdit_WarnsOnInvalidTOML(t *testing.T) {
 	}
 }
 
-// A problem both checks know (Validate and the schema) must warn once, as it
-// did before the schema check was added: two lines read as two problems.
+// A problem both checks know (Validate and the schema) must warn once:
+// two lines read as two problems. The context case is one only Validate
+// knows (the file must exist), so the Validate warning stays load-bearing.
 func TestProfileEdit_WarnsOncePerProblem(t *testing.T) {
 	bodies := []string{
 		"[network]\nmode = \"bogus\"\n",
 		"[[mounts]]\nhost = \"/h\"\n", // no container path
+		"context = \"nope.txt\"\n",
 	}
 	for _, body := range bodies {
 		p := diskProfile(t, filepath.Join(t.TempDir(), ".coi"), "overlap")

@@ -498,20 +498,19 @@ func (a *App) profileEditRunE(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "Warning: %s contains invalid TOML: %v\n", sourcePath, err)
 		return nil
 	}
-	if err := profileCfg.Validate(name); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", err)
-	} else {
-		// The struct decode cannot see unknown keys inside [mounts] — its custom
-		// decoder collects them without failing — so run the same schema check
-		// the loader does: a misspelled key must warn here, not only break the
-		// next coi command that loads this profile. Only when Validate passed:
-		// it already names the problems both checks know, and a warning twice
-		// over reads like two separate problems.
-		var rawMap map[string]any
-		if err := md.PrimitiveDecode(doc, &rawMap); err == nil {
-			if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
-				fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", schemaErr)
-			}
+	// The struct decode cannot see unknown keys inside [mounts] — its custom
+	// decoder collects them without failing — so run the loader's schema
+	// check. It goes first and Validate follows only when the schema passed:
+	// Validate stops at its first finding and misjudges the documented
+	// relative script/context paths (only the loader resolves them), so
+	// behind it the schema would never name a typo; this order still warns
+	// once per problem.
+	var rawMap map[string]any
+	if err := md.PrimitiveDecode(doc, &rawMap); err == nil {
+		if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", schemaErr)
+		} else if err := profileCfg.Validate(name); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", err)
 		}
 	}
 
