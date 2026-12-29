@@ -95,11 +95,10 @@ func EnsureContainerAddress(ctx context.Context, name string, opts AddressWaitOp
 	if m := opts.Network.Mode; m != "" && !m.IsOpen() {
 		// Missing FORWARD rules for the container's bridge block DHCP
 		// itself, and the network setup that normally adds them runs
-		// after this wait. The launch paths ensure the bridge a fresh
-		// container gets and a start the container's own, so this
-		// call reports only for a container on another network: there
-		// it is the first ensure, and the once-per-process memo makes
-		// the setup that follows silent.
+		// after this wait. When this call is the first to ensure the
+		// bridge (e.g. a container on another network than the default
+		// profile's), the once-per-process memo makes the setup that
+		// follows silent, so the outcome must be reported here.
 		network.EnsureContainerBridgeInTrustedZone(name, logf)
 	}
 	got, err := waitWithRenewal(ctx, name, logf)
