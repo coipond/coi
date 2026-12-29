@@ -43,13 +43,7 @@ func TestDiscoverResumeSessionID_ClaudeHostPathProject(t *testing.T) {
 	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
 	cl := tool.NewClaude()
 	sessions := t.TempDir()
-	projects := filepath.Join(sessions, "coi-id", cl.ConfigDirName(), "projects", "-home-code-proj")
-	if err := os.MkdirAll(projects, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projects, id+".jsonl"), []byte(message), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	saveClaudeTranscript(t, sessions, "coi-id", "-home-code-proj", message)
 	if got := discoverResumeSessionID(cl, sessions, "coi-id", "/home/code/proj"); got != id {
 		t.Errorf("discoverResumeSessionID() = %q, want %q", got, id)
 	}

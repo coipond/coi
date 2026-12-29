@@ -235,13 +235,7 @@ func TestBuildCLICommand_ClaudeResumeFromHostPathProject(t *testing.T) {
 	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
 	cl := tool.NewClaude()
 	sessions := t.TempDir()
-	projects := filepath.Join(sessions, "coi-id", cl.ConfigDirName(), "projects", "-home-code-proj")
-	if err := os.MkdirAll(projects, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projects, id+".jsonl"), []byte(message), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	saveClaudeTranscript(t, sessions, "coi-id", "-home-code-proj", message)
 	if got := buildCLICommand("new-id", true, false, sessions, "coi-id", "/home/code/proj", cl); got != "claude --verbose --permission-mode bypassPermissions --resume "+id {
 		t.Errorf("host-path launch: %q, want the resume of %s", got, id)
 	}
