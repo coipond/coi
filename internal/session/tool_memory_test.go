@@ -126,51 +126,61 @@ func TestClearToolMemory_TakesMarkWithMemory(t *testing.T) {
 // The steps are joined with &&: a removal that fails fails the exec, so the
 // launch stops instead of marking a clear that did not happen; and a mark
 // that cannot be taken down stops the removal, so the old owner's claim
-// never survives a half clear. Run for real in sh: the fake only checks
-// text.
+// never survives a half clear. Run for real in sh and bash: dash exits on a
+// failed redirection of the : builtin, bash does not, so only bash shows
+// that a ';' join would let the removal run after a failed mark.
 func TestClearToolMemoryCmd_FailedStepsFail(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root removes and writes anywhere")
 	}
-	root := t.TempDir()
-	locked := filepath.Join(root, "mem")
-	if err := os.MkdirAll(filepath.Join(locked, "sub"), 0o755); err != nil {
-		t.Fatal(err)
+	shells := []string{"sh"}
+	if _, err := exec.LookPath("bash"); err == nil {
+		shells = append(shells, "bash")
 	}
-	if err := os.WriteFile(filepath.Join(locked, "sub", "f.jsonl"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(locked, 0o500); err != nil { // no write: unlinking inside fails
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(locked, 0o755) })
-	mark := filepath.Join(root, "mark")
-	if err := exec.Command("sh", "-c", clearToolMemoryCmd([]string{locked}, mark, "s9")).Run(); err == nil {
-		t.Error("a failed removal must fail the clear")
-	}
-	if b, _ := os.ReadFile(mark); string(b) == "s9" {
-		t.Error("a failed removal must not record the new owner")
-	}
-	// A mark that cannot be taken down (no write perm on its dir) stops the
-	// removal too: the old owner's claim must not survive a half clear.
-	// Its own tree: the failed removal above already took files with it.
-	intact := filepath.Join(root, "intact")
-	if err := os.MkdirAll(intact, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(intact, "g.jsonl"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ro := filepath.Join(root, "ro")
-	if err := os.MkdirAll(ro, 0o500); err != nil { // no write: the mark cannot be created
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(ro, 0o755) })
-	if err := exec.Command("sh", "-c", clearToolMemoryCmd([]string{intact}, filepath.Join(ro, "mark"), "")).Run(); err == nil {
-		t.Error("a mark that cannot be taken down must fail the clear")
-	}
-	if _, err := os.Stat(filepath.Join(intact, "g.jsonl")); err != nil {
-		t.Error("the removal must not run when the mark could not be taken down")
+	for _, sh := range shells {
+		t.Run(sh, func(t *testing.T) {
+			root := t.TempDir()
+			locked := filepath.Join(root, "mem")
+			if err := os.MkdirAll(filepath.Join(locked, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(locked, "sub", "f.jsonl"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(locked, 0o500); err != nil { // no write: unlinking inside fails
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(locked, 0o755) })
+			mark := filepath.Join(root, "mark")
+			if err := exec.Command(sh, "-c", clearToolMemoryCmd([]string{locked}, mark, "s9")).Run(); err == nil {
+				t.Error("a failed removal must fail the clear")
+			}
+			if b, _ := os.ReadFile(mark); string(b) == "s9" {
+				t.Error("a failed removal must not record the new owner")
+			}
+			// A mark that cannot be taken down (no write perm on its dir)
+			// stops the removal too: the old owner's claim must not
+			// survive a half clear. Its own tree: the failed removal
+			// above already took files with it.
+			intact := filepath.Join(root, "intact")
+			if err := os.MkdirAll(intact, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(intact, "g.jsonl"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ro := filepath.Join(root, "ro")
+			if err := os.MkdirAll(ro, 0o500); err != nil { // no write: the mark cannot be created
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(ro, 0o755) })
+			if err := exec.Command(sh, "-c", clearToolMemoryCmd([]string{intact}, filepath.Join(ro, "mark"), "")).Run(); err == nil {
+				t.Error("a mark that cannot be taken down must fail the clear")
+			}
+			if _, err := os.Stat(filepath.Join(intact, "g.jsonl")); err != nil {
+				t.Error("the removal must not run when the mark could not be taken down")
+			}
+		})
 	}
 }
 
