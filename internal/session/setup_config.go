@@ -283,6 +283,11 @@ func clearToolMemoryCmd(args []string, mark, markID string) string {
 	return cmd
 }
 
+// clearToolMemory removes the tool's memory paths from the container, the
+// first step of a fresh launch. With markName it also takes down the
+// ownership mark in the same exec, and with markID records that session as
+// the memory's new owner once the removal succeeded; an empty markID leaves
+// the mark down, for a launch that clears without a session to name.
 func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, markName, markID string, logger func(string)) (bool, error) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
