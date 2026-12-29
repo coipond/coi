@@ -47,6 +47,7 @@ import time
 from support.helpers import (
     HostSocket,
     calculate_container_name,
+    git,
     parse_grants_json_report,
     parse_grants_report,
     seed_claude_login_home,
@@ -236,25 +237,15 @@ def test_report_omits_untrusted_entries(coi_binary, cleanup_containers, workspac
         sock.close()
 
 
-def _git(*args, cwd=None):
-    return subprocess.run(
-        ["git", "-c", "user.email=t@t.dev", "-c", "user.name=t", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-
 def test_report_worktree_common_dir(coi_binary, tmp_path):
     """A linked-worktree workspace: the external common dir is mounted read-write
     and its git internals are re-covered read-only; the report shows both."""
     main = tmp_path / "main"
     main.mkdir()
-    _git("init", "-q", str(main))
-    _git("commit", "-q", "--allow-empty", "-m", "init", cwd=str(main))
+    git("init", "-q", str(main))
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=str(main))
     wt = tmp_path / "wt"
-    _git("worktree", "add", "-q", str(wt), cwd=str(main))
+    git("worktree", "add", "-q", str(wt), cwd=str(main))
     common = os.path.realpath(main / ".git")
     try:
         # The text report counts protected paths; --json lists them.

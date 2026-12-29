@@ -25,7 +25,7 @@ func TestGooseTool_Basics(t *testing.T) {
 	if goose.SessionsDirName() != "sessions-goose" {
 		t.Errorf("SessionsDirName() = %q, want %q", goose.SessionsDirName(), "sessions-goose")
 	}
-	if id := goose.DiscoverSessionID("/some/path"); id != "" {
+	if id := goose.DiscoverSessionID("/some/path", ""); id != "" {
 		t.Errorf("DiscoverSessionID() = %q, want %q", id, "")
 	}
 }
@@ -218,7 +218,7 @@ func TestGooseTool_SetSessionDiscoveryOutput(t *testing.T) {
 			tcd := goose.(ToolWithContainerSessionDiscovery)
 			tcd.SessionDiscoveryCommand("/workspace")
 			tcd.SetSessionDiscoveryOutput(tt.output)
-			if got := goose.DiscoverSessionID(""); got != tt.want {
+			if got := goose.DiscoverSessionID("", ""); got != tt.want {
 				t.Errorf("DiscoverSessionID() = %q, want %q", got, tt.want)
 			}
 		})
@@ -231,7 +231,7 @@ func TestGooseTool_SetSessionDiscoveryOutput_ResetsID(t *testing.T) {
 	tcd.SessionDiscoveryCommand("/workspace")
 	tcd.SetSessionDiscoveryOutput(`[{"id":"20261107_1","working_dir":"/workspace"}]`)
 	tcd.SetSessionDiscoveryOutput("[]")
-	if got := goose.DiscoverSessionID(""); got != "" {
+	if got := goose.DiscoverSessionID("", ""); got != "" {
 		t.Errorf("DiscoverSessionID() = %q after empty output, want \"\"", got)
 	}
 }

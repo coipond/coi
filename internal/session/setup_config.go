@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
@@ -247,6 +248,23 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 	return err == nil
 }
 
+// clearToolMemoryCmd composes the clear exec. The ownership mark goes down
+// before the removal and the new owner is recorded only after it, each step
+// joined with && so a failed step fails the exec: a removal that did not
+// happen must not leave the mark naming the new session, and a mark that
+// could not be taken down must stop the removal instead of erasing memory
+// under a stale claim.
+func clearToolMemoryCmd(args []string, mark, markID string) string {
+	cmd := "rm -rf -- " + strings.Join(args, " ")
+	if mark != "" {
+		cmd = ": > " + mark + " && " + cmd
+		if markID != "" {
+			cmd += " && printf %s " + markID + " > " + mark
+		}
+	}
+	return cmd
+}
+
 // clearToolMemory removes the tool's memory files (tool.ToolWithMemoryPaths)
 // from the container, so a new session starts without the history of earlier
 // ones while the rest of the container stays. It runs as the session user (the
@@ -257,7 +275,15 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 // the host are not touched. It reports whether it ran the removal (false for
 // a tool without memory paths), not whether any path existed: rm -rf of a
 // missing path succeeds.
-func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, logger func(string)) (bool, error) {
+//
+// markName names the tool's ownership mark in the home. The removal takes
+// the mark down with the memory it erases, in the same exec: if coi dies
+// between the two, the container must not still claim the erased memory
+// for its old owner. With markID the exec then records the new owner (a
+// new session whose clear this is); with markID empty the mark stays empty,
+// naming nobody - a resume that restores over the clear writes the new
+// owner itself, after its push.
+func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, markName, markID string, logger func(string)) (bool, error) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
 		return false, nil
@@ -270,9 +296,16 @@ func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, lo
 	if len(args) == 0 {
 		return false, nil
 	}
+	if markID != "" && ValidateSessionID(markID) != nil {
+		return false, fmt.Errorf("invalid session id %q", markID)
+	}
 	logger(fmt.Sprintf("Starting %s without memory of earlier sessions ([tool] memory = \"fresh\")", t.Name()))
 	uid := homeFileOwner(homeDir)
-	if _, err := mgr.ExecCommand("rm -rf -- "+strings.Join(args, " "), container.ExecCommandOptions{User: &uid, Capture: true}); err != nil {
+	mark := ""
+	if markName != "" {
+		mark = filepath.Join(homeDir, markName)
+	}
+	if _, err := mgr.ExecCommand(clearToolMemoryCmd(args, mark, markID), container.ExecCommandOptions{User: &uid, Capture: true}); err != nil {
 		return false, fmt.Errorf("failed to clear %s memory: %w", t.Name(), err)
 	}
 	return true, nil
@@ -399,6 +432,173 @@ func restoreToolMemory(mgr container.ContainerManager, resumeID, homeDir, sessio
 	}
 	logger(fmt.Sprintf("Restored %d memory path(s) of %s from session %s", restored, t.Name(), resumeID))
 	return nil
+}
+
+// sessionMarkFile names the per-tool file in the container's home recording
+// which session the tool's memory in the container belongs to. A fresh
+// resume trusts it to tell whose memory the container holds: only the
+// session it names can have written it. The mark moves only when a launch
+// makes the memory its own - by clearing it, restoring a saved copy over
+// it, or creating the container - so a launch that touches no memory (a
+// plain run, an attach, a keep-mode session) never takes the mark away
+// from the owner of the memory that is there. It is per tool because
+// memory paths are per tool: one tool's session must not answer for
+// another tool's memory. The name embeds the config dir, which a declared
+// tool's Validate limits to shell-safe characters; slashes collapse to
+// dashes so the file always sits directly in the home. An empty mark (a
+// clear that died before writing its new owner) names nobody and reads as
+// another session's; a missing mark is different: it means no launch of a
+// coi that writes marks has cleared, restored or created the container
+// yet, e.g. a container from before marks existed.
+func sessionMarkFile(t tool.Tool) string {
+	return ".coi-last-session." + strings.ReplaceAll(strings.TrimPrefix(t.ConfigDirName(), "."), "/", "-")
+}
+
+// markSessionInContainer records sessionID as the owner of the tool memory
+// the mark file names.
+func markSessionInContainer(mgr container.ContainerManager, homeDir, sessionID, markName string) error {
+	if ValidateSessionID(sessionID) != nil {
+		return fmt.Errorf("invalid session id %q", sessionID)
+	}
+	uid := homeFileOwner(homeDir)
+	_, err := mgr.ExecCommand(fmt.Sprintf("printf %%s %s > %s", sessionID, filepath.Join(homeDir, markName)),
+		container.ExecCommandOptions{User: &uid, Capture: true})
+	return err
+}
+
+// containerMemoryNewer decides whether a fresh resume keeps the tool's
+// memory in the container instead of clearing it and restoring the saved
+// copy. The memory counts as the resumed session's when the per-tool mark
+// names it: the mark moved to the session that last cleared, restored or
+// created the container, so only that session can own the memory there.
+// With the mark proving it the session's, the memory counts as newer when
+// some file under one of the tool's memory paths is newer than the time
+// the memory and the saved copy last matched - metadata's
+// memory_matched_at, advanced only by a full save or a restore and carried
+// across a resume that keeps, so kept turns stay newer than it across
+// crashes; a session saved before that was tracked falls back to its
+// saved_at. find compares fractional seconds, so the threshold keeps its
+// fraction: a restore's push finishes before its match time is stamped,
+// and a turn written right after a save is already newer. Without a mark
+// the age alone decides what is plausible: newer memory is kept when the
+// saved metadata names this very container and no newer saved session of
+// the tool names it either (a container from before marks existed, holding
+// this session's own turns), and restored otherwise (a later session's
+// memory, or one from another container's session, cannot hold this
+// session's turns, and clearing it is what fresh means). An unreadable
+// mark or age counts as keeping: as in savedToolMemory, a check that
+// cannot confirm must not clear the container. known is false when the
+// keep rests on an unreadable or missing mark rather than on proof.
+func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resumeID, containerName string, t tool.Tool) (keep, known bool) {
+	tmp, ok := t.(tool.ToolWithMemoryPaths)
+	if !ok {
+		return false, true
+	}
+	if ValidateSessionID(resumeID) != nil {
+		return true, false
+	}
+	md, err := LoadSessionMetadata(filepath.Join(sessionsDir, resumeID, "metadata.json"))
+	if err != nil {
+		return true, false
+	}
+	matched, fromMatched, err := memoryMatchTime(md)
+	if err != nil {
+		return true, false
+	}
+	dir := filepath.Join(homeDir, t.ConfigDirName())
+	paths := make([]string, 0, len(tmp.MemoryPaths()))
+	for _, p := range tmp.MemoryPaths() {
+		paths = append(paths, filepath.Join(dir, p))
+	}
+	uid := homeFileOwner(homeDir)
+	out, err := mgr.ExecCommand(containerMemoryNewerProbe(paths, filepath.Join(homeDir, sessionMarkFile(t)), resumeID, matched),
+		container.ExecCommandOptions{User: &uid, Capture: true})
+	if err != nil {
+		return true, false
+	}
+	// The keep may have weighed the saved_at fallback: record it as the
+	// match time, or a second crash would compare against a saved_at this
+	// resume has already moved on from.
+	keepNewer := func() (bool, bool) {
+		if !fromMatched {
+			if err := carryMemoryMatched(sessionsDir, resumeID, matched); err != nil {
+				return true, false
+			}
+		}
+		return true, true
+	}
+	switch strings.TrimSpace(out) {
+	case "newer":
+		return keepNewer()
+	case "nomark":
+		if md.ContainerName != containerName {
+			return false, true
+		}
+		// The metadata naming this container is not enough: a later
+		// session of this tool may have used the container too, and its
+		// memory is what stands there. Only the newest saved session
+		// naming the container can own unmarked memory; a scan that names
+		// no owner proves no later session and keeps (a failed check must
+		// not clear).
+		if owner := newestSessionForContainer(filepath.Dir(sessionsDir), []tool.Tool{t}, containerName); owner.id != "" && owner.id != resumeID {
+			return false, true
+		}
+		// The keep rests on the age and the metadata naming this very
+		// container, not on a mark: say the check could not compare.
+		if !fromMatched {
+			if err := carryMemoryMatched(sessionsDir, resumeID, matched); err != nil {
+				return true, false
+			}
+		}
+		return true, false
+	case "older", "notowner":
+		return false, true
+	}
+	return true, false
+}
+
+// memoryMatchTime returns when the container's memory and the session's
+// saved copy last matched: metadata's memory_matched_at, stamped by every
+// full save and every restore and carried across a resume that kept; the
+// second result says whether it came from there. A session saved before
+// that was tracked falls back to saved_at - a full save wrote it at the
+// moment it pulled the copy - and a keep records the fallback as the match
+// time (carryMemoryMatched).
+func memoryMatchTime(md *SessionMetadata) (time.Time, bool, error) {
+	if md.MemoryMatchedAt != "" {
+		if t, err := time.Parse(time.RFC3339, md.MemoryMatchedAt); err == nil {
+			return t, true, nil
+		}
+	}
+	t, err := time.Parse(time.RFC3339, md.SavedAt)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return t, false, nil
+}
+
+// containerMemoryNewerProbe is the in-container check of
+// containerMemoryNewer. It first reads the mark: unreadable prints unknown;
+// present and naming another session (or nobody: the empty mark a clear
+// left behind) prints notowner; missing prints nothing yet - the age
+// decides, and a newer memory then prints nomark instead of newer. Then it
+// weighs the tool's memory paths against the threshold, printing newer (or
+// nomark) when any file is newer, older when none is (or no path exists),
+// and unknown when a find itself failed. The paths are home + config dir +
+// memory paths, shell-safe by Validate like clearToolMemory's, and the
+// session id is shell-safe by ValidateSessionID, so no shell-quoting is
+// needed. find compares fractional seconds (GNU findutils 4.10), so the
+// threshold keeps its fraction.
+func containerMemoryNewerProbe(paths []string, markPath, resumeID string, threshold time.Time) string {
+	return fmt.Sprintf(
+		"if [ ! -e %s ]; then v=nomark; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { echo notowner; exit; }; v=newer; fi; for p in %s; do [ -e \"$p\" ] || continue; o=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$o\" ] && { echo $v; exit; }; done; echo older",
+		markPath, markPath, resumeID, strings.Join(paths, " "), formatProbeTime(threshold))
+}
+
+// formatProbeTime renders t for find's -newermt '@...': whole seconds plus
+// a nine-digit fraction, which GNU find compares exactly.
+func formatProbeTime(t time.Time) string {
+	return fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond())
 }
 
 // setupCLIConfig copies tool config directory and injects sandbox settings. It

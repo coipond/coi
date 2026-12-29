@@ -226,19 +226,29 @@ func TestRestartShellSession_SupervisorStillRunningProfiledResume(t *testing.T) 
 }
 
 // savedClaudeState gives s a Claude tool and a sessions directory whose saved
-// state for s holds a transcript with content (no file when content is "").
-func savedClaudeState(t *testing.T, s *shellState, content string) {
+// state for s holds a transcript with content under projects/<project>
+// (no file when content is "").
+func savedClaudeState(t *testing.T, s *shellState, project, content string) {
 	t.Helper()
 	s.toolInstance = tool.NewClaude()
 	s.sessionsDir = t.TempDir()
-	projects := filepath.Join(s.sessionsDir, s.sessionID, s.toolInstance.ConfigDirName(), "projects", "-workspace")
+	saveClaudeTranscript(t, s.sessionsDir, s.sessionID, project, content)
+}
+
+// saveClaudeTranscript writes a transcript with content into the saved Claude
+// state of resumeID under sessionsDir/projects/<project>; an empty content
+// creates the directory only: a save with no conversation.
+func saveClaudeTranscript(t *testing.T, sessionsDir, resumeID, project, content string) {
+	t.Helper()
+	projects := filepath.Join(sessionsDir, resumeID, tool.NewClaude().ConfigDirName(), "projects", project)
 	if err := os.MkdirAll(projects, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if content != "" {
-		if err := os.WriteFile(filepath.Join(projects, "00000000-0000-0000-0000-000000000001.jsonl"), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if content == "" {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(projects, "00000000-0000-0000-0000-000000000001.jsonl"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -247,14 +257,14 @@ const restartTestMessage = `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z
 func TestNothingToResume(t *testing.T) {
 	t.Run("a saved session with no conversation", func(t *testing.T) {
 		s := restartShellState("c1", nil)
-		savedClaudeState(t, s, `{"type":"mode","mode":"normal"}`+"\n")
+		savedClaudeState(t, s, "-workspace", `{"type":"mode","mode":"normal"}`+"\n")
 		if !nothingToResume(s) {
 			t.Error("nothingToResume = false, want true")
 		}
 	})
 	t.Run("a saved conversation", func(t *testing.T) {
 		s := restartShellState("c1", nil)
-		savedClaudeState(t, s, restartTestMessage)
+		savedClaudeState(t, s, "-workspace", restartTestMessage)
 		if nothingToResume(s) {
 			t.Error("nothingToResume = true for a session with a message")
 		}
@@ -285,6 +295,29 @@ func TestNothingToResume(t *testing.T) {
 	})
 }
 
+// A session whose workspace was mounted at its host path
+// (preserve_workspace_path, a linked worktree) saved its conversation under
+// the project directory of that path. The restart looks there; a save whose
+// conversation sits under another project directory counts as nothing to
+// resume: coi does not resume another project's conversation.
+func TestNothingToResume_HostPathWorkspace(t *testing.T) {
+	t.Run("a conversation under the host-path project", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		s.result.ContainerWorkspacePath = "/home/code/proj"
+		savedClaudeState(t, s, "-home-code-proj", restartTestMessage)
+		if nothingToResume(s) {
+			t.Error("nothingToResume = true, want the conversation found")
+		}
+	})
+	t.Run("a conversation under another project is nothing to resume", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		savedClaudeState(t, s, "-home-code-proj", restartTestMessage)
+		if !nothingToResume(s) {
+			t.Error("nothingToResume = false, want a fresh start: coi does not resume another project's conversation")
+		}
+	})
+}
+
 func TestFreshArgs(t *testing.T) {
 	argv := []string{"coi", "shell", "--resume=old", "--profile", "p", "--continue", "--slot=2", "--resume", "--", "--resume=x"}
 	want := []string{"coi", "shell", "--profile", "p", "--slot=3", "--", "--resume=x"}
@@ -304,7 +337,7 @@ func TestRestartShellSession_StartsFreshWithNothingToResume(t *testing.T) {
 	t.Cleanup(func() { reexec = old })
 
 	s := restartShellState("c1", nil)
-	savedClaudeState(t, s, "")
+	savedClaudeState(t, s, "-workspace", "")
 	if err := restartShellSession(s); err == nil || err.Error() != "recorded" {
 		t.Fatalf("err = %v, want the reexec call", err)
 	}
@@ -324,7 +357,7 @@ func TestRestartShellSession_ResumesASavedConversation(t *testing.T) {
 	t.Cleanup(func() { reexec = old })
 
 	s := restartShellState("c1", nil)
-	savedClaudeState(t, s, restartTestMessage)
+	savedClaudeState(t, s, "-workspace", restartTestMessage)
 	if err := restartShellSession(s); err == nil || err.Error() != "recorded" {
 		t.Fatalf("err = %v, want the reexec call", err)
 	}
