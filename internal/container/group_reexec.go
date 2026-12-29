@@ -29,7 +29,8 @@ var (
 	// for it: nil when it exited 0, *exec.ExitError when it ran and failed,
 	// any other error when it could not be started at all. While it waits
 	// it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT to argv's process;
-	// a SIGHUP or SIGINT the caller ignores stays ignored in both.
+	// a SIGHUP the caller ignores stays ignored in both, but a SIGINT is
+	// caught even when the caller ignores it (see below).
 	// Overridable in tests.
 	reexecExec = func(path string, argv []string, env []string) error {
 		cmd := exec.Command(path, argv[1:]...)
@@ -42,9 +43,17 @@ var (
 		// the re-executed coi. The Go runtime keeps an inherited
 		// ignore only for SIGHUP and SIGINT; an inherited ignore of
 		// SIGTERM or SIGQUIT is already gone here.
+		//
+		// SIGINT is the exception: a non-interactive shell starts a
+		// backgrounded command with SIGINT ignored, so a script that
+		// stops coi with kill -INT would otherwise never be answered
+		// — the ignore would also reach sudo and the re-executed coi.
+		// Catching it here gives sudo the default disposition and the
+		// forwarded signal reaches the command. nohup is unaffected:
+		// it ignores SIGHUP, not SIGINT.
 		sigs := make(chan os.Signal, 1)
 		for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
-			if !signal.Ignored(sig) {
+			if sig == syscall.SIGINT || !signal.Ignored(sig) {
 				signal.Notify(sigs, sig)
 			}
 		}

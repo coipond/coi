@@ -553,6 +553,58 @@ func TestReexecIgnoredSignalHelperProcess(t *testing.T) {
 	}
 }
 
+// The script case: a non-interactive shell backgrounds a command with
+// SIGINT ignored, and a script that stops coi with kill -INT must still be
+// answered. The waiter takes that SIGINT over, so the child starts with
+// SIGINT at its default and the forwarded signal reaches it. Unlike
+// SIGHUP, where the ignore is nohup's protection and must survive.
+func TestReexecExec_InheritedIgnoredSigint(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "sigign")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$0" "$@"`,
+		exe, "-test.run=^TestReexecIgnoredSigintHelperProcess$", "-test.v")
+	cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		t.Fatalf("no SigIgn line: %q", data)
+	}
+	mask, err := strconv.ParseUint(fields[1], 16, 64)
+	if err != nil {
+		t.Fatalf("bad SigIgn: %q", fields[1])
+	}
+	// SIGINT is bit 1.
+	if mask&2 != 0 {
+		t.Errorf("the child inherited the ignored SIGINT (SigIgn=%s): the waiter must catch SIGINT even when the caller ignores it", fields[1])
+	}
+}
+
+// TestReexecIgnoredSigintHelperProcess is the waiter half of
+// TestReexecExec_InheritedIgnoredSigint: it starts with SIGINT ignored and
+// reports the fake sudo child's inherited dispositions.
+func TestReexecIgnoredSigintHelperProcess(t *testing.T) {
+	if os.Getenv(reexecHelperMarker) == "" {
+		t.Skip("re-exec helper — runs only when started by TestReexecExec_InheritedIgnoredSigint")
+	}
+	report := os.Getenv("COI_T_REPORT")
+	if report == "" {
+		t.Fatal("COI_T_REPORT must be set")
+	}
+	fakeSudo := fakeSudoScript(t, "grep SigIgn /proc/self/status > "+report)
+	if err := reexecExec(fakeSudo, []string{fakeSudo}, []string{"PATH=/usr/bin:/bin"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // When sudo cannot be started the waiter returns early and coi goes on
 // with its own environment, so the signals it caught must be released
 // again: SIGINT has to end the process, as it would without the re-exec.
