@@ -248,6 +248,23 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 	return err == nil
 }
 
+// clearToolMemoryCmd composes the clear exec. The ownership mark goes down
+// before the removal and the new owner is recorded only after it, each step
+// joined with && so a failed step fails the exec: a removal that did not
+// happen must not leave the mark naming the new session, and a mark that
+// could not be taken down must stop the removal instead of erasing memory
+// under a stale claim.
+func clearToolMemoryCmd(args []string, mark, markID string) string {
+	cmd := "rm -rf -- " + strings.Join(args, " ")
+	if mark != "" {
+		cmd = ": > " + mark + " && " + cmd
+		if markID != "" {
+			cmd += " && printf %s " + markID + " > " + mark
+		}
+	}
+	return cmd
+}
+
 // clearToolMemory removes the tool's memory files (tool.ToolWithMemoryPaths)
 // from the container, so a new session starts without the history of earlier
 // ones while the rest of the container stays. It runs as the session user (the
@@ -266,28 +283,6 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 // new session whose clear this is); with markID empty the mark stays empty,
 // naming nobody - a resume that restores over the clear writes the new
 // owner itself, after its push.
-// clearToolMemoryCmd composes the clear exec. The ownership mark goes down
-// before the removal and the new owner is recorded only after it, each step
-// joined with && so a failed step fails the exec: a removal that did not
-// happen must not leave the mark naming the new session, and a mark that
-// could not be taken down must stop the removal instead of erasing memory
-// under a stale claim.
-func clearToolMemoryCmd(args []string, mark, markID string) string {
-	cmd := "rm -rf -- " + strings.Join(args, " ")
-	if mark != "" {
-		cmd = ": > " + mark + " && " + cmd
-		if markID != "" {
-			cmd += " && printf %s " + markID + " > " + mark
-		}
-	}
-	return cmd
-}
-
-// clearToolMemory removes the tool's memory paths from the container, the
-// first step of a fresh launch. With markName it also takes down the
-// ownership mark in the same exec, and with markID records that session as
-// the memory's new owner once the removal succeeded; an empty markID leaves
-// the mark down, for a launch that clears without a session to name.
 func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, markName, markID string, logger func(string)) (bool, error) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
