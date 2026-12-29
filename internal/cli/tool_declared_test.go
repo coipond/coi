@@ -34,13 +34,13 @@ files = "history/*.md"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", tl); cmd != "aider --session=sid" {
+	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", "/workspace", tl); cmd != "aider --session=sid" {
 		t.Errorf("launch command = %q, want %q", cmd, "aider --session=sid")
 	}
 
 	sessionsDir := t.TempDir()
 	writeFile(t, filepath.Join(sessionsDir, "saved", ".aider", "history", "chat-1.md"), "")
-	if cmd := buildCLICommand("sid", true, false, sessionsDir, "saved", tl); cmd != "aider --chat=chat-1" {
+	if cmd := buildCLICommand("sid", true, false, sessionsDir, "saved", "/workspace", tl); cmd != "aider --chat=chat-1" {
 		t.Errorf("resume command = %q, want %q", cmd, "aider --chat=chat-1")
 	}
 }

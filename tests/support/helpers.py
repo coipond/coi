@@ -1529,6 +1529,12 @@ def wait_for_pattern_in_monitor(monitor, pattern, timeout=30, poll_interval=0.5)
     return None
 
 
+def run_incus(*args, timeout=120):
+    """Run the raw `incus` CLI with args and return the CompletedProcess
+    (text-captured); the caller checks returncode and output itself."""
+    return subprocess.run(["incus", *args], capture_output=True, text=True, timeout=timeout)
+
+
 def incus_status(container_name):
     """Return the container's status from `incus list` in upper case
     (RUNNING, STOPPED, FROZEN), or "" when it does not exist."""
@@ -2460,6 +2466,12 @@ def incus_host_state():
 
 # git with a throwaway identity and the file protocol allowed, for local submodules.
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always"]
+
+
+def git(*args, cwd=None, check=True):
+    """Run git with the throwaway GIT identity, captured: for local repos and
+    worktrees a test creates on the host."""
+    return subprocess.run([*GIT, *args], cwd=cwd, check=check, capture_output=True, text=True)
 
 
 def init_repo_with_submodule(workspace_dir, tmp_path):

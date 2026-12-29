@@ -72,6 +72,9 @@ Examples:
 		// Publish container
 		fingerprint, err := container.PublishContainer(containerName, aliasName, description, compression)
 		if err != nil {
+			if fingerprint != "" {
+				return err
+			}
 			return fmt.Errorf("failed to publish container: %w", err)
 		}
 

@@ -1,10 +1,12 @@
 package container
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	rundbg "runtime/debug"
 	"strconv"
@@ -500,45 +502,61 @@ func TestReexecUnderIncusGroup_SudoStartFailureRemovesFile(t *testing.T) {
 	assertNoReexecEnvFile(t, tmp)
 }
 
-// The nohup case: a process started with SIGHUP ignored must hand the child
-// SIGHUP ignored too — nohup's protection survives the re-exec. Go reads
-// the inherited disposition at process start, so the waiter runs in a
-// fresh helper process. A shell sets the ignore for it: signal.Reset does
-// not undo signal.Ignore, so ignoring SIGHUP in the test process would
-// leak into every later test.
+// A signal the caller started with ignored must stay ignored in the child:
+// SIGHUP ignored is nohup's protection, and SIGINT ignored is what a
+// non-interactive shell hands a backgrounded command — catching it before
+// the child starts would strip that protection and let Ctrl+C kill a
+// backgrounded coi. The waiter still catches and forwards a SIGINT even
+// then; TestReexecExec_IgnoredSigintReachesChild covers that half.
+// Go reads the inherited disposition at process start, so each case runs
+// the waiter in a fresh helper process. A shell trap sets the ignore for
+// it: signal.Reset does not undo signal.Ignore, so ignoring a signal in the
+// test process would leak into every later test.
 func TestReexecExec_InheritedIgnoredSignal(t *testing.T) {
-	report := filepath.Join(t.TempDir(), "sigign")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		sig string // signal name, for the shell trap and the subtest
+		bit uint64 // the signal's bit in the SigIgn mask
+		why string // what losing the ignore in the child breaks
+	}{
+		{"HUP", 1, "the waiter must leave nohup's ignored SIGHUP alone"},
+		{"INT", 2, "a backgrounded coi must keep the shell's ignored SIGINT, else Ctrl+C kills it"},
 	}
-	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" "$@"`,
-		exe, "-test.run=^TestReexecIgnoredSignalHelperProcess$", "-test.v")
-	cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("helper failed: %v\n%s", err, out)
-	}
-	data, err := os.ReadFile(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) != 2 {
-		t.Fatalf("no SigIgn line: %q", data)
-	}
-	mask, err := strconv.ParseUint(fields[1], 16, 64)
-	if err != nil {
-		t.Fatalf("bad SigIgn: %q", data)
-	}
-	// SIGHUP is bit 0.
-	if mask&1 == 0 {
-		t.Errorf("the child lost the inherited ignored SIGHUP (SigIgn=%s): the waiter must leave signals the caller ignores alone (nohup)", fields[1])
+	for _, tc := range cases {
+		t.Run("SIG"+tc.sig, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "sigign")
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("/bin/sh", "-c", `trap "" `+tc.sig+`; exec "$0" "$@"`,
+				exe, "-test.run=^TestReexecIgnoredSignalHelperProcess$", "-test.v")
+			cmd.Env = []string{reexecHelperMarker + "=1", "COI_T_REPORT=" + report, "PATH=/usr/bin:/bin"}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("helper failed: %v\n%s", err, out)
+			}
+			data, err := os.ReadFile(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := strings.Fields(string(data))
+			if len(fields) != 2 {
+				t.Fatalf("no SigIgn line: %q", data)
+			}
+			mask, err := strconv.ParseUint(fields[1], 16, 64)
+			if err != nil {
+				t.Fatalf("bad SigIgn: %q", fields[1])
+			}
+			if mask&tc.bit == 0 {
+				t.Errorf("child does not ignore SIG%s (SigIgn=%s): %s", tc.sig, fields[1], tc.why)
+			}
+		})
 	}
 }
 
 // TestReexecIgnoredSignalHelperProcess is the waiter half of
-// TestReexecExec_InheritedIgnoredSignal: it starts with SIGHUP ignored and
-// reports the fake sudo child's inherited dispositions.
+// TestReexecExec_InheritedIgnoredSignal: it starts with the signal the
+// parent's shell trap ignored and reports the fake sudo child's inherited
+// dispositions.
 func TestReexecIgnoredSignalHelperProcess(t *testing.T) {
 	if os.Getenv(reexecHelperMarker) == "" {
 		t.Skip("re-exec helper — runs only when started by TestReexecExec_InheritedIgnoredSignal")
@@ -550,6 +568,129 @@ func TestReexecIgnoredSignalHelperProcess(t *testing.T) {
 	fakeSudo := fakeSudoScript(t, "grep SigIgn /proc/self/status > "+report)
 	if err := reexecExec(fakeSudo, []string{fakeSudo}, []string{"PATH=/usr/bin:/bin"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The card's scenario in the unit lane, which CI runs: a waiter started
+// with SIGINT ignored — a script's background job — must still answer a
+// kill -INT to its pid: it forwards the signal and the child, one that
+// takes SIGINT over as run, shell or audit --follow do, receives it. The
+// fake sudo is a Go helper because a shell cannot trap a signal it
+// inherited ignored; the real-sudo version of this scenario is
+// TestReexecUnderIncusGroup_RealSudoSigint in the integration tier.
+func TestReexecExec_IgnoredSigintReachesChild(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "waiter")
+	markFile := filepath.Join(dir, "sudo")
+	gotFile := filepath.Join(dir, "got")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$0" "$@"`,
+		exe, "-test.run=^TestReexecSigintWaiterHelperProcess$", "-test.v")
+	cmd.Env = []string{
+		reexecHelperMarker + "=1", "PATH=/usr/bin:/bin",
+		"COI_T_PID=" + pidFile, "COI_T_MARK=" + markFile, "COI_T_GOT=" + gotFile,
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	killChain := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(killChain)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	waiterPid, err := strconv.Atoi(strings.TrimSpace(waitForFile(t, pidFile, 30*time.Second)))
+	if err != nil {
+		t.Fatalf("bad waiter pid: %v", err)
+	}
+	waitForFile(t, markFile, 30*time.Second)
+	if err := syscall.Kill(waiterPid, syscall.SIGINT); err != nil {
+		t.Fatalf("signalling the waiter: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the waiter exited with an error: %v\n%s", err, out)
+		}
+	case <-time.After(15 * time.Second):
+		killChain()
+		<-done
+		t.Fatalf("the SIGINT did not reach the fake sudo: the waiter is still running\n%s", out)
+	}
+	if _, err := os.Stat(gotFile); err != nil {
+		t.Errorf("the fake sudo never reported the SIGINT: %v\n%s", err, out)
+	}
+}
+
+// waitForFile polls path until it exists with content and returns that
+// content: os.WriteFile creates the file before writing it, so existence
+// alone can read an empty file.
+func waitForFile(t *testing.T, path string, d time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			return string(data)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared with content", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestReexecSigintWaiterHelperProcess is the waiter half of
+// TestReexecExec_IgnoredSigintReachesChild: it reports its pid and runs
+// reexecExec; the forwarded SIGINT is what ends the fake sudo and so the
+// wait.
+func TestReexecSigintWaiterHelperProcess(t *testing.T) {
+	if os.Getenv(reexecHelperMarker) == "" {
+		t.Skip("re-exec helper — runs only when started by TestReexecExec_IgnoredSigintReachesChild")
+	}
+	if err := os.WriteFile(os.Getenv("COI_T_PID"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"PATH=/usr/bin:/bin", reexecHelperMarker + "=1",
+		"COI_T_MARK=" + os.Getenv("COI_T_MARK"), "COI_T_GOT=" + os.Getenv("COI_T_GOT"),
+	}
+	err = reexecExec(exe, []string{exe, "-test.run=^TestReexecSigintFakeSudoHelperProcess$", "-test.v"}, env)
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 9 {
+		t.Fatalf("fake sudo: got %v, want exit code 9 (the forwarded SIGINT ended it)", err)
+	}
+}
+
+// TestReexecSigintFakeSudoHelperProcess is the fake sudo of
+// TestReexecExec_IgnoredSigintReachesChild: a stand-in for the
+// re-executed coi that takes SIGINT over, marks that it is up, and ends
+// with code 9 when the waiter forwards the SIGINT.
+func TestReexecSigintFakeSudoHelperProcess(t *testing.T) {
+	if os.Getenv("COI_T_GOT") == "" {
+		t.Skip("re-exec helper — runs only when started by TestReexecExec_IgnoredSigintReachesChild")
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT)
+	if err := os.WriteFile(os.Getenv("COI_T_MARK"), []byte("up\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sigs:
+		if err := os.WriteFile(os.Getenv("COI_T_GOT"), []byte("sigint\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(9)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no SIGINT reached the fake sudo")
 	}
 }
 

@@ -426,7 +426,7 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 	fileCfg := &Config{}
 	fileCfg.Monitoring = MonitoringConfig{
 		Enabled: &tr, AutoKillOnCritical: &tr, ReverseShellOneLiners: sp("critical"),
-		PollIntervalSec: 1, AuditLogRetentionDays: ip(0),
+		AuditLogRetentionDays: ip(0),
 	}
 	fileCfg.Limits.Runtime.MaxDuration = "2h"
 	fileCfg.Limits.Runtime.MaxProcesses = ip(5000)
@@ -442,9 +442,6 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 	}
 	if fileCfg.Monitoring.ReverseShellOneLiners == nil || *fileCfg.Monitoring.ReverseShellOneLiners != "critical" {
 		t.Error("reverse_shell_one_liners=critical over warn (stricter) must survive")
-	}
-	if fileCfg.Monitoring.PollIntervalSec != 1 {
-		t.Error("lower poll_interval_sec (stricter) must survive")
 	}
 	if fileCfg.Monitoring.AuditLogRetentionDays == nil || *fileCfg.Monitoring.AuditLogRetentionDays != 0 {
 		t.Error("audit_log_retention_days=0 (keep everything) must survive")
