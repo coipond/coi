@@ -9,8 +9,8 @@ import (
 
 // containerInfoJSONCases answers the JSON query of `coi container info
 // --format json` with an instance record, and fails `--format=json` on
-// `incus info` the way the incus client does: that command has no --format
-// flag, so the old path that passed one could never work.
+// `incus info` the way the incus client does: that command has no
+// --format flag.
 const containerInfoJSONCases = `  *"query /1.0/instances/"*) echo '{"name":"ex-c","status":"Running"}' ;;
   *"info ex-c"*"--format=json"*) echo "Error: unknown flag: --format" >&2; exit 1 ;;
 `

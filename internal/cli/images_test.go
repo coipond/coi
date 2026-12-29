@@ -140,8 +140,7 @@ func TestImageInfo_ExitCodes(t *testing.T) {
 
 // imageInfoJSONCases answers the JSON query of `coi image info --format json`
 // with an image record, and fails `--format=json` on `image info` the way the
-// incus client does: that command has no --format flag, so the old path that
-// passed one could never work.
+// incus client does: that command has no --format flag.
 const imageInfoJSONCases = `  *"query /1.0/images/"*) echo '{"fingerprint":"abc","size":10}' ;;
   *"image info"*"--format=json"*) echo "Error: unknown flag: --format" >&2; exit 1 ;;
 `
