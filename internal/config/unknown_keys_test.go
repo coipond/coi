@@ -50,7 +50,9 @@ func TestConfigFile_UnknownKeysRejected(t *testing.T) {
 	}
 	for body, want := range cases {
 		err := loadTestConfigFile(t, body)
-		if err == nil || !strings.HasSuffix(err.Error(), "unknown key(s): "+want) {
+		// exact match: an error raised inside UnmarshalTOML would carry a
+		// "toml: line N" prefix and name only the first bad table.
+		if err == nil || err.Error() != "unknown key(s): "+want {
 			t.Errorf("%q: want unknown-key error naming %q, got %v", body, want, err)
 		}
 	}
