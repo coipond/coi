@@ -246,17 +246,16 @@ func TestReexecUnderIncusGroup_RealSudoSigint(t *testing.T) {
 		t.Fatal(err)
 	}
 	killChain := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(killChain)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
 	waiterPid, err := strconv.Atoi(strings.TrimSpace(waitForFile(t, waiterFile, 30*time.Second)))
 	if err != nil {
-		killChain()
 		t.Fatalf("bad waiter pid: %v", err)
 	}
 	waitForFile(t, childFile, 30*time.Second)
 	if err := syscall.Kill(waiterPid, syscall.SIGINT); err != nil {
-		killChain()
 		t.Fatalf("signalling the waiter: %v", err)
 	}
 	select {
@@ -266,25 +265,11 @@ func TestReexecUnderIncusGroup_RealSudoSigint(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		killChain()
+		<-done // reap before reading out: cmd.Wait may still be writing to it
 		t.Fatalf("the SIGINT did not reach the re-executed coi: the chain is still running\n%s", out)
 	}
 	if _, err := os.Stat(gotFile); err != nil {
 		t.Errorf("the re-executed coi never reported the SIGINT: %v\n%s", err, out)
-	}
-}
-
-// waitForFile polls path until it exists and returns its contents.
-func waitForFile(t *testing.T, path string, d time.Duration) string {
-	t.Helper()
-	deadline := time.Now().Add(d)
-	for {
-		if data, err := os.ReadFile(path); err == nil {
-			return string(data)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never appeared", path)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
