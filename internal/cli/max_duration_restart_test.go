@@ -285,6 +285,41 @@ func TestNothingToResume(t *testing.T) {
 	})
 }
 
+// A session whose workspace was mounted at its host path
+// (preserve_workspace_path, a linked worktree) saved its conversation under
+// the project directory of that path. The restart looks there; a save whose
+// conversation sits under another project directory is one Claude itself
+// would not find, so it counts as nothing to resume.
+func TestNothingToResume_HostPathWorkspace(t *testing.T) {
+	saveUnder := func(t *testing.T, s *shellState, project string) {
+		t.Helper()
+		s.toolInstance = tool.NewClaude()
+		s.sessionsDir = t.TempDir()
+		projects := filepath.Join(s.sessionsDir, s.sessionID, s.toolInstance.ConfigDirName(), "projects", project)
+		if err := os.MkdirAll(projects, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projects, "00000000-0000-0000-0000-000000000001.jsonl"), []byte(restartTestMessage), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("a conversation under the host-path project", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		s.result.ContainerWorkspacePath = "/home/code/proj"
+		saveUnder(t, s, "-home-code-proj")
+		if nothingToResume(s) {
+			t.Error("nothingToResume = true, want the conversation found")
+		}
+	})
+	t.Run("a conversation under another project is nothing to resume", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		saveUnder(t, s, "-home-code-proj")
+		if !nothingToResume(s) {
+			t.Error("nothingToResume = false, want a fresh start: Claude cannot resume another project's conversation")
+		}
+	})
+}
+
 func TestFreshArgs(t *testing.T) {
 	argv := []string{"coi", "shell", "--resume=old", "--profile", "p", "--continue", "--slot=2", "--resume", "--", "--resume=x"}
 	want := []string{"coi", "shell", "--profile", "p", "--slot=3", "--", "--resume=x"}

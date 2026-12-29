@@ -61,7 +61,7 @@ func TestPiTool_BuildCommand_ResumeWithID(t *testing.T) {
 
 func TestPiTool_DiscoverSessionID(t *testing.T) {
 	pi := NewPi()
-	id := pi.DiscoverSessionID("/some/path")
+	id := pi.DiscoverSessionID("/some/path", "")
 	if id != "" {
 		t.Errorf("DiscoverSessionID() = %q, want %q", id, "")
 	}

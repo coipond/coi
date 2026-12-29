@@ -35,6 +35,29 @@ func TestBuildToolSpecCommand_ClaudeNative(t *testing.T) {
 	}
 }
 
+// --continue discovery looks in the projects directory of the container's
+// workspace path: a session saved with the workspace at its host path is
+// found by that path, and not from /workspace.
+func TestDiscoverResumeSessionID_ClaudeHostPathProject(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000001"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	cl := tool.NewClaude()
+	sessions := t.TempDir()
+	projects := filepath.Join(sessions, "coi-id", cl.ConfigDirName(), "projects", "-home-code-proj")
+	if err := os.MkdirAll(projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projects, id+".jsonl"), []byte(message), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := discoverResumeSessionID(cl, sessions, "coi-id", "/home/code/proj"); got != id {
+		t.Errorf("discoverResumeSessionID() = %q, want %q", got, id)
+	}
+	if got := discoverResumeSessionID(cl, sessions, "coi-id", "/workspace"); got != "" {
+		t.Errorf("discoverResumeSessionID() = %q, want \"\" from another project", got)
+	}
+}
+
 func TestBuildToolSpecCommand_DummyOverride(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "1")
 	argv, _, err := buildToolSpecCommand(tool.NewClaude(), tool.LaunchSpec{SessionID: "sid"})

@@ -79,7 +79,7 @@ func TestDiscoverContainerSession_ResumesDiscoveredOpencodeSession(t *testing.T)
 	if mgr.opts.Env["HOME"] != "/home/code" {
 		t.Errorf("lookup env = %v, want the launch env's HOME", mgr.opts.Env)
 	}
-	if got := buildCLICommand("coi-id", true, false, t.TempDir(), "coi-id", oc); got != "opencode --auto --session ses_abc123" {
+	if got := buildCLICommand("coi-id", true, false, t.TempDir(), "coi-id", "/workspace", oc); got != "opencode --auto --session ses_abc123" {
 		t.Errorf("buildCLICommand() = %q, want %q", got, "opencode --auto --session ses_abc123")
 	}
 }
@@ -93,7 +93,7 @@ func TestDiscoverContainerSession_FallsBackToContinue(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			oc := tool.NewOpencode()
 			discoverContainerSession(mgr, oc, true, "/workspace", container.ExecCommandOptions{})
-			if got := buildCLICommand("coi-id", true, false, t.TempDir(), "coi-id", oc); got != "opencode --auto --continue" {
+			if got := buildCLICommand("coi-id", true, false, t.TempDir(), "coi-id", "/workspace", oc); got != "opencode --auto --continue" {
 				t.Errorf("buildCLICommand() = %q, want %q", got, "opencode --auto --continue")
 			}
 		})
@@ -218,10 +218,34 @@ func TestBuildCLICommand_ClaudeResumeTakesOnlyUUIDTranscripts(t *testing.T) {
 	}
 
 	odd := "x; echo MARK > marker; true"
-	if got := buildCLICommand("new-id", true, false, saved(t, odd), "coi-id", cl); got != base {
+	if got := buildCLICommand("new-id", true, false, saved(t, odd), "coi-id", "/workspace", cl); got != base {
 		t.Errorf("only an odd-named transcript: %q, want %q", got, base)
 	}
-	if got := buildCLICommand("new-id", true, false, saved(t, odd, valid), "coi-id", cl); got != base+" "+valid {
+	if got := buildCLICommand("new-id", true, false, saved(t, odd, valid), "coi-id", "/workspace", cl); got != base+" "+valid {
 		t.Errorf("odd and valid transcripts: %q, want %q", got, base+" "+valid)
+	}
+}
+
+// A session saved with the workspace mounted at its host path
+// (preserve_workspace_path, a linked worktree) resumes from the projects
+// directory of that path; from /workspace its conversation is not found.
+func TestBuildCLICommand_ClaudeResumeFromHostPathProject(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	const id = "00000000-0000-0000-0000-000000000001"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	cl := tool.NewClaude()
+	sessions := t.TempDir()
+	projects := filepath.Join(sessions, "coi-id", cl.ConfigDirName(), "projects", "-home-code-proj")
+	if err := os.MkdirAll(projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projects, id+".jsonl"), []byte(message), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := buildCLICommand("new-id", true, false, sessions, "coi-id", "/home/code/proj", cl); got != "claude --verbose --permission-mode bypassPermissions --resume "+id {
+		t.Errorf("host-path launch: %q, want the resume of %s", got, id)
+	}
+	if got := buildCLICommand("new-id", true, false, sessions, "coi-id", "/workspace", cl); got != "claude --verbose --permission-mode bypassPermissions --resume" {
+		t.Errorf("/workspace launch: %q, want no id", got)
 	}
 }
