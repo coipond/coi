@@ -1230,14 +1230,25 @@ func EnsureBridgeInTrustedZone(log func(string)) {
 }
 
 // EnsureContainerBridgeInTrustedZone is EnsureBridgeInTrustedZone for the
-// network the container's eth0 is attached to. When that network cannot be
-// determined, it adds no rules and returns an error.
-func EnsureContainerBridgeInTrustedZone(containerName string) (bool, string, error) {
+// network the container's eth0 is attached to, and reports the outcome to
+// log: a warning when the rules could not be checked or added, a notice when
+// they were missing and were added. When that network cannot be determined,
+// it adds no rules and warns. It acts once per process and bridge: later
+// calls report nothing.
+func EnsureContainerBridgeInTrustedZone(containerName string, log func(string)) {
 	bridgeName, err := ContainerNetworkName(containerName)
 	if err != nil {
-		return false, "", fmt.Errorf("could not determine bridge name: %w", err)
+		err = fmt.Errorf("could not determine bridge name: %w", err)
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+		return
 	}
-	return ensureBridgeForwardOnce(bridgeName)
+	changed, _, err := ensureBridgeForwardOnce(bridgeName)
+	switch {
+	case err != nil:
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+	case changed:
+		log(fmt.Sprintf("Added iptables FORWARD rules for %s", bridgeName))
+	}
 }
 
 // ContainerNetworkName returns the Incus network the container's eth0 is

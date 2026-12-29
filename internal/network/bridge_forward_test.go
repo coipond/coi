@@ -378,12 +378,14 @@ func TestEnsureContainerBridgeInTrustedZone_ContainerNetwork(t *testing.T) {
 			incusLog := containerNetIncus(t, "cb1", network)
 			EnsureBridgeInTrustedZone(quietLog)
 
-			changed, bridge, err := EnsureContainerBridgeInTrustedZone("cb1")
-			if err != nil || bridge != network {
-				t.Fatalf("got (%v, %q, %v), want bridge %q", changed, bridge, err, network)
-			}
-			if want := network != "incusbr0"; changed != want {
-				t.Errorf("changed = %v, want %v", changed, want)
+			var logged []string
+			EnsureContainerBridgeInTrustedZone("cb1", func(m string) { logged = append(logged, m) })
+			if network == "incusbr0" {
+				if len(logged) != 0 {
+					t.Errorf("the bridge the default ensure covered must report nothing, got %q", logged)
+				}
+			} else if want := "Added iptables FORWARD rules for coinet1"; len(logged) != 1 || logged[0] != want {
+				t.Errorf("want %q, got %q", want, logged)
 			}
 			if n := insertedRulesFor(t, sudoLog, network); n != 2 {
 				t.Errorf("want both rules for %s inserted once, got %d", network, n)
@@ -395,17 +397,40 @@ func TestEnsureContainerBridgeInTrustedZone_ContainerNetwork(t *testing.T) {
 	}
 }
 
-// A container whose eth0 names no network gets no rules.
+// A container whose eth0 names no network gets no rules and one warning.
 func TestEnsureContainerBridgeInTrustedZone_NoNetwork(t *testing.T) {
 	sudoLog := fakeForwardHost(t, nftIptables, `"iptables -S FORWARD") echo "-P FORWARD DROP" ;;
 "iptables -C"*) exit 1 ;;`)
 	containerNetIncus(t, "cb2", "")
 
-	if changed, bridge, err := EnsureContainerBridgeInTrustedZone("cb2"); err == nil {
-		t.Fatalf("got (%v, %q, nil), want an error", changed, bridge)
+	var logged []string
+	EnsureContainerBridgeInTrustedZone("cb2", func(m string) { logged = append(logged, m) })
+	const want = "Warning: could not ensure bridge forwarding rules: " +
+		"could not determine bridge name: no eth0 network found for container cb2"
+	if len(logged) != 1 || logged[0] != want {
+		t.Errorf("want %q, got %q", want, logged)
 	}
 	if calls := sudoCalls(t, sudoLog); len(calls) != 0 {
 		t.Errorf("want no sudo calls, got %q", calls)
+	}
+}
+
+// A container on a network whose FORWARD chain coi cannot read gets one
+// warning naming the cause.
+func TestEnsureContainerBridgeInTrustedZone_UnreadableChainWarns(t *testing.T) {
+	fakeForwardHost(t, legacyIptables, sudoRefusesIptables)
+	containerNetIncus(t, "cb7", "coinet7")
+
+	var logged []string
+	EnsureContainerBridgeInTrustedZone("cb7", func(m string) { logged = append(logged, m) })
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "Warning: could not ensure bridge forwarding rules: ") {
+		t.Fatalf("want one warning report, got %q", logged)
+	}
+	if !strings.Contains(logged[0], "could not inspect the FORWARD chain") {
+		t.Errorf("warning must say the chain was unreadable, got %q", logged[0])
+	}
+	if !strings.Contains(logged[0], "a password is required") {
+		t.Errorf("warning should name the sudo refusal, got %q", logged[0])
 	}
 }
 
@@ -415,8 +440,10 @@ func TestEnsureContainerBridgeInTrustedZone_NICParent(t *testing.T) {
 	sudoLog := fakeForwardHost(t, nftIptables, `"iptables -S FORWARD") echo "-P FORWARD DROP" ;;
 "iptables -C"*) exit 1 ;;`)
 	containerNICIncus(t, "cb5", `{"type":"nic","nictype":"bridged","parent":"br5"}`)
-	if _, bridge, err := EnsureContainerBridgeInTrustedZone("cb5"); err != nil || bridge != "br5" {
-		t.Fatalf("got (%q, %v), want br5", bridge, err)
+	var logged []string
+	EnsureContainerBridgeInTrustedZone("cb5", func(m string) { logged = append(logged, m) })
+	if want := "Added iptables FORWARD rules for br5"; len(logged) != 1 || logged[0] != want {
+		t.Errorf("want %q, got %q", want, logged)
 	}
 	if n := insertedRulesFor(t, sudoLog, "br5"); n != 2 {
 		t.Errorf("want both rules for br5, got %d", n)
@@ -428,8 +455,10 @@ func TestEnsureContainerBridgeInTrustedZone_NICParent(t *testing.T) {
 "iptables -C"*) exit 1 ;;`+"\n"+openFallbackHost)
 			eth0 := `{"type":"nic","nictype":"` + nictype + `","parent":"enp1s0"}`
 			containerNICIncus(t, "cb6", eth0)
-			if _, _, err := EnsureContainerBridgeInTrustedZone("cb6"); err == nil {
-				t.Error("EnsureContainerBridgeInTrustedZone: want an error")
+			var logged []string
+			EnsureContainerBridgeInTrustedZone("cb6", func(m string) { logged = append(logged, m) })
+			if len(logged) != 1 || !strings.HasPrefix(logged[0], "Warning: could not ensure bridge forwarding rules: ") {
+				t.Errorf("EnsureContainerBridgeInTrustedZone: want one warning, got %q", logged)
 			}
 			containerNICIncus(t, "cb6", eth0)
 			m := NewManager(&config.NetworkConfig{Mode: config.NetworkModeOpen}, logger.NewDiscard())
