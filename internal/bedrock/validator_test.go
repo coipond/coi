@@ -306,11 +306,12 @@ func profileStubAWSCli(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "")
 }
 
-// The STS check must run with every layer the container will see, in Claude
-// Code's order: the process environment, then coi's config values, then the
-// settings env on top. A profile named in any one of them is the profile
-// tested; with none named the unsigned default profile is refused.
-func TestValidateColimaBedrockSetup_STSUsesEveryEnvLayer(t *testing.T) {
+// The STS check tests the profile resolved from these layers: the settings
+// env wins, then coi's config values, and with neither naming one the
+// process environment's profile applies. A profile named in any one of them
+// is the profile tested; with none named the unsigned default profile is
+// refused.
+func TestValidateColimaBedrockSetup_STSProfileFromEveryLayer(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
 		t.Fatal(err)
@@ -383,7 +384,8 @@ func TestValidateColimaBedrockSetup_STSOnlyTakesProfile(t *testing.T) {
 
 // A profile minted by an env_commands is unknown to the check: the sts
 // result must not refuse the start, even when the default profile is
-// unsigned. The settings env naming a profile still gets tested.
+// unsigned. A profile the settings env names is known and still tested, even
+// when an env_commands also carries the name.
 func TestValidateColimaBedrockSetup_STSUnknownProfileSkipped(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".aws"), 0o755); err != nil {
@@ -402,6 +404,13 @@ func TestValidateColimaBedrockSetup_STSUnknownProfileSkipped(t *testing.T) {
 	result = ValidateColimaBedrockSetup(&Settings{}, ConfigEnv{Values: map[string]string{"AWS_PROFILE": "work"}})
 	if !result.HasErrors() {
 		t.Error("a config-value profile must still be tested and refused when broken")
+	}
+
+	// The settings env names the profile: it wins over the env_commands name
+	// and is tested — this is the profile /setup-bedrock saves.
+	result = ValidateColimaBedrockSetup(&Settings{env: map[string]string{"AWS_PROFILE": "work"}}, ConfigEnv{Names: []string{"AWS_PROFILE"}})
+	if !result.HasErrors() {
+		t.Error("a settings-env profile must be tested and refused when broken, even with an env_commands name")
 	}
 }
 
