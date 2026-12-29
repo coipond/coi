@@ -608,8 +608,9 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// Git commit identity + [[credentials]], applied the same way the
 			// shell path does so `coi run -- git commit`/credential-consuming
 			// scripts behave identically (#726 follow-up). Applied on reuse too,
-			// not just fresh launches: the shell path re-applies both on reuse
-			// (setup.go runs them outside its fresh-only block), and the helpers
+			// not just fresh launches: the shell path re-applies the git identity
+			// on reuse (setup.go runs it outside its fresh-only block) but seeds
+			// [[credentials]] only on a fresh, non-resume launch, and the helpers
 			// are idempotent (SetupGitIdentityReadonly re-mounts, SetupGitIdentity
 			// re-writes, SetupCredentials re-pushes) — so a reused persistent
 			// container picks up identity/credential config changes made since it
