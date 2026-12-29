@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -9,28 +10,32 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// configEnvNames lists the names applyConfigEnv would deliver, without
-// running env_commands or reading values: [defaults.environment] entries
-// with a value, forward_env names set on the host, and env_commands names.
-// A forward_env name unset on the host is not delivered and must not count.
-func TestConfigEnvNames(t *testing.T) {
+// configEnv splits what applyConfigEnv delivers: known values ([defaults.
+// environment] entries with a value, forward_env names set on the host with
+// their host values) and env_commands names only — a forward_env name unset
+// on the host is not delivered and must not appear, and env_commands are
+// never run just to list them.
+func TestConfigEnv(t *testing.T) {
 	t.Setenv("COI_TEST_FWD", "host")
 	a := &App{cfg: &config.Config{Defaults: config.DefaultsConfig{
-		Environment: map[string]string{"STATIC": "v", "EMPTY": ""},
+		Environment: map[string]string{"COI_TEST_STATIC": "v", "COI_TEST_EMPTY": ""},
 		ForwardEnv:  []string{"COI_TEST_FWD", "COI_TEST_NOT_ON_HOST"},
 		EnvCommands: map[string]string{"COI_TEST_MINTED": "printf x"},
 	}}}
 
-	got := strings.Join(a.configEnvNames(), ",")
-	want := "COI_TEST_FWD,COI_TEST_MINTED,STATIC"
-	if got != want {
-		t.Errorf("configEnvNames() = %q, want %q", got, want)
+	values, names := a.configEnv()
+	want := map[string]string{"COI_TEST_STATIC": "v", "COI_TEST_FWD": "host"}
+	if !maps.Equal(values, want) {
+		t.Errorf("values = %v, want %v", values, want)
+	}
+	if got := strings.Join(names, ","); got != "COI_TEST_MINTED" {
+		t.Errorf("names = %q, want COI_TEST_MINTED", got)
 	}
 }
 
-// The shell hands the env-config names to session.Setup, so the Bedrock check
-// sees a token delivered by coi's own config layers.
-func TestConfigureSessionPhase_PassesConfigEnvNames(t *testing.T) {
+// The shell hands the env-config values and names to session.Setup, so the
+// Bedrock check sees a sign-in delivered by coi's own config layers.
+func TestConfigureSessionPhase_PassesConfigEnv(t *testing.T) {
 	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
   *"info"*) exit 0 ;;
   *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
@@ -48,9 +53,12 @@ func TestConfigureSessionPhase_PassesConfigEnvNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer teardown()
-	want := []string{"COI_TEST_FWD", "COI_TEST_MINTED", "COI_TEST_STATIC"}
-	if got := s.setupOpts.ConfigEnvNames; !slices.Equal(got, want) {
-		t.Errorf("ConfigEnvNames = %v, want %v", got, want)
+	wantValues := map[string]string{"COI_TEST_STATIC": "v", "COI_TEST_FWD": "host"}
+	if got := s.setupOpts.ConfigEnv; !maps.Equal(got, wantValues) {
+		t.Errorf("ConfigEnv = %v, want %v", got, wantValues)
+	}
+	if got := s.setupOpts.ConfigEnvNames; !slices.Equal(got, []string{"COI_TEST_MINTED"}) {
+		t.Errorf("ConfigEnvNames = %v, want [COI_TEST_MINTED]", got)
 	}
 }
 

@@ -115,15 +115,39 @@ func TestPhaseValidateBedrock_BearerTokenStartsWithoutAWSHome(t *testing.T) {
 }
 
 // A token delivered by coi's own config layers (forward_env, environment,
-// env_commands) signs in without ~/.aws too: the phase sees the names.
+// env_commands) signs in without ~/.aws too: the phase sees the values and
+// the names. coi shell always carries a MountConfig, so the mount gate must
+// be the one the launcher env skips.
 func TestPhaseValidateBedrock_LauncherEnvTokenStarts(t *testing.T) {
 	limaVMHost(t)
 	emptyPATH(t)
 
-	st, _ := newBedrockPhaseState(writeBedrockSettings(t, `{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}`), nil)
+	settings := `{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}`
+	noAWSMounts := &MountConfig{Mounts: []MountEntry{{HostPath: "/workspace"}}}
+
+	st, _ := newBedrockPhaseState(writeBedrockSettings(t, settings), noAWSMounts)
 	st.opts.ConfigEnvNames = []string{"AWS_BEARER_TOKEN_BEDROCK"}
 	if _, err := st.phaseValidateBedrock(context.Background()); err != nil {
-		t.Fatalf("a token from coi's env config must start, got: %v", err)
+		t.Fatalf("a token name from env_commands must start, got: %v", err)
+	}
+
+	st, _ = newBedrockPhaseState(writeBedrockSettings(t, settings), noAWSMounts)
+	st.opts.ConfigEnv = map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "tok"}
+	if _, err := st.phaseValidateBedrock(context.Background()); err != nil {
+		t.Fatalf("a token value from the config layers must start, got: %v", err)
+	}
+}
+
+// A gateway flag delivered by coi's config is read by value: "0" is off, so
+// the no-sign-in setup is still refused.
+func TestPhaseValidateBedrock_GatewayFlagOffByValue(t *testing.T) {
+	limaVMHost(t)
+	emptyPATH(t)
+
+	st, _ := newBedrockPhaseState(writeBedrockSettings(t, `{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}`), &MountConfig{Mounts: []MountEntry{{HostPath: "/workspace"}}})
+	st.opts.ConfigEnv = map[string]string{"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "0"}
+	if _, err := st.phaseValidateBedrock(context.Background()); err == nil {
+		t.Fatal("a gateway flag set to 0 must not skip the check")
 	}
 }
 

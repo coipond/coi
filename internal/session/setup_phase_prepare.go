@@ -51,14 +51,18 @@ func (st *setupState) phaseValidateBedrock(_ context.Context) (Teardown, error) 
 		} else if settings.UsesBedrock() {
 			st.opts.Logger("Detected AWS Bedrock configuration, validating setup...")
 
+			// What coi's own config layers will deliver to the container:
+			// known values, plus env_commands names without values.
+			cfgEnv := bedrock.ConfigEnv{Values: st.opts.ConfigEnv, Names: st.opts.ConfigEnvNames}
+
 			// Validate Bedrock setup
-			validationResult := bedrock.ValidateColimaBedrockSetup(settings, st.opts.ConfigEnvNames)
+			validationResult := bedrock.ValidateColimaBedrockSetup(settings, cfgEnv)
 
 			// Check if .aws reaches the container: a mount or a [[credentials]]
 			// entry under .aws. A sign-in that needs no ~/.aws (Bedrock API
 			// key, access key pair, gateway sign-in, credential export) needs
 			// neither.
-			if settings.NeedsAWSHome(st.opts.ConfigEnvNames) && (st.opts.MountConfig != nil || st.opts.CredentialConfig != nil) {
+			if settings.NeedsAWSHome(cfgEnv) && (st.opts.MountConfig != nil || st.opts.CredentialConfig != nil) {
 				var mountPaths []string
 				if st.opts.MountConfig != nil {
 					for _, mount := range st.opts.MountConfig.Mounts {

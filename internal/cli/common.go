@@ -119,33 +119,32 @@ func (a *App) applyConfigEnv(env map[string]string) (session.EnvGrants, error) {
 	return g, nil
 }
 
-// configEnvNames lists the variable names applyConfigEnv's layers deliver to
-// the container: [defaults.environment] entries with a non-empty value,
-// forward_env names set on the host, and env_commands names. Values are not
-// read: env_commands must not run just to answer a name question, so a name
-// alone marks "this variable will carry a value in the container". The Bedrock
-// check uses this to spot a token sign-in delivered by coi's own config.
-func (a *App) configEnvNames() []string {
-	set := map[string]bool{}
+// configEnv splits the variables applyConfigEnv's layers deliver to the
+// container, as far as they can be known without running anything. Values:
+// the [defaults.environment] entries with a non-empty value, and the
+// forward_env names set on the host with their host values. Names: the
+// env_commands, whose values a shell command writes only at start — producing
+// them here would run that command, so a name alone marks "a value will
+// arrive". The Bedrock check uses this to see a sign-in delivered by coi's
+// own config.
+func (a *App) configEnv() (map[string]string, []string) {
+	values := map[string]string{}
 	for k, v := range a.cfg.Defaults.Environment {
 		if v != "" {
-			set[k] = true
+			values[k] = v
 		}
 	}
 	for _, name := range a.cfg.Defaults.ForwardEnv {
-		if os.Getenv(name) != "" {
-			set[name] = true
+		if v := os.Getenv(name); v != "" {
+			values[name] = v
 		}
 	}
+	names := make([]string, 0, len(a.cfg.Defaults.EnvCommands))
 	for name := range a.cfg.Defaults.EnvCommands {
-		set[name] = true
-	}
-	names := make([]string, 0, len(set))
-	for name := range set {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names
+	return values, names
 }
 
 // runPipelineWithSignals installs a SIGINT/SIGTERM handler that triggers

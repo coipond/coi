@@ -97,7 +97,8 @@ type SetupOptions struct {
 	CredentialConfig      *CredentialConfig         // Configured [[credentials]] entries (catalog + ad-hoc)
 	SessionsDir           string                    // e.g., ~/.coi/sessions-claude
 	CLIConfigPath         string                    // e.g., ~/.claude (host CLI config to copy credentials from)
-	ConfigEnvNames        []string                  // container env names set by coi's own config layers; the Bedrock check reads names only, never values
+	ConfigEnv             map[string]string         // container env values from [defaults.environment] and forward_env; the Bedrock check applies them like the container will, never prints them
+	ConfigEnvNames        []string                  // env_commands names delivered to the container; values unknown until start, the Bedrock check reads names only
 	Tool                  tool.Tool                 // AI coding tool being used
 	PermissionMode        string                    // Tool permission mode: "bypass" (default) or "interactive"; gates Claude auto-mode suppression (#764)
 	DisableShift          bool                      // Disable UID shifting (for Colima/Lima environments)

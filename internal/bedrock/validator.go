@@ -138,19 +138,31 @@ func (s *Settings) UsesBedrock() bool {
 	return s.bedrockOn
 }
 
+// ConfigEnv describes the variables coi's own config layers deliver to the
+// container, as far as the Bedrock check may look without running anything.
+// Values are the known ones: [defaults.environment] entries and forward_env
+// names set on the host, with the values the container will get. Names lists
+// env_commands names: their values exist only after a shell command runs at
+// start, and the check never runs one, so a name alone marks "a value will
+// arrive".
+type ConfigEnv struct {
+	Values map[string]string
+	Names  []string
+}
+
 // NeedsAWSHome reports whether the sign-in the file configures reads ~/.aws.
 // A Bedrock API key, an access key pair, a gateway that signs requests
 // (CLAUDE_CODE_SKIP_BEDROCK_AUTH) or an awsCredentialExport command
 // authenticate without it, so the AWS CLI, sign-in and mount checks do not
-// apply. A variable counts from the file's env block or from launcherEnv:
-// the names of variables the launcher delivers from its own config layers,
-// whose values are not read here — a name counts as a sign-in.
-func (s *Settings) NeedsAWSHome(launcherEnv []string) bool {
+// apply. A variable counts from the file's env block, from cfg.Values with a
+// non-empty value, or from cfg.Names: an env_commands name alone counts as a
+// sign-in, because its value is written only at start.
+func (s *Settings) NeedsAWSHome(cfg ConfigEnv) bool {
 	if s.credentialExport {
 		return false
 	}
 	has := func(name string) bool {
-		return s.env[name] != "" || slices.Contains(launcherEnv, name)
+		return s.env[name] != "" || cfg.Values[name] != "" || slices.Contains(cfg.Names, name)
 	}
 	if has("AWS_BEARER_TOKEN_BEDROCK") {
 		return false
@@ -158,16 +170,25 @@ func (s *Settings) NeedsAWSHome(launcherEnv []string) bool {
 	if has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY") {
 		return false
 	}
-	if envFlagOn(s.env["CLAUDE_CODE_SKIP_BEDROCK_AUTH"]) || slices.Contains(launcherEnv, "CLAUDE_CODE_SKIP_BEDROCK_AUTH") {
+	// The gateway flag is read by value where a value is known, the settings
+	// env last applied as Claude Code applies it; only an env_commands name,
+	// whose value no one has seen, counts as on by itself.
+	if flag, ok := s.env["CLAUDE_CODE_SKIP_BEDROCK_AUTH"]; ok {
+		return !envFlagOn(flag)
+	}
+	if flag, ok := cfg.Values["CLAUDE_CODE_SKIP_BEDROCK_AUTH"]; ok {
+		return !envFlagOn(flag)
+	}
+	if slices.Contains(cfg.Names, "CLAUDE_CODE_SKIP_BEDROCK_AUTH") {
 		return false
 	}
 	return true
 }
 
-// envFlagOn reports whether a settings env value turns a Claude Code flag on:
-// 1, true, yes or on, trimmed; anything else leaves the flag off.
+// envFlagOn reports whether a value turns a Claude Code flag on: 1, true, yes
+// or on, trimmed and case-insensitive; anything else leaves the flag off.
 func envFlagOn(value string) bool {
-	switch strings.TrimSpace(value) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "true", "yes", "on":
 		return true
 	}
@@ -182,9 +203,9 @@ var (
 )
 
 // ValidateColimaBedrockSetup validates AWS Bedrock setup in Colima environment
-// for the sign-in the settings configure. launcherEnv names the variables the
-// launcher delivers from its own config layers; see Settings.NeedsAWSHome.
-func ValidateColimaBedrockSetup(settings *Settings, launcherEnv []string) *ValidationResult {
+// for the sign-in the settings configure. cfg describes what coi's own config
+// layers deliver to the container; see ConfigEnv.
+func ValidateColimaBedrockSetup(settings *Settings, cfg ConfigEnv) *ValidationResult {
 	result := &ValidationResult{
 		Issues: []ValidationIssue{},
 	}
@@ -192,7 +213,7 @@ func ValidateColimaBedrockSetup(settings *Settings, launcherEnv []string) *Valid
 	// A Bedrock API key, an access key pair, a gateway sign-in or an
 	// awsCredentialExport command authenticates without ~/.aws, so none of
 	// the sign-in checks below apply.
-	if !settings.NeedsAWSHome(launcherEnv) {
+	if !settings.NeedsAWSHome(cfg) {
 		return result
 	}
 
@@ -296,7 +317,7 @@ func ValidateColimaBedrockSetup(settings *Settings, launcherEnv []string) *Valid
 	}
 
 	// Check 5: Validate AWS credentials work
-	if !testAWSCredentials(settings.env) {
+	if !testAWSCredentials(cfg.Values, settings.env) {
 		result.Issues = append(result.Issues, ValidationIssue{
 			Severity: "error",
 			Message:  "AWS credentials not working",
@@ -313,12 +334,16 @@ func isAWSCLIInstalled() bool {
 	return err == nil
 }
 
-// testAWSCredentials tests if AWS credentials are valid. The settings env
-// carries the profile the tool signs in with (AWS_PROFILE), so the call runs
-// with that env applied on top of the process environment.
-func testAWSCredentials(settingsEnv map[string]string) bool {
+// testAWSCredentials tests if AWS credentials are valid. The call runs the
+// way the container will see them: the process environment, then coi's own
+// config values, then the settings env on top — the order Claude Code
+// applies them in, so a profile named in either layer is the profile tested.
+func testAWSCredentials(configEnv, settingsEnv map[string]string) bool {
 	cmd := exec.Command("aws", "sts", "get-caller-identity")
 	cmd.Env = os.Environ()
+	for k, v := range configEnv {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
 	for k, v := range settingsEnv {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
