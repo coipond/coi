@@ -5,9 +5,13 @@ package nftmonitor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coreos/go-systemd/v22/sdjournal"
 )
 
 // TestJournalReaderDoubleClose ensures calling Close() twice doesn't crash
@@ -172,4 +176,242 @@ func TestLogReaderConcurrentClose(t *testing.T) {
 
 	// Wait for all to complete - should not panic
 	wg.Wait()
+}
+
+// fakeJournal models the sd-journal cursor for the calls the reader makes.
+// Its cursor states mirror sd_journal (v255 and v259): from the position
+// SeekTail leaves, Previous() yields the last entry or 0 when nothing
+// matches, and Next() from a position past the last entry never advances,
+// even when entries are appended later.
+type fakeJournal struct {
+	mu        sync.Mutex
+	entries   []string // MESSAGE values of the matching entries
+	at        string   // "head", "tail" or "at"
+	idx       int      // index into entries when at == "at"
+	match     string
+	seekHeads int
+	prevErr   error
+	appended  chan struct{}
+	closed    bool
+}
+
+func newFakeJournal(entries ...string) *fakeJournal {
+	return &fakeJournal{entries: entries, at: "head", appended: make(chan struct{}, 1)}
+}
+
+func (f *fakeJournal) append(msg string) {
+	f.mu.Lock()
+	f.entries = append(f.entries, msg)
+	f.mu.Unlock()
+	select {
+	case f.appended <- struct{}{}:
+	default:
+	}
+}
+
+func (f *fakeJournal) AddMatch(match string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.match = match
+	return nil
+}
+
+func (f *fakeJournal) SeekTail() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at = "tail"
+	return nil
+}
+
+func (f *fakeJournal) SeekHead() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at = "head"
+	f.seekHeads++
+	return nil
+}
+
+func (f *fakeJournal) Previous() (uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prevErr != nil {
+		return 0, f.prevErr
+	}
+	switch f.at {
+	case "tail":
+		if len(f.entries) == 0 {
+			return 0, nil // stays past the last entry
+		}
+		f.at, f.idx = "at", len(f.entries)-1
+		return 1, nil
+	case "head":
+		return 0, nil
+	default:
+		if f.idx == 0 {
+			f.at = "head"
+			return 0, nil
+		}
+		f.idx--
+		return 1, nil
+	}
+}
+
+func (f *fakeJournal) Next() (uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch f.at {
+	case "tail":
+		return 0, nil // past the last entry: never advances
+	case "head":
+		if len(f.entries) == 0 {
+			return 0, nil // stays at the head
+		}
+		f.at, f.idx = "at", 0
+		return 1, nil
+	default:
+		if f.idx+1 >= len(f.entries) {
+			f.at = "tail"
+			return 0, nil
+		}
+		f.idx++
+		return 1, nil
+	}
+}
+
+func (f *fakeJournal) Wait(timeout time.Duration) int {
+	select {
+	case <-f.appended:
+		return sdjournal.SD_JOURNAL_APPEND
+	case <-time.After(timeout):
+		return sdjournal.SD_JOURNAL_NOP
+	}
+}
+
+func (f *fakeJournal) GetData(field string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if field != "MESSAGE" || f.at != "at" {
+		return "", fmt.Errorf("no %s at the current position", field)
+	}
+	return "MESSAGE=" + f.entries[f.idx], nil
+}
+
+func (f *fakeJournal) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+// useFakeJournal points journalOpen at f for the duration of t.
+func useFakeJournal(t *testing.T, f *fakeJournal) {
+	t.Helper()
+	t.Setenv("COI_NFT_NO_FILTER", "")
+	orig := journalOpen
+	journalOpen = func() (journalHandle, error) { return f, nil }
+	t.Cleanup(func() { journalOpen = orig })
+}
+
+// TestNewJournalReaderSeeksHeadWhenNoEntryMatches: with no matching entry at
+// start the cursor would stay past the last entry and StreamLogs would never
+// deliver the first new one; the reader must rewind to the journal head.
+func TestNewJournalReaderSeeksHeadWhenNoEntryMatches(t *testing.T) {
+	fake := newFakeJournal()
+	useFakeJournal(t, fake)
+
+	jr, err := newJournalReaderInternal()
+	if err != nil {
+		t.Fatalf("newJournalReaderInternal: %v", err)
+	}
+	if fake.match != "_TRANSPORT=kernel" {
+		t.Errorf("journal match = %q, want _TRANSPORT=kernel", fake.match)
+	}
+	if fake.seekHeads != 1 {
+		t.Errorf("SeekHead called %d times, want 1 (no entry matched at start)", fake.seekHeads)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	msgs := make(chan string, 10)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = jr.StreamLogs(ctx, msgs)
+	}()
+	// StreamLogs notices the cancel only after its Wait timeout: drain the
+	// goroutine so its debugf calls cannot outlive the test.
+	t.Cleanup(func() { <-done })
+
+	fake.append("first kernel event")
+	select {
+	case got := <-msgs:
+		if got != "first kernel event" {
+			t.Errorf("delivered %q, want the entry appended after start", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the entry appended after start was never delivered")
+	}
+}
+
+// TestNewJournalReaderFromTailSkipsOldEntries: with matching entries present
+// at start the reader keeps the tail position and delivers only entries
+// appended after it, never the older ones.
+func TestNewJournalReaderFromTailSkipsOldEntries(t *testing.T) {
+	fake := newFakeJournal("old kernel event")
+	useFakeJournal(t, fake)
+
+	jr, err := newJournalReaderInternal()
+	if err != nil {
+		t.Fatalf("newJournalReaderInternal: %v", err)
+	}
+	if fake.seekHeads != 0 {
+		t.Errorf("SeekHead called %d times, want 0 (entries matched at start)", fake.seekHeads)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	msgs := make(chan string, 10)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = jr.StreamLogs(ctx, msgs)
+	}()
+	t.Cleanup(func() { <-done })
+
+	fake.append("new kernel event")
+	select {
+	case got := <-msgs:
+		if got != "new kernel event" {
+			t.Errorf("delivered %q, want the entry appended after start", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the entry appended after start was never delivered")
+	}
+	select {
+	case extra := <-msgs:
+		t.Errorf("replayed an old entry: %q", extra)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestNewJournalReaderPreviousError: a failing Previous must fail the open
+// instead of leaving the reader positioned nowhere and silent.
+func TestNewJournalReaderPreviousError(t *testing.T) {
+	fake := newFakeJournal("old kernel event")
+	fake.prevErr = errors.New("journal step failed")
+	useFakeJournal(t, fake)
+
+	jr, err := newJournalReaderInternal()
+	if err == nil {
+		t.Fatal("newJournalReaderInternal succeeded despite a failing Previous()")
+	}
+	if !errors.Is(err, fake.prevErr) {
+		t.Errorf("error %v does not wrap the Previous() failure", err)
+	}
+	if !fake.closed {
+		t.Error("journal not closed after the failed open")
+	}
+	if jr != nil {
+		t.Error("reader returned despite the failed open")
+	}
 }
