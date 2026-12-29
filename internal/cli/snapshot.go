@@ -348,7 +348,7 @@ func listAllSnapshots() error {
 			mgr := container.NewManager(containerName)
 			snapshots, err := mgr.ListSnapshots()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Container %s: (error listing snapshots)\n", containerName)
+				fmt.Fprintf(os.Stderr, "Container %s: (error listing snapshots: %v)\n", containerName, err)
 				failed = append(failed, containerName)
 				continue
 			}
@@ -366,7 +366,7 @@ func listAllSnapshots() error {
 			mgr := container.NewManager(containerName)
 			snapshots, err := mgr.ListSnapshots()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "\nContainer %s: (error listing snapshots)\n", containerName)
+				fmt.Fprintf(os.Stderr, "\nContainer %s: (error listing snapshots: %v)\n", containerName, err)
 				failed = append(failed, containerName)
 				continue
 			}

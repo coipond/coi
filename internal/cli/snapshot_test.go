@@ -208,8 +208,9 @@ func TestSnapshotListAll_FailedContainerExits3(t *testing.T) {
 	if err == nil || err.Error() != "failed to list snapshots for 1 of 2 container(s): coi-a1" {
 		t.Errorf("err = %v, want the failed-of-total summary", err)
 	}
-	if !strings.Contains(stderr, "Container coi-a1: (error listing snapshots)") {
-		t.Errorf("stderr = %q, want the failed container named", stderr)
+	if !strings.Contains(stderr,
+		"Container coi-a1: (error listing snapshots: exit status 1: Error: Project not found)") {
+		t.Errorf("stderr = %q, want the failed container named with the Incus cause", stderr)
 	}
 	if !strings.Contains(stdout, "Snapshots for coi-b2") {
 		t.Errorf("stdout = %q, want the healthy container still listed", stdout)
@@ -233,13 +234,43 @@ func TestSnapshotListAll_ContainerGoneMidLoopExits3(t *testing.T) {
 	}
 }
 
-// Every container failing still exits 3 after all were tried.
+// Every container failing still exits 3 after all were tried: the summary
+// counts both, and a daemon that is down does not stop the loop.
 func TestSnapshotListAll_AllContainersFailExit3(t *testing.T) {
 	setupProfilesHome(t, nil, "")
 	fakeIncusCases(t, "coi-a1", "", "", snapshotAllTwoContainers+incusFailCase("snapshot list ", daemonDown))
 	err := executeArgs(t, "snapshot", "list", "--all")
 	if got := ExitCodeFor(err); got != ExitIncusUnavailable {
 		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
+	}
+	if err == nil || err.Error() != "failed to list snapshots for 2 of 2 container(s): coi-a1, coi-b2" {
+		t.Errorf("err = %v, want both containers counted as tried and failed", err)
+	}
+}
+
+// With --format json every container failing still tries all of them, prints
+// an empty object on stdout, and exits 3.
+func TestSnapshotListAll_JSONAllContainersFailExit3(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	fakeIncusCases(t, "coi-a1", "", "", snapshotAllTwoContainers+incusFailCase("snapshot list ", daemonDown))
+	var err error
+	var stderr string
+	stdout := captureOutput(t, &os.Stdout, func() {
+		stderr = captureOutput(t, &os.Stderr, func() {
+			err = executeArgs(t, "snapshot", "list", "--all", "--format", "json")
+		})
+	})
+	if got := ExitCodeFor(err); got != ExitIncusUnavailable {
+		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
+	}
+	if strings.TrimSpace(stdout) != "{}" {
+		t.Errorf("stdout = %q, want an empty JSON object", stdout)
+	}
+	if err == nil || err.Error() != "failed to list snapshots for 2 of 2 container(s): coi-a1, coi-b2" {
+		t.Errorf("err = %v, want both containers counted as tried and failed", err)
+	}
+	if !strings.Contains(stderr, daemonDown) {
+		t.Errorf("stderr = %q, want the Incus cause of each failure", stderr)
 	}
 }
 
@@ -271,8 +302,9 @@ func TestSnapshotListAll_JSONPartialFailureExits3(t *testing.T) {
 	if _, ok := data["coi-a1"]; ok {
 		t.Errorf("JSON = %s, want no entry for the failed container", stdout)
 	}
-	if !strings.Contains(stderr, "coi-a1") {
-		t.Errorf("stderr = %q, want the failed container named", stderr)
+	if !strings.Contains(stderr,
+		"Container coi-a1: (error listing snapshots: exit status 1: Error: Project not found)") {
+		t.Errorf("stderr = %q, want the failed container named with the Incus cause", stderr)
 	}
 }
 
@@ -310,6 +342,12 @@ func TestSnapshotDeleteAll_FailedSnapshotExits3(t *testing.T) {
 	if err == nil || err.Error() != "failed to delete 1 of 2 snapshot(s) for container 'coi-abc12345-1': snap1" {
 		t.Errorf("err = %v, want the failed-of-total summary", err)
 	}
+	if !strings.Contains(stderr, "Failed to delete snapshot 'snap1': exit status 1") {
+		t.Errorf("stderr = %q, want the failed snapshot named with its exit status", stderr)
+	}
+	if !strings.Contains(stderr, "Error: refused") {
+		t.Errorf("stderr = %q, want the streamed Incus cause", stderr)
+	}
 	if !strings.Contains(stderr, "Deleted snapshot 'snap2'") {
 		t.Errorf("stderr = %q, want the later snapshot still deleted", stderr)
 	}
@@ -318,14 +356,19 @@ func TestSnapshotDeleteAll_FailedSnapshotExits3(t *testing.T) {
 	}
 }
 
-// Every snapshot delete failing still exits 3 after all were tried.
+// Every snapshot delete failing still exits 3 after all were tried: the
+// summary counts both, and a daemon that is down does not stop the loop.
 func TestSnapshotDeleteAll_AllSnapshotsFailExit3(t *testing.T) {
 	setupProfilesHome(t, nil, "")
 	fakeIncusCases(t, "coi-abc12345-1", "", "RUNNING",
-		snapshotListSnap1Snap2+snapshotFailCase("delete", "refused"))
+		snapshotListSnap1Snap2+snapshotFailCase("delete", daemonDown))
 	err := executeArgs(t, "snapshot", "delete", "--all", "-f", "-c", "coi-abc12345-1")
 	if got := ExitCodeFor(err); got != ExitIncusUnavailable {
 		t.Fatalf("exit code = %d (err %v), want %d", got, err, ExitIncusUnavailable)
+	}
+	if err == nil || err.Error() !=
+		"failed to delete 2 of 2 snapshot(s) for container 'coi-abc12345-1': snap1, snap2" {
+		t.Errorf("err = %v, want both snapshots counted as tried and failed", err)
 	}
 }
 
