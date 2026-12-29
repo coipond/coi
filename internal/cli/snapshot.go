@@ -339,6 +339,8 @@ func listAllSnapshots() error {
 		return nil
 	}
 
+	var failed []string
+
 	if snapshotFormat == "json" {
 		// Build JSON output for all containers
 		allData := make(map[string]interface{})
@@ -346,7 +348,9 @@ func listAllSnapshots() error {
 			mgr := container.NewManager(containerName)
 			snapshots, err := mgr.ListSnapshots()
 			if err != nil {
-				continue // Skip containers that fail
+				fmt.Fprintf(os.Stderr, "Container %s: (error listing snapshots)\n", containerName)
+				failed = append(failed, containerName)
+				continue
 			}
 			allData[containerName] = snapshots
 		}
@@ -356,34 +360,43 @@ func listAllSnapshots() error {
 			return fmt.Errorf("failed to marshal JSON: %v", err)
 		}
 		fmt.Println(string(jsonData))
-		return nil
-	}
-
-	// Text output for all containers
-	for _, containerName := range containers {
-		mgr := container.NewManager(containerName)
-		snapshots, err := mgr.ListSnapshots()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "\nContainer %s: (error listing snapshots)\n", containerName)
-			continue
-		}
-
-		fmt.Printf("\nSnapshots for %s:\n", containerName)
-		if len(snapshots) == 0 {
-			fmt.Println("  (none)")
-		} else {
-			tbl := NewTable("NAME", "CREATED", "STATEFUL")
-			for _, s := range snapshots {
-				stateful := "no"
-				if s.Stateful {
-					stateful = "yes"
-				}
-				tbl.AddRow(s.Name, s.CreatedAt.Format("2006-01-02 15:04:05"), stateful)
+	} else {
+		// Text output for all containers
+		for _, containerName := range containers {
+			mgr := container.NewManager(containerName)
+			snapshots, err := mgr.ListSnapshots()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "\nContainer %s: (error listing snapshots)\n", containerName)
+				failed = append(failed, containerName)
+				continue
 			}
-			tbl.Render()
+
+			fmt.Printf("\nSnapshots for %s:\n", containerName)
+			if len(snapshots) == 0 {
+				fmt.Println("  (none)")
+			} else {
+				tbl := NewTable("NAME", "CREATED", "STATEFUL")
+				for _, s := range snapshots {
+					stateful := "no"
+					if s.Stateful {
+						stateful = "yes"
+					}
+					tbl.AddRow(s.Name, s.CreatedAt.Format("2006-01-02 15:04:05"), stateful)
+				}
+				tbl.Render()
+			}
 		}
 	}
 
+	// A failed container does not stop the others; the error keeps the exit
+	// code so a script cannot miss a partial failure (each cause is on stderr).
+	if len(failed) > 0 {
+		return &ExitCodeError{
+			Code: ExitIncusUnavailable,
+			Message: fmt.Sprintf("failed to list snapshots for %d container(s): %s",
+				len(failed), strings.Join(failed, ", ")),
+		}
+	}
 	return nil
 }
 
@@ -524,14 +537,26 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		// Delete all snapshots
+		var failed []string
 		for _, s := range snapshots {
 			if err := mgr.DeleteSnapshot(s.Name); err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to delete snapshot '%s': %v\n", s.Name, err)
+				failed = append(failed, s.Name)
 			} else {
 				fmt.Fprintf(os.Stderr, "Deleted snapshot '%s'\n", s.Name)
 			}
 		}
 
+		// A failed snapshot does not stop the others; the error keeps the
+		// exit code so a script cannot miss a partial failure (each cause is
+		// on stderr).
+		if len(failed) > 0 {
+			return &ExitCodeError{
+				Code: ExitIncusUnavailable,
+				Message: fmt.Sprintf("failed to delete %d snapshot(s) for container '%s': %s",
+					len(failed), containerName, strings.Join(failed, ", ")),
+			}
+		}
 		return nil
 	}
 
