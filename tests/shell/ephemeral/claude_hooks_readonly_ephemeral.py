@@ -1,4 +1,10 @@
-"""`coi shell` mounts a present .claude/hooks in the workspace read-only.
+"""Test for coi shell - a .claude/hooks directory in the workspace is read-only.
+
+Tests that:
+1. Create <workspace>/.claude/hooks with a hook script
+2. Start an ephemeral shell
+3. Verify /workspace/.claude/hooks is present and the session user cannot write it
+4. Verify /workspace/.claude itself stays writable
 
 The Go unit tests call SetupSecurityMounts directly, but `coi shell` runs the
 security layer through applySessionSecurity with the really loaded config, so
