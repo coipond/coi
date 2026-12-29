@@ -171,6 +171,50 @@ func TestPrepareLaunch_ResumesDiscoveredOpencodeSession(t *testing.T) {
 	}
 }
 
+// The launch paths discover against the container's own workspace path: a
+// session saved with the workspace mounted at its host path resumes from the
+// projects directory of that path. A launch that looked in /workspace would
+// find nothing and start fresh.
+func TestPrepareLaunch_ClaudeResumeFromHostPathProject(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	const id = "00000000-0000-0000-0000-000000000001"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	want := guardToolInstalled("claude", "claude --verbose --permission-mode bypassPermissions --resume "+id)
+	for _, mode := range []string{"direct", "tmux"} {
+		t.Run(mode, func(t *testing.T) {
+			mgr := &fakeDiscoveryManager{}
+			a := &App{cfg: &config.Config{}}
+			result := &session.SetupResult{ContainerName: "coi-test-1", Manager: mgr, ContainerWorkspacePath: "/home/code/proj"}
+			env := map[string]string{"HOME": "/home/code"}
+			uid := 1000
+			cl := tool.NewClaude()
+			sessions := t.TempDir()
+			saveClaudeTranscript(t, sessions, "coi-id", "-home-code-proj", message)
+
+			if mode == "direct" {
+				d, err := a.prepareDirect(result, env, &uid, "coi-id", true, false, sessions, "coi-id", cl)
+				if err != nil {
+					t.Fatalf("prepareDirect() error = %v", err)
+				}
+				if d.cmd != want {
+					t.Errorf("launch command = %q, want %q", d.cmd, want)
+				}
+			} else {
+				l, err := a.prepareTmux(result, env, &uid, "coi-id", true, false, false, sessions, "coi-id", cl)
+				if err != nil {
+					t.Fatalf("prepareTmux() error = %v", err)
+				}
+				if l.cliCmd != want {
+					t.Errorf("launch command = %q, want %q", l.cliCmd, want)
+				}
+				if len(mgr.execCommands) != 1 || !strings.Contains(mgr.execCommands[0], "claude --verbose --permission-mode bypassPermissions --resume "+id) {
+					t.Errorf("tmux session command = %q, want it to launch claude --resume %s", mgr.execCommands, id)
+				}
+			}
+		})
+	}
+}
+
 func TestPrepareLaunch_NewSessionSkipsLookup(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "")
 	mgr := &fakeDiscoveryManager{out: `[{"id":"ses_abc123"}]`}

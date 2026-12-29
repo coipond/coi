@@ -298,8 +298,8 @@ func TestNothingToResume(t *testing.T) {
 // A session whose workspace was mounted at its host path
 // (preserve_workspace_path, a linked worktree) saved its conversation under
 // the project directory of that path. The restart looks there; a save whose
-// conversation sits under another project directory is one Claude itself
-// would not find, so it counts as nothing to resume.
+// conversation sits under another project directory counts as nothing to
+// resume: coi does not resume another project's conversation.
 func TestNothingToResume_HostPathWorkspace(t *testing.T) {
 	t.Run("a conversation under the host-path project", func(t *testing.T) {
 		s := restartShellState("c1", nil)
@@ -313,7 +313,7 @@ func TestNothingToResume_HostPathWorkspace(t *testing.T) {
 		s := restartShellState("c1", nil)
 		savedClaudeState(t, s, "-home-code-proj", restartTestMessage)
 		if !nothingToResume(s) {
-			t.Error("nothingToResume = false, want a fresh start: Claude cannot resume another project's conversation")
+			t.Error("nothingToResume = false, want a fresh start: coi does not resume another project's conversation")
 		}
 	})
 }

@@ -66,8 +66,8 @@ func restartShellSession(s *shellState) error {
 // save that exists count: a missing or failed save, or a tool that resumes
 // "the latest" with no ID, keeps the resume, so a conversation is never
 // dropped. The check looks in the project of the container's own workspace
-// path: a conversation saved under another one is one Claude itself would
-// not find, so it counts as nothing to resume.
+// path: a conversation saved under another one counts as nothing to resume,
+// because coi does not resume another project's conversation.
 func nothingToResume(s *shellState) bool {
 	checker, ok := s.toolInstance.(tool.ConversationChecker)
 	if !ok || s.sessionsDir == "" || s.sessionID == "" || s.toolInstance.ConfigDirName() == "" {

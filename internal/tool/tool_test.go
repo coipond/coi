@@ -1403,25 +1403,27 @@ func TestClaudeProjectDirName_HashOfRawPath(t *testing.T) {
 
 // A workspace mounted at its host path (preserve_workspace_path, a linked
 // worktree) keeps its conversations in the projects directory of that path,
-// not in -workspace. A conversation of another project directory is never
-// found: Claude resumes by the current workspace's directory only.
+// not in -workspace. Only the project directory of the given workspace path
+// is searched: coi never resumes another project's conversation, even
+// though Claude itself also finds an ID saved in another worktree of the
+// same git repository.
 func TestClaudeDiscoverSessionID_ProjectOfWorkspacePath(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000040"
 	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
-	write := func(t *testing.T, dir, project string) {
+	write := func(t *testing.T, dir, project, id, content string) {
 		t.Helper()
 		projectsDir := filepath.Join(dir, "projects", project)
 		if err := os.MkdirAll(projectsDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(projectsDir, id+".jsonl"), []byte(message), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(projectsDir, id+".jsonl"), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	t.Run("a conversation under the host-path project", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "-home-code-proj")
+		write(t, dir, "-home-code-proj", id, message)
 		c := NewClaude()
 		if got := c.DiscoverSessionID(dir, "/home/code/proj"); got != id {
 			t.Errorf("DiscoverSessionID() = %q, want %q", got, id)
@@ -1432,7 +1434,7 @@ func TestClaudeDiscoverSessionID_ProjectOfWorkspacePath(t *testing.T) {
 	})
 	t.Run("not found from another workspace path", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "-home-code-proj")
+		write(t, dir, "-home-code-proj", id, message)
 		c := NewClaude()
 		if got := c.DiscoverSessionID(dir, "/workspace"); got != "" {
 			t.Errorf("DiscoverSessionID() = %q, want \"\": never resume another project's conversation", got)
@@ -1442,11 +1444,21 @@ func TestClaudeDiscoverSessionID_ProjectOfWorkspacePath(t *testing.T) {
 		}
 	})
 	t.Run("the current workspace's project wins when both exist", func(t *testing.T) {
+		// Distinct IDs and the other directory's transcript newer: reading
+		// the wrong directory cannot return the expected ID by coincidence.
+		const hostID = "00000000-0000-0000-0000-000000000041"
+		const wsID = "00000000-0000-0000-0000-000000000042"
+		newer := `{"type":"user","timestamp":"2026-12-11T10:00:00.000Z","message":{"content":"y"}}` + "\n"
+		older := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
 		dir := t.TempDir()
-		write(t, dir, "-home-code-proj")
-		write(t, dir, "-workspace")
-		if got := NewClaude().DiscoverSessionID(dir, "/workspace"); got != id {
-			t.Errorf("DiscoverSessionID() = %q, want the -workspace transcript %q", got, id)
+		write(t, dir, "-home-code-proj", hostID, newer)
+		write(t, dir, "-workspace", wsID, older)
+		c := NewClaude()
+		if got := c.DiscoverSessionID(dir, "/workspace"); got != wsID {
+			t.Errorf("DiscoverSessionID(/workspace) = %q, want the -workspace transcript %q, not the other project's newer one", got, wsID)
+		}
+		if got := c.DiscoverSessionID(dir, "/home/code/proj"); got != hostID {
+			t.Errorf("DiscoverSessionID(/home/code/proj) = %q, want its own transcript %q, not the -workspace one", got, hostID)
 		}
 	})
 }

@@ -75,7 +75,7 @@ type Tool interface {
 	// DiscoverSessionID finds the tool's internal session ID from saved state
 	// stateDir: path to the tool's config directory with saved state
 	// workspacePath: the workspace path inside the container the session ran
-	// in ("/workspace by default, the host path with preserve_workspace_path
+	// in ("/workspace" by default, the host path with preserve_workspace_path
 	// or a linked worktree). Tools that store conversations per project
 	// directory (Claude) look only in the one this path names; others ignore
 	// it.
@@ -277,13 +277,15 @@ func claudeTranscripts(stateDir, workspacePath string) []claudeTranscript {
 }
 
 // DiscoverSessionID returns the ID of the most recently active conversation
-// in the projects directory of workspacePath, or "" if there is none. A
-// conversation saved under another project directory is not found: Claude
-// resumes by the current workspace's directory only, so handing it an ID
-// from another one would fail with "No conversation found". Only
-// <uuid>.jsonl files count (see claudeTranscriptFile). One saved session can
-// hold several transcripts — `/clear` and resuming another conversation each
-// start a new <id>.jsonl — so the latest one is picked, not the first by name
+// in the projects directory of workspacePath, or "" if there is none. Only
+// that directory is searched: coi never resumes a conversation saved under
+// another project directory, even though Claude itself also finds an ID
+// saved in another worktree of the same git repository — keeping each
+// workspace's conversation its own is coi's choice, not a Claude limit.
+// Only <uuid>.jsonl files count (see claudeTranscriptFile). One saved
+// session can hold several transcripts — `/clear` and resuming another
+// conversation each start a new <id>.jsonl — so the latest one is picked,
+// not the first by name
 // (which could resume a stale or empty conversation Claude then refuses with
 // "No conversation found"). Transcripts with a user/assistant message beat
 // those without; recency is the newest message timestamp inside the file,
