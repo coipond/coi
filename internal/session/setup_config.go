@@ -266,6 +266,23 @@ func toolConfigSeeded(mgr containerCommandRunner, homeDir string, tcf tool.ToolW
 // new session whose clear this is); with markID empty the mark stays empty,
 // naming nobody - a resume that restores over the clear writes the new
 // owner itself, after its push.
+// clearToolMemoryCmd composes the clear exec. The ownership mark goes down
+// before the removal and the new owner is recorded only after it, each step
+// joined with && so a failed step fails the exec: a removal that did not
+// happen must not leave the mark naming the new session, and a mark that
+// could not be taken down must stop the removal instead of erasing memory
+// under a stale claim.
+func clearToolMemoryCmd(args []string, mark, markID string) string {
+	cmd := "rm -rf -- " + strings.Join(args, " ")
+	if mark != "" {
+		cmd = ": > " + mark + " && " + cmd
+		if markID != "" {
+			cmd += " && printf %s " + markID + " > " + mark
+		}
+	}
+	return cmd
+}
+
 func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, markName, markID string, logger func(string)) (bool, error) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok || t.ConfigDirName() == "" {
@@ -284,15 +301,11 @@ func clearToolMemory(mgr containerCommandRunner, homeDir string, t tool.Tool, ma
 	}
 	logger(fmt.Sprintf("Starting %s without memory of earlier sessions ([tool] memory = \"fresh\")", t.Name()))
 	uid := homeFileOwner(homeDir)
-	cmd := "rm -rf -- " + strings.Join(args, " ")
+	mark := ""
 	if markName != "" {
-		mark := filepath.Join(homeDir, markName)
-		cmd = ": > " + mark + "; " + cmd
-		if markID != "" {
-			cmd += "; printf %s " + markID + " > " + mark
-		}
+		mark = filepath.Join(homeDir, markName)
 	}
-	if _, err := mgr.ExecCommand(cmd, container.ExecCommandOptions{User: &uid, Capture: true}); err != nil {
+	if _, err := mgr.ExecCommand(clearToolMemoryCmd(args, mark, markID), container.ExecCommandOptions{User: &uid, Capture: true}); err != nil {
 		return false, fmt.Errorf("failed to clear %s memory: %w", t.Name(), err)
 	}
 	return true, nil
@@ -468,10 +481,11 @@ func markSessionInContainer(mgr container.ContainerManager, homeDir, sessionID, 
 // fraction: a restore's push finishes before its match time is stamped,
 // and a turn written right after a save is already newer. Without a mark
 // the age alone decides what is plausible: newer memory is kept when the
-// saved metadata names this very container (a container from before marks
-// existed, holding this session's own turns), and restored otherwise (the
-// memory cannot hold this session's turns - it belongs to another
-// container's session, and clearing it is what fresh means). An unreadable
+// saved metadata names this very container and no newer saved session of
+// the tool names it either (a container from before marks existed, holding
+// this session's own turns), and restored otherwise (a later session's
+// memory, or one from another container's session, cannot hold this
+// session's turns, and clearing it is what fresh means). An unreadable
 // mark or age counts as keeping: as in savedToolMemory, a check that
 // cannot confirm must not clear the container. known is false when the
 // keep rests on an unreadable or missing mark rather than on proof.
@@ -518,6 +532,15 @@ func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resu
 		return keepNewer()
 	case "nomark":
 		if md.ContainerName != containerName {
+			return false, true
+		}
+		// The metadata naming this container is not enough: a later
+		// session of this tool may have used the container too, and its
+		// memory is what stands there. Only the newest saved session
+		// naming the container can own unmarked memory; a scan that names
+		// no owner proves no later session and keeps (a failed check must
+		// not clear).
+		if owner := newestSessionForContainer(filepath.Dir(sessionsDir), []tool.Tool{t}, containerName); owner.id != "" && owner.id != resumeID {
 			return false, true
 		}
 		// The keep rests on the age and the metadata naming this very

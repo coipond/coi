@@ -876,10 +876,17 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	// it keeps the match time when the pull stopped early: a partial copy
 	// matched nothing, so the match time must not move - the next resume
 	// then weighs the container against the last real match and keeps the
-	// fuller memory instead of replacing it with the partial copy.
+	// fuller memory instead of replacing it with the partial copy. A
+	// session that never saved in full or restored has no earlier match:
+	// its previous saved_at (the session start, or the last full save's)
+	// is the newest moment its copy can claim, so turns written since
+	// then stay newer than the partial copy too.
 	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
 		metadata.Provenance = prev.Provenance
 		metadata.MemoryMatchedAt = prev.MemoryMatchedAt
+		if metadata.MemoryMatchedAt == "" {
+			metadata.MemoryMatchedAt = prev.SavedAt
+		}
 	}
 	if !partial {
 		metadata.MemoryMatchedAt = matchedAt
