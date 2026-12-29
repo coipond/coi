@@ -397,18 +397,24 @@ func TestEnsureContainerBridgeInTrustedZone_ContainerNetwork(t *testing.T) {
 	}
 }
 
-// A container whose eth0 names no network gets no rules and one warning.
+// A container whose eth0 names no network gets no rules and a warning on
+// every call.
 func TestEnsureContainerBridgeInTrustedZone_NoNetwork(t *testing.T) {
 	sudoLog := fakeForwardHost(t, nftIptables, `"iptables -S FORWARD") echo "-P FORWARD DROP" ;;
 "iptables -C"*) exit 1 ;;`)
 	containerNetIncus(t, "cb2", "")
 
 	var logged []string
-	EnsureContainerBridgeInTrustedZone("cb2", func(m string) { logged = append(logged, m) })
+	warn := func(m string) { logged = append(logged, m) }
+	EnsureContainerBridgeInTrustedZone("cb2", warn)
 	const want = "Warning: could not ensure bridge forwarding rules: " +
 		"could not determine bridge name: no eth0 network found for container cb2"
 	if len(logged) != 1 || logged[0] != want {
 		t.Errorf("want %q, got %q", want, logged)
+	}
+	EnsureContainerBridgeInTrustedZone("cb2", warn)
+	if len(logged) != 2 || logged[1] != want {
+		t.Errorf("an undetermined network warns on every call, got %q", logged)
 	}
 	if calls := sudoCalls(t, sudoLog); len(calls) != 0 {
 		t.Errorf("want no sudo calls, got %q", calls)
