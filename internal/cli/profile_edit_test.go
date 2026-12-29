@@ -80,20 +80,56 @@ func TestProfileEdit_ValidFileNoWarning(t *testing.T) {
 	}
 }
 
-// A syntactically broken save must still warn the way it always did.
+// A syntactically broken save, and one whose values the struct decode
+// rejects (wrong types, an unusable mount shape), must warn the way the
+// command always did: both stop before the schema check, so without the
+// warning the typo would edit clean and only break the next coi command.
 func TestProfileEdit_WarnsOnInvalidTOML(t *testing.T) {
-	p := diskProfile(t, filepath.Join(t.TempDir(), ".coi"), "broken")
-	t.Setenv("VISUAL", "")
-	t.Setenv("EDITOR", fakeEditor(t, "[[mounts\n"))
-	a := &App{cfg: &config.Config{
-		Profiles: map[string]config.ProfileConfig{"broken": p},
-	}}
-	stderr := captureOutput(t, &os.Stderr, func() {
-		if err := a.profileEditRunE(&cobra.Command{}, []string{"broken"}); err != nil {
-			t.Errorf("profileEditRunE: %v", err)
+	bodies := []string{
+		"[[mounts\n",       // syntax error
+		"mounts = \"x\"\n", // not a mount shape at all
+		"[[mounts]]\nhost = 3\ncontainer = \"/c\"\n", // mount host must be a string
+		"[tool]\nname = 3\n",                         // tool name must be a string
+	}
+	for _, body := range bodies {
+		p := diskProfile(t, filepath.Join(t.TempDir(), ".coi"), "broken")
+		t.Setenv("VISUAL", "")
+		t.Setenv("EDITOR", fakeEditor(t, body))
+		a := &App{cfg: &config.Config{
+			Profiles: map[string]config.ProfileConfig{"broken": p},
+		}}
+		stderr := captureOutput(t, &os.Stderr, func() {
+			if err := a.profileEditRunE(&cobra.Command{}, []string{"broken"}); err != nil {
+				t.Errorf("profileEditRunE: %v", err)
+			}
+		})
+		if !strings.Contains(stderr, "contains invalid TOML") {
+			t.Errorf("body %q: want an invalid-TOML warning, got %q", body, stderr)
 		}
-	})
-	if !strings.Contains(stderr, "contains invalid TOML") {
-		t.Errorf("want an invalid-TOML warning, got %q", stderr)
+	}
+}
+
+// A problem both checks know (Validate and the schema) must warn once, as it
+// did before the schema check was added: two lines read as two problems.
+func TestProfileEdit_WarnsOncePerProblem(t *testing.T) {
+	bodies := []string{
+		"[network]\nmode = \"bogus\"\n",
+		"[[mounts]]\nhost = \"/h\"\n", // no container path
+	}
+	for _, body := range bodies {
+		p := diskProfile(t, filepath.Join(t.TempDir(), ".coi"), "overlap")
+		t.Setenv("VISUAL", "")
+		t.Setenv("EDITOR", fakeEditor(t, body))
+		a := &App{cfg: &config.Config{
+			Profiles: map[string]config.ProfileConfig{"overlap": p},
+		}}
+		stderr := captureOutput(t, &os.Stderr, func() {
+			if err := a.profileEditRunE(&cobra.Command{}, []string{"overlap"}); err != nil {
+				t.Errorf("profileEditRunE: %v", err)
+			}
+		})
+		if n := strings.Count(stderr, "Warning: profile validation failed"); n != 1 {
+			t.Errorf("body %q: want exactly one validation warning, got %d: %q", body, n, stderr)
+		}
 	}
 }

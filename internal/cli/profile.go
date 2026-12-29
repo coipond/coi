@@ -500,15 +500,18 @@ func (a *App) profileEditRunE(cmd *cobra.Command, args []string) error {
 	}
 	if err := profileCfg.Validate(name); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", err)
-	}
-	// The struct decode cannot see unknown keys inside [mounts] — its custom
-	// decoder collects them without failing — so run the same schema check
-	// the loader does: a misspelled key must warn here, not only break the
-	// next coi command that loads this profile.
-	var rawMap map[string]any
-	if err := md.PrimitiveDecode(doc, &rawMap); err == nil {
-		if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", schemaErr)
+	} else {
+		// The struct decode cannot see unknown keys inside [mounts] — its custom
+		// decoder collects them without failing — so run the same schema check
+		// the loader does: a misspelled key must warn here, not only break the
+		// next coi command that loads this profile. Only when Validate passed:
+		// it already names the problems both checks know, and a warning twice
+		// over reads like two separate problems.
+		var rawMap map[string]any
+		if err := md.PrimitiveDecode(doc, &rawMap); err == nil {
+			if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", schemaErr)
+			}
 		}
 	}
 
