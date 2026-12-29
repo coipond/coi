@@ -430,6 +430,7 @@ func publishFake(t *testing.T, status, ephemeral, mark, extraCases string) (logP
 		}
 	}
 	logPath = fakeIncusScript(t, `S=`+dir+`
+[ -e $S/down ] && { echo "Error: Failed to connect to Incus" >&2; exit 1; }
 stop() {
   if [ "$(cat $S/ephemeral)" = true ]; then : > $S/status; else printf Stopped > $S/status; fi
 }
@@ -445,6 +446,9 @@ case "$*" in
     [ -s $S/status ] || { echo "Error: Instance not found" >&2; exit 1; }
     echo "Instance published with fingerprint: abc123" ;;
   *"delete c1 --force") : > $S/status ;;
+  *"delete c1")
+    [ "$(cat $S/status)" = Stopped ] || { echo "Error: The instance is currently running, stop it first or pass --force" >&2; exit 1; }
+    : > $S/status ;;
 esac
 exit 0`)
 	return logPath, func(name string) string {
@@ -472,7 +476,7 @@ func TestPublishContainer_Order(t *testing.T) {
 	const (
 		stop    = "stop c1 --force"
 		publish = "publish c1 --alias img"
-		remove  = "delete c1 --force"
+		remove  = "delete c1"
 	)
 	for _, tc := range []struct {
 		name, status, ephemeral string
@@ -501,10 +505,16 @@ func TestPublishContainer_Order(t *testing.T) {
 func TestPublishContainer_EphemeralFailures(t *testing.T) {
 	const down = `{ echo "Error: Failed to connect to Incus" >&2; exit 1; } ;;`
 	const kept = "container c1 is no longer ephemeral and is kept: publish it again, or delete it with 'coi container delete --force c1'"
+	const unsure = "container c1 may be marked persistent now, but Incus may still delete it when it stops: run 'coi persist c1' to keep it"
+	// downAfter makes the call matching pattern the first of an outage.
+	downAfter := func(pattern string) string {
+		return `  *"` + pattern + `"*) : > $S/down; ` + down
+	}
 	for _, tc := range []struct {
-		name, mark, extra               string
-		wantStatus, wantEph, wantMark   string
-		wantKept, wantStop, wantPublish bool
+		name, mark, extra             string
+		wantStatus, wantEph, wantMark string
+		wantNote                      string
+		wantStop, wantPublish         bool
 	}{
 		{
 			name: "ephemeral unreadable", mark: "false", extra: `  *"config get c1 ephemeral "*) ` + down,
@@ -532,21 +542,33 @@ func TestPublishContainer_EphemeralFailures(t *testing.T) {
 		},
 		{
 			name: "stop fails after stopping", mark: "false", extra: `  *"stop c1"*) stop; ` + down,
-			wantStatus: "Stopped", wantEph: "false", wantMark: "true", wantKept: true, wantStop: true,
+			wantStatus: "Stopped", wantEph: "false", wantMark: "true", wantNote: kept, wantStop: true,
 		},
 		{
 			name: "stop fails, ephemeral not restored", mark: "false",
 			extra:      `  *"stop c1"*|*"config set c1 ephemeral=true"*) ` + down,
-			wantStatus: "Running", wantEph: "false", wantMark: "true", wantKept: true, wantStop: true,
+			wantStatus: "Running", wantEph: "false", wantMark: "true", wantNote: kept, wantStop: true,
 		},
 		{
 			name: "stop fails, mark not restored", mark: "false",
 			extra:      `  *"stop c1"*|*"config set c1 user.coi.persistent=false"*) ` + down,
-			wantStatus: "Running", wantEph: "true", wantMark: "true", wantKept: true, wantStop: true,
+			wantStatus: "Running", wantEph: "true", wantMark: "true", wantNote: unsure, wantStop: true,
+		},
+		{
+			name: "Incus down from the mark write", mark: "false", extra: downAfter("config set c1 user.coi.persistent=true"),
+			wantStatus: "Running", wantEph: "true", wantMark: "false", wantNote: unsure,
+		},
+		{
+			name: "Incus down from the clear", mark: "false", extra: downAfter("config set c1 ephemeral=false"),
+			wantStatus: "Running", wantEph: "true", wantMark: "true", wantNote: unsure,
+		},
+		{
+			name: "Incus down from the stop", mark: "false", extra: downAfter("stop c1"),
+			wantStatus: "Running", wantEph: "false", wantMark: "true", wantNote: unsure, wantStop: true,
 		},
 		{
 			name: "publish fails", mark: "false", extra: `  *"publish c1"*) ` + down,
-			wantStatus: "Stopped", wantEph: "false", wantMark: "true", wantKept: true, wantStop: true, wantPublish: true,
+			wantStatus: "Stopped", wantEph: "false", wantMark: "true", wantNote: kept, wantStop: true, wantPublish: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -555,8 +577,12 @@ func TestPublishContainer_EphemeralFailures(t *testing.T) {
 			if fp != "" || !errors.Is(err, ErrIncusUnavailable) {
 				t.Fatalf("PublishContainer() = %q, %v, want an ErrIncusUnavailable error", fp, err)
 			}
-			if got := strings.Contains(err.Error(), kept); got != tc.wantKept {
-				t.Errorf("error names the kept container = %v, want %v: %v", got, tc.wantKept, err)
+			note := ""
+			if i := strings.Index(err.Error(), "container c1 "); i >= 0 {
+				note = err.Error()[i:]
+			}
+			if note != tc.wantNote {
+				t.Errorf("note after the failure = %q, want %q", note, tc.wantNote)
 			}
 			if s, e, m := state("status"), state("ephemeral"), state("mark"); s != tc.wantStatus || e != tc.wantEph || m != tc.wantMark {
 				t.Errorf("status, ephemeral, mark = %q, %q, %q, want %q, %q, %q", s, e, m, tc.wantStatus, tc.wantEph, tc.wantMark)
@@ -581,6 +607,51 @@ func TestPublishContainer_EphemeralGone(t *testing.T) {
 	_, err := PublishContainer("c1", "img", "", "")
 	if !errors.Is(err, ErrContainerNotFound) || strings.Contains(err.Error(), "is kept") {
 		t.Errorf("PublishContainer() error = %v, want a not-found error that claims no kept container", err)
+	}
+}
+
+// A stop that fails because the container vanished under it adds no note.
+func TestPublishContainer_EphemeralGoneAtStop(t *testing.T) {
+	publishFake(t, "Running", "true", "false", `  *"stop c1"*) : > $S/status; echo "Error: stop interrupted" >&2; exit 1 ;;
+  *"config get c1 ephemeral"*) [ -s $S/status ] || { echo "Error: Instance not found" >&2; exit 1; }; cat $S/ephemeral ;;`)
+	_, err := PublishContainer("c1", "img", "", "")
+	if err == nil || strings.Contains(err.Error(), "container c1") {
+		t.Errorf("PublishContainer() error = %v, want the bare stop failure", err)
+	}
+}
+
+// When only the delete fails, the image exists and the container stays: a
+// session started it again during the publish, or it is delete-protected.
+func TestPublishContainer_DeleteFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra, wantStatus, wantErr string
+	}{
+		{
+			"started again during the publish",
+			`  *"publish c1 "*) printf Running > $S/status; echo "Instance published with fingerprint: abc123" ;;`,
+			"Running", "currently running",
+		},
+		{
+			"delete-protected",
+			`  *"delete c1"*) echo "Error: Instance has delete protection enabled" >&2; exit 1 ;;`,
+			"Stopped", "delete protection",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, state := publishFake(t, "Running", "true", "false", tc.extra)
+			fp, err := PublishContainer("c1", "img", "", "")
+			if fp != "abc123" || err == nil {
+				t.Fatalf("PublishContainer() = %q, %v, want abc123 and an error", fp, err)
+			}
+			for _, want := range []string{"image img was published (fingerprint abc123), but container c1 was not deleted", tc.wantErr} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to contain %q", err, want)
+				}
+			}
+			if got := state("status"); got != tc.wantStatus {
+				t.Errorf("status = %q, want %q", got, tc.wantStatus)
+			}
+		})
 	}
 }
 

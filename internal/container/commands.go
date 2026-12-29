@@ -1410,7 +1410,8 @@ func ListedStatusContext(ctx context.Context, containerName string) (status stri
 
 // PublishContainer publishes a container as an image and deletes it. A
 // running container is stopped first. An ephemeral one is kept through that
-// stop, and stays when the publish fails.
+// stop, and stays when the publish fails. When only the delete fails, the
+// fingerprint is returned with the error.
 func PublishContainer(containerName, aliasName, description, compression string) (string, error) {
 	// Stop container if running (ignore error if already stopped)
 	running, _ := ContainerRunning(containerName)
@@ -1438,9 +1439,10 @@ func PublishContainer(containerName, aliasName, description, compression string)
 		return "", err
 	}
 
-	// Cleanup container after successful publish
-	if err := DeleteContainer(containerName); err != nil {
-		return fingerprint, err // Return fingerprint even if cleanup fails
+	// Not DeleteContainer: its --force would also delete a container that a
+	// new session reused and started while the publish ran.
+	if err := IncusExecQuiet("delete", containerName); err != nil {
+		return fingerprint, fmt.Errorf("image %s was published (fingerprint %s), but container %s was not deleted: %w", aliasName, fingerprint, containerName, err)
 	}
 
 	return fingerprint, nil
@@ -1470,7 +1472,14 @@ func stopKeepingEphemeral(containerName string) error {
 		setPersistentMark(ctx, containerName, mark) == nil {
 		return err
 	}
-	return keptContainerError(containerName, err)
+	ephemeral, eErr := isEphemeral(ctx, containerName)
+	switch {
+	case eErr == nil && !ephemeral:
+		return keptContainerError(containerName, err)
+	case errors.Is(eErr, ErrContainerNotFound):
+		return err
+	}
+	return fmt.Errorf("%w\ncontainer %s may be marked persistent now, but Incus may still delete it when it stops: run 'coi persist %s' to keep it", err, containerName, containerName)
 }
 
 // keptContainerError adds to err that an ephemeral container is now kept and
