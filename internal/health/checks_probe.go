@@ -601,11 +601,13 @@ func CheckSecretMasking(imageName string, policy container.HardeningPolicy) Heal
 }
 
 // CheckHostCredentialIsolation proves Coi's headline guarantee — host
-// credentials are not exposed to the container unless explicitly mounted — holds
-// at runtime. It plants a decoy in the host home directory, launches a probe
-// container with its own (separate) temp workspace, and confirms the decoy is
-// NOT readable inside by its host path. If it leaks, the host home has been
-// mounted into the container (a containment regression) → StatusFailed.
+// credentials outside the project are not exposed to the container unless
+// explicitly mounted, and by default, only the AI tool's own credentials are
+// copied in — holds at runtime. It plants a decoy in the host home directory,
+// launches a probe container with its own (separate) temp workspace, and
+// confirms the decoy is NOT readable inside by its host path. If it leaks,
+// the host home has been mounted into the container (a containment
+// regression) → StatusFailed.
 func CheckHostCredentialIsolation(imageName string, policy container.HardeningPolicy) HealthCheck {
 	const name = "host_credential_isolation"
 	const sentinel = "COI_HOST_CRED_DECOY_DO_NOT_LEAK"
