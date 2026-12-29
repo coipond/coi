@@ -11,10 +11,12 @@ modify a hook script again, while `.claude/settings.json` — not opted out —
 stays read-only.
 """
 
-import os
 from pathlib import Path
 
-from support.helpers import assert_read_only_error
+from support.helpers import (
+    assert_read_only_error,
+    write_trusted_coi_config,
+)
 from support.helpers import (
     make_workspace_writable as _make_workspace_writable,
 )
@@ -23,7 +25,7 @@ from support.helpers import (
 )
 
 
-def test_trusted_writable_paths_opt_out(coi_binary, cleanup_containers, workspace_dir, tmp_path):
+def test_trusted_writable_paths_opt_out(coi_binary, cleanup_containers, workspace_dir):
     """security.writable_paths in trusted-scope config ($COI_CONFIG) re-allows writes."""
     hooks_dir = Path(workspace_dir) / ".claude" / "hooks"
     hooks_dir.mkdir(parents=True)
@@ -31,11 +33,7 @@ def test_trusted_writable_paths_opt_out(coi_binary, cleanup_containers, workspac
     (Path(workspace_dir) / ".claude" / "settings.json").write_text('{"hooks": {}}\n')
     _make_workspace_writable(workspace_dir)
 
-    # $COI_CONFIG is trusted; it may remove the protection.
-    trusted_config = tmp_path / "coi.toml"
-    trusted_config.write_text('[security]\nwritable_paths = [".claude/hooks"]\n')
-    env = dict(os.environ)
-    env["COI_CONFIG"] = str(trusted_config)
+    env = write_trusted_coi_config('[security]\nwritable_paths = [".claude/hooks"]\n')
 
     write = _run(
         coi_binary,
