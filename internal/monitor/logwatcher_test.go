@@ -3,6 +3,7 @@ package monitor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -307,6 +308,27 @@ func TestReadFileChunk_NoNewContent(t *testing.T) {
 func TestReadFileChunk_FileNotFound(t *testing.T) {
 	if _, err := readFileChunk("/nonexistent/path/file.log", logState{}); err == nil {
 		t.Error("expected error for non-existent file, got nil")
+	}
+}
+
+// readFileChunk refuses a non-regular file on its own: the poll must never
+// block on a FIFO, whichever path handed it one. A dangling symlink is simply
+// not there for the host read.
+func TestReadFileChunk_NonRegular(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "auth.log")
+	if err := unix.Mkfifo(fifo, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	if _, err := readFileChunk(fifo, logState{}); !errors.Is(err, errNotRegularFile) {
+		t.Errorf("err = %v, want errNotRegularFile for a FIFO", err)
+	}
+	dangling := filepath.Join(dir, "gone.log")
+	if err := os.Symlink(filepath.Join(dir, "nope"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFileChunk(dangling, logState{}); !os.IsNotExist(err) {
+		t.Errorf("err = %v, want ENOENT for a dangling symlink", err)
 	}
 }
 
