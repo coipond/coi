@@ -113,6 +113,48 @@ func TestStepsSource(t *testing.T) {
 		}
 	})
 
+	t.Run("a script records its file too", func(t *testing.T) {
+		cfg := loadWithConfigs(t, "", "[container.build]\nscript = \"build.sh\"\n", nil)
+		work, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(work, ".coi", "config.toml")
+		if got := cfg.Container.Build.StepsSource(); got != want {
+			t.Errorf("StepsSource = %q, want %s", got, want)
+		}
+	})
+
+	// A profile that sets its own steps carries their file with them, so the
+	// resolved build a launch or `coi build --all` plans names the right file.
+	t.Run("a profile's steps replace the inherited source", func(t *testing.T) {
+		cfg := loadWithConfigs(t, "[container.build]\ncommands = [\"echo top\"]\n", "", map[string]string{
+			"rust": "[container.build]\nscript = \"build.sh\"\n",
+		})
+		ctr, err := cfg.ResolvedContainer("rust")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(os.Getenv("HOME"), ".coi", "profiles", "rust", "config.toml")
+		if got := ctr.Build.StepsSource(); got != want {
+			t.Errorf("StepsSource = %q, want %s", got, want)
+		}
+	})
+
+	t.Run("an inherited build keeps the config's source", func(t *testing.T) {
+		cfg := loadWithConfigs(t, "[container.build]\ncommands = [\"echo top\"]\n", "", map[string]string{
+			"rust": "[container]\nimage = \"rusty\"\n",
+		})
+		ctr, err := cfg.ResolvedContainer("rust")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(os.Getenv("HOME"), ".coi", "config.toml")
+		if got := ctr.Build.StepsSource(); got != want {
+			t.Errorf("StepsSource = %q, want %s", got, want)
+		}
+	})
+
 	t.Run("a profile's own build names the profile file", func(t *testing.T) {
 		cfg := loadWithConfigs(t, "", "", map[string]string{
 			"rust": "[container.build]\ncommands = [\"echo rust\"]\n",

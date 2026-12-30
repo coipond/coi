@@ -118,6 +118,16 @@ func TestBuildPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("the untrusted pending domains are dropped", func(t *testing.T) {
+		cfg := &config.NetworkConfig{
+			Mode:           config.NetworkModeRestricted,
+			PendingDomains: []config.PendingDomains{{Source: "/p", Domains: []string{"x.org"}}},
+		}
+		if got := BuildPolicy(cfg); got.PendingDomains != nil {
+			t.Errorf("a source's pending allowed_domains must be dropped: %v", got.PendingDomains)
+		}
+	})
+
 	t.Run("the input config is never modified", func(t *testing.T) {
 		cfg := &config.NetworkConfig{
 			Mode:           config.NetworkModeAllowlist,
@@ -216,11 +226,14 @@ func TestBuildNetwork_BlockBootFailure(t *testing.T) {
 }
 
 // Teardown before BlockBoot or Apply ran makes no sudo call at all: cleanup
-// also runs after a failed Check on a host without nft.
+// also runs after a failed Check on a host without nft. The Manager is given a
+// cached IP so a Teardown that ran would reach nft: only the guard keeps it
+// silent.
 func TestBuildNetwork_TeardownNoop(t *testing.T) {
-	sudoLog := fakeNftScriptSudo(t, "zzz-nothing-matches-zzz")
+	sudoLog := fakeBootSudo(t)
 	b := NewBuildNetwork(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, "bn-td-noop", logger.NewDiscard())
 	b.nftUsable = true // pretend Check passed: Teardown must still stay silent
+	b.m.containerIP = "10.0.0.9"
 
 	b.Teardown()
 
@@ -237,6 +250,7 @@ func fakeBootSudo(t *testing.T) string {
 	logPath := filepath.Join(dir, "calls.log")
 	script := "#!/bin/sh\necho \"$*\" >> \"" + logPath + "\"\nshift 2\ncase \"$*\" in\n" +
 		`"list chain bridge coi "*) echo "Error: No such file or directory" >&2; exit 1 ;;` + "\n" +
+		`"list chain netdev coi "*) echo 'chain coi-seed { type filter hook ingress device "lo" priority -500; policy accept; }' ;;` + "\n" +
 		`"-f -") s=$(cat); printf "%s\n" "$s" >> "` + logPath + `" ;;` + "\n" +
 		"esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil {

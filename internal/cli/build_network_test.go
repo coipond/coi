@@ -80,24 +80,40 @@ func TestBuildPassesNetworkPolicy(t *testing.T) {
 }
 
 // The launch auto-build builds under the resolved policy of the launch it
-// came from.
+// came from, for a custom image and for coi-default.
 func TestRunInlineBuildPassesNetworkPolicy(t *testing.T) {
-	cfg := loadOnDemandWithProfiles(t,
-		"[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo hi\"]\n[network]\nmode = \"open\"\n",
-		nil)
-	if err := cfg.ApplyProfile("default"); err != nil {
-		t.Fatal(err)
-	}
-	opts, _, err := captureInlineBuild(t, cfg, "default", "myimg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if opts == nil || opts.Network == nil {
-		t.Fatalf("opts = %+v, want a build with a policy", opts)
-	}
-	if opts.Network.Mode != config.NetworkModeOpen {
-		t.Errorf("mode = %q, want open", opts.Network.Mode)
-	}
+	t.Run("custom image", func(t *testing.T) {
+		cfg := loadOnDemandWithProfiles(t,
+			"[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo hi\"]\n[network]\nmode = \"open\"\n",
+			nil)
+		if err := cfg.ApplyProfile("default"); err != nil {
+			t.Fatal(err)
+		}
+		opts, _, err := captureInlineBuild(t, cfg, "default", "myimg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts == nil || opts.Network == nil {
+			t.Fatalf("opts = %+v, want a build with a policy", opts)
+		}
+		if opts.Network.Mode != config.NetworkModeOpen {
+			t.Errorf("mode = %q, want open", opts.Network.Mode)
+		}
+	})
+
+	t.Run("coi-default", func(t *testing.T) {
+		cfg := loadOnDemandWithProfiles(t, "[network]\nmode = \"restricted\"\nallowed_ports = [443]\n", nil)
+		opts, _, err := captureInlineBuild(t, cfg, "", image.CoiAlias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts == nil || opts.Network == nil {
+			t.Fatalf("opts = %+v, want a build with a policy", opts)
+		}
+		if opts.Network.Mode != config.NetworkModeRestricted {
+			t.Errorf("mode = %q, want restricted", opts.Network.Mode)
+		}
+	})
 }
 
 // The auto-build prompt names the config file the build steps come from, so
