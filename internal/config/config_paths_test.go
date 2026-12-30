@@ -546,6 +546,66 @@ func TestLoadCOIConfigInsideForeignProjectDirStillLoaded(t *testing.T) {
 	}
 }
 
+// A cwd reached through a symlink and $COI_CONFIG naming the file by its
+// real path name one directory: the file loads and the skip prints no
+// warning. os.Getwd prefers the shell's PWD, which keeps the symlink
+// spelling, so the two paths differ.
+func TestLoadCOIConfigInsideForeignProjectDirSymlinkedCwdNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	target := t.TempDir()
+	path := writeCoiMountConfig(t, target)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	t.Setenv("COI_CONFIG", path)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 1 {
+		t.Errorf("mounts = %+v, want the one mount of $COI_CONFIG", cfg.Mounts.Default)
+	}
+	if strings.Contains(out, "not loaded") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// A symlinked cwd does not change the other contract: $COI_CONFIG naming a
+// file in another directory still leaves the foreign .coi skipped with one
+// warning naming the cwd's spelling of its path.
+func TestLoadCOIConfigOutsideForeignProjectDirSymlinkedCwdStillWarns(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	writeCoiMountConfig(t, ws)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(t.TempDir(), "my.toml")
+	if err := os.WriteFile(named, []byte("# user config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	t.Setenv("COI_CONFIG", named)
+	uid := fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if len(cfg.Mounts.Default) != 0 {
+		t.Errorf("mounts = %+v, want none from another user's .coi", cfg.Mounts.Default)
+	}
+	want := "WARNING: project config " + filepath.Join(link, ".coi") + " not loaded: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
 // A project .coi symlink owned by another user is skipped even when its
 // target belongs to the current user: the entry's owner counts too.
 func TestLoadProjectCoiSymlinkOwnedByOtherUserSkipped(t *testing.T) {
