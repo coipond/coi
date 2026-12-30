@@ -1239,8 +1239,8 @@ func TestInstallSh_InstallIncusZabbly_WritesSourceAndInstalls(t *testing.T) {
 	}
 }
 
-// check_incus: an Incus at or above the 6.1 minimum but below 7.6 gets a
-// recommendation note with the upgrade hint and the installer continues; 7.6+
+// check_incus: an Incus at or above the 6.1 minimum but below 7.8 gets a
+// recommendation note with the upgrade hint and the installer continues; 7.8+
 // gets none.
 func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
 	script := installShPath(t)
@@ -1262,20 +1262,23 @@ STUB
 		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "INCUS_VER="+version)
 	}
 
-	for _, version := range []string{"6.1", "7.5.1"} {
+	for _, version := range []string{"6.1", "7.7.0"} {
 		out, stderr, code := run(version)
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
 		}
-		if !strings.Contains(out, "Incus "+version+" works, but 7.6 or newer is recommended (security fixes)") {
+		if !strings.Contains(out, "Incus "+version+" works, but 7.8 or newer is recommended (security fixes)") {
 			t.Errorf("%s: expected the recommendation note; out:\n%s", version, out)
+		}
+		if !strings.Contains(out, "Current Zabbly lts-7.0 packages carry backported security fixes.") {
+			t.Errorf("%s: expected the lts-7.0 backport note; out:\n%s", version, out)
 		}
 		if !strings.Contains(out, "https://github.com/zabbly/incus") {
 			t.Errorf("%s: expected the upgrade hint; out:\n%s", version, out)
 		}
 	}
 
-	for _, version := range []string{"7.6.0", "8.0"} {
+	for _, version := range []string{"7.8.0", "8.0"} {
 		out, stderr, code := run(version)
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)

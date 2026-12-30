@@ -23,7 +23,7 @@ const (
 	// repeats this version. Bump both alongside Incus security releases.
 	RecommendedIncusVersionMajor = 7
 	// RecommendedIncusVersionMinor is the recommended Incus minor version.
-	RecommendedIncusVersionMinor = 6
+	RecommendedIncusVersionMinor = 8
 )
 
 // IncusVersion represents a parsed Incus version
@@ -145,6 +145,7 @@ func FormatRecommendedVersionWarning(v *IncusVersion) string {
 	return fmt.Sprintf(
 		"WARNING: Incus %s is older than the recommended %d.%d, "+
 			"which includes security fixes. Coi still runs on it. "+
+			"Current Zabbly lts-7.0 packages carry backported security fixes. "+
 			"Please upgrade Incus to %d.%d or newer, for example from the "+
 			"Zabbly repository: https://github.com/zabbly/incus",
 		v.Raw, RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,
