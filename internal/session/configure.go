@@ -100,11 +100,7 @@ func ConfigureContainer(ctx context.Context, opts ConfigureOptions) (*ConfigureR
 		}
 
 		// Ensure bridge is in trusted zone before applying network rules
-		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(opts.ContainerName); err != nil {
-			opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
-		} else if changed {
-			opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s", bridgeName))
-		}
+		network.EnsureContainerBridgeInTrustedZone(opts.ContainerName, opts.Logger)
 
 		nm := network.NewManager(opts.NetworkConfig, logger.NewDiscard())
 		if err := nm.SetupForContainer(ctx, opts.ContainerName); err != nil {
