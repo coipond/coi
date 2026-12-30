@@ -291,6 +291,23 @@ func TestRegistrySizeIsPinnedToDryRunSnapshot(t *testing.T) {
 	}
 }
 
+// The permissions remediation's post-fix note must name newgrp first: it
+// activates the group everywhere, while a new login session does not in a
+// hand-made Lima or Colima VM (the SSH connection is reused).
+func TestPermissionsRemediation_PostNoteNamesNewgrpFirst(t *testing.T) {
+	for _, r := range remediations() {
+		if r.Check != "permissions" {
+			continue
+		}
+		const want = "Run newgrp incus-admin (or log out and back in) for incus-admin membership to take effect."
+		if r.PostNote != want {
+			t.Errorf("PostNote = %q, want %q", r.PostNote, want)
+		}
+		return
+	}
+	t.Fatal("the registry has no permissions remediation")
+}
+
 // The nft recheck must bypass sudo's credential cache: the fix just ran sudo
 // (usually with a password), so a plain `sudo -n` would succeed for ~15 minutes
 // regardless of whether the sudoers drop-in actually took effect.

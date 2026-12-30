@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +124,18 @@ func TestIncusNotAvailableError_NotInstalled(t *testing.T) {
 	}
 	if !errors.Is(err, ErrIncusUnavailable) {
 		t.Error("IncusNotAvailableError must match ErrIncusUnavailable")
+	}
+}
+
+// The group hints must name newgrp first: it activates the group everywhere,
+// while a new login session does not in a hand-made Lima or Colima VM (the
+// SSH connection is reused).
+func TestIncusNotAvailableError_GroupHintsNameNewgrpFirst(t *testing.T) {
+	if !strings.Contains(incusGroupNotActiveMsg, "Run newgrp incus-admin, or log out and back in") {
+		t.Errorf("inactive-group hint must name newgrp first: %q", incusGroupNotActiveMsg)
+	}
+	if !strings.Contains(incusGroupNotMemberMsg, "Then run newgrp incus-admin, or log out and back in") {
+		t.Errorf("not-a-member hint must name newgrp first: %q", incusGroupNotMemberMsg)
 	}
 }
 

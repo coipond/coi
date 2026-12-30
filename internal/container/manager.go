@@ -1421,6 +1421,17 @@ func Available() bool {
 	return runIncus(cmd) == nil
 }
 
+// The group-activation hints name newgrp first: it works everywhere, while a
+// new login session does not activate the group in a hand-made Lima or Colima
+// VM (the SSH connection is reused).
+const (
+	incusGroupNotActiveMsg = "you have been added to the incus-admin group but your current session does not have it active yet\n" +
+		"Run newgrp incus-admin, or log out and back in"
+	incusGroupNotMemberMsg = "incus is not available — please add your user to the incus-admin group and re-login:\n" +
+		"  sudo usermod -aG incus-admin $USER\n" +
+		"Then run newgrp incus-admin, or log out and back in"
+)
+
 // IncusNotAvailableError returns a descriptive error explaining why Incus is not
 // accessible. It distinguishes the following cases so the user knows exactly
 // what to do:
@@ -1464,17 +1475,10 @@ func IncusNotAvailableError() error {
 
 	// Group exists but is not active — check whether it's in /etc/group.
 	if UserInGroupFile(currentUser.Username, "incus-admin") {
-		return incusUnavailable(
-			"you have been added to the incus-admin group but your current session does not have it active yet\n" +
-				"Log out and back in, or run: newgrp incus-admin",
-		)
+		return incusUnavailable(incusGroupNotActiveMsg)
 	}
 
-	return incusUnavailable(
-		"incus is not available — please add your user to the incus-admin group and re-login:\n" +
-			"  sudo usermod -aG incus-admin $USER\n" +
-			"Then log out and back in, or run: newgrp incus-admin",
-	)
+	return incusUnavailable(incusGroupNotMemberMsg)
 }
 
 // incusUnavailable returns msg as an error matching ErrIncusUnavailable.

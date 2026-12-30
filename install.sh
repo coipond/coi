@@ -343,8 +343,22 @@ check_incus() {
         # current session predates the membership) cannot reach the daemon
         # socket, so a plain `incus version` returns non-zero and — under
         # `set -e` — would abort the whole installer here. root always can.
-        local incus_version_output
-        incus_version_output="$(sudo incus version 2>/dev/null || true)"
+        # LC_ALL=C: some Incus packages ship translated clients ("Version du
+        # serveur : ..."); the parse below needs the English labels.
+        local incus_version_output incus_version_rc=0
+        incus_version_output="$(sudo env LC_ALL=C incus version 2>/dev/null)" || incus_version_rc=$?
+
+        # sudo's own failure (no sudoers entry, no tty for the password)
+        # leaves stdout empty; a client that ran prints at least its own
+        # version line even when the daemon does not answer.
+        if [ "$incus_version_rc" -ne 0 ] && [ -z "$incus_version_output" ]; then
+            echo ""
+            echo -e "${RED}✗ Could not run 'incus version' as root${NC}"
+            echo ""
+            echo "  The installer reads the Incus version through sudo."
+            echo "  Check that this user can run sudo, then re-run this installer."
+            exit 1
+        fi
 
         # Check minimum version (>= 6.1)
         local server_version
@@ -354,9 +368,9 @@ check_incus() {
             server_version="$(echo "$incus_version_output" | head -n1 | tr -d ' ')"
         fi
 
-        # A stopped daemon answers "Server version: unreachable" and exits 0,
-        # and a failed sudo prints nothing: neither is a version, and the
-        # minimum-version check cannot run without one.
+        # A stopped daemon gives no version: Zabbly's client answers
+        # "Server version: unreachable" and exits 0; other clients print an
+        # error and no server line when the socket is absent.
         local ver_major ver_minor
         ver_major="$(echo "$server_version" | cut -d. -f1)"
         ver_minor="$(echo "$server_version" | cut -d. -f2)"
@@ -364,8 +378,8 @@ check_incus() {
             echo ""
             echo -e "${RED}✗ The Incus daemon is not responding${NC}"
             echo ""
-            echo "  Start it and re-run this installer:"
-            echo "    sudo systemctl start incus"
+            echo "  Enable and start it, then re-run this installer:"
+            echo "    sudo systemctl enable --now incus"
             exit 1
         fi
 

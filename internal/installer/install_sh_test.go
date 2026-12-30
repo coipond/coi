@@ -1250,6 +1250,7 @@ func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
 			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
 			cat > "$tmpdir/sudo" <<'STUB'
 #!/bin/bash
+[ "$1" = "env" ] && shift 2
 [ "$1 $2" = "incus version" ] && printf 'Client version: %s\nServer version: %s\n' "$INCUS_VER" "$INCUS_VER"
 exit 0
 STUB
@@ -1290,18 +1291,18 @@ STUB
 }
 
 // A server version that cannot be read stops the installer: a stopped daemon
-// answers "Server version: unreachable" and exits 0, and a failed sudo prints
-// nothing. Continuing would skip the minimum-version check silently.
+// answers "Server version: unreachable" and exits 0, other clients print no
+// server line at all, and a sudo that cannot run prints nothing — but a sudo
+// that cannot run gets its own message, not the daemon hint.
 func TestInstallSh_CheckIncus_StopsWhenDaemonNotResponding(t *testing.T) {
 	script := installShPath(t)
-	run := func(sudoOut string) (string, string, int) {
+	run := func(sudoStub string) (string, string, int) {
 		snippet := `
 			tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
 			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
 			cat > "$tmpdir/sudo" <<'STUB'
 #!/bin/bash
-[ "$1 $2" = "incus version" ] && printf '%s\n' "$SUDO_OUT"
-exit 0
+` + sudoStub + `
 STUB
 			chmod +x "$tmpdir/sudo"
 			export PATH="$tmpdir:$PATH"
@@ -1309,29 +1310,108 @@ STUB
 			check_incus
 			echo "===RC=$?==="
 		`
-		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "SUDO_OUT="+sudoOut)
+		return runBashSnippet(t, snippet, "NONINTERACTIVE=1")
 	}
 
-	for _, sudoOut := range []string{
-		"Client version: 6.0.0\nServer version: unreachable",
-		"",
+	for _, tc := range []struct{ name, stub string }{
+		{"unreachable", `[ "$1" = "env" ] && shift 2; printf 'Client version: 6.0.0\nServer version: unreachable\n'; exit 0`},
+		{"empty success", `exit 0`},
+		{"no socket, client errored", `[ "$1" = "env" ] && shift 2; printf 'Client version: 6.23\n'; exit 1`},
+		{"non-numeric minor", `[ "$1" = "env" ] && shift 2; printf 'Client version: 6\nServer version: 6.x\n'; exit 0`},
 	} {
-		out, stderr, code := run(sudoOut)
+		out, stderr, code := run(tc.stub)
 		if code != 1 {
-			t.Errorf("%q: check_incus should stop (code %d); out:\n%s", sudoOut, code, out)
+			t.Errorf("%s: check_incus should stop (code %d); out:\n%s", tc.name, code, out)
 		}
 		if strings.Contains(out, "===RC=") || strings.Contains(out, "Incus found") || strings.Contains(out, "recommended") {
-			t.Errorf("%q: expected no success line and no later version messages; out:\n%s", sudoOut, out)
+			t.Errorf("%s: expected no success line and no later version messages; out:\n%s", tc.name, out)
 		}
 		if !strings.Contains(out, "The Incus daemon is not responding") {
-			t.Errorf("%q: expected the not-responding message; out:\n%s", sudoOut, out)
+			t.Errorf("%s: expected the not-responding message; out:\n%s", tc.name, out)
 		}
-		if !strings.Contains(out, "sudo systemctl start incus") {
-			t.Errorf("%q: expected the start hint; out:\n%s", sudoOut, out)
+		if !strings.Contains(out, "sudo systemctl enable --now incus") {
+			t.Errorf("%s: expected the enable-and-start hint; out:\n%s", tc.name, out)
 		}
 		if stderr != "" {
-			t.Errorf("%q: expected clean stderr; stderr:\n%s", sudoOut, stderr)
+			t.Errorf("%s: expected clean stderr; stderr:\n%s", tc.name, stderr)
 		}
+	}
+
+	// A sudo that cannot run (user not in sudoers): empty stdout, exit 1.
+	// The daemon is fine — the start hint would send the user in circles.
+	out, stderr, code := run(`exit 1`)
+	if code != 1 {
+		t.Fatalf("failed sudo: check_incus should stop (code %d); out:\n%s", code, out)
+	}
+	if !strings.Contains(out, "Could not run 'incus version' as root") {
+		t.Errorf("failed sudo: expected the sudo message; out:\n%s", out)
+	}
+	if strings.Contains(out, "not responding") || strings.Contains(out, "systemctl") {
+		t.Errorf("failed sudo: must not blame the daemon; out:\n%s", out)
+	}
+	if stderr != "" {
+		t.Errorf("failed sudo: expected clean stderr; stderr:\n%s", stderr)
+	}
+}
+
+// A translated client ("Version du serveur : ...") must not look like a
+// stopped daemon: the version is read with LC_ALL=C.
+func TestInstallSh_CheckIncus_ReadsVersionInCLocale(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+if [ "$1" = "env" ] && [ "$2" = "LC_ALL=C" ]; then
+    printf 'Client version: 6.23\nServer version: 6.23\n'
+else
+    printf 'Version client : 6.23\nVersion du serveur : 6.23\n'
+fi
+exit 0
+STUB
+		chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		check_incus
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+		t.Fatalf("translated client should not stop the installer (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus 6.23 works, but 7.6 or newer is recommended") {
+		t.Errorf("expected the recommendation note for the translated client; out:\n%s", out)
+	}
+}
+
+// post_install's group hints: the member-not-active branch and the
+// not-a-member branch each name newgrp first.
+func TestInstallSh_PostInstall_GroupHints(t *testing.T) {
+	script := installShPath(t)
+	base := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\necho "user sudo"\n' > "$tmpdir/groups"; chmod +x "$tmpdir/groups"
+		cat > "$tmpdir/id" <<'IDSTUB'
+#!/bin/bash
+if [ "$1" = "-nG" ]; then echo "user sudo $ID_NG"; exit 0; fi
+exec /usr/bin/id "$@"
+IDSTUB
+		chmod +x "$tmpdir/id"
+		export PATH="$tmpdir:$PATH"
+		export USER=testuser
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		for f in setup_nm_unmanaged_veths ensure_incus_service ensure_idmap ensure_incus_initialized setup_fast_storage restore_incus_config_ownership fetch_detection_databases; do eval "$f() { :; }"; done
+		post_install
+	`
+	out, _, _ := runBashSnippet(t, base, "NONINTERACTIVE=1", "ID_NG=incus-admin")
+	if i, j := strings.Index(out, "newgrp incus-admin"), strings.Index(out, "log out and back in"); i < 0 || j < 0 || i > j ||
+		!strings.Contains(out, "(or log out and back in) to activate it") {
+		t.Errorf("member-not-active branch must name newgrp first; out:\n%s", out)
+	}
+	out, _, _ = runBashSnippet(t, base, "NONINTERACTIVE=1", "ID_NG=")
+	if !strings.Contains(out, "Then run newgrp incus-admin (or log out and back in).") {
+		t.Errorf("not-a-member branch must name newgrp first; out:\n%s", out)
 	}
 }
 
