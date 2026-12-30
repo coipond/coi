@@ -1,7 +1,8 @@
 """Everyday agent commands that look like reverse-shell patterns must not be
 flagged. All run in ONE monitored container with auto-kill and auto-pause
 on: any false CRITICAL kills it, any false HIGH pauses it, and the audit log
-names the culprit. (Class name keeps the monitoring-response CI lane's
+names the culprit. Each injected command is proven to have started before
+the not-flagged check. (Class name keeps the monitoring-response CI lane's
 `-k TestFalsePositives` selection.)"""
 
 import subprocess
@@ -13,11 +14,13 @@ from support.monitoring import (
     AGENT_COMMANDS_NOT_REVERSE_SHELLS,
     cleanup_container,
     container_absent,
+    container_failure_context,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
     inject_literal_process,
     wait_for_container_running,
+    wait_for_literal_processes,
 )
 
 
@@ -37,8 +40,20 @@ def test_agent_commands_not_flagged(test_workspace, enable_monitoring, coi_binar
             pytest.fail(f"Container {container_name} did not start")
         time.sleep(10)  # let the monitoring baseline settle
 
+        # Each inject is a fire-and-forget `incus exec`, so on a slow runner the
+        # 13 of them plus the proof and the settle can outlast the default 60 s:
+        # the injected processes must still be there when they are proven and
+        # when the monitors poll.
         for cmdline in AGENT_COMMANDS_NOT_REVERSE_SHELLS:
-            inject_literal_process(container_name, cmdline)
+            inject_literal_process(container_name, cmdline, seconds=600)
+        missing = wait_for_literal_processes(container_name, AGENT_COMMANDS_NOT_REVERSE_SHELLS)
+        if missing:
+            pytest.fail(
+                "Injected commands never started in the container:\n"
+                + "\n".join(f"  {c!r}" for c in missing)
+                + "\n"
+                + container_failure_context(container_name)
+            )
 
         # Several poll cycles for the snapshot detector, plus the exec-time
         # watcher, to (not) react.
