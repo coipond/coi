@@ -20,10 +20,6 @@ var (
 	// or the incus daemon cannot be reached.
 	ErrIncusUnavailable = errors.New("incus is unavailable")
 
-	// ErrContainerNotRunning means an incus operation needed the instance to
-	// be running and found it stopped.
-	ErrContainerNotRunning = errors.New("container is not running")
-
 	// ErrDeleteProtected means an incus delete was refused because the
 	// instance has security.protection.delete enabled.
 	ErrDeleteProtected = errors.New("container is delete-protected")
@@ -38,19 +34,17 @@ var (
 	ErrNoIPv4Address = errors.New("container has no IPv4 address")
 )
 
-// ClassifyIncusErr wraps err with a sentinel (ErrContainerNotFound,
-// ErrContainerNotRunning or ErrIncusUnavailable) when err — or the
-// subprocess stderr captured alongside it — identifies a known incus
-// failure, so callers can match it with errors.Is. Errors it does not
-// recognize are returned unchanged, and errors already carrying a sentinel
-// are returned as-is (no double wrapping). Pass "" for stderr when none was
-// captured separately.
+// ClassifyIncusErr wraps err with a sentinel (ErrContainerNotFound or
+// ErrIncusUnavailable) when err — or the subprocess stderr captured alongside
+// it — identifies a known incus failure, so callers can match it with
+// errors.Is. Errors it does not recognize are returned unchanged, and errors
+// already carrying a sentinel are returned as-is (no double wrapping). Pass ""
+// for stderr when none was captured separately.
 func ClassifyIncusErr(err error, stderr string) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrContainerNotFound) || errors.Is(err, ErrContainerNotRunning) ||
-		errors.Is(err, ErrIncusUnavailable) {
+	if errors.Is(err, ErrContainerNotFound) || errors.Is(err, ErrIncusUnavailable) {
 		return err
 	}
 
@@ -60,11 +54,6 @@ func ClassifyIncusErr(err error, stderr string) error {
 		// The exact phrase Incus emits, matched narrowly so an unrelated failure
 		// that merely mentions an instance is not miscategorised as not-found.
 		return wrap(ErrContainerNotFound, err)
-	case strings.Contains(haystack, "is not running"):
-		// "Instance is not running" — what `incus exec` reports for a stopped
-		// instance. Callers that watch a container (its logs, its state) treat
-		// a stopped container as benign, not as a failure to report per poll.
-		return wrap(ErrContainerNotRunning, err)
 	case strings.Contains(haystack, "delete protection enabled"),
 		// "Instance is protected" — the same refusal in Incus 6.0 through
 		// 7.0.1; the wording became "Instance has delete protection

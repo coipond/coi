@@ -1408,6 +1408,16 @@ func execCalls(t *testing.T, logPath string) int {
 	return strings.Count(string(b), "coi-log-tail")
 }
 
+// statusListing is a fakePauseIncus arm that answers the status listing
+// (`list ... --columns=ns`) with c1 in the given status. An empty status
+// leaves Incus not listing the container at all.
+func statusListing(status string) string {
+	if status == "" {
+		return `*"--columns=ns"*) true ;;`
+	}
+	return `*"--columns=ns"*) echo "c1,` + status + `" ;;`
+}
+
 // One poll cycle reads every fallback log through a single incus exec: each
 // exec is a full client + daemon + agent round trip, and the cycle runs
 // every few seconds for the whole session.
@@ -1462,7 +1472,7 @@ func TestPollCycle_PartialOutputApplies(t *testing.T) {
 	old := logReadTimeout
 	t.Cleanup(func() { logReadTimeout = old })
 	logReadTimeout = 200 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nlog 0 end\n'; exec sleep 30 ;;`)
+	fakePauseIncus(t, statusListing("Running"), `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nlog 0 end\n'; exec sleep 30 ;;`)
 	rel0, rel1 := "var/log/auth.log", "var/log/syslog"
 
 	lw := NewLogWatcher("c1", nil, nil)
@@ -1474,6 +1484,26 @@ func TestPollCycle_PartialOutputApplies(t *testing.T) {
 	}
 	if st := states[rel1]; st.offset != 7 || st.inode != 3 {
 		t.Errorf("log 1 state = %+v, want offset and inode kept", st)
+	}
+}
+
+// The exec's output limit covers every log of the cycle, not the batch as a
+// whole: two logs that each carry a full window are both read.
+func TestPollCycle_OutputLimitCoversEveryLog(t *testing.T) {
+	fallbackLog(t)
+	rels := make([]string, 2)
+	for i := range rels {
+		rels[i] = strings.TrimPrefix(filepath.Join(t.TempDir(), "auth.log"), "/")
+		data := strings.Repeat("a\n", maxLogRead) + sshLine("9.9.9.9")
+		if err := os.WriteFile("/"+rels[i], []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	lw.pollCycle(context.Background(), rels, map[string]logState{}, 0)
+	if len(threats) != 2 {
+		t.Errorf("threats = %d, want one per log", len(threats))
 	}
 }
 
@@ -1739,7 +1769,7 @@ func TestPollCycle_TimeoutNoticeOnce(t *testing.T) {
 	old := logReadTimeout
 	t.Cleanup(func() { logReadTimeout = old })
 	logReadTimeout = 100 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+	fakePauseIncus(t, statusListing("Running"), `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
 	rels := []string{"var/log/auth.log", "var/log/syslog"}
 
 	var errs []error
@@ -1903,12 +1933,26 @@ func TestRun_INCREATE_OneExec(t *testing.T) {
 		t.Fatalf("incus execs = %d, want one for the initial read", n)
 	}
 
-	// The directory watch fires: the cycle it runs is one exec for both
-	// logs, even though neither has new data.
+	// The directory watch fires with a new line in each log: the cycle it
+	// runs is one exec for both. The count is taken the moment both lines
+	// arrived, before a second exec could add one.
+	for i, addr := range []string{"3.3.3.3", "4.4.4.4"} {
+		f, err := os.OpenFile("/"+rels[i], os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(sshLine(addr)); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
 	events <- inotifyRawEvent{wd: -1, mask: unix.IN_CREATE}
-	deadline := time.Now().Add(5 * time.Second)
-	for execCalls(t, logPath) < 2 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-threats:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the IN_CREATE cycle found neither new line")
+		}
 	}
 	if n := execCalls(t, logPath); n != 2 {
 		t.Errorf("incus execs = %d, want one more batched exec for the IN_CREATE cycle", n)
@@ -1981,15 +2025,48 @@ func TestRun_Backstop_OneExec(t *testing.T) {
 	}
 }
 
-// A stopped container is not a gap in a log: the tail exec fails with "not
-// running" and the watcher stays quiet, as the host path it replaces was.
-func TestPollFallback_StoppedContainerQuiet(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "Error: Instance is not running" >&2; exit 1 ;;`)
+// A container that cannot answer at all is no gap in a log: it writes no
+// logs. Incus not listing it (deleted) or listing it not running (stopped,
+// frozen) keeps the watcher quiet, whatever the exec answered.
+func TestPollFallback_QuietWhenContainerCannotAnswer(t *testing.T) {
+	for _, tc := range []struct{ name, status string }{
+		{"stopped", "Stopped"},
+		{"frozen", "Frozen"},
+		{"deleted", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakePauseIncus(t, statusListing(tc.status),
+				`*"exec c1 -- sh -c"*) echo "Error: cannot exec into the container" >&2; exit 1 ;;`)
+			var errs []error
+			lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+			lw.pollCycle(context.Background(), logCandidates, map[string]logState{}, 0)
+			if n := countContains(errs, "no answer"); n != 0 {
+				t.Errorf("no-answer notices = %d, want none for a %s container: %v", n, tc.name, errs)
+			}
+		})
+	}
+}
+
+// A container that dies mid-exec still gives the answers that arrived: they
+// are applied, and the logs left without one stay quiet.
+func TestPollFallback_QuietStillAppliesArrivedAnswers(t *testing.T) {
+	old := logReadTimeout
+	t.Cleanup(func() { logReadTimeout = old })
+	logReadTimeout = 200 * time.Millisecond
+	fakePauseIncus(t, statusListing(""),
+		`*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nlog 0 end\n'; exec sleep 30 ;;`)
+	rel0, rel1 := "var/log/auth.log", "var/log/syslog"
+
 	var errs []error
 	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
-	lw.pollCycle(context.Background(), logCandidates, map[string]logState{}, 0)
+	states := map[string]logState{rel1: {offset: 7, inode: 3}}
+	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
+
+	if st := states[rel0]; st.offset != 6 {
+		t.Errorf("log 0 state = %+v, want the section that arrived applied", st)
+	}
 	if n := countContains(errs, "no answer"); n != 0 {
-		t.Errorf("no-answer notices = %d, want none for a stopped container: %v", n, errs)
+		t.Errorf("no-answer notices = %d, want none for a container that cannot answer: %v", n, errs)
 	}
 }
 
@@ -2013,7 +2090,7 @@ func TestPollFallback_CancelledQuiet(t *testing.T) {
 // A tail exec that fails in a running container is a gap in every log of the
 // cycle: the notice stays, once per log.
 func TestPollCycle_ExecFailureNoticeOnce(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
+	fakePauseIncus(t, statusListing("Running"), `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
 	rels := []string{"var/log/auth.log", "var/log/syslog"}
 
 	var errs []error

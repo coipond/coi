@@ -450,11 +450,12 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 		}
 		return
 	}
-	if errors.Is(err, container.ErrContainerNotRunning) {
-		// A stopped container is not a gap in a log: the host path this
-		// fallback replaces was silent about it too.
-		return
-	}
+	// A container that is stopped, frozen or gone writes no logs, so its
+	// missing answers are no gap in any log: the notice would use up the one
+	// notice per log before a real gap arrives. The host path this fallback
+	// replaces was silent about these states too. Answers that did arrive are
+	// still applied.
+	cannotAnswer := err != nil && lw.containerCannotAnswer(ctx)
 	results := parseLogTailSections(out, rels)
 	for i, rel := range rels {
 		r := results[i]
@@ -462,7 +463,9 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 		case !r.present:
 			// No complete answer (exec failed or timed out, malformed
 			// section): keep the state, say so once, retry next cycle.
-			lw.reportNoAnswer(states, rel)
+			if !cannotAnswer {
+				lw.reportNoAnswer(states, rel)
+			}
 		case r.unreadable:
 			lw.reportSkip(states, rel, "cannot be read")
 		case r.other:
@@ -473,6 +476,15 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 			lw.applyChunk(rel, states, r.chunk, true)
 		}
 	}
+}
+
+// containerCannotAnswer reports whether the container cannot answer a log
+// tail now: Incus does not list it, or it is not running (stopped, frozen,
+// or mid-transition). A failed lookup reports false, so a gap in a container
+// that could answer is still reported.
+func (lw *LogWatcher) containerCannotAnswer(ctx context.Context) bool {
+	status, listed, err := container.ListedStatusContext(ctx, lw.containerName)
+	return err == nil && (!listed || !container.StatusIsRunning(status))
 }
 
 // applyChunk records chunk as rel's new position and fires threat events for
@@ -714,8 +726,8 @@ done`
 // the per-log limit plus header slack, times the number of logs. Whatever
 // output arrived is returned even when the exec failed or timed out: a log
 // that hung must not drop the logs already read. The exec's own failure
-// comes back with it, so the caller can tell a stopped container from a
-// hung one.
+// comes back with it, so the caller can ask Incus whether the container
+// could answer at all.
 func (lw *LogWatcher) execFileChunks(ctx context.Context, rels []string, states map[string]logState) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, logReadTimeout)
 	defer cancel()
