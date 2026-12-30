@@ -1652,6 +1652,7 @@ func TestPollCycle_UnreadableLogOthersAnswered(t *testing.T) {
 	}
 }
 
+// countContains counts the errors whose text contains s.
 func countContains(errs []error, s string) (n int) {
 	for _, e := range errs {
 		if strings.Contains(e.Error(), s) {
