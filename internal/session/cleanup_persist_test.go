@@ -112,7 +112,7 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 		{"remembered profile", "work", false, true, "run 'coi shell --profile work' in this workspace to start it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name := fmt.Sprintf("coi-persisted-prof-%d", i)
+			name := fmt.Sprintf("coi-0000000%d-1", i)
 			logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
 			writeFakeIncusFiles(t, filepath.Dir(logPath), map[string]string{
 				filepath.Join("keys", "user.coi.persistent"):   "true",
@@ -139,6 +139,52 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 			}
 			if strings.Contains(logs, "coi shell --resume") {
 				t.Errorf("the kept message must not print a resume command:\n%s", logs)
+			}
+		})
+	}
+}
+
+// A container entered with `coi shell --container <name>` is not one of the
+// workspace's slots: a plain launch in the workspace allocates a slot of its
+// own and leaves it stopped, so the kept message names the container and drops
+// the workspace. A --container launch starts the container it names.
+func TestCleanup_PersistentKeptCommandNamesForeignContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		profile     string
+		fromDefault bool
+		want        string
+	}{
+		{"no profile", "", false, "run 'coi shell --container coi-custom' to start it again"},
+		{"chosen profile", "work", false, "run 'coi shell --container coi-custom --profile work' to start it again"},
+		{"[defaults] profile", "work", true, "run 'coi shell --container coi-custom' to start it again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := fakeLimitsIncusStatus(t, "coi-custom", "", "STOPPED")
+			writeFakeIncusFiles(t, filepath.Dir(logPath), map[string]string{
+				filepath.Join("keys", "user.coi.persistent"):   "true",
+				filepath.Join("home", ".codex", "config.toml"): "x",
+			})
+			var lines []string
+			err := Cleanup(CleanupOptions{
+				ContainerName:      "coi-custom",
+				SessionID:          "s1",
+				SaveSession:        true,
+				SessionsDir:        t.TempDir(),
+				Tool:               tool.NewCodex(),
+				ProfileName:        tc.profile,
+				ProfileFromDefault: tc.fromDefault,
+				Logger:             func(msg string) { lines = append(lines, msg) },
+			})
+			if err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, tc.want) {
+				t.Errorf("missing %q in:\n%s", tc.want, logs)
+			}
+			if strings.Contains(logs, "in this workspace") {
+				t.Errorf("a named container is not this workspace's slot; the workspace must not be named:\n%s", logs)
 			}
 		})
 	}
