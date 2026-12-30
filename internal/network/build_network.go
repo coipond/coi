@@ -18,7 +18,7 @@ import (
 //     blocks forced on and allow_local_network_access, allow_host_access,
 //     allowed_domains and dns_servers dropped — an allowlist authored for a
 //     session would starve a build of its package downloads.
-//   - open and learn: open, with the metadata block per block_metadata_endpoint.
+//   - open and learn: open, metadata block per block_metadata_endpoint.
 //
 // Every row drops [[network.hosts]] (its lines would be baked into the
 // image), and a non-empty allowed_ports gains 80 and 443 so package

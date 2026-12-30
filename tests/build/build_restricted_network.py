@@ -17,7 +17,7 @@ import pytest
 
 from support.helpers import write_trusted_coi_config
 
-IMAGE = "coi-test-restricted-build"
+BUILD_IMAGE = "coi-test-restricted-build"
 PROFILE = "restricted-build"
 
 
@@ -52,12 +52,12 @@ def test_restricted_build_reaches_public_not_metadata(coi_binary, tmp_path):
 
     # The CI's own config runs open; pin restricted in trusted scope.
     env = write_trusted_coi_config('[network]\nmode = "restricted"\n')
-    subprocess.run([coi_binary, "image", "delete", IMAGE], check=False, capture_output=True)
+    subprocess.run([coi_binary, "image", "delete", BUILD_IMAGE], check=False, capture_output=True)
 
     profile_dir = tmp_path / ".coi" / "profiles" / PROFILE
     profile_dir.mkdir(parents=True)
     (profile_dir / "config.toml").write_text(
-        f'[container]\nimage = "{IMAGE}"\n\n[container.build]\nscript = "build.sh"\n'
+        f'[container]\nimage = "{BUILD_IMAGE}"\n\n[container.build]\nscript = "build.sh"\n'
     )
     (profile_dir / "build.sh").write_text(
         """#!/bin/bash
@@ -97,4 +97,4 @@ echo "metadata blocked (curl exit $rc)"
         line for line in ruleset.splitlines() if "coi-build" in line
     )
 
-    subprocess.run([coi_binary, "image", "delete", IMAGE], check=False, capture_output=True)
+    subprocess.run([coi_binary, "image", "delete", BUILD_IMAGE], check=False, capture_output=True)

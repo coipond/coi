@@ -15,7 +15,7 @@ from pexpect import EOF, TIMEOUT
 
 from support.helpers import child_output, spawn_coi
 
-IMAGE = "coi-test-prompt-source"
+PROMPT_IMAGE = "coi-test-prompt-source"
 
 
 def _flat(text):
@@ -34,7 +34,9 @@ def test_prompt_names_the_config_file(coi_binary, workspace_dir, tmp_path):
     script = tmp_path / "build-steps.sh"
     script.write_text("#!/bin/bash\necho built\n")
     config = tmp_path / "coi.toml"
-    config.write_text(f'[container]\nimage = "{IMAGE}"\n\n[container.build]\nscript = "{script}"\n')
+    config.write_text(
+        f'[container]\nimage = "{PROMPT_IMAGE}"\n\n[container.build]\nscript = "{script}"\n'
+    )
 
     child = spawn_coi(
         coi_binary,
