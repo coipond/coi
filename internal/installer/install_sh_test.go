@@ -1291,10 +1291,10 @@ STUB
 }
 
 // A server version that cannot be read stops the installer: a stopped daemon
-// answers "Server version: unreachable" and exits 0, and a client that
-// cannot reach the socket exits non-zero with empty stdout. A sudo that
-// cannot run is caught by its own probe and gets its own message, not the
-// daemon hint.
+// answers "Server version: unreachable" and exits 0, a client that cannot
+// reach the socket exits non-zero with empty stdout, and a lone client line
+// holds no server version to compare. A sudo that cannot run is caught by
+// its own probe and gets its own message, not the daemon hint.
 func TestInstallSh_CheckIncus_StopsWhenDaemonNotResponding(t *testing.T) {
 	script := installShPath(t)
 	run := func(sudoStub string) (string, string, int) {
@@ -1318,6 +1318,7 @@ STUB
 		{"unreachable", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6.0.0\nServer version: unreachable\n'; exit 0`},
 		{"empty success", `exit 0`},
 		{"no socket, client errored", `[ "$1" = "true" ] && exit 0; exit 1`},
+		{"client line only", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6.23\n'; exit 0`},
 		{"non-numeric minor", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6\nServer version: 6.x\n'; exit 0`},
 	} {
 		out, stderr, code := run(tc.stub)
