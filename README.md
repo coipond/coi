@@ -124,7 +124,7 @@ Profiles support inheritance, ship AI-agent context files, and can carry their o
 - omp (Oh My Pi, opt-in at build time)
 - goose (opt-in at build time)
 
-An opt-in tool must be in `[container.build] agents` (e.g. `agents = ["claude", "codex"]`) before `coi build`; a persistent container keeps the image it was created from. If the configured tool is not installed, `coi shell` and `coi run --prompt` print how to add it instead of bash's `command not found`.
+An opt-in tool must be in `[container.build] agents` (e.g. `agents = ["claude", "codex"]`) before `coi build`; a persistent container keeps the image it was created from. If the configured tool is not installed, `coi shell` prints how to add it instead of bash's `command not found`. `coi run --prompt` prints the same hint for the tools it can run headlessly; for a tool it cannot run headlessly, it exits 2 before starting any container work.
 
 Pick one in config or a profile:
 
