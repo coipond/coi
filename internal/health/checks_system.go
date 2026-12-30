@@ -74,9 +74,9 @@ func CheckOS() HealthCheck {
 }
 
 // The WARNING for a user in the group file whose session predates the
-// membership. It names newgrp first: it works everywhere, while a new login
-// session does not activate the group in a hand-made Lima or Colima VM (the
-// SSH connection is reused).
+// membership. It names newgrp first: it also works in a hand-made Lima or
+// Colima VM, where a new login session does not activate the group (the SSH
+// connection is reused).
 const permissionsGroupNotReloadedMsgFmt = "User '%s' is in incus-admin group but session not reloaded — run newgrp incus-admin, or log out and back in"
 
 // CheckPermissions verifies user has correct group membership

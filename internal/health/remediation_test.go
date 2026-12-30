@@ -292,8 +292,8 @@ func TestRegistrySizeIsPinnedToDryRunSnapshot(t *testing.T) {
 }
 
 // The permissions remediation's post-fix note must name newgrp first: it
-// activates the group everywhere, while a new login session does not in a
-// hand-made Lima or Colima VM (the SSH connection is reused).
+// also works in a hand-made Lima or Colima VM, where a new login session
+// does not activate the group (the SSH connection is reused).
 func TestPermissionsRemediation_PostNoteNamesNewgrpFirst(t *testing.T) {
 	for _, r := range remediations() {
 		if r.Check != "permissions" {
