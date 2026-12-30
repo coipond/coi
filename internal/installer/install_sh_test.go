@@ -1291,9 +1291,10 @@ STUB
 }
 
 // A server version that cannot be read stops the installer: a stopped daemon
-// answers "Server version: unreachable" and exits 0, other clients print no
-// server line at all, and a sudo that cannot run prints nothing — but a sudo
-// that cannot run gets its own message, not the daemon hint.
+// answers "Server version: unreachable" and exits 0, and a client that
+// cannot reach the socket exits non-zero with empty stdout. A sudo that
+// cannot run is caught by its own probe and gets its own message, not the
+// daemon hint.
 func TestInstallSh_CheckIncus_StopsWhenDaemonNotResponding(t *testing.T) {
 	script := installShPath(t)
 	run := func(sudoStub string) (string, string, int) {
@@ -1314,10 +1315,10 @@ STUB
 	}
 
 	for _, tc := range []struct{ name, stub string }{
-		{"unreachable", `[ "$1" = "env" ] && shift 2; printf 'Client version: 6.0.0\nServer version: unreachable\n'; exit 0`},
+		{"unreachable", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6.0.0\nServer version: unreachable\n'; exit 0`},
 		{"empty success", `exit 0`},
-		{"no socket, client errored", `[ "$1" = "env" ] && shift 2; printf 'Client version: 6.23\n'; exit 1`},
-		{"non-numeric minor", `[ "$1" = "env" ] && shift 2; printf 'Client version: 6\nServer version: 6.x\n'; exit 0`},
+		{"no socket, client errored", `[ "$1" = "true" ] && exit 0; exit 1`},
+		{"non-numeric minor", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6\nServer version: 6.x\n'; exit 0`},
 	} {
 		out, stderr, code := run(tc.stub)
 		if code != 1 {
@@ -1385,6 +1386,7 @@ func TestInstallSh_CheckIncus_ReadsVersionInCLocale(t *testing.T) {
 		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
 		cat > "$tmpdir/sudo" <<'STUB'
 #!/bin/bash
+[ "$1" = "true" ] && exit 0
 if [ "$1" = "env" ] && [ "$2" = "LC_ALL=C" ]; then
     printf 'Client version: 6.23\nServer version: 6.23\n'
 else

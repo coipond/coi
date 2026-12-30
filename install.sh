@@ -339,19 +339,11 @@ check_incus() {
         echo ""
         prompt_continue "Continue installation anyway?"
     else
-        # Use sudo: a non-root user who isn't in incus-admin yet (or whose
-        # current session predates the membership) cannot reach the daemon
-        # socket, so a plain `incus version` returns non-zero and — under
-        # `set -e` — would abort the whole installer here. root always can.
-        # LC_ALL=C: some Incus packages ship translated clients ("Version du
-        # serveur : ..."); the parse below needs the English labels.
-        local incus_version_output incus_version_rc=0
-        incus_version_output="$(sudo env LC_ALL=C incus version 2>/dev/null)" || incus_version_rc=$?
-
-        # sudo's own failure (no sudoers entry, no tty for the password)
-        # leaves stdout empty; a client that ran prints at least its own
-        # version line even when the daemon does not answer.
-        if [ "$incus_version_rc" -ne 0 ] && [ -z "$incus_version_output" ]; then
+        # sudo's own failure (no sudoers entry, no tty for the password) is
+        # probed separately: a client that cannot reach the socket also exits
+        # non-zero with empty stdout (Fedora's 6.23 client does), so the
+        # version read alone cannot tell "no sudo" from "no daemon".
+        if ! sudo true; then
             echo ""
             echo -e "${RED}✗ Could not run 'incus version' as root${NC}"
             echo ""
@@ -359,6 +351,15 @@ check_incus() {
             echo "  Check that this user can run sudo, then re-run this installer."
             exit 1
         fi
+
+        # Use sudo: a non-root user who isn't in incus-admin yet (or whose
+        # current session predates the membership) cannot reach the daemon
+        # socket, so a plain `incus version` reads no version and the guard
+        # below would blame the daemon for a healthy one. root always can.
+        # LC_ALL=C: some Incus packages ship translated clients ("Version du
+        # serveur : ..."); the parse below needs the English labels.
+        local incus_version_output
+        incus_version_output="$(sudo env LC_ALL=C incus version 2>/dev/null)" || true
 
         # Check minimum version (>= 6.1)
         local server_version
