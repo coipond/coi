@@ -52,6 +52,7 @@
 # logs_dir = "~/.coi/logs"
 
 [incus]
+# Trusted-scope only: ignored (with a warning) in a workspace .coi/config.toml or project profile.
 # project = "default"
 # group = "incus-admin"
 # code_uid = 1000

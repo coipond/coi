@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "description": "Incus daemon configuration",
+  "description": "Incus daemon configuration. Honored only from trusted-scope config: ignored, with a warning, in a project config or a project profile.",
   "properties": {
     "project": {
       "type": "string",
