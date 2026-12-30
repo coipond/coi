@@ -2070,6 +2070,28 @@ func TestPollFallback_QuietStillAppliesArrivedAnswers(t *testing.T) {
 	}
 }
 
+// A hung incus daemon must not stall the poll: the status lookup after the
+// failed exec takes the tail's own limit, and the gap is still said.
+func TestPollFallback_HungDaemonStillReports(t *testing.T) {
+	old := logReadTimeout
+	t.Cleanup(func() { logReadTimeout = old })
+	logReadTimeout = 100 * time.Millisecond
+	fakePauseIncus(t,
+		`*"--columns=ns"*) exec sleep 30 ;;`,
+		`*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	start := time.Now()
+	lw.pollCycle(context.Background(), logCandidates, map[string]logState{}, 0)
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("took %v, want the hung lookup stopped near logReadTimeout", elapsed)
+	}
+	if n := countContains(errs, "no answer"); n != len(logCandidates) {
+		t.Errorf("no-answer notices = %d, want one per log: %v", n, errs)
+	}
+}
+
 // A session end cancels the exec mid-flight: the logs keep their state and
 // no gap is reported.
 func TestPollFallback_CancelledQuiet(t *testing.T) {

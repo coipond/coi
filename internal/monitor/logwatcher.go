@@ -480,9 +480,12 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 
 // containerCannotAnswer reports whether the container cannot answer a log
 // tail now: Incus does not list it, or it is not running (stopped, frozen,
-// or mid-transition). A failed lookup reports false, so a gap in a container
-// that could answer is still reported.
+// or mid-transition). The lookup takes the tail's own limit: a daemon that
+// hangs must not stall the poll loop, and a failed lookup reports false, so
+// the gap is still said.
 func (lw *LogWatcher) containerCannotAnswer(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, logReadTimeout)
+	defer cancel()
 	status, listed, err := container.ListedStatusContext(ctx, lw.containerName)
 	return err == nil && (!listed || !container.StatusIsRunning(status))
 }
