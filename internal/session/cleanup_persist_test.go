@@ -29,15 +29,7 @@ func cleanupStoppedSession(t *testing.T, key string) (calls, logs string, teardo
 		files[filepath.Join("keys", "user.coi.persistent")] = key
 	}
 	dir := filepath.Dir(logPath)
-	for rel, content := range files {
-		path := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeFakeIncusFiles(t, dir, files)
 	sessionsDir := t.TempDir()
 	fake := &fakeNetworkManager{}
 	var lines []string
@@ -62,6 +54,22 @@ func cleanupStoppedSession(t *testing.T, key string) (calls, logs string, teardo
 	return string(b), strings.Join(lines, "\n"), fake.teardownCalls, md
 }
 
+// writeFakeIncusFiles puts files (fake-dir-relative path to content) under
+// the fake incus log dir: keys/ answers `config get`, home/ is streamed as a
+// save's tar pull.
+func writeFakeIncusFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // `coi persist` on a running ephemeral session sets the key; the session's
 // own cleanup after a poweroff must keep the container and save the
 // metadata as persistent, so --resume inherits it.
@@ -82,12 +90,14 @@ func TestCleanup_KeepsContainerConvertedByPersist(t *testing.T) {
 }
 
 // The kept-stopped message repeats the profile the session ran under, except
-// one that came only from [defaults] or from the resumed session's metadata:
-// the next launch applies or re-derives those. A plain `coi shell` reuses the
-// container only when the next launch picks the same tool, so a profiled
-// session is told its resume command; without a profile the text stays as it
-// is.
-func TestCleanup_PersistentKeptResumeCommandCarriesProfile(t *testing.T) {
+// one that came only from [defaults]: the next launch applies that on its
+// own. A plain `coi shell` reuses the kept container whatever tool it picks,
+// so the profile is what makes the next launch start the session's tool. The
+// command is never a resume: with `persistent = false` in the config against
+// the kept mark a resume deletes the container (the fake models `coi persist`
+// against persistent = false), and the tool refuses a resume of a session
+// that never held a conversation. Without a profile the text stays as it is.
+func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 	for i, tc := range []struct {
 		name        string
 		profile     string
@@ -96,28 +106,18 @@ func TestCleanup_PersistentKeptResumeCommandCarriesProfile(t *testing.T) {
 		want        string
 	}{
 		{"no profile", "", false, false, "run 'coi shell' in this workspace to start it again"},
-		{"chosen profile", "work", false, false, "run 'coi shell --resume=s1 --profile work' to start it again"},
-		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --resume=s1 --profile 'my work'' to start it again"},
-		{"[defaults] profile", "work", true, false, "run 'coi shell --resume=s1' to start it again"},
-		{"remembered profile", "work", false, true, "run 'coi shell --resume=s1' to start it again"},
+		{"chosen profile", "work", false, false, "run 'coi shell --profile work' in this workspace to start it again"},
+		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --profile 'my work'' in this workspace to start it again"},
+		{"[defaults] profile", "work", true, false, "run 'coi shell' in this workspace to start it again"},
+		{"remembered profile", "work", false, true, "run 'coi shell --profile work' in this workspace to start it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := fmt.Sprintf("coi-persisted-prof-%d", i)
 			logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
-			dir := filepath.Dir(logPath)
-			files := map[string]string{
+			writeFakeIncusFiles(t, filepath.Dir(logPath), map[string]string{
 				filepath.Join("keys", "user.coi.persistent"):   "true",
 				filepath.Join("home", ".codex", "config.toml"): "x",
-			}
-			for rel, content := range files {
-				path := filepath.Join(dir, rel)
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
+			})
 			var lines []string
 			err := Cleanup(CleanupOptions{
 				ContainerName:      name,
@@ -133,8 +133,12 @@ func TestCleanup_PersistentKeptResumeCommandCarriesProfile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Cleanup: %v", err)
 			}
-			if logs := strings.Join(lines, "\n"); !strings.Contains(logs, tc.want) {
+			logs := strings.Join(lines, "\n")
+			if !strings.Contains(logs, tc.want) {
 				t.Errorf("missing %q in:\n%s", tc.want, logs)
+			}
+			if strings.Contains(logs, "coi shell --resume") {
+				t.Errorf("the kept message must not print a resume command:\n%s", logs)
 			}
 		})
 	}

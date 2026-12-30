@@ -49,6 +49,11 @@ type CleanupOptions struct {
 	KeepOnFailedSave bool
 }
 
+// profileFlag renders the --profile flag repeating profile, shell-quoted.
+func profileFlag(profile string) string {
+	return "--profile " + container.ShellQuoteArgs([]string{profile})
+}
+
 // ResumeCommand renders the command that resumes sessionID. A profile the
 // session ran under is repeated when the next launch would not re-derive it
 // on its own: the profile may select the tool, and with it the sessions
@@ -59,7 +64,7 @@ type CleanupOptions struct {
 func ResumeCommand(sessionID, profile string, fromDefault, fromResume bool) string {
 	cmd := "coi shell --resume=" + sessionID
 	if profile != "" && !fromDefault && !fromResume {
-		cmd += " --profile " + container.ShellQuoteArgs([]string{profile})
+		cmd += " " + profileFlag(profile)
 	}
 	return cmd
 }
@@ -712,9 +717,13 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 // conversation survived. A frozen container never reaches this helper: clean
 // without --pools does not delete a frozen one, so its kept-report stands.
 // An unreadable re-check keeps the kept-report rather than claiming a
-// removal it did not see. A plain `coi shell` reuses the kept container only
-// when the next launch picks the same tool, so a session that ran under a
-// profile is told its resume command instead.
+// removal it did not see. A plain `coi shell` reuses the kept container
+// whatever tool it picks, so a session that ran under a profile is told the
+// same command with `--profile` to start that tool. A resume command is not
+// used here: with `persistent = false` in the config against the kept mark
+// a resume deletes the container (the config wins and the leftover is
+// deleted), and the tool refuses a resume of a session that never held a
+// conversation.
 func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
 		if saveErr != nil {
@@ -722,9 +731,11 @@ func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 		}
 		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
 	}
-	if opts.ProfileName != "" {
-		resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
-		return fmt.Sprintf("Container kept (stopped) - run '%s' to start it again", resumeCommand)
+	// A [defaults] profile applies to the next launch on its own; a profile
+	// remembered from a resumed session is not: only a resume re-derives it,
+	// and a resume is not what this message prints.
+	if opts.ProfileName != "" && !opts.ProfileFromDefault {
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell %s' in this workspace to start it again", profileFlag(opts.ProfileName))
 	}
 	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
