@@ -205,7 +205,13 @@ func TestCheckIncusVersion(t *testing.T) {
 func TestFormatRecommendedVersionWarning(t *testing.T) {
 	msg := FormatRecommendedVersionWarning(&IncusVersion{Major: 7, Minor: 5, Raw: "7.5.1"})
 
-	for _, want := range []string{"7.5.1", "7.8", "security fixes", "still runs", "lts-7.0", "zabbly"} {
+	for _, want := range []string{
+		"7.5.1",
+		"older than the recommended 7.8, which includes security fixes",
+		"Coi still runs on it",
+		"Current Zabbly lts-7.0 packages carry backported security fixes.",
+		"zabbly",
+	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("warning should contain %q, got %q", want, msg)
 		}

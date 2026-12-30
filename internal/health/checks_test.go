@@ -489,13 +489,10 @@ func TestEvaluateIncusVersion_BelowRecommendedStaysOK(t *testing.T) {
 	if result.Status != StatusOK {
 		t.Fatalf("status = %s, want ok: %s", result.Status, result.Message)
 	}
-	if !strings.Contains(result.Message, "7.8+ is recommended") {
-		t.Errorf("message should recommend 7.8+, got %q", result.Message)
+	if !strings.Contains(result.Message, "7.8+ is recommended (security fixes)") {
+		t.Errorf("message should give the security-fixes reason, got %q", result.Message)
 	}
-	if !strings.Contains(result.Message, "security fixes") {
-		t.Errorf("message should name the security fixes, got %q", result.Message)
-	}
-	if !strings.Contains(result.Message, "lts-7.0 packages carry backported security fixes") {
+	if !strings.Contains(result.Message, "current Zabbly lts-7.0 packages carry backported security fixes") {
 		t.Errorf("message should note the Zabbly lts-7.0 backports, got %q", result.Message)
 	}
 

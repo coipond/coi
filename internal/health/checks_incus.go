@@ -92,7 +92,7 @@ func evaluateIncusVersion(versionOutput string) HealthCheck {
 		return HealthCheck{
 			Name:   "incus",
 			Status: StatusOK,
-			Message: fmt.Sprintf("Running (version %s) — works, but %d.%d+ is recommended; current Zabbly lts-7.0 packages carry backported security fixes (https://github.com/zabbly/incus)",
+			Message: fmt.Sprintf("Running (version %s) — works, but %d.%d+ is recommended (security fixes); current Zabbly lts-7.0 packages carry backported security fixes (https://github.com/zabbly/incus)",
 				versionStr, container.RecommendedIncusVersionMajor, container.RecommendedIncusVersionMinor),
 			Details: map[string]interface{}{
 				"version":     versionStr,

@@ -19,8 +19,10 @@ const (
 	// incus check, which stays OK-status (exit code unchanged; nothing
 	// refuses to run): Incus releases carry security fixes that stable
 	// distributions backport late or never, so running behind the
-	// recommended release means known-fixed issues stay live. install.sh
-	// repeats this version. Bump both alongside Incus security releases.
+	// recommended release means known-fixed issues stay live unless the
+	// host's packages carry backports, as current Zabbly lts-7.0 does.
+	// install.sh repeats this version. Bump both alongside Incus security
+	// releases.
 	RecommendedIncusVersionMajor = 7
 	// RecommendedIncusVersionMinor is the recommended Incus minor version.
 	RecommendedIncusVersionMinor = 8

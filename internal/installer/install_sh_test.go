@@ -1289,6 +1289,66 @@ STUB
 	}
 }
 
+// check_incus: the below-minimum note names the Ubuntu releases that ship
+// Incus 6.0.x. The branch ends in prompt_continue, which aborts in
+// non-interactive mode, so check_incus runs in a subshell and the texts are
+// pinned there.
+func TestInstallSh_CheckIncus_BelowMinimumTexts(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1 $2" = "incus version" ] && printf 'Client version: 6.0.5\nServer version: 6.0.5\n'
+exit 0
+STUB
+		chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		set +e
+		PKG_MANAGER=none
+		( check_incus )
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=1===") || stderr != "" {
+		t.Fatalf("check_incus should abort at the prompt (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus version 6.0.5 is below the minimum required 6.1") {
+		t.Errorf("expected the minimum-version note; out:\n%s", out)
+	}
+	if !strings.Contains(out, "Ubuntu 24.04 and 26.04 ship Incus 6.0.x, which lacks required idmapping support.") {
+		t.Errorf("expected the Ubuntu note naming 24.04 and 26.04; out:\n%s", out)
+	}
+}
+
+// check_incus: with Incus missing, the guidance recommends 7.8 or newer.
+// The branch ends in prompt_continue, which aborts in non-interactive mode,
+// so check_incus runs in a subshell; PATH holds no incus.
+func TestInstallSh_CheckIncus_NotInstalledTexts(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		set +e
+		PKG_MANAGER=none
+		orig_path="$PATH"
+		PATH="$tmpdir"
+		( check_incus )
+		rc=$?
+		PATH="$orig_path"
+		echo "===RC=$rc==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=1===") || stderr != "" {
+		t.Fatalf("check_incus should abort at the prompt (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Coi requires Incus (>= 6.1) to be installed; 7.8 or newer is recommended (security fixes).") {
+		t.Errorf("expected the guidance to recommend 7.8+; out:\n%s", out)
+	}
+}
+
 // check_group: with consent (COI_ASSUME_YES in non-interactive), a user not in
 // the group is added via usermod; declining prints the manual instruction.
 func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
