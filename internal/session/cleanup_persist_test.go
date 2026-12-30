@@ -90,13 +90,16 @@ func TestCleanup_KeepsContainerConvertedByPersist(t *testing.T) {
 }
 
 // The kept-stopped message repeats the profile the session ran under, except
-// one that came only from [defaults]: the next launch applies that on its
-// own. A plain `coi shell` reuses the kept container whatever tool it picks,
-// so the profile is what makes the next launch start the session's tool. The
-// command is never a resume: with `persistent = false` in the config against
-// the kept mark a resume deletes the container (the fake models `coi persist`
-// against persistent = false), and the tool refuses a resume of a session
-// that never held a conversation. Without a profile the text stays as it is.
+// one that came only from [defaults]: the next launch applies that on its own.
+// The launch that repeats it names the container, because a plain `coi shell`
+// restarts the lowest stopped container marked persistent in the workspace and
+// only while the config does not set [container] persistent: with
+// `persistent = false` (the fake models `coi persist` against it) it takes the
+// next free slot and leaves the kept one stopped, and with two kept containers
+// it restarts the lower slot, which may be another session's. The command is
+// never a resume: a resume deletes the container in the `persistent = false`
+// state, and the tool refuses a resume of a session that never held a
+// conversation. Without a profile the text stays as it is.
 func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 	for i, tc := range []struct {
 		name        string
@@ -106,13 +109,17 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 		want        string
 	}{
 		{"no profile", "", false, false, "run 'coi shell' in this workspace to start it again"},
-		{"chosen profile", "work", false, false, "run 'coi shell --profile work' in this workspace to start it again"},
-		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --profile 'my work'' in this workspace to start it again"},
+		{"chosen profile", "work", false, false, "run 'coi shell --container %s --profile work' to start it again"},
+		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --container %s --profile 'my work'' to start it again"},
 		{"[defaults] profile", "work", true, false, "run 'coi shell' in this workspace to start it again"},
-		{"remembered profile", "work", false, true, "run 'coi shell --profile work' in this workspace to start it again"},
+		{"remembered profile", "work", false, true, "run 'coi shell --container %s --profile work' to start it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := fmt.Sprintf("coi-0000000%d-1", i)
+			want := tc.want
+			if strings.Contains(want, "%s") {
+				want = fmt.Sprintf(want, name)
+			}
 			logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
 			writeFakeIncusFiles(t, filepath.Dir(logPath), map[string]string{
 				filepath.Join("keys", "user.coi.persistent"):   "true",
@@ -134,8 +141,8 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 				t.Fatalf("Cleanup: %v", err)
 			}
 			logs := strings.Join(lines, "\n")
-			if !strings.Contains(logs, tc.want) {
-				t.Errorf("missing %q in:\n%s", tc.want, logs)
+			if !strings.Contains(logs, want) {
+				t.Errorf("missing %q in:\n%s", want, logs)
 			}
 			if strings.Contains(logs, "coi shell --resume") {
 				t.Errorf("the kept message must not print a resume command:\n%s", logs)
@@ -144,10 +151,10 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 	}
 }
 
-// A container entered with `coi shell --container <name>` is not one of the
-// workspace's slots: a plain launch in the workspace allocates a slot of its
-// own and leaves it stopped, so the kept message names the container and drops
-// the workspace. A --container launch starts the container it names.
+// A container whose name is not of the slot form cannot be one of the
+// workspace's slots, so no plain launch in the workspace restarts it: the kept
+// message names the container and drops the workspace, with or without a
+// profile. A --container launch starts the container it names.
 func TestCleanup_PersistentKeptCommandNamesForeignContainer(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

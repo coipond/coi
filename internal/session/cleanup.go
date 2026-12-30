@@ -717,19 +717,19 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 // conversation survived. A frozen container never reaches this helper: clean
 // without --pools does not delete a frozen one, so its kept-report stands.
 // An unreadable re-check keeps the kept-report rather than claiming a
-// removal it did not see. A plain `coi shell` reuses the kept container
-// whatever tool it picks, so a session that ran under a profile is told the
-// same command with `--profile` to start that tool. A resume command is not
-// used here: with `persistent = false` in the config against the kept mark
-// a resume deletes the container (the config wins and the leftover is
-// deleted), and the tool refuses a resume of a session that never held a
-// conversation.
+// removal it did not see. A resume command is not used here: with
+// `persistent = false` in the config against the kept mark a resume deletes
+// the container (the config wins and the leftover is deleted), and the tool
+// refuses a resume of a session that never held a conversation.
 //
-// A container entered with `coi shell --container <name>` is not one of the
-// workspace's slots, so no plain launch in the workspace restarts it: that
-// launch allocates a slot of its own and leaves this one stopped. The command
-// then names the container, which a --container launch starts whatever the
-// config says about persistence, and the workspace stops mattering.
+// A launch that repeats the profile names the container, and so does any
+// launch of a container whose name is not of the slot form. A plain
+// `coi shell` restarts the lowest stopped container marked persistent in the
+// workspace, and only while the config does not set [container] persistent:
+// with `persistent = false` it allocates the next free slot and leaves the
+// kept one stopped, and with two kept containers it restarts the lower slot,
+// which may be another session's. A --container launch starts the container
+// it names whatever the config says, so the workspace stops mattering.
 func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
 		if saveErr != nil {
@@ -737,18 +737,16 @@ func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 		}
 		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
 	}
-	launch, place := "coi shell", " in this workspace"
-	if !IsContainerName(opts.ContainerName) {
-		launch += " --container " + opts.ContainerName
-		place = ""
-	}
 	// A [defaults] profile applies to the next launch on its own; a profile
 	// remembered from a resumed session is not: only a resume re-derives it,
 	// and a resume is not what this message prints.
 	if opts.ProfileName != "" && !opts.ProfileFromDefault {
-		launch += " " + profileFlag(opts.ProfileName)
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s %s' to start it again", opts.ContainerName, profileFlag(opts.ProfileName))
 	}
-	return fmt.Sprintf("Container kept (stopped) - run '%s'%s to start it again", launch, place)
+	if !IsContainerName(opts.ContainerName) {
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s' to start it again", opts.ContainerName)
+	}
+	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
 
 // sessionDebug returns a debug sink that writes to the session log, if any
