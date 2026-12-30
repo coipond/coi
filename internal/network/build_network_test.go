@@ -128,6 +128,13 @@ func TestBuildPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("none has no port cap", func(t *testing.T) {
+		cfg := &config.NetworkConfig{Mode: config.NetworkModeNone, AllowedPorts: []int{22}}
+		if got := BuildPolicy(cfg); len(got.AllowedPorts) != 0 {
+			t.Errorf("`none` ignores allowed_ports in a session, so its build has no cap: %v", got.AllowedPorts)
+		}
+	})
+
 	t.Run("the input config is never modified", func(t *testing.T) {
 		cfg := &config.NetworkConfig{
 			Mode:           config.NetworkModeAllowlist,
@@ -356,4 +363,109 @@ func TestBuildNetwork_ApplyWritesNoAuditRecord(t *testing.T) {
 		t.Errorf("the build must write no policy audit record, got %d", len(recs))
 	}
 	b.Teardown()
+}
+
+// fakeRuleListSudo is a sudo/nft fake whose `ip coi forward` listing holds one
+// rule of the container's policy (comment "coi-<ip>", handle 77) and one of its
+// boot block (comment "coi-boot-<name>", handle 88), and that records the nft
+// batches it is given. Teardown removes rules by handle, so the batch is what
+// shows which of the two it actually deleted.
+func fakeRuleListSudo(t *testing.T, container string) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls.log")
+	script := "#!/bin/sh\necho \"$*\" >> \"" + logPath + "\"\nshift 2\ncase \"$*\" in\n" +
+		`"-a list chain ip coi forward"*) echo 'chain ip coi forward {'; echo '	ip saddr 10.0.0.2 counter packets 0 bytes 0 accept comment "coi-10.0.0.2" # handle 77'; echo '	oifname "vethX" ip saddr 10.0.0.2 counter packets 0 bytes 0 drop comment "coi-boot-` + container + `" # handle 88'; echo '}' ;;` + "\n" +
+		`"-a list chain ip6 coi forward"*) echo 'chain ip6 coi forward {'; echo '}' ;;` + "\n" +
+		`"list table netdev coi"*) echo 'table ip6 coi {'; echo '}' ;;` + "\n" +
+		`"list table bridge coi"*) echo 'table bridge coi {'; echo '}' ;;` + "\n" +
+		`"-f -") s=$(cat); echo "$s" >> "` + logPath + `" ;;` + "\n" +
+		"esac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prev := SudoEnabled()
+	SetSudoAllowed(true)
+	t.Cleanup(func() { SetSudoAllowed(prev) })
+	return logPath
+}
+
+// teardownDeletes reports the rule deletions Teardown asked nft for, as one
+// string of the batch lines written after the marker.
+func teardownDeletes(t *testing.T, logPath string, marker int) string {
+	t.Helper()
+	var lines []string
+	for _, l := range sudoCalls(t, logPath)[marker:] {
+		if strings.HasPrefix(l, "delete ") {
+			lines = append(lines, l)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Teardown must remove the forward rules keyed on the container's IP, not only
+// the boot block: a leaked coi-<IP> rule outlives the build and then names
+// whatever address the next container gets.
+func TestBuildNetwork_RestrictedTeardownRemovesIPRules(t *testing.T) {
+	if _, err := os.Stat("/sys/class/net/lo"); err != nil {
+		t.Skip("no /sys/class/net/lo")
+	}
+	const c = "bn-td-rules"
+	sudoLog := fakeRuleListSudo(t, c)
+	containerNICIncus(t, c, `{"type":"nic","network":"incusbr0"}`,
+		`*"network show incusbr0"*) echo "ipv4.address: 10.0.0.1/24" ;;`)
+	seedNftContainer(t, c)
+
+	b := NewBuildNetwork(&config.NetworkConfig{Mode: config.NetworkModeRestricted}, c, logger.NewDiscard())
+	if err := b.Check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.BlockBoot(); err != nil {
+		t.Fatalf("BlockBoot: %v", err)
+	}
+	if err := b.Apply(context.Background()); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	marker := len(sudoCalls(t, sudoLog))
+	b.Teardown()
+
+	got := teardownDeletes(t, sudoLog, marker)
+	if !strings.Contains(got, "handle 77") {
+		t.Errorf("the rule commented coi-10.0.0.2 must be deleted, batch:\n%s", got)
+	}
+	if !strings.Contains(got, "handle 88") {
+		t.Errorf("the boot block must be deleted too, batch:\n%s", got)
+	}
+}
+
+// The same for open mode: its teardown goes through the Manager, and skipping
+// it leaves the open-mode accept rule behind.
+func TestBuildNetwork_OpenTeardownRemovesIPRules(t *testing.T) {
+	if _, err := os.Stat("/sys/class/net/lo"); err != nil {
+		t.Skip("no /sys/class/net/lo")
+	}
+	const c = "bn-td-open"
+	sudoLog := fakeRuleListSudo(t, c)
+	containerNICIncus(t, c, `{"type":"nic","network":"incusbr0"}`,
+		`*"network show incusbr0"*) echo "ipv4.address: 10.0.0.1/24" ;;`)
+	seedNftContainer(t, c)
+
+	b := NewBuildNetwork(&config.NetworkConfig{Mode: config.NetworkModeOpen}, c, logger.NewDiscard())
+	if err := b.Check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.BlockBoot(); err != nil {
+		t.Fatalf("BlockBoot: %v", err)
+	}
+	if err := b.Apply(context.Background()); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	marker := len(sudoCalls(t, sudoLog))
+	b.Teardown()
+
+	got := teardownDeletes(t, sudoLog, marker)
+	if !strings.Contains(got, "handle 77") {
+		t.Errorf("the open-mode rule commented coi-10.0.0.2 must be deleted, batch:\n%s", got)
+	}
 }

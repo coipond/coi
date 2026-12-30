@@ -59,4 +59,8 @@ def test_prompt_names_the_config_file(coi_binary, workspace_dir, tmp_path):
         f"the prompt did not name {config}. Output:\n{output}"
     )
     assert child.exitstatus != 0, f"declining the build should fail. Output:\n{output}"
-    assert "not found" in flat.lower(), f"expected the not-found error. Output:\n{output}"
+    # Text only the decline error carries: the prompt itself also says
+    # "not found", so that would match even with no error at all.
+    assert "run 'coi build" in flat, (
+        f"expected the error that names the build command. Output:\n{output}"
+    )

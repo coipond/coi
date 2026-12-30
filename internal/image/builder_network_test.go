@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/logger"
@@ -21,6 +23,7 @@ type fakeBuildNetwork struct {
 	checkErr error
 	bootErr  error
 	applyErr error
+	applyFn  func() // runs inside Apply, e.g. to raise SIGTERM at that step
 	calls    []string
 }
 
@@ -42,6 +45,9 @@ func (f *fakeBuildNetwork) Check() error             { f.record("check"); return
 func (f *fakeBuildNetwork) BlockBoot() error         { f.record("boot"); return f.bootErr }
 func (f *fakeBuildNetwork) Apply(context.Context) error {
 	f.record("apply")
+	if f.applyFn != nil {
+		f.applyFn()
+	}
 	return f.applyErr
 }
 func (f *fakeBuildNetwork) Teardown() { f.record("teardown") }
@@ -216,5 +222,169 @@ func TestNewBuilder_PassesNetworkConfig(t *testing.T) {
 	NewBuilder(BuildOptions{Network: cfg, Logger: func(string) {}})
 	if got != cfg {
 		t.Errorf("BuildOptions.Network = %v, want the caller's config", got)
+	}
+}
+
+// A boot block that cannot be installed fails the build before the policy is
+// applied: the container is deleted and its partial rules torn down.
+func TestBuild_BlockBootError_FailsBuild(t *testing.T) {
+	fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted, bootErr: errors.New("boot block failed")}
+	logPath := useFakeNetwork(t, fake, `*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;`)
+
+	b := NewBuilder(customBuildOptions(t, logPath))
+	res := b.Build()
+	if res.Error == nil || !strings.Contains(res.Error.Error(), "boot block failed") {
+		t.Fatalf("err = %v, want the boot-block error", res.Error)
+	}
+	log := readLog(t, logPath)
+	if strings.Contains(log, "net apply") {
+		t.Errorf("a failed boot block must stop the build before the policy:\n%s", log)
+	}
+	if !strings.Contains(log, "delete "+BuildContainer) {
+		t.Errorf("the container must be deleted:\n%s", log)
+	}
+	if !strings.Contains(log, "net teardown") {
+		t.Errorf("the partial rules must be torn down:\n%s", log)
+	}
+}
+
+// The eth0 anti-spoofing keys are set before the start, and a restricted build
+// cannot enforce its rules without them: it fails closed. Open mode only warns.
+func TestLaunchBuildContainer_NICKeysFailure(t *testing.T) {
+	failing := `*"config device"*) echo "no such device" >&2; exit 1 ;;`
+
+	t.Run("restricted fails", func(t *testing.T) {
+		fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+		useFakeNetwork(t, fake, failing)
+		b := NewBuilder(BuildOptions{BaseImage: "coi-base", Logger: func(string) {}})
+		err := b.launchBuildContainer()
+		if err == nil || !strings.Contains(err.Error(), "NIC anti-spoofing") {
+			t.Fatalf("err = %v, want the NIC anti-spoofing failure", err)
+		}
+	})
+
+	t.Run("open warns", func(t *testing.T) {
+		fake := &fakeBuildNetwork{mode: config.NetworkModeOpen}
+		useFakeNetwork(t, fake, failing)
+		var logged []string
+		b := NewBuilder(BuildOptions{BaseImage: "coi-base", Logger: func(m string) { logged = append(logged, m) }})
+		if err := b.launchBuildContainer(); err != nil {
+			t.Fatalf("open mode must not fail on the keys: %v", err)
+		}
+		if !strings.Contains(strings.Join(logged, "\n"), "NIC security hardening not applied") {
+			t.Errorf("open mode must warn; logged %q", logged)
+		}
+	})
+}
+
+// Ctrl-C while the netplan step waits: the build ends as interrupted before the
+// policy is applied, so no rule is installed for a container that is leaving.
+func TestBuild_InterruptBeforePolicy(t *testing.T) {
+	fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+	logPath := useFakeNetwork(t, fake, `*"ip -4 addr show"*) kill -TERM $PPID; sleep 0.3 ;;`)
+
+	b := NewBuilder(customBuildOptions(t, logPath))
+	res := b.Build()
+	if !errors.Is(res.Error, ErrInterrupted) {
+		t.Fatalf("err = %v, want ErrInterrupted", res.Error)
+	}
+	log := readLog(t, logPath)
+	if strings.Contains(log, "net apply") {
+		t.Errorf("the policy must not be applied after an interrupt:\n%s", log)
+	}
+	if !strings.Contains(log, "net teardown") {
+		t.Errorf("the interrupted build must tear the rules down:\n%s", log)
+	}
+}
+
+// Ctrl-C during the publish: even when the publish finishes, the build reports
+// the interrupt and the alias is not moved to the new image.
+func TestBuild_InterruptDuringPublish(t *testing.T) {
+	aliasFile := filepath.Join(t.TempDir(), "alias")
+	fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+	logPath := useFakeNetwork(t, fake,
+		`*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
+*"bash -c /tmp/build.sh"*) exit 0 ;;
+*"publish `+BuildContainer+`"*) echo "$*" | sed -n 's/.*--alias \([^ ]*\).*/\1/p' > `+aliasFile+`; kill -TERM $PPID; sleep 0.3 ;;
+*"image list"*) echo "[{\"fingerprint\":\"f00d\",\"aliases\":[{\"name\":\"$(cat `+aliasFile+`)\"}]}]" ;;`)
+
+	b := NewBuilder(customBuildOptions(t, logPath))
+	res := b.Build()
+	if !errors.Is(res.Error, ErrInterrupted) {
+		t.Fatalf("err = %v, want ErrInterrupted", res.Error)
+	}
+	if res.Fingerprint == "" {
+		t.Error("the published image is known: the result should carry its fingerprint")
+	}
+	log := readLog(t, logPath)
+	if !strings.Contains(log, "publish "+BuildContainer) {
+		t.Fatalf("the publish must have run:\n%s", log)
+	}
+	if strings.Contains(log, "image alias create") {
+		t.Errorf("an interrupted build must not move the alias:\n%s", log)
+	}
+}
+
+// Every step of a build can die from Ctrl-C, and each one has to report
+// ErrInterrupted: `coi build --all` only ends the run when it sees that error,
+// otherwise it builds straight on through the images the user asked to stop.
+// The signal is raised at the step itself, so the step's own failure (the
+// killed incus call) is what the builder must translate.
+func TestBuild_InterruptAtEachStep(t *testing.T) {
+	tests := []struct {
+		name  string
+		cases string
+		at    func(*fakeBuildNetwork)
+	}{
+		{
+			name:  "launching the container",
+			cases: `*"start ` + BuildContainer + `"*) kill -TERM $PPID; sleep 0.3; exit 1 ;;`,
+		},
+		{
+			name:  "applying the policy",
+			cases: `*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;`,
+			at: func(f *fakeBuildNetwork) {
+				f.applyFn = func() {
+					_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+					time.Sleep(300 * time.Millisecond) // let the watcher cancel the context
+				}
+				f.applyErr = errors.New("nft rules failed")
+			},
+		},
+		{
+			name: "waiting for the network",
+			cases: `*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
+*"exec 3<>/dev/tcp"*) kill -TERM $PPID; sleep 0.3; exit 1 ;;
+*"ping -c 1"*) exit 1 ;;`,
+		},
+		{
+			name: "publishing the image",
+			cases: `*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
+*"bash -c /tmp/build.sh"*) exit 0 ;;
+*"publish ` + BuildContainer + `"*) kill -TERM $PPID; sleep 0.3; echo "publish failed" >&2; exit 1 ;;`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+			if tc.at != nil {
+				tc.at(fake)
+			}
+			logPath := useFakeNetwork(t, fake, tc.cases)
+
+			b := NewBuilder(customBuildOptions(t, logPath))
+			res := b.Build()
+			if !errors.Is(res.Error, ErrInterrupted) {
+				t.Errorf("err = %v, want ErrInterrupted", res.Error)
+			}
+			log := readLog(t, logPath)
+			if !strings.Contains(log, "delete "+BuildContainer) {
+				t.Errorf("the interrupted build must delete the container:\n%s", log)
+			}
+			if !strings.Contains(log, "net teardown") {
+				t.Errorf("the interrupted build must tear the rules down:\n%s", log)
+			}
+		})
 	}
 }

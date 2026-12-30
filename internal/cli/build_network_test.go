@@ -159,3 +159,66 @@ func TestBuildPromptNamesConfigFile(t *testing.T) {
 		t.Errorf("prompt = %q, want it to name the profile's config file", got)
 	}
 }
+
+// captureBuildAllInterrupt drives `coi build --all` with a stub buildImage
+// that reports ErrInterrupted on the nth build, and returns the aliases of
+// every build it was asked to run.
+func captureBuildAllInterrupt(t *testing.T, profiles map[string]string, userConfig string, failAt int) []string {
+	t.Helper()
+	fakeIncusLog(t)
+	var attempted []string
+	orig := buildImage
+	buildImage = func(o image.BuildOptions) *image.BuildResult {
+		attempted = append(attempted, o.AliasName)
+		if len(attempted) == failAt {
+			return &image.BuildResult{Error: image.ErrInterrupted}
+		}
+		return &image.BuildResult{Skipped: true}
+	}
+	t.Cleanup(func() { buildImage = orig })
+	_ = executeWithProfiles(t, profiles, userConfig, "build", "--all")
+	return attempted
+}
+
+// Ctrl-C ends the whole `--all` run, not just the image it struck: the break
+// after a coi-default error and the one after a custom-image error are two
+// different paths.
+func TestBuildAllStopsOnInterrupt(t *testing.T) {
+	profiles := map[string]string{
+		"a": "[container]\nimage = \"img-a\"\n[container.build]\ncommands = [\"echo a\"]\n",
+		"b": "[container]\nimage = \"img-b\"\n[container.build]\ncommands = [\"echo b\"]\n",
+	}
+	user := "[container.build]\ncommands = [\"echo top\"]\n"
+
+	got := captureBuildAllInterrupt(t, profiles, user, 1)
+	if len(got) != 1 || got[0] != image.CoiAlias {
+		t.Errorf("interrupted at coi-default: attempted %v, want [%s]", got, image.CoiAlias)
+	}
+
+	got = captureBuildAllInterrupt(t, profiles, user, 2)
+	if len(got) != 2 || got[0] != image.CoiAlias || !strings.HasPrefix(got[1], "img-") {
+		t.Errorf("interrupted at the first custom image: attempted %v, want [coi-default img-*]", got)
+	}
+}
+
+// The default row of a top-level custom image has no authoring profile, so its
+// build container runs under the config's own [network], not a default
+// profile's.
+func TestPlanBuildAllTopLevelCustomImageUsesConfigNetwork(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nimage = \"topcustom\"\n[container.build]\ncommands = [\"echo top\"]\n[network]\nmode = \"open\"\n",
+		map[string]string{"default": "[network]\nmode = \"restricted\"\n"})
+	targets, _ := planBuildAll(cfg, "default")
+	var found *config.NetworkConfig
+	for i := range targets {
+		if targets[i].image == "topcustom" {
+			found = &targets[i].network
+		}
+	}
+	if found == nil {
+		t.Fatalf("no target for the top-level custom image: %+v", targets)
+	}
+	if found.Mode != config.NetworkModeOpen {
+		t.Errorf("mode = %q, want the config's open", found.Mode)
+	}
+}

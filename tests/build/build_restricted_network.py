@@ -3,10 +3,12 @@ Test for coi build - the build container runs under the [network] policy.
 
 Tests that:
 1. A build under `[network] mode = "restricted"` reaches public HTTPS but not
-   the cloud metadata endpoint 169.254.169.254
-2. The host's nft ruleset holds no `coi-build` rules once the build ends
+   a private network or the cloud metadata endpoint, each refused at once
+2. The host's nft ruleset holds neither the `coi-build` chain nor the
+   `coi-<IP>` forward rules of the build once it ends
 """
 
+import re
 import subprocess
 
 import pytest
@@ -30,15 +32,16 @@ def _host_ruleset():
     return result.stdout if result.returncode == 0 else None
 
 
-def test_restricted_build_reaches_public_not_metadata(coi_binary, tmp_path):
+def test_restricted_build_blocks_private_and_metadata(coi_binary, tmp_path):
     """
     Flow:
     1. Skip unless nft is readable without a password and coi-default exists
-    2. Trusted config sets [network] mode = "restricted"; a profile builds a
-       custom image whose script fetches a public URL and the metadata address
-    3. `coi build --profile` succeeds: the public URL answered, the metadata
-       address did not
-    4. The host ruleset holds no coi-build rules left over from the build
+    2. Trusted config pins [network] mode = "restricted"; a profile builds a
+       custom image whose script fetches a public URL, prints its own address,
+       and tries a private and a metadata address
+    3. `coi build --profile` succeeds: the public URL answered and each blocked
+       address was refused at once (curl exit 7)
+    4. The host ruleset holds no rule of that build container left behind
     """
     if _host_ruleset() is None:
         pytest.skip("nft is not readable without a password")
@@ -58,19 +61,29 @@ def test_restricted_build_reaches_public_not_metadata(coi_binary, tmp_path):
     (profile_dir / "build.sh").write_text(
         """#!/bin/bash
 set -u
+if ! command -v curl >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null && apt-get install -y -qq curl >/dev/null
+fi
 if curl -fsS -o /dev/null --max-time 30 https://example.com; then
     echo "public https ok"
 else
     echo "public https failed"
     exit 1
 fi
-curl -s -o /dev/null --connect-timeout 5 http://169.254.169.254/latest/meta-data/
-rc=$?
-if [ "$rc" -eq 0 ]; then
-    echo "metadata endpoint reachable"
-    exit 1
-fi
-echo "metadata blocked (curl exit $rc)"
+echo "build ip $(ip -4 addr show eth0 | awk '/inet /{print $2; exit}')"
+for target in http://10.0.0.1/ http://192.168.1.1/ http://169.254.169.254/latest/meta-data/; do
+    curl -s -o /dev/null --connect-timeout 5 "$target"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "reachable: $target"
+        exit 1
+    fi
+    if [ "$rc" -ne 7 ]; then
+        echo "unexpected exit $rc for $target"
+        exit 1
+    fi
+    echo "blocked ($rc): $target"
+done
 """
     )
 
@@ -85,12 +98,23 @@ echo "metadata blocked (curl exit $rc)"
     output = result.stdout + result.stderr
     assert result.returncode == 0, f"restricted build failed: {output}"
     assert "public https ok" in output, f"the build could not reach the public internet: {output}"
-    assert "metadata blocked" in output, f"the metadata block did not hold: {output}"
+    for target in ("10.0.0.1", "192.168.1.1", "169.254.169.254"):
+        assert f"blocked (7): http://{target}" in output, (
+            f"{target} was not refused at once: {output}"
+        )
 
     ruleset = _host_ruleset()
     assert ruleset is not None, "nft became unreadable mid-test"
-    assert "coi-build" not in ruleset, "the build left its firewall rules behind:\n" + "\n".join(
+    assert "coi-build" not in ruleset, "the build left its chain behind:\n" + "\n".join(
         line for line in ruleset.splitlines() if "coi-build" in line
+    )
+    # The forward rules are keyed on the container's address: a leak would name
+    # whatever address the next container gets.
+    lease = re.search(r"build ip (\d+\.\d+\.\d+\.\d+)/", output)
+    assert lease is not None, f"the build did not report its address: {output}"
+    ip = lease.group(1)
+    assert f"coi-{ip}" not in ruleset, f"the build left rules for {ip} behind:\n" + "\n".join(
+        line for line in ruleset.splitlines() if f"coi-{ip}" in line
     )
 
     subprocess.run([coi_binary, "image", "delete", BUILD_IMAGE], check=False, capture_output=True)
