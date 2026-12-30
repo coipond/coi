@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -814,18 +813,7 @@ func TestAddInotifyWatchesResolvesInsideContainerRoot(t *testing.T) {
 	})
 
 	t.Run("log on its own mount", func(t *testing.T) {
-		var rootSt, shmSt unix.Stat_t
-		if err := unix.Stat("/", &rootSt); err != nil {
-			t.Fatal(err)
-		}
-		if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
-			t.Skip("/dev/shm is not its own mount")
-		}
-		dir := filepath.Join("/dev/shm", fmt.Sprintf("coi-watchtest-%d", os.Getpid()))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(dir) })
+		dir := ownMountDir(t, "coi-watchtest")
 		target := filepath.Join(dir, "auth.log")
 		if err := os.WriteFile(target, nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -1024,21 +1012,14 @@ exit 1
 // host: the poll raises the threat and never calls incus file pull, which
 // would copy the whole log on every poll.
 func TestPollFile_OwnMountNoPull(t *testing.T) {
-	var rootSt, shmSt unix.Stat_t
-	if err := unix.Stat("/", &rootSt); err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
-		t.Skip("/dev/shm is not its own mount")
-	}
-	dir := filepath.Join("/dev/shm", fmt.Sprintf("coi-polltest-%d", os.Getpid()))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := ownMountDir(t, "coi-polltest")
 	calls := fakeRecordingIncus(t)
 
-	rel := fmt.Sprintf("dev/shm/coi-polltest-%d/auth.log", os.Getpid())
+	rel, err := filepath.Rel("/", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel = rel + "/auth.log"
 	const line = "Jun  5 12:00:00 coi sshd[1]: Failed password for a from 1.1.1.1 port 22 ssh2\n"
 	if err := os.WriteFile(filepath.Join(dir, "auth.log"), []byte(line), 0o644); err != nil {
 		t.Fatal(err)

@@ -185,6 +185,26 @@ func TestOpenInContainer_ClosesFds(t *testing.T) {
 	}
 }
 
+// ownMountDir returns a fresh directory on a mount of its own (a tmpfs), for
+// checks that a lookup or a watch crosses mounts. The test skips when no such
+// mount is available; the directory is removed on cleanup.
+func ownMountDir(t *testing.T, prefix string) string {
+	t.Helper()
+	var rootSt, shmSt unix.Stat_t
+	if err := unix.Stat("/", &rootSt); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
+		t.Skip("/dev/shm is not its own mount")
+	}
+	dir := filepath.Join("/dev/shm", fmt.Sprintf("%s-%d", prefix, os.Getpid()))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 // TestOpenLogInContainer checks the log lookup: a target on its own mount is
 // opened (a bind-mounted /var/log), procfs and sysfs targets are refused,
 // and the lookup still stays inside the container root and refuses magic
@@ -200,20 +220,8 @@ func TestOpenLogInContainer(t *testing.T) {
 		}
 	}
 
-	// A target on its own mount opens. /dev/shm is tmpfs on most systems;
-	// skip when it shares the root's mount.
-	var rootSt, shmSt unix.Stat_t
-	if err := unix.Stat("/", &rootSt); err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
-		t.Skip("/dev/shm is not its own mount")
-	}
-	dir := filepath.Join("/dev/shm", fmt.Sprintf("coi-opentest-%d", os.Getpid()))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	// A target on its own mount opens.
+	dir := ownMountDir(t, "coi-opentest")
 	target := filepath.Join(dir, "auth.log")
 	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
