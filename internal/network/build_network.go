@@ -42,9 +42,7 @@ func BuildPolicy(cfg *config.NetworkConfig) *config.NetworkConfig {
 	switch cfg.Mode {
 	case config.NetworkModeOpen, config.NetworkModeLearn:
 		p.Mode = config.NetworkModeOpen
-	case config.NetworkModeRestricted, "":
-		p.Mode = config.NetworkModeRestricted
-	default:
+	case config.NetworkModeAllowlist, config.NetworkModeNone:
 		p.Mode = config.NetworkModeRestricted
 		on, off := true, false
 		p.BlockPrivateNetworks = &on
@@ -53,6 +51,9 @@ func BuildPolicy(cfg *config.NetworkConfig) *config.NetworkConfig {
 		p.AllowHostAccess = &off
 		p.AllowedDomains = nil
 		p.DNSServers = nil
+	default:
+		// restricted and unset; the schema rejects any other mode.
+		p.Mode = config.NetworkModeRestricted
 	}
 	p.AllowedPorts = buildAllowedPorts(cfg.AllowedPorts)
 	return &p

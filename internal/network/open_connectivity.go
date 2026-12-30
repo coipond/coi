@@ -67,7 +67,7 @@ func (m *Manager) applyOpenConnectivity(containerName string) (nftUsable, pathOp
 			if blockMetadata {
 				return false, false, metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
 			}
-			m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
+			m.logger.Errorf("Warning: %s has no IP address yet, so its open-mode nft rules were not applied: %v", containerName, err)
 			return nftUsable, false, nil
 		}
 		m.containerIP = containerIP
