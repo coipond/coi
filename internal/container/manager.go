@@ -1421,13 +1421,13 @@ func Available() bool {
 	return runIncus(cmd) == nil
 }
 
-// The group-activation hints name newgrp first: it works everywhere, while a
-// new login session does not activate the group in a hand-made Lima or Colima
-// VM (the SSH connection is reused).
+// The group-activation hints name newgrp first: it also works in a
+// hand-made Lima or Colima VM, where a new login session does not activate
+// the group (the SSH connection is reused).
 const (
 	incusGroupNotActiveMsg = "you have been added to the incus-admin group but your current session does not have it active yet\n" +
 		"Run newgrp incus-admin, or log out and back in"
-	incusGroupNotMemberMsg = "incus is not available — please add your user to the incus-admin group and re-login:\n" +
+	incusGroupNotMemberMsg = "incus is not available — please add your user to the incus-admin group:\n" +
 		"  sudo usermod -aG incus-admin $USER\n" +
 		"Then run newgrp incus-admin, or log out and back in"
 )

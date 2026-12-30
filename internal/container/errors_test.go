@@ -127,15 +127,19 @@ func TestIncusNotAvailableError_NotInstalled(t *testing.T) {
 	}
 }
 
-// The group hints must name newgrp first: it activates the group everywhere,
-// while a new login session does not in a hand-made Lima or Colima VM (the
-// SSH connection is reused).
+// The group hints must name newgrp first: it also works in a hand-made Lima
+// or Colima VM, where a new login session does not activate the group (the
+// SSH connection is reused). The not-a-member intro must not send the user
+// to a re-login before that hint.
 func TestIncusNotAvailableError_GroupHintsNameNewgrpFirst(t *testing.T) {
 	if !strings.Contains(incusGroupNotActiveMsg, "Run newgrp incus-admin, or log out and back in") {
 		t.Errorf("inactive-group hint must name newgrp first: %q", incusGroupNotActiveMsg)
 	}
 	if !strings.Contains(incusGroupNotMemberMsg, "Then run newgrp incus-admin, or log out and back in") {
 		t.Errorf("not-a-member hint must name newgrp first: %q", incusGroupNotMemberMsg)
+	}
+	if strings.Contains(incusGroupNotMemberMsg, "re-login") {
+		t.Errorf("not-a-member intro must not name a re-login before the hint: %q", incusGroupNotMemberMsg)
 	}
 }
 
