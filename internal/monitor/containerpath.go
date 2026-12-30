@@ -1,0 +1,53 @@
+package monitor
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+
+	"golang.org/x/sys/unix"
+)
+
+// openat2 is the openat2(2) syscall. Same-package tests replace it.
+var openat2 = unix.Openat2
+
+// openatRetries bounds the EINTR and EAGAIN retries of openInContainer.
+const openatRetries = 4
+
+// openInContainer opens the container-root-relative path rel inside the root
+// of the process pid and returns an O_PATH fd for the result; the caller
+// closes it. The lookup never leaves that root: absolute symlinks and ".."
+// resolve inside it, magic links and mount crossings are refused. An O_PATH
+// open raises no FAN_OPEN or FAN_OPEN_PERM event, so coi never waits on
+// itself when the target is a marked file. openat2 needs Linux 5.6; a kernel
+// without it gets ENOSYS, never a lookup by path instead.
+func openInContainer(pid int, rel string) (int, error) {
+	rootFd, err := unix.Open(fmt.Sprintf(procRootPattern, pid),
+		unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(rootFd)
+
+	how := &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV,
+	}
+	for attempt := 0; ; attempt++ {
+		fd, err := openat2(rootFd, rel, how)
+		switch {
+		case err == nil:
+			return fd, nil
+		case !errors.Is(err, unix.EINTR) && !errors.Is(err, unix.EAGAIN), attempt >= openatRetries:
+			return -1, err
+		}
+	}
+}
+
+// fdPath is the path that reopens fd's target by name. fanotify_mark and
+// inotify_add_watch refuse an O_PATH fd passed directly, and a reader needs
+// a name, but resolving /proc/self/fd/N lands on the very inode the fd
+// refers to: it cannot point elsewhere.
+func fdPath(fd int) string {
+	return "/proc/self/fd/" + strconv.Itoa(fd)
+}

@@ -407,14 +407,17 @@ func TestReadFileChunk_RotationMissedWhenInodeUnknown(t *testing.T) {
 }
 
 // TestPollFile_DetectsRotationViaProcRoot exercises the real pollFile host-side
-// path (reading /proc/<pid>/root/<rel>) across a log rotation, which is what the
-// test_log_rotation_handled integration test relies on. With the inode
-// preserved (as the fix guarantees after any fallback blip), a rotation into a
-// same-size file is still detected.
+// path (resolving rel inside the container root of the PID) across a log
+// rotation, which is what the test_log_rotation_handled integration test
+// relies on. With the inode preserved (as the fix guarantees after any
+// fallback blip), a rotation into a same-size file is still detected.
 func TestPollFile_DetectsRotationViaProcRoot(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "auth.log")
-	rel := strings.TrimPrefix(logPath, "/") // /proc/<pid>/root/<rel> == logPath
+	root := fakeProcRoot(t)
+	if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(root, "var", "log", "auth.log")
+	const rel = "var/log/auth.log"
 
 	first := "Jun  5 12:00:00 coi sshd[1]: Failed password for a from 1.1.1.1 port 22 ssh2\n"
 	if err := os.WriteFile(logPath, []byte(first), 0o644); err != nil {
@@ -424,7 +427,7 @@ func TestPollFile_DetectsRotationViaProcRoot(t *testing.T) {
 	var threats []ThreatEvent
 	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) }, nil)
 	states := map[string]logState{}
-	pid := os.Getpid()
+	const pid = 1
 
 	lw.pollFile(context.Background(), rel, states, pid)
 	if len(threats) != 1 {
@@ -546,7 +549,12 @@ func fakeIncusInfoSelf(t *testing.T) {
 // watching by polling, and reports it, when the inotify reader stops while the
 // session is still live.
 func TestLogWatcherRun_FallsBackToPollingWhenReaderStops(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "auth.log")
+	// The fake root of this PID: pollFile resolves the log inside it.
+	root := fakeProcRootPID(t, os.Getpid())
+	logPath := filepath.Join(root, "var", "log", "auth.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +565,7 @@ func TestLogWatcherRun_FallsBackToPollingWhenReaderStops(t *testing.T) {
 	t.Cleanup(func() {
 		logCandidates, logPollInterval, newInotifyReader = oldCandidates, oldInterval, oldReader
 	})
-	logCandidates = []string{strings.TrimPrefix(logPath, "/")}
+	logCandidates = []string{"var/log/auth.log"}
 	logPollInterval = 50 * time.Millisecond
 	newInotifyReader = func(context.Context, int) <-chan inotifyRawEvent {
 		ch := make(chan inotifyRawEvent)
@@ -655,5 +663,303 @@ func TestLogWatcherRun_StopsReaderBeforeClosingFd(t *testing.T) {
 	}
 	if !<-fdOpenAtReaderStop {
 		t.Fatal("Run closed the inotify fd before its reader stopped")
+	}
+}
+
+// fakeFailingIncus puts an incus on PATH that fails every call, so the pull
+// fallback cannot add content.
+func fakeFailingIncus(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "incus"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestAddInotifyWatchesResolvesInsideContainerRoot checks the log watches
+// land on the inode the container sees: a write to the resolved target
+// fires, a write to a same-named file beside the fake root does not.
+func TestAddInotifyWatchesResolvesInsideContainerRoot(t *testing.T) {
+	ifd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Skipf("inotify unavailable: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	events := inotifyReader(ctx, ifd)
+	t.Cleanup(func() {
+		cancel()
+		for range events {
+		}
+		unix.Close(ifd)
+	})
+
+	oldCandidates := logCandidates
+	t.Cleanup(func() { logCandidates = oldCandidates })
+	logCandidates = []string{"var/log/auth.log"}
+
+	t.Run("log file behind a symlink", func(t *testing.T) {
+		root := fakeProcRoot(t)
+		dir := filepath.Dir(root)
+		if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "var", "log"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(root, "var", "log", "real.log")
+		if err := os.WriteFile(target, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		beside := filepath.Join(dir, "var", "log", "auth.log")
+		if err := os.WriteFile(beside, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/var/log/real.log", filepath.Join(root, "var", "log", "auth.log")); err != nil {
+			t.Fatal(err)
+		}
+
+		wdToRel, _ := addInotifyWatches(ifd, 1)
+		if len(wdToRel) == 0 {
+			t.Fatal("no log watch was added")
+		}
+
+		if err := os.WriteFile(beside, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ev := <-events:
+			t.Fatalf("a write beside the container root fired an event: %+v", ev)
+		case <-time.After(300 * time.Millisecond):
+		}
+
+		if err := os.WriteFile(target, []byte("y\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ev, ok := <-events:
+			if !ok || ev.mask&unix.IN_MODIFY == 0 {
+				t.Fatalf("want IN_MODIFY for the in-root write, got %+v (open %v)", ev, ok)
+			}
+			if wdToRel[ev.wd] != "var/log/auth.log" {
+				t.Errorf("event wd %d maps to %q, want var/log/auth.log", ev.wd, wdToRel[ev.wd])
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no event for the write to the in-root target")
+		}
+	})
+
+	t.Run("var/log behind a symlink", func(t *testing.T) {
+		root := fakeProcRoot(t)
+		if err := os.MkdirAll(filepath.Join(root, "var"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "log-data"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "log-data", "auth.log"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/log-data", filepath.Join(root, "var", "log")); err != nil {
+			t.Fatal(err)
+		}
+
+		wdToRel, dirWd := addInotifyWatches(ifd, 1)
+		if dirWd < 0 {
+			t.Fatal("the directory watch was not added")
+		}
+		found := false
+		for _, rel := range wdToRel {
+			if rel == "var/log/auth.log" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("the log behind the symlinked directory was not watched: %v", wdToRel)
+		}
+
+		if err := os.WriteFile(filepath.Join(root, "log-data", "new.log"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					t.Fatal("the inotify reader stopped")
+				}
+				if ev.wd == dirWd && ev.mask&unix.IN_CREATE != 0 {
+					return
+				}
+			case <-time.After(time.Until(deadline)):
+				t.Fatal("no IN_CREATE for a file created in the resolved log directory")
+			}
+		}
+	})
+}
+
+// TestPollFile_ResolvesInsideContainerRoot checks pollFile reads the log the
+// container sees: a threat line in the resolved target is found, the same
+// line in a same-named file beside the fake root is not. The failing fake
+// incus keeps the pull fallback from adding anything.
+func TestPollFile_ResolvesInsideContainerRoot(t *testing.T) {
+	root := fakeProcRoot(t)
+	dir := filepath.Dir(root)
+	fakeFailingIncus(t)
+
+	if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "var", "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "var", "log", "real.log")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/var/log/real.log", filepath.Join(root, "var", "log", "auth.log")); err != nil {
+		t.Fatal(err)
+	}
+	beside := filepath.Join(dir, "var", "log", "auth.log")
+	if err := os.WriteFile(beside, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const line = "Jun  5 12:00:00 coi sshd[1]: Failed password for a from 1.1.1.1 port 22 ssh2\n"
+	var got []ThreatEvent
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { got = append(got, e) }, nil)
+	states := map[string]logState{}
+	const rel = "var/log/auth.log"
+
+	lw.pollFile(context.Background(), rel, states, 1)
+	if len(got) != 0 {
+		t.Fatalf("threats before any line: %v", got)
+	}
+
+	if err := os.WriteFile(beside, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 1)
+	if len(got) != 0 {
+		t.Errorf("a line in a file beside the container root was read: %v", got)
+	}
+
+	if err := os.WriteFile(target, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 1)
+	if len(got) != 1 || got[0].Evidence.AuthLog.Pattern != "ssh_failed_password" {
+		t.Errorf("the line in the resolved target was not read: %v", got)
+	}
+}
+
+// TestPollFile_SkipsNonRegularFile checks a log path that resolved to a FIFO
+// or a directory returns at once: it is not read on the host and never
+// reaches the incus pull, where a FIFO would block the poll.
+func TestPollFile_SkipsNonRegularFile(t *testing.T) {
+	for _, kind := range []string{"fifo", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			root := fakeProcRoot(t)
+			if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(root, "var", "log", kind)
+			if kind == "fifo" {
+				if err := unix.Mkfifo(target, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/var/log/"+kind, filepath.Join(root, "var", "log", "auth.log")); err != nil {
+				t.Fatal(err)
+			}
+
+			calls := filepath.Join(t.TempDir(), "incus-calls")
+			bin := t.TempDir()
+			script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			var errs []error
+			lw := NewLogWatcher("unused",
+				func(ThreatEvent) { t.Error("a threat was raised for a non-regular log") },
+				func(err error) { errs = append(errs, err) })
+			states := map[string]logState{}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				lw.pollFile(context.Background(), "var/log/auth.log", states, 1)
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("pollFile did not return from a %s", kind)
+			}
+			if len(errs) != 0 {
+				t.Errorf("onError calls: %v", errs)
+			}
+			if _, err := os.Stat(calls); err == nil {
+				t.Error("the pull fallback ran for a non-regular log")
+			}
+			if _, ok := states["var/log/auth.log"]; ok {
+				t.Error("the state changed for a non-regular log")
+			}
+		})
+	}
+}
+
+// TestPollFile_FallsBackWithoutOpenat2 checks a kernel without openat2 keeps
+// the incus pull fallback: the transition is reported once and the line
+// arrives through the pull.
+func TestPollFile_FallsBackWithoutOpenat2(t *testing.T) {
+	fakeProcRoot(t)
+	old := openat2
+	t.Cleanup(func() { openat2 = old })
+	openat2 = func(int, string, *unix.OpenHow) (int, error) { return -1, unix.ENOSYS }
+
+	// A fake incus whose file pull writes the line once, into the
+	// destination it is given as the last argument.
+	marker := filepath.Join(t.TempDir(), "pulled")
+	script := `#!/bin/sh
+last=""
+for a in "$@"; do last="$a"; done
+case " $* " in
+  *" file pull "*)
+    if [ ! -e MARKER ]; then
+      touch MARKER
+      printf 'Jun  5 12:00:00 coi sshd[1]: Failed password for a from 1.1.1.1 port 22 ssh2\n' >> "$last"
+    fi
+    exit 0
+    ;;
+esac
+exit 1
+`
+	script = strings.ReplaceAll(script, "MARKER", marker)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var got []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("coi-x", func(e ThreatEvent) { got = append(got, e) }, func(err error) { errs = append(errs, err) })
+	states := map[string]logState{}
+	const rel = "var/log/auth.log"
+
+	lw.pollFile(context.Background(), rel, states, 1)
+	if len(got) != 1 || got[0].Evidence.AuthLog.Pattern != "ssh_failed_password" {
+		t.Fatalf("the line did not arrive through the pull: %v", got)
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "host-side read unavailable") {
+		t.Errorf("fallback messages: %v", errs)
+	}
+	lw.pollFile(context.Background(), rel, states, 1)
+	if len(errs) != 1 {
+		t.Errorf("the fallback message repeated: %v", errs)
 	}
 }

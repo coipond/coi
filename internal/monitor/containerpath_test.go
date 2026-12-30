@@ -1,0 +1,185 @@
+package monitor
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// TestOpenInContainer checks the lookup stays inside the fake container
+// root: symlinks land on the target the root sees, absolute and ".." links
+// are clamped to it, and a target that exists only beside the root is not
+// found.
+func TestOpenInContainer(t *testing.T) {
+	root := fakeProcRoot(t)
+	dir := filepath.Dir(root)
+
+	for _, d := range []string{filepath.Join(root, "data"), filepath.Join(dir, "outside")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(root, "etc", "real"),
+		filepath.Join(root, "etc", "passwd"),
+		filepath.Join(root, "data", "target"),
+		filepath.Join(dir, "outside", "passwd"),
+	} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for l, target := range map[string]string{
+		"etc/abs":     "/etc/passwd",
+		"etc/rel":     "../data/target",
+		"etc/clamp":   "../../../../etc/passwd",
+		"etc/dirlink": "/data",
+		"etc/escape":  filepath.Join(dir, "outside", "passwd"),
+		"etc/loop":    "loop",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		rel     string
+		want    string // host path of the expected target; "" with wantErr
+		wantErr error  // expected errno, nil for success
+	}{
+		{"etc/real", filepath.Join(root, "etc", "real"), nil},
+		{"etc/abs", filepath.Join(root, "etc", "passwd"), nil},
+		{"etc/rel", filepath.Join(root, "data", "target"), nil},
+		{"etc/clamp", filepath.Join(root, "etc", "passwd"), nil},
+		{"etc/dirlink/target", filepath.Join(root, "data", "target"), nil},
+		{"etc/missing", "", unix.ENOENT},
+		{"etc/escape", "", unix.ENOENT},
+		{"etc/loop", "", unix.ELOOP},
+	} {
+		fd, err := openInContainer(1, tc.rel)
+		if tc.wantErr != nil {
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("openInContainer(%q): err %v, want %v", tc.rel, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("openInContainer(%q): %v", tc.rel, err)
+			continue
+		}
+		var st unix.Stat_t
+		if ferr := unix.Fstat(fd, &st); ferr != nil {
+			unix.Close(fd)
+			t.Fatalf("Fstat(%q): %v", tc.rel, ferr)
+		}
+		unix.Close(fd)
+		if want := inodeOf(t, tc.want); st.Dev != want.dev || st.Ino != want.ino {
+			t.Errorf("openInContainer(%q) opened dev %d ino %d, want %s", tc.rel, st.Dev, st.Ino, tc.want)
+		}
+	}
+
+	if _, err := openInContainer(999999, "etc/real"); err == nil {
+		t.Error("an unknown PID resolved")
+	}
+}
+
+// TestOpenInContainer_OtherMount checks a watched path on its own mount
+// inside the container is refused: the lookup crosses no mount. /proc is
+// such a mount for the calling process itself.
+func TestOpenInContainer_OtherMount(t *testing.T) {
+	if _, err := openInContainer(os.Getpid(), "proc/version"); !errors.Is(err, unix.EXDEV) {
+		t.Fatalf("err %v, want EXDEV", err)
+	}
+}
+
+// TestOpenInContainer_MagicLink checks magic links inside the lookup are
+// refused. Pointing the pattern at /proc/<pid> makes the lookup walk through
+// /proc/<pid>/root, itself a magic link: without RESOLVE_NO_MAGICLINKS the
+// walk leaves the root and lands on the host one.
+func TestOpenInContainer_MagicLink(t *testing.T) {
+	old := procRootPattern
+	procRootPattern = "/proc/%d"
+	t.Cleanup(func() { procRootPattern = old })
+	if _, err := openInContainer(os.Getpid(), "root/etc/passwd"); !errors.Is(err, unix.ELOOP) {
+		t.Fatalf("err %v, want ELOOP", err)
+	}
+}
+
+// TestOpenInContainer_Retries checks the retry paths of the openat2 call:
+// EINTR and EAGAIN are retried, endless EAGAIN gives up at the bound, and
+// any other error is returned at once.
+func TestOpenInContainer_Retries(t *testing.T) {
+	fakeProcRoot(t)
+	old := openat2
+	t.Cleanup(func() { openat2 = old })
+
+	for _, tc := range []struct {
+		name      string
+		err       error
+		failFor   int
+		wantErr   error
+		wantCalls int
+	}{
+		{"EINTR then success", unix.EINTR, 1, nil, 2},
+		{"EAGAIN then success", unix.EAGAIN, 1, nil, 2},
+		{"endless EAGAIN gives up", unix.EAGAIN, 100, unix.EAGAIN, openatRetries + 1},
+		{"ENOSYS returns at once", unix.ENOSYS, 100, unix.ENOSYS, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			openat2 = func(int, string, *unix.OpenHow) (int, error) {
+				calls++
+				if calls <= tc.failFor {
+					return -1, tc.err
+				}
+				return unix.Open(os.DevNull, unix.O_PATH|unix.O_CLOEXEC, 0)
+			}
+			fd, err := openInContainer(1, "etc/real")
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("err %v, want success", err)
+				}
+				unix.Close(fd)
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err %v, want %v", err, tc.wantErr)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("openat2 called %d times, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// TestOpenInContainer_ClosesFds checks openInContainer leaves no fd behind:
+// the root fd is closed on every path and the caller owns the returned one.
+func TestOpenInContainer_ClosesFds(t *testing.T) {
+	root := fakeProcRoot(t)
+	if err := os.WriteFile(filepath.Join(root, "etc", "real"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	before := count()
+	fd, err := openInContainer(1, "etc/real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unix.Close(fd)
+	if after := count(); after != before {
+		t.Errorf("a successful open left fds behind: %d before, %d after", before, after)
+	}
+	if _, err := openInContainer(1, "etc/missing"); !errors.Is(err, unix.ENOENT) {
+		t.Fatalf("err %v, want ENOENT", err)
+	}
+	if after := count(); after != before {
+		t.Errorf("a failed open left fds behind: %d before, %d after", before, after)
+	}
+}
