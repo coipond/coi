@@ -127,7 +127,7 @@ func (b *Builder) Build() *BuildResult {
 
 	// Execute build steps
 	if err := b.launchBuildContainer(); err != nil {
-		result.Error = err
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
@@ -138,7 +138,7 @@ func (b *Builder) Build() *BuildResult {
 	// the build can proceed.
 	b.ensureContainerNetworking()
 	if err := b.interrupted(); err != nil {
-		result.Error = err
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
@@ -146,28 +146,25 @@ func (b *Builder) Build() *BuildResult {
 	// The policy needs the container's address, so it lands after the netplan
 	// step and before anything downloads; it lifts the boot block.
 	if err := b.net.Apply(b.ctx); err != nil {
-		result.Error = err
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
 
 	if err := b.waitForNetwork(); err != nil {
-		result.Error = err
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
 
 	// Run build steps (implemented by specific image types)
 	if err := b.runBuildSteps(); err != nil {
-		if ie := b.interrupted(); ie != nil {
-			err = ie // the script died because the watcher stopped the container
-		}
-		result.Error = err
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
 	if err := b.interrupted(); err != nil {
-		result.Error = err
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
@@ -175,7 +172,15 @@ func (b *Builder) Build() *BuildResult {
 	// Create image
 	fingerprint, carriesHosts, err := b.createImage(result.VersionAlias)
 	if err != nil {
-		result.Error = err
+		b.fail(result, err)
+		b.cleanup()
+		return result
+	}
+	// A SIGTERM during the publish: the image is built, but the run was asked
+	// to stop, so it ends here instead of publishing the alias and moving on.
+	if err := b.interrupted(); err != nil {
+		result.Fingerprint = fingerprint
+		b.fail(result, err)
 		b.cleanup()
 		return result
 	}
@@ -186,18 +191,29 @@ func (b *Builder) Build() *BuildResult {
 
 	// Update alias
 	if err := b.updateAlias(result.VersionAlias, b.opts.AliasName); err != nil {
-		result.Error = err
+		b.fail(result, err)
 		return result
 	}
 
 	if err := b.deleteLaunchAliasMark(carriesHosts); err != nil {
-		result.Error = fmt.Errorf("failed to record user-hosts state: %w", err)
+		b.fail(result, fmt.Errorf("failed to record user-hosts state: %w", err))
 		return result
 	}
 
 	b.opts.Logger(fmt.Sprintf("Image '%s' built successfully! (version: %s)", b.opts.AliasName, result.VersionAlias))
 	result.Success = true
 	return result
+}
+
+// fail records err as the build's error, replaced by ErrInterrupted once
+// Ctrl-C or SIGTERM has arrived. Every step can die from the watcher's forced
+// stop, and `coi build --all` only ends the run when it sees ErrInterrupted,
+// so the mapping happens here rather than at one call site.
+func (b *Builder) fail(result *BuildResult, err error) {
+	if ie := b.interrupted(); ie != nil {
+		err = ie
+	}
+	result.Error = err
 }
 
 // launchBuildContainer launches the build container from base image

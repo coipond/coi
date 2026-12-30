@@ -22,7 +22,8 @@ import (
 //
 // Every row drops [[network.hosts]] (its lines would be baked into the
 // image), and a non-empty allowed_ports gains 80 and 443 so package
-// downloads work under a port cap; an unset cap already allows every port.
+// downloads work under a port cap; an unset cap already allows every port,
+// and `none` has no cap at all because the mode ignores allowed_ports.
 // The input config is never modified.
 func BuildPolicy(cfg *config.NetworkConfig) *config.NetworkConfig {
 	if cfg == nil {
@@ -56,6 +57,11 @@ func BuildPolicy(cfg *config.NetworkConfig) *config.NetworkConfig {
 		p.Mode = config.NetworkModeRestricted
 	}
 	p.AllowedPorts = buildAllowedPorts(cfg.AllowedPorts)
+	if cfg.Mode == config.NetworkModeNone {
+		// `none` ignores allowed_ports in a session, so the cap does not carry
+		// into a build that runs plain restricted.
+		p.AllowedPorts = nil
+	}
 	return &p
 }
 
