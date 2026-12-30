@@ -86,6 +86,13 @@ type Builder struct {
 	ctx         context.Context
 	stopSignals context.CancelFunc
 	watchDone   chan struct{}
+	// interruptedSeen holds a signal that arrived before cleanup released the
+	// signal handler. Releasing the handler cancels the same context a signal
+	// does, so from then on the context cannot tell the two apart.
+	interruptedSeen bool
+	// signalsStopped marks the handler released; interrupted() then reads
+	// interruptedSeen instead of the context.
+	signalsStopped bool
 }
 
 // NewBuilder creates a new Builder instance
@@ -286,7 +293,17 @@ func (b *Builder) launchBuildContainer() error {
 var ensureBridgeInTrustedZone = network.EnsureBridgeInTrustedZone
 
 // interrupted returns ErrInterrupted once Ctrl-C or SIGTERM has arrived.
+// interrupted returns ErrInterrupted once Ctrl-C or SIGTERM has arrived.
+// cleanup releases the signal handler, and that cancels the same context a
+// signal does, so from then on only the flag cleanup recorded counts: an error
+// after the cleanup keeps its own cause instead of reading as an interrupt.
 func (b *Builder) interrupted() error {
+	if b.signalsStopped {
+		if b.interruptedSeen {
+			return ErrInterrupted
+		}
+		return nil
+	}
 	if b.ctx != nil && b.ctx.Err() != nil {
 		return ErrInterrupted
 	}
@@ -812,12 +829,16 @@ func (b *Builder) cleanup() {
 	if b.net != nil {
 		b.net.Teardown()
 	}
+	if b.ctx != nil && b.ctx.Err() != nil {
+		b.interruptedSeen = true
+	}
 	if b.watchDone != nil {
 		close(b.watchDone)
 	}
 	if b.stopSignals != nil {
 		b.stopSignals()
 		b.stopSignals = nil
+		b.signalsStopped = true
 	}
 }
 
