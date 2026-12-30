@@ -8,6 +8,10 @@ These tests verify that the host-side fanotify watcher detects:
   detected via FAN_CLOSE_WRITE once the file is marked. A file replaced on
   its first write (overlayfs copy-up) or created after the start is marked by
   the 30-second backstop re-mark cycle.
+- Writes to a watched file reached through a symlinked directory inside the
+  container (/root/.ssh as a symlink to another directory) — the watched path
+  is resolved inside the container root, so the target the container sees is
+  the one marked.
 - Writes to the code user's persistence and credential files (~/.bashrc,
   ~/.profile, ~/.ssh/authorized_keys, the user crontab, the tool credential
   file) — created, written or renamed over — detected by the directory
@@ -28,8 +32,10 @@ fails once a deadline covering the grace period and a backstop cycle passes.
 
 The watcher needs CAP_SYS_ADMIN (fanotify_init), CAP_SYS_PTRACE (paths under
 /proc/<pid>/root) and CAP_DAC_READ_SEARCH (marking and opening root-only
-files). The CI lane grants them to the coi binary with setcap; without them
-the session log says "sensitive file monitoring disabled" and these tests fail.
+files), and a kernel with openat2 (Linux 5.6) to resolve the watched paths
+inside the container root. The CI lane grants them to the coi binary with
+setcap; without them the session log says "sensitive file monitoring
+disabled" and these tests fail.
 """
 
 import json
@@ -243,6 +249,41 @@ class TestFileWatcherFanotify:
 
             assert threats, (
                 f"No CRITICAL persistence threat for an authorized_keys write within "
+                f"{_DETECT_DEADLINE}s. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+    def test_authorized_keys_write_behind_symlinked_dir_detected(self, coi_binary, workspace_dir):
+        """Writing to /root/.ssh/authorized_keys through a symlinked .ssh raises a CRITICAL persistence threat.
+
+        The watched path is resolved the way the container sees it: with
+        /root/.ssh a symlink to /root/ssh-data, the write lands on
+        /root/ssh-data/authorized_keys and that inode is the one marked.
+        """
+        with monitored_shell(workspace_dir, coi_binary, 78, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            setup = _incus_exec(
+                container_name,
+                "rm -rf /root/.ssh && mkdir -p /root/ssh-data && ln -sfn /root/ssh-data /root/.ssh",
+            )
+            assert setup == 0, "the symlinked /root/.ssh setup failed"
+
+            threats = _trigger_until_detected(
+                container_name,
+                "echo 'ssh-rsa AAAAB3N coi-test' >> /root/.ssh/authorized_keys",
+                lambda e: (
+                    e.get("category") == "persistence"
+                    and e.get("level") == "critical"
+                    and "authorized_keys" in _sensitive_file(e).get("path", "")
+                    and _sensitive_file(e).get("access") == "write"
+                ),
+            )
+
+            assert threats, (
+                f"No CRITICAL persistence threat for an authorized_keys write through "
+                f"a symlinked directory within "
                 f"{_DETECT_DEADLINE}s. Events: {get_threat_events(container_name)}"
                 f"{coi_session_logs(container_name)}"
             )
