@@ -1422,11 +1422,15 @@ func TestParseLogTailHeader(t *testing.T) {
 }
 
 // execCalls counts the incus calls in a fake-incus call log (the tail script
-// spans many lines, its argv0 marker appears once per call).
+// spans many lines, its argv0 marker appears once per call). No log at all
+// means incus was never called: zero.
 func execCalls(t *testing.T, logPath string) int {
 	t.Helper()
 	b, err := os.ReadFile(logPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
 		t.Fatal(err)
 	}
 	return strings.Count(string(b), "coi-log-tail")
@@ -1456,34 +1460,95 @@ func TestPollCycle_OneExecPerCycle(t *testing.T) {
 	}
 }
 
-// Logs readable on the host stay on the host path; only the rest go into the
-// shared exec.
+// TestPollCycle_MixedHostAndFallback checks one cycle answers what the host
+// can and asks the container about the rest in ONE exec: the host reads its
+// log, stays quiet about a log that is absent, and sends the log it cannot
+// resolve to the exec, alone.
 func TestPollCycle_MixedHostAndFallback(t *testing.T) {
-	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing"; echo "log 1 missing" ;;`)
-	dir := t.TempDir()
-	hostLog := filepath.Join(dir, "auth.log")
+	root := fakeProcRootPID(t, os.Getpid())
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing" ;;`)
+	if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostLog := filepath.Join(root, "var", "log", "syslog")
 	if err := os.WriteFile(hostLog, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	relHost := strings.TrimPrefix(hostLog, "/")
-	relA, relB := "var/log/syslog", "var/log/audit/audit.log"
+	// A regular file where a directory should be: the host lookup cannot
+	// resolve the path, so only the container can say what is there.
+	if err := os.WriteFile(filepath.Join(root, "var", "lib"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var threats []ThreatEvent
 	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
 	states := map[string]logState{}
-	lw.pollCycle(context.Background(), []string{relHost, relA, relB}, states, os.Getpid())
+	rels := []string{"var/log/syslog", "var/log/audit/audit.log", "var/lib/dpkg/status.log"}
+	lw.pollCycle(context.Background(), rels, states, os.Getpid())
 
 	if len(threats) != 1 {
 		t.Errorf("threats = %d, want the host log read", len(threats))
 	}
 	if n := execCalls(t, logPath); n != 1 {
-		t.Errorf("incus execs = %d, want one for the two fallback logs", n)
+		t.Fatalf("incus execs = %d, want one for the log the host could not resolve", n)
 	}
 	b, _ := os.ReadFile(logPath)
-	if strings.Contains(string(b), "/"+relHost) {
-		t.Errorf("the exec carried the host-readable log: %s", b)
+	if !strings.Contains(string(b), "/var/lib/dpkg/status.log") {
+		t.Errorf("the exec is missing the log the host could not resolve: %s", b)
 	}
-	for _, rel := range []string{relA, relB} {
+	for _, rel := range []string{"var/log/syslog", "var/log/audit/audit.log"} {
+		if strings.Contains(string(b), "/"+rel) {
+			t.Errorf("the exec carried %s, which the host had already answered: %s", rel, b)
+		}
+	}
+}
+
+// TestPollCycle_AbsentLogNoExec checks a log the host lookup finds absent
+// inside a root it can read is answered there: no exec per poll, and nothing
+// said. The stock image has no auth.log and no audit.log, so this is the
+// common shape of a cycle.
+func TestPollCycle_AbsentLogNoExec(t *testing.T) {
+	root := fakeProcRootPID(t, os.Getpid())
+	if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := fakePauseIncus(t)
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	rels := []string{"var/log/auth.log", "var/log/syslog", "var/log/audit/audit.log"}
+	for i := 0; i < 2; i++ {
+		lw.pollCycle(context.Background(), rels, states, os.Getpid())
+	}
+	if len(errs) != 0 {
+		t.Errorf("onError calls: %v, want none: an absent log is not a gap", errs)
+	}
+	if n := execCalls(t, calls); n != 0 {
+		t.Errorf("tail execs = %d, want none: the host says all three are absent", n)
+	}
+	for _, rel := range rels {
+		if st, ok := states[rel]; ok && (st.offset != 0 || st.inode != 0) {
+			t.Errorf("state of %s = %+v, want it kept", rel, st)
+		}
+	}
+}
+
+// TestPollCycle_DeadPidUsesExec checks a pid whose root the host cannot open
+// at all keeps using the exec: an absent log there says nothing about the
+// container, because the host could not look inside it.
+func TestPollCycle_DeadPidUsesExec(t *testing.T) {
+	calls := fakePauseIncus(t, `*"exec c1 -- sh -c"*) for i in 0 1 2; do echo "log $i missing"; done ;;`)
+	lw := NewLogWatcher("c1", nil, nil)
+	states := map[string]logState{}
+	rels := []string{"var/log/auth.log", "var/log/syslog", "var/log/audit/audit.log"}
+	// A pid above any the kernel can hand out: /proc/<pid>/root is not there.
+	lw.pollCycle(context.Background(), rels, states, 1<<30)
+
+	if n := execCalls(t, calls); n != 1 {
+		t.Fatalf("tail execs = %d, want one for all three logs", n)
+	}
+	b, _ := os.ReadFile(calls)
+	for _, rel := range rels {
 		if !strings.Contains(string(b), "/"+rel) {
 			t.Errorf("the exec is missing %s: %s", rel, b)
 		}
@@ -2532,9 +2597,9 @@ func TestPollFile_SymlinkReadAtTarget_Host(t *testing.T) {
 	}
 }
 
-// A dangling symlink is not a log, and the host lookup cannot tell it from an
-// absent file: the log goes to the tail exec, which answers it as "other", so
-// the skip notice still comes and the log is not silently unwatched.
+// A dangling symlink is not a log. The resolving lookup cannot follow it, so
+// the path is looked up again with the link left alone: it is there, so it
+// dangles, and the skip notice comes from the host path with no exec.
 func TestPollFile_DanglingSymlinkSkip(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "auth.log")
@@ -2543,7 +2608,7 @@ func TestPollFile_DanglingSymlinkSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fallbackLog(t)
+	calls := fakePauseIncus(t)
 	var threats []ThreatEvent
 	var errs []error
 	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
@@ -2558,20 +2623,20 @@ func TestPollFile_DanglingSymlinkSkip(t *testing.T) {
 	if n := countContains(errs, "skipping"); n != 1 {
 		t.Errorf("skip notices = %d, want one for two polls: %v", n, errs)
 	}
-	if n := countContains(errs, "no answer"); n != 0 {
-		t.Errorf("no-answer notices = %d, want none: the tail answered: %v", n, errs)
-	}
 	if st := states[rel]; st.offset != 0 || st.inode != 0 {
 		t.Errorf("state = %+v, want offset and inode kept", st)
 	}
+	if n := execCalls(t, calls); n != 0 {
+		t.Errorf("tail execs = %d, want none: the host sees the dangling link", n)
+	}
 }
 
-// TestPollFile_SkipsNonRegularFile checks a log path that resolved to a FIFO
-// or a directory returns at once and says so once: it is not read on the host,
-// where a FIFO can block the poll, and the tail exec would answer the same
-// "other", so no exec runs either.
+// TestPollFile_SkipsNonRegularFile checks a log path that resolved to a FIFO,
+// a directory or a dangling symlink returns at once and says so once: it is
+// not read on the host, where a FIFO can block the poll, and the tail exec
+// would answer the same "other", so no exec runs either.
 func TestPollFile_SkipsNonRegularFile(t *testing.T) {
-	for _, kind := range []string{"fifo", "directory"} {
+	for _, kind := range []string{"fifo", "directory", "dangling"} {
 		t.Run(kind, func(t *testing.T) {
 			root := fakeProcRoot(t)
 			if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
@@ -2579,12 +2644,15 @@ func TestPollFile_SkipsNonRegularFile(t *testing.T) {
 			}
 			const rel = "var/log/auth.log"
 			target := filepath.Join(root, "var", "log", kind)
-			if kind == "fifo" {
+			switch kind {
+			case "fifo":
 				if err := unix.Mkfifo(target, 0o644); err != nil {
 					t.Skipf("mkfifo: %v", err)
 				}
-			} else if err := os.MkdirAll(target, 0o755); err != nil {
-				t.Fatal(err)
+			case "directory":
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := os.Symlink("/var/log/"+kind, filepath.Join(root, "var", "log", "auth.log")); err != nil {
 				t.Fatal(err)
@@ -2761,6 +2829,23 @@ func TestLogWatcherCloseFds(t *testing.T) {
 		lw.pollFile(context.Background(), "proc/version", states, os.Getpid())
 		if after := countOpenFds(t); after != before {
 			t.Errorf("a procfs poll left fds behind: %d before, %d after", before, after)
+		}
+	})
+
+	t.Run("dangling link poll", func(t *testing.T) {
+		root := fakeProcRoot(t)
+		if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/var/log/gone.log", filepath.Join(root, "var", "log", "auth.log")); err != nil {
+			t.Fatal(err)
+		}
+		lw := NewLogWatcher("test", nil, nil)
+		states := map[string]logState{}
+		before := countOpenFds(t)
+		lw.pollFile(context.Background(), "var/log/auth.log", states, 1)
+		if after := countOpenFds(t); after != before {
+			t.Errorf("a dangling-link poll left fds behind: %d before, %d after", before, after)
 		}
 	})
 }

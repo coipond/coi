@@ -422,6 +422,11 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 				// Nor for a procfs or sysfs target: the tail would meet the
 				// same file and read just as little from it.
 				lw.reportSkip(states, rel, "on procfs or sysfs")
+			case errors.Is(err, errLogAbsent):
+				// Nothing writes an absent log, and the host already knows it
+				// is absent: an exec would be asked the same question on every
+				// poll of the session. The state is kept and the log stays
+				// quiet, as the container's own "missing" answer leaves it.
 			default:
 				fallback = append(fallback, rel)
 			}
@@ -618,14 +623,63 @@ var logReadTimeout = 5 * time.Second
 // inside the container alike.
 var errNotRegularFile = errors.New("not a regular file")
 
+// errLogAbsent marks a log path that is not inside a container root the host
+// can read: nothing writes that log, so the tail exec would only be asked a
+// question the host has already answered.
+var errLogAbsent = errors.New("log absent in the container")
+
+// missingWhy is what the host says about a log path the resolving lookup could
+// not find.
+type missingWhy int
+
+const (
+	// missingUnknown: the root itself did not open, so the host knows nothing.
+	missingUnknown missingWhy = iota
+	// missingAbsent: the path is not in the container.
+	missingAbsent
+	// missingDangling: the path is a symlink whose target is gone.
+	missingDangling
+)
+
+// hostMissingWhy tells an absent log from a dangling symlink after the
+// resolving lookup gave ENOENT: it looks rel up again with the final symlink
+// left as itself, so a hit is a symlink to nothing and ENOENT is no path at
+// all. The root is opened on its own because its own ENOENT (a non-root coi
+// cannot read it, or the init process is gone) says nothing about the log:
+// that comes back as missingUnknown, and the caller asks the container.
+func hostMissingWhy(pid int, rel string) missingWhy {
+	fd, err := openInContainerNoFollow(pid, rel)
+	switch {
+	case err == nil:
+		unix.Close(fd)
+		return missingDangling
+	case errors.Is(err, errNoContainerRoot):
+		return missingUnknown
+	case errors.Is(err, unix.ENOENT):
+		return missingAbsent
+	default:
+		return missingUnknown
+	}
+}
+
 // readContainerLog reads the new part of rel inside the container root of
 // pid, at most maxLogRead bytes of it. The file-type check and the read use
 // the same lookup, so they use one and the same file: a symlink is read at
 // its target, and a FIFO, a directory or a procfs or sysfs target is
-// refused.
+// refused. When the host can read the root, a path that is not there is
+// errLogAbsent and a symlink to nothing is errNotRegularFile; a root it
+// cannot read keeps its own error, which says nothing about the log.
 func readContainerLog(pid int, rel string, state logState) (logChunk, error) {
 	fd, err := openLogInContainer(pid, rel)
 	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			switch hostMissingWhy(pid, rel) {
+			case missingAbsent:
+				return logChunk{start: state.offset}, errLogAbsent
+			case missingDangling:
+				return logChunk{start: state.offset}, errNotRegularFile
+			}
+		}
 		return logChunk{start: state.offset}, err
 	}
 	defer unix.Close(fd)
