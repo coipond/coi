@@ -17,13 +17,33 @@ const openatRetries = 4
 // openInContainer opens the container-root-relative path rel inside the root
 // of the process pid and returns an O_PATH fd for the result; the caller
 // closes it. The lookup never leaves that root: absolute symlinks and ".."
-// resolve inside it, magic links and mount crossings are refused. An O_PATH
-// open raises no FAN_OPEN or FAN_OPEN_PERM event, so coi never waits on
-// itself when the target is a marked file. openat2 needs Linux 5.6; a kernel
-// without it gets ENOSYS, never a lookup by path instead.
+// resolve inside it and magic links are refused. A target on a different
+// filesystem than the container root is refused with EXDEV, so a watched
+// file stays on the root's own filesystem; a bind mount of the root's files
+// shares its st_dev and stays watched. An O_PATH open raises no FAN_OPEN or
+// FAN_OPEN_PERM event, so coi never waits on itself when the target is a
+// marked file. openat2 needs Linux 5.6; a kernel without it gets ENOSYS,
+// never a lookup by path instead.
 func openInContainer(pid int, rel string) (int, error) {
-	return openInContainerResolve(pid, rel,
-		unix.RESOLVE_IN_ROOT|unix.RESOLVE_NO_MAGICLINKS|unix.RESOLVE_NO_XDEV)
+	fd, err := openInContainerResolve(pid, rel,
+		unix.RESOLVE_IN_ROOT|unix.RESOLVE_NO_MAGICLINKS)
+	if err != nil {
+		return -1, err
+	}
+	var target, root unix.Stat_t
+	if err := unix.Fstat(fd, &target); err != nil {
+		unix.Close(fd)
+		return -1, err
+	}
+	if err := unix.Stat(fmt.Sprintf(procRootPattern, pid), &root); err != nil {
+		unix.Close(fd)
+		return -1, err
+	}
+	if target.Dev != root.Dev {
+		unix.Close(fd)
+		return -1, unix.EXDEV
+	}
+	return fd, nil
 }
 
 // openLogInContainer opens rel inside the container root of pid for the log

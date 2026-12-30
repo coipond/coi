@@ -681,17 +681,6 @@ func fakeRecordingIncus(t *testing.T) string {
 	return calls
 }
 
-// fakeFailingIncus puts an incus on PATH that fails every call, so the pull
-// fallback cannot add content.
-func fakeFailingIncus(t *testing.T) {
-	t.Helper()
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "incus"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
 // TestAddInotifyWatchesResolvesInsideContainerRoot checks the log watches
 // land on the inode the container sees: a write to the resolved target
 // fires, a write to a same-named file beside the fake root does not.
@@ -855,7 +844,7 @@ func TestAddInotifyWatchesResolvesInsideContainerRoot(t *testing.T) {
 func TestPollFile_ResolvesInsideContainerRoot(t *testing.T) {
 	root := fakeProcRoot(t)
 	dir := filepath.Dir(root)
-	fakeFailingIncus(t)
+	fakeRecordingIncus(t)
 
 	if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1063,4 +1052,50 @@ func TestPollFile_RefusesPseudoFS(t *testing.T) {
 	if _, ok := states["proc/version"]; ok {
 		t.Error("the state changed for a procfs log")
 	}
+}
+
+// TestLogWatcherCloseFds checks the log watch pass and the host read close
+// every descriptor they open, on success and on the refused-target paths.
+func TestLogWatcherCloseFds(t *testing.T) {
+	t.Run("watch pass and log read", func(t *testing.T) {
+		root := fakeProcRoot(t)
+		if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "var", "log", "auth.log"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		oldCandidates := logCandidates
+		t.Cleanup(func() { logCandidates = oldCandidates })
+		logCandidates = []string{"var/log/auth.log", "var/log/syslog"} // syslog missing
+
+		ifd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+		if err != nil {
+			t.Skipf("inotify unavailable: %v", err)
+		}
+		defer unix.Close(ifd)
+		before := countOpenFds(t)
+		addInotifyWatches(ifd, 1)
+		if after := countOpenFds(t); after != before {
+			t.Errorf("the watch pass left fds behind: %d before, %d after", before, after)
+		}
+
+		lw := NewLogWatcher("test", nil, nil)
+		states := map[string]logState{}
+		before = countOpenFds(t)
+		lw.pollFile(context.Background(), "var/log/auth.log", states, 1)
+		if after := countOpenFds(t); after != before {
+			t.Errorf("a log poll left fds behind: %d before, %d after", before, after)
+		}
+	})
+
+	t.Run("procfs poll", func(t *testing.T) {
+		lw := NewLogWatcher("test", nil, nil)
+		states := map[string]logState{}
+		before := countOpenFds(t)
+		lw.pollFile(context.Background(), "proc/version", states, os.Getpid())
+		if after := countOpenFds(t); after != before {
+			t.Errorf("a procfs poll left fds behind: %d before, %d after", before, after)
+		}
+	})
 }

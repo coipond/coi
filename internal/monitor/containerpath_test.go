@@ -38,7 +38,7 @@ func TestOpenInContainer(t *testing.T) {
 		"etc/rel":     "../data/target",
 		"etc/clamp":   "../../../../etc/passwd",
 		"etc/dirlink": "/data",
-		"etc/escape":  filepath.Join(dir, "outside", "passwd"),
+		"etc/beside":  filepath.Join(dir, "outside", "passwd"),
 		"etc/loop":    "loop",
 	} {
 		if err := os.Symlink(target, filepath.Join(root, l)); err != nil {
@@ -48,7 +48,7 @@ func TestOpenInContainer(t *testing.T) {
 
 	for _, tc := range []struct {
 		rel     string
-		want    string // host path of the expected target; "" with wantErr
+		want    string // path of the expected target; "" with wantErr
 		wantErr error  // expected errno, nil for success
 	}{
 		{"etc/real", filepath.Join(root, "etc", "real"), nil},
@@ -57,7 +57,7 @@ func TestOpenInContainer(t *testing.T) {
 		{"etc/clamp", filepath.Join(root, "etc", "passwd"), nil},
 		{"etc/dirlink/target", filepath.Join(root, "data", "target"), nil},
 		{"etc/missing", "", unix.ENOENT},
-		{"etc/escape", "", unix.ENOENT},
+		{"etc/beside", "", unix.ENOENT},
 		{"etc/loop", "", unix.ELOOP},
 	} {
 		fd, err := openInContainer(1, tc.rel)
@@ -98,8 +98,8 @@ func TestOpenInContainer_OtherMount(t *testing.T) {
 
 // TestOpenInContainer_MagicLink checks magic links inside the lookup are
 // refused. Pointing the pattern at /proc/<pid> makes the lookup walk through
-// /proc/<pid>/root, itself a magic link: without RESOLVE_NO_MAGICLINKS the
-// walk leaves the root and lands on the host one.
+// /proc/<pid>/root, itself a magic link: RESOLVE_NO_MAGICLINKS refuses it, so
+// the lookup stays inside the fake root.
 func TestOpenInContainer_MagicLink(t *testing.T) {
 	old := procRootPattern
 	procRootPattern = "/proc/%d"
@@ -113,7 +113,10 @@ func TestOpenInContainer_MagicLink(t *testing.T) {
 // EINTR and EAGAIN are retried, endless EAGAIN gives up at the bound, and
 // any other error is returned at once.
 func TestOpenInContainer_Retries(t *testing.T) {
-	fakeProcRoot(t)
+	root := fakeProcRoot(t)
+	if err := os.WriteFile(filepath.Join(root, "etc", "real"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	old := openat2
 	t.Cleanup(func() { openat2 = old })
 
@@ -136,7 +139,7 @@ func TestOpenInContainer_Retries(t *testing.T) {
 				if calls <= tc.failFor {
 					return -1, tc.err
 				}
-				return unix.Open(os.DevNull, unix.O_PATH|unix.O_CLOEXEC, 0)
+				return unix.Open(filepath.Join(root, "etc", "real"), unix.O_PATH|unix.O_CLOEXEC, 0)
 			}
 			fd, err := openInContainer(1, "etc/real")
 			if tc.wantErr == nil {
@@ -154,6 +157,16 @@ func TestOpenInContainer_Retries(t *testing.T) {
 	}
 }
 
+// countOpenFds counts this process's open descriptors.
+func countOpenFds(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
 // TestOpenInContainer_ClosesFds checks openInContainer leaves no fd behind:
 // the root fd is closed on every path and the caller owns the returned one.
 func TestOpenInContainer_ClosesFds(t *testing.T) {
@@ -161,26 +174,19 @@ func TestOpenInContainer_ClosesFds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "etc", "real"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	count := func() int {
-		entries, err := os.ReadDir("/proc/self/fd")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(entries)
-	}
-	before := count()
+	before := countOpenFds(t)
 	fd, err := openInContainer(1, "etc/real")
 	if err != nil {
 		t.Fatal(err)
 	}
 	unix.Close(fd)
-	if after := count(); after != before {
+	if after := countOpenFds(t); after != before {
 		t.Errorf("a successful open left fds behind: %d before, %d after", before, after)
 	}
 	if _, err := openInContainer(1, "etc/missing"); !errors.Is(err, unix.ENOENT) {
 		t.Fatalf("err %v, want ENOENT", err)
 	}
-	if after := count(); after != before {
+	if after := countOpenFds(t); after != before {
 		t.Errorf("a failed open left fds behind: %d before, %d after", before, after)
 	}
 }
@@ -247,11 +253,11 @@ func TestOpenLogInContainer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir2, "outside"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir2, "outside"), filepath.Join(root, "etc", "escape")); err != nil {
+	if err := os.Symlink(filepath.Join(dir2, "outside"), filepath.Join(root, "etc", "beside")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openLogInContainer(1, "etc/escape"); !errors.Is(err, unix.ENOENT) {
-		t.Errorf("escape: err %v, want ENOENT", err)
+	if _, err := openLogInContainer(1, "etc/beside"); !errors.Is(err, unix.ENOENT) {
+		t.Errorf("beside: err %v, want ENOENT", err)
 	}
 
 	old := procRootPattern
@@ -259,5 +265,49 @@ func TestOpenLogInContainer(t *testing.T) {
 	t.Cleanup(func() { procRootPattern = old })
 	if _, err := openLogInContainer(os.Getpid(), "root/etc/passwd"); !errors.Is(err, unix.ELOOP) {
 		t.Errorf("magic link: err %v, want ELOOP", err)
+	}
+}
+
+// TestOpenInContainer_BindMount checks a file reached through a bind mount
+// of the container root's own filesystem is still opened: the bind shares
+// the root's st_dev. The test skips when it may not mount.
+func TestOpenInContainer_BindMount(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "src")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "shadow"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mnt := filepath.Join(base, "1", "etc")
+	if err := os.MkdirAll(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mount(src, mnt, "", unix.MS_BIND, ""); err != nil {
+		t.Skipf("cannot bind mount: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(mnt, 0) })
+
+	old := procRootPattern
+	procRootPattern = base + "/%d"
+	t.Cleanup(func() { procRootPattern = old })
+
+	fd, err := openInContainer(1, "etc/shadow")
+	if err != nil {
+		t.Fatalf("a file behind a bind mount of the root's filesystem: %v", err)
+	}
+	unix.Close(fd)
+}
+
+// TestOpenLogInContainer_ClosesFds checks the log lookup closes its fd on the
+// pseudo-filesystem refusal, not only on success.
+func TestOpenLogInContainer_ClosesFds(t *testing.T) {
+	before := countOpenFds(t)
+	if _, err := openLogInContainer(os.Getpid(), "proc/version"); !errors.Is(err, errPseudoFS) {
+		t.Fatalf("err %v, want errPseudoFS", err)
+	}
+	if after := countOpenFds(t); after != before {
+		t.Errorf("the pseudo-filesystem refusal left fds behind: %d before, %d after", before, after)
 	}
 }

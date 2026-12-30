@@ -299,13 +299,13 @@ func TestMarkFilesResolvesInsideContainerRoot(t *testing.T) {
 	st := watchState{}
 	w.mark(ifd, 1, &st)
 
-	for _, tc := range []struct{ rel, host string }{
+	for _, tc := range []struct{ rel, want string }{
 		{"etc/shadow", filepath.Join(root, "etc", "real")},
 		{"etc/sudoers", filepath.Join(root, "data", "sudoers")},
 		{"root/.ssh/authorized_keys", filepath.Join(root, "ssh-data", "authorized_keys")},
 	} {
-		if got := st.inodes[inodeOf(t, tc.host)]; got.file == nil || got.file.rel != tc.rel {
-			t.Errorf("%s: the in-root inode of %s is not marked", tc.rel, tc.host)
+		if got := st.inodes[inodeOf(t, tc.want)]; got.file == nil || got.file.rel != tc.rel {
+			t.Errorf("%s: the in-root inode of %s is not marked", tc.rel, tc.want)
 		}
 	}
 	if _, ok := st.inodes[inodeOf(t, filepath.Join(dir, "outside", "crontab"))]; ok {
@@ -732,5 +732,33 @@ func TestFileWatcherHandleEventDropsOwnAndGrace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMarkFilesClosesFds checks a mark pass leaves no descriptors behind:
+// every resolved file fd is closed, whether the file gets marked or skipped.
+func TestMarkFilesClosesFds(t *testing.T) {
+	ifd := fidGroup(t)
+	root := fakeProcRoot(t)
+	for i := range sensitiveFiles {
+		p := filepath.Join(root, sensitiveFiles[i].rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "etc", "gshadow")); err != nil {
+		t.Fatal(err) // one watched file missing: the skip path
+	}
+
+	w := NewFileWatcher("test", nil, nil)
+	before := countOpenFds(t)
+	if len(w.markFiles(ifd, 1)) != len(sensitiveFiles)-1 {
+		t.Fatal("not every present file was marked")
+	}
+	if after := countOpenFds(t); after != before {
+		t.Errorf("a mark pass left fds behind: %d before, %d after", before, after)
 	}
 }

@@ -411,7 +411,7 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 			base = b
 			inode = ino
 		case errors.Is(err, errNotRegularFile), errors.Is(err, errPseudoFS):
-			// Return before the fallback: a pull of a FIFO would block the
+			// Return before the fallback: reading a FIFO can block the
 			// poll, and a procfs or sysfs target gives the pull the same
 			// unreadable file. The state is left untouched and the next
 			// poll retries.
@@ -478,13 +478,13 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 }
 
 // errNotRegularFile marks a log path that resolved to something a reader
-// must not open: a FIFO blocks the reader and the incus pull alike, and a
-// directory is never a log.
+// must not open: reading a FIFO can block and the incus pull fails on it,
+// and a directory is never a log.
 var errNotRegularFile = errors.New("not a regular file")
 
 // readContainerLog reads the bytes appended to rel inside the container root
 // of pid since state.offset. The file-type check and the read use the same
-// lookup, so a symlink cannot point them at a file outside the container.
+// lookup, so they use one and the same file.
 func readContainerLog(pid int, rel string, state logState) ([]byte, int64, uint64, error) {
 	fd, err := openLogInContainer(pid, rel)
 	if err != nil {
