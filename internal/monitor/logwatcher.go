@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -120,8 +122,10 @@ var authLogPatterns = []logPattern{
 // polls so the watcher can detect log rotation and only process new lines.
 type logState struct {
 	offset        int64
-	inode         uint64 // 0 = unknown (incus fallback has no fd-level inode)
+	inode         uint64 // 0 = unknown (the log has not been read yet)
 	usingFallback bool   // true while the host-side path is unavailable
+	cutReported   bool   // the cut notice for this log was already sent
+	skipReported  bool   // the skip notice for this log was already sent
 }
 
 // inotifyRawEvent is a minimal parsed inotify event.
@@ -136,9 +140,14 @@ type inotifyRawEvent struct {
 //
 // The inotify approach watches each log file for IN_MODIFY events and the
 // parent directory for IN_CREATE so log rotation (mv + new file) is handled
-// transparently. A 30-second backstop ticker covers missed events and
+// transparently. A 3-second backstop ticker covers missed events and
 // container restarts. If inotify is unavailable, or reading it fails, the
 // watcher falls back to 5-second polling.
+//
+// Each read takes at most maxLogRead bytes of the newest part of one log,
+// and only from a regular file: a symlink, FIFO or directory at a log path
+// is skipped. When a read is cut or a log is skipped, onError says so once
+// per log.
 //
 // Note: unlike kernel-maintained sources (network, process, cgroup), auth.log
 // and syslog are regular writable files. A root attacker inside the container
@@ -146,8 +155,8 @@ type inotifyRawEvent struct {
 // incus daemon/agent and access to the live mount-namespace view.
 //
 // When the host path is unreadable (e.g. the monitor lacks ptrace permission
-// in the container's user-namespace) the watcher falls back to incus file
-// pull and logs the transition once via onError.
+// in the container's user-namespace) the watcher tails the log through one
+// incus exec and logs the transition once via onError.
 type LogWatcher struct {
 	containerName string
 	onThreat      func(ThreatEvent)
@@ -377,53 +386,67 @@ func inotifyReader(ctx context.Context, ifd int) <-chan inotifyRawEvent {
 
 // pollFile reads lines appended to rel since the last poll and fires threat
 // events for any that match. It tries a direct host-side read first and falls
-// back to incus file pull on failure, logging the transition once.
+// back to a tail through incus exec on failure, logging the transition once.
 //
 // Only newline-terminated lines are processed; a trailing partial line is
 // left at the current offset and re-read once the newline arrives.
 func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[string]logState, pid int) {
 	state := states[rel]
 
-	var newData []byte
-	var base int64
-	var inode uint64
+	var chunk logChunk
 	hostOK := false
 
 	if pid > 0 {
 		hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
-		d, b, ino, err := readFileChunk(hostPath, state)
-		if err == nil {
+		c, err := readFileChunk(hostPath, state)
+		switch {
+		case err == nil:
 			hostOK = true
-			newData = d
-			base = b
-			inode = ino
+			chunk = c
+		case errors.Is(err, errNotRegularFile):
+			// No fallback: the exec would meet the same symlink or FIFO and
+			// block or skip it too.
+			lw.reportSkip(states, rel, "not a regular file")
+			return
 		}
 	}
 
 	if !hostOK {
 		// Log once when transitioning into fallback mode.
 		if !state.usingFallback && lw.onError != nil {
-			lw.onError(fmt.Errorf("logwatcher: host-side read unavailable for %s (pid=%d), falling back to incus file pull", rel, pid))
+			lw.onError(fmt.Errorf("logwatcher: host-side read unavailable for %s (pid=%d), falling back to incus exec", rel, pid))
 		}
-		d, b, ok := lw.pullFileChunk(ctx, rel, state)
-		if !ok {
+		c, err := lw.execFileChunk(ctx, rel, state)
+		switch {
+		case err == nil:
+			chunk = c
+		case errors.Is(err, errNotRegularFile):
+			lw.reportSkip(states, rel, "not a regular file")
+			return
+		case errors.Is(err, container.ErrIncusOutputLimit):
+			lw.reportSkip(states, rel, "the tail read returned more than the limit")
+			return
+		default:
+			// File absent, exec failed or timed out: keep the state and
+			// retry on the next poll.
 			return
 		}
-		newData = d
-		base = b
-		// The incus file pull has no file descriptor, so no fresh inode. Preserve
-		// the last-known inode rather than clobbering it with 0 — otherwise a
-		// single transient fallback blip (e.g. GetContainerInitPID momentarily
-		// returns 0 under load) permanently disables inode-based rotation
-		// detection in readFileChunk, which can silently miss a post-rotation
-		// file whose size happens to be >= the stored offset.
-		inode = state.inode
 	}
 
-	newState := logState{inode: inode, usingFallback: !hostOK}
+	newState := state
+	newState.inode = chunk.inode
+	newState.usingFallback = !hostOK
+	newState.offset = chunk.start
 
-	if len(newData) == 0 {
-		newState.offset = base
+	if chunk.skipped > 0 && !newState.cutReported {
+		newState.cutReported = true
+		if lw.onError != nil {
+			lw.onError(fmt.Errorf("logwatcher: %s: %d bytes skipped: the log grew by more than %d bytes since the last read; later gaps in this log are not reported",
+				rel, chunk.skipped, maxLogRead))
+		}
+	}
+
+	if len(chunk.data) == 0 {
 		states[rel] = newState
 		return
 	}
@@ -431,18 +454,17 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 	// Only advance the offset to the last complete (newline-terminated) line.
 	// Bytes after the final newline are a partial line mid-write; leaving the
 	// offset before them means they will be re-read and completed next tick.
-	lastNL := bytes.LastIndexByte(newData, '\n')
+	lastNL := bytes.LastIndexByte(chunk.data, '\n')
 	if lastNL < 0 {
 		// No complete line yet — preserve offset, update inode.
-		newState.offset = base
 		states[rel] = newState
 		return
 	}
-	newState.offset = base + int64(lastNL+1)
+	newState.offset = chunk.start + int64(lastNL+1)
 	states[rel] = newState
 
 	logFile := rel[strings.LastIndex(rel, "/")+1:]
-	reader := bufio.NewReader(bytes.NewReader(newData[:lastNL+1]))
+	reader := bufio.NewReader(bytes.NewReader(chunk.data[:lastNL+1]))
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -458,21 +480,74 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 	}
 }
 
-// readFileChunk opens path, detects log rotation (inode change or file
-// smaller than the stored offset), seeks to the appropriate offset, and
-// reads all available bytes. It returns the data, the base offset the read
-// started from (0 after a rotation reset), and the current inode.
-// Returns (nil, offset, inode, nil) when the file has not grown.
-func readFileChunk(path string, state logState) ([]byte, int64, uint64, error) {
-	f, err := os.Open(path)
+// reportSkip marks rel skipped and says so once for the watcher's life. The
+// stored offset and inode are kept: a regular file at the path resumes where
+// the log left off.
+func (lw *LogWatcher) reportSkip(states map[string]logState, rel, why string) {
+	state := states[rel]
+	if state.skipReported {
+		return
+	}
+	state.skipReported = true
+	states[rel] = state
+	if lw.onError != nil {
+		lw.onError(fmt.Errorf("logwatcher: skipping %s: %s; later skips of this log are not reported", rel, why))
+	}
+}
+
+// maxLogRead is the most bytes one log read takes per poll. A log that grew
+// by more is read from its newest maxLogRead bytes and the gap is reported
+// once, so a watcher can never be made to copy an unbounded amount of log
+// data per poll.
+const maxLogRead = 1 << 20
+
+// logReadTimeout bounds the per-poll log tail exec: the poll must not stall
+// on a hung or frozen container. Same-package tests shorten it.
+var logReadTimeout = 5 * time.Second
+
+// errNotRegularFile marks a log path that is not a regular file: a symlink
+// is not the log it points at, a FIFO would block its reader, and a
+// directory is never a log.
+var errNotRegularFile = errors.New("not a regular file")
+
+// logChunk is one bounded read of a log: the bytes from start onward, the
+// file's current inode, and the count of bytes jumped over when the new
+// part was larger than maxLogRead.
+type logChunk struct {
+	data    []byte
+	start   int64
+	inode   uint64
+	skipped int64
+}
+
+// readFileChunk opens path without following a final symlink, detects log
+// rotation (inode change or file smaller than the stored offset), and reads
+// at most maxLogRead bytes of the newest part. When the new part is larger,
+// the read starts at its last maxLogRead bytes and reports the jumped-over
+// count in skipped: reading on from the offset would lag behind forever.
+// The first line of a jumped read is a fragment; the patterns only test that
+// keywords are contained, so a fragment can miss a match but never invent
+// one, and the cut notice covers the gap. It returns errNotRegularFile when
+// the last path component is not a regular file. It returns an empty chunk
+// at the stored offset when the file has not grown.
+func readFileChunk(path string, state logState) (logChunk, error) {
+	// O_NONBLOCK so a FIFO cannot block the open; the type check below
+	// rejects it. O_NOFOLLOW so a symlinked log is refused, not read.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, state.offset, 0, err
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) {
+			return logChunk{start: state.offset}, errNotRegularFile
+		}
+		return logChunk{start: state.offset}, err
 	}
 	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, state.offset, 0, err
+		return logChunk{start: state.offset}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return logChunk{start: state.offset}, errNotRegularFile
 	}
 
 	var curInode uint64
@@ -480,65 +555,129 @@ func readFileChunk(path string, state logState) ([]byte, int64, uint64, error) {
 		curInode = sysInfo.Ino
 	}
 
-	offset := state.offset
+	start := state.offset
 	// Detect log rotation: inode changed (skip check when state.inode is 0,
-	// which means the previous read used the incus fallback with no inode) or
+	// which means the log has not been read with a known inode yet) or the
 	// file is smaller than our offset (truncation / fresh rotation target).
 	inodeChanged := state.inode != 0 && curInode != 0 && curInode != state.inode
-	if inodeChanged || fi.Size() < offset {
-		offset = 0
+	if inodeChanged || fi.Size() < start {
+		start = 0
 	}
 
-	if fi.Size() == offset {
-		return nil, offset, curInode, nil // no new data
+	if fi.Size() == start {
+		return logChunk{start: start, inode: curInode}, nil // no new data
 	}
 
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, offset, curInode, err
+	var skipped int64
+	if fi.Size()-start > maxLogRead {
+		skipped = fi.Size() - start - maxLogRead
+		start = fi.Size() - maxLogRead
 	}
 
-	data, err := io.ReadAll(f)
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return logChunk{start: start, inode: curInode}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxLogRead))
 	if err != nil {
-		return nil, offset, curInode, err
+		return logChunk{start: start, inode: curInode}, err
 	}
 
-	return data, offset, curInode, nil
+	return logChunk{data: data, start: start, inode: curInode, skipped: skipped}, nil
 }
 
-// pullFileChunk fetches the log file via incus file pull and returns bytes
-// appended since state.offset. It detects truncation by size (no inode
-// available for this path). Returns (nil, base, true) when there is no new
-// content and (nil, offset, false) on error.
-func (lw *LogWatcher) pullFileChunk(ctx context.Context, rel string, state logState) ([]byte, int64, bool) {
-	tmp, err := os.CreateTemp("", "coi-log-*")
+// logTailHeaderMax bounds the header line the container script prints before
+// the data, so the host-side read limit is the data limit plus this slack.
+const logTailHeaderMax = 128
+
+// logTailScript tails at most $4 bytes of the file at $1 from offset $2,
+// restarting at 0 when the file changed inode ($3, 0 = unknown) or shrank.
+// It prints "missing" or "other" when the path is absent or is not a
+// regular file, else the header "file <size> <inode> <start> <skipped>" and
+// then the bytes. The file is opened once on fd 3 and read back through
+// /proc/self/fd/3, so a rotation between the stat and the tail cannot mix
+// two files. stat, tail and head are coreutils, present in every offered
+// image, and tail -c +N seeks rather than reads through, so a sparse log
+// costs nothing unread.
+const logTailScript = `f=$1 off=$2 ino=$3 cap=$4
+[ -e "$f" ] || { echo missing; exit 0; }
+[ ! -L "$f" ] && [ -f "$f" ] || { echo other; exit 0; }
+exec 3< "$f" || exit 1
+set -- $(stat -Lc '%s %i' /proc/self/fd/3)
+size=$1 cur=$2 start=$off skipped=0
+[ "$ino" = 0 ] || [ "$cur" = "$ino" ] || start=0
+[ "$size" -lt "$start" ] && start=0
+if [ $((size - start)) -gt "$cap" ]; then
+	skipped=$((size - start - cap))
+	start=$((size - cap))
+fi
+echo "file $size $cur $start $skipped"
+tail -c +$((start + 1)) /proc/self/fd/3 | head -c "$cap"`
+
+// execFileChunk tails the log through one incus exec, so a log is never
+// copied whole to the host. The state's offset and inode go in as argv,
+// never spliced into the script. It reports the file's fresh inode, so
+// rotation detection works on this path too.
+func (lw *LogWatcher) execFileChunk(ctx context.Context, rel string, state logState) (logChunk, error) {
+	ctx, cancel := context.WithTimeout(ctx, logReadTimeout)
+	defer cancel()
+	args := []string{
+		"exec", lw.containerName, "--", "sh", "-c", logTailScript, "coi-log-tail",
+		"/" + rel, strconv.FormatInt(state.offset, 10), strconv.FormatUint(state.inode, 10),
+		strconv.Itoa(maxLogRead),
+	}
+	out, err := container.IncusOutputLimitedContext(ctx, maxLogRead+logTailHeaderMax, args...)
 	if err != nil {
-		return nil, state.offset, false
+		return logChunk{start: state.offset}, err // absent, stopped container, over the limit
 	}
-	tmpPath := tmp.Name()
-	tmp.Close()
-	defer os.Remove(tmpPath)
-
-	src := lw.containerName + "/" + rel
-	if _, err := container.IncusOutputContext(ctx, "file", "pull", src, tmpPath); err != nil {
-		return nil, state.offset, false // file absent or container not running — benign
+	header, data, ok := bytes.Cut(out, []byte("\n"))
+	if !ok {
+		return logChunk{start: state.offset}, fmt.Errorf("logwatcher: no header from the tail of %s", rel)
 	}
-
-	content, err := os.ReadFile(tmpPath)
+	switch string(header) {
+	case "missing":
+		return logChunk{start: state.offset}, fmt.Errorf("logwatcher: %s is absent", rel)
+	case "other":
+		return logChunk{start: state.offset}, errNotRegularFile
+	}
+	chunk, err := parseLogTailHeader(header, len(data))
 	if err != nil {
-		return nil, state.offset, false
+		return logChunk{start: state.offset}, err
 	}
+	chunk.data = data
+	return chunk, nil
+}
 
-	offset := state.offset
-	// Detect truncation (no inode for incus file pull).
-	if int64(len(content)) < offset {
-		offset = 0
+// parseLogTailHeader reads the "file <size> <inode> <start> <skipped>" line
+// of the container script. dataLen is the byte count that followed the
+// header; a header that does not describe that much data, or that is not
+// four plain numbers, is refused: the container chooses these numbers and
+// the host must not trust them unchecked.
+func parseLogTailHeader(header []byte, dataLen int) (logChunk, error) {
+	bad := func() error { return fmt.Errorf("logwatcher: malformed log tail header %q", header) }
+	fields := strings.Fields(string(header))
+	if len(fields) != 5 || fields[0] != "file" {
+		return logChunk{}, bad()
 	}
-
-	if int64(len(content)) == offset {
-		return nil, offset, true // no new content
+	size, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || size < 0 {
+		return logChunk{}, bad()
 	}
-
-	return content[offset:], offset, true
+	inode, err := strconv.ParseUint(fields[2], 10, 64)
+	if err != nil {
+		return logChunk{}, bad()
+	}
+	start, err := strconv.ParseInt(fields[3], 10, 64)
+	if err != nil || start < 0 {
+		return logChunk{}, bad()
+	}
+	skipped, err := strconv.ParseInt(fields[4], 10, 64)
+	if err != nil || skipped < 0 {
+		return logChunk{}, bad()
+	}
+	if dataLen > maxLogRead || start > size || start+int64(dataLen) > size {
+		return logChunk{}, fmt.Errorf("logwatcher: log tail header %q does not match %d bytes of data", header, dataLen)
+	}
+	return logChunk{start: start, inode: inode, skipped: skipped}, nil
 }
 
 // parseAuthLogLine checks a single log line against known auth patterns and

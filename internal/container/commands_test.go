@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -661,5 +662,64 @@ func TestPublishContainer_NonEphemeralFailureUnchanged(t *testing.T) {
 	_, err := PublishContainer("c1", "img", "", "")
 	if err == nil || !strings.Contains(err.Error(), "disk full") || strings.Contains(err.Error(), "is kept") {
 		t.Errorf("PublishContainer() error = %v, want the bare publish failure", err)
+	}
+}
+
+func TestIncusOutputLimitedContext_UnderLimitUntrimmed(t *testing.T) {
+	fakeIncusScript(t, "printf ' ab \\n'")
+	out, err := IncusOutputLimitedContext(context.Background(), 100, "exec", "c1", "--", "true")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if string(out) != " ab \n" {
+		t.Errorf("out = %q, want the bytes untrimmed", string(out))
+	}
+}
+
+func TestIncusOutputLimitedContext_ExactlyAtLimit(t *testing.T) {
+	fakeIncusScript(t, "printf 'x%.0s' 1 2 3 4 5")
+	out, err := IncusOutputLimitedContext(context.Background(), 5, "exec", "c1", "--", "true")
+	if err != nil || string(out) != "xxxxx" {
+		t.Fatalf("out = %q, err = %v, want 5 bytes and no error", string(out), err)
+	}
+}
+
+// A command that keeps writing past the limit is stopped at once: the call
+// returns with the sentinel instead of following an endless stream.
+func TestIncusOutputLimitedContext_OverLimitStops(t *testing.T) {
+	fakeIncusScript(t, "while :; do head -c 100000 /dev/zero; done")
+	start := time.Now()
+	_, err := IncusOutputLimitedContext(context.Background(), 1000, "exec", "c1", "--", "true")
+	if !errors.Is(err, ErrIncusOutputLimit) {
+		t.Fatalf("err = %v, want ErrIncusOutputLimit", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("took %v, want the command stopped at the limit", elapsed)
+	}
+}
+
+// The error text of a failing command stays bounded: the caller bounded the
+// output, so it bounds the stderr too.
+func TestIncusOutputLimitedContext_StderrBounded(t *testing.T) {
+	fakeIncusScript(t, "head -c 200000 /dev/zero | tr '\\0' 'e' >&2; exit 1")
+	_, err := IncusOutputLimitedContext(context.Background(), 1000, "exec", "c1", "--", "true")
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("err = %v, want an *ExitError", err)
+	}
+	if len(exitErr.Stderr) > limitedStderrKeep {
+		t.Errorf("stderr kept %d bytes, want at most %d", len(exitErr.Stderr), limitedStderrKeep)
+	}
+}
+
+func TestIncusOutputLimitedContext_ExitStatusKept(t *testing.T) {
+	fakeIncusScript(t, "echo boom >&2; exit 3")
+	_, err := IncusOutputLimitedContext(context.Background(), 1000, "exec", "c1", "--", "true")
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode != 3 {
+		t.Fatalf("err = %v, want exit code 3", err)
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err = %v, want it to carry the stderr", err)
 	}
 }

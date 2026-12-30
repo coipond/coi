@@ -248,17 +248,17 @@ func TestReadFileChunk_ReadsFromBeginning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data, base, inode, err := readFileChunk(f, logState{})
+	chunk, err := readFileChunk(f, logState{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(data) != content {
-		t.Errorf("want %q got %q", content, string(data))
+	if string(chunk.data) != content {
+		t.Errorf("want %q got %q", content, string(chunk.data))
 	}
-	if base != 0 {
-		t.Errorf("want base 0 got %d", base)
+	if chunk.start != 0 {
+		t.Errorf("want start 0 got %d", chunk.start)
 	}
-	if inode == 0 {
+	if chunk.inode == 0 {
 		t.Error("want non-zero inode")
 	}
 }
@@ -271,15 +271,15 @@ func TestReadFileChunk_RespectsOffset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data, base, _, err := readFileChunk(f, logState{offset: int64(len(first))})
+	chunk, err := readFileChunk(f, logState{offset: int64(len(first))})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(data) != second {
-		t.Errorf("want %q got %q", second, string(data))
+	if string(chunk.data) != second {
+		t.Errorf("want %q got %q", second, string(chunk.data))
 	}
-	if base != int64(len(first)) {
-		t.Errorf("want base %d got %d", len(first), base)
+	if chunk.start != int64(len(first)) {
+		t.Errorf("want start %d got %d", len(first), chunk.start)
 	}
 }
 
@@ -290,21 +290,20 @@ func TestReadFileChunk_NoNewContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data, base, _, err := readFileChunk(f, logState{offset: int64(len(content))})
+	chunk, err := readFileChunk(f, logState{offset: int64(len(content))})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if data != nil {
-		t.Errorf("want nil data when no new content, got %q", string(data))
+	if chunk.data != nil {
+		t.Errorf("want nil data when no new content, got %q", string(chunk.data))
 	}
-	if base != int64(len(content)) {
-		t.Errorf("offset should not change, want %d got %d", len(content), base)
+	if chunk.start != int64(len(content)) {
+		t.Errorf("offset should not change, want %d got %d", len(content), chunk.start)
 	}
 }
 
 func TestReadFileChunk_FileNotFound(t *testing.T) {
-	_, _, _, err := readFileChunk("/nonexistent/path/file.log", logState{})
-	if err == nil {
+	if _, err := readFileChunk("/nonexistent/path/file.log", logState{}); err == nil {
 		t.Error("expected error for non-existent file, got nil")
 	}
 }
@@ -323,15 +322,15 @@ func TestReadFileChunk_RotationByTruncation(t *testing.T) {
 	}
 
 	// State has offset past end of new file — should reset to 0.
-	data, base, _, err := readFileChunk(f, logState{offset: int64(len(original))})
+	chunk, err := readFileChunk(f, logState{offset: int64(len(original))})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if base != 0 {
-		t.Errorf("want base 0 after rotation, got %d", base)
+	if chunk.start != 0 {
+		t.Errorf("want start 0 after rotation, got %d", chunk.start)
 	}
-	if string(data) != rotated {
-		t.Errorf("want rotated content %q got %q", rotated, string(data))
+	if string(chunk.data) != rotated {
+		t.Errorf("want rotated content %q got %q", rotated, string(chunk.data))
 	}
 }
 
@@ -344,10 +343,11 @@ func TestReadFileChunk_RotationByInodeChange(t *testing.T) {
 	}
 
 	// Read first to capture the real inode.
-	_, _, inode, err := readFileChunk(f, logState{})
+	chunk, err := readFileChunk(f, logState{})
 	if err != nil {
 		t.Fatalf("unexpected error on first read: %v", err)
 	}
+	inode := chunk.inode
 
 	// Simulate log rotation: remove and recreate (new inode).
 	if err := os.Remove(f); err != nil {
@@ -359,25 +359,24 @@ func TestReadFileChunk_RotationByInodeChange(t *testing.T) {
 	}
 
 	// State has old inode and offset at end of original file.
-	data, base, _, err := readFileChunk(f, logState{offset: int64(len(original)), inode: inode})
+	chunk, err = readFileChunk(f, logState{offset: int64(len(original)), inode: inode})
 	if err != nil {
 		t.Fatalf("unexpected error after rotation: %v", err)
 	}
-	if base != 0 {
-		t.Errorf("want base 0 after inode change, got %d", base)
+	if chunk.start != 0 {
+		t.Errorf("want start 0 after inode change, got %d", chunk.start)
 	}
-	if string(data) != rotated {
-		t.Errorf("want rotated content %q got %q", rotated, string(data))
+	if string(chunk.data) != rotated {
+		t.Errorf("want rotated content %q got %q", rotated, string(chunk.data))
 	}
 }
 
 // TestReadFileChunk_RotationMissedWhenInodeUnknown documents the hazard the
-// inode-preservation fix in pollFile guards against: when the stored inode is 0
-// (unknown — e.g. a prior read went through the incus fallback, which has no
-// file descriptor), readFileChunk CANNOT detect a rotation whose replacement
-// file is >= the old offset, so the post-rotation content is silently skipped.
-// This is exactly why pollFile must preserve the last-known inode across
-// fallback reads instead of clobbering it with 0.
+// inode handling in pollFile guards against: when the stored inode is 0
+// (unknown — the log has not been read with a known inode yet), readFileChunk
+// CANNOT detect a rotation whose replacement file is >= the old offset, so
+// the post-rotation content is silently skipped. This is exactly why every
+// read path must record a fresh inode instead of clobbering it with 0.
 func TestReadFileChunk_RotationMissedWhenInodeUnknown(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "test.log")
@@ -396,20 +395,20 @@ func TestReadFileChunk_RotationMissedWhenInodeUnknown(t *testing.T) {
 	}
 
 	// inode: 0 disables the inode check; size == offset defeats the size check.
-	data, base, _, err := readFileChunk(f, logState{offset: int64(len(original)), inode: 0})
+	chunk, err := readFileChunk(f, logState{offset: int64(len(original)), inode: 0})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if base != int64(len(original)) || len(data) != 0 {
+	if chunk.start != int64(len(original)) || len(chunk.data) != 0 {
 		t.Fatalf("hazard characterization changed: with a lost inode the rotation "+
-			"should be missed (base=%d, len(data)=%d)", base, len(data))
+			"should be missed (start=%d, len(data)=%d)", chunk.start, len(chunk.data))
 	}
 }
 
 // TestPollFile_DetectsRotationViaProcRoot exercises the real pollFile host-side
 // path (reading /proc/<pid>/root/<rel>) across a log rotation, which is what the
-// test_log_rotation_handled integration test relies on. With the inode
-// preserved (as the fix guarantees after any fallback blip), a rotation into a
+// test_log_rotation_handled integration test relies on. With the inode of the
+// last read kept (every read path records a fresh one), a rotation into a
 // same-size file is still detected.
 func TestPollFile_DetectsRotationViaProcRoot(t *testing.T) {
 	dir := t.TempDir()
@@ -655,5 +654,709 @@ func TestLogWatcherRun_StopsReaderBeforeClosingFd(t *testing.T) {
 	}
 	if !<-fdOpenAtReaderStop {
 		t.Fatal("Run closed the inotify fd before its reader stopped")
+	}
+}
+
+// sshLine is an auth.log line matching ssh_failed_password with the given
+// client address.
+func sshLine(addr string) string {
+	return "Jun  5 12:00:00 coi sshd[1]: Failed password for a from " + addr + " port 22 ssh2\n"
+}
+
+// fillerOf returns n bytes that match no log pattern.
+func fillerOf(n int) string { return strings.Repeat("x", n) }
+
+// pollHost drives lw.pollFile through the host path: pid is this process, so
+// /proc/<pid>/root/<rel> is the host path /<rel>.
+func pollHost(lw *LogWatcher, rel string, states map[string]logState) {
+	lw.pollFile(context.Background(), rel, states, os.Getpid())
+}
+
+func TestPollFile_CutNoticeOnce_Host(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+
+	// One matching line before the read window and one inside it: only the
+	// newest maxLogRead bytes are read, and the gap is reported once.
+	content := sshLine("1.1.1.1") + fillerOf(maxLogRead) + "\n" + sshLine("2.2.2.2")
+	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 1 || !strings.Contains(threats[0].Description, "2.2.2.2") {
+		t.Fatalf("threats = %d, want only the line inside the window", len(threats))
+	}
+	wantSkipped := strconv.Itoa(len(content) - maxLogRead)
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), wantSkipped+" bytes skipped") {
+		t.Fatalf("errs = %v, want one cut notice naming %s skipped bytes", errs, wantSkipped)
+	}
+
+	// A second over-limit append: the gap is not reported again.
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(fillerOf(maxLogRead) + "\n" + sshLine("3.3.3.3")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	pollHost(lw, rel, states)
+	if len(threats) != 2 || !strings.Contains(threats[1].Description, "3.3.3.3") {
+		t.Fatalf("threats = %d, want the newest line found", len(threats))
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errs = %v, want no second cut notice", errs)
+	}
+
+	// An append of exactly the limit is not a cut: no notice, and the offset
+	// still lands at the end of the file.
+	if err := os.WriteFile(logPath, []byte(fillerOf(maxLogRead-1)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	states[rel] = logState{}
+	pollHost(lw, rel, states)
+	if len(errs) != 1 {
+		t.Fatalf("errs = %v, want no notice for a read of exactly the limit", errs)
+	}
+	if states[rel].offset != int64(maxLogRead) {
+		t.Errorf("offset = %d, want %d", states[rel].offset, maxLogRead)
+	}
+}
+
+func TestPollFile_SparseFileCut_Host(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(50 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("\n"+sshLine("9.9.9.9")), 50<<20); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	pollHost(lw, rel, states)
+	if len(threats) != 1 || !strings.Contains(threats[0].Description, "9.9.9.9") {
+		t.Fatalf("threats = %v, want the line at the end of the sparse file", threats)
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "bytes skipped") {
+		t.Fatalf("errs = %v, want one cut notice", errs)
+	}
+}
+
+func TestPollFile_PartialLineReRead_Host(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+
+	line := sshLine("1.1.1.1")
+	if err := os.WriteFile(logPath, []byte(strings.TrimSuffix(line, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 0 {
+		t.Fatalf("threats = %d, want none before the newline arrives", len(threats))
+	}
+
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	pollHost(lw, rel, states)
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d, want the completed line once", len(threats))
+	}
+}
+
+// An unfinished line longer than the read limit must not stall the watcher:
+// the read jumps to the newest bytes each poll, and once the line is
+// finished the lines after it are found.
+func TestPollFile_UnfinishedOverLimit_Host(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+
+	long := strings.Repeat("y", maxLogRead+10)
+	if err := os.WriteFile(logPath, []byte(long), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 0 {
+		t.Fatalf("threats = %d, want none for the unfinished line", len(threats))
+	}
+
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n" + sshLine("1.1.1.1")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	pollHost(lw, rel, states)
+	if len(threats) != 1 || !strings.Contains(threats[0].Description, "1.1.1.1") {
+		t.Fatalf("threats = %v, want the line after the finished long line", threats)
+	}
+}
+
+func TestPollFile_Shrink_Host(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")+fillerOf(100)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d, want the first line", len(threats))
+	}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 2 || !strings.Contains(threats[1].Description, "2.2.2.2") {
+		t.Fatalf("threats = %d, want the shorter file read from 0", len(threats))
+	}
+}
+
+func TestPollFile_RotationOverLimit_Host(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+
+	if err := os.Rename(logPath, filepath.Join(dir, "auth.log.1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(fillerOf(maxLogRead)+"\n"+sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 2 || !strings.Contains(threats[1].Description, "2.2.2.2") {
+		t.Fatalf("threats = %d, want the rotated file read from its newest part", len(threats))
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "bytes skipped") {
+		t.Fatalf("errs = %v, want one cut notice", errs)
+	}
+}
+
+// A symlink, FIFO or directory at a log path is skipped with one notice,
+// without a fallback call (a pull or exec of a FIFO would block); a regular
+// file later at the same path is read again.
+func TestPollFile_SkipsNonRegular_Host(t *testing.T) {
+	for _, kind := range []string{"symlink", "fifo", "dir"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "auth.log")
+			rel := strings.TrimPrefix(logPath, "/")
+			switch kind {
+			case "symlink":
+				if err := os.WriteFile(filepath.Join(dir, "elsewhere"), []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "elsewhere"), logPath); err != nil {
+					t.Fatal(err)
+				}
+			case "fifo":
+				if err := unix.Mkfifo(logPath, 0o644); err != nil {
+					t.Skipf("mkfifo: %v", err)
+				}
+			case "dir":
+				if err := os.Mkdir(logPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			logPath2 := fakePauseIncus(t)
+			var threats []ThreatEvent
+			var errs []error
+			lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+				func(e error) { errs = append(errs, e) })
+			states := map[string]logState{rel: {offset: 5, inode: 7}}
+
+			pollHost(lw, rel, states)
+			pollHost(lw, rel, states)
+			if len(threats) != 0 {
+				t.Fatalf("threats = %d, want none", len(threats))
+			}
+			if len(errs) != 1 || !strings.Contains(errs[0].Error(), "skipping") {
+				t.Fatalf("errs = %v, want one skip notice", errs)
+			}
+			if st := states[rel]; st.offset != 5 || st.inode != 7 {
+				t.Errorf("state = %+v, want offset and inode kept", st)
+			}
+			if b, _ := os.ReadFile(logPath2); len(b) != 0 {
+				t.Errorf("incus calls = %q, want none", b)
+			}
+
+			// A regular file at the same path resumes the watch.
+			if err := os.Remove(logPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			pollHost(lw, rel, states)
+			if len(threats) != 1 {
+				t.Fatalf("threats = %d, want the regular file read", len(threats))
+			}
+		})
+	}
+}
+
+// A log that is absent on both paths stays silent and keeps the state.
+func TestPollFile_MissingSilent(t *testing.T) {
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo missing ;;`)
+	rel := "var/log/auth.log"
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{rel: {offset: 5, inode: 7}}
+
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 0 {
+		t.Fatalf("threats = %d, want none", len(threats))
+	}
+	for _, e := range errs {
+		if strings.Contains(e.Error(), "skipping") || strings.Contains(e.Error(), "skipped") {
+			t.Fatalf("errs = %v, want no cut or skip notice for a missing log", errs)
+		}
+	}
+	if st := states[rel]; st.offset != 5 || st.inode != 7 {
+		t.Errorf("state = %+v, want offset and inode kept", st)
+	}
+	if calls, _ := os.ReadFile(logPath); !strings.Contains(string(calls), "coi-log-tail") {
+		t.Errorf("incus calls = %q, want the tail exec", calls)
+	}
+}
+
+// fallbackLog arms the fake incus to run the real tail script on the host.
+func fallbackLog(t *testing.T) string {
+	t.Helper()
+	return fakePauseIncus(t, containerScanArm("sh"))
+}
+
+func TestPollFile_Fallback_CutNoticeOnce(t *testing.T) {
+	fallbackLog(t)
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")+fillerOf(maxLogRead)+"\n"+sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 1 || !strings.Contains(threats[0].Description, "2.2.2.2") {
+		t.Fatalf("threats = %v, want only the line inside the window", threats)
+	}
+	if len(errs) != 2 || !strings.Contains(errs[1].Error(), "bytes skipped") {
+		t.Fatalf("errs = %v, want the fallback transition and one cut notice", errs)
+	}
+
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(fillerOf(maxLogRead) + "\n" + sshLine("3.3.3.3")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 2 || !strings.Contains(threats[1].Description, "3.3.3.3") {
+		t.Fatalf("threats = %d, want the newest line found", len(threats))
+	}
+	if len(errs) != 2 {
+		t.Fatalf("errs = %v, want no second cut notice", errs)
+	}
+}
+
+// The fallback records a fresh inode, so a rotation into a same-size file is
+// detected there too.
+func TestPollFile_Fallback_RotationSameSize(t *testing.T) {
+	fallbackLog(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d, want the first line", len(threats))
+	}
+	if states[rel].inode == 0 {
+		t.Fatal("want the fallback to record a fresh inode")
+	}
+
+	if err := os.Rename(logPath, filepath.Join(dir, "auth.log.1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 2 || !strings.Contains(threats[1].Description, "2.2.2.2") {
+		t.Fatalf("threats = %d, want the rotated same-size file read", len(threats))
+	}
+}
+
+// The fallback never copies a whole log to the host: no incus file pull.
+func TestPollFile_Fallback_NoFilePull(t *testing.T) {
+	logPath := fallbackLog(t)
+	file := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(file, "/")
+	if err := os.WriteFile(file, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lw := NewLogWatcher("c1", nil, nil)
+	lw.pollFile(context.Background(), rel, map[string]logState{}, 0)
+
+	calls, _ := os.ReadFile(logPath)
+	if strings.Contains(string(calls), "file pull") {
+		t.Errorf("incus calls = %q, want no file pull", calls)
+	}
+}
+
+// A malformed header (the container chooses these numbers) is refused: the
+// state is kept and a later good poll works.
+func TestPollFile_Fallback_MalformedHeader(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'file 5 1 9 0\nbroken\n' ;;`)
+	rel := "var/log/auth.log"
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{rel: {offset: 3, inode: 9}}
+
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 0 {
+		t.Fatalf("threats = %d, want none from a bad header", len(threats))
+	}
+	if st := states[rel]; st.offset != 3 || st.inode != 9 {
+		t.Errorf("state = %+v, want offset and inode kept", st)
+	}
+
+	fallbackLog(t)
+	file := filepath.Join(t.TempDir(), "auth.log")
+	rel2 := strings.TrimPrefix(file, "/")
+	if err := os.WriteFile(file, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	states2 := map[string]logState{}
+	lw.pollFile(context.Background(), rel2, states2, 0)
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d, want the next good poll to work", len(threats))
+	}
+}
+
+// The container controls the exec output, so the host bounds it: an answer
+// over the limit is dropped with one skip notice and the state kept.
+func TestPollFile_Fallback_OutputOverLimit(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'file 10 1 0 0\n'; head -c 5000000 /dev/zero ;;`)
+	rel := "var/log/auth.log"
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{rel: {offset: 3, inode: 9}}
+
+	lw.pollFile(context.Background(), rel, states, 0)
+	lw.pollFile(context.Background(), rel, states, 0)
+	var skips int
+	for _, e := range errs {
+		if strings.Contains(e.Error(), "skipping") {
+			skips++
+		}
+	}
+	if skips != 1 {
+		t.Fatalf("errs = %v, want exactly one skip notice", errs)
+	}
+	if st := states[rel]; st.offset != 3 || st.inode != 9 {
+		t.Errorf("state = %+v, want offset and inode kept", st)
+	}
+}
+
+// A hung exec must not stall the poll: logReadTimeout stops it.
+func TestPollFile_Fallback_BoundsHungExec(t *testing.T) {
+	old := logReadTimeout
+	t.Cleanup(func() { logReadTimeout = old })
+	logReadTimeout = 200 * time.Millisecond
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+	rel := "var/log/auth.log"
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{rel: {offset: 3, inode: 9}}
+
+	start := time.Now()
+	lw.pollFile(context.Background(), rel, states, 0)
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("took %v, want the exec stopped near logReadTimeout", elapsed)
+	}
+	if st := states[rel]; st.offset != 3 || st.inode != 9 {
+		t.Errorf("state = %+v, want offset and inode kept", st)
+	}
+}
+
+// Switching host path → fallback → host path loses no line, reports none
+// twice, and keeps the cut flag across the state writes.
+func TestPollFile_HostFallbackHost_NoLossNoDup(t *testing.T) {
+	fallbackLog(t)
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+	pid := os.Getpid()
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, pid)
+
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(sshLine("2.2.2.2")); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	lw.pollFile(context.Background(), rel, states, 0)
+
+	if err := os.Truncate(logPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(fillerOf(maxLogRead+200)+"\n"+sshLine("3.3.3.3")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(errs) != 2 || !strings.Contains(errs[1].Error(), "bytes skipped") {
+		t.Fatalf("errs = %v, want the transition and one cut notice", errs)
+	}
+
+	if err := os.WriteFile(logPath, []byte(sshLine("4.4.4.4")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, pid)
+
+	if len(threats) != 4 {
+		t.Fatalf("threats = %d (%v), want each line exactly once", len(threats), threats)
+	}
+	for i, want := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"} {
+		if !strings.Contains(threats[i].Description, want) {
+			t.Errorf("threat %d = %v, want %s", i, threats[i].Description, want)
+		}
+	}
+}
+
+// TestMonitorPatternsDoNotFlagTheLogTail: the tail command runs in the
+// container on every fallback poll; its own command line and the helpers it
+// runs must not read as a reverse shell or an environment scan.
+func TestMonitorPatternsDoNotFlagTheLogTail(t *testing.T) {
+	argv := []string{"sh", "-c", logTailScript, "coi-log-tail", "/var/log/auth.log", "0", "0", "1048576"}
+	procs := []Process{{PID: 1, Name: "sh", Command: strings.Join(argv, " "), Argv: argv}}
+	if threats := DetectReverseShells(procs); len(threats) != 0 {
+		t.Errorf("threats = %+v, want none for the monitor's own log tail", threats)
+	}
+	if threats := DetectEnvScanning(procs); len(threats) != 0 {
+		t.Errorf("threats = %+v, want none for the monitor's own log tail", threats)
+	}
+	for _, cmd := range []string{
+		strings.Join(argv, " "),
+		"stat -Lc %s %i /proc/self/fd/3",
+		"tail -c +1025 /proc/self/fd/3",
+		"head -c 1048576",
+	} {
+		if name := matchSuspiciousExec(cmd, defaultExecPatterns); name != "" {
+			t.Errorf("matchSuspiciousExec(%q) = %s, want none", cmd, name)
+		}
+	}
+}
+
+// The container script answers "other" for a path it will not read: skip
+// notice once, state kept.
+func TestPollFile_Fallback_OtherSkips(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo other ;;`)
+	rel := "var/log/auth.log"
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{rel: {offset: 3, inode: 9}}
+
+	lw.pollFile(context.Background(), rel, states, 0)
+	lw.pollFile(context.Background(), rel, states, 0)
+	var skips int
+	for _, e := range errs {
+		if strings.Contains(e.Error(), "skipping") {
+			skips++
+		}
+	}
+	if skips != 1 {
+		t.Fatalf("errs = %v, want exactly one skip notice", errs)
+	}
+	if st := states[rel]; st.offset != 3 || st.inode != 9 {
+		t.Errorf("state = %+v, want offset and inode kept", st)
+	}
+}
+
+// The script itself refuses a symlinked log: the tail exec runs the real
+// script and must answer "other".
+func TestPollFile_Fallback_ScriptRefusesSymlink(t *testing.T) {
+	fallbackLog(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "target"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "auth.log")
+	if err := os.Symlink(filepath.Join(dir, "target"), logPath); err != nil {
+		t.Fatal(err)
+	}
+	rel := strings.TrimPrefix(logPath, "/")
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	lw.pollFile(context.Background(), rel, map[string]logState{}, 0)
+	if len(errs) != 2 || !strings.Contains(errs[1].Error(), "skipping") {
+		t.Fatalf("errs = %v, want the transition and one skip notice", errs)
+	}
+}
+
+// A header whose data count exceeds the read limit is refused even when the
+// host-side output limit did not catch it.
+func TestPollFile_Fallback_DataOverLimit(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'file 3000000 1 0 0\n'; head -c 1048600 /dev/zero ;;`)
+	rel := "var/log/auth.log"
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{rel: {offset: 3, inode: 9}}
+
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 0 {
+		t.Fatalf("threats = %d, want none", len(threats))
+	}
+	if st := states[rel]; st.offset != 3 || st.inode != 9 {
+		t.Errorf("state = %+v, want offset and inode kept", st)
+	}
+}
+
+// Two complete lines in one read are reported once each: the offset advances
+// past the last newline, not the first.
+func TestPollFile_TwoLinesOnePoll_Host(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")+sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+	pollHost(lw, rel, states)
+	if len(threats) != 2 {
+		t.Fatalf("threats = %d, want both lines once", len(threats))
+	}
+	if st := states[rel]; st.offset != int64(len(sshLine("1.1.1.1"))+len(sshLine("2.2.2.2"))) {
+		t.Errorf("offset = %d, want the end of the file", st.offset)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 2 {
+		t.Fatalf("threats = %d, want no repeats on the next poll", len(threats))
+	}
+}
+
+// The container chooses the header numbers, so every clause that refuses a
+// header the script would never print is tested here: a hostile container
+// must not be able to push the host offset or the read limit anywhere.
+func TestParseLogTailHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		header  string
+		dataLen int
+		wantErr bool
+	}{
+		{"good", "file 10 7 4 0", 6, false},
+		{"good with skipped", "file 100 7 0 90", 100, false},
+		{"good empty data", "file 10 7 10 0", 0, false},
+		{"six fields", "file 10 7 0 0 9", 10, true},
+		{"four fields", "file 10 7 0", 10, true},
+		{"wrong word", "tail 10 7 0 0", 10, true},
+		{"negative size", "file -1 7 0 0", 0, true},
+		{"negative inode", "file 10 -7 0 0", 0, true},
+		{"negative start", "file 10 7 -1 0", 0, true},
+		{"negative skipped", "file 10 7 0 -1", 10, true},
+		{"non-numeric inode", "file 10 x 0 0", 0, true},
+		{"start past size", "file 5 7 6 0", 0, true},
+		{"data past size", "file 5 7 0 0", 6, true},
+		{"data over the limit", "file 3000000 7 0 0", maxLogRead + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := parseLogTailHeader([]byte(tc.header), tc.dataLen)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseLogTailHeader(%q) = %+v, want an error", tc.header, c)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseLogTailHeader(%q) err = %v", tc.header, err)
+			}
+		})
 	}
 }
