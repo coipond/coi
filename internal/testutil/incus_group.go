@@ -1,8 +1,5 @@
 //go:build integration
 
-// Package testutil holds helpers shared by the integration-tagged tests of
-// several packages. Every file is integration-tagged, so the package is empty
-// (and skipped by ./... patterns) in unit builds.
 package testutil
 
 import (
