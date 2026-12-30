@@ -138,6 +138,32 @@ func TestSourceFingerprint_AdHocCredentialFormatIsStable(t *testing.T) {
 	}
 }
 
+// A bundle fingerprint line carries the bundle name, so renaming a bundle or
+// adding a file to it re-arms approval even when the expanded files would
+// match, and it can never collide with an ad-hoc line for the same paths.
+func TestSourceFingerprint_BundleCredentialFormatIsStable(t *testing.T) {
+	const line = `credential-bundle:"codex"|"/h"|"/c"|"0600"`
+	want := sha256.Sum256([]byte(line))
+	bundle := func(name, host, container string) CredentialEntry {
+		return CredentialEntry{BundleName: name, HostPath: host, ContainerPath: container, Mode: "0600", Untrusted: true, SourcePath: "s"}
+	}
+	if got := sourceFingerprint(nil, nil, []CredentialEntry{bundle("codex", "/h", "/c")}, nil, 0); got != hex.EncodeToString(want[:]) {
+		t.Errorf("bundle credential fingerprint = %s, want sha256 of %q", got, line)
+	}
+	if sourceFingerprint(nil, nil, []CredentialEntry{bundle("codex", "/h", "/c")}, nil, 0) ==
+		sourceFingerprint(nil, nil, []CredentialEntry{bundle("codex2", "/h", "/c")}, nil, 0) {
+		t.Error("renaming a bundle should change the fingerprint")
+	}
+	one := []CredentialEntry{bundle("codex", "/h", "/c")}
+	two := append(append([]CredentialEntry{}, one...), bundle("codex", "/h2", "/c2"))
+	if sourceFingerprint(nil, nil, one, nil, 0) == sourceFingerprint(nil, nil, two, nil, 0) {
+		t.Error("adding a file to a bundle should change the fingerprint")
+	}
+	if sourceFingerprint(nil, nil, one, nil, 0) == sourceFingerprint(nil, nil, []CredentialEntry{tc("/h", "/c", "0600", true, "s")}, nil, 0) {
+		t.Error("a bundle entry must not hash the same as an ad-hoc entry with the same paths")
+	}
+}
+
 func TestFilterTrusted_GatesOnlyEscapingUntrusted(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(TrustEnvVar, "")
@@ -852,8 +878,9 @@ func TestGateTrusted_WarnsPerDroppedEntry(t *testing.T) {
 	}
 }
 
-// A dropped bundle warns once per source, not once per file; the same bundle
-// from a second source gets its own warning.
+// A dropped bundle warns once per (source, bundle), not once per file: a second
+// bundle in the same source and the same bundle from a second source each get
+// their own warning.
 func TestGateTrusted_WarnsOncePerDroppedBundle(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(TrustEnvVar, "")
@@ -863,6 +890,7 @@ func TestGateTrusted_WarnsOncePerDroppedBundle(t *testing.T) {
 	f := TrustedForwarding{Credentials: &CredentialConfig{Entries: []CredentialEntry{
 		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex", Untrusted: true, SourcePath: srcA},
 		{HostPath: "/home/u/.codex/config.toml", ContainerPath: ".codex/config.toml", BundleName: "codex", Untrusted: true, SourcePath: srcA},
+		{HostPath: "/home/u/.pi/agent/auth.json", ContainerPath: ".pi/agent/auth.json", BundleName: "pi", Untrusted: true, SourcePath: srcA},
 		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex", Untrusted: true, SourcePath: srcB},
 	}}}
 	var logged []string
@@ -874,6 +902,7 @@ func TestGateTrusted_WarnsOncePerDroppedBundle(t *testing.T) {
 	}
 	want := []string{
 		"Warning: ignoring untrusted credential bundle \"codex\" from " + srcA + " (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted credential bundle \"pi\" from " + srcA + " (run 'coi trust' or set COI_TRUST_ALL=1)",
 		"Warning: ignoring untrusted credential bundle \"codex\" from " + srcB + " (run 'coi trust' or set COI_TRUST_ALL=1)",
 	}
 	if strings.Join(logged, "\n") != strings.Join(want, "\n") {

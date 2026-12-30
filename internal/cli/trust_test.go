@@ -124,6 +124,31 @@ func TestShowCredentialBundles_SkipsTrustedAndAdHoc(t *testing.T) {
 	}
 }
 
+// Each (source, bundle) group prints all of its files under its own heading,
+// in config order: a second bundle in the same source and the same bundle from
+// a second source never merge into one heading.
+func TestShowCredentialBundles_PrintsEveryFileOfEveryGroup(t *testing.T) {
+	srcA := "/ws/.coi/config.toml"
+	srcB := "/ws/.coi/profiles/dev/config.toml"
+	var b strings.Builder
+	showCredentialBundles(&b, []session.CredentialEntry{
+		{BundleName: "codex", HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", Untrusted: true, SourcePath: srcA},
+		{BundleName: "codex", HostPath: "/home/u/.codex/config.toml", ContainerPath: ".codex/config.toml", Untrusted: true, SourcePath: srcA},
+		{BundleName: "pi", HostPath: "/home/u/.pi/agent/auth.json", ContainerPath: ".pi/agent/auth.json", Untrusted: true, SourcePath: srcA},
+		{BundleName: "codex", HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", Untrusted: true, SourcePath: srcB},
+	})
+	want := "credential bundle \"codex\" from \"" + srcA + "\", copied into the container once approved:\n" +
+		"  \"/home/u/.codex/auth.json\"\n" +
+		"  \"/home/u/.codex/config.toml\"\n" +
+		"credential bundle \"pi\" from \"" + srcA + "\", copied into the container once approved:\n" +
+		"  \"/home/u/.pi/agent/auth.json\"\n" +
+		"credential bundle \"codex\" from \"" + srcB + "\", copied into the container once approved:\n" +
+		"  \"/home/u/.codex/auth.json\"\n"
+	if b.String() != want {
+		t.Errorf("showCredentialBundles output:\n%s\nwant:\n%s", b.String(), want)
+	}
+}
+
 func TestTrust_NothingToTrust(t *testing.T) {
 	a, _ := projectApp(t, "[container]\nimage = \"coi-default\"\n", "[container]\nimage = \"coi-default\"\n")
 	out := captureOutput(t, &os.Stderr, func() {

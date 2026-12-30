@@ -106,8 +106,8 @@ func (a *App) runTrust(_ *cobra.Command, _ []string) error {
 		return err
 	}
 
-	// Show every gated credential bundle and its files before the approval is
-	// saved, so the user sees which host files `coi trust` is copying.
+	// Printed before the approval is saved, so the user sees which host files
+	// `coi trust` is copying.
 	showCredentialBundles(os.Stderr, cc.Entries)
 
 	sources, err := session.TrustSources(mc, sc, cc, pc, absWorkspace)
