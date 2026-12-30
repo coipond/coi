@@ -893,8 +893,8 @@ func TestPollFile_ResolvesInsideContainerRoot(t *testing.T) {
 }
 
 // TestPollFile_SkipsNonRegularFile checks a log path that resolved to a FIFO
-// or a directory returns at once: it is not read on the host and never
-// reaches the incus pull, where a FIFO would block the poll.
+// or a directory returns at once: it is not read on the host, where a FIFO
+// can block the poll, and never reaches the incus pull.
 func TestPollFile_SkipsNonRegularFile(t *testing.T) {
 	for _, kind := range []string{"fifo", "directory"} {
 		t.Run(kind, func(t *testing.T) {

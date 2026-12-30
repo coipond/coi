@@ -87,10 +87,10 @@ func TestOpenInContainer(t *testing.T) {
 	}
 }
 
-// TestOpenInContainer_OtherMount checks a watched path on its own mount
-// inside the container is refused: the lookup crosses no mount. /proc is
-// such a mount for the calling process itself.
-func TestOpenInContainer_OtherMount(t *testing.T) {
+// TestOpenInContainer_OtherFilesystem checks a target on a different
+// filesystem than the container root is refused: its st_dev differs from the
+// root's. /proc is such a filesystem for the calling process itself.
+func TestOpenInContainer_OtherFilesystem(t *testing.T) {
 	if _, err := openInContainer(os.Getpid(), "proc/version"); !errors.Is(err, unix.EXDEV) {
 		t.Fatalf("err %v, want EXDEV", err)
 	}
@@ -246,8 +246,9 @@ func TestOpenLogInContainer(t *testing.T) {
 		t.Errorf("own-mount log opened dev %d ino %d, want %s", st.Dev, st.Ino, target)
 	}
 
-	// Without RESOLVE_NO_XDEV the lookup still cannot leave the root: a
-	// target that exists only beside it is not found.
+	// Crossing mounts is allowed, leaving the root is not: RESOLVE_IN_ROOT
+	// clamps the lookup, so a target that exists only beside the root is not
+	// found.
 	root := fakeProcRoot(t)
 	dir2 := filepath.Dir(root)
 	if err := os.WriteFile(filepath.Join(dir2, "outside"), []byte("x"), 0o644); err != nil {

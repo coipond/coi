@@ -25,8 +25,7 @@ const openatRetries = 4
 // marked file. openat2 needs Linux 5.6; a kernel without it gets ENOSYS,
 // never a lookup by path instead.
 func openInContainer(pid int, rel string) (int, error) {
-	fd, err := openInContainerResolve(pid, rel,
-		unix.RESOLVE_IN_ROOT|unix.RESOLVE_NO_MAGICLINKS)
+	fd, err := openInContainerResolve(pid, rel)
 	if err != nil {
 		return -1, err
 	}
@@ -52,8 +51,7 @@ func openInContainer(pid int, rel string) (int, error) {
 // links are refused. A target on procfs or sysfs is refused with errPseudoFS:
 // reading such a file (for example /proc/kmsg) can block the poll.
 func openLogInContainer(pid int, rel string) (int, error) {
-	fd, err := openInContainerResolve(pid, rel,
-		unix.RESOLVE_IN_ROOT|unix.RESOLVE_NO_MAGICLINKS)
+	fd, err := openInContainerResolve(pid, rel)
 	if err != nil {
 		return -1, err
 	}
@@ -74,8 +72,8 @@ func openLogInContainer(pid int, rel string) (int, error) {
 var errPseudoFS = errors.New("pseudo-filesystem target")
 
 // openInContainerResolve opens rel as an O_PATH fd inside the container root
-// of pid; resolve carries the openat2 RESOLVE_* flags of the lookup.
-func openInContainerResolve(pid int, rel string, resolve uint64) (int, error) {
+// of pid. Mount crossings are allowed; the callers check the target.
+func openInContainerResolve(pid int, rel string) (int, error) {
 	rootFd, err := unix.Open(fmt.Sprintf(procRootPattern, pid),
 		unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -85,7 +83,7 @@ func openInContainerResolve(pid int, rel string, resolve uint64) (int, error) {
 
 	how := &unix.OpenHow{
 		Flags:   unix.O_PATH | unix.O_CLOEXEC,
-		Resolve: resolve,
+		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
 	}
 	for attempt := 0; ; attempt++ {
 		fd, err := openat2(rootFd, rel, how)
@@ -98,10 +96,9 @@ func openInContainerResolve(pid int, rel string, resolve uint64) (int, error) {
 	}
 }
 
-// fdPath is the path that reopens fd's target by name. fanotify_mark and
-// inotify_add_watch refuse an O_PATH fd passed directly, and a reader needs
-// a name, but resolving /proc/self/fd/N lands on the very inode the fd
-// refers to: it cannot point elsewhere.
+// fdPath is the path that reopens fd's target by name. fanotify_mark refuses
+// an O_PATH fd passed directly, and inotify_add_watch and a reader need a
+// name; /proc/self/fd/N resolves to the very inode the fd refers to.
 func fdPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
 }
