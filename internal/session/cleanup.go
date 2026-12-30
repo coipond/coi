@@ -49,6 +49,11 @@ type CleanupOptions struct {
 	KeepOnFailedSave bool
 }
 
+// profileFlag renders the --profile flag repeating profile, shell-quoted.
+func profileFlag(profile string) string {
+	return "--profile " + container.ShellQuoteArgs([]string{profile})
+}
+
 // ResumeCommand renders the command that resumes sessionID. A profile the
 // session ran under is repeated when the next launch would not re-derive it
 // on its own: the profile may select the tool, and with it the sessions
@@ -59,7 +64,7 @@ type CleanupOptions struct {
 func ResumeCommand(sessionID, profile string, fromDefault, fromResume bool) string {
 	cmd := "coi shell --resume=" + sessionID
 	if profile != "" && !fromDefault && !fromResume {
-		cmd += " --profile " + container.ShellQuoteArgs([]string{profile})
+		cmd += " " + profileFlag(profile)
 	}
 	return cmd
 }
@@ -463,7 +468,11 @@ func Cleanup(opts CleanupOptions) error {
 		// Incus can't answer: the container may still exist. Fail safe as
 		// the state check below does - no save, no network teardown, no
 		// delete.
-		opts.Logger(fmt.Sprintf("Warning: could not check the container (incus unreachable: %v) - leaving it untouched; session data was NOT saved. When incus is back, use 'coi attach' or 'coi shell --resume'", err))
+		resumeHint := "coi shell --resume"
+		if opts.ProfileName != "" {
+			resumeHint = ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
+		}
+		opts.Logger(fmt.Sprintf("Warning: could not check the container (incus unreachable: %v) - leaving it untouched; session data was NOT saved. When incus is back, use 'coi attach' or '%s'", err, resumeHint))
 		closeSessionLogger(opts)
 		return nil
 	}
@@ -708,13 +717,36 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 // conversation survived. A frozen container never reaches this helper: clean
 // without --pools does not delete a frozen one, so its kept-report stands.
 // An unreadable re-check keeps the kept-report rather than claiming a
-// removal it did not see.
+// removal it did not see. A resume command is not used here: with
+// `persistent = false` in the config against the kept mark a resume deletes
+// the container (the config wins and the leftover is deleted), and the tool
+// refuses a resume of a session that never held a conversation.
+//
+// A launch that repeats the profile names the container, and so does any
+// launch of a container whose name is not of the slot form. A plain
+// `coi shell` restarts the lowest stopped container marked persistent in the
+// workspace, and only while [container] persistent is not false: with false
+// it allocates the next free slot and leaves the kept one stopped, and with
+// two kept containers it restarts the lower slot, which may be another
+// session's. A --container launch starts the container it names whatever the
+// config says, yet it still runs from a workspace: the protected paths, the
+// project config and the profiles are read from the directory it starts in,
+// so every form of this command keeps the workspace wording.
 func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
 		if saveErr != nil {
 			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
 		}
 		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
+	}
+	// A [defaults] profile applies to the next launch on its own; a profile
+	// remembered from a resumed session is not: only a resume re-derives it,
+	// and a resume is not what this message prints.
+	if opts.ProfileName != "" && !opts.ProfileFromDefault {
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s %s' in this workspace to start it again", opts.ContainerName, profileFlag(opts.ProfileName))
+	}
+	if !IsContainerName(opts.ContainerName) {
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s' in this workspace to start it again", opts.ContainerName)
 	}
 	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
