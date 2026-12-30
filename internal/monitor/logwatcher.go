@@ -404,8 +404,8 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 			case err == nil:
 				lw.applyChunk(rel, states, c, false)
 			case errors.Is(err, errNotRegularFile):
-				// No fallback: the exec would meet the same symlink or FIFO
-				// and block or skip it too.
+				// No fallback: the in-container tail answers a FIFO or a
+				// directory as "other" too, so an exec only repeats this skip.
 				lw.reportSkip(states, rel, "not a regular file")
 			default:
 				fallback = append(fallback, rel)
