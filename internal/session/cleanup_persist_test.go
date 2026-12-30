@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +78,65 @@ func TestCleanup_KeepsContainerConvertedByPersist(t *testing.T) {
 	}
 	if !md.Persistent {
 		t.Error("saved metadata persistent = false; want true")
+	}
+}
+
+// The kept-stopped message repeats the profile the session ran under, except
+// one that came only from [defaults] or from the resumed session's metadata:
+// the next launch applies or re-derives those. A plain `coi shell` reuses the
+// container only when the next launch picks the same tool, so a profiled
+// session is told its resume command; without a profile the text stays as it
+// is.
+func TestCleanup_PersistentKeptResumeCommandCarriesProfile(t *testing.T) {
+	for i, tc := range []struct {
+		name        string
+		profile     string
+		fromDefault bool
+		fromResume  bool
+		want        string
+	}{
+		{"no profile", "", false, false, "run 'coi shell' in this workspace to start it again"},
+		{"chosen profile", "work", false, false, "run 'coi shell --resume=s1 --profile work' to start it again"},
+		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --resume=s1 --profile 'my work'' to start it again"},
+		{"[defaults] profile", "work", true, false, "run 'coi shell --resume=s1' to start it again"},
+		{"remembered profile", "work", false, true, "run 'coi shell --resume=s1' to start it again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("coi-persisted-prof-%d", i)
+			logPath := fakeLimitsIncusStatus(t, name, "", "STOPPED")
+			dir := filepath.Dir(logPath)
+			files := map[string]string{
+				filepath.Join("keys", "user.coi.persistent"):   "true",
+				filepath.Join("home", ".codex", "config.toml"): "x",
+			}
+			for rel, content := range files {
+				path := filepath.Join(dir, rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var lines []string
+			err := Cleanup(CleanupOptions{
+				ContainerName:      name,
+				SessionID:          "s1",
+				SaveSession:        true,
+				SessionsDir:        t.TempDir(),
+				Tool:               tool.NewCodex(),
+				ProfileName:        tc.profile,
+				ProfileFromDefault: tc.fromDefault,
+				ProfileFromResume:  tc.fromResume,
+				Logger:             func(msg string) { lines = append(lines, msg) },
+			})
+			if err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			if logs := strings.Join(lines, "\n"); !strings.Contains(logs, tc.want) {
+				t.Errorf("missing %q in:\n%s", tc.want, logs)
+			}
+		})
 	}
 }
 

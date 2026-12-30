@@ -463,7 +463,11 @@ func Cleanup(opts CleanupOptions) error {
 		// Incus can't answer: the container may still exist. Fail safe as
 		// the state check below does - no save, no network teardown, no
 		// delete.
-		opts.Logger(fmt.Sprintf("Warning: could not check the container (incus unreachable: %v) - leaving it untouched; session data was NOT saved. When incus is back, use 'coi attach' or 'coi shell --resume'", err))
+		resumeHint := "coi shell --resume"
+		if opts.ProfileName != "" {
+			resumeHint = ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
+		}
+		opts.Logger(fmt.Sprintf("Warning: could not check the container (incus unreachable: %v) - leaving it untouched; session data was NOT saved. When incus is back, use 'coi attach' or '%s'", err, resumeHint))
 		closeSessionLogger(opts)
 		return nil
 	}
@@ -708,13 +712,19 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 // conversation survived. A frozen container never reaches this helper: clean
 // without --pools does not delete a frozen one, so its kept-report stands.
 // An unreadable re-check keeps the kept-report rather than claiming a
-// removal it did not see.
+// removal it did not see. A plain `coi shell` reuses the kept container only
+// when the next launch picks the same tool, so a session that ran under a
+// profile is told its resume command instead.
 func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
 		if saveErr != nil {
 			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
 		}
 		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
+	}
+	if opts.ProfileName != "" {
+		resumeCommand := ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
+		return fmt.Sprintf("Container kept (stopped) - run '%s' to start it again", resumeCommand)
 	}
 	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
