@@ -155,8 +155,8 @@ type inotifyRawEvent struct {
 // incus daemon/agent and access to the live mount-namespace view.
 //
 // When the host path is unreadable (e.g. the monitor lacks ptrace permission
-// in the container's user-namespace) the watcher tails the log through one
-// incus exec and logs the transition once via onError.
+// in the container's user-namespace) the watcher tails all such logs through
+// one incus exec per cycle and logs the transition once per log via onError.
 type LogWatcher struct {
 	containerName string
 	onThreat      func(ThreatEvent)
@@ -186,9 +186,7 @@ func (lw *LogWatcher) Run(ctx context.Context) {
 	wdToRel, dirWd := addInotifyWatches(ifd, pid)
 
 	// Initial read: catch lines written before the watches were registered.
-	for _, rel := range logCandidates {
-		lw.pollFile(ctx, rel, states, pid)
-	}
+	lw.pollCycle(ctx, logCandidates, states, pid)
 
 	events := newInotifyReader(ctx, ifd)
 	defer func() {
@@ -236,9 +234,7 @@ func (lw *LogWatcher) Run(ctx context.Context) {
 				if dirWd < 0 {
 					dirWd = newDir
 				}
-				for _, rel := range logCandidates {
-					lw.pollFile(ctx, rel, states, pid)
-				}
+				lw.pollCycle(ctx, logCandidates, states, pid)
 			case ev.mask&(unix.IN_MOVE_SELF|unix.IN_DELETE_SELF) != 0:
 				// Log file rotated away; the directory watch will fire IN_CREATE
 				// when the replacement appears.
@@ -273,9 +269,7 @@ func (lw *LogWatcher) Run(ctx context.Context) {
 			}
 			// Safety-net read to catch any events delivered while inotify fd
 			// was being rebuilt or on the rare missed event.
-			for _, rel := range logCandidates {
-				lw.pollFile(ctx, rel, states, pid)
-			}
+			lw.pollCycle(ctx, logCandidates, states, pid)
 		}
 	}
 }
@@ -298,9 +292,7 @@ func (lw *LogWatcher) runPolling(ctx context.Context, states map[string]logState
 			return
 		case <-ticker.C:
 			pid, _ := GetContainerInitPID(ctx, lw.containerName)
-			for _, rel := range logCandidates {
-				lw.pollFile(ctx, rel, states, pid)
-			}
+			lw.pollCycle(ctx, logCandidates, states, pid)
 		}
 	}
 }
@@ -385,57 +377,84 @@ func inotifyReader(ctx context.Context, ifd int) <-chan inotifyRawEvent {
 }
 
 // pollFile reads lines appended to rel since the last poll and fires threat
-// events for any that match. It tries a direct host-side read first and falls
-// back to a tail through incus exec on failure, logging the transition once.
-//
-// Only newline-terminated lines are processed; a trailing partial line is
-// left at the current offset and re-read once the newline arrives.
+// events for any that match. It is the single-log form of pollCycle.
 func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[string]logState, pid int) {
-	state := states[rel]
+	lw.pollCycle(ctx, []string{rel}, states, pid)
+}
 
-	var chunk logChunk
-	hostOK := false
-
+// pollCycle reads every rel once: each log is first tried through the direct
+// host-side read, and all logs that need it are tailed together through ONE
+// incus exec, so a cycle costs at most one exec no matter how many logs it
+// covers (each exec is a full incus client + daemon + agent round trip, and
+// the watcher runs a cycle every few seconds for the whole session).
+func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[string]logState, pid int) {
+	var fallback []string
 	if pid > 0 {
-		hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
-		c, err := readFileChunk(hostPath, state)
-		switch {
-		case err == nil:
-			hostOK = true
-			chunk = c
-		case errors.Is(err, errNotRegularFile):
-			// No fallback: the exec would meet the same symlink or FIFO and
-			// block or skip it too.
-			lw.reportSkip(states, rel, "not a regular file")
-			return
+		for _, rel := range rels {
+			hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
+			c, err := readFileChunk(hostPath, states[rel])
+			switch {
+			case err == nil:
+				lw.applyChunk(rel, states, c, false)
+			case errors.Is(err, errNotRegularFile):
+				// No fallback: the exec would meet the same symlink or FIFO
+				// and block or skip it too.
+				lw.reportSkip(states, rel, "not a regular file")
+			default:
+				fallback = append(fallback, rel)
+			}
 		}
+	} else {
+		fallback = rels
 	}
+	if len(fallback) > 0 {
+		lw.pollFallback(ctx, fallback, states, pid)
+	}
+}
 
-	if !hostOK {
-		// Log once when transitioning into fallback mode.
-		if !state.usingFallback && lw.onError != nil {
+// pollFallback tails every rel in one incus exec and applies each log's
+// answer. A log whose answer did not arrive (absent, exec failed or timed
+// out, malformed section) keeps its state and is retried next cycle; the
+// answers that did arrive are still applied.
+func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states map[string]logState, pid int) {
+	for _, rel := range rels {
+		// Log once per log when transitioning into fallback mode.
+		if !states[rel].usingFallback && lw.onError != nil {
 			lw.onError(fmt.Errorf("logwatcher: host-side read unavailable for %s (pid=%d), falling back to incus exec", rel, pid))
 		}
-		c, err := lw.execFileChunk(ctx, rel, state)
-		switch {
-		case err == nil:
-			chunk = c
-		case errors.Is(err, errNotRegularFile):
-			lw.reportSkip(states, rel, "not a regular file")
-			return
-		case errors.Is(err, container.ErrIncusOutputLimit):
+	}
+	out, err := lw.execFileChunks(ctx, rels, states)
+	if errors.Is(err, container.ErrIncusOutputLimit) {
+		// The container wrote more than every log's limit together; the
+		// output cannot be trusted or attributed to one log.
+		for _, rel := range rels {
 			lw.reportSkip(states, rel, "the tail read returned more than the limit")
-			return
+		}
+		return
+	}
+	results := parseLogTailSections(out, rels)
+	for i, rel := range rels {
+		r := results[i]
+		switch {
+		case !r.present:
+			// No complete answer: keep the state and retry next cycle.
+		case r.other:
+			lw.reportSkip(states, rel, "not a regular file")
+		case r.missing:
+			// Absent in the container: keep the state, stay silent.
 		default:
-			// File absent, exec failed or timed out: keep the state and
-			// retry on the next poll.
-			return
+			lw.applyChunk(rel, states, r.chunk, true)
 		}
 	}
+}
 
-	newState := state
+// applyChunk records chunk as rel's new position and fires threat events for
+// its complete lines. viaFallback records which path produced the chunk so
+// the transition notice fires once per transition, not per poll.
+func (lw *LogWatcher) applyChunk(rel string, states map[string]logState, chunk logChunk, viaFallback bool) {
+	newState := states[rel]
 	newState.inode = chunk.inode
-	newState.usingFallback = !hostOK
+	newState.usingFallback = viaFallback
 	newState.offset = chunk.start
 
 	if chunk.skipped > 0 && !newState.cutReported {
@@ -512,12 +531,15 @@ var errNotRegularFile = errors.New("not a regular file")
 
 // logChunk is one bounded read of a log: the bytes from start onward, the
 // file's current inode, and the count of bytes jumped over when the new
-// part was larger than maxLogRead.
+// part was larger than maxLogRead. size is the file size the tail header
+// reported; only the fallback path fills it (the host read knows the size
+// from the stat it did itself).
 type logChunk struct {
 	data    []byte
 	start   int64
 	inode   uint64
 	skipped int64
+	size    int64
 }
 
 // readFileChunk opens path without following a final symlink, detects log
@@ -585,66 +607,134 @@ func readFileChunk(path string, state logState) (logChunk, error) {
 	return logChunk{data: data, start: start, inode: curInode, skipped: skipped}, nil
 }
 
-// logTailHeaderMax bounds the header line the container script prints before
-// the data, so the host-side read limit is the data limit plus this slack.
+// logTailHeaderMax bounds one header line the container script prints before
+// its data, so each log's share of the host-side read limit is the data limit
+// plus this slack.
 const logTailHeaderMax = 128
 
-// logTailScript tails at most $4 bytes of the file at $1 from offset $2,
-// restarting at 0 when the file changed inode ($3, 0 = unknown) or shrank.
-// It prints "missing" or "other" when the path is absent or is not a
-// regular file, else the header "file <size> <inode> <start> <skipped>" and
-// then the bytes. The file is opened once on fd 3 and read back through
-// /proc/self/fd/3, so a rotation between the stat and the tail cannot mix
-// two files. stat, tail and head are coreutils, present in every offered
-// image, and tail -c +N seeks rather than reads through, so a sparse log
-// costs nothing unread.
-const logTailScript = `f=$1 off=$2 ino=$3 cap=$4
-[ -e "$f" ] || { echo missing; exit 0; }
-[ ! -L "$f" ] && [ -f "$f" ] || { echo other; exit 0; }
-exec 3< "$f" || exit 1
-set -- $(stat -Lc '%s %i' /proc/self/fd/3)
-size=$1 cur=$2 start=$off skipped=0
-[ "$ino" = 0 ] || [ "$cur" = "$ino" ] || start=0
-[ "$size" -lt "$start" ] && start=0
-if [ $((size - start)) -gt "$cap" ]; then
-	skipped=$((size - start - cap))
-	start=$((size - cap))
-fi
-echo "file $size $cur $start $skipped"
-tail -c +$((start + 1)) /proc/self/fd/3 | head -c "$cap"`
+// logTailScript tails at most $1 bytes of each log given as a (path, offset,
+// inode) triple after it, in order. For log number i it prints "log i
+// missing" or "log i other" when the path is absent or is not a regular
+// file, else the header "log i file <size> <inode> <start> <skipped>" and
+// then exactly min($1, size-start) bytes. A header restarts at 0 when the
+// file changed inode (inode 0 = unknown) or shrank. Each file is opened once
+// on fd 3 and read back through /proc/self/fd/3, so a rotation between the
+// stat and the tail cannot mix two files. stat, tail and head are coreutils,
+// present in every offered image, and tail -c +N seeks rather than reads
+// through, so a sparse log costs nothing unread. The host parses the sections
+// in order and stops at the first one it cannot read completely, so output
+// from the logs already tailed survives an exec that fails or hangs later.
+const logTailScript = `cap=$1
+shift
+i=0
+tail_one() {
+	f=$1 off=$2 ino=$3
+	printf 'log %s ' "$i"
+	[ -e "$f" ] || { echo missing; return; }
+	[ ! -L "$f" ] && [ -f "$f" ] || { echo other; return; }
+	exec 3< "$f" || exit 1
+	set -- $(stat -Lc '%s %i' /proc/self/fd/3)
+	size=$1 cur=$2 start=$off skipped=0
+	[ "$ino" = 0 ] || [ "$cur" = "$ino" ] || start=0
+	[ "$size" -lt "$start" ] && start=0
+	if [ $((size - start)) -gt "$cap" ]; then
+		skipped=$((size - start - cap))
+		start=$((size - cap))
+	fi
+	echo "file $size $cur $start $skipped"
+	tail -c +$((start + 1)) /proc/self/fd/3 | head -c "$cap"
+	exec 3<&-
+}
+while [ $# -gt 0 ]; do
+	tail_one "$1" "$2" "$3"
+	shift 3
+	i=$((i + 1))
+done`
 
-// execFileChunk tails the log through one incus exec, so a log is never
-// copied whole to the host. The state's offset and inode go in as argv,
-// never spliced into the script. It reports the file's fresh inode, so
-// rotation detection works on this path too.
-func (lw *LogWatcher) execFileChunk(ctx context.Context, rel string, state logState) (logChunk, error) {
+// execFileChunks tails every rel through one incus exec, so a poll cycle
+// costs one incus round trip for all fallback logs. The state offsets and
+// inodes go in as argv, never spliced into the script. The output limit is
+// the per-log limit plus header slack, times the number of logs. Whatever
+// output arrived is returned even when the exec failed or timed out: a log
+// that hung must not drop the logs already read.
+func (lw *LogWatcher) execFileChunks(ctx context.Context, rels []string, states map[string]logState) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, logReadTimeout)
 	defer cancel()
 	args := []string{
 		"exec", lw.containerName, "--", "sh", "-c", logTailScript, "coi-log-tail",
-		"/" + rel, strconv.FormatInt(state.offset, 10), strconv.FormatUint(state.inode, 10),
 		strconv.Itoa(maxLogRead),
 	}
-	out, err := container.IncusOutputLimitedContext(ctx, maxLogRead+logTailHeaderMax, args...)
-	if err != nil {
-		return logChunk{start: state.offset}, err // absent, stopped container, over the limit
+	for _, rel := range rels {
+		state := states[rel]
+		args = append(args, "/"+rel, strconv.FormatInt(state.offset, 10), strconv.FormatUint(state.inode, 10))
 	}
-	header, data, ok := bytes.Cut(out, []byte("\n"))
-	if !ok {
-		return logChunk{start: state.offset}, fmt.Errorf("logwatcher: no header from the tail of %s", rel)
+	out, err := container.IncusOutputLimitedContext(ctx, len(rels)*(maxLogRead+logTailHeaderMax), args...)
+	if errors.Is(err, container.ErrIncusOutputLimit) {
+		return nil, err
 	}
-	switch string(header) {
-	case "missing":
-		return logChunk{start: state.offset}, fmt.Errorf("logwatcher: %s is absent", rel)
-	case "other":
-		return logChunk{start: state.offset}, errNotRegularFile
+	return out, nil
+}
+
+// tailResult is one log's answer in a batched tail output. present is false
+// when no complete section arrived: the log keeps its state and is retried.
+type tailResult struct {
+	chunk   logChunk
+	present bool
+	missing bool // the path is absent in the container
+	other   bool // the path is not a regular file
+}
+
+// parseLogTailSections splits the batched tail output into one result per
+// rel, in order. Sections are read as "log <i> missing", "log <i> other" or
+// "log <i> file <size> <inode> <start> <skipped>" followed by exactly
+// min(maxLogRead, size-start) bytes; the container chooses these numbers,
+// so each header is checked by parseLogTailHeader before its data is taken.
+// Parsing stops at the first section that is not complete or does not carry
+// the expected log number: the rest of the stream cannot be trusted.
+func parseLogTailSections(out []byte, rels []string) []tailResult {
+	results := make([]tailResult, len(rels))
+	rest := out
+	for i := range rels {
+		nl := bytes.IndexByte(rest, '\n')
+		if nl < 0 {
+			break
+		}
+		prefix := fmt.Sprintf("log %d ", i)
+		header := rest[:nl]
+		if !bytes.HasPrefix(header, []byte(prefix)) {
+			break
+		}
+		body := string(header[len(prefix):])
+		switch body {
+		case "missing":
+			results[i] = tailResult{present: true, missing: true}
+			rest = rest[nl+1:]
+			continue
+		case "other":
+			results[i] = tailResult{present: true, other: true}
+			rest = rest[nl+1:]
+			continue
+		}
+		chunk, err := parseLogTailHeader([]byte(body), 0)
+		if err != nil {
+			break
+		}
+		want := chunk.size - chunk.start
+		if want > maxLogRead {
+			want = maxLogRead
+		}
+		if int64(len(rest)-nl-1) < want {
+			break // the data did not (fully) arrive
+		}
+		data := rest[nl+1 : nl+1+int(want)]
+		if chunk, err = parseLogTailHeader([]byte(body), len(data)); err != nil {
+			break
+		}
+		chunk.data = data
+		results[i] = tailResult{present: true, chunk: chunk}
+		rest = rest[nl+1+int(want):]
 	}
-	chunk, err := parseLogTailHeader(header, len(data))
-	if err != nil {
-		return logChunk{start: state.offset}, err
-	}
-	chunk.data = data
-	return chunk, nil
+	return results
 }
 
 // parseLogTailHeader reads the "file <size> <inode> <start> <skipped>" line
@@ -677,7 +767,7 @@ func parseLogTailHeader(header []byte, dataLen int) (logChunk, error) {
 	if dataLen > maxLogRead || start > size || start+int64(dataLen) > size {
 		return logChunk{}, fmt.Errorf("logwatcher: log tail header %q does not match %d bytes of data", header, dataLen)
 	}
-	return logChunk{start: start, inode: inode, skipped: skipped}, nil
+	return logChunk{start: start, inode: inode, skipped: skipped, size: size}, nil
 }
 
 // parseAuthLogLine checks a single log line against known auth patterns and

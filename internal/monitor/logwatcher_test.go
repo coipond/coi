@@ -1,7 +1,9 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -947,7 +949,7 @@ func TestPollFile_SkipsNonRegular_Host(t *testing.T) {
 
 // A log that is absent on both paths stays silent and keeps the state.
 func TestPollFile_MissingSilent(t *testing.T) {
-	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo missing ;;`)
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing" ;;`)
 	rel := "var/log/auth.log"
 
 	var threats []ThreatEvent
@@ -1074,7 +1076,7 @@ func TestPollFile_Fallback_NoFilePull(t *testing.T) {
 // A malformed header (the container chooses these numbers) is refused: the
 // state is kept and a later good poll works.
 func TestPollFile_Fallback_MalformedHeader(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'file 5 1 9 0\nbroken\n' ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 5 1 9 0\nbroken\n' ;;`)
 	rel := "var/log/auth.log"
 
 	var threats []ThreatEvent
@@ -1105,7 +1107,7 @@ func TestPollFile_Fallback_MalformedHeader(t *testing.T) {
 // The container controls the exec output, so the host bounds it: an answer
 // over the limit is dropped with one skip notice and the state kept.
 func TestPollFile_Fallback_OutputOverLimit(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'file 10 1 0 0\n'; head -c 5000000 /dev/zero ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 10 1 0 0\n'; head -c 5000000 /dev/zero ;;`)
 	rel := "var/log/auth.log"
 
 	var errs []error
@@ -1209,7 +1211,7 @@ func TestPollFile_HostFallbackHost_NoLossNoDup(t *testing.T) {
 // container on every fallback poll; its own command line and the helpers it
 // runs must not read as a reverse shell or an environment scan.
 func TestMonitorPatternsDoNotFlagTheLogTail(t *testing.T) {
-	argv := []string{"sh", "-c", logTailScript, "coi-log-tail", "/var/log/auth.log", "0", "0", "1048576"}
+	argv := []string{"sh", "-c", logTailScript, "coi-log-tail", "1048576", "/var/log/auth.log", "0", "0"}
 	procs := []Process{{PID: 1, Name: "sh", Command: strings.Join(argv, " "), Argv: argv}}
 	if threats := DetectReverseShells(procs); len(threats) != 0 {
 		t.Errorf("threats = %+v, want none for the monitor's own log tail", threats)
@@ -1232,7 +1234,7 @@ func TestMonitorPatternsDoNotFlagTheLogTail(t *testing.T) {
 // The container script answers "other" for a path it will not read: skip
 // notice once, state kept.
 func TestPollFile_Fallback_OtherSkips(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo other ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 other" ;;`)
 	rel := "var/log/auth.log"
 
 	var errs []error
@@ -1277,10 +1279,10 @@ func TestPollFile_Fallback_ScriptRefusesSymlink(t *testing.T) {
 	}
 }
 
-// A header whose data count exceeds the read limit is refused even when the
-// host-side output limit did not catch it.
-func TestPollFile_Fallback_DataOverLimit(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'file 3000000 1 0 0\n'; head -c 1048600 /dev/zero ;;`)
+// A header whose data did not (fully) arrive is refused: the section is
+// incomplete, the log keeps its state, and a later good poll works.
+func TestPollFile_Fallback_DataShort(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 3000000 1 0 0\n'; head -c 100 /dev/zero ;;`)
 	rel := "var/log/auth.log"
 
 	var threats []ThreatEvent
@@ -1358,5 +1360,178 @@ func TestParseLogTailHeader(t *testing.T) {
 				t.Fatalf("parseLogTailHeader(%q) err = %v", tc.header, err)
 			}
 		})
+	}
+}
+
+// execCalls counts the incus calls in a fake-incus call log (the tail script
+// spans many lines, its argv0 marker appears once per call).
+func execCalls(t *testing.T, logPath string) int {
+	t.Helper()
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "coi-log-tail")
+}
+
+// One poll cycle reads every fallback log through a single incus exec: each
+// exec is a full client + daemon + agent round trip, and the cycle runs
+// every few seconds for the whole session.
+func TestPollCycle_OneExecPerCycle(t *testing.T) {
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing"; echo "log 1 missing"; echo "log 2 missing" ;;`)
+	rels := []string{"var/log/auth.log", "var/log/syslog", "var/log/audit/audit.log"}
+
+	lw := NewLogWatcher("c1", nil, nil)
+	lw.pollCycle(context.Background(), rels, map[string]logState{}, 0)
+	if n := execCalls(t, logPath); n != 1 {
+		t.Errorf("incus execs = %d, want one for all three logs", n)
+	}
+}
+
+// Logs readable on the host stay on the host path; only the rest go into the
+// shared exec.
+func TestPollCycle_MixedHostAndFallback(t *testing.T) {
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing"; echo "log 1 missing" ;;`)
+	dir := t.TempDir()
+	hostLog := filepath.Join(dir, "auth.log")
+	if err := os.WriteFile(hostLog, []byte(sshLine("1.1.1.1")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relHost := strings.TrimPrefix(hostLog, "/")
+	relA, relB := "var/log/syslog", "var/log/audit/audit.log"
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+	lw.pollCycle(context.Background(), []string{relHost, relA, relB}, states, os.Getpid())
+
+	if len(threats) != 1 {
+		t.Errorf("threats = %d, want the host log read", len(threats))
+	}
+	if n := execCalls(t, logPath); n != 1 {
+		t.Errorf("incus execs = %d, want one for the two fallback logs", n)
+	}
+	b, _ := os.ReadFile(logPath)
+	if strings.Contains(string(b), "/"+relHost) {
+		t.Errorf("the exec carried the host-readable log: %s", b)
+	}
+	for _, rel := range []string{relA, relB} {
+		if !strings.Contains(string(b), "/"+rel) {
+			t.Errorf("the exec is missing %s: %s", rel, b)
+		}
+	}
+}
+
+// A log that hangs the exec must not drop the logs already read: the output
+// that arrived is parsed and applied, the rest keep their state.
+func TestPollCycle_PartialOutputApplies(t *testing.T) {
+	old := logReadTimeout
+	t.Cleanup(func() { logReadTimeout = old })
+	logReadTimeout = 200 * time.Millisecond
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\n'; exec sleep 30 ;;`)
+	rel0, rel1 := "var/log/auth.log", "var/log/syslog"
+
+	lw := NewLogWatcher("c1", nil, nil)
+	states := map[string]logState{rel1: {offset: 7, inode: 3}}
+	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
+
+	if st := states[rel0]; st.offset != 6 {
+		t.Errorf("log 0 state = %+v, want the section that arrived applied", st)
+	}
+	if st := states[rel1]; st.offset != 7 || st.inode != 3 {
+		t.Errorf("log 1 state = %+v, want offset and inode kept", st)
+	}
+}
+
+// A section that does not carry the expected log number desynchronises the
+// stream: that log and every later one keep their state.
+func TestPollCycle_BadSectionStopsRest(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nbogus\nlog 1 file 6 1 0 0\nworld\n' ;;`)
+	rel0, rel1 := "var/log/auth.log", "var/log/syslog"
+
+	lw := NewLogWatcher("c1", nil, nil)
+	states := map[string]logState{rel1: {offset: 7, inode: 3}}
+	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
+
+	if st := states[rel0]; st.offset != 6 {
+		t.Errorf("log 0 state = %+v, want the good section applied", st)
+	}
+	if st := states[rel1]; st.offset != 7 || st.inode != 3 {
+		t.Errorf("log 1 state = %+v, want offset and inode kept", st)
+	}
+}
+
+func TestParseLogTailSections(t *testing.T) {
+	rels := []string{"a.log", "b.log"}
+	for _, tc := range []struct {
+		name string
+		out  string
+		want []tailResult
+	}{
+		{"missing then file", "log 0 missing\nlog 1 file 3 9 0 0\nabc", []tailResult{
+			{present: true, missing: true},
+			{present: true, chunk: logChunk{data: []byte("abc"), start: 0, inode: 9, size: 3}},
+		}},
+		{"other", "log 0 other\nlog 1 missing\n", []tailResult{
+			{present: true, other: true},
+			{present: true, missing: true},
+		}},
+		{"empty output", "", nil},
+		{"wrong number", "log 1 file 3 9 0 0\nabc\n", []tailResult{{}, {}}},
+		{"truncated data", "log 0 file 9 1 0 0\nabc\n", []tailResult{{}, {}}},
+		{"bad header", "log 0 file x 1 0 0\n", []tailResult{{}, {}}},
+		{"first missing keeps second", "log 0 missing\nlog 1 file 2 5 0 0\nhi", []tailResult{
+			{present: true, missing: true},
+			{present: true, chunk: logChunk{data: []byte("hi"), start: 0, inode: 5, size: 2}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseLogTailSections([]byte(tc.out), rels)
+			if len(tc.want) == 0 {
+				if got[0].present || got[1].present {
+					t.Fatalf("got %+v, want nothing parsed", got)
+				}
+				return
+			}
+			for i := range rels {
+				if got[i].present != tc.want[i].present || got[i].missing != tc.want[i].missing ||
+					got[i].other != tc.want[i].other || !bytes.Equal(got[i].chunk.data, tc.want[i].chunk.data) ||
+					got[i].chunk.start != tc.want[i].chunk.start || got[i].chunk.inode != tc.want[i].chunk.inode {
+					t.Errorf("result %d = %+v, want %+v", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// The real script tails several logs in one exec: every log's lines are
+// found and each log's own limit and rotation state apply.
+func TestPollCycle_MultiLogRealScript(t *testing.T) {
+	logPath := fallbackLog(t)
+	dir := t.TempDir()
+	rels := []string{}
+	for i, addr := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"} {
+		p := filepath.Join(dir, fmt.Sprintf("log%d", i))
+		if err := os.WriteFile(p, []byte(sshLine(addr)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rels = append(rels, strings.TrimPrefix(p, "/"))
+	}
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+	lw.pollCycle(context.Background(), rels, states, 0)
+
+	if len(threats) != 3 {
+		t.Fatalf("threats = %d, want one per log", len(threats))
+	}
+	if n := execCalls(t, logPath); n != 1 {
+		t.Errorf("incus execs = %d, want one", n)
+	}
+	for _, rel := range rels {
+		if st := states[rel]; st.offset != int64(len(sshLine("1.1.1.1"))) {
+			t.Errorf("%s state = %+v, want the offset at the line end", rel, st)
+		}
 	}
 }
