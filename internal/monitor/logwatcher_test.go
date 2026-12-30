@@ -2010,6 +2010,23 @@ func TestPollFallback_CancelledQuiet(t *testing.T) {
 	}
 }
 
+// A tail exec that fails in a running container is a gap in every log of the
+// cycle: the notice stays, once per log.
+func TestPollCycle_ExecFailureNoticeOnce(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
+	rels := []string{"var/log/auth.log", "var/log/syslog"}
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	for i := 0; i < 5; i++ {
+		lw.pollCycle(context.Background(), rels, states, 0)
+	}
+	if n := countContains(errs, "gave no answer"); n != 2 {
+		t.Errorf("no-answer notices = %d, want one per log in 5 polls", n)
+	}
+}
+
 // A log that shrinks on the fallback path restarts at 0, as on the host path.
 func TestPollFile_Fallback_Shrink(t *testing.T) {
 	fallbackLog(t)
