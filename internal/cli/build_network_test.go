@@ -1,0 +1,145 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/image"
+)
+
+// Every build entry point hands the builder the [network] policy that applies
+// to it: the config's own for a bare `coi build`, the profile's for
+// --profile, and each profile's own for its image under --all.
+func TestBuildPassesNetworkPolicy(t *testing.T) {
+	profiles := map[string]string{
+		"rust": "[network]\nmode = \"restricted\"\nallowed_ports = [443]\n",
+		"open": "[container]\nimage = \"img-open\"\n[container.build]\ncommands = [\"echo open\"]\n[network]\nmode = \"open\"\n",
+	}
+	user := "[network]\nmode = \"learn\"\n"
+
+	t.Run("bare build uses the config's policy", func(t *testing.T) {
+		opts, _ := captureBuildOptions(t, profiles, user, "build")
+		if len(opts) != 1 || opts[0].Network == nil {
+			t.Fatalf("opts = %+v, want one build with a policy", opts)
+		}
+		if opts[0].Network.Mode != config.NetworkModeLearn {
+			t.Errorf("mode = %q, want learn", opts[0].Network.Mode)
+		}
+	})
+
+	t.Run("--profile uses the profile's policy", func(t *testing.T) {
+		opts, _ := captureBuildOptions(t, profiles, user, "build", "--profile", "rust")
+		if len(opts) != 1 || opts[0].Network == nil {
+			t.Fatalf("opts = %+v, want one build with a policy", opts)
+		}
+		if opts[0].Network.Mode != config.NetworkModeRestricted {
+			t.Errorf("mode = %q, want restricted", opts[0].Network.Mode)
+		}
+		if len(opts[0].Network.AllowedPorts) != 1 || opts[0].Network.AllowedPorts[0] != 443 {
+			t.Errorf("allowed_ports = %v, want [443]", opts[0].Network.AllowedPorts)
+		}
+	})
+
+	t.Run("a profile's custom image uses its own policy", func(t *testing.T) {
+		opts, _ := captureBuildOptions(t, profiles, user, "build", "--profile", "open")
+		if len(opts) != 1 || opts[0].Network == nil {
+			t.Fatalf("opts = %+v, want one build with a policy", opts)
+		}
+		if opts[0].AliasName != "img-open" || opts[0].Network.Mode != config.NetworkModeOpen {
+			t.Errorf("built %q mode %v, want img-open under open", opts[0].AliasName, opts[0].Network.Mode)
+		}
+	})
+
+	t.Run("--all uses each profile's policy", func(t *testing.T) {
+		opts, _ := captureBuildOptions(t,
+			map[string]string{
+				"plain": "[container.build]\nagents = [\"claude\"]\n",
+				"open":  "[container]\nimage = \"img-open\"\n[container.build]\ncommands = [\"echo open\"]\n[network]\nmode = \"open\"\n",
+			},
+			"[defaults]\nprofile = \"plain\"\n[network]\nmode = \"learn\"\n",
+			"build", "--all")
+		var forImage, forDefault *config.NetworkConfig
+		for _, o := range opts {
+			switch o.AliasName {
+			case "img-open":
+				forImage = o.Network
+			case image.CoiAlias:
+				forDefault = o.Network
+			}
+		}
+		if forImage == nil || forImage.Mode != config.NetworkModeOpen {
+			t.Errorf("img-open policy = %+v, want open", forImage)
+		}
+		if forDefault == nil || forDefault.Mode != config.NetworkModeLearn {
+			t.Errorf("coi-default policy = %+v, want the config's learn", forDefault)
+		}
+	})
+}
+
+// The launch auto-build builds under the resolved policy of the launch it
+// came from.
+func TestRunInlineBuildPassesNetworkPolicy(t *testing.T) {
+	cfg := loadOnDemandWithProfiles(t,
+		"[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo hi\"]\n[network]\nmode = \"open\"\n",
+		nil)
+	if err := cfg.ApplyProfile("default"); err != nil {
+		t.Fatal(err)
+	}
+	opts, _, err := captureInlineBuild(t, cfg, "default", "myimg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts == nil || opts.Network == nil {
+		t.Fatalf("opts = %+v, want a build with a policy", opts)
+	}
+	if opts.Network.Mode != config.NetworkModeOpen {
+		t.Errorf("mode = %q, want open", opts.Network.Mode)
+	}
+}
+
+// The auto-build prompt names the config file the build steps come from, so
+// the user sees what is about to run before agreeing. coi-default builds from
+// the script embedded in the binary, so its prompt stays plain, as does a
+// custom image with no build steps to name.
+func TestBuildPromptNamesConfigFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".coi")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(userPath, []byte(
+		"[container]\nimage = \"myimg\"\n[container.build]\ncommands = [\"echo hi\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadOnDemand()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := buildPrompt(cfg, "default", "myimg")
+	if !strings.Contains(got, userPath) {
+		t.Errorf("prompt = %q, want it to name %s", got, userPath)
+	}
+	if !strings.Contains(got, "Build it now?") {
+		t.Errorf("prompt = %q, want the build question", got)
+	}
+
+	if got := buildPrompt(cfg, "default", image.CoiAlias); strings.Contains(got, userPath) {
+		t.Errorf("coi-default prompt = %q, want the plain question", got)
+	}
+
+	// A custom image whose steps come from a profile names the profile file.
+	profiles := map[string]string{
+		"p": "[container]\nimage = \"pimg\"\n[container.build]\ncommands = [\"echo p\"]\n",
+	}
+	pcfg := loadOnDemandWithProfiles(t, "[container]\nimage = \"pimg\"\n", profiles)
+	got = buildPrompt(pcfg, "p", "pimg")
+	if !strings.Contains(got, filepath.Join(".coi", "profiles", "p", "config.toml")) {
+		t.Errorf("prompt = %q, want it to name the profile's config file", got)
+	}
+}

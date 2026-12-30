@@ -709,7 +709,9 @@ type NetworkConfig struct {
 	// Mode is the network isolation mode. A mode from an untrusted (project)
 	// source is ignored when it is weaker than the effective mode:
 	// "restricted" over "allowlist" (open public egress), and "allowlist" or
-	// "restricted" over "none". It applies when as strong or stronger.
+	// "restricted" over "none". It applies when as strong or stronger. The
+	// image build container runs under this mode too: "allowlist" and "none"
+	// build in restricted mode with the private-network and metadata blocks on.
 	Mode NetworkMode `toml:"mode"`
 	// modeUntrusted marks Mode as set by an untrusted project profile, so it
 	// is refused wherever the profile is merged (see refusesUntrustedMode).

@@ -474,7 +474,7 @@ setup_nft_sudoers() {
     # without a password prompt; declining leaves open mode working only with
     # block_metadata_endpoint = false.
     if ! user_agrees "  Configure passwordless sudo for nft — needed for network isolation? [Y/n]: "; then
-        echo -e "${YELLOW}⚠ Skipped: without passwordless nft, restricted/allowlist network modes won't work, and open mode needs block_metadata_endpoint = false.${NC}"
+        echo -e "${YELLOW}⚠ Skipped: without passwordless nft, restricted/allowlist network modes won't work, open mode needs block_metadata_endpoint = false, and coi build is refused in those modes.${NC}"
         echo -e "   Enable later: ${BLUE}coi health --fix${NC}"
         return
     fi
@@ -497,6 +497,7 @@ check_nft() {
         echo ""
         echo "  Network isolation (restricted/allowlist modes) requires nftables."
         echo "  Without it, you can still use open mode with block_metadata_endpoint = false."
+        echo "  coi build runs under your [network] mode too, so a restricted build needs nft as well."
         echo ""
 
         if [ "$NONINTERACTIVE" = "1" ]; then
