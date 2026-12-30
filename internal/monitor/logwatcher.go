@@ -324,9 +324,10 @@ func addInotifyWatches(ifd, pid int) (wdToRel map[int32]string, dirWd int32) {
 }
 
 // addContainerWatch resolves rel inside the container root of pid and adds
-// an inotify watch with mask on the resolved inode.
+// an inotify watch with mask on the resolved inode. A log on its own mount is
+// watched too; a procfs or sysfs target is refused.
 func addContainerWatch(ifd, pid int, rel string, mask uint32) (int, error) {
-	fd, err := openInContainer(pid, rel)
+	fd, err := openLogInContainer(pid, rel)
 	if err != nil {
 		return 0, err
 	}
@@ -409,9 +410,11 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 			newData = d
 			base = b
 			inode = ino
-		case errors.Is(err, errNotRegularFile):
+		case errors.Is(err, errNotRegularFile), errors.Is(err, errPseudoFS):
 			// Return before the fallback: a pull of a FIFO would block the
-			// poll. The state is left untouched and the next poll retries.
+			// poll, and a procfs or sysfs target gives the pull the same
+			// unreadable file. The state is left untouched and the next
+			// poll retries.
 			return
 		}
 	}
@@ -483,7 +486,7 @@ var errNotRegularFile = errors.New("not a regular file")
 // of pid since state.offset. The file-type check and the read use the same
 // lookup, so a symlink cannot point them at a file outside the container.
 func readContainerLog(pid int, rel string, state logState) ([]byte, int64, uint64, error) {
-	fd, err := openInContainer(pid, rel)
+	fd, err := openLogInContainer(pid, rel)
 	if err != nil {
 		return nil, state.offset, 0, err
 	}

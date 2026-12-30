@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -666,6 +667,21 @@ func TestLogWatcherRun_StopsReaderBeforeClosingFd(t *testing.T) {
 	}
 }
 
+// fakeRecordingIncus puts an incus on PATH that fails every call and appends
+// each call's arguments to a file; the returned path exists once incus has
+// been called at all.
+func fakeRecordingIncus(t *testing.T) string {
+	t.Helper()
+	calls := filepath.Join(t.TempDir(), "incus-calls")
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
 // fakeFailingIncus puts an incus on PATH that fails every call, so the pull
 // fallback cannot add content.
 func fakeFailingIncus(t *testing.T) {
@@ -796,6 +812,52 @@ func TestAddInotifyWatchesResolvesInsideContainerRoot(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("log on its own mount", func(t *testing.T) {
+		var rootSt, shmSt unix.Stat_t
+		if err := unix.Stat("/", &rootSt); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
+			t.Skip("/dev/shm is not its own mount")
+		}
+		dir := filepath.Join("/dev/shm", fmt.Sprintf("coi-watchtest-%d", os.Getpid()))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		target := filepath.Join(dir, "auth.log")
+		if err := os.WriteFile(target, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rel := "dev/shm/" + filepath.Base(dir) + "/auth.log"
+		oldCandidates := logCandidates
+		t.Cleanup(func() { logCandidates = oldCandidates })
+		logCandidates = []string{rel}
+
+		wdToRel, _ := addInotifyWatches(ifd, os.Getpid())
+		if len(wdToRel) == 0 {
+			t.Fatal("the own-mount log was not watched")
+		}
+
+		if err := os.WriteFile(target, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					t.Fatal("the inotify reader stopped")
+				}
+				if ev.mask&unix.IN_MODIFY != 0 && wdToRel[ev.wd] == rel {
+					return
+				}
+			case <-time.After(time.Until(deadline)):
+				t.Fatal("no IN_MODIFY for a write to the own-mount log")
+			}
+		}
+	})
 }
 
 // TestPollFile_ResolvesInsideContainerRoot checks pollFile reads the log the
@@ -875,13 +937,7 @@ func TestPollFile_SkipsNonRegularFile(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			calls := filepath.Join(t.TempDir(), "incus-calls")
-			bin := t.TempDir()
-			script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nexit 1\n"
-			if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			calls := fakeRecordingIncus(t)
 
 			var errs []error
 			lw := NewLogWatcher("unused",
@@ -961,5 +1017,69 @@ exit 1
 	lw.pollFile(context.Background(), rel, states, 1)
 	if len(errs) != 1 {
 		t.Errorf("the fallback message repeated: %v", errs)
+	}
+}
+
+// TestPollFile_OwnMountNoPull checks a log on its own mount is read on the
+// host: the poll raises the threat and never calls incus file pull, which
+// would copy the whole log on every poll.
+func TestPollFile_OwnMountNoPull(t *testing.T) {
+	var rootSt, shmSt unix.Stat_t
+	if err := unix.Stat("/", &rootSt); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
+		t.Skip("/dev/shm is not its own mount")
+	}
+	dir := filepath.Join("/dev/shm", fmt.Sprintf("coi-polltest-%d", os.Getpid()))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	calls := fakeRecordingIncus(t)
+
+	rel := fmt.Sprintf("dev/shm/coi-polltest-%d/auth.log", os.Getpid())
+	const line = "Jun  5 12:00:00 coi sshd[1]: Failed password for a from 1.1.1.1 port 22 ssh2\n"
+	if err := os.WriteFile(filepath.Join(dir, "auth.log"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("unused", func(e ThreatEvent) { got = append(got, e) }, func(err error) { errs = append(errs, err) })
+	states := map[string]logState{}
+	lw.pollFile(context.Background(), rel, states, os.Getpid())
+
+	if len(got) != 1 || got[0].Evidence.AuthLog.Pattern != "ssh_failed_password" {
+		t.Fatalf("the own-mount line was not read: %v", got)
+	}
+	if len(errs) != 0 {
+		t.Errorf("onError calls: %v", errs)
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Error("incus file pull ran for a log on its own mount")
+	}
+}
+
+// TestPollFile_RefusesPseudoFS checks a log path that resolves onto procfs is
+// skipped: it is not read on the host and never reaches the incus pull, which
+// would copy the same unreadable file.
+func TestPollFile_RefusesPseudoFS(t *testing.T) {
+	calls := fakeRecordingIncus(t)
+	var errs []error
+	lw := NewLogWatcher("unused",
+		func(ThreatEvent) { t.Error("a threat was raised for a procfs log") },
+		func(err error) { errs = append(errs, err) })
+	states := map[string]logState{}
+	lw.pollFile(context.Background(), "proc/version", states, os.Getpid())
+
+	if len(errs) != 0 {
+		t.Errorf("onError calls: %v", errs)
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Error("the pull fallback ran for a procfs log")
+	}
+	if _, ok := states["proc/version"]; ok {
+		t.Error("the state changed for a procfs log")
 	}
 }

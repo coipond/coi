@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -181,5 +182,74 @@ func TestOpenInContainer_ClosesFds(t *testing.T) {
 	}
 	if after := count(); after != before {
 		t.Errorf("a failed open left fds behind: %d before, %d after", before, after)
+	}
+}
+
+// TestOpenLogInContainer checks the log lookup: a target on its own mount is
+// opened (a bind-mounted /var/log), procfs and sysfs targets are refused,
+// and the lookup still stays inside the container root and refuses magic
+// links.
+func TestOpenLogInContainer(t *testing.T) {
+	if _, err := openLogInContainer(os.Getpid(), "proc/version"); !errors.Is(err, errPseudoFS) {
+		t.Errorf("procfs: err %v, want errPseudoFS", err)
+	}
+	var sf unix.Statfs_t
+	if err := unix.Statfs("/sys", &sf); err == nil && sf.Type == unix.SYSFS_MAGIC {
+		if _, err := openLogInContainer(os.Getpid(), "sys"); !errors.Is(err, errPseudoFS) {
+			t.Errorf("sysfs: err %v, want errPseudoFS", err)
+		}
+	}
+
+	// A target on its own mount opens. /dev/shm is tmpfs on most systems;
+	// skip when it shares the root's mount.
+	var rootSt, shmSt unix.Stat_t
+	if err := unix.Stat("/", &rootSt); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Stat("/dev/shm", &shmSt); err != nil || shmSt.Dev == rootSt.Dev {
+		t.Skip("/dev/shm is not its own mount")
+	}
+	dir := filepath.Join("/dev/shm", fmt.Sprintf("coi-opentest-%d", os.Getpid()))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	target := filepath.Join(dir, "auth.log")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := openLogInContainer(os.Getpid(), "dev/shm/"+filepath.Base(dir)+"/auth.log")
+	if err != nil {
+		t.Fatalf("own-mount log: %v", err)
+	}
+	var st unix.Stat_t
+	ferr := unix.Fstat(fd, &st)
+	unix.Close(fd)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	if want := inodeOf(t, target); st.Dev != want.dev || st.Ino != want.ino {
+		t.Errorf("own-mount log opened dev %d ino %d, want %s", st.Dev, st.Ino, target)
+	}
+
+	// Without RESOLVE_NO_XDEV the lookup still cannot leave the root: a
+	// target that exists only beside it is not found.
+	root := fakeProcRoot(t)
+	dir2 := filepath.Dir(root)
+	if err := os.WriteFile(filepath.Join(dir2, "outside"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir2, "outside"), filepath.Join(root, "etc", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openLogInContainer(1, "etc/escape"); !errors.Is(err, unix.ENOENT) {
+		t.Errorf("escape: err %v, want ENOENT", err)
+	}
+
+	old := procRootPattern
+	procRootPattern = "/proc/%d"
+	t.Cleanup(func() { procRootPattern = old })
+	if _, err := openLogInContainer(os.Getpid(), "root/etc/passwd"); !errors.Is(err, unix.ELOOP) {
+		t.Errorf("magic link: err %v, want ELOOP", err)
 	}
 }
