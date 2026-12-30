@@ -835,8 +835,10 @@ def exec_proved(coi_binary, container_name, cmd, proof, timeout=30, label=""):
 def which_check_proved(rc, out):
     """The `proof` for `which nc`: `exec_status` reads the command's own exit
     status, and `which` exits 0 when nc is in the image and 1 when it is not,
-    so any status proves the check ran and None means it did not."""
-    if rc is None:
+    so only those two codes prove the check ran. Any other code, or None,
+    means `which` itself did not run: a missing `which` echoes 127, an
+    unexecutable one 126, a killed one its signal code."""
+    if rc not in (0, 1):
         return "the nc check did not run"
     return None
 
