@@ -883,6 +883,21 @@ func TestIncusConfig_OverlayAfterTrustedProfile(t *testing.T) {
 	assertRefusals(t, cfg, out, path, allKeys)
 }
 
+// A project profile's [incus] section is dropped, not kept as an empty one:
+// coi profile info prints a section whenever the pointer is set.
+func TestIncusConfig_ProjectProfileSectionDropped(t *testing.T) {
+	project, _ := monSetup(t)
+	writeMonConfig(t, project, ".coi/profiles/repo/config.toml", "[incus]\nproject = \"p\"\n")
+	cfg, _ := loadCapturing(t, Load)
+	p := cfg.GetProfile("repo")
+	if p == nil {
+		t.Fatal("profile repo not loaded")
+	}
+	if p.Incus != nil {
+		t.Errorf("profile Incus = %+v, want nil", *p.Incus)
+	}
+}
+
 // Zero values never had an effect (mergeScalar skips them) and a bare [incus]
 // header sets nothing: no refusal and no warning.
 func TestIncusConfig_ProjectScopeZeroValuesSilent(t *testing.T) {

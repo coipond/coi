@@ -3,7 +3,7 @@ Test for coi run - [incus] in a project config is ignored.
 
 The [incus] section decides which Incus project holds the container and
 which uid the code user maps to, so it is honored from trusted-scope config
-only: a cloned repo's .coi/config.toml cannot change it.
+only: a project .coi/config.toml does not set it.
 
 Tests that:
 1. code_uid from .coi/config.toml is not applied

@@ -296,10 +296,10 @@ func isTrustedConfigPath(path string) bool {
 // and an explicit COI_CONFIG) from untrusted, project-scoped config (the
 // workspace's .coi/config.toml). Untrusted config is sanitized before merging:
 // any setting that would WEAKEN network isolation or security monitoring is
-// dropped with a warning, and so are sections honored from trusted scope only,
-// such as [incus]. This prevents a malicious repo — or an in-container
+// dropped with a warning. This prevents a malicious repo — or an in-container
 // agent that planted a .coi/config.toml — from silently turning off the
 // private-network / metadata blocks or the monitors on the next launch.
+// Sections honored from trusted scope only, such as [incus], are dropped too.
 func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Check if file exists
 	if _, err := os.Stat(path); err != nil {
@@ -1674,6 +1674,9 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		sanitizeUntrustedClean(profileCfg.Clean, src)
 		sanitizeUntrustedIncus(profileCfg.Incus, src)
+		// Drop the section, do not keep it as an empty one: coi profile info
+		// prints a section whenever the pointer is set.
+		profileCfg.Incus = nil
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)
