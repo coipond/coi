@@ -350,7 +350,7 @@ func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	if len(st.inodes) == 0 && !st.warned && w.onError != nil {
 		st.warned = true
 		w.onError(fmt.Errorf("filewatcher: no sensitive file could be marked under "+procRootPattern+
-			" (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH besides CAP_SYS_ADMIN; sensitive file monitoring disabled)", pid))
+			" (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH besides CAP_SYS_ADMIN, and openat2 (Linux 5.6); sensitive file monitoring disabled)", pid))
 	}
 }
 
@@ -500,20 +500,32 @@ func (w *FileWatcher) markFiles(ifd, pid int) map[inodeKey]inodeEntry {
 	inodes := make(map[inodeKey]inodeEntry)
 	for i := range sensitiveFiles {
 		sf := &sensitiveFiles[i]
-		hostPath := fmt.Sprintf(procRootPattern+"/%s", pid, sf.rel)
-
-		if err := unix.FanotifyMark(ifd, unix.FAN_MARK_ADD, sf.markMask(w.permEvents), unix.AT_FDCWD, hostPath); err != nil {
-			// File does not exist (ENOENT) or not accessible — skip silently.
-			continue
+		if key, ok := w.markFile(ifd, pid, sf); ok {
+			inodes[key] = inodeEntry{file: sf}
 		}
-
-		var stat unix.Stat_t
-		if err := unix.Stat(hostPath, &stat); err != nil {
-			continue
-		}
-		inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}] = inodeEntry{file: sf}
 	}
 	return inodes
+}
+
+// markFile resolves sf inside the container root of pid, marks the resolved
+// inode and returns it. The mark and the inode key come from one lookup: a
+// second lookup by path could land on another file than the one marked.
+func (w *FileWatcher) markFile(ifd, pid int, sf *monitoredFile) (inodeKey, bool) {
+	fd, err := openInContainer(pid, sf.rel)
+	if err != nil {
+		// File does not exist (ENOENT) or not accessible — skip silently.
+		return inodeKey{}, false
+	}
+	defer unix.Close(fd)
+
+	if err := unix.FanotifyMark(ifd, unix.FAN_MARK_ADD, sf.markMask(w.permEvents), unix.AT_FDCWD, fdPath(fd)); err != nil {
+		return inodeKey{}, false
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return inodeKey{}, false
+	}
+	return inodeKey{dev: stat.Dev, ino: stat.Ino}, true
 }
 
 // markMask returns the fanotify events to mark sf with. Only events that

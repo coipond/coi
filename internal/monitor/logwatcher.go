@@ -137,8 +137,9 @@ type inotifyRawEvent struct {
 }
 
 // LogWatcher tails auth.log, syslog, and audit.log from the container. It
-// uses inotify for near-instant detection, watching /proc/<initPID>/root/<rel>
-// directly from the host so the incus daemon subprocess is never involved.
+// uses inotify for near-instant detection, watching the log paths resolved
+// inside /proc/<initPID>/root directly from the host, so the incus daemon
+// subprocess is never involved.
 //
 // The inotify approach watches each log file for IN_MODIFY events and the
 // parent directory for IN_CREATE so log rotation (mv + new file) is handled
@@ -147,11 +148,10 @@ type inotifyRawEvent struct {
 // watcher falls back to 5-second polling.
 //
 // Each read takes at most maxLogRead bytes of the newest part of one log,
-// and only from a regular file: a FIFO or directory at a log path is
-// skipped, and a symlinked log is read at its target when the target is a
-// regular file (the container script follows it; the host path keeps
-// refusing symlinks until the shared path resolution of #1540 lands). When
-// a read is cut or a log is skipped, onError says so once per log.
+// and only from a regular file: a FIFO, a directory or a dangling symlink at
+// a log path is skipped, and a symlinked log is read at its target when the
+// target is a regular file, on the host path and inside the container alike.
+// When a read is cut or a log is skipped, onError says so once per log.
 //
 // Note: unlike kernel-maintained sources (network, process, cgroup), auth.log
 // and syslog are regular writable files. A root attacker inside the container
@@ -306,8 +306,9 @@ func (lw *LogWatcher) runPolling(ctx context.Context, states map[string]logState
 }
 
 // addInotifyWatches registers IN_MODIFY/rotate watches on each log candidate
-// and an IN_CREATE watch on their parent directory. Returns a wd→rel map and
-// the directory watch descriptor (-1 if the watch could not be added).
+// resolved inside the container root of pid, and an IN_CREATE watch on their
+// parent directory. Returns a wd→rel map and the directory watch descriptor
+// (-1 if the watch could not be added).
 func addInotifyWatches(ifd, pid int) (wdToRel map[int32]string, dirWd int32) {
 	wdToRel = make(map[int32]string)
 	dirWd = -1
@@ -315,20 +316,30 @@ func addInotifyWatches(ifd, pid int) (wdToRel map[int32]string, dirWd int32) {
 		return
 	}
 	for _, rel := range logCandidates {
-		hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
-		wd, err := unix.InotifyAddWatch(ifd, hostPath,
+		wd, err := addContainerWatch(ifd, pid, rel,
 			unix.IN_MODIFY|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF)
 		if err == nil {
 			wdToRel[int32(wd)] = rel //nolint:gosec // G115: InotifyAddWatch returns a 32-bit wd
 		}
 	}
 	// Directory watch so we notice when a rotated log file is recreated.
-	dirPath := fmt.Sprintf("/proc/%d/root/var/log", pid)
-	wd, err := unix.InotifyAddWatch(ifd, dirPath, unix.IN_CREATE)
+	wd, err := addContainerWatch(ifd, pid, "var/log", unix.IN_CREATE)
 	if err == nil {
 		dirWd = int32(wd) //nolint:gosec // G115: InotifyAddWatch returns a 32-bit wd
 	}
 	return
+}
+
+// addContainerWatch resolves rel inside the container root of pid and adds
+// an inotify watch with mask on the resolved inode. A log on its own mount is
+// watched too; a procfs or sysfs target is refused.
+func addContainerWatch(ifd, pid int, rel string, mask uint32) (int, error) {
+	fd, err := openLogInContainer(pid, rel)
+	if err != nil {
+		return 0, err
+	}
+	defer unix.Close(fd)
+	return unix.InotifyAddWatch(ifd, fdPath(fd), mask)
 }
 
 // inotifyBufSize is large enough for a burst of 16 maximum-sized inotify events
@@ -399,8 +410,7 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 	var fallback []string
 	if pid > 0 {
 		for _, rel := range rels {
-			hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
-			c, err := readFileChunk(hostPath, states[rel])
+			c, err := readContainerLog(pid, rel, states[rel])
 			switch {
 			case err == nil:
 				lw.applyChunk(rel, states, c, false)
@@ -408,6 +418,10 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 				// No fallback: the in-container tail answers a FIFO or a
 				// directory as "other" too, so an exec only repeats this skip.
 				lw.reportSkip(states, rel, "not a regular file")
+			case errors.Is(err, errPseudoFS):
+				// Nor for a procfs or sysfs target: the tail would meet the
+				// same file and read just as little from it.
+				lw.reportSkip(states, rel, "on procfs or sysfs")
 			default:
 				fallback = append(fallback, rel)
 			}
@@ -598,11 +612,33 @@ const maxLogRead = 1 << 20
 // on a hung or frozen container. Same-package tests shorten it.
 var logReadTimeout = 5 * time.Second
 
-// errNotRegularFile marks a log path the host path will not read: a symlink
-// (refused with O_NOFOLLOW until the shared path resolution of #1540 lands;
-// the container script reads it at its target), a FIFO (its reader would
-// block), or a directory (never a log).
+// errNotRegularFile marks a log path the watcher will not read: a FIFO (its
+// reader would block), a directory (never a log), or a dangling symlink. A
+// symlink to a regular file is read at its target, on the host path and
+// inside the container alike.
 var errNotRegularFile = errors.New("not a regular file")
+
+// readContainerLog reads the new part of rel inside the container root of
+// pid, at most maxLogRead bytes of it. The file-type check and the read use
+// the same lookup, so they use one and the same file: a symlink is read at
+// its target, and a FIFO, a directory or a procfs or sysfs target is
+// refused.
+func readContainerLog(pid int, rel string, state logState) (logChunk, error) {
+	fd, err := openLogInContainer(pid, rel)
+	if err != nil {
+		return logChunk{start: state.offset}, err
+	}
+	defer unix.Close(fd)
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return logChunk{start: state.offset}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return logChunk{start: state.offset}, errNotRegularFile
+	}
+	return readFileChunk(fdPath(fd), state)
+}
 
 // logChunk is one bounded read of a log: the bytes from start onward, the
 // file's current inode, and the count of bytes jumped over when the new
@@ -617,24 +653,22 @@ type logChunk struct {
 	size    int64
 }
 
-// readFileChunk opens path without following a final symlink, detects log
-// rotation (inode change or file smaller than the stored offset), and reads
-// at most maxLogRead bytes of the newest part. When the new part is larger,
-// the read starts at its last maxLogRead bytes and reports the jumped-over
-// count in skipped: reading on from the offset would lag behind forever.
-// The first line of a jumped read is a fragment; the patterns only test that
-// keywords are contained, so a fragment can miss a match but never invent
-// one, and the cut notice covers the gap. It returns errNotRegularFile when
-// the last path component is not a regular file. It returns an empty chunk
-// at the stored offset when the file has not grown.
+// readFileChunk opens path, detects log rotation (inode change or file
+// smaller than the stored offset), and reads at most maxLogRead bytes of the
+// newest part. When the new part is larger, the read starts at its last
+// maxLogRead bytes and reports the jumped-over count in skipped: reading on
+// from the offset would lag behind forever. The first line of a jumped read
+// is a fragment; the patterns only test that keywords are contained, so a
+// fragment can miss a match but never invent one, and the cut notice covers
+// the gap. It returns errNotRegularFile when the file is not a regular file.
+// It returns an empty chunk at the stored offset when the file has not grown.
+// The caller resolved path inside the container root, so a symlink here is
+// the resolved target and not a way out of that root.
 func readFileChunk(path string, state logState) (logChunk, error) {
 	// O_NONBLOCK so a FIFO cannot block the open; the type check below
-	// rejects it. O_NOFOLLOW so a symlinked log is refused, not read.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	// rejects it. The path is already resolved, so a final symlink is kept.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) {
-			return logChunk{start: state.offset}, errNotRegularFile
-		}
 		return logChunk{start: state.offset}, err
 	}
 	defer f.Close()

@@ -178,11 +178,18 @@ func TestFileWatcherFireNilCallback(t *testing.T) {
 // pid 1 in it.
 func fakeProcRoot(t *testing.T) string {
 	t.Helper()
+	return fakeProcRootPID(t, 1)
+}
+
+// fakeProcRootPID points procRootPattern at a temp dir and returns the root
+// of pid in it.
+func fakeProcRootPID(t *testing.T, pid int) string {
+	t.Helper()
 	dir := t.TempDir()
 	old := procRootPattern
 	procRootPattern = dir + "/%d"
 	t.Cleanup(func() { procRootPattern = old })
-	root := filepath.Join(dir, "1")
+	root := filepath.Join(dir, strconv.Itoa(pid))
 	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +254,77 @@ func TestMarkReplacesInodeMap(t *testing.T) {
 	}
 	if !st.graceUntil.Equal(grace) {
 		t.Error("a pass with the same PID restarted the grace period")
+	}
+}
+
+// TestMarkFilesResolvesInsideContainerRoot checks a mark pass marks the
+// inode the container sees: a watched path resolved through symlinks stays
+// inside the container root, and a file that exists only beside the fake
+// root is not marked. Retargeting a symlink between passes moves the mark.
+func TestMarkFilesResolvesInsideContainerRoot(t *testing.T) {
+	root := fakeProcRoot(t)
+	ifd := fidGroup(t)
+	dir := filepath.Dir(root)
+
+	for _, d := range []string{
+		filepath.Join(root, "data"),
+		filepath.Join(root, "ssh-data"),
+		filepath.Join(root, "root"),
+		filepath.Join(dir, "outside"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, content string) {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "etc", "real"), "in")
+	write(filepath.Join(root, "data", "sudoers"), "in")
+	write(filepath.Join(root, "ssh-data", "authorized_keys"), "in\n")
+	write(filepath.Join(dir, "outside", "crontab"), "out")
+	link("/etc/real", filepath.Join(root, "etc", "shadow"))
+	link("../data/sudoers", filepath.Join(root, "etc", "sudoers"))
+	link("/ssh-data", filepath.Join(root, "root", ".ssh"))
+	link(filepath.Join(dir, "outside", "crontab"), filepath.Join(root, "etc", "crontab"))
+
+	w := NewFileWatcher("test-container", nil, nil)
+	st := watchState{}
+	w.mark(ifd, 1, &st)
+
+	for _, tc := range []struct{ rel, want string }{
+		{"etc/shadow", filepath.Join(root, "etc", "real")},
+		{"etc/sudoers", filepath.Join(root, "data", "sudoers")},
+		{"root/.ssh/authorized_keys", filepath.Join(root, "ssh-data", "authorized_keys")},
+	} {
+		if got := st.inodes[inodeOf(t, tc.want)]; got.file == nil || got.file.rel != tc.rel {
+			t.Errorf("%s: the in-root inode of %s is not marked", tc.rel, tc.want)
+		}
+	}
+	if _, ok := st.inodes[inodeOf(t, filepath.Join(dir, "outside", "crontab"))]; ok {
+		t.Error("the file beside the container root that the crontab symlink names was marked")
+	}
+
+	// Retarget the shadow symlink: the next pass marks the new target and
+	// drops the old inode.
+	write(filepath.Join(root, "etc", "real2"), "in2")
+	if err := os.Remove(filepath.Join(root, "etc", "shadow")); err != nil {
+		t.Fatal(err)
+	}
+	link("/etc/real2", filepath.Join(root, "etc", "shadow"))
+	w.mark(ifd, 1, &st)
+	if _, ok := st.inodes[inodeOf(t, filepath.Join(root, "etc", "real"))]; ok {
+		t.Error("the retargeted-away inode is still in the map")
+	}
+	if got := st.inodes[inodeOf(t, filepath.Join(root, "etc", "real2"))]; got.file == nil || got.file.rel != "etc/shadow" {
+		t.Error("the retargeted inode is not marked")
 	}
 }
 
@@ -654,5 +732,33 @@ func TestFileWatcherHandleEventDropsOwnAndGrace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMarkFilesClosesFds checks a mark pass leaves no descriptors behind:
+// every resolved file fd is closed, whether the file gets marked or skipped.
+func TestMarkFilesClosesFds(t *testing.T) {
+	ifd := fidGroup(t)
+	root := fakeProcRoot(t)
+	for i := range sensitiveFiles {
+		p := filepath.Join(root, sensitiveFiles[i].rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "etc", "gshadow")); err != nil {
+		t.Fatal(err) // one watched file missing: the skip path
+	}
+
+	w := NewFileWatcher("test", nil, nil)
+	before := countOpenFds(t)
+	if len(w.markFiles(ifd, 1)) != len(sensitiveFiles)-1 {
+		t.Fatal("not every present file was marked")
+	}
+	if after := countOpenFds(t); after != before {
+		t.Errorf("a mark pass left fds behind: %d before, %d after", before, after)
 	}
 }

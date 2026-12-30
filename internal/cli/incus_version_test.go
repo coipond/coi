@@ -59,7 +59,8 @@ func TestStartupPrintsIncusVersionWarning(t *testing.T) {
 		{"6.1", true},
 		{"6.0.0", true},
 		{"6.0.5", true},
-		{"7.6.0", false},
+		{"7.7.0", true},
+		{"7.8.0", false},
 		{"8.0", false},
 	} {
 		for name, run := range commands {
@@ -70,7 +71,7 @@ func TestStartupPrintsIncusVersionWarning(t *testing.T) {
 				if err != nil && strings.Contains(err.Error(), "below the minimum required") {
 					t.Errorf("%s must not refuse Incus %s, got: %v", name, tt.version, err)
 				}
-				warned := strings.Contains(got, "WARNING: Incus "+tt.version+" is older than the recommended 7.6")
+				warned := strings.Contains(got, "WARNING: Incus "+tt.version+" is older than the recommended 7.8")
 				if warned != tt.want {
 					t.Errorf("warning printed = %v, want %v; stderr:\n%s", warned, tt.want, got)
 				}
