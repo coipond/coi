@@ -381,7 +381,7 @@ func fakeRuleListSudo(t *testing.T, container string) string {
 		`"list table bridge coi"*) echo 'table bridge coi {'; echo '}' ;;` + "\n" +
 		`"-f -") s=$(cat); echo "$s" >> "` + logPath + `" ;;` + "\n" +
 		"esac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil { //nolint:gosec // test fake must be executable
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
