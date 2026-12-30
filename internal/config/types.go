@@ -189,6 +189,24 @@ type BuildConfig struct {
 	// its own DHCP config), and it runs on every boot ahead of the network,
 	// delaying each container start. Set true (and rebuild) to keep it.
 	CloudInit *bool `toml:"cloud_init"`
+	// ScriptSource and CommandsSource name the config file that set Script and
+	// Commands, recorded by the loader where it resolves the paths. Not config
+	// keys; they let the auto-build prompt say where the build steps come from.
+	ScriptSource   string `toml:"-" json:"-"`
+	CommandsSource string `toml:"-" json:"-"`
+}
+
+// StepsSource returns the config file that set the build steps: the script's
+// file when Script is set (the script wins over commands), else the
+// commands' file. Empty when neither is set or the source is unknown.
+func (b *BuildConfig) StepsSource() string {
+	if b.Script != "" {
+		return b.ScriptSource
+	}
+	if len(b.Commands) > 0 {
+		return b.CommandsSource
+	}
+	return ""
 }
 
 // IsCloudInitEnabled reports whether the coi image should keep cloud-init

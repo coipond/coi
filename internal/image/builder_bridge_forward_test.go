@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/logger"
 )
 
@@ -15,11 +16,14 @@ import (
 // the build log, and that it runs before the start.
 func TestLaunchBuildContainer_EnsuresBridgeTrustedZone(t *testing.T) {
 	origBridge := ensureBridgeInTrustedZone
-	origOpen := ensureOpenConnectivity
+	origNet := newBuildNetwork
 	t.Cleanup(func() {
 		ensureBridgeInTrustedZone = origBridge
-		ensureOpenConnectivity = origOpen
+		newBuildNetwork = origNet
 	})
+	newBuildNetwork = func(*config.NetworkConfig, string, *logger.SessionLogger) buildNetwork {
+		return &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+	}
 	logPath := fakeIncusCases(t, "")
 	var startedBeforeEnsure bool
 	ensureBridgeInTrustedZone = func(log func(string)) {
@@ -27,7 +31,6 @@ func TestLaunchBuildContainer_EnsuresBridgeTrustedZone(t *testing.T) {
 		calls, _ := os.ReadFile(logPath)
 		startedBeforeEnsure = startedBeforeEnsure || strings.Contains(string(calls), "start "+BuildContainer)
 	}
-	ensureOpenConnectivity = func(string, *logger.SessionLogger) (func(), bool) { return func() {}, true }
 
 	var logged []string
 	b := NewBuilder(BuildOptions{BaseImage: "coi-base", Logger: func(m string) { logged = append(logged, m) }})

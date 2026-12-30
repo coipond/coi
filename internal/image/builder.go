@@ -3,15 +3,21 @@
 package image
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/session"
 )
 
 // Default image names: the upstream base image, the alias of the built coi
@@ -34,7 +40,11 @@ type BuildOptions struct {
 	StoragePool string   // Storage pool for the build container ("" = Incus default)
 	Agents      []string // AI agents to install (empty = default set; opt-in agents like codex excluded, #698); passed as COI_AGENTS (#454)
 	CloudInit   bool     // Keep cloud-init enabled in the image (default: disabled); passed as COI_CLOUD_INIT=1
-	Logger      func(string)
+	// Network is the user's effective [network] config; the build container
+	// runs under its policy (see network.BuildPolicy). Nil builds under the
+	// restricted defaults.
+	Network *config.NetworkConfig
+	Logger  func(string)
 }
 
 // BuildResult contains the result of an image build
@@ -46,11 +56,36 @@ type BuildResult struct {
 	Error        error
 }
 
+// ErrInterrupted reports a build stopped by Ctrl-C or SIGTERM.
+var ErrInterrupted = errors.New("image build interrupted")
+
+// buildNetwork is the network policy applied to the build container between
+// its launch and its cleanup.
+type buildNetwork interface {
+	Mode() config.NetworkMode
+	Check() error
+	BlockBoot() error
+	Apply(ctx context.Context) error
+	Teardown()
+}
+
+var _ buildNetwork = (*network.BuildNetwork)(nil)
+
+// newBuildNetwork builds the policy enforcer for a build container.
+// Indirected so a unit test can drive the whole build without nft on the
+// host.
+var newBuildNetwork = func(cfg *config.NetworkConfig, containerName string, log *logger.SessionLogger) buildNetwork {
+	return network.NewBuildNetwork(cfg, containerName, log)
+}
+
 // Builder handles Incus image building
 type Builder struct {
-	opts           BuildOptions
-	mgr            *container.Manager
-	networkCleanup func()
+	opts        BuildOptions
+	mgr         *container.Manager
+	net         buildNetwork
+	ctx         context.Context
+	stopSignals context.CancelFunc
+	watchDone   chan struct{}
 }
 
 // NewBuilder creates a new Builder instance
@@ -64,6 +99,7 @@ func NewBuilder(opts BuildOptions) *Builder {
 	return &Builder{
 		opts: opts,
 		mgr:  container.NewManager(BuildContainer),
+		net:  newBuildNetwork(opts.Network, BuildContainer, logger.NewFunc(opts.Logger, opts.Logger)),
 	}
 }
 
@@ -101,6 +137,19 @@ func (b *Builder) Build() *BuildResult {
 	// within 10 seconds, inject a static netplan DHCP config and apply it so
 	// the build can proceed.
 	b.ensureContainerNetworking()
+	if err := b.interrupted(); err != nil {
+		result.Error = err
+		b.cleanup()
+		return result
+	}
+
+	// The policy needs the container's address, so it lands after the netplan
+	// step and before anything downloads; it lifts the boot block.
+	if err := b.net.Apply(b.ctx); err != nil {
+		result.Error = err
+		b.cleanup()
+		return result
+	}
 
 	if err := b.waitForNetwork(); err != nil {
 		result.Error = err
@@ -110,6 +159,14 @@ func (b *Builder) Build() *BuildResult {
 
 	// Run build steps (implemented by specific image types)
 	if err := b.runBuildSteps(); err != nil {
+		if ie := b.interrupted(); ie != nil {
+			err = ie // the script died because the watcher stopped the container
+		}
+		result.Error = err
+		b.cleanup()
+		return result
+	}
+	if err := b.interrupted(); err != nil {
 		result.Error = err
 		b.cleanup()
 		return result
@@ -147,6 +204,12 @@ func (b *Builder) Build() *BuildResult {
 func (b *Builder) launchBuildContainer() error {
 	b.opts.Logger(fmt.Sprintf("Launching build container from %s...", b.opts.BaseImage))
 
+	// Refuse on a host that cannot enforce the policy before any image is
+	// downloaded or container is created.
+	if err := b.net.Check(); err != nil {
+		return err
+	}
+
 	// For ubuntu: references, download the image directly from Canonical's CDN and
 	// import it as a local alias. Incus's simplestreams client is incompatible with
 	// cloud-images.ubuntu.com so the remote approach cannot be used.
@@ -166,30 +229,53 @@ func (b *Builder) launchBuildContainer() error {
 	// never receive an IP and GetContainerIP would block for 30s and then fail.
 	ensureBridgeInTrustedZone(b.opts.Logger)
 
-	if err := b.mgr.Launch(baseImage, false, b.opts.StoragePool); err != nil {
+	// Ctrl-C or SIGTERM must end a build stuck in a long `incus exec`: the
+	// watcher force-stops the container so the exec returns and the
+	// interrupted() checks unwind the build. cleanup releases it.
+	b.ctx, b.stopSignals = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	b.watchDone = make(chan struct{})
+	go func() {
+		select {
+		case <-b.ctx.Done():
+			_ = b.mgr.Stop(true)
+		case <-b.watchDone:
+		}
+	}()
+
+	// The NIC anti-spoofing keys go on eth0 before the first boot, as in a
+	// session launch: the restricted rules are keyed on the container's
+	// source IP and a second source IP would bypass them.
+	preStart := func() error {
+		return session.EnableNICSecurity(b.mgr.ContainerName, b.net.Mode(), b.opts.Logger)
+	}
+	if err := b.mgr.LaunchWithPreStart(baseImage, false, b.opts.StoragePool, preStart); err != nil {
 		return fmt.Errorf("failed to launch build container: %w", err)
+	}
+
+	// Block the network before the base image's init runs anything; Apply
+	// lifts it once the real rules are in place.
+	if err := b.net.BlockBoot(); err != nil {
+		return err
 	}
 
 	// Wait for container to start
 	time.Sleep(3 * time.Second)
 
-	// Needed when the FORWARD chain policy is DROP (common with Docker).
-	cleanup, _ := ensureOpenConnectivity(b.mgr.ContainerName,
-		logger.NewFunc(b.opts.Logger, b.opts.Logger))
-	b.networkCleanup = cleanup
-
 	return nil
 }
 
-// ensureOpenConnectivity opens a container's open-mode network path.
-// Indirected so a unit test can assert the launch call site without nft or
-// iptables on the host.
-var ensureOpenConnectivity = network.EnsureOpenConnectivity
-
 // ensureBridgeInTrustedZone puts the default bridge's FORWARD rules in place
-// before the build container starts. Indirected like ensureOpenConnectivity
-// so a unit test can assert the launch call site without iptables on the host.
+// before the build container starts. Indirected like newBuildNetwork so a
+// unit test can assert the launch call site without iptables on the host.
 var ensureBridgeInTrustedZone = network.EnsureBridgeInTrustedZone
+
+// interrupted returns ErrInterrupted once Ctrl-C or SIGTERM has arrived.
+func (b *Builder) interrupted() error {
+	if b.ctx != nil && b.ctx.Err() != nil {
+		return ErrInterrupted
+	}
+	return nil
+}
 
 // ensureContainerNetworking injects a static netplan DHCP config when the
 // container has no IPv4 address after 10 seconds. Canonical Ubuntu cloud images
@@ -198,6 +284,9 @@ var ensureBridgeInTrustedZone = network.EnsureBridgeInTrustedZone
 // (which works over the Incus API without network) and netplan apply.
 func (b *Builder) ensureContainerNetworking() {
 	for i := 0; i < 10; i++ {
+		if b.ctx != nil && b.ctx.Err() != nil {
+			return
+		}
 		out, _ := b.mgr.ExecCommand("ip -4 addr show eth0 2>/dev/null", container.ExecCommandOptions{Capture: true})
 		if strings.Contains(out, "inet ") {
 			return // IPv4 is already up
@@ -228,6 +317,9 @@ func (b *Builder) waitForNetwork() error {
 	dnsFixed := false
 	maxAttempts := 180 // 3 minutes - increased for slower CI environments
 	for i := 0; i < maxAttempts; i++ {
+		if err := b.interrupted(); err != nil {
+			return err
+		}
 		// Try TCP connection (works even when ICMP/ping is blocked in CI)
 		// Using /dev/tcp bash feature to test HTTP connectivity without curl
 		_, err := b.mgr.ExecCommand("timeout 3 bash -c 'exec 3<>/dev/tcp/archive.ubuntu.com/80 && echo connected >&3' 2>/dev/null", container.ExecCommandOptions{
@@ -691,7 +783,8 @@ func withProgress(logf func(string), interval time.Duration, what string, fn fun
 	return err
 }
 
-// cleanup removes the build container
+// cleanup removes the build container and its network rules, and releases
+// the signal watcher started at launch.
 func (b *Builder) cleanup() {
 	b.opts.Logger("Cleaning up build container...")
 	// Only stop if container is running (avoids spurious error messages)
@@ -700,8 +793,15 @@ func (b *Builder) cleanup() {
 	}
 	_ = b.mgr.Delete(true) // Best effort cleanup
 
-	if b.networkCleanup != nil {
-		b.networkCleanup()
+	if b.net != nil {
+		b.net.Teardown()
+	}
+	if b.watchDone != nil {
+		close(b.watchDone)
+	}
+	if b.stopSignals != nil {
+		b.stopSignals()
+		b.stopSignals = nil
 	}
 }
 

@@ -342,6 +342,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Resolve build script path relative to config file location
 	if fileCfg.Container.Build.Script != "" {
 		fileCfg.Container.Build.Script = resolveRelativePath(configDir, fileCfg.Container.Build.Script)
+		fileCfg.Container.Build.ScriptSource = path
+	}
+	if fileCfg.Container.Build.Commands != nil {
+		fileCfg.Container.Build.CommandsSource = path
 	}
 
 	// Resolve [prompts] file= paths relative to the config file dir, like the
@@ -1612,6 +1616,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 	// Resolve paths relative to profile directory
 	if profileCfg.Container.Build.Script != "" {
 		profileCfg.Container.Build.Script = resolveRelativePath(profileDir, profileCfg.Container.Build.Script)
+		profileCfg.Container.Build.ScriptSource = profileConfigPath
+	}
+	if profileCfg.Container.Build.Commands != nil {
+		profileCfg.Container.Build.CommandsSource = profileConfigPath
 	}
 	if profileCfg.Context != "" {
 		profileCfg.Context = resolveRelativePath(profileDir, profileCfg.Context)
