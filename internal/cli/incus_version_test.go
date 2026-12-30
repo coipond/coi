@@ -29,8 +29,11 @@ esac
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func TestStartupPrintsIncusVersionWarning(t *testing.T) {
-	commands := map[string]func(t *testing.T) error{
+// startupCommands returns, per command that checks the Incus version at
+// startup, a call that runs it up to that check; the fake incus installed by
+// fakeVersionIncus makes the command stop right after it.
+func startupCommands() map[string]func(t *testing.T) error {
+	return map[string]func(t *testing.T) error{
 		"shell": func(t *testing.T) error {
 			a, cmd, _ := newResumeTestApp(t, "")
 			return (&session.Pipeline{}).Run(t.Context(), a.validateEnvPhase(cmd, &shellState{}))
@@ -43,6 +46,10 @@ func TestStartupPrintsIncusVersionWarning(t *testing.T) {
 			return executeWithProfiles(t, nil, "", "build")
 		},
 	}
+}
+
+func TestStartupPrintsIncusVersionWarning(t *testing.T) {
+	commands := startupCommands()
 
 	for _, tt := range []struct {
 		version string
@@ -50,13 +57,19 @@ func TestStartupPrintsIncusVersionWarning(t *testing.T) {
 	}{
 		{"7.5.1", true},
 		{"6.1", true},
+		{"6.0.0", true},
+		{"6.0.5", true},
 		{"7.6.0", false},
 		{"8.0", false},
 	} {
 		for name, run := range commands {
 			t.Run(name+"/"+tt.version, func(t *testing.T) {
 				fakeVersionIncus(t, tt.version)
-				got := captureOutput(t, &os.Stderr, func() { _ = run(t) })
+				var err error
+				got := captureOutput(t, &os.Stderr, func() { err = run(t) })
+				if err != nil && strings.Contains(err.Error(), "below the minimum required") {
+					t.Errorf("%s must not refuse Incus %s, got: %v", name, tt.version, err)
+				}
 				warned := strings.Contains(got, "WARNING: Incus "+tt.version+" is older than the recommended 7.6")
 				if warned != tt.want {
 					t.Errorf("warning printed = %v, want %v; stderr:\n%s", warned, tt.want, got)
@@ -67,14 +80,20 @@ func TestStartupPrintsIncusVersionWarning(t *testing.T) {
 }
 
 func TestStartupRefusesIncusBelowMinimum(t *testing.T) {
-	fakeVersionIncus(t, "6.0.3")
-	var err error
-	got := captureOutput(t, &os.Stderr, func() { err = checkIncusVersion() })
-	if err == nil || !strings.Contains(err.Error(), "below the minimum required 6.1") {
-		t.Errorf("err = %v, want the minimum version error", err)
-	}
-	if strings.Contains(got, "WARNING") {
-		t.Errorf("no warning expected below the minimum; stderr:\n%s", got)
+	commands := startupCommands()
+
+	for name, run := range commands {
+		t.Run(name, func(t *testing.T) {
+			fakeVersionIncus(t, "5.21")
+			var err error
+			got := captureOutput(t, &os.Stderr, func() { err = run(t) })
+			if err == nil || !strings.Contains(err.Error(), "below the minimum required 6.0") {
+				t.Errorf("%s: err = %v, want the minimum version error", name, err)
+			}
+			if strings.Contains(got, "WARNING: Incus") {
+				t.Errorf("%s: no warning expected below the minimum; stderr:\n%s", name, got)
+			}
+		})
 	}
 }
 

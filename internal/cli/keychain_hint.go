@@ -45,11 +45,12 @@ func macKeychainHint(t tool.Tool, cliConfigPath string, kind vmhost.Kind, apiKey
 // formatMacKeychainHint builds the hint message. Pure, so the wording is
 // unit-testable without a VM.
 func formatMacKeychainHint(toolName, configDirName, service, credFile string) string {
-	return fmt.Sprintf(`Note: %s stores its login in the macOS Keychain, which coi (running inside the Linux VM) cannot read — this session may start logged out.
+	return fmt.Sprintf(`Note: %[1]s stores its login in the macOS Keychain, which coi (running inside the Linux VM) cannot read — this session may start logged out.
 To bring your login across, run this ON YOUR MAC, then start coi again:
 
-  security find-generic-password -s %q -w > ~/%s/%s
+  security find-generic-password -s %[2]q -w > ~/%[3]s/%[4]s
 
+In a reused persistent container, coi shell --resume copies the new file in; it needs a saved %[1]s session.
 The token refreshes periodically; re-run if you get logged out again. See the macOS Setup Guide ("Claude auth on macOS").`,
 		toolName, service, configDirName, credFile)
 }

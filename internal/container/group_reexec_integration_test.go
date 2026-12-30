@@ -3,14 +3,18 @@
 package container
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/callerenv"
 )
@@ -100,7 +104,7 @@ func TestMaybeReexecUnderIncusGroup_RealSudoGuardStops(t *testing.T) {
 // The entry point exits with the re-executed coi's non-zero code and does
 // not continue the command: the re-exec already ran it.
 func TestMaybeReexecUnderIncusGroup_RealSudoExitCode(t *testing.T) {
-	cmd, _ := inactiveGroupCmd(t, "COI_T_EXIT_HELPER=1", "^TestReexecExitHelperProcess$")
+	cmd, _ := inactiveGroupCmd(t, "^TestReexecExitHelperProcess$", "COI_T_EXIT_HELPER=1")
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 5 {
@@ -112,7 +116,7 @@ func TestMaybeReexecUnderIncusGroup_RealSudoExitCode(t *testing.T) {
 // its report.
 func runWithInactiveGroup(t *testing.T, extraEnv string) string {
 	t.Helper()
-	cmd, report := inactiveGroupCmd(t, extraEnv, "^TestReexecHelperProcess$")
+	cmd, report := inactiveGroupCmd(t, "^TestReexecHelperProcess$", extraEnv)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("helper failed: %v\n%s", err, out)
 	}
@@ -128,7 +132,7 @@ func runWithInactiveGroup(t *testing.T, extraEnv string) string {
 // looks for: the user is in incus-admin in /etc/group, but the process does
 // not hold the group. The second result is the report path the helper
 // receives as COI_T_REPORT.
-func inactiveGroupCmd(t *testing.T, extraEnv, testRegex string) (*exec.Cmd, string) {
+func inactiveGroupCmd(t *testing.T, testRegex string, extraEnv ...string) (*exec.Cmd, string) {
 	t.Helper()
 	if os.Getenv(callerenv.ReexecGuard) != "" {
 		t.Skip("already re-executed: the guard stops the entry point")
@@ -165,12 +169,15 @@ func inactiveGroupCmd(t *testing.T, extraEnv, testRegex string) (*exec.Cmd, stri
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command("sudo", "-n", "unshare", "-m", "sh", "-c",
+	argv := append([]string{
+		"sudo", "-n", "unshare", "-m", "sh", "-c",
 		`mount --bind "$1" /etc/group && shift && exec "$@"`, "sh", fakeGroup,
 		"setpriv", "--reuid", cur.Uid, "--regid", cur.Gid, "--clear-groups",
-		"env", "PATH="+tmp+":"+os.Getenv("PATH"), "TMPDIR="+tmp,
-		"COI_T_REPORT="+report, extraEnv,
-		exe, "-test.run="+testRegex, "-test.v")
+		"env", "PATH=" + tmp + ":" + os.Getenv("PATH"), "TMPDIR=" + tmp,
+		"COI_T_REPORT=" + report,
+	}, extraEnv...)
+	argv = append(argv, exe, "-test.run="+testRegex, "-test.v")
+	cmd := exec.Command(argv[0], argv[1:]...)
 	return cmd, report
 }
 
@@ -214,4 +221,86 @@ func TestReexecExitHelperProcess(t *testing.T) {
 		t.Fatal("the entry point did not re-execute")
 	}
 	os.Exit(5)
+}
+
+// A script that stops coi with SIGINT to its pid must stop the command even
+// when it started coi as a background job: a non-interactive shell hands a
+// backgrounded command an ignored SIGINT, so the waiter must take SIGINT
+// over from that ignore and pass it on through sudo. Without that the
+// waiter waits for a sudo that never ends and the test times out.
+func TestReexecUnderIncusGroup_RealSudoSigint(t *testing.T) {
+	dir := t.TempDir()
+	waiterFile := filepath.Join(dir, "waiter")
+	childFile := filepath.Join(dir, "child")
+	gotFile := filepath.Join(dir, "got")
+	inner, _ := inactiveGroupCmd(t, "^TestReexecSigintHelperProcess$",
+		"COI_T_WAITER="+waiterFile, "COI_T_CHILD="+childFile, "COI_T_GOT="+gotFile)
+	// The trap makes SIGINT ignored here and exec keeps the ignore across
+	// every execve below it, as `coi ... &` in a script does.
+	cmd := exec.Command("/bin/sh", append([]string{"-c", `trap "" INT; exec "$@"`, "sh"},
+		inner.Args...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	killChain := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(killChain)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	waiterPid, err := strconv.Atoi(strings.TrimSpace(waitForFile(t, waiterFile, 30*time.Second)))
+	if err != nil {
+		t.Fatalf("bad waiter pid: %v", err)
+	}
+	waitForFile(t, childFile, 30*time.Second)
+	if err := syscall.Kill(waiterPid, syscall.SIGINT); err != nil {
+		t.Fatalf("signalling the waiter: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the chain exited with an error: %v\n%s", err, out)
+		}
+	case <-time.After(15 * time.Second):
+		killChain()
+		<-done // reap before reading out: cmd.Wait may still be writing to it
+		t.Fatalf("the SIGINT did not reach the re-executed coi: the chain is still running\n%s", out)
+	}
+	if _, err := os.Stat(gotFile); err != nil {
+		t.Errorf("the re-executed coi never reported the SIGINT: %v\n%s", err, out)
+	}
+}
+
+// TestReexecSigintHelperProcess is the two halves of
+// TestReexecUnderIncusGroup_RealSudoSigint: without the guard it reports
+// its own pid and re-executes (the waiter); re-executed it reports that
+// it is live and then waits for the SIGINT the test sends to the waiter.
+func TestReexecSigintHelperProcess(t *testing.T) {
+	waiter := os.Getenv("COI_T_WAITER")
+	if waiter == "" {
+		t.Skip("re-exec SIGINT helper — runs only when started by TestReexecUnderIncusGroup_RealSudoSigint")
+	}
+	if os.Getenv(callerenv.ReexecGuard) == "" {
+		if err := os.WriteFile(waiter, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		MaybeReexecUnderIncusGroup()
+		t.Fatal("the entry point did not re-execute")
+		return
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT)
+	if err := os.WriteFile(os.Getenv("COI_T_CHILD"), []byte("live\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sigs:
+		if err := os.WriteFile(os.Getenv("COI_T_GOT"), []byte("sigint\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("no SIGINT reached the re-executed half")
+	}
 }

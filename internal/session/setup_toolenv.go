@@ -26,16 +26,15 @@ const toolEnvMarkerKey = "user.coi.tool_env_keys"
 // gated on fresh creation, this runs for reused/persistent containers too, so a
 // per-workflow model change on a long-lived container actually takes effect. It
 // reconciles stale keys via toolEnvMarkerKey: env a previous profile set but the
-// current one doesn't is unset, so nothing leaks across switches. Failures are
-// non-fatal (logged) — a missing env var degrades to the tool's default, which
-// must never block a session from coming up.
+// current one doesn't is unset, so nothing leaks across switches. A tool with
+// no container env (codex) desires no keys, so its launch reconciles the
+// previous tool's env away too. Failures are non-fatal (logged) — a missing
+// env var degrades to the tool's default, which must never block a session
+// from coming up.
 func applyToolContainerEnv(ctx context.Context, containerName, workspacePath string, t tool.Tool, logger func(string)) {
-	twce, ok := t.(tool.ToolWithContainerEnv)
-	if !ok {
-		return
-	}
+	desired := ToolContainerEnv(t, workspacePath)
 	prevMarker, _ := container.ConfigGet(ctx, containerName, toolEnvMarkerKey)
-	plan := planContainerEnv(prevMarker, twce.GetContainerEnv(workspacePath))
+	plan := planContainerEnv(prevMarker, desired)
 
 	for _, k := range plan.skipped {
 		logger(fmt.Sprintf("Warning: skipping tool env %s (unsafe value)", k))

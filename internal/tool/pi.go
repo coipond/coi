@@ -69,7 +69,7 @@ func (p *PiTool) PreLaunch() [][]string {
 
 // DiscoverSessionID returns "" because pi handles session discovery internally
 // via --continue (sessions are stored as .jsonl files under the sessions dir).
-func (p *PiTool) DiscoverSessionID(stateDir string) string { return "" }
+func (p *PiTool) DiscoverSessionID(stateDir, _ string) string { return "" }
 
 // GetSandboxSettings returns pi's settings to inject into settings.json.
 // Pi has no permission bypass system like Claude or opencode.

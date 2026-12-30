@@ -84,11 +84,10 @@ def test_default_clean_reclaims_stopped_container_ipv6_block(
             ["incus", "stop", name, "--force"], capture_output=True, timeout=60, check=False
         )
 
+        # Never skip here: a force-stop that did not stop the container means
+        # the setup is broken, and a skip would hide that as a pass.
         status = incus_status(name)
-        if status != "STOPPED":
-            pytest.skip(
-                f"container not in STOPPED state after stop (got {status!r}); cannot exercise reap path"
-            )
+        assert status == "STOPPED", f"container not in STOPPED state after stop (got {status!r})"
         # A kernel that deletes the chain with the veth leaves nothing to reap:
         # plant it as a kernel that keeps it would.
         planted = [] if comment in netdev_coi() else [comment]

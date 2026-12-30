@@ -529,7 +529,7 @@ func TestSetupForContainer_OpenMetadataRulesFail(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetupForContainer succeeded, want an error when the rules failed")
 	}
-	for _, want := range []string{"cannot block the cloud metadata endpoint", "could not add the nft rules", "block_metadata_endpoint = false"} {
+	for _, want := range []string{"cannot block the cloud metadata endpoint", "could not add the nft rules", "so coi refuses to continue without it", "block_metadata_endpoint = false"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error missing %q:\n%v", want, err)
 		}

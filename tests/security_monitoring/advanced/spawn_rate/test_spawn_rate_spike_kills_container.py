@@ -6,15 +6,12 @@ threshold — even if the total process count is still below the absolute limit.
 
 import subprocess
 import time
-from pathlib import Path
 
 from support.monitoring import (
-    cleanup_container,
     container_absent,
-    get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
-    wait_for_container_running,
+    monitored_shell,
 )
 
 
@@ -26,12 +23,7 @@ def test_spawn_rate_spike_kills_container(test_workspace, coi_binary):
     The absolute process_count_threshold is set very high (9999) so only
     the spawn-rate check fires.
     """
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "open"
 
@@ -45,33 +37,7 @@ file_read_rate_mb_per_sec = 1000
 process_count_threshold = 9999
 process_spawn_rate_threshold = 10
 """
-    )
-
-    container_name = (
-        get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + "-62"
-    )
-    proc = subprocess.Popen(
-        [
-            coi_binary,
-            "shell",
-            "--workspace",
-            str(test_workspace),
-            "--slot",
-            "62",
-            "--debug",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    try:
-        assert wait_for_container_running(container_name), (
-            f"Container {container_name} did not start"
-        )
-
-        # Give monitoring a few seconds to establish a baseline process count.
-        time.sleep(5)
-
+    with monitored_shell(test_workspace, coi_binary, 62, config) as (container_name, _):
         # Spawn bursts of long-lived sleep processes. A burst of ~20 far
         # exceeds the spawn-rate threshold of 10 within one 1-second poll.
         # We spawn several bursts over time rather than one: a single burst can
@@ -119,10 +85,3 @@ process_spawn_rate_threshold = 10
         evidence = rate_events[0].get("evidence", {}).get("process_count", {})
         assert evidence.get("delta", 0) > 10, "Evidence should record process delta > threshold"
         assert evidence.get("threshold") == 10, "Evidence should record configured threshold"
-    finally:
-        proc.terminate()
-        if backup:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
-        cleanup_container(container_name, coi_binary)

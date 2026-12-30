@@ -76,14 +76,19 @@ type ContextOptions struct {
 // related settings live in sub-structs (Git, Security, Network, Context); the
 // remaining fields are session/container basics that don't cluster.
 type SetupOptions struct {
-	WorkspacePath         string
-	SessionName           string // [container] session_name: keys the session identity instead of the workspace path when set
-	Image                 string
-	StoragePool           string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
-	Persistent            bool     // Keep container between sessions (don't delete on cleanup)
-	DeleteProtection      bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
-	FreshToolMemory       bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
-	Skills                []string // [tool] skills: host skill folders copied into the tool's skills dir
+	WorkspacePath    string
+	SessionName      string // [container] session_name: keys the session identity instead of the workspace path when set
+	Image            string
+	StoragePool      string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
+	Persistent       bool     // Keep container between sessions (don't delete on cleanup)
+	DeleteProtection bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
+	FreshToolMemory  bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	Skills           []string // [tool] skills: host skill folders copied into the tool's skills dir
+	// SessionID identifies this launch (a new id, or the resumed one). The
+	// session-mark phase records a new session's id in a container the launch
+	// creates, so a later fresh resume can tell whose memory the container
+	// holds; empty skips the mark.
+	SessionID             string
 	ResumeFromID          string
 	Slot                  int
 	MountConfig           *MountConfig              // Multi-mount support
@@ -113,6 +118,7 @@ type SetupOptions struct {
 	Security SecurityOptions // Read-only/masked paths, host immutability, docker/kernel-surface hardening
 	Network  NetworkOptions  // Network isolation + host<->container forwarding (ports, sockets, ssh-agent)
 	Context  ContextOptions  // Sandbox-context file injection
+	Canaries CanaryOptions   // Decoy files planted in the session user's home
 }
 
 // SetupResult contains the result of setup
@@ -721,6 +727,15 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 		}
 	}
 
+	// Fail closed BEFORE first boot when an attached Incus profile pins a key
+	// the policy needs unset: the instance-local values written at init cannot
+	// override profile config, and booting anyway would silently defeat the
+	// requested hardening. The create-container phase's teardown removes the
+	// container init above created when this fails.
+	if err := container.VerifyKernelSurfacePolicy(result.ContainerName, policy); err != nil {
+		return err
+	}
+
 	// Detect a git worktree checkout (.git is a file whose real git internals
 	// live outside the workspace) BEFORE the UID-mapping decision: the common
 	// dir is mounted as its own shift-carrying disk device, so its filesystem
@@ -1006,10 +1021,10 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 // auto-load file, all in ONE exec. Runs for both new and resumed sessions so
 // dynamic info stays current.
 //
-// preOps run first in the same exec (other phases' deferred steps); the
+// preOps run first and postOps last in the same exec (other steps' work); the
 // combined output is returned so their callers can report what happened,
 // along with the context facts the files were written from.
-func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ...guestOp) (string, tool.ContextInfo) {
+func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps, postOps []guestOp) (string, tool.ContextInfo) {
 	contextContent, contextOps, ctxInfo := sandboxContextOps(result, opts)
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
@@ -1022,6 +1037,7 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 			}
 		}
 	}
+	ops = append(ops, postOps...)
 	if len(ops) == 0 {
 		return "", ctxInfo
 	}
@@ -1169,6 +1185,7 @@ func (st *setupState) phases() []Phase {
 		phase("start-timeout-monitor", st.phaseStartTimeoutMonitor),
 		phase("setup-network", st.phaseSetupNetwork),
 		phase("resume-restore", st.phaseResumeRestore),
+		phase("session-mark", st.phaseSessionMark),
 		phase("mounts-context-path", st.phaseMountsAndContextPath),
 		phase("setup-cli-config", st.phaseSetupCLIConfig),
 		phase("install-skills", st.phaseInstallSkills),

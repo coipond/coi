@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -566,7 +567,7 @@ func isIdmapMountUnsupported(err error) bool {
 // wrapper, whatever its cause. No config change on the start paths fixes a
 // NIC failure, so callers that retry return the error to their retry loop
 // instead of running their own fallbacks. The wrapper text is identical in
-// incus 6.1 through 7.x (driver_lxc).
+// incus 6.0 through 7.x (driver_lxc).
 func IsNetworkDeviceStartFailure(err error) bool {
 	if err == nil {
 		return false
@@ -581,7 +582,7 @@ func IsNetworkDeviceStartFailure(err error) bool {
 // `Failed to start device "eth0": No available IP could not be found`. incus
 // counts every instance's static DHCP host file, stopped instances included,
 // so the pool only frees up when those containers are deleted — the failure
-// is transient. The text is identical in incus 6.1 through 7.x (dhcpalloc,
+// is transient. The text is identical in incus 6.0 through 7.x (dhcpalloc,
 // wrapped by driver_lxc).
 func IsAddressPoolExhausted(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no available ip could not be found")
@@ -1407,16 +1408,92 @@ func ListedStatusContext(ctx context.Context, containerName string) (status stri
 	return "", false, nil
 }
 
-// PublishContainer publishes a stopped container as an image
+// PublishContainer publishes a container as an image and deletes it. A
+// running container is stopped first. An ephemeral one is kept through that
+// stop, and stays when the publish fails. When only the delete fails, the
+// fingerprint is returned with the error.
 func PublishContainer(containerName, aliasName, description, compression string) (string, error) {
 	// Stop container if running (ignore error if already stopped)
 	running, _ := ContainerRunning(containerName)
+	ephemeral := false
 	if running {
-		if err := StopContainer(containerName); err != nil {
+		var err error
+		if ephemeral, err = isEphemeral(context.Background(), containerName); err != nil {
+			return "", err
+		}
+		if ephemeral {
+			err = stopKeepingEphemeral(containerName)
+		} else {
+			err = StopContainer(containerName)
+		}
+		if err != nil {
 			return "", err
 		}
 	}
 
+	fingerprint, err := publishStopped(containerName, aliasName, description, compression)
+	if err != nil {
+		if ephemeral {
+			err = keptContainerError(containerName, err)
+		}
+		return "", err
+	}
+
+	// Not DeleteContainer: its --force would also delete a container that a
+	// new session reused and started while the publish ran.
+	if err := IncusExecQuiet("delete", containerName); err != nil {
+		return fingerprint, fmt.Errorf("image %s was published (fingerprint %s), but container %s was not deleted: %w", aliasName, fingerprint, containerName, err)
+	}
+
+	return fingerprint, nil
+}
+
+// stopKeepingEphemeral stops a running ephemeral container without losing
+// it. Two parties delete it on a stop: Incus, unless the ephemeral property
+// is cleared, and the `coi run` that owns it, unless it is marked persistent
+// (see IsPersistent). A container still running after a failure gets both
+// back.
+func stopKeepingEphemeral(containerName string) error {
+	ctx := context.Background()
+	mark, err := ConfigGetUncached(ctx, containerName, persistentConfigKey)
+	if err != nil {
+		return err
+	}
+	if err = setPersistentMark(ctx, containerName, "true"); err == nil {
+		if err = ClearEphemeral(ctx, containerName); err == nil {
+			err = StopContainer(containerName)
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	if running, rErr := ContainerRunning(containerName); rErr == nil && running &&
+		setEphemeral(ctx, containerName, true) == nil &&
+		setPersistentMark(ctx, containerName, mark) == nil {
+		return err
+	}
+	ephemeral, eErr := isEphemeral(ctx, containerName)
+	switch {
+	case eErr == nil && !ephemeral:
+		return keptContainerError(containerName, err)
+	case errors.Is(eErr, ErrContainerNotFound):
+		return err
+	}
+	return fmt.Errorf("%w\ncontainer %s may be marked persistent now, but Incus may still delete it when it stops: run 'coi persist %s' to keep it", err, containerName, containerName)
+}
+
+// keptContainerError adds to err that an ephemeral container is now kept and
+// how to go on. A container that is already gone is not reported kept.
+func keptContainerError(containerName string, err error) error {
+	if errors.Is(err, ErrContainerNotFound) {
+		return err
+	}
+	return fmt.Errorf("%w\ncontainer %s is no longer ephemeral and is kept: publish it again, or delete it with 'coi container delete --force %s'", err, containerName, containerName)
+}
+
+// publishStopped publishes a stopped container as an image and returns the
+// image's fingerprint.
+func publishStopped(containerName, aliasName, description, compression string) (string, error) {
 	// Build publish command
 	args := []string{"publish", containerName, "--alias", aliasName}
 	if compression != "" {
@@ -1439,14 +1516,7 @@ func PublishContainer(containerName, aliasName, description, compression string)
 		return "", fmt.Errorf("could not extract fingerprint from output")
 	}
 
-	fingerprint := matches[1]
-
-	// Cleanup container after successful publish
-	if err := DeleteContainer(containerName); err != nil {
-		return fingerprint, err // Return fingerprint even if cleanup fails
-	}
-
-	return fingerprint, nil
+	return matches[1], nil
 }
 
 // DeleteImage deletes an image by alias
@@ -1703,6 +1773,22 @@ func ContainerFullJSON(containerName string) (string, error) {
 	return incusQuery(query)
 }
 
+// ImageJSON returns the `/1.0/images/<fingerprint>` JSON of one image (ref: a
+// fingerprint or an alias): its fingerprint, size, architecture, aliases and
+// properties. The endpoint takes a fingerprint only, so an alias is resolved
+// first, the way `incus image info` does; a name with no alias queries as
+// given, so a fingerprint keeps working and an unknown name keeps the
+// endpoint's own not-found error.
+func ImageJSON(ref string) (string, error) {
+	if fp, err := ImageFingerprint(ref); err == nil && fp != "" {
+		ref = fp
+	}
+	// `incus query` rejects --project, so the project goes in the URL.
+	query := fmt.Sprintf("/1.0/images/%s?project=%s",
+		url.PathEscape(ref), url.QueryEscape(IncusProject))
+	return incusQuery(query)
+}
+
 // buildIncusCommand builds the incus argv (project flag first, then args). The
 // result is passed straight to exec.Command — no shell parses it, so arguments
 // need no quoting or escaping regardless of the characters they contain.
@@ -1718,7 +1804,18 @@ func ConfigSet(ctx context.Context, containerName, key, value string) error {
 // ClearEphemeral turns off the container's Incus ephemeral property, so
 // Incus no longer deletes it when it stops.
 func ClearEphemeral(ctx context.Context, containerName string) error {
-	return IncusExecContext(ctx, "config", "set", containerName, "ephemeral=false", "--property")
+	return setEphemeral(ctx, containerName, false)
+}
+
+// setEphemeral sets the container's Incus ephemeral property.
+func setEphemeral(ctx context.Context, containerName string, on bool) error {
+	return IncusExecQuietContext(ctx, "config", "set", containerName, "ephemeral="+strconv.FormatBool(on), "--property")
+}
+
+// isEphemeral reports whether Incus deletes the container when it stops.
+func isEphemeral(ctx context.Context, containerName string) (bool, error) {
+	out, err := incusOutputUncached(ctx, "config", "get", containerName, "ephemeral", "--property")
+	return out == "true", err
 }
 
 // ConfigSetPairs sets several `key=value` pairs on a container in one

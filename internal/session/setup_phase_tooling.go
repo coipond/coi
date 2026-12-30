@@ -25,6 +25,13 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 			if pushed {
 				st.restoredFiles = restoredToolFiles(st.opts.SessionsDir, st.opts.ResumeFromID, st.result.HomeDir, st.opts.Tool)
 			}
+			// The container was recreated: its memory is the saved copy now
+			// (or the push failed and the next resume retries it, unless the
+			// tool has written memory since - that then counts as newer and
+			// is kept). The fresh container has no mark: record the resumed
+			// session as its memory's owner.
+			st.stampMatchedMemory()
+			st.markMemoryOwner()
 		} else if st.freshMemory() && st.opts.SessionsDir != "" {
 			// With [tool] memory = "fresh" the container may hold another
 			// session's memory (a later fresh session removed this one's), so
@@ -38,13 +45,36 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 					// hold the only copy of the conversation, so keep it and
 					// say so instead of clearing it.
 					st.opts.Logger(fmt.Sprintf("Warning: No saved memory found for session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+				} else if keep, known := containerMemoryNewer(st.result.Manager, st.result.HomeDir, st.opts.SessionsDir, st.opts.ResumeFromID, st.result.ContainerName, st.opts.Tool); keep {
+					// The mark proves the memory is this session's and it was
+					// written after the saved copy last matched (coi died
+					// before saving again): restoring the saved copy would
+					// drop the turns since, so keep the container's and say so.
+					if known {
+						st.opts.Logger(fmt.Sprintf("Warning: The container holds memory newer than the saved copy of session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+					} else {
+						st.opts.Logger(fmt.Sprintf("Warning: Could not compare the container's memory with the saved copy of session %s; keeping the memory already in the container", st.opts.ResumeFromID))
+					}
 				} else {
-					if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger); err != nil {
+					// The clear takes the old owner's mark down with the
+					// memory it erases (same exec): if coi dies before the
+					// write below, the empty mark names nobody and the next
+					// resume of that old owner restores instead of keeping
+					// this session's pushed copy as its own.
+					if _, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, sessionMarkFile(st.opts.Tool), "", st.opts.Logger); err != nil {
 						return nil, err
 					}
 					if err := restoreToolMemory(st.result.Manager, st.opts.ResumeFromID, st.result.HomeDir, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger); err != nil {
 						st.opts.Logger(fmt.Sprintf("Warning: Could not restore session memory: %v", err))
 					}
+					// The container's memory is the saved copy now (or the
+					// push failed and the next resume retries it, unless the
+					// tool has written memory since - that then counts as
+					// newer and is kept). Write the mark after the push: a
+					// memory this session now owns must not answer to the
+					// mark's old owner.
+					st.stampMatchedMemory()
+					st.markMemoryOwner()
 				}
 			}
 		}
@@ -72,6 +102,55 @@ func (st *setupState) phaseResumeRestore(_ context.Context) (Teardown, error) {
 			st.opts.Logger(fmt.Sprintf("Warning: Could not refresh credentials: %v", err))
 		}
 		st.copiedCredentials = copied
+	}
+	return nil, nil
+}
+
+// stampMatchedMemory records that the container's memory and the resumed
+// session's saved copy now match, so a later fresh resume weighs the
+// container against this moment and not against a saved_at that keeping
+// resumes have moved on from (see memoryMatchTime).
+func (st *setupState) stampMatchedMemory() {
+	if err := stampMemoryMatched(st.opts.SessionsDir, st.opts.ResumeFromID); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not record the memory match: %v", err))
+	}
+}
+
+// markMemoryOwner records the resumed session as the owner of the tool
+// memory the restore just put in the container (see sessionMarkFile). A
+// failed write leaves the mark empty or absent, which every later check
+// reads as "not the old owner's" and restores - the safe direction.
+func (st *setupState) markMemoryOwner() {
+	if st.opts.Tool == nil {
+		return
+	}
+	if _, ok := st.opts.Tool.(tool.ToolWithMemoryPaths); !ok {
+		return
+	}
+	if err := markSessionInContainer(st.result.Manager, st.result.HomeDir, st.opts.ResumeFromID, sessionMarkFile(st.opts.Tool)); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not record the session in the container: %v", err))
+	}
+}
+
+// phaseSessionMark records a new session as the owner of the tool memory in
+// the container this launch created: the fresh container holds no memory
+// yet, so everything the session writes there from now on is its own, and a
+// fresh resume after a crash must find the mark naming the session (see
+// sessionMarkFile). Launches that reuse the container move the mark where
+// they clear or restore memory instead (clearToolMemory, phaseResumeRestore);
+// one that touches no memory must not move it, or the owner of the memory
+// that stays would lose the mark. An explicit --container attach uses the
+// container as it is and marks nothing; an ephemeral container dies with its
+// session and is never resumed into.
+func (st *setupState) phaseSessionMark(_ context.Context) (Teardown, error) {
+	if !st.opts.Persistent || st.opts.SessionID == "" || st.skipLaunch || st.opts.ResumeFromID != "" || st.opts.Tool == nil {
+		return nil, nil
+	}
+	if _, ok := st.opts.Tool.(tool.ToolWithMemoryPaths); !ok {
+		return nil, nil
+	}
+	if err := markSessionInContainer(st.result.Manager, st.result.HomeDir, st.opts.SessionID, sessionMarkFile(st.opts.Tool)); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not record the session in the container: %v", err))
 	}
 	return nil, nil
 }
@@ -128,7 +207,11 @@ func (st *setupState) freshMemory() bool {
 // 11. Setup CLI tool config (skip if resuming — config already restored).
 func (st *setupState) phaseSetupCLIConfig(_ context.Context) (Teardown, error) {
 	if st.freshMemory() && st.opts.ResumeFromID == "" {
-		cleared, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, st.opts.Logger)
+		markName := ""
+		if st.opts.Tool != nil {
+			markName = sessionMarkFile(st.opts.Tool)
+		}
+		cleared, err := clearToolMemory(st.result.Manager, st.result.HomeDir, st.opts.Tool, markName, st.opts.SessionID, st.opts.Logger)
 		if err != nil {
 			return nil, err
 		}
@@ -207,7 +290,8 @@ func (st *setupState) phaseSetupCredentials(_ context.Context) (Teardown, error)
 
 // 12 / 13 Inject the sandbox context file (~/SANDBOX_CONTEXT.md) and, for tools
 // that support it, the native auto-context file (e.g. Claude's ~/.claude/CLAUDE.md).
-func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
+// The canary files are planted in the same exec.
+func (st *setupState) phaseInjectContext(ctx context.Context) (Teardown, error) {
 	// Runs for both new and resumed sessions so dynamic info stays current.
 	// The context files state whether Docker works, from the applied config.
 	st.awaitApplied()
@@ -229,7 +313,11 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 		ops = append(ops, op)
 	}
 	ops = append(ops, st.pendingGuestOps...)
-	out, ctxInfo := injectSandboxContextFiles(st.result, st.opts, ops...)
+	canaries, err := PlanCanaries(ctx, st.result.ContainerName, st.result.HomeDir, st.opts.Canaries, !st.skipLaunch, !st.containerStarted)
+	if err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: %v", err))
+	}
+	out, ctxInfo := injectSandboxContextFiles(st.result, st.opts, ops, canaries.ops())
 	st.leftovers.parse(out)
 	st.contextInfo = ctxInfo
 	st.pendingGuestOps = nil
@@ -237,6 +325,9 @@ func (st *setupState) phaseInjectContext(_ context.Context) (Teardown, error) {
 	reportMiseTrust(out, st.opts.Logger)
 	reportSudoRestore(out, st.opts.Logger)
 	reportSealedCredentials(out, st.opts.Tool, st.opts.Logger)
+	if err := canaries.finish(ctx, out, st.sessionDebug); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: %v", err))
+	}
 	return nil, nil
 }
 

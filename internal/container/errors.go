@@ -55,9 +55,9 @@ func ClassifyIncusErr(err error, stderr string) error {
 		// that merely mentions an instance is not miscategorised as not-found.
 		return wrap(ErrContainerNotFound, err)
 	case strings.Contains(haystack, "delete protection enabled"),
-		// "Instance is protected" — the same refusal in Incus 6.1 through
+		// "Instance is protected" — the same refusal in Incus 6.0 through
 		// 7.0.1; the wording became "Instance has delete protection
-		// enabled" in 7.0.2. Match both: coi supports 6.1+.
+		// enabled" in 7.0.2. Match both: coi supports 6.0+.
 		strings.Contains(haystack, "instance is protected"):
 		return wrap(ErrDeleteProtected, err)
 	case errors.Is(err, exec.ErrNotFound),

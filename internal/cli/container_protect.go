@@ -61,7 +61,11 @@ func setDeleteProtection(cmd *cobra.Command, name string, on bool) error {
 
 	ctx := cmd.Context()
 	if on {
-		if !container.IsPersistent(ctx, name) {
+		persistent, err := container.IsPersistent(ctx, name)
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "Warning: %v; protection is applied without a persistence check\n", err)
+		case !persistent:
 			fmt.Fprintf(os.Stderr, "Note: %s is not marked persistent; protection is meant for persistent containers (Incus deletes an ephemeral one on stop regardless). Consider 'coi persist %s' first.\n", name, name)
 		}
 		if err := container.SetDeleteProtection(ctx, name, true); err != nil {

@@ -318,8 +318,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	}
 
 	// Refuse keys coi does not know, like a profile's schema validation does,
-	// so a typo or a renamed key fails loudly instead of being ignored.
-	if err := rejectUnknownConfigKeys(md); err != nil {
+	// so a typo or a renamed key fails loudly instead of being ignored. The
+	// mount decoder collected the unknown keys of [mounts], which Undecoded
+	// cannot see.
+	if err := rejectUnknownConfigKeys(md, fileCfg.Mounts.rejectedKeys); err != nil {
 		return err
 	}
 
@@ -716,6 +718,7 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 	dropFalse("monitoring.auto_pause_on_high", &m.AutoPauseOnHigh, BoolVal(cur.AutoPauseOnHigh))
 	dropFalse("monitoring.auto_kill_on_critical", &m.AutoKillOnCritical, BoolVal(cur.AutoKillOnCritical))
 	dropFalse("monitoring.forensics_on_kill", &m.ForensicsOnKill, BoolVal(cur.ForensicsOnKill))
+	dropFalse("monitoring.canary_files", &m.CanaryFiles, BoolVal(cur.CanaryFiles))
 	dropFalse("monitoring.nft.enabled", &m.NFT.Enabled, BoolVal(cur.NFT.Enabled))
 	dropFalse("monitoring.nft.log_dns_queries", &m.NFT.LogDNSQueries, BoolVal(cur.NFT.LogDNSQueries))
 
@@ -732,7 +735,13 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 			*v = 0
 		}
 	}
-	dropRaised("monitoring.poll_interval_sec", &m.PollIntervalSec, cur.PollIntervalSec)
+	// poll_interval_sec is set by trusted config only: any value other
+	// than the effective one is dropped. A negative value is invalid, as
+	// in raisedWeaker.
+	if v := m.PollIntervalSec; v < 0 || (v != 0 && cur.PollIntervalSec != 0 && v != cur.PollIntervalSec) {
+		refuse("monitoring.poll_interval_sec", "it would change how often monitoring collects stats")
+		m.PollIntervalSec = 0
+	}
 	dropRaised("monitoring.process_count_threshold", &m.ProcessCountThreshold, cur.ProcessCountThreshold)
 	dropRaised("monitoring.rejected_burst_threshold", &m.RejectedBurstThreshold, cur.RejectedBurstThreshold)
 	dropRaised("monitoring.nft.dns_query_threshold", &m.NFT.DNSQueryThreshold, cur.NFT.DNSQueryThreshold)
@@ -768,6 +777,11 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 		}
 	}
 
+	if m.CanaryPaths != nil {
+		refuse("monitoring.canary_paths", "it would choose which decoy files are planted")
+		m.CanaryPaths = nil
+	}
+
 	if m.NFT.LimaHost != "" {
 		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
 		m.NFT.LimaHost = ""
@@ -782,13 +796,16 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 // one-liner mode, shorten the session limit or keep audit evidence longer.
 // Weaker values are dropped so the user's own settings stay in force:
 //   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
-//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//     canary_files, nft.enabled, nft.log_dns_queries: false over an effective
+//     true;
+//   - canary_paths: any value, it replaces the decoys to plant;
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//   - poll_interval_sec: any value different from the effective one (a
+//     negative value panics the monitor's ticker);
+//   - file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
 //     nft.dns_query_threshold: raised over the effective value, or negative
-//     (a negative poll interval panics the monitor's ticker, a negative
-//     threshold switches a detector off);
+//     (a negative threshold switches a detector off);
 //   - process_spawn_rate_threshold: disabled, raised, or negative;
 //   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
 //     negative;
@@ -928,7 +945,7 @@ func oneLinerRank(mode string) int {
 
 // raisedWeaker reports whether a project config's numeric monitoring value
 // delays an alert over the effective one. A negative value is invalid and
-// always weakens: it switches a detector off or panics the poll ticker.
+// always weakens: it switches a detector off.
 // A NaN float compares false against everything and would slip a disabled
 // detector through; x != x is its only true test. A 0 on either side is
 // "unset": merging never applies a project 0 over a set value.
@@ -1017,6 +1034,28 @@ func validateDeleteProtection(c *ContainerConfig) error {
 // persistent = false.
 func (c *Config) ValidateContainer() error {
 	return validateDeleteProtection(&c.Container)
+}
+
+// ValidateCanaryPaths checks [monitoring] canary_paths of a fully merged
+// config for a session on workspace (an absolute host path): each names a file
+// below the code user's home, outside the workspace. A path under the
+// workspace's host path is refused even when the workspace is mounted at
+// /workspace: a git worktree is mounted at its host path without
+// preserve_workspace_path.
+func (c *Config) ValidateCanaryPaths(workspace string) error {
+	if c.Monitoring.CanaryPaths == nil {
+		return nil
+	}
+	home := filepath.Join("/home", c.Incus.CodeUser)
+	for _, p := range *c.Monitoring.CanaryPaths {
+		if p == "." || strings.HasPrefix(p, "~") || !filepath.IsLocal(p) || filepath.Clean(p) != p {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: must be a file path relative to the code user's home, without \"~\", \".\" or \"..\" elements", p)}
+		}
+		if rel, err := filepath.Rel(workspace, filepath.Join(home, p)); err == nil && filepath.IsLocal(rel) {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: it is in the workspace %s", p, workspace)}
+		}
+	}
+	return nil
 }
 
 // validateToolMemory rejects a [tool] memory value other than "keep" or

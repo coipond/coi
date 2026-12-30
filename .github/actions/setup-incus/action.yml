@@ -124,6 +124,26 @@ runs:
         echo "Bridge network configured successfully"
         incus network list
 
+    - name: Check Incus server version
+      if: ${{ inputs.channel == 'stable' }}
+      shell: bash
+      run: |
+        # The stable channel falls back to Ubuntu's Incus (6.0.0 on 24.04)
+        # when Zabbly is unreachable or its package fails to install. Coi
+        # accepts 6.0, so the fallback alone cannot stop a lane: refuse it
+        # here, the stable lanes test Zabbly Incus.
+        v="$(incus version | sed -n 's/^Server version: //p')"
+        case "$v" in
+          ''|*[!0-9.]*)
+            echo "ERROR: Incus server version '$v' is not a version number; the daemon did not answer one"
+            exit 1
+            ;;
+        esac
+        if ! printf '6.1\n%s\n' "$v" | sort -V -C; then
+          echo "ERROR: Incus server $v is below 6.1: the setup fell back to Ubuntu's package because Zabbly was unreachable or its package failed to install. The stable lanes must test Zabbly Incus."
+          exit 1
+        fi
+
     - name: Configure networking for Incus
       shell: bash
       run: |

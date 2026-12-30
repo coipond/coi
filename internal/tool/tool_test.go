@@ -116,7 +116,7 @@ func TestClaudeDiscoverSessionID_ValidSession(t *testing.T) {
 	}
 
 	// Test discovery
-	discovered := tool.DiscoverSessionID(tmpDir)
+	discovered := tool.DiscoverSessionID(tmpDir, "/workspace")
 	if discovered != sessionID {
 		t.Errorf("Expected session ID '%s', got '%s'", sessionID, discovered)
 	}
@@ -159,7 +159,7 @@ func TestClaudeDiscoverSessionID_PicksLatestConversation(t *testing.T) {
 	// The conversation that was active last.
 	write(id2, msg("user", "2026-10-21T11:00:00.000Z")+msg("assistant", "2026-10-21T11:30:00.000Z")+`{"type":"last-prompt"}`+"\n", now.Add(-time.Hour))
 
-	if got := NewClaude().DiscoverSessionID(tmpDir); got != id2 {
+	if got := NewClaude().DiscoverSessionID(tmpDir, "/workspace"); got != id2 {
 		t.Errorf("DiscoverSessionID() = %q, want %q (the latest conversation)", got, id2)
 	}
 }
@@ -185,7 +185,7 @@ func TestClaudeDiscoverSessionID_FallsBackToMtime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := NewClaude().DiscoverSessionID(tmpDir); got != idNew {
+	if got := NewClaude().DiscoverSessionID(tmpDir, "/workspace"); got != idNew {
 		t.Errorf("DiscoverSessionID() = %q, want %q", got, idNew)
 	}
 }
@@ -201,7 +201,7 @@ func TestClaudeDiscoverSessionID_NoSession(t *testing.T) {
 	}
 
 	// Test discovery with no session files
-	discovered := tool.DiscoverSessionID(tmpDir)
+	discovered := tool.DiscoverSessionID(tmpDir, "/workspace")
 	if discovered != "" {
 		t.Errorf("Expected empty session ID, got '%s'", discovered)
 	}
@@ -211,7 +211,7 @@ func TestClaudeDiscoverSessionID_NonExistentDir(t *testing.T) {
 	tool := NewClaude()
 
 	// Test discovery with non-existent directory
-	discovered := tool.DiscoverSessionID("/nonexistent/path")
+	discovered := tool.DiscoverSessionID("/nonexistent/path", "/workspace")
 	if discovered != "" {
 		t.Errorf("Expected empty session ID for non-existent path, got '%s'", discovered)
 	}
@@ -1345,20 +1345,120 @@ func TestClaudeHasConversation(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "00000000-0000-0000-0000-000000000030", noMessages)
 		write(t, dir, "00000000-0000-0000-0000-000000000031", message)
-		if !NewClaude().(ConversationChecker).HasConversation(dir) {
+		if !NewClaude().(ConversationChecker).HasConversation(dir, "/workspace") {
 			t.Error("HasConversation() = false, want true")
 		}
 	})
 	t.Run("only transcripts without messages", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "00000000-0000-0000-0000-000000000030", noMessages)
-		if NewClaude().(ConversationChecker).HasConversation(dir) {
+		if NewClaude().(ConversationChecker).HasConversation(dir, "/workspace") {
 			t.Error("HasConversation() = true for a transcript Claude refuses to resume")
 		}
 	})
 	t.Run("no projects directory", func(t *testing.T) {
-		if NewClaude().(ConversationChecker).HasConversation(t.TempDir()) {
+		if NewClaude().(ConversationChecker).HasConversation(t.TempDir(), "/workspace") {
 			t.Error("HasConversation() = true with no transcripts")
+		}
+	})
+}
+
+// The expected names were read off the Claude Code 2.1.346 binary that
+// internal/image/build.sh installs: every non-alphanumeric UTF-16 code unit
+// becomes "-", and a name longer than 200 units is cut to 200 with the
+// base36 absolute value of the raw path's 31-multiplied hash appended.
+func TestClaudeProjectDirName(t *testing.T) {
+	longPath := "/tmp/opencode/probe2/x" + strings.Repeat("a", 250)
+	for _, tc := range []struct {
+		path, want string
+	}{
+		{"/workspace", "-workspace"},
+		{"/home/code/proj", "-home-code-proj"},
+		{"/tmp/opencode/ws.test_dir 1", "-tmp-opencode-ws-test-dir-1"},
+		{"/tmp/opencode/probe/UPPER_case", "-tmp-opencode-probe-UPPER-case"},
+		{"/tmp/opencode/probe/a--b..c", "-tmp-opencode-probe-a--b--c"},
+		{"/tmp/opencode/probe/Ünïcode-ünï", "-tmp-opencode-probe--n-code--n-"},
+		{"/tmp/opencode/probe/sp ace/ünï/тест", "-tmp-opencode-probe-sp-ace--n------"},
+		{"/tmp/opencode/probe2/emoji-\U0001f680", "-tmp-opencode-probe2-emoji---"},
+		{longPath, "-tmp-opencode-probe2-x" + strings.Repeat("a", 178) + "-k0dbfo"},
+	} {
+		if got := claudeProjectDirName(tc.path); got != tc.want {
+			t.Errorf("claudeProjectDirName(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+// The hash appended to a cut name is taken from the raw path: two paths that
+// sanitize to the same 200-unit prefix get different directories.
+func TestClaudeProjectDirName_HashOfRawPath(t *testing.T) {
+	p := "/tmp/opencode/probe8/" + strings.Repeat("p", 200)
+	got := [2]string{claudeProjectDirName(p + "."), claudeProjectDirName(p + "-")}
+	if got[0] == got[1] {
+		t.Errorf("the two paths share %q, want distinct hashed names", got[0])
+	}
+	if want := "-tmp-opencode-probe8-" + strings.Repeat("p", 179) + "-wouxzc"; got[0] != want {
+		t.Errorf("claudeProjectDirName(%q+\".\") = %q, want %q", p, got[0], want)
+	}
+}
+
+// A workspace mounted at its host path (preserve_workspace_path, a linked
+// worktree) keeps its conversations in the projects directory of that path,
+// not in -workspace. Only the project directory of the given workspace path
+// is searched: coi never resumes another project's conversation, even
+// though Claude itself also finds an ID saved in another worktree of the
+// same git repository.
+func TestClaudeDiscoverSessionID_ProjectOfWorkspacePath(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000040"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	write := func(t *testing.T, dir, project, id, content string) {
+		t.Helper()
+		projectsDir := filepath.Join(dir, "projects", project)
+		if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectsDir, id+".jsonl"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("a conversation under the host-path project", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "-home-code-proj", id, message)
+		c := NewClaude()
+		if got := c.DiscoverSessionID(dir, "/home/code/proj"); got != id {
+			t.Errorf("DiscoverSessionID() = %q, want %q", got, id)
+		}
+		if !c.(ConversationChecker).HasConversation(dir, "/home/code/proj") {
+			t.Error("HasConversation() = false, want true")
+		}
+	})
+	t.Run("not found from another workspace path", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "-home-code-proj", id, message)
+		c := NewClaude()
+		if got := c.DiscoverSessionID(dir, "/workspace"); got != "" {
+			t.Errorf("DiscoverSessionID() = %q, want \"\": never resume another project's conversation", got)
+		}
+		if c.(ConversationChecker).HasConversation(dir, "/workspace") {
+			t.Error("HasConversation() = true for another project's conversation")
+		}
+	})
+	t.Run("the current workspace's project wins when both exist", func(t *testing.T) {
+		// Distinct IDs and the other directory's transcript newer: reading
+		// the wrong directory cannot return the expected ID by coincidence.
+		const hostID = "00000000-0000-0000-0000-000000000041"
+		const wsID = "00000000-0000-0000-0000-000000000042"
+		newer := `{"type":"user","timestamp":"2026-12-11T10:00:00.000Z","message":{"content":"y"}}` + "\n"
+		older := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+		dir := t.TempDir()
+		write(t, dir, "-home-code-proj", hostID, newer)
+		write(t, dir, "-workspace", wsID, older)
+		c := NewClaude()
+		if got := c.DiscoverSessionID(dir, "/workspace"); got != wsID {
+			t.Errorf("DiscoverSessionID(/workspace) = %q, want the -workspace transcript %q, not the other project's newer one", got, wsID)
+		}
+		if got := c.DiscoverSessionID(dir, "/home/code/proj"); got != hostID {
+			t.Errorf("DiscoverSessionID(/home/code/proj) = %q, want its own transcript %q, not the -workspace one", got, hostID)
 		}
 	})
 }
@@ -1390,10 +1490,10 @@ func TestClaudeIgnoresNonUUIDTranscripts(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := NewClaude()
-			if got := c.DiscoverSessionID(dir); got != "" {
+			if got := c.DiscoverSessionID(dir, "/workspace"); got != "" {
 				t.Errorf("DiscoverSessionID() = %q, want \"\"", got)
 			}
-			if c.(ConversationChecker).HasConversation(dir) {
+			if c.(ConversationChecker).HasConversation(dir, "/workspace") {
 				t.Error("HasConversation() = true for a non-UUID transcript")
 			}
 		})
@@ -1418,7 +1518,7 @@ func TestClaudeDiscoverSessionID_OddNameNewerThanUUID(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(projectsDir, odd+".jsonl"), []byte(msg("2026-12-11T10:00:00.000Z")), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := NewClaude().DiscoverSessionID(dir); got != valid {
+			if got := NewClaude().DiscoverSessionID(dir, "/workspace"); got != valid {
 				t.Errorf("DiscoverSessionID() = %q, want %q", got, valid)
 			}
 		})

@@ -24,7 +24,7 @@ func TestShellNoToolFlags(t *testing.T) {
 			if !noTool {
 				t.Fatalf("--%s did not set noTool", name)
 			}
-			if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", tool.NewPi()); cmd != "bash" {
+			if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", "/workspace", tool.NewPi()); cmd != "bash" {
 				t.Errorf("buildCLICommand with --%s = %q, want %q", name, cmd, "bash")
 			}
 		})
@@ -37,7 +37,7 @@ func TestShellWithoutNoToolRunsTheTool(t *testing.T) {
 	t.Cleanup(func() { noTool = false })
 	noTool = false
 
-	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", tool.NewPi()); cmd != "pi" {
+	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", "/workspace", tool.NewPi()); cmd != "pi" {
 		t.Errorf("buildCLICommand without --no-tool = %q, want %q", cmd, "pi")
 	}
 }

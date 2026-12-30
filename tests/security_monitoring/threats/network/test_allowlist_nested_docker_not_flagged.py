@@ -12,16 +12,14 @@ The import reads over 500 MB, so the file read thresholds are set out of reach:
 a read alert would pause the container before the network checks run."""
 
 import time
-from pathlib import Path
 
 from support.helpers import container_ipv4, exec_in, import_nested_docker_image
 from support.monitoring import (
-    cleanup_container,
     get_container_state,
     get_threat_events,
     hold_script,
+    monitored_shell,
     poll_network_threats,
-    start_shell,
 )
 
 SLOT = 73
@@ -58,12 +56,7 @@ time.sleep(60)
 
 
 def test_allowlist_nested_docker_not_flagged(test_workspace, coi_binary):
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "allowlist"
 allowed_domains = ["1.1.1.1/32"]
@@ -76,10 +69,7 @@ poll_interval_sec = 1
 file_read_threshold_mb = 100000.0
 file_read_rate_mb_per_sec = 100000.0
 """
-    )
-    container_name, proc = start_shell(test_workspace, coi_binary, SLOT)
-    holders = []
-    try:
+    with monitored_shell(test_workspace, coi_binary, SLOT, config) as (container_name, holders):
         rc, out = import_nested_docker_image(coi_binary, container_name)
         assert rc == 0, f"nested Docker image must import: {out}"
         rc, out = exec_in(coi_binary, container_name, START_NESTED, timeout=180)
@@ -103,12 +93,3 @@ file_read_rate_mb_per_sec = 100000.0
         holders.append(hold_script(container_name, HOLD_LAN))
         threats = poll_network_threats(container_name, match="192.168.255.1:5432")
         assert threats, "a socket to a non-local RFC1918 host must still be flagged"
-    finally:
-        for h in holders:
-            h.terminate()
-        proc.terminate()
-        cleanup_container(container_name, coi_binary)
-        if backup is not None:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()

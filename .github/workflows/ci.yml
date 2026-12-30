@@ -230,8 +230,8 @@ jobs:
             path: tests/meta tests/snapshot tests/image
             description: "Snapshot, image, and meta command tests"
           - name: misc-commands
-            path: tests/audit tests/clean tests/completion tests/df tests/docker tests/freeze tests/errors tests/help tests/info tests/mount tests/monitor tests/top tests/shutdown tests/update tests/version tests/main_help_flag.py tests/main_help_shorthand.py
-            description: "Misc commands: audit/clean/completion/df/docker/freeze/errors/help/info/mount/monitor/top/shutdown/update/version + root help files"
+            path: tests/audit tests/clean tests/completion tests/df tests/docker tests/freeze tests/errors tests/help tests/info tests/mount tests/monitor tests/top tests/shutdown tests/update tests/unfreeze tests/version tests/main_help_flag.py tests/main_help_shorthand.py
+            description: "Misc commands: audit/clean/completion/df/docker/freeze/errors/help/info/mount/monitor/top/shutdown/update/unfreeze/version + root help files"
           - name: misc-config
             path: tests/config tests/health tests/schema
             description: "Config, health, and schema tests"
@@ -628,7 +628,7 @@ jobs:
           path: ~/.cache/lima
           key: ${{ runner.os }}-lima-guest-${{ hashFiles('scripts/lima-coi.yaml') }}
 
-      - name: Restore Coi image from cache (restore-only; core-build owns saves)
+      - name: Restore Coi image from cache (restore-only; prepare-coi-image and ci-image-cache.yml own saves)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/coi-image.tar

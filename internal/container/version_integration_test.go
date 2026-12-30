@@ -41,7 +41,8 @@ func TestIncusVersionIntegration(t *testing.T) {
 
 // CheckIncusVersion should return nil (no error) when the running Incus daemon meets the
 // minimum version requirement, or a non-nil error containing "zabbly" when it does not.
-// On a system with Incus >= 6.1 this test expects nil; on older Incus it expects an error.
+// On a system with Incus >= 6.0 this test expects nil; on older Incus it
+// expects an error.
 func TestCheckIncusVersionIntegration(t *testing.T) {
 	if _, err := exec.LookPath("incus"); err != nil {
 		t.Skip("incus not found, skipping integration test")

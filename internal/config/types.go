@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
+	"sort"
 	"time"
 )
 
@@ -906,6 +908,11 @@ type MountEntry struct {
 // MountsConfig contains mount-related configuration
 type MountsConfig struct {
 	Default []MountEntry `toml:"default"` // Default mounts for all sessions
+	// rejectedKeys are keys inside [mounts] the decoder did not recognize.
+	// BurntSushi marks a custom unmarshaler's whole subtree decoded, so they
+	// never reach MetaData.Undecoded; the loader reports them with the other
+	// unknown keys (rejectUnknownConfigKeys).
+	rejectedKeys []string
 }
 
 // UnmarshalTOML lets top-level [mounts] accept EITHER the nested
@@ -913,11 +920,12 @@ type MountsConfig struct {
 // form (the shape profiles historically used), so a mount block reads the same
 // in a profile and in top-level config (#profile-config-symmetry).
 func (mc *MountsConfig) UnmarshalTOML(v interface{}) error {
-	entries, err := decodeMountEntries(v)
+	entries, unknown, err := decodeMountEntries(v)
 	if err != nil {
 		return err
 	}
 	mc.Default = entries
+	mc.rejectedKeys = unknown
 	return nil
 }
 
@@ -929,8 +937,10 @@ func (mc *MountsConfig) UnmarshalTOML(v interface{}) error {
 type MountList []MountEntry
 
 // UnmarshalTOML accepts the flat or nested mount shape; see MountList.
+// Unknown keys are left to the profile's schema validation, which lists
+// every one with its entry path.
 func (m *MountList) UnmarshalTOML(v interface{}) error {
-	entries, err := decodeMountEntries(v)
+	entries, _, err := decodeMountEntries(v)
 	if err != nil {
 		return err
 	}
@@ -943,29 +953,58 @@ func (m *MountList) UnmarshalTOML(v interface{}) error {
 //   - flat `[[mounts]]`          -> []map[string]interface{}
 //   - nested `[[mounts.default]]`-> map[string]interface{}{"default": [...]}
 //
-// Unknown keys inside an entry are ignored, matching the non-strict struct
-// decode this replaces (the loader ignores decoder metadata).
-func decodeMountEntries(v interface{}) ([]MountEntry, error) {
+// Unknown keys are collected and returned, not an error: an error from a
+// custom UnmarshalTOML aborts the whole decode and BurntSushi prefixes it
+// with its own line info, so the loader's rejectUnknownConfigKeys reports
+// the collected keys together with the unknown keys of every other section.
+func decodeMountEntries(v interface{}) ([]MountEntry, []string, error) {
 	if t, ok := v.(map[string]interface{}); ok { // nested { default = [...] }
-		if len(t) == 0 {
-			return nil, nil // bare [mounts] with no entries
-		}
+		unknown := unknownMountKeys(t, "mounts", map[string]struct{}{"default": {}})
 		raw, ok := t["default"]
 		if !ok {
-			return nil, fmt.Errorf("[mounts] table must use `default = [...]` (or the flat [[mounts]] form)")
+			// Without `default` every key of the table is unknown (a bare
+			// [mounts] has none): name the typos, there is no shape left
+			// to report.
+			return nil, unknown, nil
 		}
 		maps, err := mountMapSlice(raw)
 		if err != nil {
-			return nil, fmt.Errorf("[mounts] default: %w", err)
+			return nil, nil, fmt.Errorf("[mounts] default: %w", err)
 		}
-		return mountEntriesFromMaps(maps)
+		entries, entryUnknown, err := mountEntriesFromMaps(maps, "mounts.default")
+		if err != nil {
+			return nil, nil, err
+		}
+		return entries, append(unknown, entryUnknown...), nil
 	}
 	// flat array form ([[mounts]])
 	maps, err := mountMapSlice(v)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return mountEntriesFromMaps(maps)
+	return mountEntriesFromMaps(maps, "mounts")
+}
+
+// mountEntryKeys are the keys a mount table accepts — the same set
+// mountEntriesFromMaps decodes.
+var mountEntryKeys = map[string]struct{}{
+	"host":      {},
+	"container": {},
+	"readonly":  {},
+	"shift":     {},
+}
+
+// unknownMountKeys names every key of t that is not in known, by its dotted
+// config path, sorted for a stable error.
+func unknownMountKeys(t map[string]interface{}, path string, known map[string]struct{}) []string {
+	var unknown []string
+	for k := range t {
+		if _, ok := known[k]; !ok {
+			unknown = append(unknown, path+"."+k)
+		}
+	}
+	sort.Strings(unknown)
+	return unknown
 }
 
 // mountMapSlice normalizes an array value into []map[string]interface{},
@@ -990,42 +1029,50 @@ func mountMapSlice(v interface{}) ([]map[string]interface{}, error) {
 }
 
 // mountEntriesFromMaps builds MountEntry values from decoded TOML tables,
-// validating the type of each recognized key.
-func mountEntriesFromMaps(maps []map[string]interface{}) ([]MountEntry, error) {
+// collecting keys outside mountEntryKeys (each named once) and validating the
+// type of each recognized key. path names the mounts section for the
+// collected unknown-key names.
+func mountEntriesFromMaps(maps []map[string]interface{}, path string) ([]MountEntry, []string, error) {
 	entries := make([]MountEntry, 0, len(maps))
+	var unknown []string
 	for _, m := range maps {
+		for _, k := range unknownMountKeys(m, path, mountEntryKeys) {
+			if !slices.Contains(unknown, k) {
+				unknown = append(unknown, k)
+			}
+		}
 		var e MountEntry
 		if raw, ok := m["host"]; ok {
 			s, ok := raw.(string)
 			if !ok {
-				return nil, fmt.Errorf("mount `host` must be a string")
+				return nil, nil, fmt.Errorf("mount `host` must be a string")
 			}
 			e.Host = s
 		}
 		if raw, ok := m["container"]; ok {
 			s, ok := raw.(string)
 			if !ok {
-				return nil, fmt.Errorf("mount `container` must be a string")
+				return nil, nil, fmt.Errorf("mount `container` must be a string")
 			}
 			e.Container = s
 		}
 		if raw, ok := m["readonly"]; ok {
 			b, ok := raw.(bool)
 			if !ok {
-				return nil, fmt.Errorf("mount `readonly` must be a boolean")
+				return nil, nil, fmt.Errorf("mount `readonly` must be a boolean")
 			}
 			e.Readonly = b
 		}
 		if raw, ok := m["shift"]; ok {
 			b, ok := raw.(bool)
 			if !ok {
-				return nil, fmt.Errorf("mount `shift` must be a boolean")
+				return nil, nil, fmt.Errorf("mount `shift` must be a boolean")
 			}
 			e.Shift = &b
 		}
 		entries = append(entries, e)
 	}
-	return entries, nil
+	return entries, unknown, nil
 }
 
 // SocketEntry forwards a host unix socket into the container via an Incus proxy
@@ -1253,7 +1300,7 @@ type MonitoringConfig struct {
 	Enabled                   *bool               `toml:"enabled"`                      // Enable background monitoring
 	AutoPauseOnHigh           *bool               `toml:"auto_pause_on_high"`           // Pause container on high-severity threats
 	AutoKillOnCritical        *bool               `toml:"auto_kill_on_critical"`        // Kill container on critical threats; a persistent one is paused instead
-	PollIntervalSec           int                 `toml:"poll_interval_sec"`            // How often to collect stats
+	PollIntervalSec           int                 `toml:"poll_interval_sec"`            // How often to collect stats; a project config cannot change it (see sanitizeUntrustedMonitoring)
 	FileReadThresholdMB       float64             `toml:"file_read_threshold_mb"`       // MB read in poll interval before alert; not checked while a session's monitor starts up (at most 30 s)
 	FileReadRateMBPerSec      float64             `toml:"file_read_rate_mb_per_sec"`    // MB/sec sustained rate before alert; not checked while a session's monitor starts up (at most 30 s)
 	ProcessCountThreshold     int                 `toml:"process_count_threshold"`      // Max processes before fork-bomb alert (0 = disabled)
@@ -1263,7 +1310,30 @@ type MonitoringConfig struct {
 	ReverseShellOneLiners     *string             `toml:"reverse_shell_one_liners"`     // Severity for interpreter one-liner reverse-shell matches (python -c, perl -e, ...): "critical" (default, auto-kill), "warn" (audit only), or "off" (do not flag). #842
 	RejectedBurstThreshold    int                 `toml:"rejected_burst_threshold"`     // Firewall-rejected attempts are WARNING; to this many distinct destinations within rejected_burst_window_sec, HIGH (default 10)
 	RejectedBurstWindowSec    int                 `toml:"rejected_burst_window_sec"`    // Window for rejected_burst_threshold (default 60)
+	CanaryFiles               *bool               `toml:"canary_files"`                 // Plant decoy credential files in the code user's home; needs enabled = true (default: false)
+	CanaryPaths               *[]string           `toml:"canary_paths"`                 // Decoys to plant, relative to the code user's home; replaces the built-in set, [] = none, nil = the built-in set. Trusted scope only; read it with EffectiveCanaryPaths
 	NFT                       NFTMonitoringConfig `toml:"nft"`                          // nftables network monitoring
+}
+
+// defaultCanaryPaths are the decoys planted when canary_paths is not set. No
+// tool opens these names by itself: the AWS SDKs read ~/.aws/credentials and
+// ssh only the default ~/.ssh/id_* names.
+var defaultCanaryPaths = []string{"password.txt", ".aws/credentials.bak", ".ssh/id_rsa_prod"}
+
+// IsCanaryFilesEnabled reports whether decoy files are switched on. They are
+// planted only when monitoring is enabled too.
+func (m *MonitoringConfig) IsCanaryFilesEnabled() bool {
+	return m != nil && BoolVal(m.CanaryFiles)
+}
+
+// EffectiveCanaryPaths returns the decoys to plant, relative to the code
+// user's home, without duplicates: canary_paths when set, an empty list
+// included, else the built-in set.
+func (m *MonitoringConfig) EffectiveCanaryPaths() []string {
+	if m == nil || m.CanaryPaths == nil {
+		return cloneSlice(defaultCanaryPaths)
+	}
+	return MergeStringSliceUnique(nil, *m.CanaryPaths)
 }
 
 // IsForensicsOnKillEnabled reports whether the responder should preserve a

@@ -45,6 +45,24 @@ func TestMonitoringOffHint(t *testing.T) {
 	}
 }
 
+// canary_files without monitoring plants nothing, which is said once in
+// every network mode.
+func TestMonitoringOffHint_CanaryFiles(t *testing.T) {
+	for _, mode := range []config.NetworkMode{config.NetworkModeRestricted, config.NetworkModeOpen} {
+		cfg := &config.Config{}
+		cfg.Network.Mode = mode
+		cfg.Monitoring.CanaryFiles = boolPtr(true)
+		got := monitoringOffHint(cfg)
+		if !strings.Contains(got, "no canary files are planted; set [monitoring] enabled = true") || strings.Contains(got, "\n") {
+			t.Errorf("%s: monitoringOffHint() = %q, want one canary warning", mode, got)
+		}
+		cfg.Monitoring.Enabled = boolPtr(true)
+		if got := monitoringOffHint(cfg); got != "" {
+			t.Errorf("%s, monitoring on: monitoringOffHint() = %q, want none", mode, got)
+		}
+	}
+}
+
 func TestMonitoringPhasesPrintMonitoringOffHint(t *testing.T) {
 	for _, mode := range []config.NetworkMode{config.NetworkModeRestricted, config.NetworkModeAllowlist, config.NetworkModeOpen} {
 		cfg := &config.Config{}
