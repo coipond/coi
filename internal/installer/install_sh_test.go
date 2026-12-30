@@ -1354,6 +1354,28 @@ STUB
 	}
 }
 
+// Older Incus clients print just the version on one line; the fallback parse
+// must keep reading it instead of stopping.
+func TestInstallSh_CheckIncus_SingleLineVersion(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		printf '#!/bin/bash\nprintf "6.23\\n"\nexit 0\n' > "$tmpdir/sudo"; chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		check_incus
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+		t.Fatalf("single-line version output should not stop the installer (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus 6.23 works, but 7.6 or newer is recommended") {
+		t.Errorf("expected the recommendation note for the single-line client; out:\n%s", out)
+	}
+}
+
 // A translated client ("Version du serveur : ...") must not look like a
 // stopped daemon: the version is read with LC_ALL=C.
 func TestInstallSh_CheckIncus_ReadsVersionInCLocale(t *testing.T) {
