@@ -88,11 +88,16 @@ func TestOpenInContainer(t *testing.T) {
 }
 
 // TestOpenInContainer_OtherFilesystem checks a target on a different
-// filesystem than the container root is refused: its st_dev differs from the
-// root's. /proc is such a filesystem for the calling process itself.
+// filesystem than the container root is refused and its fd closed: its st_dev
+// differs from the root's. /proc is such a filesystem for the calling process
+// itself.
 func TestOpenInContainer_OtherFilesystem(t *testing.T) {
+	before := countOpenFds(t)
 	if _, err := openInContainer(os.Getpid(), "proc/version"); !errors.Is(err, unix.EXDEV) {
 		t.Fatalf("err %v, want EXDEV", err)
+	}
+	if after := countOpenFds(t); after != before {
+		t.Errorf("the other-filesystem refusal left fds behind: %d before, %d after", before, after)
 	}
 }
 

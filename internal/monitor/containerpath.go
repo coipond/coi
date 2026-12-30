@@ -29,20 +29,27 @@ func openInContainer(pid int, rel string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	var target, root unix.Stat_t
-	if err := unix.Fstat(fd, &target); err != nil {
+	if err := checkRootFilesystem(fd, pid); err != nil {
 		unix.Close(fd)
 		return -1, err
-	}
-	if err := unix.Stat(fmt.Sprintf(procRootPattern, pid), &root); err != nil {
-		unix.Close(fd)
-		return -1, err
-	}
-	if target.Dev != root.Dev {
-		unix.Close(fd)
-		return -1, unix.EXDEV
 	}
 	return fd, nil
+}
+
+// checkRootFilesystem returns EXDEV when fd is on a different filesystem than
+// the container root of pid.
+func checkRootFilesystem(fd, pid int) error {
+	var target, root unix.Stat_t
+	if err := unix.Fstat(fd, &target); err != nil {
+		return err
+	}
+	if err := unix.Stat(fmt.Sprintf(procRootPattern, pid), &root); err != nil {
+		return err
+	}
+	if target.Dev != root.Dev {
+		return unix.EXDEV
+	}
+	return nil
 }
 
 // openLogInContainer opens rel inside the container root of pid for the log
@@ -55,16 +62,23 @@ func openLogInContainer(pid int, rel string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	var sf unix.Statfs_t
-	if err := unix.Fstatfs(fd, &sf); err != nil {
+	if err := checkNotPseudoFS(fd); err != nil {
 		unix.Close(fd)
 		return -1, err
 	}
-	if sf.Type == unix.PROC_SUPER_MAGIC || sf.Type == unix.SYSFS_MAGIC {
-		unix.Close(fd)
-		return -1, errPseudoFS
-	}
 	return fd, nil
+}
+
+// checkNotPseudoFS returns errPseudoFS when fd is on procfs or sysfs.
+func checkNotPseudoFS(fd int) error {
+	var sf unix.Statfs_t
+	if err := unix.Fstatfs(fd, &sf); err != nil {
+		return err
+	}
+	if sf.Type == unix.PROC_SUPER_MAGIC || sf.Type == unix.SYSFS_MAGIC {
+		return errPseudoFS
+	}
+	return nil
 }
 
 // errPseudoFS marks a log path that resolved onto procfs or sysfs, where a

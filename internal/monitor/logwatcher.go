@@ -478,8 +478,8 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 }
 
 // errNotRegularFile marks a log path that resolved to something a reader
-// must not open: reading a FIFO can block and the incus pull fails on it,
-// and a directory is never a log.
+// must not open: reading a FIFO can block, and the incus pull fails on it
+// (Incus 7.8); a directory is never a log.
 var errNotRegularFile = errors.New("not a regular file")
 
 // readContainerLog reads the bytes appended to rel inside the container root
