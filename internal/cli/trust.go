@@ -31,6 +31,11 @@ launch until you approve them here, because a writable mount of a host path (e.g
 your home directory) is a host code-execution vector. In-workspace mounts and
 mounts from your trusted ~/.coi/config.toml or $COI_CONFIG are never gated.
 
+A [[credentials]] entry of a project — a catalog bundle or an ad-hoc
+host/container pair — is copied into the container only once you approve it here.
+coi prints each bundle's host files before it saves the approval. Adding a
+bundle, or changing its name, needs approval again.
+
 The approval is pinned to a fingerprint of the approved mounts. If those mounts
 later change (host path, container path, or read-only flag), approval is required
 again. Changing unrelated settings (base image, network mode, ...) does not.
@@ -101,6 +106,10 @@ func (a *App) runTrust(_ *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// Show every gated credential bundle and its files before the approval is
+	// saved, so the user sees which host files `coi trust` is copying.
+	showCredentialBundles(os.Stderr, cc.Entries)
+
 	sources, err := session.TrustSources(mc, sc, cc, pc, absWorkspace)
 	if err != nil {
 		return fmt.Errorf("failed to record trust: %w", err)
@@ -112,7 +121,7 @@ func (a *App) runTrust(_ *cobra.Command, _ []string) error {
 	if len(sources) == 0 && len(domainSources) == 0 {
 		fmt.Fprintln(os.Stderr,
 			"Nothing to trust: no project-config mounts resolve outside the workspace, no sockets "+
-				"are forwarded, no ad-hoc credential or port entries are configured, and no "+
+				"are forwarded, no credential or port entries are configured, and no "+
 				"project allowed_domains is declared.")
 		return nil
 	}
@@ -166,6 +175,40 @@ func showPendingDomains(w io.Writer, pending []config.PendingDomains) error {
 		fmt.Fprintln(w, "Hostnames are not marked: where a name points is not known from its text.")
 	}
 	return nil
+}
+
+// showCredentialBundles prints each credential bundle an untrusted project
+// config declares, grouped by source and bundle in config order, with the host
+// files it copies into the container once approved. Trusted-scope and ad-hoc
+// entries print nothing: only a project's bundles are gated and shown here.
+// Paths are %q-quoted because a repo controls the source path.
+func showCredentialBundles(w io.Writer, entries []session.CredentialEntry) {
+	type bundleGroup struct {
+		src    string
+		bundle string
+		paths  []string
+	}
+	var groups []*bundleGroup
+	index := map[[2]string]*bundleGroup{}
+	for _, e := range entries {
+		if !e.Untrusted || e.BundleName == "" {
+			continue
+		}
+		key := [2]string{e.SourcePath, e.BundleName}
+		g, ok := index[key]
+		if !ok {
+			g = &bundleGroup{src: e.SourcePath, bundle: e.BundleName}
+			index[key] = g
+			groups = append(groups, g)
+		}
+		g.paths = append(g.paths, e.HostPath)
+	}
+	for _, g := range groups {
+		fmt.Fprintf(w, "credential bundle %q from %q, copied into the container once approved:\n", g.bundle, g.src)
+		for _, p := range g.paths {
+			fmt.Fprintf(w, "  %q\n", p)
+		}
+	}
 }
 
 func listTrusted() error {
