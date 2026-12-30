@@ -143,6 +143,15 @@ func TestIncusNotAvailableError_GroupHintsNameNewgrpFirst(t *testing.T) {
 	}
 }
 
+// The daemon hint must give the enable-and-start command: a unit that was
+// only started is down again after the next reboot. The installer says the
+// same.
+func TestIncusNotAvailableError_DaemonHintEnablesUnit(t *testing.T) {
+	if !strings.Contains(incusDaemonNotRunningMsg, "sudo systemctl enable --now incus") {
+		t.Errorf("daemon hint must enable and start the unit: %q", incusDaemonNotRunningMsg)
+	}
+}
+
 func TestIsDeleteProtectedErr(t *testing.T) {
 	// The CLI wraps the API refusal: "Failed deleting instance <n> in project
 	// "<p>": Instance has delete protection enabled".

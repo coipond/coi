@@ -1432,6 +1432,10 @@ const (
 		"Then run newgrp incus-admin, or log out and back in"
 )
 
+// The daemon hint enables and starts in one command: a unit that was only
+// started is down again after the next reboot. The installer says the same.
+const incusDaemonNotRunningMsg = "incus is not available — please check that the Incus daemon is running (sudo systemctl enable --now incus)"
+
 // IncusNotAvailableError returns a descriptive error explaining why Incus is not
 // accessible. It distinguishes the following cases so the user knows exactly
 // what to do:
@@ -1468,7 +1472,7 @@ func IncusNotAvailableError() error {
 		for _, gid := range activeGIDs {
 			if gid == incusGID {
 				// Group is active but incus still doesn't work — daemon issue.
-				return incusUnavailable("incus is not available — please check that the Incus daemon is running (sudo systemctl start incus)")
+				return incusUnavailable(incusDaemonNotRunningMsg)
 			}
 		}
 	}
