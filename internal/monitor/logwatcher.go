@@ -318,7 +318,7 @@ func addInotifyWatches(ifd, pid int) (wdToRel map[int32]string, dirWd int32) {
 	// Directory watch so we notice when a rotated log file is recreated.
 	wd, err := addContainerWatch(ifd, pid, "var/log", unix.IN_CREATE)
 	if err == nil {
-		dirWd = int32(wd) //nolint:gosec // G115: inotify wd fits in uint32
+		dirWd = int32(wd) //nolint:gosec // G115: InotifyAddWatch returns a 32-bit wd
 	}
 	return
 }
