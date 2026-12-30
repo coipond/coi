@@ -1,14 +1,10 @@
 """
-The image build container runs under the [network] policy.
+Test for coi build - the build container runs under the [network] policy.
 
-`coi build` used to give the build container an open network path whatever the
-config said. Under `mode = "restricted"` the build must still reach the public
-internet — a build that cannot download packages is useless — but not the cloud
-metadata endpoint, and its firewall rules must be gone once the build ends.
-
-Tests:
-- a restricted build reaches public HTTPS and not 169.254.169.254
-- the host ruleset holds no coi-build rules after the build
+Tests that:
+1. A build under `[network] mode = "restricted"` reaches public HTTPS but not
+   the cloud metadata endpoint 169.254.169.254
+2. The host's nft ruleset holds no `coi-build` rules once the build ends
 """
 
 import subprocess

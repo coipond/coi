@@ -74,7 +74,7 @@ func readLog(t *testing.T, logPath string) string {
 	return string(data)
 }
 
-// indexAfter reports whether marker a appears before marker b in the log.
+// before reports whether marker a appears before marker b in the log.
 func before(log, a, b string) bool {
 	ia, ib := strings.Index(log, a), strings.Index(log, b)
 	return ia >= 0 && ib >= 0 && ia < ib

@@ -1,14 +1,10 @@
 """
-The auto-build prompt names the file its build steps come from.
+Test for coi shell - the auto-build prompt names the file its steps come from.
 
-When `coi shell` finds a custom image missing it offers to build it. The build
-runs a script or commands from a config file, so the prompt says which file
-set them; the coi-default image is built from the script embedded in coi and
-keeps the plain question.
-
-Tests:
-- a custom image with build steps: the prompt names the config file
-- answering "n" declines and exits with the not-found error
+Tests that:
+1. When a custom image is missing, the prompt on a terminal names the config
+   file that set the image's `[container.build]` steps
+2. Answering "n" declines the build and exits with the image-not-found error
 """
 
 from pexpect import EOF, TIMEOUT
