@@ -47,7 +47,7 @@ def test_legitimate_nc_usage_no_alert(test_workspace, enable_monitoring, coi_bin
         exec_proved(
             coi_binary,
             container_name,
-            "which nc; echo which_rc=$?",
+            "which nc",
             which_check_proved,
             timeout=30,
         )

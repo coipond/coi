@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_config_get, container_prefix, exec_in
+from support.helpers import container_config_get, container_prefix, exec_status
 
 
 def get_container_name_from_workspace(workspace, slot=1):
@@ -809,18 +809,19 @@ def container_failure_context(container_name):
 
 def exec_proved(coi_binary, container_name, cmd, proof, timeout=30, label=""):
     """Run `cmd` in the container and prove it ran, before the caller reads the
-    audit log. `proof(rc, out)` returns None when the command is proven, and the
-    reason it is not otherwise; that reason is reported with the command, its
-    output, the container state and the threat events so far, so a false HIGH
-    that froze the container during the command still reads as the false
-    positive it is. `label` prefixes the message (the mode of a parametrized
-    test).
+    audit log. The command runs through `exec_status`, so `proof(rc, out)` sees
+    the command's own exit status: None when the command did not run at all.
+    `proof` returns None when the command is proven, and the reason it is not
+    otherwise; that reason is reported with the command, its output, the
+    container state and the threat events so far, so a false HIGH that froze
+    the container during the command still reads as the false positive it is.
+    `label` prefixes the message (the mode of a parametrized test).
 
     An exec that never returns is unproven too: a container frozen mid-exec
     makes the Incus client wait forever, and a bare TimeoutExpired would be all
     the failure said."""
     try:
-        rc, out = exec_in(coi_binary, container_name, cmd, timeout=timeout)
+        rc, out = exec_status(coi_binary, container_name, cmd, timeout=timeout)
     except subprocess.TimeoutExpired:
         rc, out = None, f"the exec did not return within {timeout} s"
     reason = proof(rc, out)
@@ -832,14 +833,12 @@ def exec_proved(coi_binary, container_name, cmd, proof, timeout=30, label=""):
 
 
 def which_check_proved(rc, out):
-    """The `proof` for `which nc; echo which_rc=$?`: `which` exits 0 when nc is
-    in the image and 1 when it is not, so the echoed code is what proves it ran.
-    coi's own rc is not: it passes rc 1 through, and an Incus client up to 7.7
-    (255 on 7.8) exits 1 for a failed exec too."""
-    match = re.search(r"which_rc=(\d+)", out)
-    if rc == 0 and match and int(match.group(1)) in (0, 1):
-        return None
-    return "the nc check did not run"
+    """The `proof` for `which nc`: `exec_status` reads the command's own exit
+    status, and `which` exits 0 when nc is in the image and 1 when it is not,
+    so any status proves the check ran and None means it did not."""
+    if rc is None:
+        return "the nc check did not run"
+    return None
 
 
 def script_ran_proved(marker, name="the script"):

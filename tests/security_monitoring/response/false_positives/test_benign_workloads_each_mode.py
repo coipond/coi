@@ -122,7 +122,7 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
     ):
         # Budget for everything between the holder's start and its re-check at
         # the read. With every step at its own timeout that is ~195 s: the setup
-        # proof (15 s poll), the four 30 s exec_in timeouts (120 s), the one
+        # proof (15 s poll), the four 30 s exec timeouts (120 s), the one
         # shared 30 s proof exec, the 15 s settle and the re-check's own 15 s
         # poll; a runner that spends 1 s on each step needs about 25 s of it.
         # The holder lives 900 s, so even a runner slower than every timeout at
@@ -148,7 +148,7 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
         exec_proved(
             coi_binary,
             container_name,
-            "which nc; echo which_rc=$?",
+            "which nc",
             which_check_proved,
             timeout=30,
             label=f"{mode}: ",
