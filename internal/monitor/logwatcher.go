@@ -121,11 +121,12 @@ var authLogPatterns = []logPattern{
 // logState tracks the read position and inode for a single log file across
 // polls so the watcher can detect log rotation and only process new lines.
 type logState struct {
-	offset        int64
-	inode         uint64 // 0 = unknown (the log has not been read yet)
-	usingFallback bool   // true while the host-side path is unavailable
-	cutReported   bool   // the cut notice for this log was already sent
-	skipReported  bool   // the skip notice for this log was already sent
+	offset           int64
+	inode            uint64 // 0 = unknown (the log has not been read yet)
+	usingFallback    bool   // true while the host-side path is unavailable
+	cutReported      bool   // the cut notice for this log was already sent
+	skipReported     bool   // the skip notice for this log was already sent
+	noAnswerReported bool   // the no-answer notice for this log was already sent
 }
 
 // inotifyRawEvent is a minimal parsed inotify event.
@@ -413,15 +414,21 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 }
 
 // pollFallback tails every rel in one incus exec and applies each log's
-// answer. A log whose answer did not arrive (absent, exec failed or timed
-// out, malformed section) keeps its state and is retried next cycle; the
-// answers that did arrive are still applied.
+// answer. A log whose answer did not arrive (exec failed or timed out,
+// malformed section) keeps its state, is reported once, and is retried next
+// cycle; the answers that did arrive are still applied.
 func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states map[string]logState, pid int) {
 	for _, rel := range rels {
-		// Log once per log when transitioning into fallback mode.
+		// Log once per log when transitioning into fallback mode. The flag is
+		// set for every log that went into the exec, not only for the ones an
+		// answer applied: an absent or unreadable log must not repeat the
+		// transition notice on every poll.
 		if !states[rel].usingFallback && lw.onError != nil {
 			lw.onError(fmt.Errorf("logwatcher: host-side read unavailable for %s (pid=%d), falling back to incus exec", rel, pid))
 		}
+		state := states[rel]
+		state.usingFallback = true
+		states[rel] = state
 	}
 	out, err := lw.execFileChunks(ctx, rels, states)
 	if errors.Is(err, container.ErrIncusOutputLimit) {
@@ -437,7 +444,11 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 		r := results[i]
 		switch {
 		case !r.present:
-			// No complete answer: keep the state and retry next cycle.
+			// No complete answer (exec failed or timed out, malformed
+			// section): keep the state, say so once, retry next cycle.
+			lw.reportNoAnswer(states, rel)
+		case r.unreadable:
+			lw.reportSkip(states, rel, "cannot be read")
 		case r.other:
 			lw.reportSkip(states, rel, "not a regular file")
 		case r.missing:
@@ -460,7 +471,7 @@ func (lw *LogWatcher) applyChunk(rel string, states map[string]logState, chunk l
 	if chunk.skipped > 0 && !newState.cutReported {
 		newState.cutReported = true
 		if lw.onError != nil {
-			lw.onError(fmt.Errorf("logwatcher: %s: %d bytes skipped: the log grew by more than %d bytes since the last read; later gaps in this log are not reported",
+			lw.onError(fmt.Errorf("logwatcher: %s: %d bytes skipped: only the newest %d bytes of the log were read; later gaps in this log are not reported",
 				rel, chunk.skipped, maxLogRead))
 		}
 	}
@@ -511,6 +522,22 @@ func (lw *LogWatcher) reportSkip(states map[string]logState, rel, why string) {
 	states[rel] = state
 	if lw.onError != nil {
 		lw.onError(fmt.Errorf("logwatcher: skipping %s: %s; later skips of this log are not reported", rel, why))
+	}
+}
+
+// reportNoAnswer says once for the watcher's life that the tail exec gave no
+// answer for rel: the log's new lines are invisible while that lasts (the
+// exec timed out or failed, or its output stopped before this log), and the
+// gap must not stay silent. The stored offset and inode are kept.
+func (lw *LogWatcher) reportNoAnswer(states map[string]logState, rel string) {
+	state := states[rel]
+	if state.noAnswerReported {
+		return
+	}
+	state.noAnswerReported = true
+	states[rel] = state
+	if lw.onError != nil {
+		lw.onError(fmt.Errorf("logwatcher: %s: the log tail gave no answer; later gaps in this log are not reported", rel))
 	}
 }
 
@@ -614,24 +641,29 @@ const logTailHeaderMax = 128
 
 // logTailScript tails at most $1 bytes of each log given as a (path, offset,
 // inode) triple after it, in order. For log number i it prints "log i
-// missing" or "log i other" when the path is absent or is not a regular
-// file, else the header "log i file <size> <inode> <start> <skipped>" and
-// then exactly min($1, size-start) bytes. A header restarts at 0 when the
-// file changed inode (inode 0 = unknown) or shrank. Each file is opened once
-// on fd 3 and read back through /proc/self/fd/3, so a rotation between the
-// stat and the tail cannot mix two files. stat, tail and head are coreutils,
-// present in every offered image, and tail -c +N seeks rather than reads
-// through, so a sparse log costs nothing unread. The host parses the sections
-// in order and stops at the first one it cannot read completely, so output
-// from the logs already tailed survives an exec that fails or hangs later.
+// missing", "log i other" or "log i unreadable" when the path is absent, is
+// not a regular file or cannot be opened, else the header "log i file <size>
+// <inode> <start> <skipped>", then exactly min($1, size-start) bytes, then
+// the end marker "log i end". A header restarts at 0 when the file changed
+// inode (inode 0 = unknown) or shrank. Each file is opened once on fd 3 and
+// read back through /proc/self/fd/3, so a rotation between the stat and the
+// tail cannot mix two files; the tail is cut to the size the stat saw, so a
+// log that grows mid-read cannot spill past its section. A failed open would
+// end the shell (a redirection error on exec is fatal), so each log is
+// tailed in a subshell and only its own section is lost. stat, tail and head
+// are coreutils, present in every offered image, and tail -c +N seeks rather
+// than reads through, so a sparse log costs nothing unread. The host parses
+// the sections in order and stops at the first one whose end marker is not
+// where its header promised: the output of the logs already tailed survives
+// an exec that fails, hangs, or meets a log that changed under it.
 const logTailScript = `cap=$1
 shift
 i=0
-tail_one() {
+tail_one() (
 	f=$1 off=$2 ino=$3
 	printf 'log %s ' "$i"
-	[ -e "$f" ] || { echo missing; return; }
-	[ ! -L "$f" ] && [ -f "$f" ] || { echo other; return; }
+	[ -e "$f" ] || { echo missing; exit 0; }
+	[ ! -L "$f" ] && [ -f "$f" ] || { echo other; exit 0; }
 	exec 3< "$f" || exit 1
 	set -- $(stat -Lc '%s %i' /proc/self/fd/3)
 	size=$1 cur=$2 start=$off skipped=0
@@ -642,11 +674,11 @@ tail_one() {
 		start=$((size - cap))
 	fi
 	echo "file $size $cur $start $skipped"
-	tail -c +$((start + 1)) /proc/self/fd/3 | head -c "$cap"
-	exec 3<&-
-}
+	tail -c +$((start + 1)) /proc/self/fd/3 | head -c "$((size - start))"
+	printf 'log %s end\n' "$i"
+)
 while [ $# -gt 0 ]; do
-	tail_one "$1" "$2" "$3"
+	tail_one "$1" "$2" "$3" || echo unreadable
 	shift 3
 	i=$((i + 1))
 done`
@@ -678,19 +710,22 @@ func (lw *LogWatcher) execFileChunks(ctx context.Context, rels []string, states 
 // tailResult is one log's answer in a batched tail output. present is false
 // when no complete section arrived: the log keeps its state and is retried.
 type tailResult struct {
-	chunk   logChunk
-	present bool
-	missing bool // the path is absent in the container
-	other   bool // the path is not a regular file
+	chunk      logChunk
+	present    bool
+	missing    bool // the path is absent in the container
+	other      bool // the path is not a regular file
+	unreadable bool // the path could not be opened
 }
 
 // parseLogTailSections splits the batched tail output into one result per
-// rel, in order. Sections are read as "log <i> missing", "log <i> other" or
-// "log <i> file <size> <inode> <start> <skipped>" followed by exactly
-// min(maxLogRead, size-start) bytes; the container chooses these numbers,
-// so each header is checked by parseLogTailHeader before its data is taken.
-// Parsing stops at the first section that is not complete or does not carry
-// the expected log number: the rest of the stream cannot be trusted.
+// rel, in order. Sections are read as "log <i> missing", "log <i> other",
+// "log <i> unreadable" or "log <i> file <size> <inode> <start> <skipped>"
+// followed by exactly min(maxLogRead, size-start) bytes and the end marker
+// "log <i> end"; the container chooses these numbers, so each header is
+// checked by parseLogTailHeader before its data is taken. Parsing stops at
+// the first section that is not complete, whose end marker is not where its
+// header promised, or that does not carry the expected log number: the rest
+// of the stream cannot be trusted.
 func parseLogTailSections(out []byte, rels []string) []tailResult {
 	results := make([]tailResult, len(rels))
 	rest := out
@@ -714,6 +749,10 @@ func parseLogTailSections(out []byte, rels []string) []tailResult {
 			results[i] = tailResult{present: true, other: true}
 			rest = rest[nl+1:]
 			continue
+		case "unreadable":
+			results[i] = tailResult{present: true, unreadable: true}
+			rest = rest[nl+1:]
+			continue
 		}
 		chunk, err := parseLogTailHeader([]byte(body), 0)
 		if err != nil {
@@ -723,16 +762,19 @@ func parseLogTailSections(out []byte, rels []string) []tailResult {
 		if want > maxLogRead {
 			want = maxLogRead
 		}
-		if int64(len(rest)-nl-1) < want {
-			break // the data did not (fully) arrive
+		end := fmt.Sprintf("log %d end\n", i)
+		dataStart := nl + 1
+		if len(rest) < dataStart+int(want)+len(end) ||
+			string(rest[dataStart+int(want):dataStart+int(want)+len(end)]) != end {
+			break // the data did not arrive as the header promised
 		}
-		data := rest[nl+1 : nl+1+int(want)]
+		data := rest[dataStart : dataStart+int(want)]
 		if chunk, err = parseLogTailHeader([]byte(body), len(data)); err != nil {
 			break
 		}
 		chunk.data = data
 		results[i] = tailResult{present: true, chunk: chunk}
-		rest = rest[nl+1+int(want):]
+		rest = rest[dataStart+int(want)+len(end):]
 	}
 	return results
 }

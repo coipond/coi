@@ -1428,7 +1428,7 @@ func TestPollCycle_PartialOutputApplies(t *testing.T) {
 	old := logReadTimeout
 	t.Cleanup(func() { logReadTimeout = old })
 	logReadTimeout = 200 * time.Millisecond
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\n'; exec sleep 30 ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nlog 0 end\n'; exec sleep 30 ;;`)
 	rel0, rel1 := "var/log/auth.log", "var/log/syslog"
 
 	lw := NewLogWatcher("c1", nil, nil)
@@ -1446,7 +1446,7 @@ func TestPollCycle_PartialOutputApplies(t *testing.T) {
 // A section that does not carry the expected log number desynchronises the
 // stream: that log and every later one keep their state.
 func TestPollCycle_BadSectionStopsRest(t *testing.T) {
-	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nbogus\nlog 1 file 6 1 0 0\nworld\n' ;;`)
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) printf 'log 0 file 6 1 0 0\nhello\nlog 0 end\nbogus\nlog 1 file 6 1 0 0\nworld\nlog 1 end\n' ;;`)
 	rel0, rel1 := "var/log/auth.log", "var/log/syslog"
 
 	lw := NewLogWatcher("c1", nil, nil)
@@ -1468,9 +1468,9 @@ func TestParseLogTailSections(t *testing.T) {
 		out  string
 		want []tailResult
 	}{
-		{"missing then file", "log 0 missing\nlog 1 file 3 9 0 0\nabc", []tailResult{
+		{"missing then file", "log 0 missing\nlog 1 file 4 9 0 0\nabc\nlog 1 end\n", []tailResult{
 			{present: true, missing: true},
-			{present: true, chunk: logChunk{data: []byte("abc"), start: 0, inode: 9, size: 3}},
+			{present: true, chunk: logChunk{data: []byte("abc\n"), start: 0, inode: 9, size: 4}},
 		}},
 		{"other", "log 0 other\nlog 1 missing\n", []tailResult{
 			{present: true, other: true},
@@ -1480,9 +1480,14 @@ func TestParseLogTailSections(t *testing.T) {
 		{"wrong number", "log 1 file 3 9 0 0\nabc\n", []tailResult{{}, {}}},
 		{"truncated data", "log 0 file 9 1 0 0\nabc\n", []tailResult{{}, {}}},
 		{"bad header", "log 0 file x 1 0 0\n", []tailResult{{}, {}}},
-		{"first missing keeps second", "log 0 missing\nlog 1 file 2 5 0 0\nhi", []tailResult{
+		{"first missing keeps second", "log 0 missing\nlog 1 file 3 5 0 0\nhi\nlog 1 end\n", []tailResult{
 			{present: true, missing: true},
-			{present: true, chunk: logChunk{data: []byte("hi"), start: 0, inode: 5, size: 2}},
+			{present: true, chunk: logChunk{data: []byte("hi\n"), start: 0, inode: 5, size: 3}},
+		}},
+		{"end marker missing", "log 0 file 3 9 0 0\nabc\nlog 1 missing\n", []tailResult{{}, {}}},
+		{"unreadable", "log 0 unreadable\nlog 1 missing\n", []tailResult{
+			{present: true, unreadable: true},
+			{present: true, missing: true},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1532,6 +1537,325 @@ func TestPollCycle_MultiLogRealScript(t *testing.T) {
 	for _, rel := range rels {
 		if st := states[rel]; st.offset != int64(len(sshLine("1.1.1.1"))) {
 			t.Errorf("%s state = %+v, want the offset at the line end", rel, st)
+		}
+	}
+}
+
+// tailWrapper arms a fake tail earlier in PATH that runs act (a shell
+// snippet) before every real tail call: it changes the first log between
+// the script's stat and its tail, the race the section framing must survive.
+func tailWrapper(t *testing.T, act string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tail"),
+		[]byte("#!/bin/sh\n"+act+"\nexec /usr/bin/tail \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A log that grows between the script's stat and its tail must not spill
+// past its section: every log in the cycle still gets its answer.
+func TestPollCycle_GrowthDuringRead(t *testing.T) {
+	fallbackLog(t)
+	dir := t.TempDir()
+	rels := make([]string, 3)
+	for i, addr := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"} {
+		rels[i] = strings.TrimPrefix(filepath.Join(dir, "log"+string(rune('0'+i))), "/")
+		if err := os.WriteFile("/"+rels[i], []byte(sshLine(addr)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tailWrapper(t, "echo grown >> /"+rels[0])
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+	for i := 0; i < 5; i++ {
+		lw.pollCycle(context.Background(), rels, states, 0)
+	}
+	if len(threats) != 3 {
+		t.Fatalf("threats = %d, want one per log despite the growth", len(threats))
+	}
+	for _, rel := range rels[1:] {
+		if st := states[rel]; st.inode == 0 {
+			t.Errorf("%s state = %+v, want an answer every cycle", rel, st)
+		}
+	}
+}
+
+// A log truncated between the stat and the tail (copytruncate rotation)
+// must not pull the next log's bytes into its section: the next log's line
+// is reported once, as its own.
+func TestPollCycle_TruncationDuringRead(t *testing.T) {
+	fallbackLog(t)
+	dir := t.TempDir()
+	rel0 := strings.TrimPrefix(filepath.Join(dir, "log0"), "/")
+	rel1 := strings.TrimPrefix(filepath.Join(dir, "log1"), "/")
+	if err := os.WriteFile("/"+rel0, []byte("0123456789\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("/"+rel1, []byte(sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tailWrapper(t, ": > /"+rel0)
+
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
+	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
+
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d, want log 1's line exactly once", len(threats))
+	}
+	if !strings.Contains(threats[0].Description, "2.2.2.2") {
+		t.Errorf("threat = %v, want log 1's line", threats[0].Description)
+	}
+}
+
+// A log that cannot be opened loses only its own section: the other logs in
+// the cycle are answered, and the unreadable log gets one skip notice.
+func TestPollCycle_UnreadableLogOthersAnswered(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	fallbackLog(t)
+	dir := t.TempDir()
+	rels := make([]string, 3)
+	for i, addr := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"} {
+		rels[i] = strings.TrimPrefix(filepath.Join(dir, "log"+string(rune('0'+i))), "/")
+		if err := os.WriteFile("/"+rels[i], []byte(sshLine(addr)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod("/"+rels[0], 0); err != nil {
+		t.Fatal(err)
+	}
+
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	for i := 0; i < 5; i++ {
+		lw.pollCycle(context.Background(), rels, states, 0)
+	}
+	if len(threats) != 2 {
+		t.Errorf("threats = %d, want the two readable logs answered", len(threats))
+	}
+	if n := countContains(errs, "skipping"); n != 1 {
+		t.Errorf("skip notices = %d, want one for the unreadable log", n)
+	}
+	if n := countContains(errs, "falling back"); n != 3 {
+		t.Errorf("transition notices = %d, want one per log", n)
+	}
+}
+
+func countContains(errs []error, s string) (n int) {
+	for _, e := range errs {
+		if strings.Contains(e.Error(), s) {
+			n++
+		}
+	}
+	return n
+}
+
+// The transition into fallback mode is said once per log even when the log
+// never gets an answer that applies (absent, symlink, timeout).
+func TestPollCycle_TransitionNoticeOnce(t *testing.T) {
+	for _, kind := range []string{"missing", "symlink", "dir"} {
+		t.Run(kind, func(t *testing.T) {
+			fallbackLog(t)
+			dir := t.TempDir()
+			rel := strings.TrimPrefix(filepath.Join(dir, "auth.log"), "/")
+			switch kind {
+			case "symlink":
+				if err := os.WriteFile(filepath.Join(dir, "t"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "t"), "/"+rel); err != nil {
+					t.Fatal(err)
+				}
+			case "dir":
+				if err := os.Mkdir("/"+rel, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var errs []error
+			lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+			states := map[string]logState{}
+			for i := 0; i < 5; i++ {
+				lw.pollCycle(context.Background(), []string{rel}, states, 0)
+			}
+			if n := countContains(errs, "falling back"); n != 1 {
+				t.Errorf("transition notices = %d, want one in 5 polls", n)
+			}
+		})
+	}
+}
+
+// An exec that times out on every poll is a gap in the log: it must be said
+// once per log, not stay invisible and not repeat every poll.
+func TestPollCycle_TimeoutNoticeOnce(t *testing.T) {
+	old := logReadTimeout
+	t.Cleanup(func() { logReadTimeout = old })
+	logReadTimeout = 100 * time.Millisecond
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 30 ;;`)
+	rels := []string{"var/log/auth.log", "var/log/syslog"}
+
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	for i := 0; i < 5; i++ {
+		lw.pollCycle(context.Background(), rels, states, 0)
+	}
+	if n := countContains(errs, "gave no answer"); n != 2 {
+		t.Errorf("no-answer notices = %d, want one per log in 5 polls", n)
+	}
+}
+
+// The cut notice must be true on the first read of a log that was already
+// over the limit: there was no earlier read for it to have "grown since".
+func TestPollFile_FirstReadCutWording(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+	if err := os.WriteFile(logPath, []byte(strings.Repeat("a\n", maxLogRead)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var errs []error
+	lw := NewLogWatcher("unused", nil, func(e error) { errs = append(errs, e) })
+	lw.pollFile(context.Background(), rel, map[string]logState{}, os.Getpid())
+	if len(errs) != 1 {
+		t.Fatalf("errs = %v, want one cut notice", errs)
+	}
+	if !strings.Contains(errs[0].Error(), "only the newest") || strings.Contains(errs[0].Error(), "since the last read") {
+		t.Errorf("cut notice = %v, want wording that is true on a first read", errs[0])
+	}
+}
+
+// The polling fallback path reads every log through one exec per tick: the
+// tick is the hot loop of a non-root coi with monitoring on.
+func TestRunPolling_OneExecPerCycle(t *testing.T) {
+	old := logPollInterval
+	t.Cleanup(func() { logPollInterval = old })
+	logPollInterval = 50 * time.Millisecond
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing"; echo "log 1 missing"; echo "log 2 missing" ;;`)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	lw := NewLogWatcher("c1", nil, nil)
+	done := make(chan struct{})
+	go func() { lw.runPolling(ctx, map[string]logState{}); close(done) }()
+	time.Sleep(180 * time.Millisecond)
+	cancel()
+	<-done
+
+	b, _ := os.ReadFile(logPath)
+	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var execs int
+	for _, c := range calls {
+		if !strings.Contains(c, "coi-log-tail") {
+			continue
+		}
+		execs++
+		for _, rel := range logCandidates {
+			if !strings.Contains(c, "/"+rel) {
+				t.Errorf("exec call is missing %s: %s", rel, c)
+			}
+		}
+	}
+	if execs < 2 {
+		t.Fatalf("exec calls = %d, want one batched exec per tick", execs)
+	}
+}
+
+// The watcher's initial read batches all logs into one exec too.
+func TestRun_InitialReadBatches(t *testing.T) {
+	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing"; echo "log 1 missing"; echo "log 2 missing" ;;`)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	lw := NewLogWatcher("c1", nil, nil)
+	go lw.Run(ctx)
+
+	deadline := time.Now().Add(2 * time.Second)
+	var b []byte
+	for time.Now().Before(deadline) {
+		b, _ = os.ReadFile(logPath)
+		if strings.Contains(string(b), "coi-log-tail") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(string(b), "coi-log-tail") {
+		t.Fatal("no tail exec seen: the initial read did not run")
+	}
+	for _, rel := range logCandidates {
+		if !strings.Contains(string(b), "/"+rel) {
+			t.Errorf("the initial exec is missing %s: %s", rel, b)
+		}
+	}
+}
+
+// A log that shrinks on the fallback path restarts at 0, as on the host path.
+func TestPollFile_Fallback_Shrink(t *testing.T) {
+	fallbackLog(t)
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+	if err := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")+fillerOf(100)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var threats []ThreatEvent
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
+	states := map[string]logState{}
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d, want the first line", len(threats))
+	}
+	if err := os.WriteFile(logPath, []byte(sshLine("2.2.2.2")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lw.pollFile(context.Background(), rel, states, 0)
+	if len(threats) != 2 || !strings.Contains(threats[1].Description, "2.2.2.2") {
+		t.Fatalf("threats = %d, want the shorter file read from 0", len(threats))
+	}
+}
+
+// A log that grows while the host path reads it cannot make the read exceed
+// the per-poll limit: the LimitReader is what bounds it.
+func TestReadFileChunk_GrowthDuringRead(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	if err := os.WriteFile(logPath, []byte(strings.Repeat("a\n", maxLogRead/2)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	go func() {
+		f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		chunk := strings.Repeat("b\n", 1<<19)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := f.WriteString(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	defer close(stop)
+
+	for i := 0; i < 50; i++ {
+		c, err := readFileChunk(logPath, logState{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.data) > maxLogRead {
+			t.Fatalf("read %d bytes, want at most %d", len(c.data), maxLogRead)
 		}
 	}
 }
