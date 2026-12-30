@@ -1267,6 +1267,9 @@ STUB
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
 		}
+		if !strings.Contains(out, "✓ Incus found:") {
+			t.Errorf("%s: expected the success line; out:\n%s", version, out)
+		}
 		if !strings.Contains(out, "Incus "+version+" works, but 7.6 or newer is recommended (security fixes)") {
 			t.Errorf("%s: expected the recommendation note; out:\n%s", version, out)
 		}
@@ -1282,6 +1285,52 @@ STUB
 		}
 		if strings.Contains(out, "recommended") {
 			t.Errorf("%s: no recommendation note expected; out:\n%s", version, out)
+		}
+	}
+}
+
+// A server version that cannot be read stops the installer: a stopped daemon
+// answers "Server version: unreachable" and exits 0, and a failed sudo prints
+// nothing. Continuing would skip the minimum-version check silently.
+func TestInstallSh_CheckIncus_StopsWhenDaemonNotResponding(t *testing.T) {
+	script := installShPath(t)
+	run := func(sudoOut string) (string, string, int) {
+		snippet := `
+			tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+			cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1 $2" = "incus version" ] && printf '%s\n' "$SUDO_OUT"
+exit 0
+STUB
+			chmod +x "$tmpdir/sudo"
+			export PATH="$tmpdir:$PATH"
+			source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+			check_incus
+			echo "===RC=$?==="
+		`
+		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "SUDO_OUT="+sudoOut)
+	}
+
+	for _, sudoOut := range []string{
+		"Client version: 6.0.0\nServer version: unreachable",
+		"",
+	} {
+		out, stderr, code := run(sudoOut)
+		if code != 1 {
+			t.Errorf("%q: check_incus should stop (code %d); out:\n%s", sudoOut, code, out)
+		}
+		if strings.Contains(out, "===RC=") || strings.Contains(out, "Incus found") || strings.Contains(out, "recommended") {
+			t.Errorf("%q: expected no success line and no later version messages; out:\n%s", sudoOut, out)
+		}
+		if !strings.Contains(out, "The Incus daemon is not responding") {
+			t.Errorf("%q: expected the not-responding message; out:\n%s", sudoOut, out)
+		}
+		if !strings.Contains(out, "sudo systemctl start incus") {
+			t.Errorf("%q: expected the start hint; out:\n%s", sudoOut, out)
+		}
+		if stderr != "" {
+			t.Errorf("%q: expected clean stderr; stderr:\n%s", sudoOut, stderr)
 		}
 	}
 }
@@ -1307,6 +1356,9 @@ func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
 	if !strings.Contains(out, "usermod -aG incus-admin") {
 		t.Errorf("with consent, check_group should run usermod; out:\n%s", out)
 	}
+	if !strings.Contains(out, "Run newgrp incus-admin (or log out and back in)") {
+		t.Errorf("with consent, expected the newgrp-first activation hint; out:\n%s", out)
+	}
 	// Consent withheld (no COI_ASSUME_YES): no usermod runs, manual guidance shown.
 	out, _, _ = runBashSnippet(t, base, "NONINTERACTIVE=1")
 	sudoLog := out
@@ -1318,6 +1370,9 @@ func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
 	}
 	if !strings.Contains(out, "Add yourself with") {
 		t.Errorf("without consent, expected manual guidance; out:\n%s", out)
+	}
+	if !strings.Contains(out, "Then run newgrp incus-admin (or log out and back in)") {
+		t.Errorf("without consent, expected the newgrp-first activation hint; out:\n%s", out)
 	}
 }
 
