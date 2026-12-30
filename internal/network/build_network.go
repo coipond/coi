@@ -82,7 +82,7 @@ type BuildNetwork struct {
 	m      *Manager
 	name   string
 	policy *config.NetworkConfig
-	log    *logger.SessionLogger
+	logger *logger.SessionLogger
 
 	// nftUsable is the Check verdict; BlockBoot and Teardown act on it.
 	nftUsable bool
@@ -97,18 +97,19 @@ type BuildNetwork struct {
 // containerName under cfg's policy, logging to log.
 func NewBuildNetwork(cfg *config.NetworkConfig, containerName string, log *logger.SessionLogger) *BuildNetwork {
 	policy := BuildPolicy(cfg)
-	if cfg != nil && (cfg.Mode == config.NetworkModeAllowlist || cfg.Mode == config.NetworkModeNone) {
-		log.Printf("Network mode %q: image builds run in restricted mode (private networks and cloud metadata blocked, public package downloads allowed)", cfg.Mode)
-	}
 	// Not NewManager: it calls SetLogger, which would redirect the package's
 	// own diagnostics process-wide into the build log (see
 	// EnsureOpenConnectivity), and ApplyModeNone, which no build policy needs.
-	return &BuildNetwork{
+	b := &BuildNetwork{
 		m:      &Manager{config: policy, cacheManager: defaultCacheManager(), logger: log},
 		name:   containerName,
 		policy: policy,
-		log:    log,
+		logger: log,
 	}
+	if cfg != nil && (cfg.Mode == config.NetworkModeAllowlist || cfg.Mode == config.NetworkModeNone) {
+		b.logger.Printf("Network mode %q: image builds run in restricted mode (private networks and cloud metadata blocked, public package downloads allowed)", cfg.Mode)
+	}
+	return b
 }
 
 // Mode returns the policy mode the build container runs under: restricted or
@@ -142,7 +143,7 @@ func (b *BuildNetwork) BlockBoot() error {
 		if !b.policy.Mode.IsOpen() {
 			return fmt.Errorf("boot network block failed in %s mode: %w", b.policy.Mode, err)
 		}
-		b.log.Errorf("Warning: boot block not applied (open mode): %v", err)
+		b.logger.Errorf("Warning: boot block not applied (open mode): %v", err)
 	}
 	return nil
 }
@@ -170,7 +171,7 @@ func (b *BuildNetwork) Teardown() {
 			// teardownOpenContainer skips the Manager teardown when no IP was
 			// cached, so the boot block needs its own removal.
 			if err := RemoveBootIsolation(b.name); err != nil {
-				b.log.Errorf("Warning: could not remove the boot block: %v", err)
+				b.logger.Errorf("Warning: could not remove the boot block: %v", err)
 			}
 		}
 		return

@@ -74,8 +74,12 @@ func TestResolvedNetwork(t *testing.T) {
 // file when a script is set (it wins over commands), else the commands'.
 func TestStepsSource(t *testing.T) {
 	t.Run("script wins", func(t *testing.T) {
-		b := &BuildConfig{Script: "s.sh", ScriptSource: "/a/config.toml",
-			Commands: []string{"echo"}, CommandsSource: "/b/config.toml"}
+		b := &BuildConfig{
+			Script:         "s.sh",
+			ScriptSource:   "/a/config.toml",
+			Commands:       []string{"echo"},
+			CommandsSource: "/b/config.toml",
+		}
 		if got := b.StepsSource(); got != "/a/config.toml" {
 			t.Errorf("StepsSource = %q, want the script's file", got)
 		}
