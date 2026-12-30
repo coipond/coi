@@ -725,11 +725,13 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 // A launch that repeats the profile names the container, and so does any
 // launch of a container whose name is not of the slot form. A plain
 // `coi shell` restarts the lowest stopped container marked persistent in the
-// workspace, and only while the config does not set [container] persistent:
-// with `persistent = false` it allocates the next free slot and leaves the
-// kept one stopped, and with two kept containers it restarts the lower slot,
-// which may be another session's. A --container launch starts the container
-// it names whatever the config says, so the workspace stops mattering.
+// workspace, and only while [container] persistent is not false: with false
+// it allocates the next free slot and leaves the kept one stopped, and with
+// two kept containers it restarts the lower slot, which may be another
+// session's. A --container launch starts the container it names whatever the
+// config says, yet it still runs from a workspace: the protected paths, the
+// project config and the profiles are read from the directory it starts in,
+// so every form of this command keeps the workspace wording.
 func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
 		if saveErr != nil {
@@ -741,10 +743,10 @@ func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	// remembered from a resumed session is not: only a resume re-derives it,
 	// and a resume is not what this message prints.
 	if opts.ProfileName != "" && !opts.ProfileFromDefault {
-		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s %s' to start it again", opts.ContainerName, profileFlag(opts.ProfileName))
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s %s' in this workspace to start it again", opts.ContainerName, profileFlag(opts.ProfileName))
 	}
 	if !IsContainerName(opts.ContainerName) {
-		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s' to start it again", opts.ContainerName)
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s' in this workspace to start it again", opts.ContainerName)
 	}
 	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }

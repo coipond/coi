@@ -93,13 +93,14 @@ func TestCleanup_KeepsContainerConvertedByPersist(t *testing.T) {
 // one that came only from [defaults]: the next launch applies that on its own.
 // The launch that repeats it names the container, because a plain `coi shell`
 // restarts the lowest stopped container marked persistent in the workspace and
-// only while the config does not set [container] persistent: with
-// `persistent = false` (the fake models `coi persist` against it) it takes the
-// next free slot and leaves the kept one stopped, and with two kept containers
-// it restarts the lower slot, which may be another session's. The command is
-// never a resume: a resume deletes the container in the `persistent = false`
-// state, and the tool refuses a resume of a session that never held a
-// conversation. Without a profile the text stays as it is.
+// only while [container] persistent is not false: with `persistent = false`
+// (the fake models `coi persist` against it) it takes the next free slot and
+// leaves the kept one stopped, and with two kept containers it restarts the
+// lower slot, which may be another session's. The command is never a resume: a
+// resume deletes the container in the `persistent = false` state, and the tool
+// refuses a resume of a session that never held a conversation. Every form
+// runs in the workspace, whose protected paths and profiles the launch reads.
+// Without a profile the text stays as it is.
 func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 	for i, tc := range []struct {
 		name        string
@@ -109,10 +110,10 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 		want        string
 	}{
 		{"no profile", "", false, false, "run 'coi shell' in this workspace to start it again"},
-		{"chosen profile", "work", false, false, "run 'coi shell --container %s --profile work' to start it again"},
-		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --container %s --profile 'my work'' to start it again"},
+		{"chosen profile", "work", false, false, "run 'coi shell --container %s --profile work' in this workspace to start it again"},
+		{"profile is shell-quoted", "my work", false, false, "run 'coi shell --container %s --profile 'my work'' in this workspace to start it again"},
 		{"[defaults] profile", "work", true, false, "run 'coi shell' in this workspace to start it again"},
-		{"remembered profile", "work", false, true, "run 'coi shell --container %s --profile work' to start it again"},
+		{"remembered profile", "work", false, true, "run 'coi shell --container %s --profile work' in this workspace to start it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := fmt.Sprintf("coi-0000000%d-1", i)
@@ -153,8 +154,9 @@ func TestCleanup_PersistentKeptCommandCarriesProfile(t *testing.T) {
 
 // A container whose name is not of the slot form cannot be one of the
 // workspace's slots, so no plain launch in the workspace restarts it: the kept
-// message names the container and drops the workspace, with or without a
-// profile. A --container launch starts the container it names.
+// message names the container, with or without a profile. It still says in
+// this workspace: a --container launch reads the protected paths, the project
+// config and the profiles from the directory it starts in.
 func TestCleanup_PersistentKeptCommandNamesForeignContainer(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -162,9 +164,9 @@ func TestCleanup_PersistentKeptCommandNamesForeignContainer(t *testing.T) {
 		fromDefault bool
 		want        string
 	}{
-		{"no profile", "", false, "run 'coi shell --container coi-custom' to start it again"},
-		{"chosen profile", "work", false, "run 'coi shell --container coi-custom --profile work' to start it again"},
-		{"[defaults] profile", "work", true, "run 'coi shell --container coi-custom' to start it again"},
+		{"no profile", "", false, "run 'coi shell --container coi-custom' in this workspace to start it again"},
+		{"chosen profile", "work", false, "run 'coi shell --container coi-custom --profile work' in this workspace to start it again"},
+		{"[defaults] profile", "work", true, "run 'coi shell --container coi-custom' in this workspace to start it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logPath := fakeLimitsIncusStatus(t, "coi-custom", "", "STOPPED")
@@ -190,8 +192,8 @@ func TestCleanup_PersistentKeptCommandNamesForeignContainer(t *testing.T) {
 			if !strings.Contains(logs, tc.want) {
 				t.Errorf("missing %q in:\n%s", tc.want, logs)
 			}
-			if strings.Contains(logs, "in this workspace") {
-				t.Errorf("a named container is not this workspace's slot; the workspace must not be named:\n%s", logs)
+			if !strings.Contains(logs, "in this workspace") {
+				t.Errorf("a --container launch reads the protected paths and profiles of the directory it starts in; the message must name the workspace:\n%s", logs)
 			}
 		})
 	}
