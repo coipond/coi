@@ -146,9 +146,11 @@ type inotifyRawEvent struct {
 // watcher falls back to 5-second polling.
 //
 // Each read takes at most maxLogRead bytes of the newest part of one log,
-// and only from a regular file: a symlink, FIFO or directory at a log path
-// is skipped. When a read is cut or a log is skipped, onError says so once
-// per log.
+// and only from a regular file: a FIFO or directory at a log path is
+// skipped, and a symlinked log is read at its target when the target is a
+// regular file (the container script follows it; the host path keeps
+// refusing symlinks until the shared path resolution of #1540 lands). When
+// a read is cut or a log is skipped, onError says so once per log.
 //
 // Note: unlike kernel-maintained sources (network, process, cgroup), auth.log
 // and syslog are regular writable files. A root attacker inside the container
@@ -201,7 +203,7 @@ func (lw *LogWatcher) Run(ctx context.Context) {
 	// 3 s keeps detection latency low when log files don't exist at watch-setup
 	// time (e.g. container using overlayfs where IN_CREATE doesn't cross the
 	// namespace boundary reliably). GetContainerInitPID is fast (cgroup reads).
-	backstop := time.NewTicker(3 * time.Second)
+	backstop := time.NewTicker(logBackstopInterval)
 	defer backstop.Stop()
 
 	for {
@@ -277,6 +279,10 @@ func (lw *LogWatcher) Run(ctx context.Context) {
 
 // logPollInterval is the runPolling period. Same-package tests shorten it.
 var logPollInterval = 5 * time.Second
+
+// logBackstopInterval is the Run loop's safety-net period. Same-package
+// tests shorten it.
+var logBackstopInterval = 3 * time.Second
 
 // newInotifyReader starts the inotify reader. Same-package tests replace it.
 var newInotifyReader = inotifyReader
@@ -431,12 +437,22 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 		states[rel] = state
 	}
 	out, err := lw.execFileChunks(ctx, rels, states)
+	if ctx.Err() != nil {
+		// The session is ending: an exec cut short by cancellation is not a
+		// gap in any log, and the notices would only fill the session log.
+		return
+	}
 	if errors.Is(err, container.ErrIncusOutputLimit) {
 		// The container wrote more than every log's limit together; the
 		// output cannot be trusted or attributed to one log.
 		for _, rel := range rels {
 			lw.reportSkip(states, rel, "the tail read returned more than the limit")
 		}
+		return
+	}
+	if errors.Is(err, container.ErrContainerNotRunning) {
+		// A stopped container is not a gap in a log: the host path this
+		// fallback replaces was silent about it too.
 		return
 	}
 	results := parseLogTailSections(out, rels)
@@ -551,9 +567,10 @@ const maxLogRead = 1 << 20
 // on a hung or frozen container. Same-package tests shorten it.
 var logReadTimeout = 5 * time.Second
 
-// errNotRegularFile marks a log path that is not a regular file: a symlink
-// is not the log it points at, a FIFO would block its reader, and a
-// directory is never a log.
+// errNotRegularFile marks a log path the host path will not read: a symlink
+// (refused with O_NOFOLLOW until the shared path resolution of #1540 lands;
+// the container script reads it at its target), a FIFO (its reader would
+// block), or a directory (never a log).
 var errNotRegularFile = errors.New("not a regular file")
 
 // logChunk is one bounded read of a log: the bytes from start onward, the
@@ -644,26 +661,34 @@ const logTailHeaderMax = 128
 // missing", "log i other" or "log i unreadable" when the path is absent, is
 // not a regular file or cannot be opened, else the header "log i file <size>
 // <inode> <start> <skipped>", then exactly min($1, size-start) bytes, then
-// the end marker "log i end". A header restarts at 0 when the file changed
-// inode (inode 0 = unknown) or shrank. Each file is opened once on fd 3 and
-// read back through /proc/self/fd/3, so a rotation between the stat and the
-// tail cannot mix two files; the tail is cut to the size the stat saw, so a
-// log that grows mid-read cannot spill past its section. A failed open would
-// end the shell (a redirection error on exec is fatal), so each log is
-// tailed in a subshell and only its own section is lost. stat, tail and head
-// are coreutils, present in every offered image, and tail -c +N seeks rather
-// than reads through, so a sparse log costs nothing unread. The host parses
-// the sections in order and stops at the first one whose end marker is not
-// where its header promised: the output of the logs already tailed survives
-// an exec that fails, hangs, or meets a log that changed under it.
+// the end marker "log i end". A symlink is read at its target: the target
+// must be a regular file, and a dangling symlink is "other" like a FIFO or a
+// directory. A header restarts at 0 when the file changed inode (inode 0 =
+// unknown) or shrank. Each file is opened once on fd 3 and read back through
+// /proc/self/fd/3, so a rotation between the stat and the tail cannot mix
+// two files. The section is always exactly the length the header promises:
+// the tail is cut to the size the stat saw, so a log that grows mid-read
+// cannot spill past its section, and NUL padding from /dev/zero fills what a
+// truncation between the stat and the tail took away, so no log can swallow
+// the next log's section. A failed open would end the shell (a redirection
+// error on exec is fatal), so each log is tailed in a subshell and only its
+// own section is lost. stat, tail, head and /dev/zero are present in every
+// offered image, and tail -c +N seeks rather than reads through, so a sparse
+// log costs nothing unread. The host parses the sections in order and stops
+// at the first one whose end marker is not where its header promised: the
+// output of the logs already tailed survives an exec that fails, hangs, or
+// meets a log that changed under it.
 const logTailScript = `cap=$1
 shift
 i=0
 tail_one() (
 	f=$1 off=$2 ino=$3
 	printf 'log %s ' "$i"
-	[ -e "$f" ] || { echo missing; exit 0; }
-	[ ! -L "$f" ] && [ -f "$f" ] || { echo other; exit 0; }
+	if [ ! -e "$f" ]; then
+		[ -L "$f" ] && echo other || echo missing
+		exit 0
+	fi
+	[ -f "$f" ] || { echo other; exit 0; }
 	exec 3< "$f" || exit 1
 	set -- $(stat -Lc '%s %i' /proc/self/fd/3)
 	size=$1 cur=$2 start=$off skipped=0
@@ -674,7 +699,7 @@ tail_one() (
 		start=$((size - cap))
 	fi
 	echo "file $size $cur $start $skipped"
-	tail -c +$((start + 1)) /proc/self/fd/3 | head -c "$((size - start))"
+	{ tail -c +$((start + 1)) /proc/self/fd/3; head -c "$((size - start))" /dev/zero; } | head -c "$((size - start))"
 	printf 'log %s end\n' "$i"
 )
 while [ $# -gt 0 ]; do
@@ -688,7 +713,9 @@ done`
 // inodes go in as argv, never spliced into the script. The output limit is
 // the per-log limit plus header slack, times the number of logs. Whatever
 // output arrived is returned even when the exec failed or timed out: a log
-// that hung must not drop the logs already read.
+// that hung must not drop the logs already read. The exec's own failure
+// comes back with it, so the caller can tell a stopped container from a
+// hung one.
 func (lw *LogWatcher) execFileChunks(ctx context.Context, rels []string, states map[string]logState) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, logReadTimeout)
 	defer cancel()
@@ -704,7 +731,7 @@ func (lw *LogWatcher) execFileChunks(ctx context.Context, rels []string, states 
 	if errors.Is(err, container.ErrIncusOutputLimit) {
 		return nil, err
 	}
-	return out, nil
+	return out, err
 }
 
 // tailResult is one log's answer in a batched tail output. present is false

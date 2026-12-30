@@ -1257,25 +1257,59 @@ func TestPollFile_Fallback_OtherSkips(t *testing.T) {
 	}
 }
 
-// The script itself refuses a symlinked log: the tail exec runs the real
-// script and must answer "other".
-func TestPollFile_Fallback_ScriptRefusesSymlink(t *testing.T) {
-	fallbackLog(t)
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "target"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	logPath := filepath.Join(dir, "auth.log")
-	if err := os.Symlink(filepath.Join(dir, "target"), logPath); err != nil {
-		t.Fatal(err)
-	}
-	rel := strings.TrimPrefix(logPath, "/")
+// A symlinked log is read at its target when the target is a regular file;
+// a dangling symlink, a FIFO or a directory is skipped with the notice. The
+// tail exec runs the real script here.
+func TestPollFile_Fallback_SymlinkRule(t *testing.T) {
+	for _, kind := range []string{"regular", "dangling", "fifo", "dir"} {
+		t.Run(kind, func(t *testing.T) {
+			fallbackLog(t)
+			dir := t.TempDir()
+			rel := strings.TrimPrefix(filepath.Join(dir, "auth.log"), "/")
+			switch kind {
+			case "regular":
+				if err := os.WriteFile(filepath.Join(dir, "target"), []byte(sshLine("9.9.9.9")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "fifo":
+				if err := unix.Mkfifo(filepath.Join(dir, "target"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "dir":
+				if err := os.Mkdir(filepath.Join(dir, "target"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := filepath.Join(dir, "target")
+			if kind == "dangling" {
+				target = filepath.Join(dir, "gone")
+			}
+			if err := os.Symlink(target, "/"+rel); err != nil {
+				t.Fatal(err)
+			}
 
-	var errs []error
-	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
-	lw.pollFile(context.Background(), rel, map[string]logState{}, 0)
-	if len(errs) != 2 || !strings.Contains(errs[1].Error(), "skipping") {
-		t.Fatalf("errs = %v, want the transition and one skip notice", errs)
+			var threats []ThreatEvent
+			var errs []error
+			lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+				func(e error) { errs = append(errs, e) })
+			lw.pollFile(context.Background(), rel, map[string]logState{}, 0)
+
+			if kind == "regular" {
+				if len(threats) != 1 || !strings.Contains(threats[0].Description, "9.9.9.9") {
+					t.Fatalf("threats = %v, want the target's line read", threats)
+				}
+				if n := countContains(errs, "skipping"); n != 0 {
+					t.Errorf("skip notices = %d, want none: %v", n, errs)
+				}
+				return
+			}
+			if len(threats) != 0 {
+				t.Fatalf("threats = %d, want none", len(threats))
+			}
+			if n := countContains(errs, "skipping"); n != 1 {
+				t.Errorf("skip notices = %d, want one: %v", n, errs)
+			}
+		})
 	}
 }
 
@@ -1604,6 +1638,9 @@ func TestPollCycle_TruncationDuringRead(t *testing.T) {
 	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) }, nil)
 	states := map[string]logState{}
 	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
+	if len(threats) != 1 {
+		t.Fatalf("threats = %d after the first cycle, want log 1 answered at once", len(threats))
+	}
 	lw.pollCycle(context.Background(), []string{rel0, rel1}, states, 0)
 
 	if len(threats) != 1 {
@@ -1773,11 +1810,12 @@ func TestRunPolling_OneExecPerCycle(t *testing.T) {
 // The watcher's initial read batches all logs into one exec too.
 func TestRun_InitialReadBatches(t *testing.T) {
 	logPath := fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "log 0 missing"; echo "log 1 missing"; echo "log 2 missing" ;;`)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	defer func() { cancel(); <-done }()
 
 	lw := NewLogWatcher("c1", nil, nil)
-	go lw.Run(ctx)
+	go func() { lw.Run(ctx); close(done) }()
 
 	deadline := time.Now().Add(2 * time.Second)
 	var b []byte
@@ -1795,6 +1833,180 @@ func TestRun_InitialReadBatches(t *testing.T) {
 		if !strings.Contains(string(b), "/"+rel) {
 			t.Errorf("the initial exec is missing %s: %s", rel, b)
 		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := execCalls(t, logPath); n != 1 {
+		t.Errorf("incus execs = %d, want one for all logs of the initial read", n)
+	}
+}
+
+// fakeInotifyPipe replaces newInotifyReader with a reader that forwards the
+// events sent on the returned channel and closes it when ctx is cancelled.
+func fakeInotifyPipe() (func(context.Context, int) <-chan inotifyRawEvent, chan<- inotifyRawEvent) {
+	in := make(chan inotifyRawEvent, 8)
+	rdr := func(ctx context.Context, _ int) <-chan inotifyRawEvent {
+		out := make(chan inotifyRawEvent, 8)
+		go func() {
+			defer close(out)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case ev := <-in:
+					out <- ev
+				}
+			}
+		}()
+		return out
+	}
+	return rdr, in
+}
+
+// The IN_CREATE handler reads every log through one exec: the event fires on
+// a change in the log directory and the cycle it runs must batch, not exec
+// per log.
+func TestRun_INCREATE_OneExec(t *testing.T) {
+	logPath := fallbackLog(t)
+	dir := t.TempDir()
+	rels := make([]string, 2)
+	for i, addr := range []string{"1.1.1.1", "2.2.2.2"} {
+		rels[i] = strings.TrimPrefix(filepath.Join(dir, "log"+string(rune('0'+i))), "/")
+		if err := os.WriteFile("/"+rels[i], []byte(sshLine(addr)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldCandidates, oldBackstop, oldReader := logCandidates, logBackstopInterval, newInotifyReader
+	t.Cleanup(func() {
+		logCandidates, logBackstopInterval, newInotifyReader = oldCandidates, oldBackstop, oldReader
+	})
+	logCandidates = rels
+	logBackstopInterval = time.Hour
+	reader, events := fakeInotifyPipe()
+	newInotifyReader = reader
+
+	threats := make(chan ThreatEvent, 4)
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats <- e }, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { lw.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-threats:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("threats = %d, want one per log from the initial read", i)
+		}
+	}
+	if n := execCalls(t, logPath); n != 1 {
+		t.Fatalf("incus execs = %d, want one for the initial read", n)
+	}
+
+	// The directory watch fires: the cycle it runs is one exec for both
+	// logs, even though neither has new data.
+	events <- inotifyRawEvent{wd: -1, mask: unix.IN_CREATE}
+	deadline := time.Now().Add(5 * time.Second)
+	for execCalls(t, logPath) < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := execCalls(t, logPath); n != 2 {
+		t.Errorf("incus execs = %d, want one more batched exec for the IN_CREATE cycle", n)
+	}
+}
+
+// The backstop tick is the loop a non-root coi uses for the whole session:
+// lines that arrive between inotify events must be found, and each tick must
+// read every log through one exec.
+func TestRun_Backstop_OneExec(t *testing.T) {
+	logPath := fallbackLog(t)
+	dir := t.TempDir()
+	rels := make([]string, 2)
+	for i, addr := range []string{"1.1.1.1", "2.2.2.2"} {
+		rels[i] = strings.TrimPrefix(filepath.Join(dir, "log"+string(rune('0'+i))), "/")
+		if err := os.WriteFile("/"+rels[i], []byte(sshLine(addr)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldCandidates, oldBackstop, oldReader := logCandidates, logBackstopInterval, newInotifyReader
+	t.Cleanup(func() {
+		logCandidates, logBackstopInterval, newInotifyReader = oldCandidates, oldBackstop, oldReader
+	})
+	logCandidates = rels
+	logBackstopInterval = time.Second
+	reader, _ := fakeInotifyPipe()
+	newInotifyReader = reader
+
+	threats := make(chan ThreatEvent, 8)
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats <- e }, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { lw.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-threats:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the initial read found no threats")
+		}
+	}
+	if n := execCalls(t, logPath); n != 1 {
+		t.Fatalf("incus execs = %d, want one for the initial read", n)
+	}
+
+	// Lines written without any inotify event: only the backstop can find
+	// them. The count is taken the moment they arrive, one backstop period
+	// before the next tick could add an exec.
+	for i, addr := range []string{"3.3.3.3", "4.4.4.4"} {
+		f, err := os.OpenFile("/"+rels[i], os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(sshLine(addr)); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-threats:
+		case <-time.After(5 * time.Second):
+			t.Fatal("lines written between events were not found by the backstop")
+		}
+	}
+	if n := execCalls(t, logPath); n != 2 {
+		t.Errorf("incus execs = %d, want one batched exec for the backstop cycle", n)
+	}
+}
+
+// A stopped container is not a gap in a log: the tail exec fails with "not
+// running" and the watcher stays quiet, as the host path it replaces was.
+func TestPollFallback_StoppedContainerQuiet(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) echo "Error: Instance is not running" >&2; exit 1 ;;`)
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	lw.pollCycle(context.Background(), logCandidates, map[string]logState{}, 0)
+	if n := countContains(errs, "no answer"); n != 0 {
+		t.Errorf("no-answer notices = %d, want none for a stopped container: %v", n, errs)
+	}
+}
+
+// A session end cancels the exec mid-flight: the logs keep their state and
+// no gap is reported.
+func TestPollFallback_CancelledQuiet(t *testing.T) {
+	fakePauseIncus(t, `*"exec c1 -- sh -c"*) exec sleep 5 ;;`)
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	lw.pollCycle(ctx, logCandidates, map[string]logState{}, 0)
+	if n := countContains(errs, "no answer"); n != 0 {
+		t.Errorf("no-answer notices = %d, want none when the session ends: %v", n, errs)
 	}
 }
 
