@@ -127,6 +127,7 @@ type logState struct {
 	cutReported      bool   // the cut notice for this log was already sent
 	skipReported     bool   // the skip notice for this log was already sent
 	noAnswerReported bool   // the no-answer notice for this log was already sent
+	tailMissed       bool   // the last cycle got no tail answer for this log
 }
 
 // inotifyRawEvent is a minimal parsed inotify event.
@@ -421,8 +422,9 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 
 // pollFallback tails every rel in one incus exec and applies each log's
 // answer. A log whose answer did not arrive (exec failed or timed out,
-// malformed section) keeps its state, is reported once, and is retried next
-// cycle; the answers that did arrive are still applied.
+// malformed section) keeps its state and is retried next cycle; a second
+// cycle in a row without one is reported once. The answers that did arrive
+// are still applied.
 func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states map[string]logState, pid int) {
 	for _, rel := range rels {
 		// Log once per log when transitioning into fallback mode. The flag is
@@ -451,19 +453,32 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 		return
 	}
 	// A container that is stopped, frozen or gone writes no logs, so its
-	// missing answers are no gap in any log: the notice would use up the one
-	// notice per log before a real gap arrives. The host path this fallback
-	// replaces was silent about these states too. Answers that did arrive are
-	// still applied.
-	cannotAnswer := err != nil && lw.containerCannotAnswer(ctx)
+	// missing answers are no gap in any log, and neither are the logs of a
+	// session that ended while the lookup ran: its failure says nothing about
+	// the container. A notice here would use up the one notice per log before
+	// a real gap arrives. Answers that did arrive are still applied.
+	noGap := (err != nil && lw.containerCannotAnswer(ctx)) || ctx.Err() != nil
 	results := parseLogTailSections(out, rels)
 	for i, rel := range rels {
 		r := results[i]
+		if r.present {
+			state := states[rel]
+			state.tailMissed = false
+			states[rel] = state
+		}
 		switch {
 		case !r.present:
 			// No complete answer (exec failed or timed out, malformed
-			// section): keep the state, say so once, retry next cycle.
-			if !cannotAnswer {
+			// section): keep the state and retry next cycle. One missed cycle
+			// is no gap — the offset is kept, so the next answer carries those
+			// lines too — so the notice waits for a second one in a row. A
+			// container that is stopping or gone answers nothing at all, and
+			// starts the count again when it can answer.
+			state := states[rel]
+			missed := state.tailMissed
+			state.tailMissed = !noGap
+			states[rel] = state
+			if !noGap && missed {
 				lw.reportNoAnswer(states, rel)
 			}
 		case r.unreadable:
@@ -481,8 +496,8 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 // containerCannotAnswer reports whether the container cannot answer a log
 // tail now: Incus does not list it, or it is not running (stopped, frozen,
 // or mid-transition). The lookup takes the tail's own limit: a daemon that
-// hangs must not stall the poll loop, and a failed lookup reports false, so
-// the gap is still said.
+// hangs must not stall the poll loop. A failed lookup reports false, so the
+// caller counts the miss and says the gap once it repeats.
 func (lw *LogWatcher) containerCannotAnswer(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, logReadTimeout)
 	defer cancel()
@@ -556,10 +571,11 @@ func (lw *LogWatcher) reportSkip(states map[string]logState, rel, why string) {
 	}
 }
 
-// reportNoAnswer says once for the watcher's life that the tail exec gave no
-// answer for rel: the log's new lines are invisible while that lasts (the
-// exec timed out or failed, or its output stopped before this log), and the
-// gap must not stay silent. The stored offset and inode are kept.
+// reportNoAnswer says once for the watcher's life that the tail exec keeps
+// giving no answer for rel: the log's new lines are invisible while that
+// lasts (the exec timed out or failed, or its output stopped before this
+// log), and the gap must not stay silent. The caller calls it on the second
+// cycle in a row without an answer; the stored offset and inode are kept.
 func (lw *LogWatcher) reportNoAnswer(states map[string]logState, rel string) {
 	state := states[rel]
 	if state.noAnswerReported {

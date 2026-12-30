@@ -2082,13 +2082,65 @@ func TestPollFallback_HungDaemonStillReports(t *testing.T) {
 
 	var errs []error
 	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
 	start := time.Now()
-	lw.pollCycle(context.Background(), logCandidates, map[string]logState{}, 0)
+	for i := 0; i < 2; i++ {
+		lw.pollCycle(context.Background(), logCandidates, states, 0)
+	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("took %v, want the hung lookup stopped near logReadTimeout", elapsed)
+		t.Errorf("took %v, want each hung lookup stopped near logReadTimeout", elapsed)
 	}
 	if n := countContains(errs, "no answer"); n != len(logCandidates) {
 		t.Errorf("no-answer notices = %d, want one per log: %v", n, errs)
+	}
+}
+
+// One cycle without an answer is no gap: the offset is kept, so the next
+// answer carries those lines too. The notice waits for a second cycle in a
+// row without one, and an answer starts the count again.
+func TestPollFallback_OneMissIsNoGap(t *testing.T) {
+	failing := `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`
+	answering := `*"exec c1 -- sh -c"*) printf 'log 0 missing\n' ;;`
+	rel := "var/log/auth.log"
+
+	fakePauseIncus(t, statusListing("Running"), failing)
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	lw.pollCycle(context.Background(), []string{rel}, states, 0)
+	if n := countContains(errs, "no answer"); n != 0 {
+		t.Fatalf("no-answer notices = %d, want none for the first missed cycle: %v", n, errs)
+	}
+
+	fakePauseIncus(t, statusListing("Running"), answering)
+	lw.pollCycle(context.Background(), []string{rel}, states, 0)
+	fakePauseIncus(t, statusListing("Running"), failing)
+	lw.pollCycle(context.Background(), []string{rel}, states, 0)
+	if n := countContains(errs, "no answer"); n != 0 {
+		t.Errorf("no-answer notices = %d, want none: the answer in between cleared the miss: %v", n, errs)
+	}
+}
+
+// The session can end while the status lookup runs: that failure says nothing
+// about the container, so no log of the cycle is a gap even where the log
+// already missed the cycle before.
+func TestPollFallback_CancelDuringLookupQuiet(t *testing.T) {
+	failing := `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`
+	fakePauseIncus(t, statusListing("Running"), failing)
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	lw.pollCycle(context.Background(), logCandidates, states, 0)
+
+	fakePauseIncus(t, `*"--columns=ns"*) exec sleep 5 ;;`, failing)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		cancel()
+	}()
+	lw.pollCycle(ctx, logCandidates, states, 0)
+	if n := countContains(errs, "no answer"); n != 0 {
+		t.Errorf("no-answer notices = %d, want none when the session ends: %v", n, errs)
 	}
 }
 
