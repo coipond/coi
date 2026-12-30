@@ -274,11 +274,7 @@ var preStartIsolation = func(a *App, cmd *cobra.Command, name string, cfg *confi
 			return err
 		}
 		if !netCfg.Mode.IsOpen() {
-			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-			} else if changed {
-				fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-			}
+			network.EnsureContainerBridgeInTrustedZone(name, stderrLogFn)
 		}
 	}
 	return nil

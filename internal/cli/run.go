@@ -819,11 +819,7 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		}
 		return block, nil
 	}
-	if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(containerName); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-	}
+	network.EnsureContainerBridgeInTrustedZone(containerName, stderrLogFn)
 	nm := network.NewManager(&networkConfig, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, containerName); err != nil {
 		return nil, fmt.Errorf("failed to setup network isolation: %w", err)
