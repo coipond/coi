@@ -19,14 +19,13 @@ import subprocess
 
 import pytest
 
+from support.helpers import AGENT_KEY_COMMENT as KEY_COMMENT
 from support.helpers import AGENT_PROBE as LIST_PROBE
 from support.helpers import (
     host_ssh_agent,
     run_coi_in_workspace,
     write_trusted_coi_config,
 )
-
-KEY_COMMENT = "coi-agent-list-sign-test"
 
 # A node script that speaks the SSH agent protocol straight to the forwarded
 # socket: request identities (11), sign with the first key (13), remove all

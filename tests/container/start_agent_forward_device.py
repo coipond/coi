@@ -21,6 +21,7 @@ import time
 
 import pytest
 
+from support.helpers import AGENT_KEY_COMMENT as KEY_COMMENT
 from support.helpers import (
     AGENT_PROBE,
     calculate_container_name,
@@ -31,8 +32,6 @@ from support.helpers import (
     run_coi_in_workspace,
     write_trusted_coi_config,
 )
-
-KEY_COMMENT = "coi-agent-container-start"
 
 
 def _wait_state(coi_binary, name, want_running):
@@ -96,7 +95,7 @@ def test_start_agent_forward_device(coi_binary, cleanup_containers, workspace_di
         # === Phase 2: stop + coi container start re-forwards through the relay ===
         _stop(coi_binary, container_name)
         _start(coi_binary, container_name, on)
-        relay_sock = os.path.join(on["HOME"], ".coi", "run", container_name + ".agent.sock")
+        relay_sock = os.path.join(on["HOME"], ".coi", "run", container_name + ".default.agent.sock")
         connect = container_device_get(container_name, "ssh-agent", "connect")
         assert connect == f"unix:{relay_sock}", (
             f"the device should connect to the relay socket, got {connect}"

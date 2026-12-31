@@ -19,6 +19,7 @@ import time
 
 import pytest
 
+from support.helpers import AGENT_KEY_COMMENT as KEY_COMMENT
 from support.helpers import (
     AGENT_PROBE,
     exec_in,
@@ -26,8 +27,6 @@ from support.helpers import (
     start_background_shell,
     write_trusted_coi_config,
 )
-
-KEY_COMMENT = "coi-agent-detach-test"
 
 
 @pytest.mark.skipif(shutil.which("ssh-agent") is None, reason="ssh-agent not installed on host")
@@ -54,7 +53,9 @@ def test_agent_forward_after_detach(coi_binary, cleanup_containers, workspace_di
         )
 
         # Deleting the container stops the relay, which removes its socket.
-        relay_sock = os.path.join(env["HOME"], ".coi", "run", container_name + ".agent.sock")
+        relay_sock = os.path.join(
+            env["HOME"], ".coi", "run", container_name + ".default.agent.sock"
+        )
         assert os.path.exists(relay_sock), "the relay socket should exist while the container runs"
         subprocess.run(
             [coi_binary, "container", "delete", container_name, "--force"],

@@ -168,6 +168,10 @@ def fake_lan(subnet, hosts=(20, 21), ports=(443, 8080)):
         sh("ip", "link", "del", host_if, check=False)
 
 
+# AGENT_KEY_COMMENT marks the throwaway key host_ssh_agent() adds, so tests
+# can check the container sees exactly that key.
+AGENT_KEY_COMMENT = "coi-agent-list-sign-test"
+
 # AGENT_PROBE lists the agent's keys inside the container through the forwarded
 # socket and echoes the exit status (ssh-add -l exits 2 when it can't connect).
 AGENT_PROBE = "SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?"
