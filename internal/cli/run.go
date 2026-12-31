@@ -176,6 +176,9 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	} else if applied {
 		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
+	if err := a.cfg.ValidateCanaryPaths(absWorkspace); err != nil {
+		return err
+	}
 	if a.cfg.Limits.Runtime.MaxDuration != "" {
 		if _, err := limits.ParseDuration(a.cfg.Limits.Runtime.MaxDuration); err != nil {
 			return fmt.Errorf("invalid max_duration: %w", err)
@@ -816,11 +819,7 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		}
 		return block, nil
 	}
-	if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(containerName); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-	}
+	network.EnsureContainerBridgeInTrustedZone(containerName, stderrLogFn)
 	nm := network.NewManager(&networkConfig, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, containerName); err != nil {
 		return nil, fmt.Errorf("failed to setup network isolation: %w", err)

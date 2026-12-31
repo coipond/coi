@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/network"
@@ -48,6 +49,12 @@ var containerLaunchCmd = &cobra.Command{
 		if err := container.ValidateStoragePool(pool); err != nil {
 			return err
 		}
+		// Before any Incus call: a bad cap must not create an instance.
+		if app.cfg != nil {
+			if err := session.ValidateEgressRate(session.EgressRate(&app.cfg.Limits).Rate); err != nil {
+				return err
+			}
+		}
 
 		// Honor [container] docker / [security] reduce_kernel_surface from the
 		// loaded config (app.cfg is populated by PersistentPreRunE), so `coi
@@ -57,8 +64,23 @@ var containerLaunchCmd = &cobra.Command{
 		warnDockerHardeningConflict(app.cfg)
 		mgr := container.NewManager(name)
 		mgr.StartRetry = addressStartRetry(cmd.Context())
-		preStart := func() error { return app.enableNICSecurityBeforeBoot(name) }
+		// preStart runs only after `incus init` created the instance, so a
+		// failure in it leaves exactly the instance coi just made: delete it
+		// rather than leave a stopped one that a later start boots uncapped.
+		preStartFailed := false
+		preStart := func() error {
+			if err := app.enableNICSecurityBeforeBoot(name); err != nil {
+				preStartFailed = true
+				return err
+			}
+			return nil
+		}
 		if err := mgr.LaunchWithPreStartPolicy(image, ephemeral, pool, preStart, policy); err != nil {
+			if preStartFailed {
+				if delErr := mgr.Delete(true); delErr != nil {
+					return fmt.Errorf("failed to launch container: %w (and the created instance could not be deleted: %v)", err, delErr)
+				}
+			}
 			return fmt.Errorf("failed to launch container: %w", err)
 		}
 
@@ -94,7 +116,15 @@ func addressStartRetry(ctx context.Context) func(string, func(string) error) err
 var containerStartCmd = &cobra.Command{
 	Use:   "start <name>",
 	Short: "Start a stopped container",
-	Args:  usageArgs(cobra.ExactArgs(1)),
+	Long: `Start a stopped container.
+
+A frozen (paused) coi container resumes only under its network policy, the
+way 'coi unfreeze' does: an intact policy is kept as it is, a torn-down one
+is rebuilt around the resume, and a container whose policy cannot be
+verified or enforced stays frozen and coi exits with an error. A coi
+container whose status Incus cannot report is not started either: it may be
+frozen, and nothing about it can be verified.`,
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -118,33 +148,50 @@ var containerStartCmd = &cobra.Command{
 			disableShift = app.cfg.Incus.DisableShift
 		}
 		status, listed, statusErr := container.ListedStatus(name)
+		if statusErr != nil && isCoiContainerName(name) {
+			// A coi container whose status cannot be read may be frozen, and
+			// `incus start` would resume it before any policy gate could run:
+			// refuse before touching anything, in every mode.
+			return fmt.Errorf("failed to read the status of container %s: %w", name, statusErr)
+		}
 		running := statusErr != nil || listed && container.StatusIsRunning(status)
 		session.ResolveStartUIDMapping(name, running, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
 		})
 
 		stopped := listed && container.StatusIsStopped(status)
-		if err := app.reconcileNICSecurityBeforeStart(name, listed, stopped, statusErr); err != nil {
+		if err := app.reconcileNICBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
 
-		// Recover from the #678 idmapped-mount start failure here too, rather
-		// than handing back a raw Incus error the user can't act on (#685). The
-		// isolation fallback is deliberately not used: this command runs against
-		// an arbitrary container, and it must not unset security.idmap.isolated
-		// on someone's container as a side effect of a failed start.
-		if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
-			return fmt.Errorf("failed to start container: %w", err)
-		}
+		if listed && container.StatusIsFrozen(status) {
+			// incus start unfreezes a frozen container, so the policy gate
+			// must run before it: a container whose policy cannot be verified
+			// or rebuilt stays frozen, the same rule as `coi unfreeze`.
+			if err := app.resumeFrozenContainer(cmd, name); err != nil {
+				return fmt.Errorf("failed to start container: %w", err)
+			}
+		} else {
+			// Recover from the #678 idmapped-mount start failure here too,
+			// rather than handing back a raw Incus error the user can't act
+			// on (#685). The isolation fallback is deliberately not used: this
+			// command runs against an arbitrary container, and it must not
+			// unset security.idmap.isolated on someone's container as a side
+			// effect of a failed start.
+			if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
+				return fmt.Errorf("failed to start container: %w", err)
+			}
 
-		// A stop removes the container's firewall rules (they are keyed by an IP
-		// and a veth that the next start replaces), so a bare start must put them
-		// back, as `coi shell` and `coi run` do. Fail closed: a coi container that
-		// cannot be isolated is stopped rather than left running unfiltered.
-		// Only a container this command started from a stopped state may be
-		// restarted by the address wait; one that was already running must not be.
-		if err := app.isolateStartedContainer(cmd, name, stopped); err != nil {
-			return stopUnisolated(name, err)
+			// A stop removes the container's firewall rules (they are keyed by
+			// an IP and a veth that the next start replaces), so a bare start
+			// must put them back, as `coi shell` and `coi run` do. Fail
+			// closed: a coi container that cannot be isolated is stopped
+			// rather than left running unfiltered. Only a container this
+			// command started from a stopped state may be restarted by the
+			// address wait; one that was already running must not be.
+			if err := app.isolateStartedContainer(cmd, name, stopped); err != nil {
+				return stopUnisolated(name, err)
+			}
 		}
 		if isCoiContainerName(name) {
 			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
@@ -171,32 +218,34 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestar
 	if a.cfg == nil || !isCoiContainerName(name) {
 		return nil
 	}
-	ctx := cmd.Context()
 	// no-op if the caller already applied it
 	if err := a.applyDefaultProfileForOps(cmd); err != nil {
 		return err
 	}
-	unapprovedDomains := a.gateNetworkDomains()
-	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
-	netCfg := a.cfg.Network
-	isolate := func() error {
-		if m := netCfg.Mode; m != "" && !m.IsOpen() {
-			if err := network.ApplyBootIsolation(name, m); err != nil {
-				return fmt.Errorf("boot network block failed in %s mode: %w", m, err)
-			}
-		}
-		return nil
-	}
-	if err := isolate(); err != nil {
+	if err := preStartIsolation(a, cmd, name, a.cfg, false); err != nil {
 		return err
 	}
-	if m := netCfg.Mode; m != "" && !m.IsOpen() {
-		if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-		} else if changed {
-			fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-		}
+	if err := waitForStartedAddress(cmd, name, a.cfg, mayRestart); err != nil {
+		return err
 	}
+	if err := setupStartedNetwork(cmd, name, a.cfg); err != nil {
+		return err
+	}
+	// Record the applied policy as the container's saved policy: `coi unfreeze`
+	// rebuilds from it. Failing to write it must not stop a container whose
+	// policy is applied (a full disk is a normal cause) — warn instead.
+	if err := writeSavedPolicy(a.cfg, name); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not save the container's network policy for coi unfreeze: %v\n", err)
+	}
+	return nil
+}
+
+// waitForStartedAddress waits until the guest is ready, then until it has an
+// address. mayRestart allows one restart, which installs the boot block again
+// before the container runs.
+func waitForStartedAddress(cmd *cobra.Command, name string, cfg *config.Config, mayRestart bool) error {
+	ctx := cmd.Context()
+	netCfg := cfg.Network
 	if err := session.WaitForReady(ctx, container.NewManager(name), 30, func(string) {}); err != nil {
 		return err
 	}
@@ -209,9 +258,14 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestar
 	// Ctrl+C for as long as the network setup runs, with nobody watching.
 	actx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	waitErr := ensureContainerAddress(actx, name, session.AddressWaitOptions{
-		Network:      &netCfg,
-		MayRestart:   mayRestart,
-		Isolate:      isolate,
+		Network:    &netCfg,
+		MayRestart: mayRestart,
+		Isolate: func() error {
+			if netCfg.Mode == "" || netCfg.Mode.IsOpen() {
+				return nil
+			}
+			return installBootBlock(name, netCfg.Mode)
+		},
 		ReadyTimeout: 30,
 		Logger:       func(m string) { fmt.Fprintln(os.Stderr, m) },
 	})
@@ -222,9 +276,73 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestar
 		waitErr = actx.Err()
 	}
 	stop()
-	if waitErr != nil {
-		return waitErr
+	return waitErr
+}
+
+// networkPolicyNeeded reports whether cfg's mode must not run without its
+// host rules enforced: every mode except open and learn without the metadata
+// block, which (when nft is usable) are still rebuilt after a teardown —
+// their accept and learn rules are what a DROP-forward host needs — but
+// which cannot be enforced without nft and do not need it to run.
+func networkPolicyNeeded(cfg *config.NetworkConfig) bool {
+	return !cfg.Mode.IsOpen() || config.BoolVal(cfg.BlockMetadataEndpoint)
+}
+
+// applyBootIsolation is the boot-block step of preStartIsolation. A package
+// var so tests can observe and stub it (the real one resolves the container's
+// host-side veth, which a unit-test host does not have).
+var applyBootIsolation = network.ApplyBootIsolation
+
+// installBootBlock puts the boot block on a container about to run or
+// restart, naming the mode in the error.
+func installBootBlock(name string, mode config.NetworkMode) error {
+	if err := applyBootIsolation(name, mode); err != nil {
+		return fmt.Errorf("boot network block failed in %s mode: %w", mode, err)
 	}
+	return nil
+}
+
+// preStartIsolation installs what must be in place before a coi container
+// runs: the domain approvals, and the boot block — in the enforcing modes
+// always, and in open or learn mode only on a resume (resume=true, where a
+// torn-down policy must not even let the metadata endpoint through before
+// setup), plus the bridge trusted-zone rules in the enforcing modes. Every
+// step is host-side (keyed by the veth, which a frozen container still has),
+// so it also runs while the container is frozen, before a resume. Idempotent.
+// Package vars so tests can observe and stub the steps.
+var preStartIsolation = func(a *App, cmd *cobra.Command, name string, cfg *config.Config, resume bool) error {
+	netCfg := cfg.Network
+	unapprovedDomains := a.gateNetworkDomains(cfg)
+	policyaudit.WriteOrWarn(stderrLogFn, name, session.DomainsDecisions(unapprovedDomains)...)
+	block := netCfg.Mode != "" && (!netCfg.Mode.IsOpen() || (resume && config.BoolVal(netCfg.BlockMetadataEndpoint)))
+	if block {
+		if err := installBootBlock(name, netCfg.Mode); err != nil {
+			return err
+		}
+		if !netCfg.Mode.IsOpen() {
+			network.EnsureContainerBridgeInTrustedZone(name, stderrLogFn)
+		}
+	}
+	return nil
+}
+
+// applyStartedIsolation installs the container's full network policy on a
+// resumed coi container: a wait until the guest is ready (setup execs into
+// it), then setupStartedNetwork. It has no address wait: that can restart the
+// container, which would lose the processes the freeze kept.
+var applyStartedIsolation = func(cmd *cobra.Command, name string, cfg *config.Config) error {
+	if err := session.WaitForReady(cmd.Context(), container.NewManager(name), 30, func(string) {}); err != nil {
+		return err
+	}
+	return setupStartedNetwork(cmd, name, cfg)
+}
+
+// setupStartedNetwork runs SetupForContainer on a ready container. It also
+// lifts the boot block installed by preStartIsolation and, in open mode,
+// re-adds the accept rule a stop removed.
+func setupStartedNetwork(cmd *cobra.Command, name string, cfg *config.Config) error {
+	ctx := cmd.Context()
+	netCfg := cfg.Network
 	nm := network.NewManager(&netCfg, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, name); err != nil {
 		return fmt.Errorf("failed to setup network isolation: %w", err)
@@ -242,38 +360,83 @@ func (a *App) isolateStartedContainer(cmd *cobra.Command, name string, mayRestar
 // enableNICSecurityBeforeBoot sets the eth0 anti-spoofing keys on a coi
 // container `coi container launch` created, before its first boot, as `coi
 // shell` does: restricted/allowlist fail closed without them, open mode warns.
+// The egress cap is applied to any instance name, not only coi ones.
 func (a *App) enableNICSecurityBeforeBoot(name string) error {
-	if a.cfg == nil || !isCoiContainerName(name) {
+	if a.cfg == nil {
 		return nil
 	}
-	return session.EnableNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
-		fmt.Fprintln(os.Stderr, msg)
-	})
+	// The anti-spoofing keys are coi-container only; the egress cap below is
+	// not: it applies to every instance name.
+	rate := session.EgressRate(&a.cfg.Limits)
+	if !isCoiContainerName(name) && rate.Rate == "" {
+		return nil
+	}
+	if isCoiContainerName(name) {
+		if err := session.EnableNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+			fmt.Fprintln(os.Stderr, msg)
+		}); err != nil {
+			return err
+		}
+	}
+	// The configured egress cap, fatal in every network mode.
+	return session.CapNewInstanceEgress(name, rate)
 }
 
-// reconcileNICSecurityBeforeStart sets the eth0 anti-spoofing keys a stopped
-// coi container lacks before `coi container start` boots it in
-// restricted/allowlist mode, and fails closed when they cannot be set. Only a
-// stopped container is changed: setting port_isolation re-plugs a live one's
-// eth0. A listed container in any other state (frozen: Incus turns the start
-// into an unfreeze) is refused when it lacks the keys. listed, stopped and
+// reconcileNICBeforeStart prepares eth0 of a container before `coi
+// container start` boots it. A stopped one gets the configured egress cap (any
+// network mode) and, in restricted/allowlist mode, the anti-spoofing keys it
+// lacks; failing to set either refuses the start. Only a stopped container is
+// changed: setting a NIC key re-plugs a live one's eth0. A listed container in
+// any other state (frozen: Incus turns the start into an unfreeze) is refused
+// when it lacks the keys or carries a different cap. listed, stopped and
 // statusErr are the caller's read of the container's state.
-func (a *App) reconcileNICSecurityBeforeStart(name string, listed, stopped bool, statusErr error) error {
-	if a.cfg == nil || !isCoiContainerName(name) || !session.NICSecurityRequired(a.cfg.Network.Mode) {
+func (a *App) reconcileNICBeforeStart(name string, listed, stopped bool, statusErr error) error {
+	if a.cfg == nil {
 		return nil
 	}
+	rate := session.EgressRate(&a.cfg.Limits)
+	// The anti-spoofing keys are coi-container only; the egress cap is not: a
+	// configured cap applies to every instance name, and with none configured
+	// the cap coi set on one is lifted whatever its name. A cap coi did not set
+	// is left alone.
+	coiName := isCoiContainerName(name)
+	secRequired := coiName && session.NICSecurityRequired(a.cfg.Network.Mode)
+	if err := session.ValidateEgressRate(rate.Rate); err != nil {
+		return err
+	}
 	if statusErr != nil {
-		return statusErr
+		// Without a readable state the cap cannot be reconciled: refuse when
+		// one is configured (or the keys are required), as before otherwise.
+		if secRequired || rate.Rate != "" {
+			return statusErr
+		}
+		return nil
 	}
 	if !listed {
+		// `incus list ^<name>$` never matches a remote-qualified name and a
+		// missing instance is not listed: with a cap configured neither may
+		// be started, as the cap could not be applied or verified.
+		if rate.Rate != "" {
+			return fmt.Errorf("limits.network.egress is configured (%s) but %s is not a local instance `incus list` finds (remote-qualified or missing), so the cap cannot be applied; refusing to start it uncapped", rate.Rate, name)
+		}
 		return nil
 	}
 	if !stopped {
-		return session.RefuseMissingNICSecurity(name, a.cfg.Network.Mode, session.ContainerStartNICSecurityRemedy(name))
+		if secRequired {
+			if err := session.RefuseMissingNICSecurity(name, a.cfg.Network.Mode, session.ContainerStartNICSecurityRemedy(name)); err != nil {
+				return err
+			}
+		}
+		return session.RefuseNICEgressLimitMismatch(name, rate, session.ContainerStartEgressRemedy(name))
 	}
-	return session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
-		fmt.Fprintln(os.Stderr, msg)
-	})
+	if secRequired {
+		if err := session.ReconcileNICSecurity(name, a.cfg.Network.Mode, func(msg string) {
+			fmt.Fprintln(os.Stderr, msg)
+		}); err != nil {
+			return err
+		}
+	}
+	return session.ApplyNICEgressLimit(name, rate)
 }
 
 // isCoiContainerName reports whether name follows coi's container naming.
@@ -689,7 +852,7 @@ var containerInfoCmd = &cobra.Command{
 		var err error
 
 		if format == "json" {
-			output, err = container.IncusOutput("info", name, "--format=json")
+			output, err = container.ContainerFullJSON(name)
 		} else {
 			output, err = container.IncusOutput("info", name)
 		}

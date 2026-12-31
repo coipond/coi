@@ -205,6 +205,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err != nil {
 				return nil, err
 			}
+			// The last profile is applied: canary_paths is final.
+			if err := a.cfg.ValidateCanaryPaths(s.absWorkspace); err != nil {
+				return nil, err
+			}
 			s.resumeID = resumeID
 			resumeFlagSet := cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue")
 
@@ -278,7 +282,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			// Build config-derived options. The last config merge is done: add the
 			// approved allowed_domains of project sources before the network
 			// config is read.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			networkConfig := a.cfg.Network
 			limitsConfig := &a.cfg.Limits
 			var protectedPaths []string
@@ -336,6 +340,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				}
 			}
 
+			cfgEnvValues, cfgEnvNames := a.configEnv()
 			s.setupOpts = session.SetupOptions{
 				OnContainerUp:         releaseLaunchLock,
 				WorkspacePath:         s.absWorkspace,
@@ -346,12 +351,15 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				DeleteProtection:      a.cfg.Container.IsDeleteProtectionEnabled(),
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
 				Skills:                a.cfg.Tool.Skills,
+				SessionID:             s.sessionID,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
 				UntrustedRefusals:     a.cfg.UntrustedRefusals(),
 				UnapprovedDomains:     unapprovedDomains,
 				CredentialConfig:      credConfig,
+				ConfigEnv:             cfgEnvValues,
+				ConfigEnvNames:        cfgEnvNames,
 				SessionsDir:           sessionsDir,
 				CLIConfigPath:         cliConfigPath,
 				Tool:                  ti,
@@ -395,6 +403,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 					JSONFilePath:     a.cfg.Tool.ContextJSONFile,
 					ForwardedEnvVars: resolvedForwardedEnvVars,
 				},
+				Canaries: canaryOptions(a.cfg),
 			}
 			warnDockerHardeningConflict(a.cfg)
 			// Teardown releases the lock if setup never reached container-up.
@@ -523,6 +532,11 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 				}
 				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
 			}
+			// No supervisor means no state write: record the policy this
+			// session applies so `coi unfreeze` can rebuild it later.
+			if err := writeSavedPolicy(a.cfg, s.result.ContainerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the session's network policy for coi unfreeze: %v\n", err)
+			}
 			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
@@ -538,7 +552,9 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 	switch {
 	case resumeSlot > 0 && slotNum == 0:
 		fmt.Fprintf(os.Stderr, "Reusing original slot %d from session\n", resumeSlot)
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), resumeSlot))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), resumeSlot)); err != nil {
+			return 0, err
+		}
 		return resumeSlot, nil
 	case slotNum == 0:
 		return a.autoAllocateSlot(workspace, "Reusing stopped persistent container on slot %d\n")
@@ -548,7 +564,9 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("failed to check slot availability: %w", err)
 	}
 	if available {
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), slotNum))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), slotNum)); err != nil {
+			return 0, err
+		}
 		return slotNum, nil
 	}
 	next, err := session.AllocateSlotFrom(workspace, a.sessionName(), slotNum+1, session.MaxSlots)
@@ -556,7 +574,7 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("slot %d is occupied and failed to find next available slot: %w", slotNum, err)
 	}
 	fmt.Fprintf(os.Stderr, "Slot %d is occupied, using slot %d instead\n", slotNum, next)
-	warnNamedSessionFork(workspace, a.sessionName(), next)
+	warnNamedSessionFork(workspace, a.sessionName(), next, a.cfg.Container)
 	return next, nil
 }
 
@@ -585,7 +603,7 @@ func (a *App) autoAllocateSlot(workspace, reuseFormat string) (int, error) {
 		return slotNum, nil
 	}
 	fmt.Fprintf(os.Stderr, "Auto-allocated slot %d\n", slotNum)
-	warnNamedSessionFork(workspace, a.sessionName(), slotNum)
+	warnNamedSessionFork(workspace, a.sessionName(), slotNum, a.cfg.Container)
 	return slotNum, nil
 }
 
@@ -603,13 +621,22 @@ func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err erro
 // inheritPersistedContainer makes the launch persistent when config does not
 // set [container] persistent and containerName is marked persistent (by
 // `coi persist` or a persistent launch), so the launch restarts the container
-// instead of deleting it as a leftover.
-func (a *App) inheritPersistedContainer(containerName string) {
-	if a.persistent || a.cfg.Container.Persistent != nil || !container.IsPersistent(context.Background(), containerName) {
-		return
+// instead of deleting it as a leftover. A mark that cannot be read stops the
+// launch: treating it as unmarked would delete a kept container.
+func (a *App) inheritPersistedContainer(containerName string) error {
+	if a.persistent || a.cfg.Container.Persistent != nil {
+		return nil
+	}
+	persistent, err := container.IsPersistent(context.Background(), containerName)
+	if err != nil {
+		return err
+	}
+	if !persistent {
+		return nil
 	}
 	a.persistent = true
 	fmt.Fprintf(os.Stderr, "Inherited persistent mode from container %s\n", containerName)
+	return nil
 }
 
 // resumePersistence decides a resumed session's persistence: an explicitly

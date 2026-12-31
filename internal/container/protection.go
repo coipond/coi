@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 )
@@ -33,6 +34,12 @@ func SetPersistent(ctx context.Context, containerName string, on bool) error {
 	return err
 }
 
+// setPersistentMark writes the persistence key as given; "" unsets it. The
+// error carries Incus's message and matches its sentinel.
+func setPersistentMark(ctx context.Context, containerName, value string) error {
+	return IncusExecQuietContext(ctx, "config", "set", containerName, persistentConfigKey+"="+value)
+}
+
 // MarkPersistent marks the container kept with one unconditional write and
 // no read first: for callers whose listing already showed the key absent,
 // a read would be one more Incus process per container and could never
@@ -45,10 +52,19 @@ func MarkPersistent(ctx context.Context, containerName string) error {
 // so session ends and later launches read it instead of trusting the
 // persistence decided at launch. The read always goes to Incus, never the
 // launch cache: `coi persist` runs in another process, and a stale "false"
-// would delete a kept container. false when Incus cannot answer.
-func IsPersistent(ctx context.Context, containerName string) bool {
+// would delete a kept container. A container that does not exist is not
+// marked; any other failed read returns an error naming the container, so
+// no caller can mistake an unreadable mark for an unmarked one and delete a
+// kept container.
+func IsPersistent(ctx context.Context, containerName string) (bool, error) {
 	v, err := ConfigGetUncached(ctx, containerName, persistentConfigKey)
-	return err == nil && v == "true"
+	if err != nil {
+		if errors.Is(err, ErrContainerNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("cannot read the persistent mark of container %s: %w", containerName, err)
+	}
+	return v == "true", nil
 }
 
 // SetDeleteProtection turns delete protection on or off for a container:

@@ -16,6 +16,7 @@ from support.helpers import (
     calculate_container_name,
     exit_tool_to_bash,
     poweroff_session,
+    seed_claude_credentials_home,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -40,13 +41,7 @@ def test_context_json_custom_file_injected_verbatim(
     env = write_trusted_coi_config(f'[tool]\ncontext_json_file = "{custom_json_path}"\n')
     env["COI_USE_DUMMY"] = "1"
 
-    # Credentials for setup.
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-    (claude_dir / ".credentials.json").write_text('{"token": "test"}')
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     child = spawn_coi(coi_binary, ["shell"], cwd=workspace_dir, env=env, timeout=120)
     wait_for_container_ready(child, timeout=60)

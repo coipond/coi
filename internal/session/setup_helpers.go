@@ -490,8 +490,8 @@ func reportMiseTrust(out string, logger func(string)) {
 // complete when the run created the container (newContainer), as the shell's
 // setup does. On a reused container with passwordlessSudo on, it also puts
 // back sudo an earlier session with [security] passwordless_sudo = false took
-// away.
-func ConfigureTimezoneAndMiseTrust(mgr container.ContainerManager, tz, containerWorkspacePath string, copiedCredentials []CredentialEntry, newContainer, passwordlessSudo bool, logger func(string)) {
+// away. canaries (nil = none) are planted in the same exec.
+func ConfigureTimezoneAndMiseTrust(ctx context.Context, mgr container.ContainerManager, tz, containerWorkspacePath string, copiedCredentials []CredentialEntry, newContainer, passwordlessSudo bool, canaries *CanaryPlan, logger func(string)) {
 	ops := []guestOp{timezoneOp(tz), miseTrustOp(containerWorkspacePath)}
 	if newContainer {
 		ops = append(ops, markManifestCompleteOp())
@@ -501,7 +501,11 @@ func ConfigureTimezoneAndMiseTrust(mgr container.ContainerManager, tz, container
 	if op, ok := recordCopiesOp(copyRecords(copyKindCredential, copiedCredentials)); ok {
 		ops = append(ops, op)
 	}
+	ops = append(ops, canaries.ops()...)
 	out, err := runGuestOpsOutput(mgr, ops, container.ExecCommandOptions{})
+	if canaryErr := canaries.finish(ctx, out, logger); canaryErr != nil {
+		logger(fmt.Sprintf("Warning: %v", canaryErr))
+	}
 	if err != nil {
 		logger(fmt.Sprintf("Warning: Failed to configure timezone and mise workspace trust: %v", err))
 		return

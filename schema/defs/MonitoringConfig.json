@@ -18,7 +18,7 @@
     "poll_interval_sec": {
       "type": "integer",
       "minimum": 0,
-      "description": "How often to collect container stats (seconds)"
+      "description": "How often to collect container stats (seconds). A project config or project profile cannot change it: a value different from the one in force is ignored with a warning"
     },
     "file_read_threshold_mb": {
       "type": "number",
@@ -54,6 +54,18 @@
       "type": "integer",
       "minimum": 1,
       "description": "Window in seconds for rejected_burst_threshold. Default: 60"
+    },
+    "canary_files": {
+      "type": "boolean",
+      "description": "Plant decoy credential files (canaries) in the code user's home at session start, with new random content in every new container. Planted only with enabled = true; an existing file is never overwritten, and nothing is written on or below a mount. In a container that has the Incus guest API on (security.guestapi is not false), nothing is planted and a warning is printed. From a project config or project profile, true applies and false over true is ignored with a warning. Default: false; on in the built-in 'hardened' profile."
+    },
+    "canary_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Decoy files to plant, relative to the code user's home; no absolute path, no '..', nothing in the workspace. Unset: [\"password.txt\", \".aws/credentials.bak\", \".ssh/id_rsa_prod\"]. A list replaces the built-in set; [] plants none. Trusted scope only: ignored (with a warning) from a project config or project profile."
     },
     "nft": {
       "$ref": "#/$defs/NFTMonitoringConfig"

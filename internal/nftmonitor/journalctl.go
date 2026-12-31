@@ -32,6 +32,26 @@ func debugf(format string, args ...interface{}) {
 	fmt.Fprintf(os.Stderr, "[NFT-DEBUG] "+format+"\n", args...) // terminal-sink-ok: fallback only when no session logger is set (non-session/CLI use)
 }
 
+// journalHandle is the sd-journal API this package uses: *sdjournal.Journal
+// in production, a fake in tests.
+type journalHandle interface {
+	AddMatch(match string) error
+	SeekTail() error
+	SeekHead() error
+	Previous() (uint64, error)
+	Next() (uint64, error)
+	Wait(timeout time.Duration) int
+	GetData(field string) (string, error)
+	Close() error
+}
+
+var _ journalHandle = (*sdjournal.Journal)(nil)
+
+// journalOpen opens the running system journal; a test seam.
+var journalOpen = func() (journalHandle, error) {
+	return sdjournal.NewJournal()
+}
+
 // JournalReader wraps systemd journal for reading kernel logs.
 //
 // While StreamLogs runs it owns the sd-journal handle: Close only flags the
@@ -43,7 +63,7 @@ func debugf(format string, args ...interface{}) {
 // wait then failed with "waitid: bad file descriptor", so the session's
 // monitoring rules were never removed.
 type JournalReader struct {
-	journal   *sdjournal.Journal
+	journal   journalHandle
 	mu        sync.Mutex
 	closed    bool
 	streaming bool
@@ -78,7 +98,7 @@ func NewJournalReader() (*JournalReader, error) {
 // newJournalReaderInternal does the actual journal opening
 func newJournalReaderInternal() (*JournalReader, error) {
 	debugf("Opening systemd journal...")
-	journal, err := sdjournal.NewJournal()
+	journal, err := journalOpen()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open systemd journal: %w", err)
 	}
@@ -104,7 +124,23 @@ func newJournalReaderInternal() (*JournalReader, error) {
 
 	// SeekTail positions past the last entry. We need to step back
 	// to a valid position, then Next() will read truly new entries.
-	n, _ := journal.Previous()
+	n, err := journal.Previous()
+	if err != nil {
+		journal.Close()
+		return nil, fmt.Errorf("failed to step back from the end of the journal: %w", err)
+	}
+	if n == 0 {
+		// Nothing matches the filter yet (e.g. the journal holds no kernel
+		// entry at session start). A cursor left past the last entry never
+		// advances to entries appended later, so rewind to the head: with
+		// nothing matching now, Next() can only return entries that arrive
+		// from here on.
+		debugf("No journal entry matches yet, seeking to the journal head so the first new entry is not missed")
+		if err := journal.SeekHead(); err != nil {
+			journal.Close()
+			return nil, fmt.Errorf("failed to seek to start of journal: %w", err)
+		}
+	}
 	debugf("After SeekTail+Previous: Previous() returned %d", n)
 
 	debugf("JournalReader initialized, waiting for new kernel log entries")

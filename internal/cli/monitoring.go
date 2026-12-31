@@ -84,6 +84,15 @@ func (a *App) startSessionMonitoring(ctx context.Context, containerName, workspa
 	}
 }
 
+// canaryOptions returns the canary files a session plants: none without the
+// security monitor, which is what watches a session.
+func canaryOptions(cfg *config.Config) session.CanaryOptions {
+	return session.CanaryOptions{
+		Enabled: config.BoolVal(cfg.Monitoring.Enabled) && cfg.Monitoring.IsCanaryFilesEnabled(),
+		Paths:   cfg.Monitoring.EffectiveCanaryPaths(),
+	}
+}
+
 // monitorAllowlist resolves cfg's allowed_domains for the monitors in
 // allowlist mode: the CIDRs, the compiled policy and the per-name answers
 // (resolveDomainsToHostCIDRs). Outside allowlist mode it returns nils.

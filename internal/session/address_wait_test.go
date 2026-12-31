@@ -217,6 +217,9 @@ func TestEnsureContainerAddress_RenewalFixes(t *testing.T) {
 			t.Errorf("no %q in log:\n%s", want, log)
 		}
 	}
+	if !strings.Contains(strings.Join(lines, "\n"), "Added iptables FORWARD rules for incusbr0") {
+		t.Errorf("the wait must report the rules it added before the lease: %v", lines)
+	}
 	if !strings.Contains(strings.Join(lines, "\n"), "asking eth0 for a new DHCP lease") {
 		t.Errorf("no renewal log line: %v", lines)
 	}
@@ -595,14 +598,6 @@ func TestReconcileExisting_SetsContainerStarted(t *testing.T) {
 				t.Errorf("containerStarted = %v, want %v", st.containerStarted, tc.want)
 			}
 		})
-	}
-}
-
-// Guest output is not trusted: control characters (except newline) never
-// reach the log.
-func TestSanitizeGuestOutput(t *testing.T) {
-	if got := sanitizeGuestOutput("a\x00b\x1bc\nd"); got != "abc\nd" {
-		t.Errorf("got %q", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -126,6 +127,31 @@ func TestIncusNotAvailableError_NotInstalled(t *testing.T) {
 	}
 }
 
+// The group hints must name newgrp first: it also works in a hand-made Lima
+// or Colima VM, where a new login session does not activate the group (the
+// SSH connection is reused). The not-a-member intro must not send the user
+// to a re-login before that hint.
+func TestIncusNotAvailableError_GroupHintsNameNewgrpFirst(t *testing.T) {
+	if !strings.Contains(incusGroupNotActiveMsg, "Run newgrp incus-admin, or log out and back in") {
+		t.Errorf("inactive-group hint must name newgrp first: %q", incusGroupNotActiveMsg)
+	}
+	if !strings.Contains(incusGroupNotMemberMsg, "Then run newgrp incus-admin, or log out and back in") {
+		t.Errorf("not-a-member hint must name newgrp first: %q", incusGroupNotMemberMsg)
+	}
+	if strings.Contains(incusGroupNotMemberMsg, "re-login") {
+		t.Errorf("not-a-member intro must not name a re-login before the hint: %q", incusGroupNotMemberMsg)
+	}
+}
+
+// The daemon hint must give the enable-and-start command: a unit that was
+// only started is down again after the next reboot. The installer says the
+// same.
+func TestIncusNotAvailableError_DaemonHintEnablesUnit(t *testing.T) {
+	if !strings.Contains(incusDaemonNotRunningMsg, "sudo systemctl enable --now incus") {
+		t.Errorf("daemon hint must enable and start the unit: %q", incusDaemonNotRunningMsg)
+	}
+}
+
 func TestIsDeleteProtectedErr(t *testing.T) {
 	// The CLI wraps the API refusal: "Failed deleting instance <n> in project
 	// "<p>": Instance has delete protection enabled".
@@ -133,7 +159,7 @@ func TestIsDeleteProtectedErr(t *testing.T) {
 	if !IsDeleteProtectedErr(incusErr) {
 		t.Error("the Incus delete-protection refusal must classify as ErrDeleteProtected")
 	}
-	// Incus 6.1 through 7.0.1 use the shorter wording for the same refusal.
+	// Incus 6.0 through 7.0.1 use the shorter wording for the same refusal.
 	oldIncus := errors.New(`Failed deleting instance c1 in project "default": Instance is protected`)
 	if !IsDeleteProtectedErr(oldIncus) {
 		t.Error("the pre-7.0.2 delete-protection refusal must classify as ErrDeleteProtected")

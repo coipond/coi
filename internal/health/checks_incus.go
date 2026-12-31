@@ -85,14 +85,14 @@ func evaluateIncusVersion(versionOutput string) HealthCheck {
 
 	if !container.MeetsRecommendedVersion(v) {
 		// Advisory only — NOT a warning. The version meets Coi's hard minimum
-		// (6.1) and works, so this must not flip the overall status to degraded
+		// (6.0) and works, so this must not flip the overall status to degraded
 		// or the exit code to 1: scripts that gate on `coi health` exit 0 run on
 		// supported hosts and would break. The recommendation rides along in the
 		// message/details for anyone reading the report.
 		return HealthCheck{
 			Name:   "incus",
 			Status: StatusOK,
-			Message: fmt.Sprintf("Running (version %s) — works, but %d.%d+ is recommended; older Incus lacks security fixes (https://github.com/zabbly/incus)",
+			Message: fmt.Sprintf("Running (version %s) — works, but %d.%d+ is recommended (security fixes); current Zabbly lts-7.0 packages carry backported security fixes (https://github.com/zabbly/incus)",
 				versionStr, container.RecommendedIncusVersionMajor, container.RecommendedIncusVersionMinor),
 			Details: map[string]interface{}{
 				"version":     versionStr,

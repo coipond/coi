@@ -20,7 +20,7 @@ func TestGetConfiguredTool_AppliesBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", tl); !strings.HasPrefix(cmd, "/workspace/fake-agent.sh --verbose") {
+	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", "/workspace", tl); !strings.HasPrefix(cmd, "/workspace/fake-agent.sh --verbose") {
 		t.Errorf("coi shell command = %q, want it to start with the configured binary", cmd)
 	}
 	argv, _, err := buildToolLaunchArgv(tl, tool.LaunchSpec{SessionID: "sid"})
@@ -52,7 +52,7 @@ func TestBuildCLICommand_DummyOverridesBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", tl); !strings.HasPrefix(cmd, "dummy ") {
+	if cmd := buildCLICommand("sid", false, false, t.TempDir(), "", "/workspace", tl); !strings.HasPrefix(cmd, "dummy ") {
 		t.Errorf("command = %q, want the dummy stub", cmd)
 	}
 }

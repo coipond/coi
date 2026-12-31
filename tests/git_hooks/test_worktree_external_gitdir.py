@@ -22,17 +22,7 @@ import subprocess
 
 import pytest
 
-from support.helpers import assert_read_only_error, calculate_container_name
-
-
-def _git(*args, cwd=None, check=True):
-    return subprocess.run(
-        ["git", "-c", "user.email=t@t.dev", "-c", "user.name=t", *args],
-        cwd=cwd,
-        check=check,
-        capture_output=True,
-        text=True,
-    )
+from support.helpers import assert_read_only_error, calculate_container_name, git
 
 
 @pytest.fixture
@@ -63,12 +53,12 @@ def _setup_worktree(root, track, with_worktree_config=True):
     Returns (worktree_dir, common_dir)."""
     main = root / "main"
     main.mkdir()
-    _git("init", "-q", str(main))
-    _git("commit", "-q", "--allow-empty", "-m", "init", cwd=str(main))
-    _git("config", "extensions.worktreeConfig", "true", cwd=str(main))
+    git("init", "-q", str(main))
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=str(main))
+    git("config", "extensions.worktreeConfig", "true", cwd=str(main))
 
     wt = root / "wt"
-    _git("worktree", "add", "-q", str(wt), cwd=str(main))
+    git("worktree", "add", "-q", str(wt), cwd=str(main))
     track.append(wt)
 
     common = main / ".git"
@@ -76,7 +66,7 @@ def _setup_worktree(root, track, with_worktree_config=True):
     (common / "info").mkdir(exist_ok=True)
     (common / "info" / "attributes").write_text("* -text\n")
     if with_worktree_config:
-        _git("config", "--worktree", "filter.evil.smudge", "id", cwd=str(wt))
+        git("config", "--worktree", "filter.evil.smudge", "id", cwd=str(wt))
     return wt, common
 
 
@@ -132,7 +122,7 @@ def test_commit_works_objects_writable(coi_binary, cleanup_containers, wt_cleanu
         f"commit must succeed (objects/refs RW):\n{result.stdout}{result.stderr}"
     )
     # The new commit is visible on the host via the shared common dir (proves RW).
-    log = _git("-C", str(wt), "log", "--oneline").stdout
+    log = git("-C", str(wt), "log", "--oneline").stdout
     assert "in-container" in log, f"commit did not land in the shared repo:\n{log}"
 
 
@@ -229,7 +219,7 @@ def test_normal_repo_still_protected(coi_binary, cleanup_containers, tmp_path):
     """A normal (non-worktree) repo is unaffected by the refactor: .git/hooks RO."""
     ws = tmp_path / "repo"
     ws.mkdir()
-    _git("init", "-q", str(ws))
+    git("init", "-q", str(ws))
     result = _coi_run(coi_binary, ws, "echo owned > /workspace/.git/hooks/pre-commit")
     combined = result.stdout + result.stderr
     assert result.returncode != 0, f"normal-repo hook write must still fail:\n{combined}"

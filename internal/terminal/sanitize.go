@@ -1,7 +1,24 @@
-// Package terminal adapts host terminal settings for use inside containers.
+// Package terminal keeps host and container text and settings apart: TERM
+// values adapted for containers, and untrusted guest text stripped before it
+// reaches the host terminal or log.
 package terminal
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
+
+// StripControl removes control characters from s, keeping newlines so a
+// log stays line-based. Guest output is not trusted: a reused container
+// controls the binaries whose output coi logs or prints.
+func StripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
 
 // standardXterm is the set of xterm-* TERM values that a minimal container
 // (ncurses-base, no ncurses-term) reliably ships terminfo for, so they pass

@@ -17,6 +17,7 @@ from support.helpers import (
     calculate_container_name,
     exit_tool_to_bash,
     poweroff_session,
+    seed_claude_credentials_home,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -39,17 +40,7 @@ def test_auto_context_claude_creates_claude_md(
     env = {"COI_USE_DUMMY": "1"}
     container_name = calculate_container_name(workspace_dir, 1)
 
-    # Use a fake home without CLAUDE.md (but with .claude dir for credentials)
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-
-    # Create minimal credentials so Claude config setup runs
-    credentials_file = claude_dir / ".credentials.json"
-    credentials_file.write_text('{"token": "test"}')
-
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     # Start session
     child = spawn_coi(
@@ -119,24 +110,13 @@ def test_auto_context_claude_preserves_host_claude_md(
     env = {"COI_USE_DUMMY": "1"}
     container_name = calculate_container_name(workspace_dir, 1)
 
-    # Create fake home with CLAUDE.md
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-
-    # Create host CLAUDE.md with user instructions
+    home = seed_claude_credentials_home(tmp_path)
     host_instructions = (
         "# My Custom Instructions\n\nAlways use TypeScript.\nPrefer functional style.\n"
     )
-    claude_md_file = claude_dir / "CLAUDE.md"
-    claude_md_file.write_text(host_instructions)
+    (home / ".claude" / "CLAUDE.md").write_text(host_instructions)
 
-    # Create minimal credentials so config setup runs
-    credentials_file = claude_dir / ".credentials.json"
-    credentials_file.write_text('{"token": "test"}')
-
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(home)
 
     # Start session
     child = spawn_coi(

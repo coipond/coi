@@ -13,7 +13,6 @@ These tests verify the critical security functionality:
 NOTE: These tests require systemd journal access and nftables.
 """
 
-import hashlib
 import json
 import os
 import re
@@ -23,9 +22,11 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import container_ipv4, container_prefix
+from support.helpers import container_forward_rule_count, container_ipv4
 from support.monitoring import (
+    cleanup_container,
     coi_session_logs,
+    get_container_name_from_workspace,
     get_container_state,
     get_nft_threat_events,
     get_threat_events,
@@ -33,13 +34,6 @@ from support.monitoring import (
     is_c2_port_threat,
     wait_for_threats,
 )
-
-
-def get_container_name_from_workspace(workspace, slot=1):
-    """Generate expected container name from workspace path."""
-    abs_path = os.path.abspath(workspace)
-    hash_digest = hashlib.sha256(abs_path.encode()).hexdigest()[:8]
-    return f"{container_prefix()}{hash_digest}-{slot}"
 
 
 def wait_for_container_ip(container_name, timeout=30):
@@ -51,17 +45,6 @@ def wait_for_container_ip(container_name, timeout=30):
             return ip
         time.sleep(1)
     return None
-
-
-def cleanup_container(name, coi_binary, env=None):
-    """Force cleanup container."""
-    subprocess.run(
-        [coi_binary, "container", "delete", name, "--force"],
-        timeout=60,
-        capture_output=True,
-        check=False,
-        env=env,
-    )
 
 
 def wait_for_container_ready(container_name, timeout=30):
@@ -292,7 +275,9 @@ class TestNFTRuleManagement:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
     def test_rules_removed_on_session_end(self, test_workspace, coi_binary, coi_monitoring_env):
         """nftables rules outlive the coi shell command and are removed when the
@@ -366,7 +351,9 @@ class TestNFTRuleManagement:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
     def test_multiple_rule_types(self, test_workspace, coi_binary, coi_monitoring_env):
         """Verify core rule types are created (general, suspicious)."""
@@ -431,7 +418,9 @@ class TestNFTRuleManagement:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
 
 LAN_HOST = "192.168.254.254"  # RFC1918, off the bridge subnet
@@ -530,7 +519,9 @@ class TestNetworkThreatDetection:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
     def test_container_killed_on_metadata_access(
         self, test_workspace, coi_binary, coi_monitoring_env
@@ -604,7 +595,9 @@ class TestNetworkThreatDetection:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
     def test_metadata_access_not_killed_when_auto_kill_disabled(
         self, test_workspace, coi_binary, coi_monitoring_env
@@ -708,7 +701,9 @@ enabled = true
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
     def test_lan_access_not_flagged_in_open_mode(
         self, test_workspace, coi_binary, coi_monitoring_env
@@ -924,7 +919,9 @@ enabled = true
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
 
 class TestAuditLogging:
@@ -1016,7 +1013,13 @@ class TestAuditLogging:
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+                cleanup_container(
+                    container_name,
+                    coi_binary,
+                    env=coi_monitoring_env,
+                    timeout=60,
+                    capture_output=True,
+                )
 
 
 class TestDaemonLifecycle:
@@ -1087,7 +1090,13 @@ class TestDaemonLifecycle:
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+                cleanup_container(
+                    container_name,
+                    coi_binary,
+                    env=coi_monitoring_env,
+                    timeout=60,
+                    capture_output=True,
+                )
                 stderr_file.unlink(missing_ok=True)
 
 
@@ -1161,7 +1170,9 @@ class TestNFTRuleCleanupOnKill:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
     def test_nft_rules_cleaned_on_auto_kill(self, test_workspace, coi_binary, coi_monitoring_env):
         """Verify NFT rules are removed when container is auto-killed by responder."""
@@ -1243,7 +1254,9 @@ class TestNFTRuleCleanupOnKill:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
 
 class TestNFTRuleCleanupOnShutdown:
@@ -1328,25 +1341,9 @@ class TestNFTRuleCleanupOnShutdown:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
-
-
-def check_nft_coi_rules_exist(container_ip):
-    """Check if nft rules in the ip coi forward chain exist for container IP."""
-    result = subprocess.run(
-        ["sudo", "-n", "nft", "-a", "list", "chain", "ip", "coi", "forward"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        return False
-    # Match the exact rule key (comment "coi-<IP>") rather than a bare substring:
-    # a substring match false-positives on a superstring IP (e.g. killed
-    # 10.x.x.5 matching a live 10.x.x.50) or a stale coi-<IP> from a recycled
-    # DHCP lease. The trailing quote anchors the IP. Rules are keyed this way in
-    # internal/network/nft_filter.go (fmt.Sprintf(`"coi-%s"`, containerIP)).
-    return f'comment "coi-{container_ip}"' in result.stdout
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
 
 class TestNFTCOIRuleCleanupOnAutoKill:
@@ -1399,9 +1396,12 @@ class TestNFTCOIRuleCleanupOnAutoKill:
             # Verify nft rules exist before triggering kill
             # (restricted mode creates rules in ip coi forward)
             deadline = time.time() + 15
-            while not check_nft_coi_rules_exist(container_ip) and time.time() < deadline:
+            while (
+                container_forward_rule_count(container_ip, missing_chain_ok=True) == 0
+                and time.time() < deadline
+            ):
                 time.sleep(1)
-            assert check_nft_coi_rules_exist(container_ip), (
+            assert container_forward_rule_count(container_ip, missing_chain_ok=True) > 0, (
                 f"No nft coi forward rules created for {container_ip}"
             )
 
@@ -1443,7 +1443,7 @@ class TestNFTCOIRuleCleanupOnAutoKill:
             # kill, so poll generously.
             cleaned = False
             for _ in range(60):
-                if not check_nft_coi_rules_exist(container_ip):
+                if container_forward_rule_count(container_ip) == 0:
                     cleaned = True
                     break
                 time.sleep(1)
@@ -1459,7 +1459,9 @@ class TestNFTCOIRuleCleanupOnAutoKill:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
 
 def get_container_veth_name(container_name):
@@ -1626,7 +1628,9 @@ class TestVethZoneCleanupOnAutoKill:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            cleanup_container(container_name, coi_binary, env=coi_monitoring_env)
+            cleanup_container(
+                container_name, coi_binary, env=coi_monitoring_env, timeout=60, capture_output=True
+            )
 
 
 class TestHealthChecks:
@@ -1753,7 +1757,7 @@ def _stop_shell(proc, container_name, coi_binary, env):
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         proc.kill()
-    cleanup_container(container_name, coi_binary, env=env)
+    cleanup_container(container_name, coi_binary, env=env, timeout=60, capture_output=True)
 
 
 # Sent from a script FILE, never `bash -c '... > /dev/udp/...'` or

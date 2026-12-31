@@ -414,14 +414,7 @@ func containerRelCgroup(ctx context.Context, containerName string) (string, erro
 	}
 	// Strip the trailing init.scope or init.service sub-cgroup so the prefix
 	// matches all container processes, not only those under the init slice.
-	// Guard against producing an empty relCgroup (would match every process).
-	if idx := strings.LastIndex(relCgroup, "/"); idx > 0 {
-		last := relCgroup[idx+1:]
-		if strings.HasSuffix(last, ".scope") || strings.HasSuffix(last, ".service") {
-			relCgroup = relCgroup[:idx]
-		}
-	}
-	return relCgroup, nil
+	return relContainerRoot(relCgroup), nil
 }
 
 // procInContainerCgroup returns true if /proc/<pid>/cgroup shows membership in

@@ -98,7 +98,7 @@ func (c *OpencodeTool) BuildHeadlessCommand(spec LaunchSpec) ([]string, error) {
 // DiscoverSessionID returns the session found by the in-container DB query
 // (SetSessionDiscoveryOutput), or "" so BuildCommand falls back to --continue.
 // opencode keeps sessions in SQLite in its data dir, not in stateDir.
-func (c *OpencodeTool) DiscoverSessionID(stateDir string) string { return c.discoveredID }
+func (c *OpencodeTool) DiscoverSessionID(stateDir, _ string) string { return c.discoveredID }
 
 // SessionDiscoveryCommand implements ToolWithContainerSessionDiscovery: it
 // queries opencode's own DB (`opencode db` resolves the channel-specific DB
@@ -191,9 +191,9 @@ func (c *OpencodeTool) SkillsDir() string { return mustBuiltin("opencode").Skill
 
 // GetContainerEnv implements ToolWithContainerEnv. Opencode needs no extra env:
 // its data lives at the XDG defaults, which DataDirs backs with host mounts.
-// It still returns an (empty) map so the container-env reconcile unsets the
-// XDG_DATA_HOME/XDG_STATE_HOME that older coi versions pointed at the
-// workspace on a reused persistent container.
+// The container-env reconcile unsets the XDG_DATA_HOME/XDG_STATE_HOME that
+// older coi versions pointed at the workspace on a reused persistent
+// container; it runs for every tool launch, empty env or not.
 func (c *OpencodeTool) GetContainerEnv(_ string) map[string]string {
 	return map[string]string{}
 }

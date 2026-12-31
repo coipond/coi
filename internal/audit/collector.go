@@ -52,11 +52,13 @@ type Collector struct {
 // c.OnError if set; the stream is not aborted by them.
 //
 // Run honours ctx by closing r at cancellation if r implements io.Closer.
+// It returns nil once ctx is done, also when a write is blocked on a reader
+// that stopped consuming (see runUntil).
 func (c *Collector) Run(ctx context.Context, r io.Reader) error {
 	if c.Out == nil {
 		c.Out = os.Stdout
 	}
-	if closer, ok := r.(io.Closer); ok && ctx != nil {
+	if closer, ok := r.(io.Closer); ok {
 		go func() {
 			<-ctx.Done()
 			_ = closer.Close()
@@ -67,12 +69,19 @@ func (c *Collector) Run(ctx context.Context, r io.Reader) error {
 	enc.SetEscapeHTML(false)
 
 	emit := func(ev Event) error {
+		// The check lands even when the stop arrives between a read and
+		// its write: after a stop no new record starts.
+		if ctx.Err() != nil {
+			return nil
+		}
 		if ev.Type == TypeHeartbeat && c.Watcher != nil {
 			c.Watcher.Observe(ev.SessionID)
 		}
 		return enc.Encode(ev)
 	}
-	return StreamEvents(r, c.SessionID, c.Container, emit, c.OnError)
+	return runUntil(ctx, func() error {
+		return StreamEvents(r, c.SessionID, c.Container, emit, c.OnError)
+	})
 }
 
 // HostAuditTail tails an existing host-side audit JSONL file (a day file or

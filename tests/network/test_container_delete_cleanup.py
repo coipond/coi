@@ -98,8 +98,9 @@ def test_container_delete_removes_all_firewall_artifacts(
         assert name, f"no container name: {result.stdout + result.stderr}"
 
         ip, count = wait_for_rules_for_ip(coi_binary, name)
-        if not ip:
-            pytest.skip("container never got a DHCP IP; cannot assert rule cleanup")
+        # Never skip here: a container that never got an IP means the setup
+        # this test is about never happened, and a skip would hide that.
+        assert ip, f"container {name} never got a DHCP IP"
         assert count > 0, f"precondition: expected coi-{ip} rules while running"
 
         comment = f"coi6-{name}"

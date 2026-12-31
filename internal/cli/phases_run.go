@@ -87,25 +87,58 @@ type runState struct {
 // does not set [container] persistent (see inheritPersistedContainer).
 func (a *App) chooseRunSlot(workspace string) (int, error) {
 	if a.slot != 0 {
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), a.slot))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), a.slot)); err != nil {
+			return 0, err
+		}
 		return a.slot, nil
 	}
 	return a.autoAllocateSlot(workspace, "Reusing persistent container on slot %d\n")
 }
 
 // endRunContainer deletes the run's container, or stops it when the run is
-// persistent or `coi persist` marked it since launch. With liftIsolation it
-// lifts the boot isolation once the container is gone or positively stopped —
-// by this teardown or by an interrupted address-wait restart before it. A
-// container still up, or whose state cannot be read, keeps its isolation.
+// persistent or `coi persist` marked it since launch. A mark that cannot be
+// read stops the container instead of deleting it: deleting could destroy a
+// kept one, and leaving it up would leave it without the run's firewall
+// rules (the network teardown runs first). Only a container positively
+// stopped is skipped — Frozen, Error or Stopping still hold processes, and
+// a frozen one would resume without those rules on a later unfreeze — and
+// the stop is forced: a plain stop unfreezes a frozen container first. The
+// stop keeps only a container `coi persist` marked — it cleared the
+// ephemeral property; Incus deletes one that was never persisted — and the
+// warning says so. With liftIsolation it lifts the boot isolation once the
+// container is gone or positively stopped — by this teardown or by an
+// interrupted address-wait restart before it. A container still up, or
+// whose state cannot be read, keeps its isolation.
 func (a *App) endRunContainer(mgr container.ContainerManager, containerName string, liftIsolation bool) {
 	down := false
-	if !a.persistent && !container.IsPersistent(context.Background(), containerName) {
-		fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
-		down = mgr.Delete(true) == nil
-	} else if running, _ := mgr.Running(); running {
-		fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
-		down = mgr.Stop(false) == nil
+	// handled marks that the mark branches below already stopped or deleted
+	// the container; only a persistent one falls through to the stop below.
+	handled := false
+	if !a.persistent {
+		persistent, err := container.IsPersistent(context.Background(), containerName)
+		switch {
+		case err != nil:
+			handled = true
+			if stopped, sErr := mgr.Stopped(); sErr == nil && stopped {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container is stopped; it is kept only if 'coi persist' marked it\n", err)
+				down = true
+			} else if stopErr := mgr.Stop(true); stopErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container may still be running and could not be stopped (%v); stop it with 'coi container stop %s'\n", err, stopErr, containerName)
+			} else {
+				fmt.Fprintf(os.Stderr, "Warning: %v; the container was stopped; it is kept only if 'coi persist' marked it\n", err)
+				down = true
+			}
+		case !persistent:
+			handled = true
+			fmt.Fprintf(os.Stderr, "Cleaning up container %s...\n", containerName)
+			down = mgr.Delete(true) == nil
+		}
+	}
+	if !handled {
+		if running, _ := mgr.Running(); running {
+			fmt.Fprintf(os.Stderr, "Stopping persistent container %s...\n", containerName)
+			down = mgr.Stop(false) == nil
+		}
 	}
 	if !liftIsolation {
 		return
@@ -239,7 +272,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			pc := ParsePortConfig(a.cfg)
 			// The last config merge is done: add the approved allowed_domains of
 			// project sources before applyNetworkIsolation reads the list.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
 				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
@@ -353,6 +386,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				if err := applyRunPreBootNetwork(s.containerName, a.cfg.Network.Mode, mgr.PreBootApplied, logFn); err != nil {
 					return err
 				}
+				// Cap the traffic leaving the session before first boot (shell
+				// parity). Fatal in every network mode.
+				if err := session.CapNewInstanceEgress(s.containerName, session.EgressRate(limitsConfig)); err != nil {
+					return err
+				}
 				if layout != nil && session.WorkspaceUnderSystemDir(s.absWorkspace) {
 					return fmt.Errorf("git worktree workspace %q is under a system directory; cannot preserve its host path to mount git internals safely", s.absWorkspace)
 				}
@@ -392,6 +430,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 					return err
 				}
 				if err := session.ReconcileNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
+					return err
+				}
+				if err := session.ApplyNICEgressLimit(s.containerName, session.EgressRate(&a.cfg.Limits)); err != nil {
 					return err
 				}
 				// A persistent container from an older coi lacks the keys.
@@ -575,8 +616,9 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// Git commit identity + [[credentials]], applied the same way the
 			// shell path does so `coi run -- git commit`/credential-consuming
 			// scripts behave identically (#726 follow-up). Applied on reuse too,
-			// not just fresh launches: the shell path re-applies both on reuse
-			// (setup.go runs them outside its fresh-only block), and the helpers
+			// not just fresh launches: the shell path re-applies the git identity
+			// on reuse (setup.go runs it outside its fresh-only block) but seeds
+			// [[credentials]] only on a fresh, non-resume launch, and the helpers
 			// are idempotent (SetupGitIdentityReadonly re-mounts, SetupGitIdentity
 			// re-writes, SetupCredentials re-pushes) — so a reused persistent
 			// container picks up identity/credential config changes made since it
@@ -684,8 +726,9 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 }
 
 // applyNetworkRunPhase forwards the SSH agent and any configured [[sockets]],
-// installs network isolation rules, configures the timezone, and trusts mise
-// config. Its teardown removes the firewall rules before the container is deleted.
+// installs network isolation rules, configures the timezone, trusts mise
+// config and plants the canary files. Its teardown removes the firewall rules
+// before the container is deleted.
 func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 	return session.PhaseFunc{
 		PhaseName: "apply-network",
@@ -709,11 +752,22 @@ func (a *App) applyNetworkRunPhase(s *runState) session.Phase {
 				return nil, err
 			}
 			s.networkApplied = true
+			// Record the policy this run applies: the same saved policy the
+			// unfreeze gate reads (a run container can be frozen by its
+			// monitor before cleanup removes it).
+			if err := writeSavedPolicy(a.cfg, s.containerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the run's network policy for coi unfreeze: %v\n", err)
+			}
 
-			// Timezone ("" = UTC, resetting a reused container) and workspace
-			// mise trust in one exec.
+			// Timezone ("" = UTC, resetting a reused container), workspace
+			// mise trust and the canary files in one exec. The canary skips
+			// are printed: run has no session log.
 			s.tz = resolveTimezone(a.cfg)
-			session.ConfigureTimezoneAndMiseTrust(s.mgr, s.tz, s.containerWorkspace, s.copiedCredentials, !s.wasRestarted, a.cfg.Security.IsPasswordlessSudoEnabled(), logFn)
+			canaries, err := session.PlanCanaries(ctx, s.containerName, "/home/"+container.CodeUser, canaryOptions(a.cfg), !s.wasRestarted, false)
+			if err != nil {
+				logFn(fmt.Sprintf("Warning: %v", err))
+			}
+			session.ConfigureTimezoneAndMiseTrust(ctx, s.mgr, s.tz, s.containerWorkspace, s.copiedCredentials, !s.wasRestarted, a.cfg.Security.IsPasswordlessSudoEnabled(), canaries, logFn)
 
 			if nm == nil {
 				return nil, nil
@@ -1001,9 +1055,10 @@ func sizeTmpfsAndRemapUser(mgr container.ContainerManager, limitsCfg *config.Lim
 }
 
 // buildPromptRunScript builds the headless (print-mode) launch command for
-// coi run --prompt, guarded so a tool missing from the image says so. A fresh
-// session per fire (Resume:false) is the right cron default — deterministic,
-// no accumulating conversation state.
+// coi run --prompt, guarded so a tool missing from the image says so, and
+// followed by a cleanup that removes the staged prompt file once the agent
+// exits. A fresh session per fire (Resume:false) is the right cron default —
+// deterministic, no accumulating conversation state.
 func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, error) {
 	argv, outOfBand, err := buildToolLaunchArgv(t, tool.LaunchSpec{
 		SessionID:  sessionID,
@@ -1019,7 +1074,16 @@ func buildPromptRunScript(t tool.Tool, sessionID, promptPath string) (string, er
 		return "", &ExitCodeError{Code: 2, Message: fmt.Sprintf(
 			"tool %q cannot run a prompt headlessly via coi run", t.Name())}
 	}
-	return guardToolInstalled(t.Name(), strings.Join(argv, " ")), nil
+	// Remove the staged prompt once this fire's agent exits (any code, or a
+	// missing tool), so a persistent container does not keep one file per
+	// fire; rc carries the agent's exit code across the cleanup unchanged.
+	// The delete cannot race a reader: the launch shell opens the prompt
+	// file before the agent starts (see stdinPrompt), so the background
+	// prompt reader works from an open descriptor, not the path, and an
+	// agent that exits without reading leaves no reader that could still
+	// open the file.
+	guarded := guardToolInstalled(t.Name(), strings.Join(argv, " "))
+	return guarded + "; rc=$?; rm -f -- " + container.ShellQuote(promptPath) + "; exit $rc", nil
 }
 
 // seedSecurityOptions are the security facts SeedToolConfigForRun writes into

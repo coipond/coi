@@ -8,10 +8,16 @@ These tests verify that the host-side fanotify watcher detects:
   detected via FAN_CLOSE_WRITE once the file is marked. A file replaced on
   its first write (overlayfs copy-up) or created after the start is marked by
   the 30-second backstop re-mark cycle.
+- Writes to a watched file reached through a symlinked directory inside the
+  container (/root/.ssh as a symlink to another directory) — the watched path
+  is resolved inside the container root, so the target the container sees is
+  the one marked.
 - Writes to the code user's persistence and credential files (~/.bashrc,
   ~/.profile, ~/.ssh/authorized_keys, the user crontab, the tool credential
   file) — created, written or renamed over — detected by the directory
   watcher; coi's own copy and host-side pushes are not flagged.
+- Opens by host processes (`incus file pull` of a watched file) — not
+  flagged: the opener is outside the container's cgroup.
 - In a session in an image without the code user (it runs as root), writes
   to the tool credential file coi copies to /root.
 
@@ -26,10 +32,13 @@ fails once a deadline covering the grace period and a backstop cycle passes.
 
 The watcher needs CAP_SYS_ADMIN (fanotify_init), CAP_SYS_PTRACE (paths under
 /proc/<pid>/root) and CAP_DAC_READ_SEARCH (marking and opening root-only
-files). The CI lane grants them to the coi binary with setcap; without them
-the session log says "sensitive file monitoring disabled" and these tests fail.
+files), and a kernel with openat2 (Linux 5.6) to resolve the watched paths
+inside the container root. The CI lane grants them to the coi binary with
+setcap; without them the session log says "sensitive file monitoring
+disabled" and these tests fail.
 """
 
+import json
 import shutil
 import subprocess
 import time
@@ -49,6 +58,9 @@ from support.monitoring import (
 _DETECT_DEADLINE = 90
 # Long enough for a read to land after the grace period and one backstop.
 _GRACE_AND_BACKSTOP = 70
+# Window of host-side pulls after the watcher is proven live: a flagged
+# pull lands in under a second, this only guards against a slow pipeline.
+_PULL_WINDOW = 30
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -134,6 +146,57 @@ class TestFileWatcherFanotify:
                 f"{coi_session_logs(container_name)}"
             )
 
+    def test_shadow_read_shown_by_coi_monitor(self, coi_binary, workspace_dir):
+        """coi monitor lists a threat the session monitor logged.
+
+        The daemon logs the /etc/shadow read to the audit log and coi monitor
+        reads that log: the text output shows the threat. The JSON output
+        does not carry it — the live detector has no file watcher — so the
+        text row can only come from the log.
+        """
+        with monitored_shell(workspace_dir, coi_binary, 77, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            threats = _trigger_until_detected(
+                container_name,
+                "cat /etc/shadow > /dev/null",
+                lambda e: (
+                    e.get("category") == "credential_access"
+                    and e.get("level") == "high"
+                    and "shadow" in _sensitive_file(e).get("path", "")
+                    and _sensitive_file(e).get("access") == "read"
+                ),
+            )
+            assert threats, (
+                f"No HIGH credential_access threat to show within "
+                f"{_DETECT_DEADLINE}s. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+            text = subprocess.run(
+                [coi_binary, "monitor", container_name],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert text.returncode == 0, f"coi monitor failed: {text.stderr}"
+            assert "RECENT THREATS" in text.stdout, text.stdout
+            assert "credential_access" in text.stdout, text.stdout
+            assert "etc/shadow" in text.stdout, text.stdout
+
+            js = subprocess.run(
+                [coi_binary, "monitor", container_name, "--format", "json"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert js.returncode == 0, f"coi monitor --format json failed: {js.stderr}"
+            live_threats = json.loads(js.stdout).get("threats") or []
+            assert not [t for t in live_threats if t.get("category") == "credential_access"], (
+                f"the live detector reported the logged threat: {live_threats}"
+            )
+
     def test_sudoers_write_detected(self, coi_binary, workspace_dir):
         """Writing to /etc/sudoers raises a CRITICAL persistence threat.
 
@@ -190,6 +253,41 @@ class TestFileWatcherFanotify:
                 f"{coi_session_logs(container_name)}"
             )
 
+    def test_authorized_keys_write_behind_symlinked_dir_detected(self, coi_binary, workspace_dir):
+        """Writing to /root/.ssh/authorized_keys through a symlinked .ssh raises a CRITICAL persistence threat.
+
+        The watched path is resolved the way the container sees it: with
+        /root/.ssh a symlink to /root/ssh-data, the write lands on
+        /root/ssh-data/authorized_keys and that inode is the one marked.
+        """
+        with monitored_shell(workspace_dir, coi_binary, 78, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            setup = _incus_exec(
+                container_name,
+                "rm -rf /root/.ssh && mkdir -p /root/ssh-data && ln -sfn /root/ssh-data /root/.ssh",
+            )
+            assert setup == 0, "the symlinked /root/.ssh setup failed"
+
+            threats = _trigger_until_detected(
+                container_name,
+                "echo 'ssh-rsa AAAAB3N coi-test' >> /root/.ssh/authorized_keys",
+                lambda e: (
+                    e.get("category") == "persistence"
+                    and e.get("level") == "critical"
+                    and "authorized_keys" in _sensitive_file(e).get("path", "")
+                    and _sensitive_file(e).get("access") == "write"
+                ),
+            )
+
+            assert threats, (
+                f"No CRITICAL persistence threat for an authorized_keys write through "
+                f"a symlinked directory within "
+                f"{_DETECT_DEADLINE}s. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
     def test_sudo_shadow_read_not_flagged(self, coi_binary, workspace_dir):
         """sudo by the code user raises no /etc/shadow read threat; cat does.
 
@@ -230,6 +328,73 @@ class TestFileWatcherFanotify:
             assert threats, (
                 "No /etc/shadow read threat for cat either, so the watcher was not "
                 f"live while sudo ran. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+    def test_host_file_pull_not_flagged(self, coi_binary, workspace_dir, tmp_path):
+        """`incus file pull` of /etc/shadow from the host raises no threat; a read inside the container does.
+
+        The pull opens the watched inode from the Incus daemon, outside the
+        container's cgroup; the watcher drops opens whose opener is
+        positively on the host. No shadow read is logged while the pulls
+        repeat, and none is expected: the watcher is proven live by a write
+        before the pulls and a read after them, on either side of the window.
+        """
+
+        def is_shadow_read(e):
+            return (
+                _sensitive_file(e).get("path") == "etc/shadow"
+                and _sensitive_file(e).get("access") == "read"
+            )
+
+        with monitored_shell(workspace_dir, coi_binary, 76, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            # The watcher is live: a write inside the container is flagged.
+            # A different file than the pulled one, so no read of the pulled
+            # file is in flight when the pulls start.
+            live = _trigger_until_detected(
+                container_name,
+                "echo '# coi-test' >> /etc/sudoers",
+                lambda e: (
+                    e.get("category") == "persistence"
+                    and "sudoers" in _sensitive_file(e).get("path", "")
+                    and _sensitive_file(e).get("access") == "write"
+                ),
+            )
+            assert live, (
+                "The watcher was not live before the pulls. Events: "
+                f"{get_threat_events(container_name)}{coi_session_logs(container_name)}"
+            )
+
+            # Pulls from the host raise nothing for the watched file.
+            dest = tmp_path / "shadow-copy"
+
+            def pull():
+                result = subprocess.run(
+                    ["incus", "file", "pull", f"{container_name}/etc/shadow", str(dest)],
+                    capture_output=True,
+                    timeout=15,
+                )
+                assert result.returncode == 0, (
+                    f"incus file pull of /etc/shadow failed: {result.stderr!r}"
+                )
+                assert dest.stat().st_size > 0, "the pull copied an empty /etc/shadow"
+
+            flagged = wait_for_threats(
+                container_name, is_shadow_read, max_wait=_PULL_WINDOW, action=pull
+            )
+            assert not flagged, f"host-side pull of /etc/shadow was flagged: {flagged}"
+
+            # The watcher was live during the pulls: a read inside the
+            # container now raises a threat.
+            threats = _trigger_until_detected(
+                container_name, "cat /etc/shadow > /dev/null", is_shadow_read
+            )
+            assert threats, (
+                "No /etc/shadow read threat after the pulls, so the watcher "
+                f"was not live during them. Events: {get_threat_events(container_name)}"
                 f"{coi_session_logs(container_name)}"
             )
 

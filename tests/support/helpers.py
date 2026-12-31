@@ -37,7 +37,9 @@ def write_trusted_coi_config(content):
     TRUSTED scope. Pass the result to subprocess.run(..., env=env).
 
     Protection-weakening toggles (security.disable_protection / protected_paths /
-    host_immutable, git.writable_hooks) are honored ONLY from trusted-scope config
+    host_immutable, git.writable_hooks) and the trusted-scope-only sections and
+    keys ([incus], forward_env, env_commands, [ssh] forward_agent) are honored
+    ONLY from trusted-scope config
     (~/.coi/config.toml or $COI_CONFIG), never from an untrusted project
     .coi/config.toml — so tests that exercise those toggles must configure them
     this way. The temp file persists for the duration of the test process (it
@@ -459,6 +461,17 @@ class LogCapture:
 
     def get_output(self):
         return "".join(self.lines)
+
+
+def wait_for(predicate, timeout=60, poll_interval=1.0):
+    """
+    Poll predicate() until it is true or the deadline passes.
+    Returns the last predicate() value; never raises.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not predicate():
+        time.sleep(poll_interval)
+    return predicate()
 
 
 def wait_for_prompt(child, timeout=90):
@@ -1518,6 +1531,12 @@ def wait_for_pattern_in_monitor(monitor, pattern, timeout=30, poll_interval=0.5)
     return None
 
 
+def run_incus(*args, timeout=120):
+    """Run the raw `incus` CLI with args and return the CompletedProcess
+    (text-captured); the caller checks returncode and output itself."""
+    return subprocess.run(["incus", *args], capture_output=True, text=True, timeout=timeout)
+
+
 def incus_status(container_name):
     """Return the container's status from `incus list` in upper case
     (RUNNING, STOPPED, FROZEN), or "" when it does not exist."""
@@ -1668,21 +1687,31 @@ def exec_in(coi_binary, container_name, cmd, user=None, timeout=60):
     return result.returncode, result.stdout + result.stderr
 
 
-def getent_hosts(coi_binary, container_name, host, timeout=60):
-    """Return (getent's exit status, combined output) for `getent hosts host`
-    in the container: 0 when it resolves, 2 when it does not, None when the
-    command did not run at all.
+def exec_status(coi_binary, container_name, cmd, timeout=60):
+    """Return (the command's own exit status, combined output) for `bash -c cmd`
+    in the container; None status when the command did not run at all.
 
-    coi container exec passes the command's exit code through, but the command
-    here is a bash -c whose last word is the echo, so it exits 0 whatever
-    getent returned; the command echoes its own status and the caller reads
+    coi container exec passes the command's exit code through, but a failed
+    exec exits 1 (or 255 from Incus 7.8 clients) — codes a command can return
+    itself, so the bare exit code cannot tell "the command said no" from "the
+    command never ran". The command echoes its own status and the caller reads
     that. The echoed marker, not coi's exit code, is what proves the command
     ran."""
-    _, out = exec_in(
-        coi_binary, container_name, f"getent hosts {host}; echo getent_rc=$?", timeout=timeout
-    )
-    match = re.search(r"getent_rc=(\d+)", out)
+    _, out = exec_in(coi_binary, container_name, f"{cmd}; echo cmd_rc=$?", timeout=timeout)
+    match = re.search(r"cmd_rc=(\d+)", out)
     return (int(match.group(1)) if match else None), out
+
+
+def getent_lookup(coi_binary, container_name, db, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent <db> <host>`
+    in the container: 0 when it resolves, 2 when it does not, None when the
+    command did not run at all."""
+    return exec_status(coi_binary, container_name, f"getent {db} {host}", timeout=timeout)
+
+
+def getent_hosts(coi_binary, container_name, host, timeout=60):
+    """Return (getent's exit status, combined output) for `getent hosts host`."""
+    return getent_lookup(coi_binary, container_name, "hosts", host, timeout=timeout)
 
 
 def dns_wait_script(host="archive.ubuntu.com", tries=30):
@@ -1843,6 +1872,29 @@ def wait_for_rules_for_ip(coi_binary, container_name, timeout=20):
                 return ip, count
         time.sleep(0.5)
     return ip, count
+
+
+NET_APPLIED_MARKER = "Network isolation applied"
+
+
+def wait_for_marker(stderr_path, proc, timeout=150):
+    """Poll a `coi run`'s stderr file until the network-applied marker appears.
+
+    The marker prints after SetupForContainer returns, so it pins checks to
+    after network setup has applied its rules. Returns True once the marker is
+    seen; False when the process exits without it or the timeout passes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            text = Path(stderr_path).read_text(errors="replace")
+        except FileNotFoundError:
+            text = ""
+        if NET_APPLIED_MARKER in text:
+            return True
+        if proc.poll() is not None:
+            return NET_APPLIED_MARKER in text
+        time.sleep(1)
+    return False
 
 
 def forward_accept_rules(container_ip, dest_ip):
@@ -2418,6 +2470,12 @@ def incus_host_state():
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always"]
 
 
+def git(*args, cwd=None, check=True):
+    """Run git with the throwaway GIT identity, captured: for local repos and
+    worktrees a test creates on the host."""
+    return subprocess.run([*GIT, *args], cwd=cwd, check=check, capture_output=True, text=True)
+
+
 def init_repo_with_submodule(workspace_dir, tmp_path):
     """Make workspace_dir a repo with submodule `lib`, cloned from tmp_path/lib."""
     lib = tmp_path / "lib"
@@ -2619,15 +2677,129 @@ def rebuildable_image_alias(alias, target="coi-default"):
             subprocess.run(["incus", "image", "delete", fp], capture_output=True, timeout=60)
 
 
-def netdev_coi():
-    """The host's `nft list table netdev coi` (coi's drop chains), or "" if absent."""
+def netdev_coi(missing_ok=False):
+    """The host's `nft list table netdev coi` (coi's drop chains).
+
+    A failed listing raises: an empty table means coi installed no drop
+    chains, never that the listing could not be read. missing_ok=True is
+    for checks that may run before any setup created the table: a missing
+    table then reads as empty; every other nft error still raises."""
     r = subprocess.run(
         ["sudo", "-n", "nft", "list", "table", "netdev", "coi"],
         capture_output=True,
         text=True,
         timeout=10,
     )
-    return r.stdout if r.returncode == 0 else ""
+    if r.returncode != 0:
+        if missing_ok and nft_chain_absent(r.stderr):
+            return ""
+        raise AssertionError(f"nft list table netdev coi failed: {r.stderr}")
+    return r.stdout
+
+
+def legacy_ip6_chain():
+    """The host's `nft list chain ip6 coi forward` (the legacy per-container
+    drop rules older coi versions installed).
+
+    A failed listing raises: an empty chain means coi left no rules, never
+    that the listing could not be read. Tests plant the chain themselves, so
+    a missing chain is a broken setup, not an absence to read as empty."""
+    r = subprocess.run(
+        ["sudo", "-n", "nft", "list", "chain", "ip6", "coi", "forward"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"nft list chain ip6 coi forward failed: {r.stderr}")
+    return r.stdout
+
+
+def get_bridge_name():
+    """Get the Incus bridge name.
+
+    Mirrors the Go helper network.GetIncusBridgeName(): reads the eth0
+    device from the default profile and returns its "network:" value.
+    This matches what the production code actually adds bridge FORWARD
+    rules for, which is important when the host also has other bridges
+    managed by Incus (e.g. docker0 when Docker is installed).
+
+    A failed read, or an eth0 that names no network, raises like the Go
+    error: a default bridge name would send the readers looking at the
+    wrong bridge, where absent rules would read as "gone"."""
+    try:
+        result = subprocess.run(
+            ["incus", "profile", "device", "show", "default"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        raise AssertionError(f"incus profile device show default failed: {exc}")
+    if result.returncode != 0:
+        raise AssertionError(f"incus profile device show default failed: {result.stderr}")
+    in_eth0 = False
+    for line in result.stdout.split("\n"):
+        if line.strip() == "eth0:":
+            in_eth0 = True
+            continue
+        if in_eth0:
+            stripped = line.strip()
+            # Next top-level key ends the eth0 block
+            if line and not line.startswith(" ") and not line.startswith("\t"):
+                in_eth0 = False
+                continue
+            if stripped.startswith("network:"):
+                return stripped.split(":", 1)[1].strip()
+    raise AssertionError("the default profile's eth0 names no network")
+
+
+def iptables_forward_listing():
+    """The host's `iptables -S FORWARD`; raises when the listing fails:
+    absent rules mean coi added none, never that the listing could not be read."""
+    r = subprocess.run(
+        ["sudo", "-n", "iptables", "-S", "FORWARD"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise AssertionError(f"iptables -S FORWARD failed: {r.stderr}")
+    return r.stdout
+
+
+def bridge_has_forward_rules(bridge_name):
+    """True when the coi-bridge-forward iptables FORWARD rules exist for the bridge."""
+    out = iptables_forward_listing()
+    return "coi-bridge-forward" in out and bridge_name in out
+
+
+def forward_policy_is_drop():
+    """True when the iptables FORWARD chain policy is DROP; a failed listing raises."""
+    for line in iptables_forward_listing().splitlines():
+        if line.startswith("-P FORWARD "):
+            return "DROP" in line
+    return False
+
+
+def remove_bridge_forward_rules(bridge_name):
+    """Remove the coi-bridge-forward iptables FORWARD rules for the bridge
+    (simulates the broken state); True when at least one rule was removed.
+    A failed listing raises."""
+    # Get all FORWARD rules and delete the ones matching coi-bridge-forward for this bridge
+    removed = False
+    for line in iptables_forward_listing().splitlines():
+        if "coi-bridge-forward" in line and bridge_name in line and line.startswith("-A "):
+            # Convert -A to -D and execute
+            delete_rule = line.replace("-A FORWARD", "-D FORWARD", 1).split()
+            del_result = subprocess.run(
+                ["sudo", "-n", "iptables", *delete_rule],
+                capture_output=True,
+                timeout=10,
+            )
+            if del_result.returncode == 0:
+                removed = True
+    return removed
 
 
 @contextlib.contextmanager
@@ -2943,6 +3115,18 @@ stop_idle_max_wait = "{idle_max_wait}"
     )
 
 
+# Debian's PATH for a regular user (login.defs ENV_PATH, minus the games
+# directories): no /usr/sbin or /sbin, where nft and iptables live (#1370).
+DEBIAN_USER_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def without_sbin_on_path(env, coi_binary):
+    """Return (env with DEBIAN_USER_PATH as PATH, coi_binary runnable with it)."""
+    if os.sep in coi_binary:
+        coi_binary = os.path.abspath(coi_binary)
+    return {**env, "PATH": DEBIAN_USER_PATH}, coi_binary
+
+
 class HostSocket:
     """A bound, listening host Unix socket in a short /tmp dir (AF_UNIX paths are
     capped at ~108 bytes, too short for pytest's tmp_path)."""
@@ -2986,12 +3170,21 @@ def parse_grants_json_report(output):
     raise AssertionError(f"no JSON grants report in output:\n{output}")
 
 
+def seed_claude_credentials_home(tmp_path):
+    """Create tmp_path/home holding only Claude's credentials
+    (~/.claude/.credentials.json) and return the home. Unlike
+    seed_claude_login_home there is no ~/.claude.json on the host, so coi
+    creates that state file in the container instead of copying a host one."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    return home
+
+
 def seed_claude_login_home(tmp_path):
     """Create tmp_path/home holding Claude's login and state files
     (~/.claude/.credentials.json and ~/.claude.json) and return the home.
     Only those two, so the grants report names exactly them."""
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
+    home = seed_claude_credentials_home(tmp_path)
     (home / ".claude.json").write_text("{}")
     return home

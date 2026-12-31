@@ -100,8 +100,10 @@ func TestContainerLaunch_NICSecurityBeforeBoot(t *testing.T) {
 // coi container start sets the eth0 anti-spoofing keys a stopped coi
 // container lacks before it boots it in restricted/allowlist mode, and refuses
 // to start it when they cannot be set. A running or frozen one (Incus turns
-// the start into an unfreeze) is refused without the keys and not changed.
-// Open mode and a non-coi container are left as they are.
+// the start into an unfreeze) is refused without the keys and not changed; a
+// frozen one with the keys goes on to the unfreeze policy gate (with no saved
+// policy it stays frozen). Open mode and a non-coi container skip the key
+// check.
 func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, container, status string
@@ -113,10 +115,10 @@ func TestContainerStart_NICSecurityBeforeStart(t *testing.T) {
 	}{
 		{name: "restricted frozen", mode: "restricted", container: "coi-abc12345-1", status: "FROZEN", wantErr: "no NIC anti-spoofing on eth0"},
 		{name: "allowlist frozen", mode: "allowlist", container: "coi-abc12345-1", status: "FROZEN", wantErr: "no NIC anti-spoofing on eth0"},
-		{name: "restricted frozen hardened", mode: "restricted", container: "coi-abc12345-3", status: "FROZEN", hardened: true},
+		{name: "restricted frozen hardened", mode: "restricted", container: "coi-abc12345-3", status: "FROZEN", hardened: true, wantErr: "no saved network policy"},
 		{name: "restricted running hardened", mode: "restricted", container: "coi-abc12345-4", status: "RUNNING", hardened: true},
 		{name: "restricted not listed", mode: "restricted", container: "coi-abc12345-5", status: ""},
-		{name: "open frozen", mode: "open", container: "coi-abc12345-1", status: "FROZEN"},
+		{name: "open frozen", mode: "open", container: "coi-abc12345-1", status: "FROZEN", wantErr: "no saved network policy"},
 		{name: "restricted status unreadable", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", listFails: true, wantErr: "exit status 1"},
 		{name: "restricted stopped", mode: "restricted", container: "coi-abc12345-1", status: "STOPPED", wantSet: true},
 		{name: "allowlist stopped", mode: "allowlist", container: "coi-abc12345-1", status: "STOPPED", wantSet: true},

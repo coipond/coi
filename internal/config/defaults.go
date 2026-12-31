@@ -122,6 +122,10 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 	security.WritablePaths = cloneSlice(cfg.Security.WritablePaths)
 	security.SecretPaths = cloneSlice(cfg.Security.SecretPaths)
 	monitoring := cfg.Monitoring
+	if cfg.Monitoring.CanaryPaths != nil {
+		cp := cloneSlice(*cfg.Monitoring.CanaryPaths)
+		monitoring.CanaryPaths = &cp
+	}
 	timezone := cfg.Timezone
 	clean := cfg.Clean
 
@@ -218,6 +222,7 @@ func synthesizeHardenedProfile() ProfileConfig {
 			Enabled:            &t,
 			AutoPauseOnHigh:    &t,
 			AutoKillOnCritical: &t,
+			CanaryFiles:        &t,
 			NFT:                NFTMonitoringConfig{Enabled: &t},
 		},
 		// Bound the session: the Trail of Bits agent-escape report's chains
@@ -346,9 +351,11 @@ func IsForeignProjectDir(dir string) bool {
 }
 
 // envConfigInDir reports whether $COI_CONFIG points at a file inside dir.
+// The directories are compared as files: a symlinked cwd and a $COI_CONFIG
+// naming the file by its real path spell one directory two ways.
 func envConfigInDir(dir string) bool {
 	env := envConfigPath()
-	return env != "" && filepath.Dir(env) == filepath.Clean(dir)
+	return env != "" && SameDir(filepath.Dir(env), dir)
 }
 
 // describeUID names a uid for the user: "<name> (uid N)", or "uid N" when no

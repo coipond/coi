@@ -215,17 +215,16 @@ func untrustedSockets(sockets []SocketEntry) []SocketEntry {
 	return out
 }
 
-// untrustedCredentials returns the untrusted ad-hoc credential entries, the
-// gated set. Like a forwarded socket, a credential entry has no "within
-// workspace" notion, so ALL untrusted ad-hoc entries need approval. Entries
-// resolved from a named catalog bundle are never marked Untrusted by
-// ParseCredentialConfig (their host path is fixed by coi's own catalog, not
-// chosen by the referencing config); BundleName == "" is checked here too as
-// a second line of defense.
+// untrustedCredentials returns the untrusted credential entries, the gated
+// set. Like a forwarded socket, a credential entry has no "within workspace"
+// notion, so ALL untrusted entries need approval — ad-hoc ones and entries
+// expanded from a named catalog bundle alike: a project config chooses which
+// tool's bundle to pull, so a bundle reference is gated like any other entry
+// a project declares.
 func untrustedCredentials(creds []CredentialEntry) []CredentialEntry {
 	var out []CredentialEntry
 	for _, c := range creds {
-		if c.Untrusted && c.HostPath != "" && c.BundleName == "" {
+		if c.Untrusted && c.HostPath != "" {
 			out = append(out, c)
 		}
 	}
@@ -247,11 +246,13 @@ func untrustedPorts(ports []PortEntry) []PortEntry {
 }
 
 // sourceFingerprint returns a stable sha256 over the gated mounts, sockets,
-// ad-hoc credential, and published-port entries a single source declares
+// credential, and published-port entries a single source declares
 // (order-independent).
 // Adding/removing/changing any gated resource changes the hash and re-arms
 // the trust prompt; unrelated config edits do not. Lines are type-prefixed
-// and %q-quoted so distinct sets cannot collide via embedded separators.
+// and %q-quoted so distinct sets cannot collide via embedded separators. A
+// bundle entry is keyed by its bundle name too, so renaming a bundle or
+// adding another re-arms approval even when the expanded files would match.
 func sourceFingerprint(mounts []MountEntry, sockets []SocketEntry, creds []CredentialEntry, ports []PortEntry, pool int) string {
 	lines := make([]string, 0, len(mounts)+len(sockets)+len(creds))
 	for _, m := range mounts {
@@ -264,6 +265,10 @@ func sourceFingerprint(mounts []MountEntry, sockets []SocketEntry, creds []Crede
 		lines = append(lines, fmt.Sprintf("socket:%q|%q|%q", s.HostPath, s.ContainerPath, s.EnvVar))
 	}
 	for _, c := range creds {
+		if c.BundleName != "" {
+			lines = append(lines, fmt.Sprintf("credential-bundle:%q|%q|%q|%q", c.BundleName, c.HostPath, c.ContainerPath, c.Mode))
+			continue
+		}
 		lines = append(lines, fmt.Sprintf("credential:%q|%q|%q", c.HostPath, c.ContainerPath, c.Mode))
 	}
 	for _, p := range ports {
@@ -381,7 +386,7 @@ func storeApproves(store map[string]string, src, fp string) bool {
 }
 
 // trustedSources computes, per source path, whether the source's gated
-// mounts, sockets, and ad-hoc credentials are all approved (combined
+// mounts, sockets, and credential entries are all approved (combined
 // fingerprint matches the store).
 func trustedSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *PortConfig, workspace string, store map[string]string) map[string]bool {
 	mountsBySrc := map[string][]MountEntry{}
@@ -437,11 +442,12 @@ func trustedSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc 
 }
 
 // FilterTrusted removes untrusted mounts that escape the workspace, untrusted
-// forwarded sockets, and untrusted ad-hoc credential entries, unless their
+// forwarded sockets, and untrusted credential entries, unless their
 // source's combined fingerprint is recorded as trusted (or COI_TRUST_ALL is
 // set). Returns filtered configs plus the dropped resources (so the caller
-// can warn). Trusted-scope and in-workspace mounts are never gated;
-// catalog-referenced credential entries (BundleName != "") are never gated.
+// can warn). Trusted-scope and in-workspace mounts are never gated; a
+// credential entry from a trusted scope is never gated, but one from an
+// untrusted project config is gated whether it is ad-hoc or a catalog bundle.
 func FilterTrusted(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *PortConfig, workspace string) (*MountConfig, []MountEntry, *SocketConfig, []SocketEntry, *CredentialConfig, []CredentialEntry, *PortConfig, []PortEntry) {
 	if TrustAllViaEnv() {
 		return mc, nil, sc, nil, cc, nil, pc, nil
@@ -503,7 +509,7 @@ func FilterTrusted(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *
 	if cc != nil {
 		keptCC = &CredentialConfig{Entries: make([]CredentialEntry, 0, len(cc.Entries))}
 		for _, c := range cc.Entries {
-			if c.Untrusted && c.HostPath != "" && c.BundleName == "" && !trusted[c.SourcePath] {
+			if c.Untrusted && c.HostPath != "" && !trusted[c.SourcePath] {
 				droppedCreds = append(droppedCreds, c)
 				continue
 			}
@@ -549,7 +555,7 @@ func FilterTrusted(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *
 }
 
 // TrustSources records trust for every source that declares gated mounts,
-// sockets, and/or ad-hoc credentials in mc/sc/cc, pinning the current
+// sockets, and/or credential entries in mc/sc/cc, pinning the current
 // combined fingerprint. Returns the set of source paths that were trusted.
 func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *PortConfig, workspace string) ([]string, error) {
 	mountsBySrc := map[string][]MountEntry{}
@@ -653,7 +659,7 @@ func ListTrusted() (map[string]string, error) {
 }
 
 // UntrustedSourcePaths returns the distinct source config paths of untrusted
-// mounts, sockets, and ad-hoc credential entries, the keys under which trust
+// mounts, sockets, and credential entries, the keys under which trust
 // is recorded. `coi untrust` uses this to revoke by the exact stored key
 // (resolved at load) rather than reconstructing it, which would diverge on
 // symlinked/alias/non-default paths.
@@ -682,7 +688,7 @@ func UntrustedSourcePaths(mc *MountConfig, sc *SocketConfig, cc *CredentialConfi
 	}
 	if cc != nil {
 		for _, c := range cc.Entries {
-			if c.Untrusted && c.BundleName == "" {
+			if c.Untrusted {
 				add(c.SourcePath)
 			}
 		}
@@ -738,7 +744,22 @@ func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals 
 			s.SourcePath, s.HostPath, s.ContainerPath, TrustEnvVar,
 		))
 	}
+	seenBundle := map[[2]string]bool{}
 	for _, c := range droppedC {
+		if c.BundleName != "" {
+			// A bundle expands to several files: warn once per bundle and
+			// source, not once per file.
+			key := [2]string{c.SourcePath, c.BundleName}
+			if seenBundle[key] {
+				continue
+			}
+			seenBundle[key] = true
+			logFn(fmt.Sprintf(
+				"Warning: ignoring untrusted credential bundle %q from %s (run 'coi trust' or set %s=1)",
+				c.BundleName, c.SourcePath, TrustEnvVar,
+			))
+			continue
+		}
 		logFn(fmt.Sprintf(
 			"Warning: ignoring untrusted credential entry from %s: %s -> %s (run 'coi trust' or set %s=1)",
 			c.SourcePath, c.HostPath, c.ContainerPath, TrustEnvVar,

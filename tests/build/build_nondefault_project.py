@@ -27,7 +27,7 @@ import subprocess
 
 import pytest
 
-from support.helpers import is_incus_permission_error
+from support.helpers import is_incus_permission_error, write_trusted_coi_config
 
 BASE_ALIAS = "coi-default"  # image.CoiAlias — the default sandbox base
 
@@ -101,11 +101,11 @@ def test_build_succeeds_on_nondefault_project(coi_binary, tmp_path):
                 pytest.skip(f"No permission to import base image: {imp.stderr}")
             pytest.fail(f"Failed to import base into {project}: {imp.stderr}")
 
-        # Select the non-default project via trusted-scope project config, and a
+        # Select the non-default project via trusted config ($COI_CONFIG), and a
         # trivial custom build (no-op script) that still publishes + fingerprints.
+        env = write_trusted_coi_config(f'[incus]\nproject = "{project}"\n')
         coi_dir = tmp_path / ".coi"
         (coi_dir / "profiles" / "nondefault").mkdir(parents=True)
-        (coi_dir / "config.toml").write_text(f'[incus]\nproject = "{project}"\n')
         (coi_dir / "profiles" / "nondefault" / "config.toml").write_text(
             f'[container]\nimage = "{image_name}"\n\n'
             f'[container.build]\nbase = "{BASE_ALIAS}"\nscript = "build.sh"\n'
@@ -117,6 +117,7 @@ def test_build_succeeds_on_nondefault_project(coi_binary, tmp_path):
             capture_output=True,
             text=True,
             timeout=300,
+            env=env,
             cwd=str(tmp_path),
         )
         # Pre-fix, this fails with "image not found: <image>" right after publish.
