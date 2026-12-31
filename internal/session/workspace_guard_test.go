@@ -364,13 +364,19 @@ func TestCheckMountSource_UnreadableDir(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	t.Setenv("HOME", home)
 
-	for _, src := range []string{filepath.Join(locked, "c"), filepath.Join(locked, "new")} {
-		err := CheckMountSource(src)
+	// /proc/1/root is a link only root can read: the refusal names the
+	// directory it sits in, the place coi cannot see through.
+	for _, tc := range []struct{ src, blocked string }{
+		{filepath.Join(locked, "c"), locked},
+		{filepath.Join(locked, "new"), locked},
+		{"/proc/1/root", "/proc/1"},
+	} {
+		err := CheckMountSource(tc.src)
 		if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
-			t.Errorf("CheckMountSource(%q) = %v, want a refusal naming the setting", src, err)
+			t.Errorf("CheckMountSource(%q) = %v, want a refusal naming the setting", tc.src, err)
 		}
-		if err != nil && !strings.Contains(err.Error(), locked) {
-			t.Errorf("CheckMountSource(%q) error %q does not name %s", src, err, locked)
+		if err != nil && !strings.Contains(err.Error(), "passes through "+tc.blocked+",") {
+			t.Errorf("CheckMountSource(%q) error %q does not name %s as unreadable", tc.src, err, tc.blocked)
 		}
 	}
 }
@@ -460,8 +466,8 @@ func TestCheckMountSources_UnreadableDir(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
 		t.Errorf("kept mount below an unreadable directory = %v, want refusal naming the setting", err)
 	}
-	if err != nil && !strings.Contains(err.Error(), locked) {
-		t.Errorf("error %q does not name %s", err, locked)
+	if err != nil && !strings.Contains(err.Error(), "passes through "+locked+",") {
+		t.Errorf("error %q does not name %s as unreadable", err, locked)
 	}
 }
 

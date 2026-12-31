@@ -45,7 +45,7 @@
     },
     "allow_coi_dir_mounts": {
       "type": "boolean",
-      "description": "Allow a [[mounts]] entry or a `coi container mount` source that contains coi's own directory (~/.coi) or lies in it. Default: false: such a mount exposes coi's config, sessions and logs to the container, and a writable one lets the agent rewrite trusted config that the next session applies. Trusted scope only."
+      "description": "Allow a [[mounts]] entry or a `coi container mount` source that contains coi's own directory (~/.coi) or lies in it, and one that passes through a directory coi cannot read (it cannot be checked against ~/.coi). Default: false: such a mount exposes coi's config, sessions and logs to the container, and a writable one lets the agent rewrite trusted config that the next session applies. Trusted scope only."
     }
   }
 }

@@ -551,11 +551,12 @@ type SecurityConfig struct {
 	// untrusted repo configs in both directions.
 	PasswordlessSudo *bool `toml:"passwordless_sudo"`
 	// AllowCoiDirMounts allows a [[mounts]] entry or a `coi container mount`
-	// source that contains coi's own directory (~/.coi) or lies in it. Such a
-	// mount hands the container coi's config, sessions and logs, and a
-	// writable one lets the agent rewrite trusted config that the next
-	// session applies. Default: false (refused). Trusted scope only: stripped
-	// from untrusted repo configs in both directions.
+	// source that contains coi's own directory (~/.coi) or lies in it, and one
+	// that passes through a directory coi cannot read (it cannot be checked
+	// against ~/.coi). Such a mount hands the container coi's config, sessions
+	// and logs, and a writable one lets the agent rewrite trusted config that
+	// the next session applies. Default: false (refused). Trusted scope only:
+	// stripped from untrusted repo configs in both directions.
 	AllowCoiDirMounts *bool `toml:"allow_coi_dir_mounts"`
 }
 
@@ -918,8 +919,9 @@ type CodexToolConfig struct {
 // MountEntry represents a single directory mount configuration
 type MountEntry struct {
 	// Host path (supports ~ expansion). A source that contains coi's own
-	// directory (~/.coi) or lies in it is refused unless
-	// [security] allow_coi_dir_mounts = true (see CheckMountSource).
+	// directory (~/.coi), lies in it, or passes through a directory coi cannot
+	// read is refused unless [security] allow_coi_dir_mounts = true (see
+	// CheckMountSource).
 	Host      string `toml:"host"`
 	Container string `toml:"container"` // Container path (must be absolute)
 	Readonly  bool   `toml:"readonly"`  // Mount read-only (default: false)
