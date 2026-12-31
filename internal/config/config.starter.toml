@@ -62,6 +62,8 @@
 # mode = "restricted"            # restricted | open | allowlist | learn | none
 # none: no outbound network at all (allowlist mode that ignores allowed_domains,
 # [[network.hosts]], allowed_ports, allow_local_network_access, allow_host_access)
+# coi build runs under this mode too: allowlist and none build in restricted
+# mode with the private-network and metadata blocks on, so downloads work
 # block_private_networks = true  # block RFC1918 / 100.64.0.0/10 from the container
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode; needs nft
 # allow_local_network_access = false
