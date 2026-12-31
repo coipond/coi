@@ -37,7 +37,17 @@ def test_start_frozen_reapplies_policy(coi_binary, cleanup_containers, workspace
 
     # === Phase 1: a running container with its policy ===
 
-    result = run_coi_command(coi_binary, "container", "launch", "coi-default", name)
+    # Pin the launch policy to restricted through the trusted scope: a global
+    # config (CI's opens the network) must not decide the saved policy, and
+    # the assertions below hold only for a restricted policy.
+    launch_env = write_trusted_coi_config('[network]\nmode = "restricted"\n')
+    result = subprocess.run(
+        [coi_binary, "container", "launch", "coi-default", name],
+        capture_output=True,
+        text=True,
+        env=launch_env,
+        timeout=60,
+    )
     assert result.returncode == 0, f"launch failed: {result.stderr}"
     ip = container_ipv4(name)
     assert ip, f"no IPv4 reported for {name}"
