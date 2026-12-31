@@ -111,6 +111,9 @@ func TestWithDisableShiftHint(t *testing.T) {
 	if !strings.Contains(wrapped.Error(), "disable_shift = true") {
 		t.Errorf("hint must mention the disable_shift workaround, got: %s", wrapped.Error())
 	}
+	if !strings.Contains(wrapped.Error(), "a profile under ~/.coi/profiles") {
+		t.Errorf("hint must name the profile location where [incus] applies, got: %s", wrapped.Error())
+	}
 }
 
 // TestStartRetryError covers the #716 fix: a start-retry branch adds the
