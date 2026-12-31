@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -391,18 +392,27 @@ func TestServe_CtxCancelClosesPendingAgentRequest(t *testing.T) {
 
 // A client that leaves while its request is still waiting on the agent must
 // free its connection slot: after maxConns such clients, a new one is served,
-// not closed.
+// not closed. The clients leave only once the agent has their request, so a
+// reader that failed to close the agent connection keeps all the slots.
 func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
+	var pending int32
 	agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
 		if req[0] == signRequest {
+			atomic.AddInt32(&pending, 1)
 			<-hang // the departed clients' requests never answer
 			return false
 		}
 		return writeFrame(c, []byte{12, 1}) == nil
 	})
 	r := startRelay(t, agent.path, nil)
+	conns := make([]net.Conn, 0, maxConns)
+	defer func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}()
 	for i := 0; i < maxConns; i++ {
 		c, err := net.Dial("unix", r.path)
 		if err != nil {
@@ -411,10 +421,24 @@ func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 		if err := writeFrame(c, []byte{signRequest}); err != nil {
 			t.Fatalf("client %d send: %v", i, err)
 		}
-		_ = c.Close() // leaves with the request pending
+		conns = append(conns, c)
 	}
-	// Give the relay a moment to notice each departure.
+	// Wait until every request sits on the agent before the clients leave:
+	// leaving earlier would free the slot even if the reader never closed
+	// the agent connection.
 	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&pending) < int32(maxConns) {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d requests reached the agent", atomic.LoadInt32(&pending), maxConns)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, c := range conns {
+		_ = c.Close() // leaves with the request pending on the agent
+	}
+	conns = nil
+	// Give the relay a moment to notice each departure.
+	sdeadline := time.Now().Add(2 * time.Second)
 	for {
 		c, err := net.Dial("unix", r.path)
 		if err != nil {
@@ -429,10 +453,41 @@ func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 		if err == nil && len(reply) > 0 && reply[0] != agentFailure {
 			return // served: slots were freed
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(sdeadline) {
 			t.Fatalf("new client refused after %d departed clients (reply=%v)", maxConns, reply)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A client that queues a second request and then leaves must not strand the
+// reader goroutine on the send: the exchange loop returns when its write to
+// the gone client fails, and the reader has to go with it, frame and all.
+func TestServe_ReaderExitsWhenLoopReturns(t *testing.T) {
+	agent := newFakeAgent(t, replyWith([]byte{12, 1}))
+	r := startRelay(t, agent.path, nil)
+	before := runtime.NumGoroutine()
+	big := make([]byte, 200*1024)
+	big[0] = requestIdentities
+	for i := 0; i < 100; i++ {
+		c, err := net.Dial("unix", r.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFrame(c, []byte{requestIdentities}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFrame(c, big); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close() // leaves with the big frame still queued
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for runtime.NumGoroutine() > before+2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutines after departed clients: %d, was %d (a reader held its frame)", runtime.NumGoroutine(), before)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

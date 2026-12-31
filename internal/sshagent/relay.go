@@ -135,6 +135,12 @@ func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, e
 		body []byte
 	}
 	reqs := make(chan request)
+	// loopDone closes when the loop below returns (e.g. a write to the
+	// client failed). Without it a reader holding a request would block on
+	// the send until the relay exits, keeping its frame of up to 256 KiB
+	// alive after the slot was already freed.
+	loopDone := make(chan struct{})
+	defer close(loopDone)
 	go func() {
 		// When the client leaves (or ctx ends) while a request is still
 		// waiting on the agent, closing the agent connection here is what
@@ -156,6 +162,8 @@ func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, e
 			select {
 			case reqs <- request{body: body}:
 			case <-ctx.Done():
+				return
+			case <-loopDone:
 				return
 			}
 		}
