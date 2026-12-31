@@ -188,8 +188,9 @@ func TestServe_ForwardsListAndSign(t *testing.T) {
 }
 
 func TestServe_RefusesEveryOtherRequest(t *testing.T) {
-	// 1,3,7,8,9 are the v1 add/remove/lock requests; 17-27 the v2 add, remove,
-	// smartcard, lock/unlock, constrained and extension requests; 200 unknown.
+	// 1,3,7,8,9 are the v1 add/remove/lock requests; 17-26 the v2 add, remove,
+	// smartcard, lock/unlock and constrained requests; 27 here carries a body
+	// that is not the session-bind name; 200 unknown.
 	for _, typ := range []byte{1, 3, 7, 8, 9, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 200} {
 		t.Run(strconv.Itoa(int(typ)), func(t *testing.T) {
 			agent := newFakeAgent(t, replyWith([]byte{6}))
@@ -203,6 +204,125 @@ func TestServe_RefusesEveryOtherRequest(t *testing.T) {
 			}
 			if got := agent.received(); len(got) != 0 {
 				t.Errorf("type %d reached the agent: %v", typ, got)
+			}
+		})
+	}
+}
+
+// extensionBody builds an extension request (27) for the given name and
+// payload. The forwarded name is spelled out here, not taken from the
+// production constant, so a change there cannot silently move the tests.
+func extensionBody(name string, payload []byte) []byte {
+	b := []byte{27}
+	b = append(b, agentString([]byte(name))...)
+	return append(b, payload...)
+}
+
+const testBindName = "session-bind@openssh.com"
+
+func TestServe_ForwardsSessionBind(t *testing.T) {
+	agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
+		return writeFrame(c, []byte{req[0] + 1}) == nil
+	})
+	r := startRelay(t, agent.path, nil)
+	c := r.dial(t)
+	bind1 := extensionBody(testBindName, []byte{1, 2})
+	bind2 := extensionBody(testBindName, []byte{3})
+	listReq := []byte{requestIdentities}
+	signReq := []byte{signRequest, 'd'}
+	for i, tc := range []struct {
+		req   []byte
+		reply []byte
+	}{
+		{bind1, []byte{28}},
+		{bind2, []byte{28}},
+		{listReq, []byte{12}},
+		{signReq, []byte{14}},
+	} {
+		if got := request(t, c, tc.req); !equalFrame(got, tc.reply) {
+			t.Errorf("request %d reply = %v, want %v", i, got, tc.reply)
+		}
+	}
+	if n := atomic.LoadInt32(r.dialCount); n != 1 {
+		t.Errorf("agent dialled %d times, want 1", n)
+	}
+	want := [][]byte{bind1, bind2, listReq, signReq}
+	got := agent.received()
+	if len(got) != len(want) {
+		t.Fatalf("agent received %d requests, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if string(got[i]) != string(want[i]) {
+			t.Errorf("agent request %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+// An agent that does not know the extension refuses it and the relay passes
+// that refusal on, so plain keys keep working with such an agent. The agent's
+// own failure byte is passed on too: the relay does not answer the bind
+// itself.
+func TestServe_PassesOnRefusedSessionBind(t *testing.T) {
+	for _, refusal := range [][]byte{{28}, {5}} {
+		agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
+			if req[0] == 27 {
+				return writeFrame(c, refusal) == nil
+			}
+			return writeFrame(c, []byte{12, 1}) == nil
+		})
+		r := startRelay(t, agent.path, nil)
+		c := r.dial(t)
+		if got := request(t, c, extensionBody(testBindName, nil)); !equalFrame(got, refusal) {
+			t.Errorf("bind reply = %v, want the agent's refusal %v", got, refusal)
+		}
+		if got := request(t, c, []byte{requestIdentities}); !equalFrame(got, []byte{12, 1}) {
+			t.Errorf("list reply = %v, want the forwarded reply", got)
+		}
+		if n := atomic.LoadInt32(r.dialCount); n != 1 {
+			t.Errorf("agent dialled %d times, want 1", n)
+		}
+		if got := agent.received(); len(got) != 2 || got[0][0] != 27 {
+			t.Errorf("agent received %v, want the bind then the list", got)
+		}
+	}
+}
+
+// Only the session-bind extension passes, and only under its exact name: the
+// name is compared with its wire length prefix, so a shorter, longer or
+// truncated name, a wrong type, or any other extension is refused and never
+// reaches the agent.
+func TestServe_RefusesOtherExtensions(t *testing.T) {
+	const full = "session-bind@openssh.com"
+	for _, tc := range []struct {
+		what string
+		body []byte
+	}{
+		{"empty name", extensionBody("", nil)},
+		{"shorter name", extensionBody("session-bind@openssh.co", nil)},
+		{"longer name", extensionBody("session-bind@openssh.comx", nil)},
+		{"prefixed name", extensionBody("xsession-bind@openssh.com", nil)},
+		{"wrong case", extensionBody("Session-Bind@openssh.com", nil)},
+		{"name plus NUL", extensionBody(full+"\x00", nil)},
+		{"other extension", extensionBody("query", nil)},
+		{"no name", []byte{27}},
+		{"two length bytes", []byte{27, 0, 0}},
+		{"length 24, 23 name bytes", append([]byte{27, 0, 0, 0, 24}, full[:23]...)},
+		{"length 23, full name", append([]byte{27, 0, 0, 0, 23}, full...)},
+		{"length 25, full name", append([]byte{27, 0, 0, 0, 25}, full...)},
+		{"length 0xffffffff, full name", append([]byte{27, 0xff, 0xff, 0xff, 0xff}, full...)},
+		{"bind name under type 25", append([]byte{25, 0, 0, 0, 24}, full...)},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			agent := newFakeAgent(t, replyWith([]byte{6}))
+			r := startRelay(t, agent.path, nil)
+			if reply := request(t, r.dial(t), tc.body); !isFailure(reply) {
+				t.Errorf("reply = %v, want the failure frame", reply)
+			}
+			if n := atomic.LoadInt32(r.dialCount); n != 0 {
+				t.Errorf("dialled the agent %d times, want 0", n)
+			}
+			if got := agent.received(); len(got) != 0 {
+				t.Errorf("request reached the agent: %v", got)
 			}
 		})
 	}
@@ -349,6 +469,129 @@ func TestServe_AgentClosesMidReply(t *testing.T) {
 	// next request redials and gets the agent's real reply.
 	if got := request(t, c, []byte{requestIdentities}); !equalFrame(got, []byte{12, 3}) {
 		t.Errorf("second reply = %v, want the redial to succeed", got)
+	}
+}
+
+// A client that has sent a session-bind is closed, not redialled, when its
+// agent connection fails: the bind lives on that connection and a silent
+// redial would lose it. The next client is served normally.
+func TestServe_AgentFailureClosesBoundClient(t *testing.T) {
+	for _, tc := range []struct {
+		what      string
+		dialErr   func(n int32) error
+		dropNth   int32 // 1-based request index the agent drops without a reply (0 = none)
+		bindReply byte  // reply to the bind when it is not the dropped request (0 = none)
+	}{
+		{what: "drop on the bind itself", dropNth: 1},
+		{what: "drop on the list after an accepted bind", dropNth: 2, bindReply: 28},
+		{what: "drop on the list after a refused bind", dropNth: 2, bindReply: 5},
+		{
+			what: "dial fails on a first-request bind",
+			dialErr: func(n int32) error {
+				if n == 1 {
+					return errors.New("dial refused")
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			var n int32
+			agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
+				if atomic.AddInt32(&n, 1) == tc.dropNth {
+					return false
+				}
+				if req[0] == 27 {
+					return writeFrame(c, []byte{tc.bindReply}) == nil
+				}
+				return writeFrame(c, []byte{12, 1}) == nil
+			})
+			r := startRelay(t, agent.path, tc.dialErr)
+			c := r.dial(t)
+			if tc.bindReply != 0 {
+				if got := request(t, c, extensionBody(testBindName, nil)); !equalFrame(got, []byte{tc.bindReply}) {
+					t.Fatalf("bind reply = %v, want %d", got, tc.bindReply)
+				}
+				_ = writeFrame(c, []byte{requestIdentities})
+			} else {
+				_ = writeFrame(c, extensionBody(testBindName, nil))
+			}
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if _, err := readRaw(c); !errors.Is(err, io.EOF) {
+				t.Errorf("read after the bound failure = %v, want io.EOF", err)
+			}
+			if n := atomic.LoadInt32(r.dialCount); n != 1 {
+				t.Errorf("agent dialled %d times, want 1: no redial after a bound failure", n)
+			}
+			if got := request(t, r.dial(t), []byte{requestIdentities}); !equalFrame(got, []byte{12, 1}) {
+				t.Errorf("new client reply = %v, want the forwarded reply", got)
+			}
+		})
+	}
+}
+
+// A refused request from a bound client still gets the failure reply and
+// keeps the agent connection: only a failed agent connection closes it.
+func TestServe_BoundClientRefusedRequestKeepsConnection(t *testing.T) {
+	agent := newFakeAgent(t, replyWith([]byte{12, 1}))
+	r := startRelay(t, agent.path, nil)
+	c := r.dial(t)
+	if got := request(t, c, extensionBody(testBindName, nil)); !equalFrame(got, []byte{12, 1}) {
+		t.Fatalf("bind reply = %v, want the forwarded reply", got)
+	}
+	if got := request(t, c, []byte{19}); !isFailure(got) {
+		t.Errorf("refused reply = %v, want failure", got)
+	}
+	if got := request(t, c, []byte{requestIdentities}); !equalFrame(got, []byte{12, 1}) {
+		t.Errorf("list reply = %v, want the forwarded reply on the same connection", got)
+	}
+	if n := atomic.LoadInt32(r.dialCount); n != 1 {
+		t.Errorf("agent dialled %d times, want 1", n)
+	}
+}
+
+// A bound client keeps the agent connection it bound on: a changed agent
+// path moves only new client connections, never the bound one.
+func TestServe_BoundClientKeepsItsAgent(t *testing.T) {
+	agent1 := newFakeAgent(t, replyWith([]byte{12, 1}))
+	agent2 := newFakeAgent(t, replyWith([]byte{12, 2}))
+	var mu sync.Mutex
+	current := agent1.path
+	dial := func() (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return net.Dial("unix", current)
+	}
+	path := filepath.Join(shortTempDir(t), "relay.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = Serve(ctx, ln, dial) }()
+
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if got := request(t, c, extensionBody(testBindName, nil)); !equalFrame(got, []byte{12, 1}) {
+		t.Fatalf("bind reply = %v, want agent 1's reply", got)
+	}
+	mu.Lock()
+	current = agent2.path
+	mu.Unlock()
+	if got := request(t, c, []byte{requestIdentities}); !equalFrame(got, []byte{12, 1}) {
+		t.Errorf("bound client reply = %v, want agent 1's reply", got)
+	}
+	c2, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	if got := request(t, c2, []byte{requestIdentities}); !equalFrame(got, []byte{12, 2}) {
+		t.Errorf("new client reply = %v, want agent 2's reply", got)
 	}
 }
 

@@ -1,11 +1,14 @@
 // Package sshagent filters the SSH agent protocol between a coi container and
-// the host's ssh-agent. It forwards only identity listing and signing, so a
-// container can use the forwarded keys to authenticate and sign but cannot add
-// keys to, remove keys from, lock or otherwise change the host agent. Every
-// other request is answered with a failure and never reaches the host agent.
+// the host's ssh-agent. It forwards identity listing, signing, and the
+// session-bind extension request, so a container can use the forwarded keys
+// to authenticate and sign — including keys added with a destination
+// constraint — but cannot add keys to, remove keys from, lock or otherwise
+// change the host agent. Every other request is answered with a failure and
+// never reaches the host agent.
 package sshagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -14,14 +17,22 @@ import (
 	"sync"
 )
 
-// SSH agent protocol message types. Only the two below are forwarded to the
+// SSH agent protocol message types. Only the ones below are forwarded to the
 // host agent; every other request is answered locally with agentFailure.
 const (
 	agentFailure = 5
 
 	requestIdentities = 11
 	signRequest       = 13
+	extensionRequest  = 27
 )
+
+// sessionBindName is the wire form of the one extension request that is
+// forwarded: "session-bind@openssh.com" behind its 4-byte length prefix, so
+// a shorter, longer or truncated name cannot match. It ties the agent
+// connection to one SSH session; keys added with a destination constraint
+// need that record to sign.
+var sessionBindName = []byte("\x00\x00\x00\x18session-bind@openssh.com")
 
 // maxFrame is OpenSSH's AGENT_MAX_LEN: the largest agent packet either side
 // may send. A larger claimed length is refused without being read, so a
@@ -41,13 +52,13 @@ var errBadFrame = errors.New("ssh agent: malformed frame length")
 var failureFrame = []byte{0x00, 0x00, 0x00, 0x01, agentFailure}
 
 // Serve accepts agent connections on ln and proxies each to the host agent
-// through dialAgent, forwarding only requestIdentities and signRequest and
-// answering every other request with a failure. It returns when ctx is
-// cancelled (which closes ln, every open container connection and every
-// agent connection they hold) or ln is closed, after its per-connection
-// goroutines finish. dialAgent is called per connection on its first
-// forwarded request, so a host agent that appears later is picked up without
-// a restart.
+// through dialAgent, forwarding requestIdentities, signRequest and the
+// session-bind extension and answering every other request with a failure.
+// It returns when ctx is cancelled (which closes ln, every open container
+// connection and every agent connection they hold) or ln is closed, after its
+// per-connection goroutines finish. dialAgent is called per connection on its
+// first forwarded request, so a host agent that appears later is picked up
+// without a restart.
 func Serve(ctx context.Context, ln net.Listener, dialAgent func() (net.Conn, error)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -112,13 +123,16 @@ func Serve(ctx context.Context, ln net.Listener, dialAgent func() (net.Conn, err
 // owns the client side: when the client leaves while a request is still
 // waiting on the agent (a confirmation prompt, a hardware-key touch), the
 // agent connection is closed, so neither the connection slot nor the relay's
-// shutdown is held by a client that is gone. track/untrack register the agent
-// connection so ctx cancel can close it too.
+// shutdown is held by a client that is gone. Once the client has sent a
+// session-bind, a failed agent connection ends the client connection too:
+// the bind lives on that agent connection and a redial cannot replay it.
+// track/untrack register the agent connection so ctx cancel can close it too.
 func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, error), track, untrack func(net.Conn)) {
 	defer conn.Close()
 
 	var mu sync.Mutex
 	var agent net.Conn
+	bound := false
 	readerDone := false
 	killAgent := func() {
 		mu.Lock()
@@ -177,11 +191,17 @@ func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, e
 			if !ok {
 				return // client left; the deferred killAgent drops a pending request
 			}
-			if len(r.body) == 0 || !allowed(r.body[0]) {
+			if !allowed(r.body) {
 				if _, err := conn.Write(failureFrame); err != nil {
 					return
 				}
 				continue
+			}
+			if isSessionBind(r.body) {
+				// The agent records the bind on this connection whatever
+				// its reply, so from here a lost agent connection cannot
+				// be replaced invisibly.
+				bound = true
 			}
 			mu.Lock()
 			a := agent
@@ -190,6 +210,9 @@ func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, e
 				var err error
 				a, err = dialAgent()
 				if err != nil {
+					if bound {
+						return
+					}
 					if _, werr := conn.Write(failureFrame); werr != nil {
 						return
 					}
@@ -211,9 +234,13 @@ func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, e
 			reply, err := exchange(a, r.body)
 			if err != nil {
 				// A failed exchange leaves the agent stream at an unknown
-				// point, so drop it: answer a failure now and redial on the
-				// next request.
+				// point, so drop it. An unbound client gets a failure and
+				// redials on the next request; a bound one is closed, as
+				// its session-bind lived on that agent connection.
 				killAgent()
+				if bound {
+					return
+				}
 				if _, werr := conn.Write(failureFrame); werr != nil {
 					return
 				}
@@ -226,9 +253,26 @@ func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, e
 	}
 }
 
-// allowed reports whether an agent request of the given type is forwarded.
-func allowed(requestType byte) bool {
-	return requestType == requestIdentities || requestType == signRequest
+// allowed reports whether an agent request body is forwarded: identity
+// listing, signing, or the session-bind extension under its exact name.
+func allowed(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch body[0] {
+	case requestIdentities, signRequest:
+		return true
+	case extensionRequest:
+		return isSessionBind(body)
+	}
+	return false
+}
+
+// isSessionBind reports whether body is an extension request for the one
+// extension that is forwarded. The name is compared with its wire length
+// prefix, so a shorter, longer or truncated name cannot match.
+func isSessionBind(body []byte) bool {
+	return body[0] == extensionRequest && bytes.HasPrefix(body[1:], sessionBindName)
 }
 
 // exchange forwards one request body to the agent and returns its full reply
