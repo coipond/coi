@@ -781,13 +781,17 @@ var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
 // types input into it.
 func (e *macEnv) runInPTY(input string, args ...string) runResult {
 	e.t.Helper()
-	return e.runInPTYKeys([]timedKey{{0, input}}, args...)
+	return e.runInPTYKeys([]timedKey{{0, input, ""}}, args...)
 }
 
 // timedKey is input typed into the terminal after a delay.
 type timedKey struct {
 	after time.Duration
 	keys  string
+	// waitFor, when set, names a file in FAKE_LIMA_DIR that must exist before
+	// `after` starts counting, so a key aimed at a step lands in that step
+	// however slow the machine is.
+	waitFor string
 }
 
 func (e *macEnv) runInPTYKeys(keys []timedKey, args ...string) runResult {
@@ -813,6 +817,12 @@ func (e *macEnv) runInPTYKeys(keys []timedKey, args ...string) runResult {
 	}
 	go func() {
 		for _, k := range keys {
+			if k.waitFor != "" {
+				path := filepath.Join(e.lima, k.waitFor)
+				for deadline := time.Now().Add(60 * time.Second); !fileExists(path) && time.Now().Before(deadline); {
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
 			time.Sleep(k.after)
 			_, _ = typist.WriteString(k.keys)
 		}
@@ -978,7 +988,10 @@ func TestInstallMacos_TerminalUninstall(t *testing.T) {
 func TestInstallMacos_CtrlCStopsStepAndRemovesHalfCreatedVM(t *testing.T) {
 	e := newMacEnv(t, true)
 	e.extra = []string{"FAKE_LIMA_SLOW_START=4"}
-	r := e.runInPTYKeys([]timedKey{{0, "\r"}, {2 * time.Second, "\x03"}})
+	// Ctrl-C once the fake create has started (it writes start.pid), not at a
+	// fixed time after Enter: on a slow runner the checks before it can take
+	// longer than that, and the key then misses the step.
+	r := e.runInPTYKeys([]timedKey{{0, "\r", ""}, {500 * time.Millisecond, "\x03", "start.pid"}})
 	if r.code != 130 {
 		t.Errorf("exit code = %d, want 130 (interrupted); output:\n%s", r.code, r.out)
 	}

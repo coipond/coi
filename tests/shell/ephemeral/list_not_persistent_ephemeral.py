@@ -13,6 +13,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     leave_session,
     send_prompt,
@@ -102,11 +103,7 @@ def test_list_not_persistent(coi_binary, cleanup_containers, workspace_dir):
 
     # === Phase 3: Cleanup ===
 
-    # Exit CLI
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Exit bash
     leave_session(child, "exit", timeout=30)

@@ -13,38 +13,17 @@ All tests write suspicious lines directly into the container via incus exec
 
 import subprocess
 import time
-from pathlib import Path
 
 import pytest
 
 from support.monitoring import (
-    cleanup_container,
-    get_container_name_from_workspace,
     get_threat_events,
-    wait_for_container_running,
+    monitored_shell,
 )
 
 # ---------------------------------------------------------------------------
 # Local helpers
 # ---------------------------------------------------------------------------
-
-
-def terminate_shell(proc):
-    """Fully reap a `coi shell` process so its monitor releases host resources.
-
-    A bare proc.terminate() is fire-and-forget: the monitor daemon (inotify
-    watches, cgroup/nft state) may still be alive when the next test's container
-    starts, starving it. Wait for the process to actually exit, escalating to
-    SIGKILL if it doesn't."""
-    proc.terminate()
-    try:
-        proc.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
 
 
 def container_exec_ready(name, timeout=30):
@@ -112,30 +91,13 @@ class TestLogWatcherInotify:
         Verifies that both log candidates are actively watched — the existing
         TestAuthLogWatcher suite only exercises auth.log.
         """
-        config_path = Path.home() / ".coi" / "config.toml"
-        backup = config_path.read_text() if config_path.exists() else None
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(_monitoring_config())
-
-        container_name = (
-            get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + "-66"
-        )
-        proc = subprocess.Popen(
-            [coi_binary, "shell", "--workspace", str(test_workspace), "--slot", "66"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        try:
-            assert wait_for_container_running(container_name), (
-                f"Container {container_name} did not start"
-            )
+        config = _monitoring_config()
+        with monitored_shell(test_workspace, coi_binary, 66, config) as (container_name, _):
             # "Running" != agent-ready: wait until incus exec actually works before
             # writing, so a slow agent under CI load doesn't silently drop the write.
             assert container_exec_ready(container_name), (
                 f"Container {container_name} agent not ready for exec"
             )
-            time.sleep(3)  # wait for security monitor to start
 
             write_syslog = [
                 "incus",
@@ -183,13 +145,6 @@ class TestLogWatcherInotify:
                 f"(line_present_in_container={wrote}), got events: {events}"
             )
             assert auth_events[0].get("level") == "warning"
-        finally:
-            terminate_shell(proc)
-            if backup:
-                config_path.write_text(backup)
-            elif config_path.exists():
-                config_path.unlink()
-            cleanup_container(container_name, coi_binary)
 
     def test_event_detected_promptly(self, test_workspace, coi_binary):
         """Auth log threat is detected after the failed-login line is written.
@@ -202,25 +157,8 @@ class TestLogWatcherInotify:
         re-appended periodically so a monitoring-daemon startup race under load
         (watch not yet active at the first write) can't cause a permanent miss.
         """
-        config_path = Path.home() / ".coi" / "config.toml"
-        backup = config_path.read_text() if config_path.exists() else None
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(_monitoring_config())
-
-        container_name = (
-            get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + "-67"
-        )
-        proc = subprocess.Popen(
-            [coi_binary, "shell", "--workspace", str(test_workspace), "--slot", "67"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        try:
-            assert wait_for_container_running(container_name), (
-                f"Container {container_name} did not start"
-            )
-            time.sleep(3)
+        config = _monitoring_config()
+        with monitored_shell(test_workspace, coi_binary, 67, config) as (container_name, _):
 
             def append_auth_line():
                 subprocess.run(
@@ -272,13 +210,6 @@ class TestLogWatcherInotify:
                 f"Expected auth threat within 20 s (inotify + backstop), elapsed {elapsed:.1f}s. "
                 f"Events: {events}"
             )
-        finally:
-            terminate_shell(proc)
-            if backup:
-                config_path.write_text(backup)
-            elif config_path.exists():
-                config_path.unlink()
-            cleanup_container(container_name, coi_binary)
 
     def test_log_rotation_handled(self, test_workspace, coi_binary):
         """Events are detected in a new auth.log file after log rotation.
@@ -288,24 +219,8 @@ class TestLogWatcherInotify:
         trigger re-registration of the new file so subsequent writes are still
         detected.
         """
-        config_path = Path.home() / ".coi" / "config.toml"
-        backup = config_path.read_text() if config_path.exists() else None
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(_monitoring_config())
-
-        container_name = (
-            get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + "-68"
-        )
-        proc = subprocess.Popen(
-            [coi_binary, "shell", "--workspace", str(test_workspace), "--slot", "68"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        try:
-            assert wait_for_container_running(container_name), (
-                f"Container {container_name} did not start"
-            )
+        config = _monitoring_config()
+        with monitored_shell(test_workspace, coi_binary, 68, config) as (container_name, _):
             # "Running" != agent-ready: wait until incus exec actually works before
             # writing, so a slow agent under CI load doesn't silently drop writes.
             assert container_exec_ready(container_name), (
@@ -432,10 +347,3 @@ class TestLogWatcherInotify:
                 f"Expected auth threat from post-rotation auth.log, "
                 f"events after rotation: {get_threat_events(container_name)}"
             )
-        finally:
-            terminate_shell(proc)
-            if backup:
-                config_path.write_text(backup)
-            elif config_path.exists():
-                config_path.unlink()
-            cleanup_container(container_name, coi_binary)

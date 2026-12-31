@@ -120,3 +120,51 @@ func TestParseCredentialConfig_AdHocRejectsRelativeContainerPath(t *testing.T) {
 		t.Fatal("expected error for relative container path")
 	}
 }
+
+func TestParseCredentialConfig_BundleCarriesTrustFields(t *testing.T) {
+	t.Setenv("HOME", "/home/tester")
+	cfg := &config.Config{
+		Credentials: []config.CredentialEntry{
+			{Bundle: "claude", Untrusted: true, SourcePath: "/ws/.coi/config.toml"},
+		},
+	}
+	cc, err := ParseCredentialConfig(cfg)
+	if err != nil {
+		t.Fatalf("ParseCredentialConfig: %v", err)
+	}
+	// claude bundle: 4 essential files + 1 state file (.claude.json) = 5 entries.
+	if len(cc.Entries) != 5 {
+		t.Fatalf("expected 5 entries for claude bundle, got %d: %+v", len(cc.Entries), cc.Entries)
+	}
+	for _, e := range cc.Entries {
+		if !e.Untrusted || e.SourcePath != "/ws/.coi/config.toml" {
+			t.Errorf("bundle entry did not carry trust marks: %+v", e)
+		}
+	}
+	foundState := false
+	for _, e := range cc.Entries {
+		if e.ContainerPath == ".claude.json" {
+			foundState = true
+		}
+	}
+	if !foundState {
+		t.Errorf("expected a .claude.json state-file entry carrying trust marks, got %+v", cc.Entries)
+	}
+}
+
+func TestParseCredentialConfig_TrustedBundleStaysTrusted(t *testing.T) {
+	t.Setenv("HOME", "/home/tester")
+	cfg := &config.Config{
+		Credentials: []config.CredentialEntry{{Bundle: "ollama"}},
+	}
+	cc, err := ParseCredentialConfig(cfg)
+	if err != nil {
+		t.Fatalf("ParseCredentialConfig: %v", err)
+	}
+	if len(cc.Entries) != 1 {
+		t.Fatalf("expected 1 entry for ollama bundle, got %d", len(cc.Entries))
+	}
+	if cc.Entries[0].Untrusted {
+		t.Errorf("a bundle from a trusted source must not be marked Untrusted: %+v", cc.Entries[0])
+	}
+}

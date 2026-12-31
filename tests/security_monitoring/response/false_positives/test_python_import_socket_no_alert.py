@@ -8,15 +8,18 @@ import pytest
 
 from support.monitoring import (
     cleanup_container,
+    exec_proved,
     get_container_name_from_workspace,
     get_container_state,
     get_threat_events,
+    script_ran_proved,
     wait_for_container_running,
 )
 
 
 def test_python_import_socket_no_alert(test_workspace, enable_monitoring, coi_binary):
-    """Test that importing socket without using it doesn't trigger."""
+    """Test that importing socket without using it doesn't trigger. The script's
+    exit code and its own print prove it ran before the not-flagged asserts."""
     # Create a script that imports socket but doesn't use it maliciously
     benign_script = Path(test_workspace) / "benign.py"
     benign_script.write_text(
@@ -47,40 +50,37 @@ time.sleep(2)
 
     container_name = get_container_name_from_workspace(test_workspace).rsplit("-", 1)[0] + "-25"
 
-    if not wait_for_container_running(container_name):
-        proc.terminate()
-        pytest.fail(f"Container {container_name} did not start")
+    try:
+        if not wait_for_container_running(container_name):
+            pytest.fail(f"Container {container_name} did not start")
 
-    # Wait for monitoring baseline to stabilize
-    time.sleep(10)
+        # Wait for monitoring baseline to stabilize
+        time.sleep(10)
 
-    # Run the benign script
-    subprocess.Popen(
-        [
-            "incus",
-            "exec",
+        # Run the benign script.
+        exec_proved(
+            coi_binary,
             container_name,
-            "--",
-            "python3",
-            "/workspace/benign.py",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+            "python3 /workspace/benign.py",
+            script_ran_proved("Hello world", "the benign script"),
+            timeout=30,
+        )
 
-    time.sleep(5)
+        time.sleep(5)
 
-    # Container should still be running
-    state = get_container_state(container_name)
-    assert state == "Running", "Benign python script should not trigger alerts"
+        # Container should still be running
+        state = get_container_state(container_name)
+        assert state == "Running", "Benign python script should not trigger alerts"
 
-    # No CRITICAL reverse shell alerts
-    events = get_threat_events(container_name)
-    critical = [e for e in events if e.get("level") == "critical"]
+        # No CRITICAL reverse shell alerts
+        events = get_threat_events(container_name)
+        critical = [e for e in events if e.get("level") == "critical"]
 
-    # Reverse shell detection requires network activity, not just socket import
-    reverse_shells = [e for e in critical if "reverse shell" in e.get("title", "").lower()]
-    assert len(reverse_shells) == 0, "Importing socket without network activity should not trigger"
-
-    proc.terminate()
-    cleanup_container(container_name, coi_binary)
+        # Reverse shell detection requires network activity, not just socket import
+        reverse_shells = [e for e in critical if "reverse shell" in e.get("title", "").lower()]
+        assert len(reverse_shells) == 0, (
+            "Importing socket without network activity should not trigger"
+        )
+    finally:
+        proc.terminate()
+        cleanup_container(container_name, coi_binary)

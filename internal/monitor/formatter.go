@@ -4,13 +4,23 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/coipond/coi/internal/terminal"
 )
 
-// FormatSnapshot formats a monitoring snapshot as human-readable text
-func FormatSnapshot(snapshot MonitorSnapshot) string {
+// threatFieldMaxRunes is how long a threat's title, description, path or
+// process field may be on a monitor row: longer values are cut.
+const threatFieldMaxRunes = 200
+
+// FormatSnapshot formats a monitoring snapshot as human-readable text.
+// logged holds the threats the session monitor wrote to the container's
+// audit log, newest first; they join the snapshot's live threats in the
+// RECENT THREATS section.
+func FormatSnapshot(snapshot MonitorSnapshot, logged []ThreatEvent) string {
 	var sb strings.Builder
 	writeHeader(&sb, snapshot)
-	writeThreats(&sb, snapshot)
+	writeThreats(&sb, snapshot.Threats, logged)
 	writeNetwork(&sb, snapshot)
 	writeProcesses(&sb, snapshot)
 	writeFilesystem(&sb, snapshot)
@@ -31,71 +41,161 @@ func writeHeader(sb *strings.Builder, snapshot MonitorSnapshot) {
 	sb.WriteString(strings.Repeat("━", 70) + "\n\n")
 }
 
-// writeThreats appends its section of the monitor snapshot to sb.
-func writeThreats(sb *strings.Builder, snapshot MonitorSnapshot) {
-	// Threats summary
-	if len(snapshot.Threats) > 0 {
-		criticalCount := 0
-		highCount := 0
-		warningCount := 0
-		infoCount := 0
+// writeThreats appends its section of the monitor snapshot to sb. live are
+// the snapshot's own threats and logged the threats the session monitor
+// wrote to the audit log, newest first; the header counts cover the rows
+// both produce.
+func writeThreats(sb *strings.Builder, live, logged []ThreatEvent) {
+	rows := mergeLoggedThreats(live, logged)
+	if len(rows) == 0 {
+		return
+	}
+	criticalCount := 0
+	highCount := 0
+	warningCount := 0
+	infoCount := 0
 
-		for _, threat := range snapshot.Threats {
-			switch threat.Level {
-			case ThreatLevelCritical:
-				criticalCount++
-			case ThreatLevelHigh:
-				highCount++
-			case ThreatLevelWarning:
-				warningCount++
-			case ThreatLevelInfo:
-				infoCount++
-			}
-		}
-
-		sb.WriteString("⚠ THREATS DETECTED: ")
-		parts := []string{}
-		if criticalCount > 0 {
-			parts = append(parts, fmt.Sprintf("%d critical", criticalCount))
-		}
-		if highCount > 0 {
-			parts = append(parts, fmt.Sprintf("%d high", highCount))
-		}
-		if warningCount > 0 {
-			parts = append(parts, fmt.Sprintf("%d warning", warningCount))
-		}
-		if infoCount > 0 {
-			parts = append(parts, fmt.Sprintf("%d info", infoCount))
-		}
-		sb.WriteString(strings.Join(parts, ", "))
-		sb.WriteString("\n\n")
-
-		// Recent threats
-		sb.WriteString("RECENT THREATS\n")
-		for _, threat := range snapshot.Threats {
-			levelStr := string(threat.Level)
-			switch threat.Level {
-			case ThreatLevelCritical:
-				levelStr = "CRITICAL"
-			case ThreatLevelHigh:
-				levelStr = "HIGH    "
-			case ThreatLevelWarning:
-				levelStr = "WARNING "
-			case ThreatLevelInfo:
-				levelStr = "INFO    "
-			}
-
-			fmt.Fprintf(sb, "  [%s] %s  %s\n",
-				threat.Timestamp.Format("15:04:05"),
-				levelStr,
-				threat.Title)
-			fmt.Fprintf(sb, "                      %s\n", threat.Description)
-			if threat.Action != "" && threat.Action != "logged" {
-				fmt.Fprintf(sb, "                      → Action: %s\n", threat.Action)
-			}
-			sb.WriteString("\n")
+	for _, threat := range rows {
+		switch threat.Level {
+		case ThreatLevelCritical:
+			criticalCount++
+		case ThreatLevelHigh:
+			highCount++
+		case ThreatLevelWarning:
+			warningCount++
+		case ThreatLevelInfo:
+			infoCount++
 		}
 	}
+
+	sb.WriteString("⚠ THREATS DETECTED: ")
+	parts := []string{}
+	if criticalCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d critical", criticalCount))
+	}
+	if highCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d high", highCount))
+	}
+	if warningCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d warning", warningCount))
+	}
+	if infoCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d info", infoCount))
+	}
+	sb.WriteString(strings.Join(parts, ", "))
+	sb.WriteString("\n\n")
+
+	// Recent threats
+	sb.WriteString("RECENT THREATS\n")
+	for i, threat := range rows {
+		if i >= len(live) {
+			writeLoggedThreat(sb, threat)
+			continue
+		}
+
+		fmt.Fprintf(sb, "  [%s] %s  %s\n",
+			threat.Timestamp.Format("15:04:05"),
+			levelLabel(threat.Level),
+			oneLine(threat.Title))
+		fmt.Fprintf(sb, "                      %s\n", oneLine(threat.Description))
+		if threat.Action != "" && threat.Action != "logged" {
+			fmt.Fprintf(sb, "                      → Action: %s\n", threat.Action)
+		}
+		sb.WriteString("\n")
+	}
+}
+
+// mergeLoggedThreats returns the rows of the RECENT THREATS section: the
+// live threats first, then the logged ones the live snapshot does not
+// already show, newest first. A threat both live and logged is one row: the
+// live row, with the logged record's action (a live threat has not been
+// actioned yet). It never changes live.
+func mergeLoggedThreats(live, logged []ThreatEvent) []ThreatEvent {
+	if len(logged) == 0 {
+		return live
+	}
+	rows := make([]ThreatEvent, len(live))
+	copy(rows, live)
+	liveAt := make(map[string]int, len(live))
+	for i, t := range live {
+		liveAt[t.dedupeKey()] = i
+	}
+	for _, t := range logged {
+		if i, ok := liveAt[t.dedupeKey()]; ok {
+			rows[i].Action = t.Action
+			continue
+		}
+		rows = append(rows, t)
+	}
+	return rows
+}
+
+// writeLoggedThreat appends one logged threat's row. Its time carries the
+// date because a logged threat can be from an earlier day than the snapshot.
+func writeLoggedThreat(sb *strings.Builder, threat ThreatEvent) {
+	fmt.Fprintf(sb, "  [%s] %s  %s (%s)\n",
+		threat.Timestamp.Local().Format("01-02 15:04:05"),
+		levelLabel(threat.Level),
+		oneLine(threat.Title),
+		threat.Category)
+	fmt.Fprintf(sb, "                      %s\n", oneLine(threat.Description))
+	if ev := threat.Evidence.SensitiveFile; ev != nil && ev.Path != "" {
+		fmt.Fprintf(sb, "                      File: /%s\n", strings.TrimPrefix(oneLine(ev.Path), "/"))
+		if proc := processLabel(ev); proc != "" {
+			fmt.Fprintf(sb, "                      Process: %s\n", proc)
+		}
+	}
+	if threat.Action != "" && threat.Action != "logged" {
+		fmt.Fprintf(sb, "                      → Action: %s\n", threat.Action)
+	}
+	sb.WriteString("\n")
+}
+
+// processLabel renders the process parts a logged record carries,
+// "comm (container pid N): cmdline", with only the parts present.
+func processLabel(ev *SensitiveFileThreat) string {
+	var sb strings.Builder
+	if ev.Comm != "" {
+		sb.WriteString(oneLine(ev.Comm))
+	}
+	if ev.ContainerPID != 0 {
+		if sb.Len() > 0 {
+			sb.WriteString(" ")
+		}
+		fmt.Fprintf(&sb, "(container pid %d)", ev.ContainerPID)
+	}
+	if ev.Cmdline != "" {
+		if sb.Len() > 0 {
+			sb.WriteString(": ")
+		}
+		sb.WriteString(oneLine(ev.Cmdline))
+	}
+	return sb.String()
+}
+
+// levelLabel returns a threat level as the fixed-width column of a row.
+func levelLabel(level ThreatLevel) string {
+	switch level {
+	case ThreatLevelCritical:
+		return "CRITICAL"
+	case ThreatLevelHigh:
+		return "HIGH    "
+	case ThreatLevelWarning:
+		return "WARNING "
+	case ThreatLevelInfo:
+		return "INFO    "
+	}
+	return string(level)
+}
+
+// oneLine prints s on one line, shortened: newlines become spaces and the
+// value is cut at threatFieldMaxRunes runes.
+func oneLine(s string) string {
+	s = strings.ReplaceAll(terminal.StripControl(s), "\n", " ")
+	if utf8.RuneCountInString(s) <= threatFieldMaxRunes {
+		return s
+	}
+	return string([]rune(s)[:threatFieldMaxRunes])
 }
 
 // writeNetwork appends its section of the monitor snapshot to sb.
@@ -136,8 +236,9 @@ func writeProcesses(sb *strings.Builder, snapshot MonitorSnapshot) {
 					flags = "⚠ ENV SCAN"
 				}
 
-				// Truncate long commands
-				cmd := proc.Command
+				// The command line comes from the container: print it on
+				// one line, shortened.
+				cmd := oneLine(proc.Command)
 				if len(cmd) > 40 {
 					cmd = cmd[:37] + "..."
 				}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -210,6 +211,253 @@ func TestDotCoiTomlDeprecationError(t *testing.T) {
 	expectedMigration := "mkdir -p .coi && mv .coi.toml .coi/config.toml"
 	if !strings.Contains(loadErr.Error(), expectedMigration) {
 		t.Errorf("Expected error containing migration instructions %q, got: %v", expectedMigration, loadErr)
+	}
+}
+
+// A deprecated .coi.toml owned by another user is skipped with one warning
+// naming its path and owner: the caller cannot move another user's file, and
+// stopping would deny coi to every user of a shared directory such as /tmp.
+func TestDotCoiTomlOwnedByOtherUserSkipped(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	uid := fakeCurrentUID(t)
+
+	_, out := loadCapturing(t, Load)
+	want := "WARNING: deprecated project config " + filepath.Join(ws, ".coi.toml") + " ignored: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
+// A deprecated .coi.toml owned by root still stops coi: a root-owned shared
+// file is a deliberate setup and its owner can act on the migration hint.
+func TestDotCoiTomlOwnedByRootStillStops(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	fakeCurrentUID(t)
+	fakeFileOwner(t, func(os.FileInfo) (int, bool) { return 0, true })
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load succeeded although a root-owned .coi.toml must still stop coi")
+	}
+	if !strings.Contains(err.Error(), "found .coi.toml in project root") {
+		t.Errorf("err = %v, want the migration error", err)
+	}
+}
+
+// A deprecated .coi.toml that is a symlink to another user's file is skipped
+// too: the target's owner counts, as for the project .coi.
+func TestDotCoiTomlSymlinkToOtherUsersFileSkipped(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	target := filepath.Join(t.TempDir(), "planted.toml")
+	if err := os.WriteFile(target, []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(ws, ".coi.toml")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	uid := os.Getuid()
+	fakeFileOwner(t, func(info os.FileInfo) (int, bool) {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return uid, true
+		}
+		return uid + 1, true
+	})
+
+	_, out := loadCapturing(t, Load)
+	want := "WARNING: deprecated project config " + filepath.Join(ws, ".coi.toml") + " ignored: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid+1)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid+1)
+	}
+}
+
+// A dangling .coi.toml symlink does not stop coi and prints no warning:
+// there is no file to migrate.
+func TestDotCoiTomlDanglingSymlinkNoStop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone.toml"), filepath.Join(ws, ".coi.toml")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+
+	_, out := loadCapturing(t, Load)
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no deprecation warning", out)
+	}
+}
+
+// Without a .coi.toml, Load succeeds and prints no deprecation warning.
+func TestNoDotCoiTomlNoWarning(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	t.Chdir(t.TempDir())
+
+	_, out := loadCapturing(t, Load)
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no deprecation warning", out)
+	}
+}
+
+// $COI_CONFIG naming a foreign .coi.toml keeps the existing $COI_CONFIG
+// contract: the named file loads as trusted and the skip prints no warning,
+// because the user pointed coi at that file.
+func TestDotCoiTomlNamedByCOIConfigNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	path := filepath.Join(ws, ".coi.toml")
+	if err := os.WriteFile(path, []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", path)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image != "foreign-image" {
+		t.Errorf("container image = %q, want the $COI_CONFIG file to load as trusted", cfg.Container.Image)
+	}
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// $COI_CONFIG naming a foreign .coi.toml through a symlink is the same file:
+// the paths are compared as files, so the skip prints no warning.
+func TestDotCoiTomlNamedByCOIConfigSymlinkNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "named.toml")
+	if err := os.Symlink(filepath.Join(ws, ".coi.toml"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", link)
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image != "foreign-image" {
+		t.Errorf("container image = %q, want the $COI_CONFIG file to load as trusted", cfg.Container.Image)
+	}
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// A cwd reached through a symlink and $COI_CONFIG naming the file by its
+// real path are one file: the skip prints no warning. os.Getwd prefers the
+// shell's PWD, which keeps the symlink spelling, so the two paths differ.
+func TestDotCoiTomlNamedByCOIConfigSymlinkedCwdNoWarning(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, ".coi.toml"), []byte("[container]\nimage = \"foreign-image\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	t.Setenv("COI_CONFIG", filepath.Join(target, ".coi.toml"))
+	fakeCurrentUID(t)
+
+	cfg, out := loadCapturing(t, Load)
+	if cfg.Container.Image != "foreign-image" {
+		t.Errorf("container image = %q, want the $COI_CONFIG file to load as trusted", cfg.Container.Image)
+	}
+	if strings.Contains(out, "deprecated project config") {
+		t.Errorf("stderr = %q, want no warning: $COI_CONFIG named the file", out)
+	}
+}
+
+// $COI_CONFIG naming another file does not suppress the warning: the skip
+// of the foreign .coi.toml is still reported once.
+func TestLoadCOIConfigOtherFileForeignDotCoiTomlStillWarns(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(t.TempDir(), "my.toml")
+	if err := os.WriteFile(named, []byte("# user config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("COI_CONFIG", named)
+	uid := fakeCurrentUID(t)
+
+	_, out := loadCapturing(t, Load)
+	want := "WARNING: deprecated project config " + filepath.Join(ws, ".coi.toml") + " ignored: it belongs to "
+	if strings.Count(out, want) != 1 || !strings.Contains(out, "uid "+strconv.Itoa(uid)) {
+		t.Errorf("stderr = %q, want one %q line naming uid %d", out, want, uid)
+	}
+}
+
+// A command that loads the config twice (coi build --all --profile) prints
+// each foreign-owner warning once per run, not once per load.
+func TestForeignConfigWarningsPrintOncePerRun(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("the test's own files are root-owned, a trusted owner")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".coi.toml"), []byte("[defaults]\nimage = \"test\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	coiDir := filepath.Join(ws, ".coi")
+	if err := os.MkdirAll(coiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coiDir, "config.toml"), []byte("[container]\nimage = \"other\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	fakeCurrentUID(t)
+
+	var out string
+	for range 2 {
+		_, o := loadCapturing(t, Load)
+		out += o
+	}
+	if n := strings.Count(out, "WARNING: deprecated project config "); n != 1 {
+		t.Errorf("stderr = %q, want one deprecated warning across two loads, got %d", out, n)
+	}
+	if n := strings.Count(out, "WARNING: project config "); n != 1 {
+		t.Errorf("stderr = %q, want one project config warning across two loads, got %d", out, n)
 	}
 }
 
@@ -1274,5 +1522,33 @@ func TestApplyProfileWithoutContextLeavesEmpty(t *testing.T) {
 
 	if cfg.ProfileContextFile != "" {
 		t.Errorf("Expected empty ProfileContextFile, got %q", cfg.ProfileContextFile)
+	}
+}
+
+// TestSameDir pins the shared same-directory comparison: symlinked spellings
+// of one directory are one directory, equal paths are one directory even
+// when the path is missing, and a missing path is not one with any other.
+func TestSameDir(t *testing.T) {
+	realDir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	if !SameDir(realDir, link) {
+		t.Error("a symlink to the same directory must compare equal")
+	}
+	if !SameDir(realDir, realDir+string(filepath.Separator)) {
+		t.Error("a trailing separator must not matter")
+	}
+	if SameDir(realDir, t.TempDir()) {
+		t.Error("different directories must compare unequal")
+	}
+	// Nonexistent paths fall back to a lexical comparison rather than erroring:
+	// a workspace whose path is temporarily gone must not look moved from itself.
+	if !SameDir("/no/such/a", "/no/such/a") {
+		t.Error("identical nonexistent paths must compare equal")
+	}
+	if SameDir("/no/such/a", "/no/such/b") {
+		t.Error("different nonexistent paths must compare unequal")
 	}
 }

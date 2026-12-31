@@ -44,3 +44,4 @@ def test_health_help(coi_binary):
     assert "0" in output, "Should document exit code 0"
     assert "1" in output, "Should document exit code 1"
     assert "2" in output, "Should document exit code 2"
+    assert "5" in output, "Should document exit code 5"

@@ -206,8 +206,8 @@ fetch_zabbly_key() {
 
 # Install Incus from the Zabbly stable repository (apt only).
 #
-# Ubuntu ships Incus 6.0.x, which is below coi's 6.1 minimum, so a plain
-# `apt install incus` is a trap on Ubuntu — Zabbly provides a current Incus.
+# Ubuntu 24.04 and 26.04 ship Incus 6.0.x, below coi's 6.1 minimum, so a
+# plain `apt install incus` is a trap there — Zabbly provides a current Incus.
 # Also used to UPGRADE an existing too-old Incus (apt-get install pulls the
 # newer Zabbly build). Returns non-zero if Incus could not be installed, and 2
 # when the Zabbly signing key was refused (the installer then stops).
@@ -250,7 +250,7 @@ SOURCES
 # `apt-cache policy incus`) is listed with a source under
 # https://pkgs.zabbly.com/incus/. An unreachable Zabbly host makes `apt-get
 # update` print a warning and exit 0, and `apt-get install incus` would then
-# install Ubuntu's 6.0.x, below coi's minimum.
+# install Ubuntu's 6.0.x (24.04/26.04), below coi's minimum.
 zabbly_incus_candidate_ok() {
     local policy candidate from_zabbly
     if ! policy="$(LC_ALL=C apt-cache policy incus 2>&1)"; then
@@ -326,7 +326,7 @@ check_incus() {
         fi
 
         echo ""
-        echo "  Coi requires Incus (>= 6.1) to be installed; 7.6 or newer is recommended (security fixes)."
+        echo "  Coi requires Incus (>= 6.1) to be installed; 7.8 or newer is recommended (security fixes)."
         echo "  Install Incus: https://linuxcontainers.org/incus/docs/main/installing/"
         echo ""
         echo "  Quick install examples:"
@@ -339,64 +339,88 @@ check_incus() {
         echo ""
         prompt_continue "Continue installation anyway?"
     else
+        # sudo's own failure (no sudoers entry, no tty for the password) is
+        # probed separately: a client that cannot reach the socket also exits
+        # non-zero with empty stdout (Fedora's 6.23 client does), so the
+        # version read alone cannot tell "no sudo" from "no daemon".
+        if ! sudo true; then
+            echo ""
+            echo -e "${RED}✗ Could not run 'incus version' as root${NC}"
+            echo ""
+            echo "  The installer reads the Incus version through sudo."
+            echo "  Check that this user can run sudo, then re-run this installer."
+            exit 1
+        fi
+
         # Use sudo: a non-root user who isn't in incus-admin yet (or whose
         # current session predates the membership) cannot reach the daemon
-        # socket, so a plain `incus version` returns non-zero and — under
-        # `set -e` — would abort the whole installer here. root always can.
+        # socket, so a plain `incus version` reads no version and the guard
+        # below would blame the daemon for a healthy one. root always can.
+        # LC_ALL=C: some Incus packages ship translated clients ("Version du
+        # serveur : ..."); the parse below needs the English labels.
         local incus_version_output
-        incus_version_output="$(sudo incus version 2>/dev/null || true)"
-        echo -e "${GREEN}✓ Incus found: ${incus_version_output}${NC}"
+        incus_version_output="$(sudo env LC_ALL=C incus version 2>/dev/null)" || true
 
         # Check minimum version (>= 6.1)
         local server_version
-        server_version="$(echo "$incus_version_output" | grep '^Server version:' | cut -d: -f2 | tr -d ' ')"
+        server_version="$(echo "$incus_version_output" | { grep '^Server version:' || true; } | cut -d: -f2 | tr -d ' ')"
         if [ -z "$server_version" ]; then
             # Fallback: single-line output (older Incus)
             server_version="$(echo "$incus_version_output" | head -n1 | tr -d ' ')"
         fi
 
-        if [ -n "$server_version" ]; then
-            local ver_major ver_minor
-            ver_major="$(echo "$server_version" | cut -d. -f1)"
-            ver_minor="$(echo "$server_version" | cut -d. -f2)"
+        # A stopped daemon gives no version: Zabbly's client answers
+        # "Server version: unreachable" and exits 0; other clients print an
+        # error and no server line when the socket is absent.
+        local ver_major ver_minor
+        ver_major="$(echo "$server_version" | cut -d. -f1)"
+        ver_minor="$(echo "$server_version" | cut -d. -f2)"
+        if ! [[ "$ver_major" =~ ^[0-9]+$ ]] || ! [[ "$ver_minor" =~ ^[0-9]+$ ]]; then
+            echo ""
+            echo -e "${RED}✗ The Incus daemon is not responding${NC}"
+            echo ""
+            echo "  Enable and start it, then re-run this installer:"
+            echo "    sudo systemctl enable --now incus"
+            exit 1
+        fi
 
-            if [ -n "$ver_major" ] && [ -n "$ver_minor" ]; then
-                if [ "$ver_major" -lt 6 ] || { [ "$ver_major" -eq 6 ] && [ "$ver_minor" -lt 1 ]; }; then
-                    echo ""
-                    echo -e "${YELLOW}⚠ Incus version ${server_version} is below the minimum required 6.1${NC}"
-                    echo ""
-                    echo "  Ubuntu ships Incus 6.0.x which lacks required idmapping support."
-                    echo "  You may see errors like:"
-                    echo "    'Failed to setup device mount: idmapping abilities are required'"
-                    echo ""
+        echo -e "${GREEN}✓ Incus found: ${incus_version_output}${NC}"
 
-                    # On apt we can upgrade in place from Zabbly; elsewhere, guide.
-                    if [ "$PKG_MANAGER" = "apt" ] && user_agrees "  Upgrade Incus from the Zabbly repo now? [Y/n]: "; then
-                        local zabbly_rc=0
-                        install_incus_zabbly || zabbly_rc=$?
-                        stop_if_zabbly_key_refused "$zabbly_rc"
-                        if [ "$zabbly_rc" -eq 0 ]; then
-                            sudo systemctl restart incus 2>/dev/null || true
-                            sudo incus admin waitready --timeout=60 2>/dev/null || true
-                            echo -e "${GREEN}✓ Incus upgraded ($(sudo incus version 2>/dev/null | grep -i '^Server version:' | cut -d: -f2 | tr -d ' '))${NC}"
-                        else
-                            echo -e "${YELLOW}⚠ Incus upgrade did not complete${NC}"
-                            prompt_continue "Continue with the current Incus anyway?"
-                        fi
-                    else
-                        echo "  Install Incus >= 6.1 from the Zabbly repository:"
-                        echo "    https://github.com/zabbly/incus"
-                        echo ""
-                        prompt_continue "Continue installation anyway?"
-                    fi
-                elif [ "$ver_major" -lt 7 ] || { [ "$ver_major" -eq 7 ] && [ "$ver_minor" -lt 6 ]; }; then
-                    echo ""
-                    echo -e "${YELLOW}⚠ Incus ${server_version} works, but 7.6 or newer is recommended (security fixes)${NC}"
-                    echo "  Upgrade Incus, for example from the Zabbly repository:"
-                    echo "    https://github.com/zabbly/incus"
-                    echo ""
+        if [ "$ver_major" -lt 6 ] || { [ "$ver_major" -eq 6 ] && [ "$ver_minor" -lt 1 ]; }; then
+            echo ""
+            echo -e "${YELLOW}⚠ Incus version ${server_version} is below the minimum required 6.1${NC}"
+            echo ""
+            echo "  Ubuntu 24.04 and 26.04 ship Incus 6.0.x, which lacks required idmapping support."
+            echo "  You may see errors like:"
+            echo "    'Failed to setup device mount: idmapping abilities are required'"
+            echo ""
+
+            # On apt we can upgrade in place from Zabbly; elsewhere, guide.
+            if [ "$PKG_MANAGER" = "apt" ] && user_agrees "  Upgrade Incus from the Zabbly repo now? [Y/n]: "; then
+                local zabbly_rc=0
+                install_incus_zabbly || zabbly_rc=$?
+                stop_if_zabbly_key_refused "$zabbly_rc"
+                if [ "$zabbly_rc" -eq 0 ]; then
+                    sudo systemctl restart incus 2>/dev/null || true
+                    sudo incus admin waitready --timeout=60 2>/dev/null || true
+                    echo -e "${GREEN}✓ Incus upgraded ($(sudo incus version 2>/dev/null | grep -i '^Server version:' | cut -d: -f2 | tr -d ' '))${NC}"
+                else
+                    echo -e "${YELLOW}⚠ Incus upgrade did not complete${NC}"
+                    prompt_continue "Continue with the current Incus anyway?"
                 fi
+            else
+                echo "  Install Incus >= 6.1 from the Zabbly repository:"
+                echo "    https://github.com/zabbly/incus"
+                echo ""
+                prompt_continue "Continue installation anyway?"
             fi
+        elif [ "$ver_major" -lt 7 ] || { [ "$ver_major" -eq 7 ] && [ "$ver_minor" -lt 8 ]; }; then
+            echo ""
+            echo -e "${YELLOW}⚠ Incus ${server_version} works, but 7.8 or newer is recommended (security fixes)${NC}"
+            echo "  Current Zabbly lts-7.0 packages carry backported security fixes."
+            echo "  Upgrade Incus, for example from the Zabbly repository:"
+            echo "    https://github.com/zabbly/incus"
+            echo ""
         fi
     fi
 }
@@ -411,13 +435,14 @@ check_group() {
     fi
 
     # Not in the group yet. Add the user (with consent) so `coi` works without a
-    # manual step. Group membership only takes effect in a NEW login session, so
-    # we still tell them to re-login — but the installer's own Incus setup uses
-    # sudo and does not depend on this session's groups, so setup still completes.
+    # manual step. The membership only takes effect in a NEW login session or a
+    # `newgrp` shell, so we still tell them how to activate it — but the
+    # installer's own Incus setup uses sudo and does not depend on this
+    # session's groups, so setup still completes.
     if user_agrees "  Add '$user' to the incus-admin group now (needed to run coi)? [Y/n]: "; then
         if sudo usermod -aG incus-admin "$user"; then
             echo -e "${GREEN}✓ Added '$user' to the incus-admin group${NC}"
-            echo -e "${YELLOW}  Log out and back in (or run: newgrp incus-admin) for it to take effect.${NC}"
+            echo -e "${YELLOW}  Run newgrp incus-admin (or log out and back in) for it to take effect.${NC}"
             return
         fi
         echo -e "${YELLOW}⚠ Could not add '$user' to incus-admin${NC}"
@@ -425,7 +450,7 @@ check_group() {
 
     echo -e "${YELLOW}⚠ Not in the incus-admin group${NC}"
     echo "  Add yourself with: sudo usermod -aG incus-admin $user"
-    echo "  Then log out and back in for changes to take effect."
+    echo "  Then run newgrp incus-admin (or log out and back in) for changes to take effect."
 }
 
 # Install a sudoers drop-in safely: write the rule to a dot-named temp file in
@@ -474,7 +499,7 @@ setup_nft_sudoers() {
     # without a password prompt; declining leaves open mode working only with
     # block_metadata_endpoint = false.
     if ! user_agrees "  Configure passwordless sudo for nft — needed for network isolation? [Y/n]: "; then
-        echo -e "${YELLOW}⚠ Skipped: without passwordless nft, restricted/allowlist network modes won't work, and open mode needs block_metadata_endpoint = false.${NC}"
+        echo -e "${YELLOW}⚠ Skipped: without passwordless nft, restricted/allowlist network modes won't work, open mode needs block_metadata_endpoint = false, and coi build needs nft in every mode except open with that block off.${NC}"
         echo -e "   Enable later: ${BLUE}coi health --fix${NC}"
         return
     fi
@@ -497,6 +522,7 @@ check_nft() {
         echo ""
         echo "  Network isolation (restricted/allowlist modes) requires nftables."
         echo "  Without it, you can still use open mode with block_metadata_endpoint = false."
+        echo "  coi build runs under your [network] mode too: it needs nft in every mode except open or learn with block_metadata_endpoint = false."
         echo ""
 
         if [ "$NONINTERACTIVE" = "1" ]; then
@@ -1211,12 +1237,12 @@ post_install() {
         # We added them (or they were already a member), but this shell hasn't
         # activated the group. Say so accurately instead of "remember to add".
         echo -e "${GREEN}✓ You're in the incus-admin group.${NC}"
-        echo -e "   Open a new shell (or log out and back in) to activate it, then: ${BLUE}coi build${NC}"
+        echo -e "   Run ${BLUE}newgrp incus-admin${NC} (or log out and back in) to activate it, then: ${BLUE}coi build${NC}"
         echo ""
     else
         echo -e "${YELLOW}⚠ Add yourself to the incus-admin group:${NC}"
         echo -e "   ${BLUE}sudo usermod -aG incus-admin $admin_user${NC}"
-        echo "   Then log out and back in."
+        echo "   Then run newgrp incus-admin (or log out and back in)."
         echo ""
     fi
 

@@ -245,14 +245,9 @@ func TestResponder_ForensicCopyClearsInheritedKeys(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("copy calls = %q, want one", got)
 			}
-			for _, want := range []string{
-				"-c security.protection.delete=false",
-				"-c user.coi.delete_protection=false",
-				"-c user.coi.persistent=false",
-			} {
-				if !strings.Contains(got[0], want) {
-					t.Errorf("copy call %q lacks %q", got[0], want)
-				}
+			const tail = " -c security.protection.delete=false -c user.coi.delete_protection=false -c user.coi.persistent=false"
+			if !strings.HasSuffix(got[0], tail) {
+				t.Errorf("copy call %q, want it to end with %q", got[0], tail)
 			}
 			// Only the copy call touches these keys: the original keeps its own.
 			for _, sub := range []string{"config set", "config unset"} {

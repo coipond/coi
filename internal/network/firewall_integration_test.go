@@ -100,17 +100,13 @@ func TestEnsureBridgeInTrustedZone_Integration(t *testing.T) {
 		t.Skip("bridge rules still present after removal — skipping")
 	}
 
-	// First call: should add the missing rules and report changed=true.
+	// First call: it adds the missing rules and reports the notice.
 	ResetBridgeForwardMemo()
-	changed, name, err := EnsureBridgeInTrustedZone()
-	if err != nil {
-		t.Fatalf("EnsureBridgeInTrustedZone() first call: %v", err)
-	}
-	if !changed {
-		t.Errorf("EnsureBridgeInTrustedZone() first call: expected changed=true, got false (bridge=%q)", name)
-	}
-	if name != bridgeName {
-		t.Errorf("EnsureBridgeInTrustedZone() first call: bridge name = %q, want %q", name, bridgeName)
+	var logged []string
+	EnsureBridgeInTrustedZone(func(m string) { logged = append(logged, m) })
+	want := "Added iptables FORWARD rules for " + bridgeName + " (was missing — containers could not get IPs)"
+	if len(logged) != 1 || logged[0] != want {
+		t.Errorf("first call: want %q, got %q", want, logged)
 	}
 
 	// Verify rules are now in place.
@@ -118,15 +114,9 @@ func TestEnsureBridgeInTrustedZone_Integration(t *testing.T) {
 		t.Errorf("bridge rules not present after successful EnsureBridgeInTrustedZone")
 	}
 
-	// Second call: it acts once per process, so it reports changed=false.
-	changed, name, err = EnsureBridgeInTrustedZone()
-	if err != nil {
-		t.Fatalf("EnsureBridgeInTrustedZone() second call: %v", err)
-	}
-	if changed {
-		t.Errorf("EnsureBridgeInTrustedZone() second call: expected changed=false (once per process), got true")
-	}
-	if name != bridgeName {
-		t.Errorf("EnsureBridgeInTrustedZone() second call: bridge name = %q, want %q", name, bridgeName)
+	// Second call: it acts once per process, so it reports nothing.
+	EnsureBridgeInTrustedZone(func(m string) { logged = append(logged, m) })
+	if len(logged) != 1 {
+		t.Errorf("second call must report nothing (once per process), got %q", logged)
 	}
 }

@@ -9,6 +9,60 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+NFT_STUB_SCRIPT = """\
+#!/bin/sh
+case "$NFT_STUB_MODE" in
+  fail) echo "Error: Operation not permitted" >&2; exit 1;;
+  enoent) echo "Error: No such file or directory" >&2; exit 1;;
+  appears)
+    if [ ! -e "$NFT_STUB_SEEN" ]; then
+      : > "$NFT_STUB_SEEN"
+      echo "Error: No such file or directory" >&2
+      exit 1
+    fi
+    cat "$NFT_STUB_RULES"
+    ;;
+  *) cat "$NFT_STUB_RULES" ;;
+esac
+"""
+
+NFT_FORWARD_RULES = """\
+table ip coi {
+\tchain forward {
+\t\ttype filter hook forward priority 0; policy accept;
+\t\tip saddr 10.0.0.1 accept comment "coi-10.0.0.1" # handle 5
+\t\tip saddr 10.0.0.10 ip daddr 169.254.0.0/16 reject comment "coi-10.0.0.10" # handle 6
+\t\tip saddr 10.0.0.10 accept comment "coi-10.0.0.10" # handle 7
+\t}
+}
+"""
+
+
+@pytest.fixture
+def nft_stub(tmp_path, monkeypatch):
+    """Put a stub `sudo` on PATH so the nft readers run without nft or root.
+
+    `set_mode(mode)` selects the answer: "rules" lists a canned forward chain
+    (10.0.0.1 has one rule, 10.0.0.10 two), "fail" is a generic nft error,
+    "enoent" reports the chain missing, "appears" reports it missing on the
+    first listing and lists the rules after."""
+
+    def set_mode(mode):
+        monkeypatch.setenv("NFT_STUB_MODE", mode)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sudo = bin_dir / "sudo"
+    sudo.write_text(NFT_STUB_SCRIPT)
+    sudo.chmod(0o755)
+    rules = tmp_path / "forward.txt"
+    rules.write_text(NFT_FORWARD_RULES)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NFT_STUB_RULES", str(rules))
+    monkeypatch.setenv("NFT_STUB_SEEN", str(tmp_path / "seen"))
+    set_mode("rules")
+    return set_mode
+
 
 def load_script(filename, module_name):
     """Load a script from scripts/, whose hyphenated name blocks a plain import."""

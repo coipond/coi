@@ -21,7 +21,7 @@ import pytest
 from support.helpers import (
     CLAUDE_SESSIONS_DIR,
     calculate_container_name,
-    exit_cli_to_bash,
+    exit_tool_to_bash,
     poweroff_session,
     session_for_container,
     spawn_coi,
@@ -48,7 +48,7 @@ def test_failed_save_on_poweroff(coi_binary, cleanup_containers, workspace_dir, 
     try:
         wait_for_container_ready(child, timeout=60)
         wait_for_prompt(child, timeout=90)
-        exit_cli_to_bash(child)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         # The session's metadata is saved at start; a file in place of its
         # dir makes the save at cleanup fail.

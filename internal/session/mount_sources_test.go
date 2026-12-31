@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 )
 
@@ -111,17 +112,25 @@ func TestMountSourcesInitConfig_NoMounts(t *testing.T) {
 	}
 }
 
-// A fresh shell launch records the mount sources on `incus init`.
-func TestContainerInitArgs_RecordsMountSources(t *testing.T) {
+// A fresh shell launch records the mount sources on `incus init`, before the
+// hardening-policy tail.
+func TestCreateAndStartContainer_RecordsMountSources(t *testing.T) {
 	mc := &MountConfig{Mounts: []MountEntry{{DeviceName: "mount-0", HostPath: t.TempDir()}}}
-	args := containerInitArgs("img", "c1", &SetupOptions{MountConfig: mc})
-	want := MountSourcesInitConfig(mc)
-	for i, a := range args {
-		if a == want && i > 0 && args[i-1] == "-c" {
-			return
-		}
+	ctr := "ms-init"
+	logPath := fakeLimitsIncusCases(t, ctr, "", "", failInitCase)
+	opts := &SetupOptions{MountConfig: mc, Logger: func(string) {}}
+	opts.Network.Config = &config.NetworkConfig{Mode: config.NetworkModeOpen}
+	result := &SetupResult{ContainerName: ctr, Manager: container.NewManager(ctr)}
+	if err := createAndStartContainer(context.Background(), result, opts, "img", ctr); err == nil {
+		t.Fatal("want the failed init to fail the create")
 	}
-	t.Errorf("init args %q lack -c %q", args, want)
+	b, _ := os.ReadFile(logPath)
+	line := strings.TrimPrefix(strings.TrimSpace(string(b)), "--project default ")
+	kv := strings.Index(line, "-c "+MountSourcesInitConfig(mc))
+	tail := strings.Index(line, strings.Join(container.InitConfigArgs(hardeningPolicyFrom(opts)), " "))
+	if kv < 0 || tail < 0 || kv > tail {
+		t.Errorf("init call %q must carry -c %s before the policy tail", line, MountSourcesInitConfig(mc))
+	}
 }
 
 func TestMountSourcesRemedy_Explicit(t *testing.T) {

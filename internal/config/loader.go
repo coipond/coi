@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -185,6 +187,20 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// foreignWarned remembers the foreign config locations already reported, so
+// a command that loads the config a second time (coi build --all --profile)
+// prints each warning once per run, not once per load.
+var foreignWarned sync.Map
+
+// warnForeign prints one foreign-owner warning line for path, at most once
+// per run.
+func warnForeign(path, format string, args ...any) {
+	if _, dup := foreignWarned.LoadOrStore(path, true); dup {
+		return
+	}
+	fmt.Fprintf(os.Stderr, format, args...)
+}
+
 // warnForeignProjectDir reports whether dir, a project .coi location, belongs
 // to another user, printing the skip warning naming its path and owner. No
 // warning when $COI_CONFIG names a file inside the directory: the user
@@ -198,16 +214,22 @@ func warnForeignProjectDir(dir string) bool {
 	// calls GetConfigPaths and must not warn, and load calls both, so
 	// printing in either would emit this line twice per load.
 	if !envConfigInDir(dir) {
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+		warnForeign(dir, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
 			dir, describeUID(uid))
 	}
 	return true
 }
 
-// sameDir reports whether two paths name the same directory, following
-// symlinks: a symlinked cwd and the registry's or -w path can be two
-// spellings of one directory, so string equality is not enough.
-func sameDir(a, b string) bool {
+// SameDir reports whether two paths name the same directory, following
+// symlinks: a symlinked cwd, an alias path or a bind mount can be two
+// spellings of one directory, so string equality is not enough. Paths equal
+// after cleaning are one directory without touching the disk, so a
+// temporarily missing path (an unmounted disk, a moved checkout) never looks
+// like a different one; any other pair must both exist and be one directory.
+func SameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
 	ia, err := os.Stat(a)
 	if err != nil {
 		return false
@@ -235,7 +257,7 @@ func sameDir(a, b string) bool {
 // failure of Load.
 func (c *Config) OverlayProjectConfig(workspaceDir string) error {
 	dir := filepath.Join(workspaceDir, ".coi")
-	if sameDir(dir, projectCoiDir()) {
+	if SameDir(dir, projectCoiDir()) {
 		// Load warned for the cwd's .coi already; skip silently here so
 		// the warning is printed once per run.
 		if _, foreign := foreignProjectDir(dir); foreign {
@@ -277,6 +299,7 @@ func isTrustedConfigPath(path string) bool {
 // dropped with a warning. This prevents a malicious repo — or an in-container
 // agent that planted a .coi/config.toml — from silently turning off the
 // private-network / metadata blocks or the monitors on the next launch.
+// Sections honored from trusted scope only, such as [incus], are dropped too.
 func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Check if file exists
 	if _, err := os.Stat(path); err != nil {
@@ -296,8 +319,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	}
 
 	// Refuse keys coi does not know, like a profile's schema validation does,
-	// so a typo or a renamed key fails loudly instead of being ignored.
-	if err := rejectUnknownConfigKeys(md); err != nil {
+	// so a typo or a renamed key fails loudly instead of being ignored. The
+	// mount decoder collected the unknown keys of [mounts], which Undecoded
+	// cannot see.
+	if err := rejectUnknownConfigKeys(md, fileCfg.Mounts.rejectedKeys); err != nil {
 		return err
 	}
 
@@ -318,6 +343,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Resolve build script path relative to config file location
 	if fileCfg.Container.Build.Script != "" {
 		fileCfg.Container.Build.Script = resolveRelativePath(configDir, fileCfg.Container.Build.Script)
+		fileCfg.Container.Build.ScriptSource = path
+	}
+	if fileCfg.Container.Build.Commands != nil {
+		fileCfg.Container.Build.CommandsSource = path
 	}
 
 	// Resolve [prompts] file= paths relative to the config file dir, like the
@@ -339,7 +368,8 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 // sanitizeUntrustedConfig hardens a project-scoped (untrusted) config before it
 // is merged. It refuses settings that would weaken network isolation or
 // security monitoring relative to the secure defaults, leaving the stronger
-// built-in/user values in place. Strengthening values are left intact.
+// built-in/user values in place, and drops sections honored from trusted scope
+// only, such as [incus]. Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
 	sanitizeUntrustedMode(&fileCfg.Network, src)
@@ -354,6 +384,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedIncus(&fileCfg.Incus, src)
 	sanitizeUntrustedMonitoring(fileCfg, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
@@ -669,9 +700,33 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 	c.StoppedOlderThan = ""
 }
 
-// warnUntrustedMonitoring prints that an untrusted source's monitoring
-// setting was ignored.
-func warnUntrustedMonitoring(setting, why, path string) {
+// sanitizeUntrustedIncus drops the whole [incus] section from an untrusted
+// source: which Incus project holds the containers and which uid/user the code
+// user maps to are host and identity choices, so they are honored from trusted
+// scope only. Each key set to a non-zero value is refused and warned about
+// once; zero values never had an effect (mergeScalar skips them) and a bare
+// [incus] header is a no-op. nil is a no-op.
+func sanitizeUntrustedIncus(ic *IncusConfig, src untrustedSource) {
+	if ic == nil {
+		return
+	}
+	const why = "[incus] settings are trusted-scope only"
+	drop := func(setting string, set bool) {
+		if set {
+			src.refuse(setting, why)
+			warnUntrustedIgnored(setting, why, src.path)
+		}
+	}
+	drop("incus.project", ic.Project != "")
+	drop("incus.group", ic.Group != "")
+	drop("incus.code_uid", ic.CodeUID != 0)
+	drop("incus.code_user", ic.CodeUser != "")
+	drop("incus.disable_shift", ic.DisableShift)
+	*ic = IncusConfig{}
+}
+
+// warnUntrustedIgnored prints that an untrusted source's setting was ignored.
+func warnUntrustedIgnored(setting, why, path string) {
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
@@ -694,6 +749,7 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 	dropFalse("monitoring.auto_pause_on_high", &m.AutoPauseOnHigh, BoolVal(cur.AutoPauseOnHigh))
 	dropFalse("monitoring.auto_kill_on_critical", &m.AutoKillOnCritical, BoolVal(cur.AutoKillOnCritical))
 	dropFalse("monitoring.forensics_on_kill", &m.ForensicsOnKill, BoolVal(cur.ForensicsOnKill))
+	dropFalse("monitoring.canary_files", &m.CanaryFiles, BoolVal(cur.CanaryFiles))
 	dropFalse("monitoring.nft.enabled", &m.NFT.Enabled, BoolVal(cur.NFT.Enabled))
 	dropFalse("monitoring.nft.log_dns_queries", &m.NFT.LogDNSQueries, BoolVal(cur.NFT.LogDNSQueries))
 
@@ -710,7 +766,13 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 			*v = 0
 		}
 	}
-	dropRaised("monitoring.poll_interval_sec", &m.PollIntervalSec, cur.PollIntervalSec)
+	// poll_interval_sec is set by trusted config only: any value other
+	// than the effective one is dropped. A negative value is invalid, as
+	// in raisedWeaker.
+	if v := m.PollIntervalSec; v < 0 || (v != 0 && cur.PollIntervalSec != 0 && v != cur.PollIntervalSec) {
+		refuse("monitoring.poll_interval_sec", "it would change how often monitoring collects stats")
+		m.PollIntervalSec = 0
+	}
 	dropRaised("monitoring.process_count_threshold", &m.ProcessCountThreshold, cur.ProcessCountThreshold)
 	dropRaised("monitoring.rejected_burst_threshold", &m.RejectedBurstThreshold, cur.RejectedBurstThreshold)
 	dropRaised("monitoring.nft.dns_query_threshold", &m.NFT.DNSQueryThreshold, cur.NFT.DNSQueryThreshold)
@@ -746,6 +808,11 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 		}
 	}
 
+	if m.CanaryPaths != nil {
+		refuse("monitoring.canary_paths", "it would choose which decoy files are planted")
+		m.CanaryPaths = nil
+	}
+
 	if m.NFT.LimaHost != "" {
 		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
 		m.NFT.LimaHost = ""
@@ -760,13 +827,16 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 // one-liner mode, shorten the session limit or keep audit evidence longer.
 // Weaker values are dropped so the user's own settings stay in force:
 //   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
-//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//     canary_files, nft.enabled, nft.log_dns_queries: false over an effective
+//     true;
+//   - canary_paths: any value, it replaces the decoys to plant;
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//   - poll_interval_sec: any value different from the effective one (a
+//     negative value panics the monitor's ticker);
+//   - file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
 //     nft.dns_query_threshold: raised over the effective value, or negative
-//     (a negative poll interval panics the monitor's ticker, a negative
-//     threshold switches a detector off);
+//     (a negative threshold switches a detector off);
 //   - process_spawn_rate_threshold: disabled, raised, or negative;
 //   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
 //     negative;
@@ -781,6 +851,10 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 //   - limits.runtime.stop_idle_wait, limits.runtime.stop_idle_max_wait:
 //     longer than the effective wait or cap (unset = 0 and 15m), which
 //     would delay the session-limit stop;
+//   - limits.runtime.max_processes: raised over the effective limit, lifted
+//     to 0 (unlimited) over one, or negative (invalid);
+//   - limits.runtime.restart_on_max_duration: true over an effective off —
+//     it restarts an attached session stopped at max_duration;
 //   - detection.gtfobins_dir, detection.sigma_dir: any value — the monitor
 //     loads its rule databases from them, so they are trusted-scope only.
 //
@@ -796,7 +870,7 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	}
 	refuse := func(setting, why string) {
 		src.refuse(setting, why)
-		warnUntrustedMonitoring(setting, why, src.path)
+		warnUntrustedIgnored(setting, why, src.path)
 	}
 	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
@@ -867,6 +941,23 @@ func sanitizeRuntimeSection(r *RuntimeLimits, cur RuntimeLimits, refuse func(set
 		cur.StopIdleWait, 0, 0, "it would delay the session-limit stop")
 	dropLongerWait("limits.runtime.stop_idle_max_wait", &r.StopIdleMaxWait,
 		cur.StopIdleMaxWait, DefaultStopIdleMaxWait, 1, "it would hold the session-limit stop longer")
+
+	// An explicit 0 overrides an effective limit (mergePtr), so 0 lifts it; a
+	// raised limit delays the pids.max stop and a negative value is invalid
+	// and always weakens, as in raisedWeaker.
+	if p := r.MaxProcesses; p != nil {
+		if limit := IntVal(cur.MaxProcesses); *p < 0 || (limit != 0 && (*p == 0 || *p > limit)) {
+			refuse("limits.runtime.max_processes="+strconv.Itoa(*p), "it would raise the process limit")
+			r.MaxProcesses = nil
+		}
+	}
+	// restart_on_max_duration restarts an attached coi shell stopped at
+	// max_duration, so switching it on evades the session limit; switching it
+	// off over an effective true tightens the limit and must apply.
+	if p := r.RestartOnMaxDuration; p != nil && *p && !BoolVal(cur.RestartOnMaxDuration) {
+		refuse("limits.runtime.restart_on_max_duration", "it would restart the session past the session limit")
+		r.RestartOnMaxDuration = nil
+	}
 }
 
 // oneLinerRank orders the reverse_shell_one_liners modes: "off" flags
@@ -885,7 +976,7 @@ func oneLinerRank(mode string) int {
 
 // raisedWeaker reports whether a project config's numeric monitoring value
 // delays an alert over the effective one. A negative value is invalid and
-// always weakens: it switches a detector off or panics the poll ticker.
+// always weakens: it switches a detector off.
 // A NaN float compares false against everything and would slip a disabled
 // detector through; x != x is its only true test. A 0 on either side is
 // "unset": merging never applies a project 0 over a set value.
@@ -974,6 +1065,28 @@ func validateDeleteProtection(c *ContainerConfig) error {
 // persistent = false.
 func (c *Config) ValidateContainer() error {
 	return validateDeleteProtection(&c.Container)
+}
+
+// ValidateCanaryPaths checks [monitoring] canary_paths of a fully merged
+// config for a session on workspace (an absolute host path): each names a file
+// below the code user's home, outside the workspace. A path under the
+// workspace's host path is refused even when the workspace is mounted at
+// /workspace: a git worktree is mounted at its host path without
+// preserve_workspace_path.
+func (c *Config) ValidateCanaryPaths(workspace string) error {
+	if c.Monitoring.CanaryPaths == nil {
+		return nil
+	}
+	home := filepath.Join("/home", c.Incus.CodeUser)
+	for _, p := range *c.Monitoring.CanaryPaths {
+		if p == "." || strings.HasPrefix(p, "~") || !filepath.IsLocal(p) || filepath.Clean(p) != p {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: must be a file path relative to the code user's home, without \"~\", \".\" or \"..\" elements", p)}
+		}
+		if rel, err := filepath.Rel(workspace, filepath.Join(home, p)); err == nil && filepath.IsLocal(rel) {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: it is in the workspace %s", p, workspace)}
+		}
+	}
+	return nil
 }
 
 // validateToolMemory rejects a [tool] memory value other than "keep" or
@@ -1226,13 +1339,13 @@ func markUntrustedPorts(ports *PortsConfig, path string) {
 }
 
 // markUntrustedCredentials tags credential entries from an untrusted source so
-// ad-hoc entries are gated behind explicit trust at apply time
+// they are gated behind explicit trust at apply time
 // (internal/session/trust.go). Like markUntrustedMounts, a path-resolution
 // error falls back to the raw path rather than failing open and copying an
 // ungated host credential file. Catalog-referenced entries (Bundle != "") are
-// also marked Untrusted here for consistency, but the trust-gating logic in
-// internal/session/trust.go never gates on Bundle-sourced entries regardless
-// of this flag — see CredentialEntry's own doc comment for why.
+// marked too: the project still chooses which tool's bundle to pull, so the
+// trust gate treats them like an ad-hoc entry once ParseCredentialConfig
+// expands them.
 func markUntrustedCredentials(creds []CredentialEntry, path string) {
 	src := path
 	if abs, err := filepath.Abs(path); err == nil {
@@ -1530,6 +1643,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 	// Resolve paths relative to profile directory
 	if profileCfg.Container.Build.Script != "" {
 		profileCfg.Container.Build.Script = resolveRelativePath(profileDir, profileCfg.Container.Build.Script)
+		profileCfg.Container.Build.ScriptSource = profileConfigPath
+	}
+	if profileCfg.Container.Build.Commands != nil {
+		profileCfg.Container.Build.CommandsSource = profileConfigPath
 	}
 	if profileCfg.Context != "" {
 		profileCfg.Context = resolveRelativePath(profileDir, profileCfg.Context)
@@ -1564,6 +1681,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		sanitizeUntrustedClean(profileCfg.Clean, src)
+		sanitizeUntrustedIncus(profileCfg.Incus, src)
+		// Drop the section, do not keep it as an empty one: coi profile info
+		// prints a section whenever the pointer is set.
+		profileCfg.Incus = nil
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)
@@ -1673,7 +1794,10 @@ func ensureDirectories(cfg *Config) error {
 }
 
 // checkDeprecatedConfig checks for the deprecated .coi.toml file in the current directory.
-// Returns an error with migration instructions if found.
+// Returns an error with migration instructions if found. One owned by neither
+// the current user nor root is skipped with a warning: the caller cannot act
+// on the migration instructions for another user's file, and in a shared
+// directory such as /tmp that error would stop coi for everyone.
 func checkDeprecatedConfig() error {
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -1681,14 +1805,24 @@ func checkDeprecatedConfig() error {
 	}
 
 	oldPath := filepath.Join(workDir, ".coi.toml")
-	if _, err := os.Stat(oldPath); err == nil {
-		return fmt.Errorf(
-			"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
-				"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
-		)
+	if _, err := os.Stat(oldPath); err != nil {
+		return nil
 	}
-
-	return nil
+	if uid, foreign := foreignProjectDir(oldPath); foreign {
+		// $COI_CONFIG naming this file: the user pointed coi at it, so it
+		// loads as trusted and the skip is no surprise, as for a file
+		// inside a foreign project .coi. The paths are compared as files:
+		// cwd and $COI_CONFIG can spell one file through symlinks.
+		if !SameDir(envConfigPath(), oldPath) {
+			warnForeign(oldPath, "WARNING: deprecated project config %s ignored: it belongs to %s, not to the current user or root\n",
+				oldPath, describeUID(uid))
+		}
+		return nil
+	}
+	return fmt.Errorf(
+		"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
+			"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
+	)
 }
 
 // resolveRelativePath resolves a path relative to a base directory.

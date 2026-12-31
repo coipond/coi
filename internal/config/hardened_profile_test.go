@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +45,9 @@ func TestHardenedProfile_HardensResolvedConfig(t *testing.T) {
 	}
 	if !BoolVal(cfg.Monitoring.Enabled) || !BoolVal(cfg.Monitoring.NFT.Enabled) {
 		t.Error("monitoring + nft monitoring should be enabled")
+	}
+	if !cfg.Monitoring.IsCanaryFilesEnabled() {
+		t.Error("canary_files should be true")
 	}
 	if !cfg.Security.IsReduceKernelSurfaceEnabled() {
 		t.Error("reduce_kernel_surface should be true")
@@ -383,8 +387,13 @@ func TestReapplyProfileOverWorkspace_KeepsStricterOverlayForDefaultProfile(t *te
 			if err := os.WriteFile(filepath.Join(workspace, ".coi", "config.toml"), []byte(project), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := cfg.OverlayProjectConfig(workspace); err != nil {
-				t.Fatalf("OverlayProjectConfig: %v", err)
+			stderr := captureStderr(t, func() {
+				if err := cfg.OverlayProjectConfig(workspace); err != nil {
+					t.Fatalf("OverlayProjectConfig: %v", err)
+				}
+			})
+			if !strings.Contains(stderr, "ignoring 'monitoring.poll_interval_sec'") {
+				t.Errorf("the project's lower poll_interval_sec was not refused:\n%s", stderr)
 			}
 			if err := cfg.ReapplyProfileOverWorkspace(name); err != nil {
 				t.Fatalf("ReapplyProfileOverWorkspace: %v", err)
@@ -392,8 +401,8 @@ func TestReapplyProfileOverWorkspace_KeepsStricterOverlayForDefaultProfile(t *te
 			if !BoolVal(cfg.Monitoring.AutoKillOnCritical) {
 				t.Error("the project's stricter auto_kill_on_critical must survive the re-apply")
 			}
-			if cfg.Monitoring.PollIntervalSec != 1 {
-				t.Errorf("poll_interval_sec = %d, want the project's 1", cfg.Monitoring.PollIntervalSec)
+			if cfg.Monitoring.PollIntervalSec != 2 {
+				t.Errorf("poll_interval_sec = %d, want 2: the ignored project value came back", cfg.Monitoring.PollIntervalSec)
 			}
 		})
 	}

@@ -14,6 +14,7 @@ import subprocess
 import time
 
 from support.helpers import (
+    exit_tool_to_bash,
     has_read_only_error,
     poweroff_session,
     spawn_coi,
@@ -86,11 +87,7 @@ preserve_workspace_path = true
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Try to write to .git/hooks - should fail because it's read-only
     # The hook should be at {workspace_dir}/.git/hooks/pre-commit (preserved path)
@@ -159,11 +156,7 @@ def test_protected_paths_default_workspace(coi_binary, cleanup_containers, works
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Try to write to .git/hooks at /workspace - should fail
     with with_live_screen(child) as monitor:

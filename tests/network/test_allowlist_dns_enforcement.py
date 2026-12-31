@@ -30,7 +30,13 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from support.helpers import container_ipv4, extract_container_name, wait_for_firewall_rules
+from support.helpers import (
+    container_ipv4,
+    exec_status,
+    extract_container_name,
+    getent_lookup,
+    wait_for_firewall_rules,
+)
 
 # A host behind a large, rotating pool of frontend addresses — the shape that
 # broke the old design. It answers with several addresses at once, and the
@@ -92,7 +98,8 @@ def container_exec(coi_binary, container_name, command, timeout=30):
 
 
 def nft_coi_table():
-    """The full `ip coi` table, including set elements."""
+    """The full `ip coi` table, including set elements. A failed listing fails
+    the test: an empty listing would read as "nothing is here"."""
     result = subprocess.run(
         ["sudo", "-n", "nft", "list", "table", "ip", "coi"],
         capture_output=True,
@@ -100,17 +107,18 @@ def nft_coi_table():
         timeout=15,
         check=False,
     )
-    return result.stdout if result.returncode == 0 else ""
+    assert result.returncode == 0, f"could not list the coi table: {result.stderr}"
+    return result.stdout
 
 
 def resolve_in_container(coi_binary, container_name, name):
     """Resolve a name inside the container, as the agent's HTTP client would.
 
-    Returns the addresses the container was handed (empty if it could not resolve).
-    """
-    rc, out = container_exec(coi_binary, container_name, f"getent ahostsv4 {name}")
-    if rc != 0:
-        return []
+    Returns the addresses the container was handed (empty when the name does not
+    resolve). Fails the test unless getent answered with its own status (0 or 2),
+    so a broken exec or a getent error is not mistaken for a missing entry."""
+    status, out = getent_lookup(coi_binary, container_name, "ahostsv4", name)
+    assert status in (0, 2), f"getent ahostsv4 {name} failed: {out}"
     ips = []
     for line in out.splitlines():
         parts = line.split()
@@ -201,17 +209,21 @@ def test_dns_is_blocked_entirely(coi_binary, workspace_dir, cleanup_containers):
 
     # The bridge's own resolver. This is the one that needs an INPUT rule: its
     # traffic is addressed to the host, so it never traverses the forward chain and
-    # a forward-only block would leave it wide open.
-    _, bridge_dns = container_exec(coi_binary, name, f"dig +time=2 +tries=1 @{gateway} example.com")
-    assert "NOERROR" not in bridge_dns, (
-        f"the container resolved a name via the bridge resolver at {gateway} — DNS is not blocked "
-        f"and the allowlist can be bypassed\n{bridge_dns}"
+    # a forward-only block would leave it wide open. dig exits 9 exactly when no
+    # server answered; any other status means a server was reached (0) or the
+    # check did not run at all.
+    status, bridge_dns = exec_status(
+        coi_binary, name, f"dig +time=2 +tries=1 @{gateway} example.com"
+    )
+    assert status == 9, (
+        f"dig reached the bridge resolver at {gateway}, or did not run (status {status}) — "
+        f"DNS is not blocked and the allowlist can be bypassed:\n{bridge_dns}"
     )
 
     # An off-box resolver, caught by the forward chain.
-    _, public_dns = container_exec(coi_binary, name, "dig +time=2 +tries=1 @8.8.8.8 example.com")
-    assert "NOERROR" not in public_dns, (
-        f"the container resolved a name via 8.8.8.8 — DNS is not blocked\n{public_dns}"
+    status, public_dns = exec_status(coi_binary, name, "dig +time=2 +tries=1 @8.8.8.8 example.com")
+    assert status == 9, (
+        f"dig reached 8.8.8.8, or did not run (status {status}) — DNS is not blocked:\n{public_dns}"
     )
 
 
@@ -247,10 +259,17 @@ def test_unlisted_domain_is_unreachable(coi_binary, workspace_dir, cleanup_conta
         "example.com is not allowlisted"
     )
 
-    rc, _ = container_exec(
-        coi_binary, name, "curl -s --max-time 8 -o /dev/null -w '%{http_code}' https://example.com"
+    # Blocked here means: no address (curl cannot resolve, exit 6) or the forward
+    # chain's default reject (exit 7).
+    status, out = exec_status(
+        coi_binary,
+        name,
+        "curl -s --max-time 8 -o /dev/null -w '%{http_code}' https://example.com",
     )
-    assert rc != 0, "a non-allowlisted host must not be reachable"
+    assert status in (6, 7), (
+        f"a non-allowlisted host must not be reachable: curl must fail to resolve it (6) "
+        f"or be rejected (7). Got status {status}:\n{out}"
+    )
 
 
 def test_allowlisted_domain_is_reachable(coi_binary, workspace_dir, cleanup_containers):
@@ -349,13 +368,17 @@ def test_teardown_removes_rules_and_sets(coi_binary, workspace_dir, cleanup_cont
     deadline = time.time() + 75
     while time.time() < deadline:
         table = nft_coi_table()
-        input_chain = subprocess.run(
+        chain_result = subprocess.run(
             ["sudo", "-n", "nft", "list", "chain", "ip", "coi", "input"],
             capture_output=True,
             text=True,
             timeout=15,
             check=False,
-        ).stdout
+        )
+        assert chain_result.returncode == 0, (
+            f"could not list the input chain: {chain_result.stderr}"
+        )
+        input_chain = chain_result.stdout
         # Boundary-anchored matching: a plain substring check made this test
         # the victim of ANY same-prefix leak — "coi_s_10_47_62_2" is a prefix
         # of "coi_s_10_47_62_232", so another container's leaked sets failed
@@ -405,12 +428,16 @@ def test_allowlist_metadata_literal_stays_blocked_and_ordered_first(
     assert rc == 0, f"an allowlisted host must be reachable: {out}"
 
     # ...but the metadata literal is blocked despite being in allowed_domains.
-    rc, out = container_exec(
+    # The 169.254.0.0/16 reject answers with a reset, so curl exits 7.
+    status, out = exec_status(
         coi_binary,
         name,
         "curl -s --max-time 8 -o /dev/null -w '%{http_code}' http://169.254.169.254/",
     )
-    assert rc != 0, f"the metadata endpoint must be blocked even when in allowed_domains: {out}"
+    assert status == 7, (
+        f"the metadata endpoint must be rejected even when in allowed_domains "
+        f"(curl exit 7 is the reject). Got status {status}:\n{out}"
+    )
 
     # The load-bearing guard: in the container's forward chain the 169.254.0.0/16
     # reject must PRECEDE the allowlist set-accept, so a set member in that range is
@@ -484,13 +511,14 @@ def test_allowlist_etc_hosts_overwrite_is_rejected_by_firewall(
     )
 
     # The connection must now be REJECTED: 1.1.1.1 is live (a bypassable firewall
-    # would connect), but it is not in the allowlist set.
-    rc, out = container_exec(
+    # would connect), but it is not in the allowlist set. The reject answers with
+    # a reset, so curl exits 7.
+    status, out = exec_status(
         coi_binary,
         name,
         "curl -s --max-time 8 -o /dev/null -w '%{http_code}' http://registry.npmjs.org",
     )
-    assert rc != 0, (
+    assert status == 7, (
         "repointing an allowlisted name at a non-set address must be rejected by the "
-        f"firewall — /etc/hosts is not the security boundary. Got rc={rc}, out={out}"
+        f"firewall — /etc/hosts is not the security boundary. Got status {status}, out={out}"
     )

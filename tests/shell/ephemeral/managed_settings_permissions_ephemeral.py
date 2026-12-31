@@ -31,6 +31,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     poweroff_and_wait,
     spawn_coi,
     wait_for_container_ready,
@@ -67,10 +68,7 @@ def test_managed_settings_root_owned_and_readable_by_code_user(
         # Drop from the (dummy) tool to a bash shell inside the container. This
         # bash runs as the unprivileged `code` user — exactly the identity that
         # must be able to read the managed policy.
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(2)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         with with_live_screen(child) as monitor:
             time.sleep(1)

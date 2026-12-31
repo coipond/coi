@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -64,6 +66,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -110,6 +114,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -152,6 +158,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -261,8 +269,8 @@ jobs:
             path: tests/meta tests/snapshot tests/image
             description: "Snapshot, image, and meta command tests"
           - name: misc-commands
-            path: tests/audit tests/clean tests/completion tests/df tests/docker tests/freeze tests/errors tests/help tests/info tests/mount tests/monitor tests/top tests/shutdown tests/update tests/version tests/main_help_flag.py tests/main_help_shorthand.py
-            description: "Misc commands: audit/clean/completion/df/docker/freeze/errors/help/info/mount/monitor/top/shutdown/update/version + root help files"
+            path: tests/audit tests/clean tests/completion tests/df tests/docker tests/freeze tests/errors tests/help tests/info tests/mount tests/monitor tests/top tests/shutdown tests/update tests/unfreeze tests/version tests/main_help_flag.py tests/main_help_shorthand.py
+            description: "Misc commands: audit/clean/completion/df/docker/freeze/errors/help/info/mount/monitor/top/shutdown/update/unfreeze/version + root help files"
           - name: misc-config
             path: tests/config tests/health tests/schema
             description: "Config, health, and schema tests"
@@ -313,6 +321,8 @@ jobs:
             description: "Session setup (config-dir restore, managed settings) on Incus LTS 7.0 (pre-7.5 client and server)"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go build
         uses: ./.github/actions/setup-go-build
@@ -632,6 +642,8 @@ jobs:
     if: (!cancelled() && needs.build.result == 'success') && github.event.pull_request.draft != true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # qemu-system-x86 + qemu-utils: Lima's qemu driver; virtiofsd: the Rust
       # vhost-user daemon Lima discovers via /usr/share/qemu/vhost-user/*.json
@@ -695,7 +707,7 @@ jobs:
           path: ~/.cache/lima
           key: ${{ runner.os }}-lima-guest-${{ hashFiles('scripts/lima-coi.yaml') }}
 
-      - name: Restore Coi image from cache (restore-only; core-build owns saves)
+      - name: Restore Coi image from cache (restore-only; prepare-coi-image and ci-image-cache.yml own saves)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/coi-image.tar
@@ -825,6 +837,8 @@ jobs:
         run: pacman -Sy --noconfirm --needed git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: ZFS gate — btrfs absent (installer must reach for btrfs-progs, never zfs)
         run: bash tests/installer/zfs_gate_arch_e2e.sh

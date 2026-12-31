@@ -118,10 +118,72 @@ func TestIsSocatNetAddr(t *testing.T) {
 		{"exec:sh", false},
 		{"tcpSocket: health", false},
 		{"tcp://docker:2375", false},
+		// socat strips a matched quote pair in the keyword, so a quoted one is
+		// still a socat address; a quoted non-socat keyword is not.
+		{`"tcp":10.0.0.1:4444`, true},
+		{`t"cp":10.0.0.1:4444`, true},
+		{`'udp':1.2.3.4:53`, true},
+		{`"tcp-listen":4444`, true},
+		{`"tcpSocket":10.0.0.1:4444`, false},
+		// socat strips a backslash escape in the keyword, so an escaped one is
+		// still a socat address; an escaped non-socat keyword is not.
+		{`t\cp:10.0.0.1:4444`, true},
+		{`e\xec:sh`, false},
+		{`t\cpSocket:10.0.0.1:4444`, false},
 		{"", false},
 	} {
 		if got := isSocatNetAddr(tc.arg); got != tc.want {
 			t.Errorf("isSocatNetAddr(%q) = %v, want %v", tc.arg, got, tc.want)
+		}
+	}
+}
+
+// TestStripSocatEscapesShell pins bodies whose words wrap socat's own quote
+// pairs or backslash escapes in the collector's shell quoting, plus an escaped
+// argv0.
+func TestStripSocatEscapesShell(t *testing.T) {
+	for in, want := range map[string]string{
+		`socat tcp:h:p exec:sh`:            `socat tcp:h:p exec:sh`,
+		`socat "tcp":h:p "exec":sh`:        `socat tcp:h:p exec:sh`,
+		`socat '"tcp":h:p' "'exec':sh"`:    `socat tcp:h:p exec:sh`,
+		`socat unix-listen:/s "'exec':sh"`: `socat unix-listen:/s exec:sh`,
+		`/tmp/x\" tcp:h:p '"exec":sh'`:     `/tmp/x" tcp:h:p exec:sh`,
+		`socat 't\cp:h:p' 'e\xec:sh'`:      `socat tcp:h:p exec:sh`,
+	} {
+		if got := stripSocatEscapesShell(in); got != want {
+			t.Errorf("stripSocatEscapesShell(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestEscapeArgv0 pins the escaped argv0 for plain, spaced, quoted,
+// backslashed and whitespace-carrying names.
+func TestEscapeArgv0(t *testing.T) {
+	for in, want := range map[string]string{
+		`/tmp/x`:        `/tmp/x`,
+		`nc -e /bin/sh`: `nc\ -e\ /bin/sh`,
+		`/tmp/x"`:       `/tmp/x\"`,
+		`/tmp/x'`:       `/tmp/x\'`,
+		`/tmp/x\`:       `/tmp/x\\`,
+		`/tmp/my socat`: `/tmp/my\ socat`,
+		"/tmp/my\ttool": "/tmp/my\\\ttool",
+		"/tmp/my\ntool": "/tmp/my\\\ntool",
+	} {
+		if got := escapeArgv0(in); got != want {
+			t.Errorf("escapeArgv0(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestEscapeLeadingProgram pins that only the first word gains escapes;
+// the rest of the line is left untouched for nextShellWord.
+func TestEscapeLeadingProgram(t *testing.T) {
+	for in, want := range map[string]string{
+		`/tmp/x" tcp:h:p "exec":sh`: `/tmp/x\" tcp:h:p "exec":sh`,
+		`sh -c 'nc -e h 4444'`:      `sh -c 'nc -e h 4444'`,
+	} {
+		if got := escapeLeadingProgram(in); got != want {
+			t.Errorf("escapeLeadingProgram(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

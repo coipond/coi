@@ -31,7 +31,9 @@ def test_stop_nonexistent(coi_binary, cleanup_containers):
 
     # === Phase 2: Verify failure ===
 
-    assert result.returncode != 0, "Stopping nonexistent container should fail"
+    assert result.returncode == 4, (
+        "Stopping nonexistent container should exit 4 (container not found)"
+    )
 
     combined_output = result.stdout + result.stderr
     has_error = (

@@ -49,6 +49,7 @@ import pytest
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     poweroff_session,
     spawn_coi,
     wait_for_container_ready,
@@ -141,10 +142,7 @@ commands = ["echo custom-image-marker > /tmp/custom_image_marker"]
         # user. From there, `echo USER_$(whoami)_PROBE` gives us a
         # marker-wrapped user name that cannot be mistaken for any other
         # text on screen (e.g. the word "code" appearing in "opencode").
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(3)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         marker_found_code = False
         marker_found_root = False

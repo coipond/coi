@@ -11,7 +11,7 @@ const (
 	// MinIncusVersionMajor is the minimum required Incus major version
 	MinIncusVersionMajor = 6
 	// MinIncusVersionMinor is the minimum required Incus minor version
-	MinIncusVersionMinor = 1
+	MinIncusVersionMinor = 0
 
 	// RecommendedIncusVersionMajor and RecommendedIncusVersionMinor give the
 	// version below which `coi shell`, `coi run` and `coi build` print a
@@ -19,11 +19,13 @@ const (
 	// incus check, which stays OK-status (exit code unchanged; nothing
 	// refuses to run): Incus releases carry security fixes that stable
 	// distributions backport late or never, so running behind the
-	// recommended release means known-fixed issues stay live. install.sh
-	// repeats this version. Bump both alongside Incus security releases.
+	// recommended release means known-fixed issues stay live unless the
+	// host's packages carry backports, as current Zabbly lts-7.0 does.
+	// install.sh repeats this version. Bump both alongside Incus security
+	// releases.
 	RecommendedIncusVersionMajor = 7
 	// RecommendedIncusVersionMinor is the recommended Incus minor version.
-	RecommendedIncusVersionMinor = 6
+	RecommendedIncusVersionMinor = 8
 )
 
 // IncusVersion represents a parsed Incus version
@@ -84,7 +86,8 @@ func ExtractServerVersion(output string) (string, error) {
 	return strings.TrimSpace(strings.Split(output, "\n")[0]), nil
 }
 
-// MeetsMinimumVersion checks if the given version meets the minimum requirement (>= 6.1)
+// MeetsMinimumVersion checks if the given version meets the minimum
+// requirement (>= 6.0)
 func MeetsMinimumVersion(v *IncusVersion) bool {
 	if v.Major > MinIncusVersionMajor {
 		return true
@@ -144,6 +147,7 @@ func FormatRecommendedVersionWarning(v *IncusVersion) string {
 	return fmt.Sprintf(
 		"WARNING: Incus %s is older than the recommended %d.%d, "+
 			"which includes security fixes. Coi still runs on it. "+
+			"Current Zabbly lts-7.0 packages carry backported security fixes. "+
 			"Please upgrade Incus to %d.%d or newer, for example from the "+
 			"Zabbly repository: https://github.com/zabbly/incus",
 		v.Raw, RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,
@@ -155,7 +159,6 @@ func FormatRecommendedVersionWarning(v *IncusVersion) string {
 func FormatMinVersionError(v *IncusVersion) string {
 	return fmt.Sprintf(
 		"Incus version %s is below the minimum required %d.%d. "+
-			"Ubuntu ships Incus 6.0.x which lacks required idmapping support. "+
 			"Please install Incus >= %d.%d from the Zabbly repository: "+
 			"https://github.com/zabbly/incus",
 		v.Raw, MinIncusVersionMajor, MinIncusVersionMinor,

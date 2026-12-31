@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/network"
 )
 
 // RuleManager manages nftables LOG rules for container monitoring
@@ -35,7 +36,7 @@ func monitorRulesPresentForIP(chainText, ip string) bool {
 	if ip == "" {
 		return false
 	}
-	for _, prefix := range []string{"NFT_COI", "NFT_DNS", "NFT_SUSPICIOUS"} {
+	for _, prefix := range []string{network.LogPrefixCOI, network.LogPrefixDNS, network.LogPrefixSuspicious} {
 		if strings.Contains(chainText, fmt.Sprintf("%s[%s]", prefix, ip)) {
 			return true
 		}
@@ -98,9 +99,9 @@ func (rm *RuleManager) RemoveRules() error {
 	rulesRemoved := 0
 	var errs []error
 	for _, line := range lines {
-		if strings.Contains(line, fmt.Sprintf("NFT_COI[%s]", containerIP)) ||
-			strings.Contains(line, fmt.Sprintf("NFT_DNS[%s]", containerIP)) ||
-			strings.Contains(line, fmt.Sprintf("NFT_SUSPICIOUS[%s]", containerIP)) {
+		if strings.Contains(line, fmt.Sprintf("%s[%s]", network.LogPrefixCOI, containerIP)) ||
+			strings.Contains(line, fmt.Sprintf("%s[%s]", network.LogPrefixDNS, containerIP)) ||
+			strings.Contains(line, fmt.Sprintf("%s[%s]", network.LogPrefixSuspicious, containerIP)) {
 			// Extract handle number from line like: "... # handle 123"
 			if handle := extractHandle(line); handle != "" {
 				// Keep going on a failed delete: another remover (coi container
@@ -168,7 +169,7 @@ func (rm *RuleManager) addSuspiciousTrafficRule() error {
 		ruleArgs = append(ruleArgs, ",", cidr)
 	}
 	ruleArgs = append(ruleArgs, "}",
-		"log", "prefix", fmt.Sprintf(`"NFT_SUSPICIOUS[%s]: "`, rm.config.ContainerIP),
+		"log", "prefix", fmt.Sprintf(`"%s[%s]: "`, network.LogPrefixSuspicious, rm.config.ContainerIP),
 		"level", "info",
 		"counter",
 	)
@@ -186,7 +187,7 @@ func (rm *RuleManager) addSuspiciousTrafficRule() error {
 		"tcp", "dport", "{",
 	}
 	portsArgs = append(portsArgs, strings.Join(suspiciousPorts, ","))
-	portsArgs = append(portsArgs, "}", "log", "prefix", fmt.Sprintf(`"NFT_SUSPICIOUS[%s]: "`, rm.config.ContainerIP),
+	portsArgs = append(portsArgs, "}", "log", "prefix", fmt.Sprintf(`"%s[%s]: "`, network.LogPrefixSuspicious, rm.config.ContainerIP),
 		"level", "info", "counter")
 
 	_, err = rm.runNFTCommand(portsArgs...)
@@ -199,7 +200,7 @@ func (rm *RuleManager) addDNSRule() error {
 		"insert", "rule", "ip", "filter", "FORWARD",
 		"ip", "saddr", rm.config.ContainerIP,
 		"udp", "dport", "53",
-		"log", "prefix", fmt.Sprintf(`"NFT_DNS[%s]: "`, rm.config.ContainerIP),
+		"log", "prefix", fmt.Sprintf(`"%s[%s]: "`, network.LogPrefixDNS, rm.config.ContainerIP),
 		"level", "info",
 		"counter",
 	}
@@ -219,7 +220,7 @@ func (rm *RuleManager) addGeneralTrafficRule() error {
 		"insert", "rule", "ip", "filter", "FORWARD",
 		"ip", "saddr", rm.config.ContainerIP,
 		"limit", "rate", fmt.Sprintf("%d/second", rateLimit),
-		"log", "prefix", fmt.Sprintf(`"NFT_COI[%s]: "`, rm.config.ContainerIP),
+		"log", "prefix", fmt.Sprintf(`"%s[%s]: "`, network.LogPrefixCOI, rm.config.ContainerIP),
 		"level", "info",
 		"counter",
 	}

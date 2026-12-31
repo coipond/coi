@@ -295,24 +295,6 @@ func reuseShiftDecision(configuredShift, hasRawIdmap bool) bool {
 	return configuredShift && !hasRawIdmap
 }
 
-// SameDir reports whether two host paths refer to the same directory.
-// Symlinks are resolved when possible: a workspace reached via an aliased path
-// (~/proj -> /data/proj) does not count as moved — a spurious remount would
-// churn devices on every launch and, under preserve-path, flip the
-// container-side path between spellings — and a git dir named through a
-// symlink is the same git dir. Paths that do not resolve compare lexically.
-func SameDir(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	na, errA := filepath.EvalSymlinks(a)
-	nb, errB := filepath.EvalSymlinks(b)
-	if errA != nil || errB != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
-	}
-	return na == nb
-}
-
 // WorkspaceRemounter is the slice of ContainerManager that
 // RemountMovedWorkspace needs — narrowed so tests can fake it without
 // implementing the whole manager surface.
@@ -348,7 +330,7 @@ func RemountMovedWorkspace(mgr WorkspaceRemounter, workspacePath string, preserv
 		logger("Warning: could not determine the reused container's workspace source; skipping the moved-workspace check")
 		return "", false, nil
 	}
-	if SameDir(src, workspacePath) {
+	if config.SameDir(src, workspacePath) {
 		return "", false, nil
 	}
 	logger(fmt.Sprintf("Workspace location changed since this session's container was created (%s -> %s); remounting", src, workspacePath))
@@ -508,8 +490,8 @@ func reportMiseTrust(out string, logger func(string)) {
 // complete when the run created the container (newContainer), as the shell's
 // setup does. On a reused container with passwordlessSudo on, it also puts
 // back sudo an earlier session with [security] passwordless_sudo = false took
-// away.
-func ConfigureTimezoneAndMiseTrust(mgr container.ContainerManager, tz, containerWorkspacePath string, copiedCredentials []CredentialEntry, newContainer, passwordlessSudo bool, logger func(string)) {
+// away. canaries (nil = none) are planted in the same exec.
+func ConfigureTimezoneAndMiseTrust(ctx context.Context, mgr container.ContainerManager, tz, containerWorkspacePath string, copiedCredentials []CredentialEntry, newContainer, passwordlessSudo bool, canaries *CanaryPlan, logger func(string)) {
 	ops := []guestOp{timezoneOp(tz), miseTrustOp(containerWorkspacePath)}
 	if newContainer {
 		ops = append(ops, markManifestCompleteOp())
@@ -519,7 +501,11 @@ func ConfigureTimezoneAndMiseTrust(mgr container.ContainerManager, tz, container
 	if op, ok := recordCopiesOp(copyRecords(copyKindCredential, copiedCredentials)); ok {
 		ops = append(ops, op)
 	}
+	ops = append(ops, canaries.ops()...)
 	out, err := runGuestOpsOutput(mgr, ops, container.ExecCommandOptions{})
+	if canaryErr := canaries.finish(ctx, out, logger); canaryErr != nil {
+		logger(fmt.Sprintf("Warning: %v", canaryErr))
+	}
 	if err != nil {
 		logger(fmt.Sprintf("Warning: Failed to configure timezone and mise workspace trust: %v", err))
 		return

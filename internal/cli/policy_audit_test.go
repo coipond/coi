@@ -101,6 +101,7 @@ func TestLaunchContainerRunPhase_GatesUntrustedConfig(t *testing.T) {
 	toml := "[network]\nmode = \"open\"\n\n[[mounts.default]]\nhost = \"/etc\"\ncontainer = \"/mnt/etc\"\n" +
 		"\n[[sockets]]\nhost = \"/run/x.sock\"\ncontainer = \"/x.sock\"\n" +
 		"\n[[credentials]]\nhost = \"/etc/hostname\"\ncontainer = \"/cred\"\n" +
+		"\n[[credentials]]\nbundle = \"ollama\"\n" +
 		"\n[[ports.map]]\nname = \"web\"\ncontainer = 3000\n"
 	if err := os.WriteFile(src, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
@@ -128,6 +129,7 @@ func TestLaunchContainerRunPhase_GatesUntrustedConfig(t *testing.T) {
 		"Warning: ignoring untrusted mount from " + src + ": /etc -> /mnt/etc (resolves outside the workspace; run 'coi trust' or set COI_TRUST_ALL=1)",
 		"Warning: ignoring untrusted socket from " + src + ": /run/x.sock -> /x.sock (run 'coi trust' or set COI_TRUST_ALL=1)",
 		"Warning: ignoring untrusted credential entry from " + src + ": /etc/hostname -> /cred (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted credential bundle \"ollama\" from " + src + " (run 'coi trust' or set COI_TRUST_ALL=1)",
 		"Warning: ignoring untrusted port \"web\" (container:3000) from " + src + " (a repo declaring host listeners can squat localhost ports; run 'coi trust' or set COI_TRUST_ALL=1)",
 	} {
 		if !strings.Contains(stderr, want) {

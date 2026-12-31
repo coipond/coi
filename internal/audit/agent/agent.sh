@@ -41,9 +41,17 @@ js() {
 
 # UTC timestamp with millisecond precision: 2026-05-05T14:30:11.123Z
 ts() {
-    # date -u +%FT%T.%3NZ on GNU; fall back without ms on busybox.
-    d=$(date -u +%FT%T.%3NZ 2>/dev/null) || d=$(date -u +%FT%TZ)
-    printf '%s' "$d"
+    # %3N is not portable: uutils date 0.10.0 (Ubuntu 26.04) strips the ms
+    # field's leading zeros before cutting it to width, so .018952348 prints
+    # .189 and events inside one second sort backwards; busybox date prints
+    # the specifier itself. %N is zero-padded to 9 digits on GNU and uutils.
+    # No arithmetic: dash has no base#num and ns may carry leading zeros.
+    d=$(date -u +%FT%T.%N 2>/dev/null)
+    ns=${d##*.}
+    case "$ns" in ''|*[!0-9]*) printf '%s' "$(date -u +%FT%TZ)"; return ;; esac
+    while [ ${#ns} -lt 9 ]; do ns="0$ns"; done
+    while [ ${#ns} -gt 3 ]; do ns=${ns%?}; done
+    printf '%s.%sZ' "${d%.*}" "$ns"
 }
 
 emit() {

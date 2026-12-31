@@ -13,9 +13,13 @@ func assertMaxProcesses(t *testing.T, got *int, want int) {
 	}
 }
 
-func TestMaxProcesses_ExplicitZeroOverridesConfigFile(t *testing.T) {
+// A project config cannot lift the limit: its explicit 0 is refused and the
+// user's limit stays in force. The pointer semantics that let an explicit 0
+// override live on for trusted sources (the next two tests).
+func TestMaxProcesses_ProjectCannotLiftConfigFileLimit(t *testing.T) {
 	cfg := loadWithConfigs(t, maxProcesses500, "[limits.runtime]\nmax_processes = 0\n", nil)
-	assertMaxProcesses(t, cfg.Limits.Runtime.MaxProcesses, 0)
+	assertMaxProcesses(t, cfg.Limits.Runtime.MaxProcesses, 500)
+	wantRefusal(t, cfg, "limits.runtime.max_processes=0")
 }
 
 func TestMaxProcesses_ExplicitZeroOverridesInAppliedProfile(t *testing.T) {

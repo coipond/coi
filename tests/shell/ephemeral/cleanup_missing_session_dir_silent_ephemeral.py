@@ -68,6 +68,7 @@ from pathlib import Path
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     poweroff_session,
     spawn_coi,
     wait_for_container_ready,
@@ -109,10 +110,7 @@ def test_cleanup_silent_when_tool_config_dir_missing(coi_binary, workspace_dir, 
         # during container bring-up (via ToolWithConfigDirFiles), so
         # the directory exists by default. Delete it so PullDirectory
         # in cleanup hits the "file does not exist" branch.
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(3)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         child.send("sudo rm -rf /home/code/.config/opencode")
         time.sleep(0.3)

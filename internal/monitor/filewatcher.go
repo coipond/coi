@@ -146,7 +146,9 @@ type rawFanEvent struct {
 // which replaces the inode on first write, invalidating the original mark.
 // A 30-second startup grace period suppresses events that fire during container
 // boot, when system daemons (PAM, sshd, cron) legitimately access sensitive
-// files as part of normal initialisation.
+// files as part of normal initialisation. Opens by processes outside the
+// container's cgroup (coi's own file pushes and pulls through Incus) are
+// dropped: only container processes raise threats.
 type FileWatcher struct {
 	containerName string
 	onThreat      func(ThreatEvent)
@@ -219,37 +221,42 @@ func (w *FileWatcher) Run(ctx context.Context) {
 			return
 
 		case ev := <-evCh:
-			if ev.fd < 0 {
-				continue
-			}
-			// Discard events from our own monitoring process.
-			if ev.pid == selfPID {
-				unix.Close(ev.fd)
-				continue
-			}
-			// Suppress events during the post-boot grace period to avoid
-			// false positives from system daemons accessing sensitive files
-			// as part of normal container initialisation.
-			if time.Now().Before(st.graceUntil) {
-				unix.Close(ev.fd)
-				continue
-			}
-			var stat unix.Stat_t
-			fstatErr := unix.Fstat(ev.fd, &stat)
-			unix.Close(ev.fd)
-			if fstatErr != nil {
-				continue
-			}
-			key := inodeKey{dev: stat.Dev, ino: stat.Ino}
-			if entry, ok := st.inodes[key]; ok {
-				w.handle(entry, ev)
-			}
+			w.handleEvent(ev, &st, selfPID)
 
 		case <-backstop.C:
 			if pid, _ := GetContainerInitPID(ctx, w.containerName); pid > 0 {
 				w.mark(ifd, pid, &st)
 			}
 		}
+	}
+}
+
+// handleEvent closes the event fd and raises the threat when a container
+// process opened or wrote a still-watched inode. Opens by coi's own process
+// and by processes outside the container's cgroup (coi's file pushes and
+// pulls through Incus) are not accesses of the container. A FAN_OPEN_PERM
+// event was already answered in readEvents, so dropping one never hangs its
+// opener.
+func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
+	if ev.fd < 0 {
+		return
+	}
+	defer unix.Close(ev.fd)
+	if ev.pid == selfPID || hostOpener(ev.pid, st.relCgroup, st.lastPID) {
+		return
+	}
+	// Suppress events during the post-boot grace period to avoid
+	// false positives from system daemons accessing sensitive files
+	// as part of normal container initialisation.
+	if time.Now().Before(st.graceUntil) {
+		return
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(ev.fd, &stat); err != nil {
+		return
+	}
+	if entry, ok := st.inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}]; ok {
+		w.handle(entry, ev)
 	}
 }
 
@@ -320,18 +327,21 @@ func allow(ifd, fd int) {
 // watchState is what Run keeps between mark passes.
 type watchState struct {
 	lastPID    int
+	relCgroup  string // relative to /sys/fs/cgroup; "" counts every process in
 	inodes     map[inodeKey]inodeEntry
 	graceUntil time.Time // suppress threats until container boot settles
 	warned     bool      // the "no file marked" error was reported
 }
 
 // mark re-marks the sensitive files of the container whose init PID is pid.
-// The inode map is replaced, not merged: that picks up new inodes from
-// copy-up and drops deleted or moved files, which a group without
-// FAN_REPORT_FID is not told about. A new PID (first pass, container restart)
-// starts the grace period: system daemons (PAM, sshd, cron) open /etc/shadow
-// and other sensitive files during boot.
+// It resolves st.relCgroup first: the event path needs it to tell a host
+// opener from a container one. The inode map is replaced, not merged: that
+// picks up new inodes from copy-up and drops deleted or moved files, which a
+// group without FAN_REPORT_FID is not told about. A new PID (first pass,
+// container restart) starts the grace period: system daemons (PAM, sshd,
+// cron) open /etc/shadow and other sensitive files during boot.
 func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
+	st.relCgroup = relCgroupFor(w.containerName, pid, st.lastPID, st.relCgroup)
 	st.inodes = w.markFiles(ifd, pid)
 	if pid != st.lastPID {
 		st.lastPID = pid
@@ -340,7 +350,7 @@ func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	if len(st.inodes) == 0 && !st.warned && w.onError != nil {
 		st.warned = true
 		w.onError(fmt.Errorf("filewatcher: no sensitive file could be marked under "+procRootPattern+
-			" (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH besides CAP_SYS_ADMIN; sensitive file monitoring disabled)", pid))
+			" (needs CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH besides CAP_SYS_ADMIN, and openat2 (Linux 5.6); sensitive file monitoring disabled)", pid))
 	}
 }
 
@@ -490,20 +500,32 @@ func (w *FileWatcher) markFiles(ifd, pid int) map[inodeKey]inodeEntry {
 	inodes := make(map[inodeKey]inodeEntry)
 	for i := range sensitiveFiles {
 		sf := &sensitiveFiles[i]
-		hostPath := fmt.Sprintf(procRootPattern+"/%s", pid, sf.rel)
-
-		if err := unix.FanotifyMark(ifd, unix.FAN_MARK_ADD, sf.markMask(w.permEvents), unix.AT_FDCWD, hostPath); err != nil {
-			// File does not exist (ENOENT) or not accessible — skip silently.
-			continue
+		if key, ok := w.markFile(ifd, pid, sf); ok {
+			inodes[key] = inodeEntry{file: sf}
 		}
-
-		var stat unix.Stat_t
-		if err := unix.Stat(hostPath, &stat); err != nil {
-			continue
-		}
-		inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}] = inodeEntry{file: sf}
 	}
 	return inodes
+}
+
+// markFile resolves sf inside the container root of pid, marks the resolved
+// inode and returns it. The mark and the inode key come from one lookup: a
+// second lookup by path could land on another file than the one marked.
+func (w *FileWatcher) markFile(ifd, pid int, sf *monitoredFile) (inodeKey, bool) {
+	fd, err := openInContainer(pid, sf.rel)
+	if err != nil {
+		// File does not exist (ENOENT) or not accessible — skip silently.
+		return inodeKey{}, false
+	}
+	defer unix.Close(fd)
+
+	if err := unix.FanotifyMark(ifd, unix.FAN_MARK_ADD, sf.markMask(w.permEvents), unix.AT_FDCWD, fdPath(fd)); err != nil {
+		return inodeKey{}, false
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return inodeKey{}, false
+	}
+	return inodeKey{dev: stat.Dev, ino: stat.Ino}, true
 }
 
 // markMask returns the fanotify events to mark sf with. Only events that

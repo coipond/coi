@@ -45,20 +45,34 @@ func (st *setupState) phaseResolveName(_ context.Context) (Teardown, error) {
 func (st *setupState) phaseValidateBedrock(_ context.Context) (Teardown, error) {
 	if vmhost.Detect().HandlesUIDMapping() && st.opts.CLIConfigPath != "" {
 		settingsPath := filepath.Join(st.opts.CLIConfigPath, "settings.json")
-		isConfigured, err := bedrock.IsBedrockConfigured(settingsPath)
+		settings, err := bedrock.LoadSettings(settingsPath)
 		if err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to check Bedrock configuration: %v", err))
-		} else if isConfigured {
+		} else if settings.UsesBedrock() {
 			st.opts.Logger("Detected AWS Bedrock configuration, validating setup...")
 
-			// Validate Bedrock setup
-			validationResult := bedrock.ValidateColimaBedrockSetup()
+			// What coi's own config layers will deliver to the container:
+			// known values, plus env_commands names without values.
+			cfgEnv := bedrock.ConfigEnv{Values: st.opts.ConfigEnv, Names: st.opts.ConfigEnvNames}
 
-			// Check if .aws is mounted
-			if st.opts.MountConfig != nil {
+			// Validate Bedrock setup
+			validationResult := bedrock.ValidateColimaBedrockSetup(settings, cfgEnv)
+
+			// Check if .aws reaches the container: a mount or a [[credentials]]
+			// entry under .aws. A sign-in that needs no ~/.aws (Bedrock API
+			// key, access key pair, gateway sign-in, credential export) needs
+			// neither.
+			if settings.NeedsAWSHome(cfgEnv) && (st.opts.MountConfig != nil || st.opts.CredentialConfig != nil) {
 				var mountPaths []string
-				for _, mount := range st.opts.MountConfig.Mounts {
-					mountPaths = append(mountPaths, mount.HostPath)
+				if st.opts.MountConfig != nil {
+					for _, mount := range st.opts.MountConfig.Mounts {
+						mountPaths = append(mountPaths, mount.HostPath)
+					}
+				}
+				if st.opts.CredentialConfig != nil {
+					for _, cred := range st.opts.CredentialConfig.Entries {
+						mountPaths = append(mountPaths, cred.HostPath)
+					}
 				}
 				if mountIssue := bedrock.CheckMountConfiguration(mountPaths); mountIssue != nil {
 					validationResult.Issues = append(validationResult.Issues, *mountIssue)
@@ -87,11 +101,7 @@ func (st *setupState) phaseValidateBedrock(_ context.Context) (Teardown, error) 
 // any container is started. Without them, containers cannot get IPs via DHCP
 // when the FORWARD chain policy is DROP (e.g. when Docker is running).
 func (st *setupState) phaseEnsureBridge(_ context.Context) (Teardown, error) {
-	if changed, bridgeName, err := network.EnsureBridgeInTrustedZone(); err != nil {
-		st.opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
-	} else if changed {
-		st.opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s (was missing — containers could not get IPs)", bridgeName))
-	}
+	network.EnsureBridgeInTrustedZone(st.opts.Logger)
 	return nil, nil
 }
 

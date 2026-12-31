@@ -352,3 +352,38 @@ func TestListOutput_DeleteProtected(t *testing.T) {
 		t.Errorf("text marks an unprotected container:\n%s", text)
 	}
 }
+
+// Instances of one name can exist in several Incus projects or be recreated:
+// the JSON row carries volatile.uuid so a caller can tell them apart (#1277).
+func TestListActiveContainers_UUIDInJSON(t *testing.T) {
+	fakeIncusCases(t, "none", "", "", `  *"list "*"--format=json"*) echo '[`+
+		`{"name":"coi-a-1","status":"Running","config":{"volatile.uuid":"0d8c1c5e-2f44-4b8e-9d1a-6f3b2c1a9e77"}},`+
+		`{"name":"coi-a-2","status":"Running"}`+
+		`]' ;;
+`)
+	containers, err := listActiveContainers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 2 || containers[0].UUID != "0d8c1c5e-2f44-4b8e-9d1a-6f3b2c1a9e77" || containers[1].UUID != "" {
+		t.Fatalf("containers = %+v; want the UUID on coi-a-1 only", containers)
+	}
+
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := outputJSON(containers, nil, nil, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	var got struct {
+		Active []map[string]any `json:"active_containers"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if len(got.Active) != 2 || got.Active[0]["uuid"] != "0d8c1c5e-2f44-4b8e-9d1a-6f3b2c1a9e77" {
+		t.Errorf("json = %s; want uuid on coi-a-1", out)
+	}
+	if _, ok := got.Active[1]["uuid"]; ok {
+		t.Errorf("json = %s; want no uuid key when Incus reports none", out)
+	}
+}

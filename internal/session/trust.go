@@ -215,17 +215,16 @@ func untrustedSockets(sockets []SocketEntry) []SocketEntry {
 	return out
 }
 
-// untrustedCredentials returns the untrusted ad-hoc credential entries, the
-// gated set. Like a forwarded socket, a credential entry has no "within
-// workspace" notion, so ALL untrusted ad-hoc entries need approval. Entries
-// resolved from a named catalog bundle are never marked Untrusted by
-// ParseCredentialConfig (their host path is fixed by coi's own catalog, not
-// chosen by the referencing config); BundleName == "" is checked here too as
-// a second line of defense.
+// untrustedCredentials returns the untrusted credential entries, the gated
+// set. Like a forwarded socket, a credential entry has no "within workspace"
+// notion, so ALL untrusted entries need approval — ad-hoc ones and entries
+// expanded from a named catalog bundle alike: a project config chooses which
+// tool's bundle to pull, so a bundle reference is gated like any other entry
+// a project declares.
 func untrustedCredentials(creds []CredentialEntry) []CredentialEntry {
 	var out []CredentialEntry
 	for _, c := range creds {
-		if c.Untrusted && c.HostPath != "" && c.BundleName == "" {
+		if c.Untrusted && c.HostPath != "" {
 			out = append(out, c)
 		}
 	}
@@ -247,11 +246,13 @@ func untrustedPorts(ports []PortEntry) []PortEntry {
 }
 
 // sourceFingerprint returns a stable sha256 over the gated mounts, sockets,
-// ad-hoc credential, and published-port entries a single source declares
+// credential, and published-port entries a single source declares
 // (order-independent).
 // Adding/removing/changing any gated resource changes the hash and re-arms
 // the trust prompt; unrelated config edits do not. Lines are type-prefixed
-// and %q-quoted so distinct sets cannot collide via embedded separators.
+// and %q-quoted so distinct sets cannot collide via embedded separators. A
+// bundle entry is keyed by its bundle name too, so renaming a bundle or
+// adding another re-arms approval even when the expanded files would match.
 func sourceFingerprint(mounts []MountEntry, sockets []SocketEntry, creds []CredentialEntry, ports []PortEntry, pool int) string {
 	lines := make([]string, 0, len(mounts)+len(sockets)+len(creds))
 	for _, m := range mounts {
@@ -264,6 +265,10 @@ func sourceFingerprint(mounts []MountEntry, sockets []SocketEntry, creds []Crede
 		lines = append(lines, fmt.Sprintf("socket:%q|%q|%q", s.HostPath, s.ContainerPath, s.EnvVar))
 	}
 	for _, c := range creds {
+		if c.BundleName != "" {
+			lines = append(lines, fmt.Sprintf("credential-bundle:%q|%q|%q|%q", c.BundleName, c.HostPath, c.ContainerPath, c.Mode))
+			continue
+		}
 		lines = append(lines, fmt.Sprintf("credential:%q|%q|%q", c.HostPath, c.ContainerPath, c.Mode))
 	}
 	for _, p := range ports {
@@ -290,8 +295,98 @@ func shiftFingerprint(shift *bool) string {
 	return "false"
 }
 
+// sameSourceFile reports whether two trust-store keys name one project's
+// config file. The project directory is compared as a directory (config.
+// SameDir: a symlinked cwd, an alias path, or a bind mount of one project is
+// one directory) and the path below its .coi dir as text, so one approval
+// covers every spelling of one project's config. A repo that symlinks its
+// .coi — or a single config file — into another project is a different
+// project: resolving the file itself would let it inherit that project's
+// approvals, so the file is never resolved here, only the project directory.
+// Paths with no .coi component (not project configs) fall back to resolving.
+func sameSourceFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	pa, sa, okA := splitProjectConfig(a)
+	pb, sb, okB := splitProjectConfig(b)
+	if !okA || !okB {
+		return realPath(a) == realPath(b)
+	}
+	return sa == sb && config.SameDir(pa, pb)
+}
+
+// splitProjectConfig splits a config source path into the project directory
+// and the path below the project's .coi dir. A profile config lives at
+// <project>/.coi/profiles/<name>/config.toml — the only file the loader
+// reads from a profile dir — and belongs to the project owning the .coi dir
+// even when the profile dir is itself named .coi, so that shape is split
+// before the last-.coi rule: there the "project" would become the profiles
+// dir, which a repo can replace with a symlink into an approved project.
+// The shape is matched only at the end of the path, so a workspace nested
+// below a profiles dir stays its own project. ok is false when the path has
+// no .coi component (or nothing below it).
+func splitProjectConfig(p string) (proj, sub string, ok bool) {
+	sep := string(filepath.Separator)
+	segs := strings.Split(filepath.Clean(p), sep)
+	if i := len(segs) - 4; i >= 1 && segs[i] == ".coi" && segs[i+1] == "profiles" && segs[i+3] == "config.toml" {
+		return joinProject(segs[:i], sep), strings.Join(segs[i+1:], sep), true
+	}
+	for i := len(segs) - 1; i > 0; i-- {
+		if segs[i] != ".coi" {
+			continue
+		}
+		sub = strings.Join(segs[i+1:], sep)
+		if sub == "" {
+			return "", "", false
+		}
+		return joinProject(segs[:i], sep), sub, true
+	}
+	return "", "", false
+}
+
+// joinProject re-joins split path segments into a project directory, mapping
+// the empty prefix of an absolute path to the root.
+func joinProject(segs []string, sep string) string {
+	if proj := strings.Join(segs, sep); proj != "" {
+		return proj
+	}
+	return sep
+}
+
+// putApproval records src's fingerprint, first dropping any entry stored
+// under another spelling of the same file: the latest approval is the only
+// one that counts, so a stale fingerprint under one spelling cannot outlive a
+// newer approval under another.
+func putApproval(store map[string]string, src, fp string) {
+	for k := range store {
+		if k != src && sameSourceFile(k, src) {
+			delete(store, k)
+		}
+	}
+	store[src] = fp
+}
+
+// storeApproves reports whether store records fp for src or for another
+// spelling of the same config file. The exact key answers first: only a
+// miss pays for resolving the stored keys.
+func storeApproves(store map[string]string, src, fp string) bool {
+	if fp == "" {
+		return false
+	}
+	if store[src] == fp {
+		return true
+	}
+	for k, v := range store {
+		if v == fp && sameSourceFile(k, src) {
+			return true
+		}
+	}
+	return false
+}
+
 // trustedSources computes, per source path, whether the source's gated
-// mounts, sockets, and ad-hoc credentials are all approved (combined
+// mounts, sockets, and credential entries are all approved (combined
 // fingerprint matches the store).
 func trustedSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *PortConfig, workspace string, store map[string]string) map[string]bool {
 	mountsBySrc := map[string][]MountEntry{}
@@ -340,17 +435,19 @@ func trustedSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc 
 	}
 	out := map[string]bool{}
 	for src := range srcs {
-		out[src] = store[src] != "" && store[src] == sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		fp := sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		out[src] = storeApproves(store, src, fp)
 	}
 	return out
 }
 
 // FilterTrusted removes untrusted mounts that escape the workspace, untrusted
-// forwarded sockets, and untrusted ad-hoc credential entries, unless their
+// forwarded sockets, and untrusted credential entries, unless their
 // source's combined fingerprint is recorded as trusted (or COI_TRUST_ALL is
 // set). Returns filtered configs plus the dropped resources (so the caller
-// can warn). Trusted-scope and in-workspace mounts are never gated;
-// catalog-referenced credential entries (BundleName != "") are never gated.
+// can warn). Trusted-scope and in-workspace mounts are never gated; a
+// credential entry from a trusted scope is never gated, but one from an
+// untrusted project config is gated whether it is ad-hoc or a catalog bundle.
 func FilterTrusted(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *PortConfig, workspace string) (*MountConfig, []MountEntry, *SocketConfig, []SocketEntry, *CredentialConfig, []CredentialEntry, *PortConfig, []PortEntry) {
 	if TrustAllViaEnv() {
 		return mc, nil, sc, nil, cc, nil, pc, nil
@@ -412,7 +509,7 @@ func FilterTrusted(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *
 	if cc != nil {
 		keptCC = &CredentialConfig{Entries: make([]CredentialEntry, 0, len(cc.Entries))}
 		for _, c := range cc.Entries {
-			if c.Untrusted && c.HostPath != "" && c.BundleName == "" && !trusted[c.SourcePath] {
+			if c.Untrusted && c.HostPath != "" && !trusted[c.SourcePath] {
 				droppedCreds = append(droppedCreds, c)
 				continue
 			}
@@ -458,7 +555,7 @@ func FilterTrusted(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *
 }
 
 // TrustSources records trust for every source that declares gated mounts,
-// sockets, and/or ad-hoc credentials in mc/sc/cc, pinning the current
+// sockets, and/or credential entries in mc/sc/cc, pinning the current
 // combined fingerprint. Returns the set of source paths that were trusted.
 func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *PortConfig, workspace string) ([]string, error) {
 	mountsBySrc := map[string][]MountEntry{}
@@ -514,7 +611,7 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 	}
 	out := make([]string, 0, len(srcs))
 	for src := range srcs {
-		store[src] = sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src])
+		putApproval(store, src, sourceFingerprint(mountsBySrc[src], socketsBySrc[src], credsBySrc[src], portsBySrc[src], poolBySrc[src]))
 		out = append(out, src)
 	}
 	sort.Strings(out)
@@ -525,8 +622,9 @@ func TrustSources(mc *MountConfig, sc *SocketConfig, cc *CredentialConfig, pc *P
 }
 
 // UntrustSources removes trust entries for the given source paths, the
-// mount/socket approval and the allowed_domains approval of each. Returns the
-// number of sources that had an entry removed.
+// mount/socket approval and the allowed_domains approval of each, and for any
+// other spelling of the same config file. Returns the number of store entries
+// removed.
 func UntrustSources(sources []string) (int, error) {
 	ts, err := readTrustStore()
 	if err != nil {
@@ -534,12 +632,17 @@ func UntrustSources(sources []string) (int, error) {
 	}
 	n := 0
 	for _, s := range sources {
-		_, inApprovals := ts.Approvals[s]
-		_, inDomains := ts.Domains[s]
-		delete(ts.Approvals, s)
-		delete(ts.Domains, s)
-		if inApprovals || inDomains {
-			n++
+		for k := range ts.Approvals {
+			if sameSourceFile(k, s) {
+				delete(ts.Approvals, k)
+				n++
+			}
+		}
+		for k := range ts.Domains {
+			if sameSourceFile(k, s) {
+				delete(ts.Domains, k)
+				n++
+			}
 		}
 	}
 	if n > 0 {
@@ -556,7 +659,7 @@ func ListTrusted() (map[string]string, error) {
 }
 
 // UntrustedSourcePaths returns the distinct source config paths of untrusted
-// mounts, sockets, and ad-hoc credential entries, the keys under which trust
+// mounts, sockets, and credential entries, the keys under which trust
 // is recorded. `coi untrust` uses this to revoke by the exact stored key
 // (resolved at load) rather than reconstructing it, which would diverge on
 // symlinked/alias/non-default paths.
@@ -585,7 +688,7 @@ func UntrustedSourcePaths(mc *MountConfig, sc *SocketConfig, cc *CredentialConfi
 	}
 	if cc != nil {
 		for _, c := range cc.Entries {
-			if c.Untrusted && c.BundleName == "" {
+			if c.Untrusted {
 				add(c.SourcePath)
 			}
 		}
@@ -641,7 +744,22 @@ func GateTrusted(f TrustedForwarding, workspace, containerName string, refusals 
 			s.SourcePath, s.HostPath, s.ContainerPath, TrustEnvVar,
 		))
 	}
+	seenBundle := map[[2]string]bool{}
 	for _, c := range droppedC {
+		if c.BundleName != "" {
+			// A bundle expands to several files: warn once per bundle and
+			// source, not once per file.
+			key := [2]string{c.SourcePath, c.BundleName}
+			if seenBundle[key] {
+				continue
+			}
+			seenBundle[key] = true
+			logFn(fmt.Sprintf(
+				"Warning: ignoring untrusted credential bundle %q from %s (run 'coi trust' or set %s=1)",
+				c.BundleName, c.SourcePath, TrustEnvVar,
+			))
+			continue
+		}
 		logFn(fmt.Sprintf(
 			"Warning: ignoring untrusted credential entry from %s: %s -> %s (run 'coi trust' or set %s=1)",
 			c.SourcePath, c.HostPath, c.ContainerPath, TrustEnvVar,

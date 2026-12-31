@@ -170,9 +170,12 @@ func TestRestartShellSession_WaitsForTheSupervisor(t *testing.T) {
 	}
 }
 
-func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
+// restartWithStuckSupervisor holds c's supervisor lock so the restart's wait
+// fails, and returns the error restartShellSession reports to the user.
+func restartWithStuckSupervisor(t *testing.T, c string) error {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	_, lockPath, _ := supervisorPaths("c1")
+	_, lockPath, _ := supervisorPaths(c)
 	held, err := lockSupervisor(lockPath)
 	if err != nil || held == nil {
 		t.Fatalf("lock: %v", err)
@@ -182,27 +185,70 @@ func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
 	reexec = func(string, []string, []string) error { t.Error("restarted while the supervisor runs"); return nil }
 	supervisorExitTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { reexec, supervisorExitTimeout = old, oldTimeout })
+	return restartShellSession(restartShellState(c, nil))
+}
 
-	err = restartShellSession(restartShellState("c1", nil))
+func TestRestartShellSession_SupervisorStillRunning(t *testing.T) {
+	err := restartWithStuckSupervisor(t, "c1")
 	if err == nil || !strings.Contains(err.Error(), "coi shell --resume=sess-1") {
 		t.Errorf("err = %v, want the manual resume command", err)
 	}
 }
 
+// The manual resume command repeats the profile the session ran under, except
+// one that came only from [defaults] or from the resumed session's metadata:
+// the next launch applies or re-derives those.
+func TestRestartShellSession_SupervisorStillRunningProfiledResume(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		profile     string
+		fromDefault bool
+		fromResume  bool
+		want        string
+	}{
+		{"no profile", "", false, false, "coi shell --resume=sess-1"},
+		{"chosen profile", "work", false, false, "coi shell --resume=sess-1 --profile work"},
+		{"profile is shell-quoted", "my work", false, false, "coi shell --resume=sess-1 --profile 'my work'"},
+		{"[defaults] profile", "work", true, false, "coi shell --resume=sess-1"},
+		{"remembered profile", "work", false, true, "coi shell --resume=sess-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origApp := app
+			t.Cleanup(func() { app = origApp })
+			app = &App{profile: tc.profile, profileFromDefault: tc.fromDefault, profileFromResume: tc.fromResume}
+
+			err := restartWithStuckSupervisor(t, "c1")
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to end with %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // savedClaudeState gives s a Claude tool and a sessions directory whose saved
-// state for s holds a transcript with content (no file when content is "").
-func savedClaudeState(t *testing.T, s *shellState, content string) {
+// state for s holds a transcript with content under projects/<project>
+// (no file when content is "").
+func savedClaudeState(t *testing.T, s *shellState, project, content string) {
 	t.Helper()
 	s.toolInstance = tool.NewClaude()
 	s.sessionsDir = t.TempDir()
-	projects := filepath.Join(s.sessionsDir, s.sessionID, s.toolInstance.ConfigDirName(), "projects", "-workspace")
+	saveClaudeTranscript(t, s.sessionsDir, s.sessionID, project, content)
+}
+
+// saveClaudeTranscript writes a transcript with content into the saved Claude
+// state of resumeID under sessionsDir/projects/<project>; an empty content
+// creates the directory only: a save with no conversation.
+func saveClaudeTranscript(t *testing.T, sessionsDir, resumeID, project, content string) {
+	t.Helper()
+	projects := filepath.Join(sessionsDir, resumeID, tool.NewClaude().ConfigDirName(), "projects", project)
 	if err := os.MkdirAll(projects, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if content != "" {
-		if err := os.WriteFile(filepath.Join(projects, "00000000-0000-0000-0000-000000000001.jsonl"), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if content == "" {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(projects, "00000000-0000-0000-0000-000000000001.jsonl"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -211,14 +257,14 @@ const restartTestMessage = `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z
 func TestNothingToResume(t *testing.T) {
 	t.Run("a saved session with no conversation", func(t *testing.T) {
 		s := restartShellState("c1", nil)
-		savedClaudeState(t, s, `{"type":"mode","mode":"normal"}`+"\n")
+		savedClaudeState(t, s, "-workspace", `{"type":"mode","mode":"normal"}`+"\n")
 		if !nothingToResume(s) {
 			t.Error("nothingToResume = false, want true")
 		}
 	})
 	t.Run("a saved conversation", func(t *testing.T) {
 		s := restartShellState("c1", nil)
-		savedClaudeState(t, s, restartTestMessage)
+		savedClaudeState(t, s, "-workspace", restartTestMessage)
 		if nothingToResume(s) {
 			t.Error("nothingToResume = true for a session with a message")
 		}
@@ -249,6 +295,29 @@ func TestNothingToResume(t *testing.T) {
 	})
 }
 
+// A session whose workspace was mounted at its host path
+// (preserve_workspace_path, a linked worktree) saved its conversation under
+// the project directory of that path. The restart looks there; a save whose
+// conversation sits under another project directory counts as nothing to
+// resume: coi does not resume another project's conversation.
+func TestNothingToResume_HostPathWorkspace(t *testing.T) {
+	t.Run("a conversation under the host-path project", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		s.result.ContainerWorkspacePath = "/home/code/proj"
+		savedClaudeState(t, s, "-home-code-proj", restartTestMessage)
+		if nothingToResume(s) {
+			t.Error("nothingToResume = true, want the conversation found")
+		}
+	})
+	t.Run("a conversation under another project is nothing to resume", func(t *testing.T) {
+		s := restartShellState("c1", nil)
+		savedClaudeState(t, s, "-home-code-proj", restartTestMessage)
+		if !nothingToResume(s) {
+			t.Error("nothingToResume = false, want a fresh start: coi does not resume another project's conversation")
+		}
+	})
+}
+
 func TestFreshArgs(t *testing.T) {
 	argv := []string{"coi", "shell", "--resume=old", "--profile", "p", "--continue", "--slot=2", "--resume", "--", "--resume=x"}
 	want := []string{"coi", "shell", "--profile", "p", "--slot=3", "--", "--resume=x"}
@@ -268,7 +337,7 @@ func TestRestartShellSession_StartsFreshWithNothingToResume(t *testing.T) {
 	t.Cleanup(func() { reexec = old })
 
 	s := restartShellState("c1", nil)
-	savedClaudeState(t, s, "")
+	savedClaudeState(t, s, "-workspace", "")
 	if err := restartShellSession(s); err == nil || err.Error() != "recorded" {
 		t.Fatalf("err = %v, want the reexec call", err)
 	}
@@ -288,7 +357,7 @@ func TestRestartShellSession_ResumesASavedConversation(t *testing.T) {
 	t.Cleanup(func() { reexec = old })
 
 	s := restartShellState("c1", nil)
-	savedClaudeState(t, s, restartTestMessage)
+	savedClaudeState(t, s, "-workspace", restartTestMessage)
 	if err := restartShellSession(s); err == nil || err.Error() != "recorded" {
 		t.Fatalf("err = %v, want the reexec call", err)
 	}

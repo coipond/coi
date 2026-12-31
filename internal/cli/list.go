@@ -121,7 +121,11 @@ func listCommand(cmd *cobra.Command, args []string) error {
 
 // ContainerInfo holds information about a container
 type ContainerInfo struct {
-	Name      string
+	Name string
+	// UUID is the instance's volatile.uuid: unlike the name, it tells apart
+	// instances of the same name in other Incus projects or recreated later.
+	// "" when Incus does not report it.
+	UUID      string
 	Status    string
 	CreatedAt string
 	Image     string
@@ -195,6 +199,10 @@ type SessionInfo struct {
 	session.Provenance
 }
 
+// uuidConfigKey is the Incus instance's UUID, new for every instance even
+// when it reuses a name.
+const uuidConfigKey = "volatile.uuid"
+
 // listActiveContainers lists all active Coi containers
 func listActiveContainers() ([]ContainerInfo, error) {
 	output, err := container.IncusOutput("list", session.ContainerPattern(), "--format=json")
@@ -218,14 +226,15 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		image, _ := config["image.description"].(string)       // Type assertion
 		containerAlias, _ := config["user.coi.alias"].(string) // Alias metadata
 		workspace, _ := config[session.WorkspaceConfigKey].(string)
-		persistentKey, persistentSet := config[session.PersistentConfigKey].(string)
+		persistent, persistentSet := container.PersistentFromConfig(config)
 		// The protection marker is read from the EXPANDED config so a key set
 		// through an Incus profile counts too; the other keys are coi's own and
 		// always instance-local.
 		expanded, _ := c["expanded_config"].(map[string]interface{})
-		deleteProtected, _ := expanded[container.IncusDeleteProtectionConfigKey].(string)
+		protected := container.DeleteProtectedFromConfig(expanded)
 		managed, _ := config[container.ManagedConfigKey].(string)
 		baseImage, _ := config[container.BaseImageConfigKey].(string)
+		uuid, _ := config[uuidConfigKey].(string)
 		imageAlias, _ := config[container.ImageAliasConfigKey].(string)
 		stateReason, _ := config[container.StateReasonConfigKey].(string)
 		stateReasonAt, _ := config[container.StateReasonAtConfigKey].(string)
@@ -252,6 +261,7 @@ func listActiveContainers() ([]ContainerInfo, error) {
 
 		result = append(result, ContainerInfo{
 			Name:      name,
+			UUID:      uuid,
 			Status:    status,
 			CreatedAt: createdTime,
 			Image:     image,
@@ -262,9 +272,9 @@ func listActiveContainers() ([]ContainerInfo, error) {
 			Ports:     extractPublishedPorts(c),
 
 			Workspace:     workspace,
-			Persistent:    persistentKey == "true",
+			Persistent:    persistent,
 			PersistentSet: persistentSet,
-			Protected:     deleteProtected == "true",
+			Protected:     protected,
 			Managed:       managed != "",
 			BaseImage:     baseImage,
 			ImageAlias:    imageAlias,
@@ -616,6 +626,9 @@ func outputJSON(containers []ContainerInfo, sessions []SessionInfo,
 		}
 		if ws, ok := workspaces[c.Name]; ok {
 			item["workspace"] = ws
+		}
+		if c.UUID != "" {
+			item["uuid"] = c.UUID
 		}
 		enrichedContainers = append(enrichedContainers, item)
 	}

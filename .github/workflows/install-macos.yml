@@ -49,6 +49,8 @@ jobs:
       COI_VM_DISK: "30"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Free disk space (the installer wants 15 GiB free for the VM)
         run: |
@@ -96,7 +98,7 @@ jobs:
           path: ~/.cache/lima
           key: ${{ runner.os }}-lima-install-macos-${{ hashFiles('install-macos.sh') }}
 
-      - name: Restore Coi image from cache (restore-only; core-build owns saves)
+      - name: Restore Coi image from cache (restore-only; prepare-coi-image and ci-image-cache.yml own saves)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/coi-image.tar
@@ -209,6 +211,8 @@ jobs:
       COI_VM_MEMORY: "8"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install (real Homebrew, real Lima, vz)
         run: |

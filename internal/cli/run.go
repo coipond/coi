@@ -176,6 +176,9 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	} else if applied {
 		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
+	if err := a.cfg.ValidateCanaryPaths(absWorkspace); err != nil {
+		return err
+	}
 	if a.cfg.Limits.Runtime.MaxDuration != "" {
 		if _, err := limits.ParseDuration(a.cfg.Limits.Runtime.MaxDuration); err != nil {
 			return fmt.Errorf("invalid max_duration: %w", err)
@@ -411,71 +414,6 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 	return nil
 }
 
-// ensureBridgeTrustedZone ensures the Incus bridge has iptables FORWARD ACCEPT
-// rules before launching a container. Without this, DHCP replies are dropped and
-// the container never gets an IP when the FORWARD policy is DROP.
-func ensureBridgeTrustedZone() {
-	if changed, bridgeName, err := network.EnsureBridgeInTrustedZone(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s (was missing — containers could not get IPs)\n", bridgeName)
-	}
-}
-
-// remapContainerUserIfNeeded remaps the container's 'code' user UID/GID from the
-// image default (1000) to the configured container.CodeUID. Only runs for fresh
-// containers that actually have the code user (probed at runtime, since
-// custom images built FROM coi-default also inherit it) when the
-// configured UID differs from the image default.
-func remapContainerUserIfNeeded(mgr container.ContainerManager, wasRestarted bool) error {
-	if wasRestarted || container.CodeUID == 1000 {
-		return nil
-	}
-	hasCodeUser, err := session.DetectCodeUser(mgr, container.CodeUser)
-	if err != nil {
-		return fmt.Errorf("probe container for %s user before UID/GID remap: %w", container.CodeUser, err)
-	}
-	if !hasCodeUser {
-		return nil
-	}
-	fmt.Fprintf(os.Stderr, "Remapping user %s from UID 1000 to %d...\n", container.CodeUser, container.CodeUID)
-	remapCmd := fmt.Sprintf(
-		"groupmod -g %d %s && usermod -u %d -g %d %s",
-		container.CodeUID, container.CodeUser,
-		container.CodeUID, container.CodeUID, container.CodeUser,
-	)
-	if _, err := mgr.ExecCommand(remapCmd, container.ExecCommandOptions{Capture: true}); err != nil {
-		// usermod -u, even without -m, walks the home directory chowning
-		// files it finds owned by the old UID — that walk hits any
-		// read-only mount already living under /home/<code> (e.g. a
-		// protected-path or user [[mounts]] entry, disk devices attach
-		// pre-start per #534) and usermod exits non-zero despite the
-		// actual UID/GID change having applied. Don't trust the exit
-		// code alone: probe whether the account really did move to the
-		// target UID before treating this as fatal.
-		actualUID, probeErr := session.ResolveCodeUID(mgr, container.CodeUser)
-		if probeErr != nil || actualUID != container.CodeUID {
-			return fmt.Errorf("failed to remap user %s to UID %d: %w", container.CodeUser, container.CodeUID, err)
-		}
-		fmt.Fprintf(os.Stderr,
-			"Warning: UID/GID remap for %s succeeded but the home-directory ownership walk hit a read-only mount: %v\n",
-			container.CodeUser, err)
-	}
-	// The home-ownership sweep is best-effort, separately from the remap
-	// itself: disk devices attach pre-start now (#534), so a user-configured
-	// mount under /home/<code> is already live here — a readonly one makes
-	// chown -R exit non-zero after fixing everything it could, which must not
-	// abort the run (the remap succeeded; only some mounted paths kept their
-	// ownership, as they would have on the host).
-	chownCmd := fmt.Sprintf("chown -R %s:%s /home/%s", container.CodeUser, container.CodeUser, container.CodeUser)
-	if _, err := mgr.ExecCommand(chownCmd, container.ExecCommandOptions{Capture: true}); err != nil {
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not chown all of /home/%s after UID remap (a read-only mount under it is expected to fail): %v\n",
-			container.CodeUser, err)
-	}
-	return nil
-}
-
 // runEnv returns the environment of a coi run exec: config environment and
 // forward_env over the baseline identity.
 // tz is the resolved timezone name (may be empty).
@@ -602,15 +540,7 @@ func applyContainerAlias(effectiveAlias, containerName, absWorkspace string) err
 // config.Load() already loads <CWD>/.coi/config.toml, so skipping the overlay
 // when they match avoids doubling entries like AdditionalProtectedPaths.
 func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("failed to get working directory: %w", err)
-	}
-	absCWD, err := filepath.Abs(cwd)
-	if err != nil {
-		return fmt.Errorf("failed to resolve working directory: %w", err)
-	}
-	if absWorkspace == absCWD {
+	if sameDirAsCwd(absWorkspace) {
 		return nil
 	}
 	if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
@@ -872,7 +802,8 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		// covers open; coi run short-circuits here, so apply them explicitly.)
 		// With no entries configured the call reconciles a block a previous
 		// session may have left.
-		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
+		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess),
+			config.BoolVal(networkConfig.AllowHostAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
 			return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 		}
 		var block *network.OpenMetadataBlock
@@ -888,17 +819,16 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		}
 		return block, nil
 	}
-	if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(containerName); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-	}
+	network.EnsureContainerBridgeInTrustedZone(containerName, stderrLogFn)
 	nm := network.NewManager(&networkConfig, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, containerName); err != nil {
 		return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Network isolation applied: %s\n", networkConfig.Mode)
 	for _, w := range network.EntryWarnings(&networkConfig) {
+		fmt.Fprintln(os.Stderr, w)
+	}
+	for _, w := range nm.ResolvedHostWarnings() {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nm, nil

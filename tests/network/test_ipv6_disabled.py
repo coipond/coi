@@ -228,7 +228,10 @@ def test_ipv6_host_drop_absent_in_open_mode(coi_binary, workspace_dir, cleanup_c
         # Open-mode setup completes before `coi shell --background` returns; give a
         # brief margin, then confirm no per-container IPv6 drop was installed.
         time.sleep(3)
-        assert f"coi6-{container_name}" not in netdev_coi(), (
+        # Open mode installs no per-container drop, and on a host where no
+        # coi setup has created the netdev coi table yet the table itself may
+        # be absent: either way the drop must not be there.
+        assert f"coi6-{container_name}" not in netdev_coi(missing_ok=True), (
             "open mode should not install a host-side IPv6 drop rule"
         )
     finally:

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,10 +92,39 @@ func restrictedApp() *App {
 	return &App{cfg: cfg}
 }
 
-// coi run adds the FORWARD rules for the network the container is on.
+// coi run's launch phase ensures the default profile's bridge before the
+// container is launched: a fresh container gets its IP via DHCP there. The
+// phase then fails on the fake's RUNNING container — the ensure runs first.
+func TestLaunchContainerRunPhase_DefaultBridge(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-br-launch", "incusbr0")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Limits = config.LimitsConfig{}
+	a := &App{cfg: cfg}
+	s := &runState{absWorkspace: t.TempDir(), containerName: "coi-br-launch", img: "coi-default", slot: 1}
+	stderr := captureOutput(t, &os.Stderr, func() {
+		_, _ = a.launchContainerRunPhase(s).Run(context.Background())
+	})
+	const want = "Added iptables FORWARD rules for incusbr0 (was missing — containers could not get IPs)"
+	notice, launch := strings.Index(stderr, want), strings.Index(stderr, "Launching container")
+	if notice < 0 || launch < 0 || notice > launch {
+		t.Errorf("the bridge notice must reach stderr before the container launch; stderr:\n%s", stderr)
+	}
+	assertBridgeRules(t, sudoLog, "incusbr0")
+}
+
+// coi run adds the FORWARD rules for the network the container is on and
+// reports the notice on stderr.
 func TestApplyNetworkIsolation_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-3", "coinetrun")
-	_, _ = restrictedApp().applyNetworkIsolation(t.Context(), "coi-br-3")
+	stderr := captureOutput(t, &os.Stderr, func() {
+		_, _ = restrictedApp().applyNetworkIsolation(t.Context(), "coi-br-3")
+	})
+	const want = "Added iptables FORWARD rules for coinetrun\n"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("want the added-rules notice on stderr; stderr:\n%s", stderr)
+	}
 	assertBridgeRules(t, sudoLog, "coinetrun")
 }
 
@@ -103,7 +133,13 @@ func TestIsolateStartedContainer_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-4", "coinetstart")
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	_ = restrictedApp().isolateStartedContainer(cmd, "coi-br-4")
+	stderr := captureOutput(t, &os.Stderr, func() {
+		_ = restrictedApp().isolateStartedContainer(cmd, "coi-br-4", false)
+	})
+	const want = "Added iptables FORWARD rules for coinetstart\n"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("want the added-rules notice on stderr; stderr:\n%s", stderr)
+	}
 	assertBridgeRules(t, sudoLog, "coinetstart")
 }
 

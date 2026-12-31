@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,5 +81,33 @@ func TestPullFileDirectoryGuardKeepsContents(t *testing.T) {
 	}
 	if string(data) != "keep me" {
 		t.Fatalf("sentinel content changed: %q", data)
+	}
+}
+
+// A daemon-down text that mentions a directory must classify as unavailable,
+// not as "use -r": classification runs before the directory sniff.
+func TestPullFile_ClassifiesDaemonDownBeforeDirectorySniff(t *testing.T) {
+	fakeIncusScript(t, `echo "Error: The incus daemon doesn't appear to be started (socket path: /var/lib/incus/unix.socket): no such file or directory" >&2; exit 1`)
+	err := NewManager("c1").PullFile("/x", filepath.Join(t.TempDir(), "x"))
+	if !errors.Is(err, ErrIncusUnavailable) {
+		t.Errorf("want ErrIncusUnavailable, got %v", err)
+	}
+	if errors.Is(err, ErrRemoteIsDirectory) {
+		t.Errorf("must not suggest -r for a daemon failure: %v", err)
+	}
+	if !strings.Contains(err.Error(), "doesn't appear to be started") {
+		t.Errorf("error text = %q, want the incus message kept", err)
+	}
+}
+
+// A real directory still surfaces the typed -r hint.
+func TestPullFile_RealDirectoryStillSuggestsRecursive(t *testing.T) {
+	fakeIncusScript(t, `echo "Error: /x is a directory" >&2; exit 1`)
+	err := NewManager("c1").PullFile("/x", filepath.Join(t.TempDir(), "x"))
+	if !errors.Is(err, ErrRemoteIsDirectory) {
+		t.Errorf("want ErrRemoteIsDirectory, got %v", err)
+	}
+	if errors.Is(err, ErrIncusUnavailable) {
+		t.Errorf("a directory is not an unavailable daemon: %v", err)
 	}
 }

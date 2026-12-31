@@ -42,8 +42,8 @@ def test_push_nonexistent_container(coi_binary, cleanup_containers, workspace_di
 
     # === Phase 3: Verify failure ===
 
-    assert result.returncode != 0, (
-        f"Push to nonexistent container should fail. stdout: {result.stdout}"
+    assert result.returncode == 4, (
+        f"Push to nonexistent container should exit 4 (container not found). stdout: {result.stdout}"
     )
 
     combined_output = (result.stdout + result.stderr).lower()

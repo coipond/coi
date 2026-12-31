@@ -117,10 +117,7 @@ func TestUserDir_RefusesUnsafeDir(t *testing.T) {
 			name: "other owner",
 			setup: func(t *testing.T, dir string) {
 				mkdirMode(t, dir, 0o700)
-				uid := os.Getuid()
-				old := currentUID
-				currentUID = func() int { return uid + 1 }
-				t.Cleanup(func() { currentUID = old })
+				fakeCurrentUID(t)
 			},
 			want: "not to the current user",
 		},

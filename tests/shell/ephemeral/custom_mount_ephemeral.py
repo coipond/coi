@@ -12,6 +12,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     leave_session,
     spawn_coi,
@@ -63,14 +64,7 @@ def test_custom_mount_ephemeral(coi_binary, cleanup_containers, workspace_dir, t
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # === Phase 3: Verify mounted file is accessible ===
 

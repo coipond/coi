@@ -105,7 +105,7 @@ func TestOpencodeTool_BuildHeadlessCommand_SystemPromptRejected(t *testing.T) {
 
 func TestOpencodeTool_DiscoverSessionID(t *testing.T) {
 	oc := NewOpencode()
-	id := oc.DiscoverSessionID("/some/path")
+	id := oc.DiscoverSessionID("/some/path", "")
 	if id != "" {
 		t.Errorf("DiscoverSessionID() = %q, want %q", id, "")
 	}
@@ -148,10 +148,10 @@ func TestOpencodeTool_SetSessionDiscoveryOutput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			oc := NewOpencode().(*OpencodeTool)
 			oc.SetSessionDiscoveryOutput(tt.output)
-			if got := oc.DiscoverSessionID("/ignored"); got != tt.want {
+			if got := oc.DiscoverSessionID("/ignored", ""); got != tt.want {
 				t.Errorf("DiscoverSessionID() = %q, want %q", got, tt.want)
 			}
-			if got := strings.Join(oc.BuildCommand("", true, oc.DiscoverSessionID("")), " "); tt.want != "" && got != "opencode --auto --session "+tt.want {
+			if got := strings.Join(oc.BuildCommand("", true, oc.DiscoverSessionID("", "")), " "); tt.want != "" && got != "opencode --auto --session "+tt.want {
 				t.Errorf("BuildCommand(resume) = %q, want --session %s", got, tt.want)
 			}
 		})
@@ -162,7 +162,7 @@ func TestOpencodeTool_SetSessionDiscoveryOutput_ClearsPrevious(t *testing.T) {
 	oc := NewOpencode().(*OpencodeTool)
 	oc.SetSessionDiscoveryOutput(`[{"id":"ses_old"}]`)
 	oc.SetSessionDiscoveryOutput("[]")
-	if got := oc.DiscoverSessionID(""); got != "" {
+	if got := oc.DiscoverSessionID("", ""); got != "" {
 		t.Errorf("DiscoverSessionID() = %q, want \"\" after an empty lookup", got)
 	}
 }
@@ -308,7 +308,7 @@ func TestOpencodeTool_ContainerEnvIsEmpty(t *testing.T) {
 
 	twce, ok := oc.(ToolWithContainerEnv)
 	if !ok {
-		t.Fatal("OpencodeTool should keep implementing ToolWithContainerEnv so stale XDG env gets unset")
+		t.Fatal("OpencodeTool should keep implementing ToolWithContainerEnv: the empty map is its declaration that it needs no container env")
 	}
 	if env := twce.GetContainerEnv("/workspace"); len(env) != 0 {
 		t.Errorf("GetContainerEnv() = %v, want empty: data dirs are host mounts now, not workspace redirects (#929)", env)

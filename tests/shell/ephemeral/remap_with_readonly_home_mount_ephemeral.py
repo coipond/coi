@@ -26,6 +26,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     leave_session,
     spawn_coi,
@@ -92,10 +93,7 @@ readonly = true
 
     # Exit the CLI to bash to verify the remap actually landed (the tolerance
     # must not mask a remap that never happened).
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(5)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     with with_live_screen(child) as monitor:
         time.sleep(1)

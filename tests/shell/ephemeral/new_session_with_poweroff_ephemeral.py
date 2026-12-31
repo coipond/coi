@@ -14,6 +14,7 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     get_container_list,
     poweroff_session,
     send_prompt,
@@ -62,24 +63,7 @@ def test_ephemeral_session_with_shutdown(coi_binary, cleanup_containers, workspa
         assert responded, "Dummy CLI should respond with echo"
 
     # Step 2: Exit claude to get to bash shell
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
-
-    # Wait for bash prompt to be ready
-    time.sleep(3)
-
-    # Verify we're in bash using arithmetic (result won't match input)
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("echo $((12345+54321))")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-        # 12345 + 54321 = 66666
-        in_bash = wait_for_text_in_monitor(monitor, "66666", timeout=20)
-        assert in_bash, "Should be in bash shell after exiting claude"
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Verify container is running before shutdown
     containers = get_container_list()

@@ -141,7 +141,7 @@ func remediations() []Remediation {
 				return []string{"usermod", "-aG", "incus-admin", u.Username}, nil
 			},
 			Recheck:  func() HealthCheck { return CheckPermissions() },
-			PostNote: "Log out and back in (or run: newgrp incus-admin) for incus-admin membership to take effect.",
+			PostNote: "Run newgrp incus-admin (or log out and back in) for incus-admin membership to take effect.",
 		},
 		{
 			Check:       "ip_forwarding",

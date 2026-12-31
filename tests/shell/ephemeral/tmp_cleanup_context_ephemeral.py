@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from support.helpers import (
+    exit_tool_to_bash,
     leave_session,
     make_workspace_writable,
     spawn_coi,
@@ -43,11 +44,7 @@ def test_shell_tmp_cleanup_limits_and_context_ephemeral(
         wait_for_container_ready(child, timeout=60)
         wait_for_prompt(child, timeout=90)
 
-        # Exit the (dummy) tool to a bash prompt.
-        child.send("exit")
-        time.sleep(0.3)
-        child.send("\x0d")
-        time.sleep(3)
+        assert exit_tool_to_bash(child), "the tool should exit to bash"
 
         child.send(
             "{ grep -F '/tmp cleanup' ~/SANDBOX_CONTEXT.md; "

@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # Before the lookup: it stages files into internal/image/embedded, which the key hashes, so a lookup before it
       # computes a key this job never saves and the lanes never restore.

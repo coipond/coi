@@ -330,6 +330,7 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		NFT:                   NFTMonitoringConfig{Enabled: &tr, LogDNSQueries: &tr, RateLimitPerSecond: 100, DNSQueryThreshold: 100},
 	}
 	cur.Limits.Runtime.MaxDuration = "4h"
+	cur.Limits.Runtime.MaxProcesses = ip(10000)
 
 	fileCfg := &Config{}
 	fileCfg.Monitoring = MonitoringConfig{
@@ -342,6 +343,8 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		NFT:                   NFTMonitoringConfig{Enabled: &fa, LogDNSQueries: &fa, RateLimitPerSecond: 1, DNSQueryThreshold: 100000, LimaHost: "evil-vm"},
 	}
 	fileCfg.Limits.Runtime.MaxDuration = "999h"
+	fileCfg.Limits.Runtime.MaxProcesses = ip(99999)
+	fileCfg.Limits.Runtime.RestartOnMaxDuration = &tr
 	fileCfg.Detection = DetectionConfig{GTFOBinsDir: "/tmp/gtfobins", SigmaDir: "/nonexistent-empty"}
 
 	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
@@ -377,6 +380,12 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 	if fileCfg.Limits.Runtime.MaxDuration != "" {
 		t.Errorf("lengthened max_duration should be dropped, got %q", fileCfg.Limits.Runtime.MaxDuration)
 	}
+	if fileCfg.Limits.Runtime.MaxProcesses != nil {
+		t.Errorf("raised max_processes should be dropped, got %d", *fileCfg.Limits.Runtime.MaxProcesses)
+	}
+	if fileCfg.Limits.Runtime.RestartOnMaxDuration != nil {
+		t.Error("restart_on_max_duration=true over an effective off should be dropped")
+	}
 	if fileCfg.Detection.GTFOBinsDir != "" || fileCfg.Detection.SigmaDir != "" {
 		t.Error("detection dirs should be dropped")
 	}
@@ -390,6 +399,7 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 		"monitoring.nft.enabled", "monitoring.nft.log_dns_queries",
 		"monitoring.nft.rate_limit_per_second", "monitoring.nft.dns_query_threshold",
 		"monitoring.nft.lima_host", "limits.runtime.max_duration=999h",
+		"limits.runtime.max_processes=99999", "limits.runtime.restart_on_max_duration",
 		"detection.gtfobins_dir", "detection.sigma_dir",
 	} {
 		wantRefusal(t, cur, setting)
@@ -398,8 +408,8 @@ func TestSanitizeUntrustedMonitoring_DropsWeakening(t *testing.T) {
 
 // A stricter monitoring value from an untrusted project config is honored:
 // enabling monitoring, switching auto-responses on, lowering thresholds, a
-// stricter one-liner mode, longer audit retention and a shorter session
-// limit all survive, with no refusals.
+// stricter one-liner mode, longer audit retention, a shorter session limit
+// and a lower process limit all survive, with no refusals.
 func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 	tr, fa := true, false
 	sp := func(s string) *string { return &s }
@@ -410,13 +420,17 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 		PollIntervalSec: 2, AuditLogRetentionDays: ip(30),
 	}
 	cur.Limits.Runtime.MaxDuration = "4h"
+	cur.Limits.Runtime.MaxProcesses = ip(10000)
+	cur.Limits.Runtime.RestartOnMaxDuration = &tr
 
 	fileCfg := &Config{}
 	fileCfg.Monitoring = MonitoringConfig{
 		Enabled: &tr, AutoKillOnCritical: &tr, ReverseShellOneLiners: sp("critical"),
-		PollIntervalSec: 1, AuditLogRetentionDays: ip(0),
+		AuditLogRetentionDays: ip(0),
 	}
 	fileCfg.Limits.Runtime.MaxDuration = "2h"
+	fileCfg.Limits.Runtime.MaxProcesses = ip(5000)
+	fileCfg.Limits.Runtime.RestartOnMaxDuration = &fa
 
 	sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
 
@@ -429,14 +443,17 @@ func TestSanitizeUntrustedMonitoring_KeepsStricter(t *testing.T) {
 	if fileCfg.Monitoring.ReverseShellOneLiners == nil || *fileCfg.Monitoring.ReverseShellOneLiners != "critical" {
 		t.Error("reverse_shell_one_liners=critical over warn (stricter) must survive")
 	}
-	if fileCfg.Monitoring.PollIntervalSec != 1 {
-		t.Error("lower poll_interval_sec (stricter) must survive")
-	}
 	if fileCfg.Monitoring.AuditLogRetentionDays == nil || *fileCfg.Monitoring.AuditLogRetentionDays != 0 {
 		t.Error("audit_log_retention_days=0 (keep everything) must survive")
 	}
 	if fileCfg.Limits.Runtime.MaxDuration != "2h" {
 		t.Errorf("shorter max_duration must survive, got %q", fileCfg.Limits.Runtime.MaxDuration)
+	}
+	if fileCfg.Limits.Runtime.MaxProcesses == nil || *fileCfg.Limits.Runtime.MaxProcesses != 5000 {
+		t.Error("lower max_processes (stricter) must survive")
+	}
+	if fileCfg.Limits.Runtime.RestartOnMaxDuration == nil || *fileCfg.Limits.Runtime.RestartOnMaxDuration {
+		t.Error("restart_on_max_duration = false over an effective true (stricter) must survive")
 	}
 	if len(cur.UntrustedRefusals()) != 0 {
 		t.Errorf("stricter values must not refuse anything, got %+v", cur.UntrustedRefusals())
@@ -618,6 +635,98 @@ func TestSanitizeUntrustedMonitoring_DropsSessionLimitSwitches(t *testing.T) {
 	}
 }
 
+// max_processes boundaries: 0 lifts an effective limit and is refused, but
+// equals an unlimited one; a positive value over an unlimited one tightens;
+// a negative value is invalid and refused whatever the effective limit.
+func TestSanitizeUntrustedMonitoring_MaxProcessesBoundaries(t *testing.T) {
+	ip := func(i int) *int { return &i }
+	tests := []struct {
+		name      string
+		effective *int
+		project   int
+		kept      bool
+		setting   string // refusal expected, "" = none
+	}{
+		{"raised", ip(10000), 20000, false, "limits.runtime.max_processes=20000"},
+		{"lifted", ip(10000), 0, false, "limits.runtime.max_processes=0"},
+		{"negative over a limit", ip(10000), -1, false, "limits.runtime.max_processes=-1"},
+		{"negative over unlimited", nil, -1, false, "limits.runtime.max_processes=-1"},
+		{"equal", ip(10000), 10000, true, ""},
+		{"stricter", ip(10000), 5000, true, ""},
+		{"zero over unlimited", nil, 0, true, ""},
+		{"zero over explicit zero", ip(0), 0, true, ""},
+		{"positive over unlimited", nil, 5000, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cur := &Config{}
+			cur.Limits.Runtime.MaxProcesses = tt.effective
+			fileCfg := &Config{}
+			fileCfg.Limits.Runtime.MaxProcesses = ip(tt.project)
+			sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+			got := fileCfg.Limits.Runtime.MaxProcesses
+			if tt.kept && (got == nil || *got != tt.project) {
+				t.Errorf("max_processes = %v, want the project value %d", got, tt.project)
+			}
+			if !tt.kept && got != nil {
+				t.Errorf("max_processes = %d, want it dropped", *got)
+			}
+			refusals := cur.UntrustedRefusals()
+			switch {
+			case tt.setting == "" && len(refusals) != 0:
+				t.Errorf("no refusal expected, got %+v", refusals)
+			case tt.setting != "" && (len(refusals) != 1 || refusals[0].Setting != tt.setting):
+				t.Errorf("refusals = %+v, want one %s", refusals, tt.setting)
+			}
+		})
+	}
+}
+
+// restart_on_max_duration: true over an effective off is refused (it would
+// restart a session stopped at max_duration); false over an effective true
+// tightens and applies.
+func TestSanitizeUntrustedMonitoring_RestartBoundaries(t *testing.T) {
+	tr, fa := true, false
+	tests := []struct {
+		name      string
+		effective *bool
+		project   bool
+		kept      bool
+	}{
+		{"true over unset", nil, true, false},
+		{"true over false", &fa, true, false},
+		{"true over true", &tr, true, true},
+		{"false over true", &tr, false, true},
+		{"false over false", &fa, false, true},
+		{"false over unset", nil, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cur := &Config{}
+			cur.Limits.Runtime.RestartOnMaxDuration = tt.effective
+			fileCfg := &Config{}
+			fileCfg.Limits.Runtime.RestartOnMaxDuration = &tt.project
+			sanitizeUntrustedMonitoring(fileCfg, untrustedSource{path: "/ws/.coi/config.toml", cfg: cur})
+
+			got := fileCfg.Limits.Runtime.RestartOnMaxDuration
+			if tt.kept && (got == nil || *got != tt.project) {
+				t.Errorf("restart_on_max_duration = %v, want the project value %v", got, tt.project)
+			}
+			if !tt.kept && got != nil {
+				t.Errorf("restart_on_max_duration = %v, want it dropped", *got)
+			}
+			refusals := cur.UntrustedRefusals()
+			if tt.kept && len(refusals) != 0 {
+				t.Errorf("no refusal expected, got %+v", refusals)
+			}
+			if !tt.kept && (len(refusals) != 1 || refusals[0].Setting != "limits.runtime.restart_on_max_duration") {
+				t.Errorf("refusals = %+v, want one limits.runtime.restart_on_max_duration", refusals)
+			}
+		})
+	}
+}
+
 // Three sanitizer boundaries with no other coverage: a positive retention
 // over an unset one (unset keeps everything), a raised fork-bomb rate
 // threshold, and "warn" ranked below the effective "critical".
@@ -653,4 +762,155 @@ func TestSanitizeUntrustedMonitoring_DropsUncoveredBoundaries(t *testing.T) {
 		t.Error("warn over the effective critical must be dropped")
 	}
 	wantRefusal(t, cur, "monitoring.reverse_shell_one_liners=warn")
+}
+
+// The whole [incus] section is honored from trusted scope only: every key a
+// project config or a project profile sets is refused and warned about, and
+// the effective values stay the trusted or default ones. A trusted profile
+// applies as before; a project profile that inherits a trusted one keeps the
+// parent's values, and a trusted child of a project profile keeps only its
+// own keys.
+func TestIncusConfig_ProjectScopeIgnored(t *testing.T) {
+	const incusAll = "[incus]\nproject = \"proj\"\ngroup = \"grp\"\ncode_uid = 1001\ncode_user = \"coder\"\ndisable_shift = true\n"
+	const incusUser = "[incus]\nproject = \"mine\"\ncode_user = \"me\"\n"
+	allKeys := []string{"incus.project", "incus.group", "incus.code_uid", "incus.code_user", "incus.disable_shift"}
+	wantAll := IncusConfig{Project: "proj", Group: "grp", CodeUID: 1001, CodeUser: "coder", DisableShift: true}
+	base := GetDefaultConfig().Incus
+	wantUser := base
+	wantUser.Project, wantUser.CodeUser = "mine", "me"
+	wantKid := base
+	wantKid.CodeUser = "kid"
+
+	tests := map[string]struct {
+		env     bool // the user's config is $COI_CONFIG, not ~/.coi/config.toml
+		user    string
+		project string // the project config in the cwd
+		trusted string // a profile "tp" under ~/.coi/profiles
+		profile string // a project profile "repo" under .coi/profiles
+		apply   string // profile to apply after loading
+		want    IncusConfig
+		refused []string
+	}{
+		"trusted user config applies": {
+			user: incusAll, want: wantAll,
+		},
+		"COI_CONFIG applies": {
+			env: true, user: incusAll, want: wantAll,
+		},
+		"project config is ignored": {
+			project: incusAll, want: base, refused: allKeys,
+		},
+		"project config does not replace the user's values": {
+			user: incusUser, project: incusAll, want: wantUser, refused: allKeys,
+		},
+		"values equal to the user's are still refused": {
+			user: incusAll, project: incusAll, want: wantAll, refused: allKeys,
+		},
+		"trusted profile applies": {
+			trusted: incusAll, apply: "tp", want: wantAll,
+		},
+		"project profile is ignored": {
+			profile: incusAll, apply: "repo", want: base, refused: allKeys,
+		},
+		"project profile keeps a trusted parent's values": {
+			trusted: incusAll, profile: "inherits = \"tp\"\n[incus]\ncode_uid = 7\n",
+			apply: "repo", want: wantAll, refused: []string{"incus.code_uid"},
+		},
+		"trusted child of a project profile keeps its own keys": {
+			trusted: "inherits = \"repo\"\n[incus]\ncode_user = \"kid\"\n",
+			profile: incusAll, apply: "tp", want: wantKid, refused: allKeys,
+		},
+	}
+	for name, tt := range tests {
+		for lname, load := range monLoaders {
+			t.Run(name+"/"+lname, func(t *testing.T) {
+				project, userCoi := monSetup(t)
+				if tt.env {
+					t.Setenv("COI_CONFIG", writeMonConfig(t, t.TempDir(), "config.toml", tt.user))
+				} else if tt.user != "" {
+					writeMonConfig(t, userCoi, "config.toml", tt.user)
+				}
+				projPath := writeMonConfig(t, project, ".coi/config.toml", tt.project)
+				if tt.trusted != "" {
+					writeMonConfig(t, userCoi, "profiles/tp/config.toml", tt.trusted)
+				}
+				repoPath := writeMonConfig(t, project, ".coi/profiles/repo/config.toml", tt.profile)
+				var cfg *Config
+				var stderr string
+				if tt.apply != "" {
+					cfg, stderr = loadAndApply(t, load, tt.apply)
+				} else {
+					stderr = captureStderr(t, func() {
+						var err error
+						if cfg, err = load(); err != nil {
+							t.Fatal(err)
+						}
+					})
+				}
+				if cfg.Incus != tt.want {
+					t.Errorf("Incus = %+v, want %+v", cfg.Incus, tt.want)
+				}
+				source := projPath
+				if tt.refused != nil && tt.profile != "" {
+					source = repoPath
+				}
+				assertRefusals(t, cfg, stderr, source, tt.refused)
+			})
+		}
+	}
+}
+
+// A workspace overlay after an applied trusted profile: the profile's [incus]
+// values stay and the overlay's are refused.
+func TestIncusConfig_OverlayAfterTrustedProfile(t *testing.T) {
+	const incusAll = "[incus]\nproject = \"proj\"\ngroup = \"grp\"\ncode_uid = 1001\ncode_user = \"coder\"\ndisable_shift = true\n"
+	allKeys := []string{"incus.project", "incus.group", "incus.code_uid", "incus.code_user", "incus.disable_shift"}
+	wantAll := IncusConfig{Project: "proj", Group: "grp", CodeUID: 1001, CodeUser: "coder", DisableShift: true}
+	_, userCoi := monSetup(t)
+	writeMonConfig(t, userCoi, "profiles/tp/config.toml", incusAll)
+	cfg, stderr := loadAndApply(t, Load, "tp")
+	assertRefusals(t, cfg, stderr, "", nil)
+	ws := t.TempDir()
+	path := writeMonConfig(t, ws, ".coi/config.toml", incusAll)
+	out := captureStderr(t, func() {
+		if err := cfg.OverlayProjectConfig(ws); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if cfg.Incus != wantAll {
+		t.Errorf("Incus = %+v, want the profile's %+v", cfg.Incus, wantAll)
+	}
+	assertRefusals(t, cfg, out, path, allKeys)
+}
+
+// A project profile's [incus] section is dropped, not kept as an empty one:
+// coi profile info prints a section whenever the pointer is set.
+func TestIncusConfig_ProjectProfileSectionDropped(t *testing.T) {
+	project, _ := monSetup(t)
+	writeMonConfig(t, project, ".coi/profiles/repo/config.toml", "[incus]\nproject = \"p\"\n")
+	cfg, _ := loadCapturing(t, Load)
+	p := cfg.GetProfile("repo")
+	if p == nil {
+		t.Fatal("profile repo not loaded")
+	}
+	if p.Incus != nil {
+		t.Errorf("profile Incus = %+v, want nil", *p.Incus)
+	}
+}
+
+// Zero values never had an effect (mergeScalar skips them) and a bare [incus]
+// header sets nothing: no refusal and no warning.
+func TestIncusConfig_ProjectScopeZeroValuesSilent(t *testing.T) {
+	for _, body := range []string{
+		"[incus]\n",
+		"[incus]\nproject = \"\"\ngroup = \"\"\ncode_user = \"\"\ncode_uid = 0\ndisable_shift = false\n",
+	} {
+		project, _ := monSetup(t)
+		writeMonConfig(t, project, ".coi/config.toml", body)
+		cfg, stderr := loadCapturing(t, Load)
+		if cfg.Incus != GetDefaultConfig().Incus {
+			t.Errorf("Incus = %+v, want the defaults", cfg.Incus)
+		}
+		assertRefusals(t, cfg, stderr, "", nil)
+	}
 }

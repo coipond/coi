@@ -12,7 +12,9 @@ import time
 
 from support.helpers import (
     calculate_container_name,
+    exit_tool_to_bash,
     poweroff_session,
+    seed_claude_credentials_home,
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
@@ -37,14 +39,7 @@ def test_context_file_contains_environment_details(
     slot = 1
     container_name = calculate_container_name(workspace_dir, slot)
 
-    # Create fake home with credentials so setup runs
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-    credentials_file = claude_dir / ".credentials.json"
-    credentials_file.write_text('{"token": "test"}')
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     # Start session
     child = spawn_coi(
@@ -58,11 +53,7 @@ def test_context_file_contains_environment_details(
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Read SANDBOX_CONTEXT.md from container
     result = subprocess.run(
@@ -129,14 +120,7 @@ def test_context_file_contains_container_name(
     slot = 1
     container_name = calculate_container_name(workspace_dir, slot)
 
-    # Create fake home with credentials
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-    credentials_file = claude_dir / ".credentials.json"
-    credentials_file.write_text('{"token": "test"}')
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     # Start session
     child = spawn_coi(
@@ -150,11 +134,7 @@ def test_context_file_contains_container_name(
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     # Read SANDBOX_CONTEXT.md from container
     result = subprocess.run(
@@ -199,21 +179,14 @@ def _read_context_json(coi_binary, workspace_dir, tmp_path, env):
     env = {**env, "COI_USE_DUMMY": "1"}
     container_name = calculate_container_name(workspace_dir, 1)
 
-    fake_home = tmp_path / "fake_home"
-    (fake_home / ".claude").mkdir(parents=True)
-    (fake_home / ".claude" / ".credentials.json").write_text('{"token": "test"}')
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     child = spawn_coi(coi_binary, ["shell"], cwd=workspace_dir, env=env, timeout=120)
 
     wait_for_container_ready(child, timeout=60)
     wait_for_prompt(child, timeout=90)
 
-    # Exit CLI to bash
-    child.send("exit")
-    time.sleep(0.3)
-    child.send("\x0d")
-    time.sleep(2)
+    assert exit_tool_to_bash(child), "the tool should exit to bash"
 
     result = subprocess.run(
         [

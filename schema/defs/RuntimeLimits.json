@@ -10,7 +10,7 @@
     "max_processes": {
       "type": "integer",
       "minimum": 0,
-      "description": "Maximum number of processes and threads (default 10000; 0 means unlimited)"
+      "description": "Maximum number of processes and threads (default 10000; 0 means unlimited). From a project config or a project profile, a value above the effective limit, or 0 over an effective limit, is ignored. A negative value is ignored in a project config and fails validation in a profile."
     },
     "auto_stop": {
       "type": "boolean",
@@ -22,7 +22,7 @@
     },
     "restart_on_max_duration": {
       "type": "boolean",
-      "description": "When an attached coi shell is stopped at max_duration, start the session again with its conversation resumed: a persistent container is restarted, an ephemeral one is replaced by a new container. The stop ends every process and connection left in the container. Needs auto_stop. Not applied to coi shell --background or coi run. Default false."
+      "description": "When an attached coi shell is stopped at max_duration, start the session again with its conversation resumed: a persistent container is restarted, an ephemeral one is replaced by a new container. The stop ends every process and connection left in the container. Needs auto_stop. Not applied to coi shell --background or coi run. Default false. From a project config or a project profile, true is ignored when the effective config leaves it off."
     },
     "stop_idle_wait": {
       "type": "string",

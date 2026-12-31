@@ -4,36 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/network"
 )
 
 // WorkspaceConfigKey records the host workspace on the container, so `coi top`
 // maps a running container to its workspace without reading saved sessions.
 const WorkspaceConfigKey = "user.coi.workspace"
-
-// PersistentConfigKey records whether the session keeps the container
-// ("true"/"false"), so `coi list` shows the mode without reading saved
-// sessions.
-const PersistentConfigKey = "user.coi.persistent"
-
-// DeleteProtectionConfigKey marks a container protected from deletion by
-// coi's [container] delete_protection ("true"), alongside Incus' own
-// security.protection.delete. The coi marker tells protected containers set
-// by coi from ones protected by hand, and `coi list` shows it.
-const DeleteProtectionConfigKey = "user.coi.delete_protection"
-
-// SetDeleteProtection turns delete protection on for a container: Incus' own
-// key plus the coi marker, as one unit. The coi marker alone protects
-// nothing — only the Incus key makes Incus refuse the delete.
-func SetDeleteProtection(ctx context.Context, containerName string) error {
-	if _, err := container.ConfigSetIfChanged(ctx, containerName, container.IncusDeleteProtectionConfigKey, "true"); err != nil {
-		return err
-	}
-	_, err := container.ConfigSetIfChanged(ctx, containerName, DeleteProtectionConfigKey, "true")
-	return err
-}
 
 // DeleteProtectionNote is the reuse-reconcile note: the container already
 // carries delete protection that the current config cannot remove (reconcile
@@ -53,6 +31,7 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 		if err := createAndStartContainer(ctx, st.result, &st.opts, st.image, st.result.ContainerName); err != nil {
 			return teardown, err
 		}
+		st.containerStarted = true
 	}
 
 	// Set/update alias metadata on container (for running-container lookup).
@@ -72,14 +51,14 @@ func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error
 		}
 	}
 	if st.skipLaunch {
-		if _, err := container.ConfigSetIfChanged(context.Background(), st.result.ContainerName, PersistentConfigKey, strconv.FormatBool(st.opts.Persistent)); err != nil {
+		if err := container.SetPersistent(context.Background(), st.result.ContainerName, st.opts.Persistent); err != nil {
 			st.opts.Logger(fmt.Sprintf("Warning: Failed to set persistence metadata: %v", err))
 		}
 		// Reconcile only turns protection ON: a config edit back to false must
 		// never silently unprotect an existing container, so the note names the
 		// override command instead of clearing the keys.
 		if st.opts.DeleteProtection {
-			if err := SetDeleteProtection(context.Background(), st.result.ContainerName); err != nil {
+			if err := container.SetDeleteProtection(context.Background(), st.result.ContainerName, true); err != nil {
 				st.opts.Logger(fmt.Sprintf("Warning: Failed to set delete protection: %v", err))
 			}
 		} else if container.DeleteProtectedLocal(context.Background(), st.result.ContainerName) {
@@ -121,6 +100,57 @@ func (st *setupState) phaseWaitReady(ctx context.Context) (Teardown, error) {
 // this launch created that is not delete-protected (launchTeardown).
 func (st *setupState) removesOnFailure() bool {
 	return !st.skipLaunch && !st.opts.DeleteProtection
+}
+
+// 6.8 Wait for the container's IPv4 address, renewing DHCP and restarting
+// the container once if it never arrives (see address_wait.go). Runs after
+// the disk/config steps that survive a restart — so a slow-but-healthy DHCP
+// overlaps with them — and right before the first step a restart would
+// undo: the forwarded sockets.
+func (st *setupState) phaseWaitAddress(ctx context.Context) (Teardown, error) {
+	err := ensureContainerAddress(ctx, st.result.ContainerName, AddressWaitOptions{
+		Network:      st.opts.Network.Config,
+		MayRestart:   st.containerStarted,
+		Isolate:      func() error { return applyBootIsolation(st.result, &st.opts) },
+		ReadyTimeout: st.opts.ReadyTimeout,
+		Logger:       st.opts.Logger,
+	})
+	if err != nil {
+		return nil, st.unwindAddressWait(err)
+	}
+	return nil, nil
+}
+
+// unwindAddressWait handles a failed or interrupted address wait. Only open
+// mode does anything here: it stops the container the way stopOpenUnisolated
+// does for a failed setup-network — open mode installs no isolation chain,
+// so a container that never got its address must not keep running — and says
+// so in the error, keeping the wait's exit-7 sentinel. A failed stop keeps
+// the boot block and is reported. The other modes leave the container alone:
+// if this launch started it, the launch teardown the pipeline already holds
+// removes or stops it and lifts the boot isolation there; if it was running
+// before this launch, the attach must not touch it and its chains stay on.
+// The restart path may have stopped the container already, so a stop is only
+// tried when Incus does not report it stopped (or cannot tell).
+func (st *setupState) unwindAddressWait(waitErr error) error {
+	cfg := st.opts.Network.Config
+	if cfg == nil || !cfg.Mode.IsOpen() {
+		return waitErr
+	}
+	name := st.result.ContainerName
+	stopped, err := st.result.Manager.Stopped()
+	if err != nil || !stopped {
+		if stopErr := st.result.Manager.Stop(true); stopErr != nil {
+			return fmt.Errorf("%w (and stopping the container failed: %v)", waitErr, stopErr)
+		}
+	}
+	// Without usable nft no boot block went in.
+	if network.NftUsable(cfg) {
+		if err := network.RemoveBootBlockRule(name); err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: failed to remove boot block rule for %s: %v", name, err))
+		}
+	}
+	return fmt.Errorf("container stopped: %w", waitErr)
 }
 
 // 6.1 Configure the Docker bridge CIDR to prevent IP conflicts.
@@ -175,7 +205,7 @@ func (st *setupState) phaseDetectUser(_ context.Context) (Teardown, error) {
 // image default (1000).
 func (st *setupState) phaseRemapUID(_ context.Context) (Teardown, error) {
 	if !st.skipLaunch && st.hasCodeUser && container.CodeUID != 1000 {
-		if err := remapContainerUser(st.result, st.opts); err != nil {
+		if err := RemapContainerUser(st.result.Manager, st.opts.Logger, "usermod's home-directory ownership walk hit an unwritable path"); err != nil {
 			return nil, err
 		}
 	}

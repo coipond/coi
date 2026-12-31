@@ -103,28 +103,63 @@ func AutoBuildIfNeeded(cfg *config.Config, profileName, imageName string) error 
 	}
 
 	if !stdinIsTerminal() {
-		return imageNotFoundError(imageName)
+		return imageNotFoundError(imageName, profileName)
 	}
 
-	if !promptYesNo(fmt.Sprintf("Image '%s' not found. Build it now? (~5 min) [y/N]: ", imageName)) {
-		return imageNotFoundError(imageName)
+	if !promptYesNo(buildPrompt(cfg, profileName, imageName)) {
+		return imageNotFoundError(imageName, profileName)
 	}
 
 	return runInlineBuild(cfg, profileName, imageName)
 }
 
+// buildPrompt is the auto-build prompt. For a custom image it names the
+// config file that set the build steps, so the user sees where the script
+// that is about to run comes from before agreeing to the build. coi-default
+// builds from the script embedded in the binary, so its prompt stays plain.
+func buildPrompt(cfg *config.Config, profileName, imageName string) string {
+	const ask = "Build it now? (~5 min) [y/N]: "
+	if imageName != image.CoiAlias {
+		if b, err := customBuildSource(cfg, profileName); err == nil && b.HasBuildConfig() {
+			if file := b.StepsSource(); file != "" {
+				return fmt.Sprintf("Image '%s' not found. Its build steps come from %q.\n%s", imageName, file, ask)
+			}
+		}
+	}
+	return fmt.Sprintf("Image '%s' not found. %s", imageName, ask)
+}
+
+// buildCommandFor returns the `coi build` command that builds the launch
+// image: with a profile in use it names the profile that authors the image;
+// with none, the bare command builds the image from the [container.build]
+// section of the top-level or project config of the directory it runs in.
+func buildCommandFor(profileName string) string {
+	if profileName != "" {
+		return fmt.Sprintf("coi build --profile %s", profileName)
+	}
+	return "coi build"
+}
+
+// projectDirClause names where a bare `coi build` authors the launch image:
+// the command reads the config of the directory it runs in, so a no-profile
+// remedy must name the project whose config sets the image.
+const projectDirClause = " in the project directory whose config sets this image"
+
 // imageNotFoundError returns the standard actionable error for a missing image.
-func imageNotFoundError(imageName string) error {
+// profileName is the profile the launch resolved, "" when none was selected.
+func imageNotFoundError(imageName, profileName string) error {
 	if imageName == image.CoiAlias {
 		return fmt.Errorf("image '%s' not found — run 'coi build' first", imageName)
 	}
-	return fmt.Errorf("image '%s' not found — run 'coi build --profile <profile>' first", imageName)
+	if profileName != "" {
+		return fmt.Errorf("image '%s' not found — run '%s' first", imageName, buildCommandFor(profileName))
+	}
+	return fmt.Errorf("image '%s' not found — run '%s'%s: that config's [container.build] builds it", imageName, buildCommandFor(profileName), projectDirClause)
 }
 
-// stdinIsTerminal reports whether os.Stdin is connected to a real terminal.
-func stdinIsTerminal() bool {
-	return container.StdinIsTerminal()
-}
+// stdinIsTerminal reports whether os.Stdin is connected to a real terminal;
+// tests replace it to answer the build prompt.
+var stdinIsTerminal = container.StdinIsTerminal
 
 // promptYesNo prints prompt and reads a single line from stdin.
 // Returns true only if the user types "y" or "Y".
@@ -142,9 +177,10 @@ func promptYesNo(prompt string) bool {
 }
 
 // runInlineBuild builds imageName using the same logic as `coi build`,
-// driven by the already-resolved config (profile already applied). A custom
-// image is built from the profile's own raw [container.build], never the
-// merged one, so top-level build settings cannot leak into it.
+// driven by the already-resolved config (profile already applied, and with it
+// the [network] policy the build container runs under). A custom image is
+// built from the profile's own raw [container.build], never the merged one,
+// so top-level build settings cannot leak into it.
 func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 	buildPool := cfg.Container.StoragePool
 	if err := container.ValidateStoragePool(buildPool); err != nil {
@@ -159,7 +195,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 			return err
 		}
 
-		opts := coiImageBuildOptions(&cfg.Container.Build, false, buildPool, stderrLogFn)
+		opts := coiImageBuildOptions(&cfg.Container.Build, &cfg.Network, false, buildPool, stderrLogFn)
 		fmt.Fprintf(os.Stderr, "Building image '%s'...\n", imageName)
 		result := buildImage(opts)
 		if result.Error != nil {
@@ -182,12 +218,12 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 	}
 	if !b.HasBuildConfig() {
 		if profileName != "" {
-			return fmt.Errorf("cannot auto-build '%s': profile '%s' has no [container.build] section — add a build script or commands to the profile, then run 'coi build --profile %s'", imageName, profileName, profileName)
+			return fmt.Errorf("cannot auto-build '%s': profile '%s' has no [container.build] section — add a build script or commands to the profile, then run '%s'", imageName, profileName, buildCommandFor(profileName))
 		}
-		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in the top-level or project config — add a build script or commands to the config that sets this image, then run 'coi build' in that project's directory", imageName)
+		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in the top-level or project config — add a build script or commands to the config that sets this image, then run '%s' in that project's directory", imageName, buildCommandFor(profileName))
 	}
 
-	opts, cleanup, err := customImageBuildOptions(b, imageName, false, buildPool, stderrLogFn)
+	opts, cleanup, err := customImageBuildOptions(b, &cfg.Network, imageName, false, buildPool, stderrLogFn)
 	if err != nil {
 		return err
 	}
@@ -283,7 +319,8 @@ func configuredBases(cfg *config.Config) []string {
 // more recently than imageName itself, and acts according to
 // cfg.Container.StaleBaseCheck: "error" returns an error, "warn" prints to
 // stderr and continues, "off" does nothing. Missing metadata is always silent.
-func CheckAndReportStaleBase(cfg *config.Config, imageName string) error {
+// profileName is the profile the launch resolved, "" when none was selected.
+func CheckAndReportStaleBase(cfg *config.Config, profileName, imageName string) error {
 	dir, err := coiDataDir()
 	if err != nil {
 		return nil
@@ -294,12 +331,21 @@ func CheckAndReportStaleBase(cfg *config.Config, imageName string) error {
 		return nil
 	}
 
+	// The check only fires for an existing image and `coi build` skips one
+	// unless told to force, so the rebuild carries --force.
+	rebuild := fmt.Sprintf("%s --force", buildCommandFor(profileName))
+	remedy := fmt.Sprintf("run '%s' to rebuild", rebuild)
+	if profileName == "" {
+		remedy = fmt.Sprintf("run '%s'%s to rebuild it from that config's [container.build]", rebuild, projectDirClause)
+	}
+
 	msg := fmt.Sprintf(
-		"image '%s' (built %s) is older than its base '%s' (rebuilt %s) — run 'coi build --profile <profile>' to rebuild",
+		"image '%s' (built %s) is older than its base '%s' (rebuilt %s) — %s",
 		result.ChildAlias,
 		result.ChildBuiltAt.Format("2006-01-02 15:04 UTC"),
 		result.BaseAlias,
 		result.BaseBuiltAt.Format("2006-01-02 15:04 UTC"),
+		remedy,
 	)
 
 	switch cfg.Container.StaleBaseCheck {

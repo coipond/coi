@@ -889,9 +889,6 @@ install_mise_agents() {
             goose) configure_goose ;;
         esac
     done
-
-    # mise keeps each download in its cache; the image does not need them.
-    su - "$CODE_USER" -c "$mise cache clear"
 }
 
 #######################################
@@ -1179,6 +1176,10 @@ cleanup() {
     unset_build_apt_mirror
     apt-get clean
     rm -rf /var/lib/apt/lists/*
+    # mise keeps every download in the code user's ~/.cache/mise; the image
+    # does not need them. Clearing here, once, covers every mise install of
+    # the build (mise tools, agents, opencode2), whatever agents were chosen.
+    su - "$CODE_USER" -c 'mise cache clear'
     log "Cleanup complete"
 }
 

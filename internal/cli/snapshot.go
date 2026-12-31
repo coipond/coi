@@ -182,7 +182,8 @@ func resolveContainer() (string, error) {
 			return "", fmt.Errorf("failed to check container: %w", err)
 		}
 		if !exists {
-			return "", fmt.Errorf("container '%s' not found", name)
+			return "", container.SentinelError(container.ErrContainerNotFound,
+				fmt.Sprintf("container '%s' not found", name))
 		}
 		return name, nil
 	}
@@ -195,7 +196,8 @@ func resolveContainer() (string, error) {
 			return "", fmt.Errorf("failed to check container: %w", err)
 		}
 		if !exists {
-			return "", fmt.Errorf("container '%s' from COI_CONTAINER not found", envContainer)
+			return "", container.SentinelError(container.ErrContainerNotFound,
+				fmt.Sprintf("container '%s' from COI_CONTAINER not found", envContainer))
 		}
 		return envContainer, nil
 	}
@@ -272,7 +274,7 @@ func snapshotCreateCommand(cmd *cobra.Command, args []string) error {
 	// Check if snapshot already exists
 	exists, err := mgr.SnapshotExists(snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to check snapshot: %v", err)
+		return fmt.Errorf("failed to check snapshot: %w", err)
 	}
 	if exists {
 		return fmt.Errorf("snapshot '%s' already exists for container '%s'", snapshotName, containerName)
@@ -280,7 +282,7 @@ func snapshotCreateCommand(cmd *cobra.Command, args []string) error {
 
 	// Create snapshot
 	if err := mgr.CreateSnapshot(snapshotName, snapshotStateful); err != nil {
-		return fmt.Errorf("failed to create snapshot: %v", err)
+		return fmt.Errorf("failed to create snapshot: %w", err)
 	}
 
 	if snapshotStateful {
@@ -315,7 +317,7 @@ func snapshotListCommand(cmd *cobra.Command, args []string) error {
 	mgr := container.NewManager(containerName)
 	snapshots, err := mgr.ListSnapshots()
 	if err != nil {
-		return fmt.Errorf("failed to list snapshots: %v", err)
+		return fmt.Errorf("failed to list snapshots: %w", err)
 	}
 
 	if snapshotFormat == "json" {
@@ -329,13 +331,15 @@ func listAllSnapshots() error {
 	// Get all Coi containers
 	containers, err := container.ListContainers(session.ContainerPattern())
 	if err != nil {
-		return fmt.Errorf("failed to list containers: %v", err)
+		return fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	if len(containers) == 0 {
 		fmt.Fprintf(os.Stderr, "No Coi containers found\n")
 		return nil
 	}
+
+	var failed []string
 
 	if snapshotFormat == "json" {
 		// Build JSON output for all containers
@@ -344,7 +348,9 @@ func listAllSnapshots() error {
 			mgr := container.NewManager(containerName)
 			snapshots, err := mgr.ListSnapshots()
 			if err != nil {
-				continue // Skip containers that fail
+				fmt.Fprintf(os.Stderr, "Container %s: (error listing snapshots: %v)\n", containerName, err)
+				failed = append(failed, containerName)
+				continue
 			}
 			allData[containerName] = snapshots
 		}
@@ -354,34 +360,43 @@ func listAllSnapshots() error {
 			return fmt.Errorf("failed to marshal JSON: %v", err)
 		}
 		fmt.Println(string(jsonData))
-		return nil
-	}
-
-	// Text output for all containers
-	for _, containerName := range containers {
-		mgr := container.NewManager(containerName)
-		snapshots, err := mgr.ListSnapshots()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "\nContainer %s: (error listing snapshots)\n", containerName)
-			continue
-		}
-
-		fmt.Printf("\nSnapshots for %s:\n", containerName)
-		if len(snapshots) == 0 {
-			fmt.Println("  (none)")
-		} else {
-			tbl := NewTable("NAME", "CREATED", "STATEFUL")
-			for _, s := range snapshots {
-				stateful := "no"
-				if s.Stateful {
-					stateful = "yes"
-				}
-				tbl.AddRow(s.Name, s.CreatedAt.Format("2006-01-02 15:04:05"), stateful)
+	} else {
+		// Text output for all containers
+		for _, containerName := range containers {
+			mgr := container.NewManager(containerName)
+			snapshots, err := mgr.ListSnapshots()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "\nContainer %s: (error listing snapshots: %v)\n", containerName, err)
+				failed = append(failed, containerName)
+				continue
 			}
-			tbl.Render()
+
+			fmt.Printf("\nSnapshots for %s:\n", containerName)
+			if len(snapshots) == 0 {
+				fmt.Println("  (none)")
+			} else {
+				tbl := NewTable("NAME", "CREATED", "STATEFUL")
+				for _, s := range snapshots {
+					stateful := "no"
+					if s.Stateful {
+						stateful = "yes"
+					}
+					tbl.AddRow(s.Name, s.CreatedAt.Format("2006-01-02 15:04:05"), stateful)
+				}
+				tbl.Render()
+			}
 		}
 	}
 
+	// A failed container does not stop the others; the error keeps the exit
+	// code so a script cannot miss a partial failure (each cause is on stderr).
+	if len(failed) > 0 {
+		return &ExitCodeError{
+			Code: ExitIncusUnavailable,
+			Message: fmt.Sprintf("failed to list snapshots for %d of %d container(s): %s",
+				len(failed), len(containers), strings.Join(failed, ", ")),
+		}
+	}
 	return nil
 }
 
@@ -444,7 +459,7 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 	// Check if snapshot exists
 	exists, err := mgr.SnapshotExists(snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to check snapshot: %v", err)
+		return fmt.Errorf("failed to check snapshot: %w", err)
 	}
 	if !exists {
 		return fmt.Errorf("snapshot '%s' not found for container '%s'", snapshotName, containerName)
@@ -453,7 +468,7 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 	// Check if container is running
 	running, err := mgr.Running()
 	if err != nil {
-		return fmt.Errorf("failed to check container status: %v", err)
+		return fmt.Errorf("failed to check container status: %w", err)
 	}
 	if running {
 		return fmt.Errorf("container '%s' must be stopped before restore (use 'coi container stop %s')", containerName, containerName)
@@ -471,7 +486,7 @@ func snapshotRestoreCommand(cmd *cobra.Command, args []string) error {
 
 	// Restore snapshot
 	if err := mgr.RestoreSnapshot(snapshotName, snapshotStateful); err != nil {
-		return fmt.Errorf("failed to restore snapshot: %v", err)
+		return fmt.Errorf("failed to restore snapshot: %w", err)
 	}
 	// The restored filesystem may carry a managed /etc/hosts block: put the
 	// block back to unknown state so the next setup reconciles it (see
@@ -500,7 +515,7 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 		// Delete all snapshots
 		snapshots, err := mgr.ListSnapshots()
 		if err != nil {
-			return fmt.Errorf("failed to list snapshots: %v", err)
+			return fmt.Errorf("failed to list snapshots: %w", err)
 		}
 
 		if len(snapshots) == 0 {
@@ -522,14 +537,26 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 		}
 
 		// Delete all snapshots
+		var failed []string
 		for _, s := range snapshots {
 			if err := mgr.DeleteSnapshot(s.Name); err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to delete snapshot '%s': %v\n", s.Name, err)
+				failed = append(failed, s.Name)
 			} else {
 				fmt.Fprintf(os.Stderr, "Deleted snapshot '%s'\n", s.Name)
 			}
 		}
 
+		// A failed snapshot does not stop the others; the error keeps the
+		// exit code so a script cannot miss a partial failure (each cause is
+		// on stderr).
+		if len(failed) > 0 {
+			return &ExitCodeError{
+				Code: ExitIncusUnavailable,
+				Message: fmt.Sprintf("failed to delete %d of %d snapshot(s) for container '%s': %s",
+					len(failed), len(snapshots), containerName, strings.Join(failed, ", ")),
+			}
+		}
 		return nil
 	}
 
@@ -543,7 +570,7 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 	// Check if snapshot exists
 	exists, err := mgr.SnapshotExists(snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to check snapshot: %v", err)
+		return fmt.Errorf("failed to check snapshot: %w", err)
 	}
 	if !exists {
 		return fmt.Errorf("snapshot '%s' not found for container '%s'", snapshotName, containerName)
@@ -551,7 +578,7 @@ func snapshotDeleteCommand(cmd *cobra.Command, args []string) error {
 
 	// Delete snapshot
 	if err := mgr.DeleteSnapshot(snapshotName); err != nil {
-		return fmt.Errorf("failed to delete snapshot: %v", err)
+		return fmt.Errorf("failed to delete snapshot: %w", err)
 	}
 
 	fmt.Fprintf(os.Stderr, "Deleted snapshot '%s' from container '%s'\n", snapshotName, containerName)
