@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,8 +25,9 @@ type fakeForwarder struct {
 	listCalls      int
 	addsAtList     int // AddProxyDevice calls made before the last ListDevices
 	addErr         error
-	removeFailures int // first N RemoveDevice calls fail
-	execCalls      int // number of "test -S" probes
+	addErrFirst    error // if set, only the first AddProxyDevice fails
+	removeFailures int   // first N RemoveDevice calls fail with a real error
+	execCalls      int   // number of "test -S" probes
 }
 
 type addedDevice struct {
@@ -41,7 +43,11 @@ func (f *fakeForwarder) AddProxyDevice(name, connect, listen string, uid, gid in
 	if f.addErr != nil {
 		return f.addErr
 	}
+	if f.addErrFirst != nil && f.addCalls == 1 {
+		return f.addErrFirst
+	}
 	f.added = append(f.added, addedDevice{name, connect, listen, uid, gid})
+	f.devices = append(f.devices, name)
 	return nil
 }
 
@@ -49,11 +55,18 @@ func (f *fakeForwarder) AddHostPortDevice(name, listenAddr string, hostPort, con
 	return nil
 }
 
+// RemoveDevice mimics Incus: a real failure when removeFailures is armed,
+// "Device doesn't exist" when no such device is configured, success otherwise.
 func (f *fakeForwarder) RemoveDevice(name string) error {
 	if f.removeFailures > 0 {
 		f.removeFailures--
 		return fmt.Errorf("remove failed")
 	}
+	i := slices.Index(f.devices, name)
+	if i < 0 {
+		return fmt.Errorf("Error: Device %s doesn't exist", name)
+	}
+	f.devices = append(f.devices[:i], f.devices[i+1:]...)
 	f.removed = append(f.removed, name)
 	return nil
 }
@@ -259,6 +272,17 @@ func (f *fakeForwarderWithDevices) DeviceConfig(name string) (map[string]string,
 	return cfg, ok
 }
 
+// RemoveDevice answers from the device map first: a device the map holds
+// exists even when the plain list does not carry it.
+func (f *fakeForwarderWithDevices) RemoveDevice(name string) error {
+	if _, ok := f.devices[name]; ok {
+		delete(f.devices, name)
+		f.removed = append(f.removed, name)
+		return nil
+	}
+	return f.fakeForwarder.RemoveDevice(name)
+}
+
 func existingSocketDevice(host, listen string) map[string]string {
 	uid := fmt.Sprintf("%d", container.CodeUID)
 	return map[string]string{
@@ -380,8 +404,8 @@ func TestForwardConfiguredSockets_ListsBeforeAdding(t *testing.T) {
 	if f.addCalls != 1 || f.listCalls != 1 || f.addsAtList != 0 {
 		t.Errorf("adds=%d lists=%d addsAtList=%d; want the list once, before the add", f.addCalls, f.listCalls, f.addsAtList)
 	}
-	if strings.Join(f.removed, ",") != "socket-0,ssh-agent" {
-		t.Errorf("removed = %v, want the stale socket-0, then the agent's re-add", f.removed)
+	if strings.Join(f.removed, ",") != "socket-0" {
+		t.Errorf("removed = %v, want the stale socket-0 (the agent device was not there to remove)", f.removed)
 	}
 }
 
@@ -565,7 +589,7 @@ func TestForwardSocket_AddFailureRemovesOldDevice(t *testing.T) {
 	host := newTestSocket(t, "a.sock")
 	// The first remove fails (the reviewer's repro): only the failure path's
 	// own removes can clear the old device.
-	f := &fakeForwarder{addErr: fmt.Errorf("already exists"), removeFailures: 1}
+	f := &fakeForwarder{devices: []string{"socket-0"}, addErr: fmt.Errorf("already exists"), removeFailures: 1}
 	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
 	_, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {})
 	if ok || err == nil {
@@ -573,5 +597,53 @@ func TestForwardSocket_AddFailureRemovesOldDevice(t *testing.T) {
 	}
 	if len(f.removed) == 0 {
 		t.Error("the old device must be removed when the add keeps failing")
+	}
+}
+
+// The remove-and-add pair is retried once: when only the first remove and the
+// first add fail, the retry lands the device on the new socket.
+func TestForwardSocket_RetriesAddAfterRemoveFailure(t *testing.T) {
+	host := newTestSocket(t, "a.sock")
+	f := &fakeForwarder{devices: []string{"socket-0"}, addErrFirst: fmt.Errorf("already exists"), removeFailures: 1}
+	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
+	_, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {})
+	if !ok || err != nil {
+		t.Fatalf("ok=%v err=%v, want the retried add to succeed", ok, err)
+	}
+	if f.addCalls != 2 || len(f.added) != 1 || f.added[0].connect != "unix:"+host {
+		t.Errorf("adds=%d added=%+v, want the device re-added on the second try", f.addCalls, f.added)
+	}
+}
+
+// When neither the add nor the remove works and the device is still there,
+// the user hears about it: it may keep forwarding the old socket.
+func TestForwardSocket_AddAndRemoveFailureWarnsWhenDeviceRemains(t *testing.T) {
+	host := newTestSocket(t, "a.sock")
+	f := &fakeForwarder{devices: []string{"socket-0"}, addErr: fmt.Errorf("boom"), removeFailures: 99}
+	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
+	var logs []string
+	_, ok, err := forwardSocket(f, e, sessionReuseWait, func(s string) { logs = append(logs, s) })
+	if ok || err == nil {
+		t.Fatalf("ok=%v err=%v, want a failed forward", ok, err)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "could not be added or removed") {
+		t.Errorf("logs = %v, want the warning about the device left behind", logs)
+	}
+}
+
+// On a new container the add can fail with no device ever created; Incus then
+// answers "Device doesn't exist" to the removes. Nothing is left behind, so
+// the "may still forward the old socket" warning would be a lie.
+func TestForwardSocket_FailedAddOnNewContainerDoesNotWarn(t *testing.T) {
+	host := newTestSocket(t, "a.sock")
+	f := &fakeForwarder{addErr: fmt.Errorf("boom")}
+	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
+	var logs []string
+	_, ok, err := forwardSocket(f, e, sessionReuseWait, func(s string) { logs = append(logs, s) })
+	if ok || err == nil {
+		t.Fatalf("ok=%v err=%v, want a failed forward", ok, err)
+	}
+	if strings.Contains(strings.Join(logs, "\n"), "could not be added or removed") {
+		t.Errorf("logs = %v, want no warning: no device was ever there", logs)
 	}
 }

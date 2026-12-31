@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -300,7 +301,13 @@ func forwardSocket(mgr socketForwarder, e SocketEntry, reuseWait time.Duration, 
 		_ = mgr.RemoveDevice(e.DeviceName)
 		if err2 := addSocketProxyDevice(mgr, e.DeviceName, connectPath, e.ContainerPath); err2 != nil {
 			if rerr := mgr.RemoveDevice(e.DeviceName); rerr != nil {
-				logger(fmt.Sprintf("Warning: socket device %s could not be added or removed (add: %v; remove: %v); it may still forward the old socket", e.DeviceName, err2, rerr))
+				// Incus answers "Device doesn't exist" when the device is
+				// not there (a new container whose add failed): only a
+				// device that still exists could keep forwarding the old
+				// socket, so warn only when one is left behind.
+				if names, lerr := mgr.ListDevices(); lerr == nil && slices.Contains(names, e.DeviceName) {
+					logger(fmt.Sprintf("Warning: socket device %s could not be added or removed (add: %v; remove: %v); it may still forward the old socket", e.DeviceName, err2, rerr))
+				}
 			}
 			return "", false, fmt.Errorf("failed to add proxy device %q: %w", e.DeviceName, err2)
 		}
