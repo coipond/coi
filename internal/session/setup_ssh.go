@@ -140,8 +140,9 @@ func ReconcileSSHAgentForward(mgr socketForwarder, containerName string, forward
 	}
 	if forward {
 		if e, ok := sshAgentSocketEntry(containerName, startRelay, logger); ok {
-			// The container just started: its /tmp is empty, so a matching
-			// device cannot be serving yet. Probe once, then rebuild it.
+			// The container just started: from a stopped state its /tmp is
+			// empty, so a matching device cannot be serving; from a frozen
+			// one it may already serve. Probe once, then rebuild it.
 			if _, ok, err := forwardSocket(mgr, e, 0, logger); err == nil && ok {
 				return
 			}

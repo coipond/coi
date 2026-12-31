@@ -130,6 +130,29 @@ func TestContainerStart_FrozenIntactPolicyBareResume(t *testing.T) {
 	}
 }
 
+// A frozen container resumed by `coi container start` goes through the same
+// ssh-agent device reconcile as any other start: with forwarding off the
+// leftover device is dropped after the resume.
+func TestContainerStart_FrozenResumeReconcilesAgentDevice(t *testing.T) {
+	const name = "coi-abc12345-1"
+	agentCfg := nicHardenedConfig + "  ssh-agent:\n    type: proxy\n    connect: unix:/tmp/old-agent.sock\n    listen: unix:/tmp/agent.sock\n"
+	setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
+	logPath := fakeIncusCases(t, name, agentCfg, "FROZEN", "")
+	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
+	stubPolicyIntact(t, true, true)
+
+	if err := executeArgs(t, "container", "start", name); err != nil {
+		t.Fatalf("err = %v, want success", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	log := string(b)
+	start := callIndex(log, "start "+name)
+	remove := callIndex(log, "config device remove "+name+" ssh-agent")
+	if start < 0 || remove < start {
+		t.Errorf("want the ssh-agent device dropped after the resume; calls:\n%s", log)
+	}
+}
+
 // A rebuild whose full policy fails after the resume puts the container back
 // to frozen rather than leaving it running with only the boot block.
 func TestContainerStart_FrozenRefreezesWhenFullPolicyFails(t *testing.T) {
