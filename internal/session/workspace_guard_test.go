@@ -258,7 +258,6 @@ func TestCheckMountSources_Origins(t *testing.T) {
 		t.Errorf("error %q does not tell the user to recreate the container", err)
 	}
 
-	// A read-only mount is refused too: it exposes the contents either way.
 	ro := &MountConfig{Mounts: []MountEntry{
 		{
 			HostPath:      filepath.Join(coi, "config.toml"),

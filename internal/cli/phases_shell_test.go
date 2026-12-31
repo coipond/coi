@@ -145,8 +145,6 @@ func TestConfigureSessionPhase_RefusesCoiDirMountSource(t *testing.T) {
 	if ExitCodeFor(err) != ExitConfig {
 		t.Errorf("exit code = %d, want ExitConfig", ExitCodeFor(err))
 	}
-	// The refusal comes before the image is even looked up: a build can take
-	// minutes and would only end in this refusal.
 	if strings.Contains(log, "image") {
 		t.Errorf("want no image call before the refusal; calls:\n%s", log)
 	}
