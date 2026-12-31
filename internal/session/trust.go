@@ -149,7 +149,24 @@ func realPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	cur := filepath.Clean(p)
+	return resolveExistingPrefix(filepath.Clean(p))
+}
+
+// realPathRaw is realPath for a path whose ".." must be applied the way the
+// kernel applies them: after the symlinks in front of them are followed.
+// filepath.Clean removes ".." as text, before any link is read, so it turns
+// proj/link/.. (link -> ~/.coi/sessions) into proj while the kernel lands on
+// ~/.coi.
+func realPathRaw(p string) string {
+	if p == "" {
+		return ""
+	}
+	return resolveExistingPrefix(p)
+}
+
+// resolveExistingPrefix resolves symlinks in the already-prepared path cur as
+// far as it exists and re-appends the remainder as written.
+func resolveExistingPrefix(cur string) string {
 	var rest []string
 	rejoin := func(base string) string {
 		full := base

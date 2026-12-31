@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -45,7 +46,8 @@ const mountCoiDirRemedy = "Mount a narrower directory, or set " +
 // sessions and logs, and a writable one lets the agent rewrite trusted config
 // that the next session applies. Read-only sources are refused too — they
 // expose the contents either way. The caller skips the check when
-// [security] allow_coi_dir_mounts is on.
+// [security] allow_coi_dir_mounts is on. The source is checked as the mount
+// will use it, which for this command is the string handed to Incus.
 func CheckMountSource(source string) error {
 	coiDir, err := config.UserDir()
 	if err != nil {
@@ -55,10 +57,16 @@ func CheckMountSource(source string) error {
 	if err != nil {
 		return nil // the mount itself fails on the unresolvable path
 	}
-	if reason := coiDirOverlap(coiDir, abs); reason != "" {
+	reason, via := coiDirOverlap(coiDir, source, abs)
+	if reason != "" {
+		shown := abs
+		if via != abs {
+			// The text of the source says nothing about where the mount lands.
+			shown = fmt.Sprintf("%s (resolves to %s)", abs, via)
+		}
 		return &config.ConfigError{Err: fmt.Errorf(
 			"refusing to mount %s: it %s coi's own directory %s. %s",
-			abs, reason, coiDir, mountCoiDirRemedy)}
+			shown, reason, coiDir, mountCoiDirRemedy)}
 	}
 	return nil
 }
@@ -85,7 +93,9 @@ func CheckMountSources(f TrustedForwarding, workspace string) error {
 		if strings.HasPrefix(m.DeviceName, toolDataDevicePrefix) {
 			continue
 		}
-		reason := coiDirOverlap(coiDir, m.HostPath)
+		// The parser already made HostPath absolute and clean, so the raw and
+		// the lexical spellings of a config mount are one and the same.
+		reason, _ := coiDirOverlap(coiDir, m.HostPath, m.HostPath)
 		if reason == "" {
 			continue
 		}
@@ -101,30 +111,55 @@ func CheckMountSources(f TrustedForwarding, workspace string) error {
 	return nil
 }
 
-// coiDirOverlap reports how the absolute mount source overlaps coi's own
-// directory: "contains" when the source is or holds it, "lies in" when it
-// sits inside it, and "" when the two are unrelated (a sibling such as
-// ~/.coi-x).
-func coiDirOverlap(coiDir, absSource string) string {
-	// realPath, not resolvePath: a writable source that does not exist yet
-	// is created at mount time, and resolvePath leaves a symlinked parent of
-	// such a path unresolved.
-	src := realPath(absSource)
-	// Two spellings of the protected directory: the lexical one (parent
-	// resolved, so a symlinked home compares equal) and the fully resolved
-	// one, so a ~/.coi that is itself a symlink is caught at both ends.
-	for _, dir := range []string{
+// coiDirOverlap reports how a mount source overlaps coi's own directory:
+// "contains" when the source is or holds it, "lies in" when it sits inside it,
+// and "" when the two are unrelated (a sibling such as ~/.coi-x). It also
+// returns the spelling that overlapped, so a caller can name where the mount
+// lands when that is not the path it was given.
+//
+// Every spelling a mount can land on is compared against both spellings of the
+// protected directory (lexical, so a symlinked home compares equal, and fully
+// resolved, so a ~/.coi that is itself a symlink is caught at both ends):
+//   - the source as written: an entry inside ~/.coi that is itself a symlink —
+//     the usual dotfiles ~/.coi/profiles — still lies in it, wherever it
+//     points;
+//   - the source resolved the way the kernel resolves a mount path, where
+//     ".." applies after the links in front of it are followed, so
+//     proj/link/.. with link -> ~/.coi/sessions lands on ~/.coi, and a link
+//     that reaches ~/.coi from outside is followed.
+func coiDirOverlap(coiDir, rawSource, absSource string) (string, string) {
+	sources := []string{
+		absSource,
+		realPathRaw(absRaw(rawSource)),
+	}
+	dirs := []string{
 		filepath.Join(resolvePath(filepath.Dir(coiDir)), filepath.Base(coiDir)),
 		realPath(coiDir),
-	} {
-		if isWithinWorkspace(src, dir) {
-			return "contains"
-		}
-		if isWithinWorkspace(dir, src) {
-			return "lies in"
+	}
+	for _, src := range sources {
+		for _, dir := range dirs {
+			if isWithinWorkspace(src, dir) {
+				return "contains", src
+			}
+			if isWithinWorkspace(dir, src) {
+				return "lies in", src
+			}
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// absRaw makes a path absolute without cleaning it, so a ".." survives for
+// realPathRaw to apply the way the kernel would.
+func absRaw(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	return wd + string(filepath.Separator) + p
 }
 
 // resolvePath is path cleaned, with symlinks resolved when it exists.

@@ -45,6 +45,37 @@ func TestContainerMount_RefusesCoiDirSource(t *testing.T) {
 	}
 }
 
+// The check reads the source the mount will use: --readonly does not skip it,
+// and a source whose ".." the kernel resolves into ~/.coi is refused even
+// though its text names only the project.
+func TestContainerMount_RefusesReadonlyAndDotDotSource(t *testing.T) {
+	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
+	home := os.Getenv("HOME")
+	logPath := fakeIncusCases(t, "coi-abc12345-7", "", "STOPPED", "")
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".coi", "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(proj, "link")
+	if err := os.Symlink(filepath.Join(home, ".coi", "sessions"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"--readonly", "coi-abc12345-7", "data", filepath.Join(home, ".coi"), "/mnt/x"},
+		{"coi-abc12345-7", "data", link + "/..", "/mnt/x"},
+		{"coi-abc12345-7", "data", link + "/../sessions", "/mnt/x"},
+	} {
+		err := executeArgs(t, append([]string{"container", "mount"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+			t.Errorf("args %v: err = %v, want the coi-dir refusal", args, err)
+		}
+	}
+	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "device add") {
+		t.Errorf("want no device add; calls:\n%s", b)
+	}
+}
+
 // The setting read from the user config or an explicit --profile allows the
 // mount; a project's .coi/config.toml cannot grant it.
 func TestContainerMount_AllowCoiDirMountsSources(t *testing.T) {

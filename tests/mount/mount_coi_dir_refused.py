@@ -30,7 +30,7 @@ def test_run_mount_coi_dir_refused(coi_binary, cleanup_containers, workspace_dir
     2. The same config plus allow_coi_dir_mounts = true : coi run starts and
        the command exits 0
     """
-    # === Phase 1: the mount is refused before any container work ===
+    # === Phase 1: the mount is refused before the image build and any container work ===
 
     env = write_trusted_coi_config(_mount_config(allow=False))
     result = subprocess.run(

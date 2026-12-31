@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -370,86 +370,59 @@ func TestRunCommandPhase_EnvOffIncusArgv(t *testing.T) {
 	}
 }
 
-// launchContainerRunPhase refuses a [[mounts]] source that contains ~/.coi
-// or lies in it before any Incus launch or restart call, for a stopped
-// persistent container and for a fresh one.
-func TestLaunchContainerRunPhase_RefusesCoiDirMountSource(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		status  string
-		persist bool
-	}{
-		{"stopped persistent container", "STOPPED", true},
-		{"fresh container", "", false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			ws := t.TempDir()
-			logPath := fakeIncusCases(t, "run-mount",
-				"config:\n  user.coi.persistent: \"true\"\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n",
-				tt.status, "")
-			cfg := config.GetDefaultConfig()
-			cfg.Network.Mode = config.NetworkModeOpen
-			cfg.Security.DisableProtection = true
-			cfg.Mounts.Default = []config.MountEntry{
-				{Host: filepath.Join(home, ".coi"), Container: "/mnt/coi"},
-			}
-			a := &App{cfg: cfg, persistent: tt.persist}
-			s := &runState{absWorkspace: ws, containerName: "run-mount", img: "coi-default", slot: 1}
+// validateEnvRunPhase refuses a [[mounts]] source that contains ~/.coi or lies
+// in it before the image build, the launch lock and any container call; the
+// trusted setting lets the launch go on.
+func TestValidateEnvRunRefusesCoiDirMountSource(t *testing.T) {
+	logPath := fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
+`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	run := func(allow bool) error {
+		cfg := config.GetDefaultConfig()
+		cfg.Network.Mode = config.NetworkModeOpen
+		cfg.Security.DisableProtection = true
+		if allow {
+			on := true
+			cfg.Security.AllowCoiDirMounts = &on
+		}
+		cfg.Mounts.Default = []config.MountEntry{
+			{Host: filepath.Join(home, ".coi"), Container: "/mnt/coi"},
+		}
+		a := &App{cfg: cfg}
+		return (&session.Pipeline{}).Run(t.Context(),
+			a.validateEnvRunPhase(&runState{absWorkspace: t.TempDir()}))
+	}
 
-			_, err := a.launchContainerRunPhase(s).Run(context.Background())
-			if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
-				t.Fatalf("err = %v, want the coi-dir mount refusal", err)
-			}
-			if ExitCodeFor(err) != ExitConfig {
-				t.Errorf("exit code = %d, want ExitConfig", ExitCodeFor(err))
-			}
-			b, _ := os.ReadFile(logPath)
-			log := string(b)
-			for _, verb := range []string{"init run-mount", "start run-mount", "device add run-mount"} {
-				if strings.Contains(log, verb) {
-					t.Errorf("want no %q before the refusal; calls:\n%s", verb, log)
-				}
-			}
-		})
+	err := run(false)
+	if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+		t.Fatalf("err = %v, want the coi-dir mount refusal", err)
+	}
+	if ExitCodeFor(err) != ExitConfig {
+		t.Errorf("exit code = %d, want ExitConfig", ExitCodeFor(err))
+	}
+	// The refusal comes before the image is even looked up: a build can take
+	// minutes and would only end in this refusal.
+	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "image") {
+		t.Errorf("want no image call before the refusal; calls:\n%s", b)
+	}
+	if err := run(true); err != nil {
+		t.Errorf("with allow_coi_dir_mounts = true: err = %v, want the launch to go on", err)
 	}
 }
 
-// The trusted setting allows a stopped persistent container to restart with
-// such a mount.
-func TestLaunchContainerRunPhase_AllowCoiDirMountsRestarts(t *testing.T) {
+// An unapproved project mount pointing at ~/.coi is dropped by the trust gate,
+// so the run is not refused: the gate's warning is the answer there.
+func TestValidateEnvRunUnapprovedProjectMountNotRefused(t *testing.T) {
+	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
+`)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	ws := t.TempDir()
-	fakeIncusCases(t, "run-mount",
-		"config:\n  user.coi.persistent: \"true\"\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n",
-		"STOPPED", "")
-	cfg := config.GetDefaultConfig()
-	cfg.Network.Mode = config.NetworkModeOpen
-	cfg.Security.DisableProtection = true
-	on := true
-	cfg.Security.AllowCoiDirMounts = &on
-	cfg.Mounts.Default = []config.MountEntry{
-		{Host: filepath.Join(home, ".coi"), Container: "/mnt/coi"},
-	}
-	a := &App{cfg: cfg, persistent: true}
-	s := &runState{absWorkspace: ws, containerName: "run-mount", img: "coi-default", slot: 1}
-
-	if _, err := a.launchContainerRunPhase(s).Run(context.Background()); err != nil {
-		t.Fatalf("with allow_coi_dir_mounts = true: err = %v, want the restart to proceed", err)
-	}
-}
-
-// An unapproved project mount pointing at ~/.coi is dropped by the trust
-// gate, so the run is not refused: the gate's warning is the answer there.
-func TestLaunchContainerRunPhase_UnapprovedProjectMountNotRefused(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	ws := t.TempDir()
-	fakeIncusCases(t, "run-mount",
-		"config:\n  user.coi.persistent: \"true\"\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n",
-		"STOPPED", "")
 	cfg := config.GetDefaultConfig()
 	cfg.Network.Mode = config.NetworkModeOpen
 	cfg.Security.DisableProtection = true
@@ -457,10 +430,65 @@ func TestLaunchContainerRunPhase_UnapprovedProjectMountNotRefused(t *testing.T) 
 		Host: filepath.Join(home, ".coi"), Container: "/mnt/coi",
 		Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml"),
 	}}
-	a := &App{cfg: cfg, persistent: true}
-	s := &runState{absWorkspace: ws, containerName: "run-mount", img: "coi-default", slot: 1}
+	a := &App{cfg: cfg}
 
-	if _, err := a.launchContainerRunPhase(s).Run(context.Background()); err != nil {
+	if err := (&session.Pipeline{}).Run(t.Context(), a.validateEnvRunPhase(&runState{absWorkspace: ws})); err != nil {
 		t.Fatalf("err = %v, want the dropped project mount to pass unchecked", err)
+	}
+}
+
+// The check must see every kind the approval fingerprint covers: an approved
+// project source whose entries also name a socket, a credential and a port is
+// kept by the gate, so its ~/.coi mount is refused. Dropping any kind at the
+// call site makes the fingerprint miss and the mount slip through.
+func TestValidateEnvRunRefusesApprovedProjectSourceWithAllKinds(t *testing.T) {
+	fakeIncusCases(t, "no-such", "", "", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
+`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(session.TrustEnvVar, "")
+	ws := t.TempDir()
+	src := filepath.Join(ws, ".coi", "config.toml")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Mounts.Default = []config.MountEntry{{
+		Host: filepath.Join(home, ".coi"), Container: "/mnt/coi",
+		Untrusted: true, SourcePath: src,
+	}}
+	cfg.Sockets = []config.SocketEntry{{
+		Host: filepath.Join(home, ".ssh", "agent"), Container: "/mnt/agent",
+		Untrusted: true, SourcePath: src,
+	}}
+	cfg.Credentials = []config.CredentialEntry{{
+		Host: filepath.Join(home, ".netrc"), Container: "/mnt/netrc",
+		Untrusted: true, SourcePath: src,
+	}}
+	cfg.Ports.Map = []config.PortEntry{{
+		Name: "srv", Container: 8080,
+		Untrusted: true, SourcePath: src,
+	}}
+	mc, err := ParseMountConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := ParseSocketConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := ParseCredentialConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.TrustSources(mc, sc, cc, ParsePortConfig(cfg), ws); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{cfg: cfg}
+	err = (&session.Pipeline{}).Run(t.Context(), a.validateEnvRunPhase(&runState{absWorkspace: ws}))
+	if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+		t.Fatalf("err = %v, want the refusal of the approved project mount", err)
 	}
 }

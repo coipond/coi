@@ -184,6 +184,35 @@ func (a *App) validateEnvRunPhase(s *runState) session.Phase {
 				fmt.Fprintf(os.Stderr, "%s\n", warning)
 			}
 
+			// Refuse a [[mounts]] source that exposes coi's own directory here,
+			// before the launch lock, the slot choice and the image build below:
+			// a build can take minutes and would only end in this refusal. The
+			// trust gate runs in launch-container; FilterTrusted keeps the same
+			// set here, and all four kinds must be passed because the approval
+			// fingerprint covers them together.
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				mc, err := ParseMountConfig(a.cfg)
+				if err != nil {
+					return nil, fmt.Errorf("invalid mount configuration: %w", err)
+				}
+				sc, err := ParseSocketConfig(a.cfg)
+				if err != nil {
+					return nil, fmt.Errorf("invalid socket configuration: %w", err)
+				}
+				cc, err := ParseCredentialConfig(a.cfg)
+				if err != nil {
+					return nil, fmt.Errorf("invalid credential configuration: %w", err)
+				}
+				if err := session.CheckMountSources(session.TrustedForwarding{
+					Mounts:      mc,
+					Sockets:     sc,
+					Credentials: cc,
+					Ports:       ParsePortConfig(a.cfg),
+				}, s.absWorkspace); err != nil {
+					return nil, err
+				}
+			}
+
 			// Serialise slot selection with concurrent launches of the same
 			// workspace/session_name until our container is up (see
 			// session.AcquireLaunchLock); released by launch-container, or
@@ -270,19 +299,6 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// One combined trust gate over mounts + sockets + credentials + ports,
 			// so the per-source fingerprint matches what `coi trust` recorded.
 			pc := ParsePortConfig(a.cfg)
-			// Refuse a kept mount that exposes coi's own directory before the
-			// gate's audit writes, the tool-data append and any launch or
-			// restart.
-			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
-				if err := session.CheckMountSources(session.TrustedForwarding{
-					Mounts:      mc,
-					Sockets:     sc,
-					Credentials: cc,
-					Ports:       pc,
-				}, s.absWorkspace); err != nil {
-					return nil, err
-				}
-			}
 			// The last config merge is done: add the approved allowed_domains of
 			// project sources before applyNetworkIsolation reads the list.
 			unapprovedDomains := a.gateNetworkDomains(a.cfg)

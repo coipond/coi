@@ -64,7 +64,9 @@ func TestCheckWorkspaceOutsideCoiDir_NoCoiDirYet(t *testing.T) {
 
 // A mount source that contains coi's own directory (~/.coi) or lies in it is
 // refused in both directions, through symlinks and for sources that do not
-// exist yet; siblings and sources that resolve outside are allowed.
+// exist yet: also one that reaches it through a link or a "..", and an entry
+// inside it that is itself a symlink pointing elsewhere. Siblings and sources
+// that are outside it in every spelling are allowed.
 func TestCheckMountSource(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home", "u")
@@ -97,6 +99,16 @@ func TestCheckMountSource(t *testing.T) {
 	if err := os.Symlink(outside, outLink); err != nil {
 		t.Fatal(err)
 	}
+	// A link in a project that points into ~/.coi: the kernel applies the ".."
+	// of proj/link/.. after following it, so the mount lands on ~/.coi even
+	// though the text says proj.
+	intoSessions := filepath.Join(home, "proj", "link")
+	if err := os.Symlink(filepath.Join(coi, "sessions"), intoSessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(coi, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 
 	tests := []struct {
@@ -114,8 +126,16 @@ func TestCheckMountSource(t *testing.T) {
 		{filepath.Join(coi, "new", "deeper"), "lies in"},
 		{intoLink, "contains"},
 		{filepath.Join(intoLink, "new"), "lies in"},
-		{outLink, ""},
-		{filepath.Join(outLink, "x"), ""},
+		// An entry inside ~/.coi that is itself a symlink (the usual dotfiles
+		// ~/.coi/profiles) still lies in it, wherever it points.
+		{outLink, "lies in"},
+		{filepath.Join(outLink, "x"), "lies in"},
+		// A source that reaches ~/.coi through a link, ".." applied the way
+		// the kernel applies it.
+		{intoSessions, "lies in"},
+		{intoSessions + "/..", "contains"},
+		{intoSessions + "/../sessions", "lies in"},
+		{intoSessions + "/new", "lies in"},
 		{filepath.Join(home, ".coi-x"), ""},
 		{filepath.Join(home, "proj"), ""},
 		{filepath.Join(home, ".cargo"), ""},
@@ -139,6 +159,12 @@ func TestCheckMountSource(t *testing.T) {
 				t.Errorf("CheckMountSource(%q) error %q does not name the source", tt.source, err)
 			}
 		}
+	}
+	// The refusal names where the mount lands when that is not the path the
+	// caller wrote: the text of proj/link/.. says only proj.
+	if err := CheckMountSource(intoSessions + "/.."); err == nil ||
+		!strings.Contains(err.Error(), "resolves to "+coi) {
+		t.Errorf("CheckMountSource(proj/link/..) = %v, want the error to name %s", err, coi)
 	}
 }
 
@@ -225,6 +251,33 @@ func TestCheckMountSources_Origins(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), trusted.Mounts[0].HostPath+" -> /mnt/c") {
 		t.Errorf("error %q does not name the mount", err)
+	}
+	// A container already created with such a mount keeps it after the config
+	// is fixed, so the error says how to get rid of it.
+	if !strings.Contains(err.Error(), "coi kill the container, then relaunch it") {
+		t.Errorf("error %q does not tell the user to recreate the container", err)
+	}
+
+	// A read-only mount is refused too: it exposes the contents either way.
+	ro := &MountConfig{Mounts: []MountEntry{
+		{
+			HostPath:      filepath.Join(coi, "config.toml"),
+			ContainerPath: "/mnt/c",
+			DeviceName:    "mount-0",
+			Readonly:      true,
+		},
+	}}
+	if err := CheckMountSources(TrustedForwarding{Mounts: ro}, ws); err == nil {
+		t.Error("read-only mount of ~/.coi was allowed, want refusal")
+	}
+	// The check does not stop at the first harmless mount.
+	mixed := &MountConfig{Mounts: []MountEntry{
+		{HostPath: ws, ContainerPath: "/workspace", DeviceName: "mount-0"},
+		{HostPath: filepath.Join(coi, "logs"), ContainerPath: "/mnt/l", DeviceName: "mount-1"},
+	}}
+	err = CheckMountSources(TrustedForwarding{Mounts: mixed}, ws)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(coi, "logs")) {
+		t.Errorf("refused mount after an allowed one = %v, want the refusal", err)
 	}
 
 	// coi's own tool-data mounts live under ~/.coi/tool-data by design.
