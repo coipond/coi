@@ -106,11 +106,27 @@ func AutoBuildIfNeeded(cfg *config.Config, profileName, imageName string) error 
 		return imageNotFoundError(imageName, profileName)
 	}
 
-	if !promptYesNo(fmt.Sprintf("Image '%s' not found. Build it now? (~5 min) [y/N]: ", imageName)) {
+	if !promptYesNo(buildPrompt(cfg, profileName, imageName)) {
 		return imageNotFoundError(imageName, profileName)
 	}
 
 	return runInlineBuild(cfg, profileName, imageName)
+}
+
+// buildPrompt is the auto-build prompt. For a custom image it names the
+// config file that set the build steps, so the user sees where the script
+// that is about to run comes from before agreeing to the build. coi-default
+// builds from the script embedded in the binary, so its prompt stays plain.
+func buildPrompt(cfg *config.Config, profileName, imageName string) string {
+	const ask = "Build it now? (~5 min) [y/N]: "
+	if imageName != image.CoiAlias {
+		if b, err := customBuildSource(cfg, profileName); err == nil && b.HasBuildConfig() {
+			if file := b.StepsSource(); file != "" {
+				return fmt.Sprintf("Image '%s' not found. Its build steps come from %q.\n%s", imageName, file, ask)
+			}
+		}
+	}
+	return fmt.Sprintf("Image '%s' not found. %s", imageName, ask)
 }
 
 // buildCommandFor returns the `coi build` command that builds the launch
@@ -161,9 +177,10 @@ func promptYesNo(prompt string) bool {
 }
 
 // runInlineBuild builds imageName using the same logic as `coi build`,
-// driven by the already-resolved config (profile already applied). A custom
-// image is built from the profile's own raw [container.build], never the
-// merged one, so top-level build settings cannot leak into it.
+// driven by the already-resolved config (profile already applied, and with it
+// the [network] policy the build container runs under). A custom image is
+// built from the profile's own raw [container.build], never the merged one,
+// so top-level build settings cannot leak into it.
 func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 	buildPool := cfg.Container.StoragePool
 	if err := container.ValidateStoragePool(buildPool); err != nil {
@@ -178,7 +195,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 			return err
 		}
 
-		opts := coiImageBuildOptions(&cfg.Container.Build, false, buildPool, stderrLogFn)
+		opts := coiImageBuildOptions(&cfg.Container.Build, &cfg.Network, false, buildPool, stderrLogFn)
 		fmt.Fprintf(os.Stderr, "Building image '%s'...\n", imageName)
 		result := buildImage(opts)
 		if result.Error != nil {
@@ -206,7 +223,7 @@ func runInlineBuild(cfg *config.Config, profileName, imageName string) error {
 		return fmt.Errorf("cannot auto-build '%s': no [container.build] section in the top-level or project config — add a build script or commands to the config that sets this image, then run '%s' in that project's directory", imageName, buildCommandFor(profileName))
 	}
 
-	opts, cleanup, err := customImageBuildOptions(b, imageName, false, buildPool, stderrLogFn)
+	opts, cleanup, err := customImageBuildOptions(b, &cfg.Network, imageName, false, buildPool, stderrLogFn)
 	if err != nil {
 		return err
 	}

@@ -299,6 +299,7 @@ func isTrustedConfigPath(path string) bool {
 // dropped with a warning. This prevents a malicious repo — or an in-container
 // agent that planted a .coi/config.toml — from silently turning off the
 // private-network / metadata blocks or the monitors on the next launch.
+// Sections honored from trusted scope only, such as [incus], are dropped too.
 func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Check if file exists
 	if _, err := os.Stat(path); err != nil {
@@ -342,6 +343,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Resolve build script path relative to config file location
 	if fileCfg.Container.Build.Script != "" {
 		fileCfg.Container.Build.Script = resolveRelativePath(configDir, fileCfg.Container.Build.Script)
+		fileCfg.Container.Build.ScriptSource = path
+	}
+	if fileCfg.Container.Build.Commands != nil {
+		fileCfg.Container.Build.CommandsSource = path
 	}
 
 	// Resolve [prompts] file= paths relative to the config file dir, like the
@@ -363,7 +368,8 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 // sanitizeUntrustedConfig hardens a project-scoped (untrusted) config before it
 // is merged. It refuses settings that would weaken network isolation or
 // security monitoring relative to the secure defaults, leaving the stronger
-// built-in/user values in place. Strengthening values are left intact.
+// built-in/user values in place, and drops sections honored from trusted scope
+// only, such as [incus]. Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
 	sanitizeUntrustedMode(&fileCfg.Network, src)
@@ -378,6 +384,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedTool(&fileCfg.Tool, src)
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
+	sanitizeUntrustedIncus(&fileCfg.Incus, src)
 	sanitizeUntrustedMonitoring(fileCfg, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
@@ -693,9 +700,33 @@ func sanitizeUntrustedClean(c *CleanConfig, src untrustedSource) {
 	c.StoppedOlderThan = ""
 }
 
-// warnUntrustedMonitoring prints that an untrusted source's monitoring
-// setting was ignored.
-func warnUntrustedMonitoring(setting, why, path string) {
+// sanitizeUntrustedIncus drops the whole [incus] section from an untrusted
+// source: which Incus project holds the containers and which uid/user the code
+// user maps to are host and identity choices, so they are honored from trusted
+// scope only. Each key set to a non-zero value is refused and warned about
+// once; zero values never had an effect (mergeScalar skips them) and a bare
+// [incus] header is a no-op. nil is a no-op.
+func sanitizeUntrustedIncus(ic *IncusConfig, src untrustedSource) {
+	if ic == nil {
+		return
+	}
+	const why = "[incus] settings are trusted-scope only"
+	drop := func(setting string, set bool) {
+		if set {
+			src.refuse(setting, why)
+			warnUntrustedIgnored(setting, why, src.path)
+		}
+	}
+	drop("incus.project", ic.Project != "")
+	drop("incus.group", ic.Group != "")
+	drop("incus.code_uid", ic.CodeUID != 0)
+	drop("incus.code_user", ic.CodeUser != "")
+	drop("incus.disable_shift", ic.DisableShift)
+	*ic = IncusConfig{}
+}
+
+// warnUntrustedIgnored prints that an untrusted source's setting was ignored.
+func warnUntrustedIgnored(setting, why, path string) {
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
@@ -839,7 +870,7 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	}
 	refuse := func(setting, why string) {
 		src.refuse(setting, why)
-		warnUntrustedMonitoring(setting, why, src.path)
+		warnUntrustedIgnored(setting, why, src.path)
 	}
 	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
@@ -1308,13 +1339,13 @@ func markUntrustedPorts(ports *PortsConfig, path string) {
 }
 
 // markUntrustedCredentials tags credential entries from an untrusted source so
-// ad-hoc entries are gated behind explicit trust at apply time
+// they are gated behind explicit trust at apply time
 // (internal/session/trust.go). Like markUntrustedMounts, a path-resolution
 // error falls back to the raw path rather than failing open and copying an
 // ungated host credential file. Catalog-referenced entries (Bundle != "") are
-// also marked Untrusted here for consistency, but the trust-gating logic in
-// internal/session/trust.go never gates on Bundle-sourced entries regardless
-// of this flag — see CredentialEntry's own doc comment for why.
+// marked too: the project still chooses which tool's bundle to pull, so the
+// trust gate treats them like an ad-hoc entry once ParseCredentialConfig
+// expands them.
 func markUntrustedCredentials(creds []CredentialEntry, path string) {
 	src := path
 	if abs, err := filepath.Abs(path); err == nil {
@@ -1612,6 +1643,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 	// Resolve paths relative to profile directory
 	if profileCfg.Container.Build.Script != "" {
 		profileCfg.Container.Build.Script = resolveRelativePath(profileDir, profileCfg.Container.Build.Script)
+		profileCfg.Container.Build.ScriptSource = profileConfigPath
+	}
+	if profileCfg.Container.Build.Commands != nil {
+		profileCfg.Container.Build.CommandsSource = profileConfigPath
 	}
 	if profileCfg.Context != "" {
 		profileCfg.Context = resolveRelativePath(profileDir, profileCfg.Context)
@@ -1646,6 +1681,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedForwardEnv(&profileCfg.ForwardEnv, src)
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		sanitizeUntrustedClean(profileCfg.Clean, src)
+		sanitizeUntrustedIncus(profileCfg.Incus, src)
+		// Drop the section, do not keep it as an empty one: coi profile info
+		// prints a section whenever the pointer is set.
+		profileCfg.Incus = nil
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)

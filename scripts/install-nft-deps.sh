@@ -32,7 +32,7 @@ bash "$(dirname "$0")/install-sudoers-dropin.sh" '%incus-admin ALL=(ALL) NOPASSW
 echo ""
 echo "✓ Dependencies installed successfully!"
 echo ""
-echo "IMPORTANT: You must log out and log back in (or run 'newgrp systemd-journal')"
+echo "IMPORTANT: You must run 'newgrp systemd-journal' (or log out and log back in)"
 echo "           for the systemd-journal group membership to take effect."
 echo ""
 echo "To verify setup:"

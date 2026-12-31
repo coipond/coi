@@ -3,7 +3,9 @@
 package health
 
 import (
+	"fmt"
 	"os/exec"
+	"os/user"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/network"
 	"github.com/coipond/coi/internal/nftmonitor"
+	"github.com/coipond/coi/internal/testutil"
 )
 
 // CheckIncus should return a parseable version string in its details and the
@@ -115,13 +118,13 @@ func TestEvaluateIncusVersion_OldVersion(t *testing.T) {
 			"7.5 stays StatusOK with the recommended-floor note",
 			"Client version: 7.5\nServer version: 7.5",
 			StatusOK,
-			"7.6+ is recommended",
+			"7.8+ is recommended",
 		},
 		{
-			"7.6.0 passes",
-			"Server version: 7.6.0",
+			"7.8.0 passes",
+			"Server version: 7.8.0",
 			StatusOK,
-			"7.6.0",
+			"7.8.0",
 		},
 		{
 			"single line fallback",
@@ -990,4 +993,27 @@ func TestCheckBridgeForwardRules_NoFalsePositiveWhenForwardNotDrop(t *testing.T)
 	}
 
 	t.Logf("CheckBridgeForwardRules (FORWARD not DROP): status=%s message=%s", result.Status, result.Message)
+}
+
+// The session-not-reloaded warning must be the message CheckPermissions
+// actually returns: with the group freshly created and the user just added to
+// it, the running process cannot have picked up the membership.
+func TestCheckPermissions_GroupNotReloadedMsg(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("the permissions check is Linux-only")
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Skipf("current user: %v", err)
+	}
+	testutil.WithIncusAdminGroup(t, func() {
+		if out, err := exec.Command("sudo", "-n", "usermod", "-aG", "incus-admin", u.Username).CombinedOutput(); err != nil {
+			t.Skipf("usermod failed: %s", out)
+		}
+		result := CheckPermissions()
+		want := fmt.Sprintf(permissionsGroupNotReloadedMsgFmt, u.Username)
+		if result.Status != StatusWarning || result.Message != want {
+			t.Errorf("CheckPermissions = %s %q, want warning %q", result.Status, result.Message, want)
+		}
+	})
 }

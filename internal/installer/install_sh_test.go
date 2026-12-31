@@ -1239,8 +1239,8 @@ func TestInstallSh_InstallIncusZabbly_WritesSourceAndInstalls(t *testing.T) {
 	}
 }
 
-// check_incus: an Incus at or above the 6.1 minimum but below 7.6 gets a
-// recommendation note with the upgrade hint and the installer continues; 7.6+
+// check_incus: an Incus at or above the 6.1 minimum but below 7.8 gets a
+// recommendation note with the upgrade hint and the installer continues; 7.8+
 // gets none.
 func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
 	script := installShPath(t)
@@ -1250,6 +1250,7 @@ func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
 			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
 			cat > "$tmpdir/sudo" <<'STUB'
 #!/bin/bash
+[ "$1" = "env" ] && shift 2
 [ "$1 $2" = "incus version" ] && printf 'Client version: %s\nServer version: %s\n' "$INCUS_VER" "$INCUS_VER"
 exit 0
 STUB
@@ -1262,20 +1263,26 @@ STUB
 		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "INCUS_VER="+version)
 	}
 
-	for _, version := range []string{"6.1", "7.5.1"} {
+	for _, version := range []string{"6.1", "7.7.0"} {
 		out, stderr, code := run(version)
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
 		}
-		if !strings.Contains(out, "Incus "+version+" works, but 7.6 or newer is recommended (security fixes)") {
+		if !strings.Contains(out, "✓ Incus found:") {
+			t.Errorf("%s: expected the success line; out:\n%s", version, out)
+		}
+		if !strings.Contains(out, "Incus "+version+" works, but 7.8 or newer is recommended (security fixes)") {
 			t.Errorf("%s: expected the recommendation note; out:\n%s", version, out)
+		}
+		if !strings.Contains(out, "Current Zabbly lts-7.0 packages carry backported security fixes.") {
+			t.Errorf("%s: expected the lts-7.0 backport note; out:\n%s", version, out)
 		}
 		if !strings.Contains(out, "https://github.com/zabbly/incus") {
 			t.Errorf("%s: expected the upgrade hint; out:\n%s", version, out)
 		}
 	}
 
-	for _, version := range []string{"7.6.0", "8.0"} {
+	for _, version := range []string{"7.8.0", "8.0"} {
 		out, stderr, code := run(version)
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
@@ -1283,6 +1290,217 @@ STUB
 		if strings.Contains(out, "recommended") {
 			t.Errorf("%s: no recommendation note expected; out:\n%s", version, out)
 		}
+	}
+}
+
+// A server version that cannot be read stops the installer: a stopped daemon
+// answers "Server version: unreachable" and exits 0, a client that cannot
+// reach the socket exits non-zero with empty stdout, and a lone client line
+// holds no server version to compare. A sudo that cannot run is caught by
+// its own probe and gets its own message, not the daemon hint.
+func TestInstallSh_CheckIncus_StopsWhenDaemonNotResponding(t *testing.T) {
+	script := installShPath(t)
+	run := func(sudoStub string) (string, string, int) {
+		snippet := `
+			tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+			printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+			cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+` + sudoStub + `
+STUB
+			chmod +x "$tmpdir/sudo"
+			export PATH="$tmpdir:$PATH"
+			source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+			check_incus
+			echo "===RC=$?==="
+		`
+		return runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	}
+
+	for _, tc := range []struct{ name, stub string }{
+		{"unreachable", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6.0.0\nServer version: unreachable\n'; exit 0`},
+		{"empty success", `exit 0`},
+		{"no socket, client errored", `[ "$1" = "true" ] && exit 0; exit 1`},
+		{"client line only", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6.23\n'; exit 0`},
+		{"non-numeric minor", `[ "$1" = "true" ] && exit 0; printf 'Client version: 6\nServer version: 6.x\n'; exit 0`},
+	} {
+		out, stderr, code := run(tc.stub)
+		if code != 1 {
+			t.Errorf("%s: check_incus should stop (code %d); out:\n%s", tc.name, code, out)
+		}
+		if strings.Contains(out, "===RC=") || strings.Contains(out, "Incus found") || strings.Contains(out, "recommended") {
+			t.Errorf("%s: expected no success line and no later version messages; out:\n%s", tc.name, out)
+		}
+		if !strings.Contains(out, "The Incus daemon is not responding") {
+			t.Errorf("%s: expected the not-responding message; out:\n%s", tc.name, out)
+		}
+		if !strings.Contains(out, "sudo systemctl enable --now incus") {
+			t.Errorf("%s: expected the enable-and-start hint; out:\n%s", tc.name, out)
+		}
+		if stderr != "" {
+			t.Errorf("%s: expected clean stderr; stderr:\n%s", tc.name, stderr)
+		}
+	}
+
+	// A sudo that cannot run (user not in sudoers): empty stdout, exit 1.
+	// The daemon is fine — the start hint would send the user in circles.
+	out, stderr, code := run(`exit 1`)
+	if code != 1 {
+		t.Fatalf("failed sudo: check_incus should stop (code %d); out:\n%s", code, out)
+	}
+	if !strings.Contains(out, "Could not run 'incus version' as root") {
+		t.Errorf("failed sudo: expected the sudo message; out:\n%s", out)
+	}
+	if strings.Contains(out, "not responding") || strings.Contains(out, "systemctl") {
+		t.Errorf("failed sudo: must not blame the daemon; out:\n%s", out)
+	}
+	if stderr != "" {
+		t.Errorf("failed sudo: expected clean stderr; stderr:\n%s", stderr)
+	}
+}
+
+// Older Incus clients print just the version on one line; the fallback parse
+// must keep reading it instead of stopping.
+func TestInstallSh_CheckIncus_SingleLineVersion(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		printf '#!/bin/bash\nprintf "6.23\\n"\nexit 0\n' > "$tmpdir/sudo"; chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		check_incus
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+		t.Fatalf("single-line version output should not stop the installer (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus 6.23 works, but 7.8 or newer is recommended") {
+		t.Errorf("expected the recommendation note for the single-line client; out:\n%s", out)
+	}
+}
+
+// A translated client ("Version du serveur : ...") must not look like a
+// stopped daemon: the version is read with LC_ALL=C.
+func TestInstallSh_CheckIncus_ReadsVersionInCLocale(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1" = "true" ] && exit 0
+if [ "$1" = "env" ] && [ "$2" = "LC_ALL=C" ]; then
+    printf 'Client version: 6.23\nServer version: 6.23\n'
+else
+    printf 'Version client : 6.23\nVersion du serveur : 6.23\n'
+fi
+exit 0
+STUB
+		chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		check_incus
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
+		t.Fatalf("translated client should not stop the installer (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus 6.23 works, but 7.8 or newer is recommended") {
+		t.Errorf("expected the recommendation note for the translated client; out:\n%s", out)
+	}
+}
+
+// post_install's group hints: the member-not-active branch and the
+// not-a-member branch each name newgrp first.
+func TestInstallSh_PostInstall_GroupHints(t *testing.T) {
+	script := installShPath(t)
+	base := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\necho "user sudo"\n' > "$tmpdir/groups"; chmod +x "$tmpdir/groups"
+		cat > "$tmpdir/id" <<'IDSTUB'
+#!/bin/bash
+if [ "$1" = "-nG" ]; then echo "user sudo $ID_NG"; exit 0; fi
+exec /usr/bin/id "$@"
+IDSTUB
+		chmod +x "$tmpdir/id"
+		export PATH="$tmpdir:$PATH"
+		export USER=testuser
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		for f in setup_nm_unmanaged_veths ensure_incus_service ensure_idmap ensure_incus_initialized setup_fast_storage restore_incus_config_ownership fetch_detection_databases; do eval "$f() { :; }"; done
+		post_install
+	`
+	out, _, _ := runBashSnippet(t, base, "NONINTERACTIVE=1", "ID_NG=incus-admin")
+	if i, j := strings.Index(out, "newgrp incus-admin"), strings.Index(out, "log out and back in"); i < 0 || j < 0 || i > j ||
+		!strings.Contains(out, "(or log out and back in) to activate it") {
+		t.Errorf("member-not-active branch must name newgrp first; out:\n%s", out)
+	}
+	out, _, _ = runBashSnippet(t, base, "NONINTERACTIVE=1", "ID_NG=")
+	if !strings.Contains(out, "Then run newgrp incus-admin (or log out and back in).") {
+		t.Errorf("not-a-member branch must name newgrp first; out:\n%s", out)
+	}
+}
+
+// check_incus: the below-minimum note names the Ubuntu releases that ship
+// Incus 6.0.x. The branch ends in prompt_continue, which aborts in
+// non-interactive mode, so check_incus runs in a subshell and the texts are
+// pinned there.
+func TestInstallSh_CheckIncus_BelowMinimumTexts(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1" = "env" ] && shift 2
+[ "$1 $2" = "incus version" ] && printf 'Client version: 6.0.5\nServer version: 6.0.5\n'
+exit 0
+STUB
+		chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		set +e
+		PKG_MANAGER=none
+		( check_incus )
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=1===") || stderr != "" {
+		t.Fatalf("check_incus should abort at the prompt (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus version 6.0.5 is below the minimum required 6.1") {
+		t.Errorf("expected the minimum-version note; out:\n%s", out)
+	}
+	if !strings.Contains(out, "Ubuntu 24.04 and 26.04 ship Incus 6.0.x, which lacks required idmapping support.") {
+		t.Errorf("expected the Ubuntu note naming 24.04 and 26.04; out:\n%s", out)
+	}
+}
+
+// check_incus: with Incus missing, the guidance recommends 7.8 or newer.
+// The branch ends in prompt_continue, which aborts in non-interactive mode,
+// so check_incus runs in a subshell; PATH holds no incus.
+func TestInstallSh_CheckIncus_NotInstalledTexts(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		set +e
+		PKG_MANAGER=none
+		orig_path="$PATH"
+		PATH="$tmpdir"
+		( check_incus )
+		rc=$?
+		PATH="$orig_path"
+		echo "===RC=$rc==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=1===") || stderr != "" {
+		t.Fatalf("check_incus should abort at the prompt (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Coi requires Incus (>= 6.1) to be installed; 7.8 or newer is recommended (security fixes).") {
+		t.Errorf("expected the guidance to recommend 7.8+; out:\n%s", out)
 	}
 }
 
@@ -1307,6 +1525,9 @@ func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
 	if !strings.Contains(out, "usermod -aG incus-admin") {
 		t.Errorf("with consent, check_group should run usermod; out:\n%s", out)
 	}
+	if !strings.Contains(out, "Run newgrp incus-admin (or log out and back in)") {
+		t.Errorf("with consent, expected the newgrp-first activation hint; out:\n%s", out)
+	}
 	// Consent withheld (no COI_ASSUME_YES): no usermod runs, manual guidance shown.
 	out, _, _ = runBashSnippet(t, base, "NONINTERACTIVE=1")
 	sudoLog := out
@@ -1318,6 +1539,9 @@ func TestInstallSh_CheckGroup_AddsOnConsent(t *testing.T) {
 	}
 	if !strings.Contains(out, "Add yourself with") {
 		t.Errorf("without consent, expected manual guidance; out:\n%s", out)
+	}
+	if !strings.Contains(out, "Then run newgrp incus-admin (or log out and back in)") {
+		t.Errorf("without consent, expected the newgrp-first activation hint; out:\n%s", out)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,17 +114,23 @@ func TestSetupPhases_BridgeBeforeContainer(t *testing.T) {
 	}
 }
 
-// coi shell adds the FORWARD rules for the network a reused container is on.
+// coi shell adds the FORWARD rules for the network a reused container is on
+// and reports the notice through the setup logger.
 func TestPhaseSetupNetwork_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-1", "coinetshell")
+	var logged []string
 	st := &setupState{
 		opts: SetupOptions{
-			Logger:  func(string) {},
+			Logger:  func(msg string) { logged = append(logged, msg) },
 			Network: NetworkOptions{Config: &config.NetworkConfig{Mode: config.NetworkModeRestricted}},
 		},
 		result: &SetupResult{ContainerName: "coi-br-1", Logger: logger.NewDiscard()},
 	}
 	_, _ = st.phaseSetupNetwork(context.Background())
+	const want = "Added iptables FORWARD rules for coinetshell"
+	if !slices.Contains(logged, want) {
+		t.Errorf("want %q in the setup log, logged %q", want, logged)
+	}
 	assertBridgeRules(t, sudoLog, "coinetshell")
 }
 
@@ -206,10 +213,15 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 
 func TestConfigureContainer_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-2", "coinetconfigure")
+	var logged []string
 	_, _ = ConfigureContainer(context.Background(), ConfigureOptions{
 		ContainerName: "coi-br-2",
 		NetworkConfig: &config.NetworkConfig{Mode: config.NetworkModeRestricted},
-		Logger:        func(string) {},
+		Logger:        func(msg string) { logged = append(logged, msg) },
 	})
+	const want = "Added iptables FORWARD rules for coinetconfigure"
+	if !slices.Contains(logged, want) {
+		t.Errorf("want %q in the configure log, logged %q", want, logged)
+	}
 	assertBridgeRules(t, sudoLog, "coinetconfigure")
 }

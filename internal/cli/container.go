@@ -95,7 +95,15 @@ func addressStartRetry(ctx context.Context) func(string, func(string) error) err
 var containerStartCmd = &cobra.Command{
 	Use:   "start <name>",
 	Short: "Start a stopped container",
-	Args:  usageArgs(cobra.ExactArgs(1)),
+	Long: `Start a stopped container.
+
+A frozen (paused) coi container resumes only under its network policy, the
+way 'coi unfreeze' does: an intact policy is kept as it is, a torn-down one
+is rebuilt around the resume, and a container whose policy cannot be
+verified or enforced stays frozen and coi exits with an error. A coi
+container whose status Incus cannot report is not started either: it may be
+frozen, and nothing about it can be verified.`,
+	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 
@@ -119,6 +127,12 @@ var containerStartCmd = &cobra.Command{
 			disableShift = app.cfg.Incus.DisableShift
 		}
 		status, listed, statusErr := container.ListedStatus(name)
+		if statusErr != nil && isCoiContainerName(name) {
+			// A coi container whose status cannot be read may be frozen, and
+			// `incus start` would resume it before any policy gate could run:
+			// refuse before touching anything, in every mode.
+			return fmt.Errorf("failed to read the status of container %s: %w", name, statusErr)
+		}
 		running := statusErr != nil || listed && container.StatusIsRunning(status)
 		session.ResolveStartUIDMapping(name, running, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
@@ -129,23 +143,34 @@ var containerStartCmd = &cobra.Command{
 			return err
 		}
 
-		// Recover from the #678 idmapped-mount start failure here too, rather
-		// than handing back a raw Incus error the user can't act on (#685). The
-		// isolation fallback is deliberately not used: this command runs against
-		// an arbitrary container, and it must not unset security.idmap.isolated
-		// on someone's container as a side effect of a failed start.
-		if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
-			return fmt.Errorf("failed to start container: %w", err)
-		}
+		if listed && container.StatusIsFrozen(status) {
+			// incus start unfreezes a frozen container, so the policy gate
+			// must run before it: a container whose policy cannot be verified
+			// or rebuilt stays frozen, the same rule as `coi unfreeze`.
+			if err := app.resumeFrozenContainer(cmd, name); err != nil {
+				return fmt.Errorf("failed to start container: %w", err)
+			}
+		} else {
+			// Recover from the #678 idmapped-mount start failure here too,
+			// rather than handing back a raw Incus error the user can't act
+			// on (#685). The isolation fallback is deliberately not used: this
+			// command runs against an arbitrary container, and it must not
+			// unset security.idmap.isolated on someone's container as a side
+			// effect of a failed start.
+			if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
+				return fmt.Errorf("failed to start container: %w", err)
+			}
 
-		// A stop removes the container's firewall rules (they are keyed by an IP
-		// and a veth that the next start replaces), so a bare start must put them
-		// back, as `coi shell` and `coi run` do. Fail closed: a coi container that
-		// cannot be isolated is stopped rather than left running unfiltered.
-		// Only a container this command started from a stopped state may be
-		// restarted by the address wait; one that was already running must not be.
-		if err := app.isolateStartedContainer(cmd, name, stopped); err != nil {
-			return stopUnisolated(name, err)
+			// A stop removes the container's firewall rules (they are keyed by
+			// an IP and a veth that the next start replaces), so a bare start
+			// must put them back, as `coi shell` and `coi run` do. Fail
+			// closed: a coi container that cannot be isolated is stopped
+			// rather than left running unfiltered. Only a container this
+			// command started from a stopped state may be restarted by the
+			// address wait; one that was already running must not be.
+			if err := app.isolateStartedContainer(cmd, name, stopped); err != nil {
+				return stopUnisolated(name, err)
+			}
 		}
 		if isCoiContainerName(name) {
 			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
@@ -274,11 +299,7 @@ var preStartIsolation = func(a *App, cmd *cobra.Command, name string, cfg *confi
 			return err
 		}
 		if !netCfg.Mode.IsOpen() {
-			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-			} else if changed {
-				fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-			}
+			network.EnsureContainerBridgeInTrustedZone(name, stderrLogFn)
 		}
 	}
 	return nil

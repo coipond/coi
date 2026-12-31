@@ -35,8 +35,11 @@ Examples:
 
 Exit codes:
   0 = healthy (all checks pass)
-  1 = degraded (warnings but functional)
-  2 = unhealthy (critical failures)
+  1 = degraded (warnings but functional), or an error before any check
+      ran (for example an unknown --profile, --dry-run without --fix)
+  2 = unhealthy (critical failures), or a usage error (unknown flag,
+      extra argument, invalid --format value)
+  5 = config and --profile are each valid but invalid when merged
 `,
 	Args: usageArgs(cobra.NoArgs),
 	RunE: healthCommand,

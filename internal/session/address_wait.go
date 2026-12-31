@@ -93,13 +93,13 @@ func EnsureContainerAddress(ctx context.Context, name string, opts AddressWaitOp
 		return nil
 	}
 	if m := opts.Network.Mode; m != "" && !m.IsOpen() {
-		// Missing FORWARD rules for the container's bridge block DHCP itself,
-		// and the network setup that normally adds them runs after this wait.
-		// A warning is enough: the setup repeats the call and fails closed
-		// there if it is still needed.
-		if _, _, err := network.EnsureContainerBridgeInTrustedZone(name); err != nil {
-			logf(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
-		}
+		// Missing FORWARD rules for the container's bridge block DHCP
+		// itself, and the network setup that normally adds them runs
+		// after this wait. When this call is the first to ensure the
+		// bridge (e.g. a container on another network than the default
+		// profile's), the once-per-process memo makes the setup that
+		// follows silent, so the outcome must be reported here.
+		network.EnsureContainerBridgeInTrustedZone(name, logf)
 	}
 	got, err := waitWithRenewal(ctx, name, logf)
 	if err != nil {

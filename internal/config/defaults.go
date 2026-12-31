@@ -351,9 +351,11 @@ func IsForeignProjectDir(dir string) bool {
 }
 
 // envConfigInDir reports whether $COI_CONFIG points at a file inside dir.
+// The directories are compared as files: a symlinked cwd and a $COI_CONFIG
+// naming the file by its real path spell one directory two ways.
 func envConfigInDir(dir string) bool {
 	env := envConfigPath()
-	return env != "" && filepath.Dir(env) == filepath.Clean(dir)
+	return env != "" && SameDir(filepath.Dir(env), dir)
 }
 
 // describeUID names a uid for the user: "<name> (uid N)", or "uid N" when no
