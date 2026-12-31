@@ -68,10 +68,10 @@ def test_uid_mapping_correct(coi_binary, cleanup_containers, workspace_dir):
         child.send("\x0d")
         time.sleep(1)
         # Verify file was created
-        child.send(f"ls -la /workspace/{test_filename}")
+        child.send(f"ls -la /workspace/{test_filename} && echo FILE_CREATED_$((90+9))")
         time.sleep(0.3)
         child.send("\x0d")
-        file_created = wait_for_text_in_monitor(monitor, test_filename, timeout=10)
+        file_created = wait_for_text_in_monitor(monitor, "FILE_CREATED_99", timeout=10)
         assert file_created, "Should create file in /workspace"
 
     # === Phase 3: Exit container ===
