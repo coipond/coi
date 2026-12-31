@@ -26,10 +26,11 @@ type commandScope struct {
 	// bodies holds whole commands whose arguments are code or socat addresses:
 	// an interpreter run with an inline-code flag, powershell or socat.
 	bodies []string
-	// substitutes is set once a shell payload carries a command substitution:
-	// what a word expands to, and what a quoted substitution runs, is then not
-	// readable from the simple commands splitShellCommands returns.
-	substitutes bool
+	// unreadable is set once a shell payload carries an expansion or names a
+	// shell network path: what a word then expands to, what a quoted
+	// substitution runs, and where a redirection then leads, is not readable
+	// from the simple commands splitShellCommands returns.
+	unreadable bool
 }
 
 // interpreterOptions describes the command-line options of an interpreter
@@ -227,7 +228,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	// runs, so only a socat by both is exempt. Its head is left out as well:
 	// "socat -" matches there.
 	if prog == "socat" && (name == "" || name == "socat") &&
-		bare && !s.substitutes && isLoopbackSocat(cmd, pos, depth > 0) {
+		bare && !s.unreadable && isLoopbackSocat(cmd, pos, depth > 0) {
 		return
 	}
 
@@ -305,10 +306,25 @@ func stripSocatEscapesShell(cmd string) string {
 
 // addShellCode adds each simple command of a shell payload.
 func (s *commandScope) addShellCode(code string, depth int) {
-	s.substitutes = s.substitutes || strings.Contains(code, "`") || strings.Contains(code, "$(")
+	s.unreadable = s.unreadable || strings.ContainsAny(code, "$`") || namesShellNetPath(code)
 	for _, c := range splitShellCommands(code) {
 		s.addCommand(c, "", depth, true)
 	}
+}
+
+// shellQuotingBytes removes the bytes a shell uses to quote or escape words:
+// a line continuation, a backslash escape, and the quote characters.
+var shellQuotingBytes = strings.NewReplacer("\\\n", "", "\\", "", `"`, "", "'", "")
+
+// namesShellNetPath reports whether a shell payload names a bash network
+// path (/dev/tcp/ or /dev/udp/) once its quoting is removed: a redirection
+// through such a path reaches the network whatever the spelling. Stripping
+// the quoting bytes over the whole payload refuses every word a per-word
+// reading refuses, and also the ones a quote opened in a comment or a nested
+// sh -c would leave half-read, with less code.
+func namesShellNetPath(code string) bool {
+	s := shellQuotingBytes.Replace(code)
+	return strings.Contains(s, "/dev/tcp/") || strings.Contains(s, "/dev/udp/")
 }
 
 // shellPayload returns the code of a shell run as `sh [options] -c <code>`:
