@@ -107,6 +107,7 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 			WorkspacePath:     ws,
 			Logger:            func(string) {},
 			MountConfig:       &MountConfig{Mounts: []MountEntry{{HostPath: "/etc", ContainerPath: "/mnt/etc", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
+			CredentialConfig:  &CredentialConfig{Entries: []CredentialEntry{{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}, {HostPath: "/home/u/.codex/config.toml", ContainerPath: ".codex/config.toml", BundleName: "codex", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml")}}},
 			UntrustedRefusals: []config.UntrustedRefusal{{Source: filepath.Join(ws, ".coi", "config.toml"), Setting: "network.mode=open", Reason: "downgrade"}},
 			UnapprovedDomains: []UnapprovedDomains{{PendingDomains: config.PendingDomains{Source: filepath.Join(ws, ".coi", "config.toml"), Domains: []string{"evil.example"}}}},
 		},
@@ -118,6 +119,12 @@ func TestPhaseFilterTrusted_RecordsDecisions(t *testing.T) {
 	records := policyRecords(t, home, "coi-test-1")
 	if !hasRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, "/etc -> /mnt/etc") {
 		t.Errorf("no refused mount record in %+v", records)
+	}
+	if !hasRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, "/home/u/.codex/auth.json -> .codex/auth.json") {
+		t.Errorf("no refused record for the first bundle file in %+v", records)
+	}
+	if !hasRecord(records, policyaudit.PointTrustGate, policyaudit.ActionRefused, "/home/u/.codex/config.toml -> .codex/config.toml") {
+		t.Errorf("no refused record for the second bundle file in %+v", records)
 	}
 	if !hasRecord(records, policyaudit.PointUntrustedConfig, policyaudit.ActionRefused, "network.mode=open") {
 		t.Errorf("no refused setting record in %+v", records)

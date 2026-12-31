@@ -1335,13 +1335,13 @@ func markUntrustedPorts(ports *PortsConfig, path string) {
 }
 
 // markUntrustedCredentials tags credential entries from an untrusted source so
-// ad-hoc entries are gated behind explicit trust at apply time
+// they are gated behind explicit trust at apply time
 // (internal/session/trust.go). Like markUntrustedMounts, a path-resolution
 // error falls back to the raw path rather than failing open and copying an
 // ungated host credential file. Catalog-referenced entries (Bundle != "") are
-// also marked Untrusted here for consistency, but the trust-gating logic in
-// internal/session/trust.go never gates on Bundle-sourced entries regardless
-// of this flag — see CredentialEntry's own doc comment for why.
+// marked too: the project still chooses which tool's bundle to pull, so the
+// trust gate treats them like an ad-hoc entry once ParseCredentialConfig
+// expands them.
 func markUntrustedCredentials(creds []CredentialEntry, path string) {
 	src := path
 	if abs, err := filepath.Abs(path); err == nil {

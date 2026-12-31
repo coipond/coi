@@ -1,6 +1,8 @@
 package session
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +127,43 @@ func TestSourceFingerprint_CoversCredentials(t *testing.T) {
 	}
 }
 
+// The ad-hoc credential fingerprint line is byte-identical to before bundles
+// were gated, so an approval of a source that declares no bundle stays valid.
+func TestSourceFingerprint_AdHocCredentialFormatIsStable(t *testing.T) {
+	const line = `credential:"/h"|"/c"|"0600"`
+	want := sha256.Sum256([]byte(line))
+	got := sourceFingerprint(nil, nil, []CredentialEntry{tc("/h", "/c", "0600", true, "s")}, nil, 0)
+	if got != hex.EncodeToString(want[:]) {
+		t.Errorf("ad-hoc credential fingerprint = %s, want sha256 of %q", got, line)
+	}
+}
+
+// A bundle fingerprint line carries the bundle name, so renaming a bundle or
+// adding a file to it re-arms approval even when the expanded files would
+// match, and it can never collide with an ad-hoc line for the same paths.
+func TestSourceFingerprint_BundleCredentialFormatIsStable(t *testing.T) {
+	const line = `credential-bundle:"codex"|"/h"|"/c"|"0600"`
+	want := sha256.Sum256([]byte(line))
+	bundle := func(name, host, container string) CredentialEntry {
+		return CredentialEntry{BundleName: name, HostPath: host, ContainerPath: container, Mode: "0600", Untrusted: true, SourcePath: "s"}
+	}
+	if got := sourceFingerprint(nil, nil, []CredentialEntry{bundle("codex", "/h", "/c")}, nil, 0); got != hex.EncodeToString(want[:]) {
+		t.Errorf("bundle credential fingerprint = %s, want sha256 of %q", got, line)
+	}
+	if sourceFingerprint(nil, nil, []CredentialEntry{bundle("codex", "/h", "/c")}, nil, 0) ==
+		sourceFingerprint(nil, nil, []CredentialEntry{bundle("codex2", "/h", "/c")}, nil, 0) {
+		t.Error("renaming a bundle should change the fingerprint")
+	}
+	one := []CredentialEntry{bundle("codex", "/h", "/c")}
+	two := append(append([]CredentialEntry{}, one...), bundle("codex", "/h2", "/c2"))
+	if sourceFingerprint(nil, nil, one, nil, 0) == sourceFingerprint(nil, nil, two, nil, 0) {
+		t.Error("adding a file to a bundle should change the fingerprint")
+	}
+	if sourceFingerprint(nil, nil, one, nil, 0) == sourceFingerprint(nil, nil, []CredentialEntry{tc("/h", "/c", "0600", true, "s")}, nil, 0) {
+		t.Error("a bundle entry must not hash the same as an ad-hoc entry with the same paths")
+	}
+}
+
 func TestFilterTrusted_GatesOnlyEscapingUntrusted(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(TrustEnvVar, "")
@@ -187,25 +226,26 @@ func TestFilterTrusted_GatesUntrustedAdHocCredentials(t *testing.T) {
 	}
 }
 
-func TestFilterTrusted_NeverGatesBundleCredentials(t *testing.T) {
+func TestFilterTrusted_GatesUntrustedBundleCredentials(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(TrustEnvVar, "")
 	ws := t.TempDir()
 	src := filepath.Join(ws, ".coi", "config.toml")
 
-	// Untrusted=true but BundleName set: a bundle reference from untrusted
-	// project config must never be gated, matching the trust level builtin
-	// tool credentials already have.
+	// A two-file bundle from an untrusted project config is gated in full;
+	// the same bundle from a trusted source is kept.
 	cc := &CredentialConfig{Entries: []CredentialEntry{
-		{HostPath: "/home/u/.ollama/id_ed25519", ContainerPath: ".ollama/id_ed25519", BundleName: "ollama", Untrusted: true, SourcePath: src},
+		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex", Untrusted: true, SourcePath: src},
+		{HostPath: "/home/u/.codex/config.toml", ContainerPath: ".codex/config.toml", BundleName: "codex", Untrusted: true, SourcePath: src},
+		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex"},
 	}}
 
 	kept, dropped := filterCreds(cc, ws)
-	if len(dropped) != 0 {
-		t.Fatalf("bundle-sourced credential must never be gated, got dropped=%+v", dropped)
+	if len(dropped) != 2 {
+		t.Fatalf("both untrusted bundle files should be dropped, got dropped=%+v", dropped)
 	}
-	if len(kept.Entries) != 1 {
-		t.Fatalf("expected the bundle credential kept, got %+v", kept.Entries)
+	if len(kept.Entries) != 1 || kept.Entries[0].Untrusted {
+		t.Fatalf("expected only the trusted-scope bundle entry kept, got %+v", kept.Entries)
 	}
 }
 
@@ -276,6 +316,7 @@ func TestFilterTrusted_TrustAllEnvBypasses(t *testing.T) {
 	}}
 	cc := &CredentialConfig{Entries: []CredentialEntry{
 		tc("/home/u/.aws/credentials", "/home/code/.aws/credentials", "0600", true, src),
+		{HostPath: "/home/u/.ollama/id_ed25519", ContainerPath: ".ollama/id_ed25519", BundleName: "ollama", Untrusted: true, SourcePath: src},
 	}}
 	_, droppedM, _, droppedS, _, droppedC, _, _ := FilterTrusted(mc, sc, cc, nil, ws)
 	if len(droppedM) != 0 || len(droppedS) != 0 || len(droppedC) != 0 {
@@ -310,6 +351,42 @@ func TestTrustThenRevokeOnMountChange(t *testing.T) {
 	}}
 	if _, dropped := filterMounts(changed, ws); len(dropped) != 2 {
 		t.Fatalf("changed mount set should re-arm gating, got dropped=%d", len(dropped))
+	}
+}
+
+// A bundle approval covers the bundle name: renaming it or adding a second
+// bundle re-arms the whole source, even when the expanded files match.
+func TestTrust_BundleApprovalCoversTheBundleName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	src := filepath.Join(ws, ".coi", "config.toml")
+
+	bundle := func(name string) *CredentialConfig {
+		return &CredentialConfig{Entries: []CredentialEntry{
+			{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", Mode: "0600", BundleName: name, Untrusted: true, SourcePath: src},
+		}}
+	}
+	cc := bundle("codex")
+	if _, dropped := filterCreds(cc, ws); len(dropped) != 1 {
+		t.Fatal("untrusted bundle should be gated before trust")
+	}
+	sources, err := TrustSources(nil, nil, cc, nil, ws)
+	if err != nil || len(sources) != 1 || sources[0] != src {
+		t.Fatalf("TrustSources: sources=%v err=%v", sources, err)
+	}
+	if _, dropped := filterCreds(cc, ws); len(dropped) != 0 {
+		t.Fatal("bundle should be allowed after trust")
+	}
+	if _, dropped := filterCreds(bundle("other"), ws); len(dropped) != 1 {
+		t.Fatalf("renaming the bundle should re-arm gating, got dropped=%d", len(dropped))
+	}
+	two := &CredentialConfig{Entries: []CredentialEntry{
+		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", Mode: "0600", BundleName: "codex", Untrusted: true, SourcePath: src},
+		{HostPath: "/home/u/.ollama/id_ed25519", ContainerPath: ".ollama/id_ed25519", Mode: "0600", BundleName: "ollama", Untrusted: true, SourcePath: src},
+	}}
+	if _, dropped := filterCreds(two, ws); len(dropped) != 2 {
+		t.Fatalf("adding a second bundle should re-arm gating for the source, got dropped=%d", len(dropped))
 	}
 }
 
@@ -725,16 +802,18 @@ func TestUntrustedSourcePaths(t *testing.T) {
 	}
 }
 
-func TestUntrustedSourcePaths_IncludesCredentialsButNotBundles(t *testing.T) {
+func TestUntrustedSourcePaths_IncludesBundleCredentials(t *testing.T) {
 	ws := t.TempDir()
 	srcA := filepath.Join(ws, ".coi", "config.toml")
+	srcB := filepath.Join(ws, ".coi", "profiles", "dev", "config.toml")
 	cc := &CredentialConfig{Entries: []CredentialEntry{
 		tc("/x", "/cx", "", true, srcA),
-		{HostPath: "/y", ContainerPath: "/cy", BundleName: "ollama", Untrusted: true, SourcePath: srcA}, // bundle -> excluded
+		{HostPath: "/y", ContainerPath: "/cy", BundleName: "ollama", Untrusted: true, SourcePath: srcB},
 	}}
 	got := UntrustedSourcePaths(nil, nil, cc, nil)
-	if len(got) != 1 || got[0] != srcA {
-		t.Fatalf("UntrustedSourcePaths = %v, want [%s]", got, srcA)
+	want := []string{srcA, srcB}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("UntrustedSourcePaths = %v, want sorted distinct %v", got, want)
 	}
 }
 
@@ -796,5 +875,37 @@ func TestGateTrusted_WarnsPerDroppedEntry(t *testing.T) {
 	GateTrusted(f(), ws, "coi-gate-2", nil, nil, true, logFn)
 	if len(logged) == 0 || logged[0] != "Warning: 1 untrusted mount(s) remain attached from when this container was created; recreate it (coi kill + relaunch) to apply mount-trust changes" {
 		t.Errorf("attached: warnings = %q", logged)
+	}
+}
+
+// A dropped bundle warns once per (source, bundle), not once per file: a second
+// bundle in the same source and the same bundle from a second source each get
+// their own warning.
+func TestGateTrusted_WarnsOncePerDroppedBundle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	srcA := filepath.Join(ws, ".coi", "config.toml")
+	srcB := filepath.Join(ws, ".coi", "profiles", "dev", "config.toml")
+	f := TrustedForwarding{Credentials: &CredentialConfig{Entries: []CredentialEntry{
+		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex", Untrusted: true, SourcePath: srcA},
+		{HostPath: "/home/u/.codex/config.toml", ContainerPath: ".codex/config.toml", BundleName: "codex", Untrusted: true, SourcePath: srcA},
+		{HostPath: "/home/u/.pi/agent/auth.json", ContainerPath: ".pi/agent/auth.json", BundleName: "pi", Untrusted: true, SourcePath: srcA},
+		{HostPath: "/home/u/.codex/auth.json", ContainerPath: ".codex/auth.json", BundleName: "codex", Untrusted: true, SourcePath: srcB},
+	}}}
+	var logged []string
+	logFn := func(msg string) { logged = append(logged, msg) }
+
+	gated := GateTrusted(f, ws, "coi-bundle-1", nil, nil, false, logFn)
+	if len(gated.Credentials.Entries) != 0 {
+		t.Errorf("untrusted bundle entries kept: %+v", gated.Credentials.Entries)
+	}
+	want := []string{
+		"Warning: ignoring untrusted credential bundle \"codex\" from " + srcA + " (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted credential bundle \"pi\" from " + srcA + " (run 'coi trust' or set COI_TRUST_ALL=1)",
+		"Warning: ignoring untrusted credential bundle \"codex\" from " + srcB + " (run 'coi trust' or set COI_TRUST_ALL=1)",
+	}
+	if strings.Join(logged, "\n") != strings.Join(want, "\n") {
+		t.Errorf("warnings:\n%s\nwant:\n%s", strings.Join(logged, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -206,8 +206,8 @@ fetch_zabbly_key() {
 
 # Install Incus from the Zabbly stable repository (apt only).
 #
-# Ubuntu ships Incus 6.0.x, which is below coi's 6.1 minimum, so a plain
-# `apt install incus` is a trap on Ubuntu — Zabbly provides a current Incus.
+# Ubuntu 24.04 and 26.04 ship Incus 6.0.x, below coi's 6.1 minimum, so a
+# plain `apt install incus` is a trap there — Zabbly provides a current Incus.
 # Also used to UPGRADE an existing too-old Incus (apt-get install pulls the
 # newer Zabbly build). Returns non-zero if Incus could not be installed, and 2
 # when the Zabbly signing key was refused (the installer then stops).
@@ -250,7 +250,7 @@ SOURCES
 # `apt-cache policy incus`) is listed with a source under
 # https://pkgs.zabbly.com/incus/. An unreachable Zabbly host makes `apt-get
 # update` print a warning and exit 0, and `apt-get install incus` would then
-# install Ubuntu's 6.0.x, below coi's minimum.
+# install Ubuntu's 6.0.x (24.04/26.04), below coi's minimum.
 zabbly_incus_candidate_ok() {
     local policy candidate from_zabbly
     if ! policy="$(LC_ALL=C apt-cache policy incus 2>&1)"; then
@@ -326,7 +326,7 @@ check_incus() {
         fi
 
         echo ""
-        echo "  Coi requires Incus (>= 6.1) to be installed; 7.6 or newer is recommended (security fixes)."
+        echo "  Coi requires Incus (>= 6.1) to be installed; 7.8 or newer is recommended (security fixes)."
         echo "  Install Incus: https://linuxcontainers.org/incus/docs/main/installing/"
         echo ""
         echo "  Quick install examples:"
@@ -365,7 +365,7 @@ check_incus() {
                     echo ""
                     echo -e "${YELLOW}⚠ Incus version ${server_version} is below the minimum required 6.1${NC}"
                     echo ""
-                    echo "  Ubuntu ships Incus 6.0.x which lacks required idmapping support."
+                    echo "  Ubuntu 24.04 and 26.04 ship Incus 6.0.x, which lacks required idmapping support."
                     echo "  You may see errors like:"
                     echo "    'Failed to setup device mount: idmapping abilities are required'"
                     echo ""
@@ -389,9 +389,10 @@ check_incus() {
                         echo ""
                         prompt_continue "Continue installation anyway?"
                     fi
-                elif [ "$ver_major" -lt 7 ] || { [ "$ver_major" -eq 7 ] && [ "$ver_minor" -lt 6 ]; }; then
+                elif [ "$ver_major" -lt 7 ] || { [ "$ver_major" -eq 7 ] && [ "$ver_minor" -lt 8 ]; }; then
                     echo ""
-                    echo -e "${YELLOW}⚠ Incus ${server_version} works, but 7.6 or newer is recommended (security fixes)${NC}"
+                    echo -e "${YELLOW}⚠ Incus ${server_version} works, but 7.8 or newer is recommended (security fixes)${NC}"
+                    echo "  Current Zabbly lts-7.0 packages carry backported security fixes."
                     echo "  Upgrade Incus, for example from the Zabbly repository:"
                     echo "    https://github.com/zabbly/incus"
                     echo ""
