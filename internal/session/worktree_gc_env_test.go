@@ -86,6 +86,10 @@ func TestSiblingAdminDirMounted(t *testing.T) {
 			pinDeviceName(gcTestCommon + "/worktrees/worktrees"): {Source: gcTestCommon + "/worktrees/worktrees", Path: gcTestCommon + "/worktrees/worktrees"},
 			commonDirDeviceName("worktrees/worktrees/config.worktree"): {Source: gcTestCommon + "/worktrees/worktrees/config.worktree", Path: gcTestCommon + "/worktrees/worktrees/config.worktree", Readonly: true},
 		}, false},
+		{"rw device carrying a sink name", map[string]container.DiskDevice{
+			commonName: common,
+			commonDirDeviceName(gcTestSibRel): {Source: sib.Source, Path: sib.Path},
+		}, false},
 		{"foreign device name at a sibling path", map[string]container.DiskDevice{
 			commonName: common,
 			"foreign":  sib,
