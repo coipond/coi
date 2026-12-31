@@ -926,7 +926,7 @@ func TestForeignCommonDir_SymlinkedWorkspaceNamesItself(t *testing.T) {
 
 // Each linked worktree admin dir under the common dir keeps the per-file sinks
 // when it is the workspace's own, its checkout resolves at or below the
-// workspace, or writable_paths opts it in; every other one is mounted
+// workspace, or writable_paths opts it out; every other one is mounted
 // read-only as a whole dir, because its checkout is not in the container and
 // git would prune it.
 func TestSetupCommonDirProtection_SiblingAdminDirs(t *testing.T) {
