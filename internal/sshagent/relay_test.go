@@ -333,8 +333,9 @@ func TestServe_AgentDialFailsThenRecovers(t *testing.T) {
 }
 
 func TestServe_AgentClosesMidReply(t *testing.T) {
+	var n int32
 	agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
-		if req[0] == requestIdentities {
+		if atomic.AddInt32(&n, 1) == 1 {
 			return false // read the request, then drop without a reply
 		}
 		return writeFrame(c, []byte{12, 3}) == nil
@@ -344,9 +345,94 @@ func TestServe_AgentClosesMidReply(t *testing.T) {
 	if got := request(t, c, []byte{requestIdentities}); !isFailure(got) {
 		t.Errorf("reply = %v, want failure when the agent drops mid-reply", got)
 	}
-	// The connection survives and redials for the next request.
-	if got := request(t, c, []byte{requestIdentities}); !isFailure(got) {
-		t.Errorf("second reply = %v, want failure (agent still drops)", got)
+	// The connection survives: the dead agent connection is dropped, and the
+	// next request redials and gets the agent's real reply.
+	if got := request(t, c, []byte{requestIdentities}); !equalFrame(got, []byte{12, 3}) {
+		t.Errorf("second reply = %v, want the redial to succeed", got)
+	}
+}
+
+// A request the agent never answers (a confirmation prompt, a hardware-key
+// touch) must not hold the relay's shutdown: ctx cancel closes the agent
+// connection too, not just the container ones.
+func TestServe_CtxCancelClosesPendingAgentRequest(t *testing.T) {
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
+		<-hang
+		return false
+	})
+	path := filepath.Join(shortTempDir(t), "relay.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ln, func() (net.Conn, error) { return net.Dial("unix", agent.path) })
+	}()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := writeFrame(c, []byte{signRequest}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // let the request reach the hanging agent
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after ctx cancel with a request pending on the agent")
+	}
+}
+
+// A client that leaves while its request is still waiting on the agent must
+// free its connection slot: after maxConns such clients, a new one is served,
+// not closed.
+func TestServe_ClientLeavesFreesSlot(t *testing.T) {
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
+		if req[0] == signRequest {
+			<-hang // the departed clients' requests never answer
+			return false
+		}
+		return writeFrame(c, []byte{12, 1}) == nil
+	})
+	r := startRelay(t, agent.path, nil)
+	for i := 0; i < maxConns; i++ {
+		c, err := net.Dial("unix", r.path)
+		if err != nil {
+			t.Fatalf("client %d: %v", i, err)
+		}
+		if err := writeFrame(c, []byte{signRequest}); err != nil {
+			t.Fatalf("client %d send: %v", i, err)
+		}
+		_ = c.Close() // leaves with the request pending
+	}
+	// Give the relay a moment to notice each departure.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c, err := net.Dial("unix", r.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFrame(c, []byte{requestIdentities}); err != nil {
+			c.Close()
+			t.Fatal(err)
+		}
+		reply, err := readFrame(c)
+		c.Close()
+		if err == nil && len(reply) > 0 && reply[0] != agentFailure {
+			return // served: slots were freed
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("new client refused after %d departed clients (reply=%v)", maxConns, reply)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

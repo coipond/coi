@@ -43,16 +43,27 @@ var failureFrame = []byte{0x00, 0x00, 0x00, 0x01, agentFailure}
 // Serve accepts agent connections on ln and proxies each to the host agent
 // through dialAgent, forwarding only requestIdentities and signRequest and
 // answering every other request with a failure. It returns when ctx is
-// cancelled (which closes ln and every open connection) or ln is closed, after
-// its per-connection goroutines finish. dialAgent is called per connection on
-// its first forwarded request, so a host agent that appears later is picked
-// up without a restart.
+// cancelled (which closes ln, every open container connection and every
+// agent connection they hold) or ln is closed, after its per-connection
+// goroutines finish. dialAgent is called per connection on its first
+// forwarded request, so a host agent that appears later is picked up without
+// a restart.
 func Serve(ctx context.Context, ln net.Listener, dialAgent func() (net.Conn, error)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var mu sync.Mutex
-	conns := make(map[net.Conn]struct{})
+	live := make(map[net.Conn]struct{})
+	track := func(c net.Conn) {
+		mu.Lock()
+		live[c] = struct{}{}
+		mu.Unlock()
+	}
+	untrack := func(c net.Conn) {
+		mu.Lock()
+		delete(live, c)
+		mu.Unlock()
+	}
 	var nconns int
 	var wg sync.WaitGroup
 
@@ -70,14 +81,14 @@ func Serve(ctx context.Context, ln net.Listener, dialAgent func() (net.Conn, err
 				continue
 			}
 			nconns++
-			conns[conn] = struct{}{}
 			mu.Unlock()
+			track(conn)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				serveConn(ctx, conn, dialAgent)
+				serveConn(ctx, conn, dialAgent, track, untrack)
+				untrack(conn)
 				mu.Lock()
-				delete(conns, conn)
 				nconns--
 				mu.Unlock()
 			}()
@@ -87,7 +98,7 @@ func Serve(ctx context.Context, ln net.Listener, dialAgent func() (net.Conn, err
 	<-ctx.Done()
 	_ = ln.Close()
 	mu.Lock()
-	for c := range conns {
+	for c := range live {
 		_ = c.Close()
 	}
 	mu.Unlock()
@@ -95,53 +106,114 @@ func Serve(ctx context.Context, ln net.Listener, dialAgent func() (net.Conn, err
 	return ctx.Err()
 }
 
-// serveConn reads one request at a time from a container connection and either
-// forwards it to the host agent or answers it locally, until the connection
-// closes, ctx is cancelled, or a frame cannot be framed.
-func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, error)) {
+// serveConn reads requests from a container connection and either forwards
+// them to the host agent or answers them locally, until the connection
+// closes, ctx is cancelled, or a frame cannot be framed. A reader goroutine
+// owns the client side: when the client leaves while a request is still
+// waiting on the agent (a confirmation prompt, a hardware-key touch), the
+// agent connection is closed, so neither the connection slot nor the relay's
+// shutdown is held by a client that is gone. track/untrack register the agent
+// connection so ctx cancel can close it too.
+func serveConn(ctx context.Context, conn net.Conn, dialAgent func() (net.Conn, error), track, untrack func(net.Conn)) {
 	defer conn.Close()
+
+	var mu sync.Mutex
 	var agent net.Conn
-	defer func() {
+	readerDone := false
+	killAgent := func() {
+		mu.Lock()
+		defer mu.Unlock()
 		if agent != nil {
+			untrack(agent)
 			_ = agent.Close()
+			agent = nil
 		}
-	}()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		body, err := readFrame(conn)
-		if err != nil {
-			return
-		}
-		if len(body) == 0 || !allowed(body[0]) {
-			if _, err := conn.Write(failureFrame); err != nil {
+	}
+	defer killAgent()
+
+	type request struct {
+		body []byte
+	}
+	reqs := make(chan request)
+	go func() {
+		// When the client leaves (or ctx ends) while a request is still
+		// waiting on the agent, closing the agent connection here is what
+		// unblocks the exchange below and frees the slot. readerDone tells
+		// the loop below that the client is gone even when it leaves before
+		// an agent connection exists yet.
+		defer func() {
+			mu.Lock()
+			readerDone = true
+			mu.Unlock()
+			close(reqs)
+			killAgent()
+		}()
+		for {
+			body, err := readFrame(conn)
+			if err != nil {
 				return
 			}
-			continue
+			select {
+			case reqs <- request{body: body}:
+			case <-ctx.Done():
+				return
+			}
 		}
-		if agent == nil {
-			agent, err = dialAgent()
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case r, ok := <-reqs:
+			if !ok {
+				return // client left; the deferred killAgent drops a pending request
+			}
+			if len(r.body) == 0 || !allowed(r.body[0]) {
+				if _, err := conn.Write(failureFrame); err != nil {
+					return
+				}
+				continue
+			}
+			mu.Lock()
+			a := agent
+			mu.Unlock()
+			if a == nil {
+				var err error
+				a, err = dialAgent()
+				if err != nil {
+					if _, werr := conn.Write(failureFrame); werr != nil {
+						return
+					}
+					continue
+				}
+				track(a)
+				mu.Lock()
+				agent = a
+				gone := readerDone
+				mu.Unlock()
+				if gone {
+					// The client left while this request was being taken
+					// off the channel: drop the agent connection we just
+					// opened instead of exchanging with nobody listening.
+					killAgent()
+					return
+				}
+			}
+			reply, err := exchange(a, r.body)
 			if err != nil {
+				// A failed exchange leaves the agent stream at an unknown
+				// point, so drop it: answer a failure now and redial on the
+				// next request.
+				killAgent()
 				if _, werr := conn.Write(failureFrame); werr != nil {
 					return
 				}
 				continue
 			}
-		}
-		reply, err := exchange(agent, body)
-		if err != nil {
-			// A failed exchange leaves the agent stream at an unknown point,
-			// so drop it: answer a failure now and redial on the next request.
-			_ = agent.Close()
-			agent = nil
-			if _, werr := conn.Write(failureFrame); werr != nil {
+			if _, err := conn.Write(reply); err != nil {
 				return
 			}
-			continue
-		}
-		if _, err := conn.Write(reply); err != nil {
-			return
 		}
 	}
 }
