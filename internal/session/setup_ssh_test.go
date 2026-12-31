@@ -631,6 +631,22 @@ func TestForwardSocket_AddAndRemoveFailureWarnsWhenDeviceRemains(t *testing.T) {
 	}
 }
 
+// When the device list fails too, nothing proves the old device is gone, so
+// the user still hears that it may keep forwarding the old socket.
+func TestForwardSocket_AddRemoveAndListFailureWarns(t *testing.T) {
+	host := newTestSocket(t, "a.sock")
+	f := &fakeForwarder{listErr: fmt.Errorf("list failed"), addErr: fmt.Errorf("boom"), removeFailures: 99}
+	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
+	var logs []string
+	_, ok, err := forwardSocket(f, e, sessionReuseWait, func(s string) { logs = append(logs, s) })
+	if ok || err == nil {
+		t.Fatalf("ok=%v err=%v, want a failed forward", ok, err)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "could not be added or removed") {
+		t.Errorf("logs = %v, want the warning: the device may still be there", logs)
+	}
+}
+
 // On a new container the add can fail with no device ever created; Incus then
 // answers "Device doesn't exist" to the removes. Nothing is left behind, so
 // the "may still forward the old socket" warning would be a lie.

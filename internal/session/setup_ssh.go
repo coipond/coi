@@ -304,8 +304,8 @@ func forwardSocket(mgr socketForwarder, e SocketEntry, reuseWait time.Duration, 
 				// Incus answers "Device doesn't exist" when the device is
 				// not there (a new container whose add failed): only a
 				// device that still exists could keep forwarding the old
-				// socket, so warn only when one is left behind.
-				if names, lerr := mgr.ListDevices(); lerr == nil && slices.Contains(names, e.DeviceName) {
+				// socket, so stay quiet only when the list proves it gone.
+				if names, lerr := mgr.ListDevices(); lerr != nil || slices.Contains(names, e.DeviceName) {
 					logger(fmt.Sprintf("Warning: socket device %s could not be added or removed (add: %v; remove: %v); it may still forward the old socket", e.DeviceName, err2, rerr))
 				}
 			}
