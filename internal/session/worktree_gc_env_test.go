@@ -83,11 +83,11 @@ func TestSiblingAdminDirMounted(t *testing.T) {
 		}, false},
 		{"worktree named worktrees, per-file protected", map[string]container.DiskDevice{
 			commonName: common,
-			pinDeviceName(gcTestCommon + "/worktrees/worktrees"): {Source: gcTestCommon + "/worktrees/worktrees", Path: gcTestCommon + "/worktrees/worktrees"},
+			pinDeviceName(gcTestCommon + "/worktrees/worktrees"):       {Source: gcTestCommon + "/worktrees/worktrees", Path: gcTestCommon + "/worktrees/worktrees"},
 			commonDirDeviceName("worktrees/worktrees/config.worktree"): {Source: gcTestCommon + "/worktrees/worktrees/config.worktree", Path: gcTestCommon + "/worktrees/worktrees/config.worktree", Readonly: true},
 		}, false},
 		{"rw device carrying a sink name", map[string]container.DiskDevice{
-			commonName: common,
+			commonName:                        common,
 			commonDirDeviceName(gcTestSibRel): {Source: sib.Source, Path: sib.Path},
 		}, false},
 		{"foreign device name at a sibling path", map[string]container.DiskDevice{
@@ -95,7 +95,7 @@ func TestSiblingAdminDirMounted(t *testing.T) {
 			"foreign":  sib,
 		}, false},
 		{"read-only device at worktrees itself", map[string]container.DiskDevice{
-			commonName: common,
+			commonName:                       common,
 			commonDirDeviceName("worktrees"): {Source: gcTestCommon + "/worktrees", Path: gcTestCommon + "/worktrees", Readonly: true},
 		}, false},
 		{"deeper read-only device", map[string]container.DiskDevice{

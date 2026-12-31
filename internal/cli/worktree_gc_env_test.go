@@ -95,8 +95,10 @@ func TestRunCommandPhase_MergesForwardedGitConfig(t *testing.T) {
 
 	var err error
 	captureOutput(t, &os.Stderr, func() {
-		_, err = a.runCommandPhase([]string{"sh", "-c",
-			`printf '%s|%s|%s|%s|%s' "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0" "$GIT_CONFIG_KEY_1" "$GIT_CONFIG_KEY_2" "$GIT_CONFIG_VALUE_2" > ` + container.ShellQuote(out)}, s).Run(t.Context())
+		_, err = a.runCommandPhase([]string{
+			"sh", "-c",
+			`printf '%s|%s|%s|%s|%s' "$GIT_CONFIG_COUNT" "$GIT_CONFIG_KEY_0" "$GIT_CONFIG_KEY_1" "$GIT_CONFIG_KEY_2" "$GIT_CONFIG_VALUE_2" > ` + container.ShellQuote(out),
+		}, s).Run(t.Context())
 	})
 	if err != nil {
 		t.Fatalf("run-command: %v", err)
