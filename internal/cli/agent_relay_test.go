@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"encoding/binary"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -226,5 +229,175 @@ func TestWriteAgentRelayStateConcurrent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent state write: %v", err)
 		}
+	}
+}
+
+// taggedAgent is a one-request-one-reply stand-in for an ssh agent: every
+// request is answered with a body naming the agent, so a test can tell which
+// agent a relay connection reached.
+func taggedAgent(t *testing.T, tag byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "agent.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				for {
+					var hdr [4]byte
+					if _, err := io.ReadFull(c, hdr[:]); err != nil {
+						return
+					}
+					body := make([]byte, binary.BigEndian.Uint32(hdr[:]))
+					if _, err := io.ReadFull(c, body); err != nil {
+						return
+					}
+					reply := []byte{12, tag}
+					framed := append([]byte{0, 0, 0, 2}, reply...)
+					if _, err := c.Write(framed); err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+	return path
+}
+
+// relayProbe dials the relay socket and returns the tag of the agent that
+// answered, or "" when nothing served within the deadline.
+func relayProbe(t *testing.T, relaySock string, deadline time.Duration) byte {
+	t.Helper()
+	end := time.Now().Add(deadline)
+	for {
+		c, err := net.Dial("unix", relaySock)
+		if err == nil {
+			if _, err := c.Write([]byte{0, 0, 0, 1, 11}); err == nil {
+				var hdr [4]byte
+				if _, err := io.ReadFull(c, hdr[:]); err == nil {
+					body := make([]byte, binary.BigEndian.Uint32(hdr[:]))
+					if _, err := io.ReadFull(c, body); err == nil && len(body) == 2 {
+						_ = c.Close()
+						return body[1]
+					}
+				}
+				_ = c.Close()
+			} else {
+				_ = c.Close()
+			}
+		}
+		if time.Now().After(end) {
+			return 0
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The relay re-reads its state per connection and confirms the container is
+// gone after it stopped accepting: here the container stops (the relay closes
+// its listener), comes back while the verdict is in (the relay must re-listen
+// and keep serving, now through the rewritten state), and stops again (the
+// relay cleans up and exits).
+func TestRunAgentRelay_ConfirmsGoneAndRereadsState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prevPoll := agentRelayPollInterval
+	t.Cleanup(func() { agentRelayPollInterval = prevPoll })
+	agentRelayPollInterval = 20 * time.Millisecond
+
+	agentA := taggedAgent(t, 'A')
+	agentB := taggedAgent(t, 'B')
+
+	// Scripted incus: poll 1 Running, poll 2 Stopped (supervisor returns),
+	// poll 3 Stopped again is the confirm — but the container is back, so it
+	// answers Running; the relay re-listens. Poll 4 stalls a moment (the
+	// serving window the test probes) and answers Stopped; the confirm after
+	// it agrees and the relay exits.
+	cnt := filepath.Join(t.TempDir(), "n")
+	if err := os.WriteFile(cnt, []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := "  *\"list \"*\"--columns=ns\"*) n=$(cat " + cnt + "); n=$((n+1)); echo $n > " + cnt +
+		"; if [ $n -eq 1 ] || [ $n -eq 3 ]; then echo \"c,Running\"; elif [ $n -eq 4 ]; then sleep 2; echo \"c,Stopped\"; else echo \"c,Stopped\"; fi ;;\n"
+	fakeIncusCases(t, "c", "", "", cases)
+
+	statePath, sockPath, _, _, err := agentRelayPaths("c", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st := agentRelayState{ContainerName: "c", AgentSocket: agentA}
+	if err := writeAgentRelayState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- runAgentRelay(statePath) }()
+
+	if tag := relayProbe(t, sockPath, 2*time.Second); tag != 'A' {
+		t.Fatalf("first serve: agent %q, want A", tag)
+	}
+	// Wait until the confirm query (poll 3) has happened: only after it can
+	// a relay that failed to re-listen be told from one that is still on its
+	// first serve.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		n := 0
+		if b, err := os.ReadFile(cnt); err == nil {
+			n, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the relay never reached the confirm query (counter at %d)", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	st.AgentSocket = agentB
+	if err := writeAgentRelayState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	// The confirm (poll 3) found the container back and the relay re-listened;
+	// the connection after it must reach the agent the state names now, not
+	// the one from start-up.
+	if tag := relayProbe(t, sockPath, 1500*time.Millisecond); tag != 'B' {
+		t.Fatalf("serve after the container came back: agent %q, want B", tag)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runAgentRelay: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not exit after the container stayed gone")
+	}
+	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+		t.Error("the relay socket survived")
+	}
+}
+
+// The same container name in two Incus projects gets two relays: the paths
+// must not collide, or one relay supervises the wrong container.
+func TestAgentRelayPaths_ProjectInKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s1, k1, l1, g1, err := agentRelayPaths("c", "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, k2, l2, g2, err := agentRelayPaths("c", "p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1 == s2 || k1 == k2 || l1 == l2 || g1 == g2 {
+		t.Errorf("paths for the same name in two projects collide: %q vs %q", s1, s2)
 	}
 }
