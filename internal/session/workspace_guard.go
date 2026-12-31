@@ -47,7 +47,8 @@ const mountCoiDirRemedy = "Mount a narrower directory, or set " +
 // that the next session applies. Read-only sources are refused too — they
 // expose the contents either way. The caller skips the check when
 // [security] allow_coi_dir_mounts is on. The source is checked as the mount
-// will use it, which for this command is the string handed to Incus.
+// will use it, the string handed to Incus: where the kernel's resolution ends
+// and every position it passes through.
 func CheckMountSource(source string) error {
 	coiDir, err := config.UserDir()
 	if err != nil {
@@ -57,12 +58,12 @@ func CheckMountSource(source string) error {
 	if err != nil {
 		return nil // the mount itself fails on the unresolvable path
 	}
-	reason, via := coiDirOverlap(coiDir, source, abs)
+	reason, via := coiDirOverlap(coiDir, source)
 	if reason != "" {
 		shown := abs
 		if via != abs {
-			// The text of the source says nothing about where the mount lands.
-			shown = fmt.Sprintf("%s (resolves to %s)", abs, via)
+			// The text of the source says nothing about where the mount reaches.
+			shown = fmt.Sprintf("%s (reaches %s)", abs, via)
 		}
 		return &config.ConfigError{Err: fmt.Errorf(
 			"refusing to mount %s: it %s coi's own directory %s. %s",
@@ -101,9 +102,9 @@ func CheckKeptMountSources(kept *MountConfig) error {
 		if strings.HasPrefix(m.DeviceName, toolDataDevicePrefix) {
 			continue
 		}
-		// The parser already made HostPath absolute and clean, so the raw and
-		// the lexical spellings of a config mount are one and the same.
-		reason, _ := coiDirOverlap(coiDir, m.HostPath, m.HostPath)
+		// The parser already made HostPath absolute and clean, so the mount
+		// uses exactly this path.
+		reason, _ := coiDirOverlap(coiDir, m.HostPath)
 		if reason == "" {
 			continue
 		}
@@ -123,34 +124,27 @@ func CheckKeptMountSources(kept *MountConfig) error {
 // "contains" when the source is or holds it, "lies in" when it sits inside it,
 // and "" when the two are unrelated (a sibling such as ~/.coi-x). It also
 // returns the spelling that overlapped, so a caller can name where the mount
-// lands when that is not the path it was given.
+// reaches when that is not the path it was given.
 //
-// Every spelling a mount can land on is compared against the two spellings of
-// the protected directory (its parent resolved, so a symlinked home does not
-// hide it, and fully resolved, so a ~/.coi that is itself a symlink is caught
-// at both ends):
-//   - the source as written, and as the walk ends it: an entry inside ~/.coi
-//     that is itself a symlink — the usual dotfiles ~/.coi/profiles — still
-//     lies in it, wherever it points, and a source that reaches ~/.coi through
-//     a link or a ".." is caught here (proj/link/.. with
-//     link -> ~/.coi/sessions lands on ~/.coi);
-//   - every step taken through a link: a source that enters ~/.coi on its way
-//     out (proj/prof -> ~/.coi/profiles -> ~/dot/profiles) is refused even
-//     though it ends outside it.
-func coiDirOverlap(coiDir, rawSource, absSource string) (string, string) {
-	steps, resolved := mountPathSteps(absRaw(rawSource))
+// The end point of the walk and every position it passes through are compared
+// against the two spellings of the protected directory (its parent resolved,
+// so a symlinked home does not hide it, and fully resolved, so a ~/.coi that
+// is itself a symlink is caught at both ends). The end point can contain or
+// lie in the protected directory; a position on the way can only lie in it: a
+// step that holds ~/.coi, such as /home, is a normal place to pass through —
+// what gets mounted is where the walk ends, not what it passed.
+func coiDirOverlap(coiDir, rawSource string) (string, string) {
+	steps, end := mountPathSteps(absRaw(rawSource))
 	dirs := []string{
 		filepath.Join(resolvePath(filepath.Dir(coiDir)), filepath.Base(coiDir)),
 		realPath(coiDir),
 	}
-	for _, src := range []string{absSource, resolved} {
-		for _, dir := range dirs {
-			if isWithinWorkspace(src, dir) {
-				return "contains", src
-			}
-			if isWithinWorkspace(dir, src) {
-				return "lies in", src
-			}
+	for _, dir := range dirs {
+		if isWithinWorkspace(end, dir) {
+			return "contains", end
+		}
+		if isWithinWorkspace(dir, end) {
+			return "lies in", end
 		}
 	}
 	for _, step := range steps {
@@ -166,39 +160,32 @@ func coiDirOverlap(coiDir, rawSource, absSource string) (string, string) {
 // mountPathSteps walks p the way the kernel resolves a mount path: components
 // one at a time, a symlink replaced by its target and walked in turn, and ".."
 // applied after the links in front of it — which is what filepath.Clean gets
-// wrong. It returns the end point and every position the walk reached through
-// a link: those are the steps a mount passes through on its way, while the
-// plain components of the path the caller wrote are already covered by that
-// path itself. p is absolute; bounded against symlink cycles.
+// wrong. It returns the end point and every position the walk reached: those
+// are the places a mount passes through on its way. p is absolute. The bound
+// counts links followed, not components (255, the limit
+// filepath.EvalSymlinks uses): past it the walk stops, as the kernel would
+// refuse such a path with ELOOP anyway.
 func mountPathSteps(p string) (steps []string, end string) {
 	sep := string(filepath.Separator)
 	if p == "" || !strings.HasPrefix(p, sep) {
 		return nil, ""
 	}
-	type component struct {
-		name     string
-		fromLink bool
-	}
-	var comps []component
-	for _, c := range strings.Split(strings.TrimPrefix(p, sep), sep) {
-		comps = append(comps, component{name: c})
-	}
+	comps := strings.Split(strings.TrimPrefix(p, sep), sep)
 	var resolved []string
 	here := func() string { return sep + strings.Join(resolved, sep) }
-	for guard := 0; len(comps) > 0 && guard < 256; guard++ {
+	links := 0
+	for len(comps) > 0 {
 		c := comps[0]
 		comps = comps[1:]
-		switch c.name {
+		switch c {
 		case "", ".":
 		case "..":
 			if len(resolved) > 0 {
 				resolved = resolved[:len(resolved)-1]
 			}
 		default:
-			resolved = append(resolved, c.name)
-			if c.fromLink {
-				steps = append(steps, here())
-			}
+			resolved = append(resolved, c)
+			steps = append(steps, here())
 			fi, err := os.Lstat(here())
 			if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 				continue // not a link: the next component is a child of it
@@ -206,6 +193,10 @@ func mountPathSteps(p string) (steps []string, end string) {
 			target, err := os.Readlink(here())
 			if err != nil {
 				continue
+			}
+			links++
+			if links > 255 {
+				return steps, here()
 			}
 			// The target is walked in place of the link: an absolute one starts
 			// again from the root, a relative one from the link's directory.
@@ -215,13 +206,9 @@ func mountPathSteps(p string) (steps []string, end string) {
 				names = strings.Split(strings.TrimPrefix(target, sep), sep)
 			} else {
 				resolved = resolved[:len(resolved)-1]
-				names = append(append([]string{}, resolved...), strings.Split(target, sep)...)
+				names = strings.Split(target, sep)
 			}
-			tail := make([]component, 0, len(names)+len(comps))
-			for _, n := range names {
-				tail = append(tail, component{name: n, fromLink: true})
-			}
-			comps = append(tail, comps...)
+			comps = append(names, comps...)
 		}
 	}
 	return steps, here()

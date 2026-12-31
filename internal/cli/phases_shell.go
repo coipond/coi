@@ -244,11 +244,6 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				s.sessionID = id
 			}
 
-			// Serialise slot selection with concurrent launches of the same
-			// workspace/session_name until our container is up (see
-			// session.AcquireLaunchLock); released via SetupOptions.OnContainerUp,
-			// or below / at teardown if anything fails first.
-			//
 			// The mount, socket, credential and port config is parsed and checked
 			// before the launch lock, the slot choice and the image build below:
 			// a build can take minutes and would only end in a refusal.
@@ -287,6 +282,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				}
 			}
 
+			// Serialise slot selection with concurrent launches of the same
+			// workspace/session_name until our container is up (see
+			// session.AcquireLaunchLock); released via SetupOptions.OnContainerUp,
+			// or below / at teardown if anything fails first.
 			releaseLaunchLock, err := session.AcquireLaunchLock(ctx, s.absWorkspace, a.sessionName(), func(m string) { fmt.Fprintln(os.Stderr, m) })
 			if err != nil {
 				return nil, err

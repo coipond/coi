@@ -160,10 +160,10 @@ func TestCheckMountSource(t *testing.T) {
 			}
 		}
 	}
-	// The refusal names where the mount lands when that is not the path the
+	// The refusal names where the mount reaches when that is not the path the
 	// caller wrote: the text of proj/link/.. says only proj.
 	if err := CheckMountSource(intoSessions + "/.."); err == nil ||
-		!strings.Contains(err.Error(), "resolves to "+coi) {
+		!strings.Contains(err.Error(), "reaches "+coi) {
 		t.Errorf("CheckMountSource(proj/link/..) = %v, want the error to name %s", err, coi)
 	}
 	// The same source given relative to the current directory keeps its ".."
@@ -220,7 +220,9 @@ func TestCheckMountSource_SymlinkedHomeAndCoiDir(t *testing.T) {
 }
 
 // A link in a project that points at ~/.coi, or at a symlinked entry of it, is
-// refused: the mount enters ~/.coi on its way even when it ends outside it.
+// refused: the mount enters ~/.coi on its way even when it ends outside it. A
+// link target may be written relative to its link. The bound counts links, not
+// components: a cycle returns, and a long path still reaches its end.
 func TestCheckMountSource_LinkIntoCoiDir(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home", "u")
@@ -241,18 +243,90 @@ func TestCheckMountSource_LinkIntoCoiDir(t *testing.T) {
 	if err := os.Symlink(filepath.Join(coi, "profiles"), filepath.Join(proj, "prof")); err != nil {
 		t.Fatal(err)
 	}
+	relToCoi, err := filepath.Rel(proj, coi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relToCoi, filepath.Join(proj, "rel")); err != nil {
+		t.Fatal(err)
+	}
+	relToDot, err := filepath.Rel(coi, dot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relToDot, filepath.Join(coi, "relout")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(proj, "h")); err != nil {
+		t.Fatal(err)
+	}
+	relDotFromProj, err := filepath.Rel(proj, dot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relDotFromProj, filepath.Join(proj, "reldot")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b", filepath.Join(proj, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a", filepath.Join(proj, "b")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 
 	for _, src := range []string{
 		filepath.Join(proj, "coi", "profiles"),
 		filepath.Join(proj, "prof"),
 		filepath.Join(proj, "prof", "p"),
+		filepath.Join(proj, "rel"),
+		filepath.Join(proj, "rel", "new"),
+		filepath.Join(proj, "coi", "relout"),
+		filepath.Join(proj, "h", ".coi", "profiles"),
+		proj + strings.Repeat("/.", 300) + "/coi",
 	} {
 		if err := CheckMountSource(src); err == nil {
 			t.Errorf("CheckMountSource(%q) was allowed, want refusal", src)
 		}
 	}
-	for _, src := range []string{dot, proj} {
+	for _, src := range []string{dot, proj, filepath.Join(proj, "reldot"), filepath.Join(proj, "a")} {
+		if err := CheckMountSource(src); err != nil {
+			t.Errorf("CheckMountSource(%q) = %v, want allowed", src, err)
+		}
+	}
+}
+
+// A home reached through a symlink does not hide ~/.coi: an entry of the real
+// ~/.coi is refused through the symlinked spelling of the home, also when that
+// entry is itself a symlink pointing outside. The dotfiles directory by its
+// real path stays allowed.
+func TestCheckMountSource_SymlinkedHome(t *testing.T) {
+	root := t.TempDir()
+	realHome := filepath.Join(root, "real", "u")
+	homes := filepath.Join(root, "homes")
+	dot := filepath.Join(root, "dot")
+	for _, d := range []string{filepath.Join(realHome, ".coi"), dot, filepath.Join(realHome, "proj")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "real"), homes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dot, filepath.Join(realHome, ".coi", "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(homes, "u"))
+
+	for _, src := range []string{
+		filepath.Join(homes, "u", ".coi", "profiles"),
+		filepath.Join(homes, "u", ".coi", "profiles", "p"),
+	} {
+		if err := CheckMountSource(src); err == nil {
+			t.Errorf("CheckMountSource(%q) was allowed, want refusal", src)
+		}
+	}
+	for _, src := range []string{dot, filepath.Join(homes, "u", "proj")} {
 		if err := CheckMountSource(src); err != nil {
 			t.Errorf("CheckMountSource(%q) = %v, want allowed", src, err)
 		}

@@ -46,8 +46,9 @@ func TestContainerMount_RefusesCoiDirSource(t *testing.T) {
 }
 
 // The check reads the source the mount will use: --readonly does not skip it,
-// and a source whose ".." the kernel resolves into ~/.coi is refused even
-// though its text names only the project.
+// a source whose ".." the kernel resolves into ~/.coi is refused even though
+// its text names only the project, and so is a link into ~/.coi written with a
+// relative target.
 func TestContainerMount_RefusesReadonlyAndDotDotSource(t *testing.T) {
 	setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
 	home := os.Getenv("HOME")
@@ -60,11 +61,20 @@ func TestContainerMount_RefusesReadonlyAndDotDotSource(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, ".coi", "sessions"), link); err != nil {
 		t.Fatal(err)
 	}
+	relTarget, err := filepath.Rel(proj, filepath.Join(home, ".coi", "sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relLink := filepath.Join(proj, "rellink")
+	if err := os.Symlink(relTarget, relLink); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, args := range [][]string{
 		{"--readonly", "coi-abc12345-7", "data", filepath.Join(home, ".coi"), "/mnt/x"},
 		{"coi-abc12345-7", "data", link + "/..", "/mnt/x"},
 		{"coi-abc12345-7", "data", link + "/../sessions", "/mnt/x"},
+		{"coi-abc12345-7", "data", relLink, "/mnt/x"},
 	} {
 		err := executeArgs(t, append([]string{"container", "mount"}, args...)...)
 		if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
