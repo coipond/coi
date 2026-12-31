@@ -24,6 +24,7 @@ type fakeForwarder struct {
 	listCalls    int
 	addsAtList   int // AddProxyDevice calls made before the last ListDevices
 	addErr       error
+	execCalls    int // number of "test -S" probes
 }
 
 type addedDevice struct {
@@ -70,6 +71,7 @@ func (f *fakeForwarder) ExecArgsCapture(_ []string, _ container.ExecCommandOptio
 // AddProxyDevice calls have happened.
 func (f *fakeForwarder) ExecCommand(command string, _ container.ExecCommandOptions) (string, error) {
 	if strings.HasPrefix(command, "test -S ") {
+		f.execCalls++
 		if f.addCalls >= f.presentAfter {
 			return "", nil
 		}
@@ -134,7 +136,7 @@ func TestForwardSocket_RetriesWhenSocketLate(t *testing.T) {
 	f := &fakeForwarder{presentAfter: 2}
 	e := SocketEntry{HostPath: host, ContainerPath: "/run/late.sock", DeviceName: "socket-0"}
 
-	path, ok, err := forwardSocket(f, e, func(string) {})
+	path, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {})
 	if err != nil || !ok || path != "/run/late.sock" {
 		t.Fatalf("forwardSocket retry: path=%q ok=%v err=%v", path, ok, err)
 	}
@@ -147,7 +149,7 @@ func TestForwardSocket_SkipsMissingHostSocket(t *testing.T) {
 	f := &fakeForwarder{presentAfter: 0}
 	e := SocketEntry{HostPath: "/nonexistent/missing.sock", ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
 
-	path, ok, err := forwardSocket(f, e, func(string) {})
+	path, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {})
 	if err != nil || ok || path != "" {
 		t.Fatalf("missing host socket should be skipped (ok=false, no error): path=%q ok=%v err=%v", path, ok, err)
 	}
@@ -165,7 +167,7 @@ func TestForwardSocket_SkipsNonSocketHostPath(t *testing.T) {
 	f := &fakeForwarder{presentAfter: 0}
 	e := SocketEntry{HostPath: regular, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
 
-	if _, ok, _ := forwardSocket(f, e, func(string) {}); ok {
+	if _, ok, _ := forwardSocket(f, e, sessionReuseWait, func(string) {}); ok {
 		t.Fatal("a regular file (not a socket) must not be forwarded")
 	}
 }
@@ -226,7 +228,7 @@ func TestForwardSocket_ConnectsToRelayNotAgent(t *testing.T) {
 	relay := newTestSocket(t, "relay.sock")
 	f := &fakeForwarder{presentAfter: 1}
 	e := SocketEntry{HostPath: agent, RelayPath: relay, ContainerPath: sshAgentContainerPath, DeviceName: sshAgentDevice}
-	if _, ok, err := forwardSocket(f, e, func(string) {}); err != nil || !ok {
+	if _, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {}); err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 	if len(f.added) != 1 {
@@ -269,12 +271,36 @@ func TestForwardSocket_KeepsIdenticalDevice(t *testing.T) {
 		devices:       map[string]map[string]string{"socket-0": existingSocketDevice(host, "/run/same.sock")},
 	}
 	e := SocketEntry{HostPath: host, ContainerPath: "/run/same.sock", DeviceName: "socket-0"}
-	path, ok, err := forwardSocket(f, e, func(string) {})
+	path, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {})
 	if err != nil || !ok || path != "/run/same.sock" {
 		t.Fatalf("path=%q ok=%v err=%v", path, ok, err)
 	}
 	if len(f.removed) != 0 || f.addCalls != 0 {
 		t.Errorf("identical device must be kept: removed=%v adds=%d", f.removed, f.addCalls)
+	}
+}
+
+// A container that just started has an empty /tmp: with a zero reuseWait the
+// matching device is probed once (no second of polling for a socket that
+// cannot be there) and then rebuilt.
+func TestForwardSocket_ZeroWaitProbesOnceThenRebuilds(t *testing.T) {
+	host := newTestSocket(t, "start.sock")
+	f := &fakeForwarderWithDevices{
+		fakeForwarder: &fakeForwarder{presentAfter: 1},
+		devices:       map[string]map[string]string{"socket-0": existingSocketDevice(host, "/run/start.sock")},
+	}
+	e := SocketEntry{HostPath: host, ContainerPath: "/run/start.sock", DeviceName: "socket-0"}
+	path, ok, err := forwardSocket(f, e, 0, func(string) {})
+	if err != nil || !ok || path != "/run/start.sock" {
+		t.Fatalf("path=%q ok=%v err=%v", path, ok, err)
+	}
+	if f.addCalls != 1 {
+		t.Errorf("adds=%d, want the device rebuilt once", f.addCalls)
+	}
+	// One probe of the stale device, one check after the rebuild: a waiting
+	// probe would add ~10 more.
+	if f.execCalls != 2 {
+		t.Errorf("socket probes=%d, want 2 (one probe + one post-add check)", f.execCalls)
 	}
 }
 
@@ -286,7 +312,7 @@ func TestForwardSocket_ReplacesChangedDevice(t *testing.T) {
 		devices:       map[string]map[string]string{"socket-0": existingSocketDevice("/tmp/old-agent.sock", "/run/x.sock")},
 	}
 	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
-	if _, ok, err := forwardSocket(f, e, func(string) {}); err != nil || !ok {
+	if _, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {}); err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 	if len(f.removed) != 1 || f.addCalls != 1 || f.added[0].connect != "unix:"+host {

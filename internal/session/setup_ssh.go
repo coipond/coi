@@ -19,6 +19,12 @@ const (
 	sshAgentContainerPath = "/tmp/ssh-agent.sock"
 )
 
+// sessionReuseWait is how long forwardSocket gives an already-matching device
+// to show the container socket during a session launch: the device came up
+// with the container, so a short wait covers an appearing socket. A container
+// that just started has an empty /tmp and probes once instead (0).
+const sessionReuseWait = time.Second
+
 // AgentRelayStarter brings up the host relay that filters the SSH agent
 // protocol for a container and returns the socket the proxy device connects
 // to. It passes only identity listing and signing to the real agent socket, so
@@ -37,7 +43,7 @@ func SetupSSHAgentForwarding(mgr container.ContainerManager, containerName strin
 	if !ok {
 		return "", nil
 	}
-	path, forwarded, err := forwardSocket(mgr, entry, logger)
+	path, forwarded, err := forwardSocket(mgr, entry, sessionReuseWait, logger)
 	if err != nil {
 		return "", err
 	}
@@ -129,7 +135,9 @@ func ReconcileSSHAgentForward(mgr socketForwarder, containerName string, forward
 	}
 	if forward {
 		if e, ok := sshAgentSocketEntry(containerName, startRelay, logger); ok {
-			if _, ok, err := forwardSocket(mgr, e, logger); err == nil && ok {
+			// The container just started: its /tmp is empty, so a matching
+			// device cannot be serving yet. Probe once, then rebuild it.
+			if _, ok, err := forwardSocket(mgr, e, 0, logger); err == nil && ok {
 				return
 			}
 		}
@@ -229,7 +237,7 @@ func forwardSockets(mgr socketForwarder, entries []SocketEntry, logger func(stri
 	env := map[string]string{}
 	var forwarded []SocketEntry
 	for _, e := range entries {
-		path, ok, err := forwardSocket(mgr, e, logger)
+		path, ok, err := forwardSocket(mgr, e, sessionReuseWait, logger)
 		if err != nil {
 			logger(fmt.Sprintf("Warning: socket forwarding failed for %s: %v", e.HostPath, err))
 			continue
@@ -249,10 +257,14 @@ func forwardSockets(mgr socketForwarder, entries []SocketEntry, logger func(stri
 // forwardSocket forwards a single host unix socket into the container via an
 // Incus proxy device, verifying it appears (with one retry to work around an
 // Incus race). The device connects to RelayPath when set (the filtered SSH
-// agent), otherwise to HostPath. Returns the container path and whether it was
-// forwarded. A missing/invalid host socket is skipped (ok=false, nil error),
-// matching the original SSH-agent behavior.
-func forwardSocket(mgr socketForwarder, e SocketEntry, logger func(string)) (string, bool, error) {
+// agent), otherwise to HostPath. reuseWait is how long an already-matching
+// device is given for the container socket to be there before the device is
+// rebuilt: a session waits a second (the socket may still be appearing), while
+// a container that just started has an empty /tmp and passes 0 to probe once.
+// Returns the container path and whether it was forwarded. A missing/invalid
+// host socket is skipped (ok=false, nil error), matching the original
+// SSH-agent behavior.
+func forwardSocket(mgr socketForwarder, e SocketEntry, reuseWait time.Duration, logger func(string)) (string, bool, error) {
 	hostSocket := filepath.Clean(e.HostPath)
 	if reason := hostSocketSkipReason(hostSocket); reason != "" {
 		logger("Socket forwarding skipped: " + reason)
@@ -265,7 +277,7 @@ func forwardSocket(mgr socketForwarder, e SocketEntry, logger func(string)) (str
 	// there, instead of remove + re-add + poll on every launch.
 	if r, ok := mgr.(deviceConfigReader); ok {
 		if cfg, found := r.DeviceConfig(e.DeviceName); found && socketDeviceMatches(cfg, connectPath, e.ContainerPath) {
-			if waitForContainerSocket(mgr, e.ContainerPath, time.Second) {
+			if waitForContainerSocket(mgr, e.ContainerPath, reuseWait) {
 				logger(fmt.Sprintf("Forwarding socket: %s -> %s (device unchanged)", connectPath, e.ContainerPath))
 				return e.ContainerPath, true, nil
 			}
@@ -355,15 +367,18 @@ func addSocketProxyDevice(mgr container.ContainerDevices, deviceName, connectSoc
 }
 
 // waitForContainerSocket polls for a Unix socket to appear inside
-// the container.
+// the container. It always runs at least one check, so a zero timeout means
+// "probe once, do not wait".
 func waitForContainerSocket(mgr container.ContainerExecution, socketPath string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	checkCmd := fmt.Sprintf("test -S %s", socketPath)
-	for time.Now().Before(deadline) {
+	for {
 		if _, err := mgr.ExecCommand(checkCmd, container.ExecCommandOptions{Capture: true}); err == nil {
 			return true
 		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return false
 }
