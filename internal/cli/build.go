@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -36,6 +37,11 @@ compression and cloud_init. Use --profile to select a profile; with none, the
 
 Use --all to build coi-default once plus every profile that has its own image
 and [container.build]. Profiles that share the coi-default alias are skipped.
+
+The build container runs under your [network] policy: restricted, open and
+learn build under their own settings; allowlist and none build in restricted
+mode with the private-network and metadata blocks on, so package downloads
+still work.
 
 Profile discovery for --all: global profiles (~/.coi/profiles/) are always
 included. Project-local profiles (.coi/profiles/ in the current directory) are
@@ -129,7 +135,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
-		opts := coiImageBuildOptions(&ctr.Build, buildForce, ctr.StoragePool, func(msg string) {
+		opts := coiImageBuildOptions(&ctr.Build, &a.cfg.Network, buildForce, ctr.StoragePool, func(msg string) {
 			fmt.Fprintf(os.Stderr, "%s\n", msg)
 		})
 		coiBaseImage := opts.BaseImage
@@ -168,7 +174,7 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("profile '%s' has no [container.build] section — add a build script or commands to the profile", profileName)
 	}
 
-	opts, cleanup, err := customImageBuildOptions(src, imageName, buildForce, ctr.StoragePool, stderrLogFn)
+	opts, cleanup, err := customImageBuildOptions(src, &a.cfg.Network, imageName, buildForce, ctr.StoragePool, stderrLogFn)
 	if err != nil {
 		return err
 	}
@@ -197,13 +203,15 @@ func (a *App) buildCommand(cmd *cobra.Command, args []string) error {
 }
 
 // buildTarget is one image `coi build --all` builds: the source profile, the
-// image alias, the [container.build] to build it with, the storage pool, and
-// whether it is a custom image (from the profile's own build config) or the
-// shared coi-default.
+// image alias, the [container.build] to build it with, the [network] policy
+// the build container runs under, the storage pool, and whether it is a
+// custom image (from the profile's own build config) or the shared
+// coi-default.
 type buildTarget struct {
 	profile string
 	image   string
 	build   config.BuildConfig
+	network config.NetworkConfig
 	pool    string
 	custom  bool
 }
@@ -243,6 +251,10 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 		if err != nil {
 			continue
 		}
+		net, err := cfg.ResolvedNetwork(name)
+		if err != nil {
+			continue
+		}
 		img := ctr.Image
 		if img == "" {
 			img = image.CoiAlias
@@ -264,6 +276,7 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 				continue
 			}
 			build = *src
+			net = cfg.Network
 		}
 		if !isDefault && !build.HasBuildConfig() {
 			continue
@@ -286,6 +299,7 @@ func planBuildAll(cfg *config.Config, sourceProfile string) (targets []buildTarg
 			profile: name,
 			image:   img,
 			build:   build,
+			network: net,
 			pool:    ctr.StoragePool,
 			custom:  !isDefault,
 		})
@@ -391,12 +405,15 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 				errored++
 				continue
 			}
-			opts := coiImageBuildOptions(&t.build, buildForce, t.pool, stderrLogFn)
+			opts := coiImageBuildOptions(&t.build, &t.network, buildForce, t.pool, stderrLogFn)
 			coiBaseImage := opts.BaseImage
 			result := buildImage(opts)
 			if result.Error != nil {
 				buildErrors = append(buildErrors, fmt.Sprintf("  profile '%s': %v", t.profile, result.Error))
 				errored++
+				if errors.Is(result.Error, image.ErrInterrupted) {
+					break // Ctrl-C ends the whole run, not just this image
+				}
 				continue
 			}
 			if result.Skipped {
@@ -413,7 +430,7 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 		}
 
 		// Custom image: built from the profile's own [container.build].
-		opts, cleanup, err := customImageBuildOptions(&t.build, t.image, buildForce, t.pool, stderrLogFn)
+		opts, cleanup, err := customImageBuildOptions(&t.build, &t.network, t.image, buildForce, t.pool, stderrLogFn)
 		if err != nil {
 			buildErrors = append(buildErrors, fmt.Sprintf("  profile '%s': %v", t.profile, err))
 			errored++
@@ -425,6 +442,9 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 		if result.Error != nil {
 			buildErrors = append(buildErrors, fmt.Sprintf("  profile '%s': %v", t.profile, result.Error))
 			errored++
+			if errors.Is(result.Error, image.ErrInterrupted) {
+				break // Ctrl-C ends the whole run, not just this image
+			}
 			continue
 		}
 		if result.Skipped {
@@ -455,8 +475,9 @@ func (a *App) buildAllProfiles(cmd *cobra.Command) error {
 // coiImageBuildOptions returns the options for building the coi default image
 // from a resolved [container.build]: the base image (base, else the stock
 // base), compression, agent selection and cloud-init, plus the target storage
-// pool. Shared by `coi build`, `coi build --all` and the launch auto-build.
-func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, logger func(string)) image.BuildOptions {
+// pool and the [network] policy the build container runs under. Shared by
+// `coi build`, `coi build --all` and the launch auto-build.
+func coiImageBuildOptions(b *config.BuildConfig, network *config.NetworkConfig, force bool, pool string, logger func(string)) image.BuildOptions {
 	base := image.BaseImage
 	if b.Base != "" {
 		base = b.Base
@@ -471,18 +492,20 @@ func coiImageBuildOptions(b *config.BuildConfig, force bool, pool string, logger
 		StoragePool: pool,
 		Agents:      b.Agents,
 		CloudInit:   b.IsCloudInitEnabled(),
+		Network:     network,
 		Logger:      logger,
 	}
 }
 
 // customImageBuildOptions returns the options for building a custom image
 // from a raw [container.build]: its script or commands, base (else
-// coi-default), compression and the target storage pool. Shared by `coi
-// build`, `coi build --all` and the launch auto-build, so a custom image is
-// always authored by one profile's own section and a top-level
-// [container.build] cannot leak into it. The returned cleanup removes the
-// temporary script generated from commands; callers run it after the build.
-func customImageBuildOptions(b *config.BuildConfig, imageName string, force bool, pool string, logger func(string)) (image.BuildOptions, func(), error) {
+// coi-default), compression, the target storage pool and the [network]
+// policy the build container runs under. Shared by `coi build`, `coi build
+// --all` and the launch auto-build, so a custom image is always authored by
+// one profile's own section and a top-level [container.build] cannot leak
+// into it. The returned cleanup removes the temporary script generated from
+// commands; callers run it after the build.
+func customImageBuildOptions(b *config.BuildConfig, network *config.NetworkConfig, imageName string, force bool, pool string, logger func(string)) (image.BuildOptions, func(), error) {
 	scriptPath, cleanup, err := resolveBuildScript(b)
 	if err != nil {
 		return image.BuildOptions{}, cleanup, err
@@ -500,6 +523,7 @@ func customImageBuildOptions(b *config.BuildConfig, imageName string, force bool
 		Force:       force,
 		Compression: b.Compression,
 		StoragePool: pool,
+		Network:     network,
 		Logger:      logger,
 	}, cleanup, nil
 }
