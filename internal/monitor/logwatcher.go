@@ -127,7 +127,7 @@ type logState struct {
 	cutReported      bool   // the cut notice for this log was already sent
 	skipReported     bool   // the skip notice for this log was already sent
 	noAnswerReported bool   // the no-answer notice for this log was already sent
-	tailMissed       bool   // the last cycle got no tail answer for this log
+	tailMissed       bool   // the last cycle got no answer from a container that could give one
 }
 
 // inotifyRawEvent is a minimal parsed inotify event.
@@ -429,7 +429,9 @@ func (lw *LogWatcher) pollCycle(ctx context.Context, rels []string, states map[s
 				// quiet, as the container's own "missing" answer leaves it.
 			default:
 				fallback = append(fallback, rel)
+				continue
 			}
+			clearTailMiss(states, rel)
 		}
 	} else {
 		fallback = rels
@@ -481,9 +483,7 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 	for i, rel := range rels {
 		r := results[i]
 		if r.present {
-			state := states[rel]
-			state.tailMissed = false
-			states[rel] = state
+			clearTailMiss(states, rel)
 		}
 		switch {
 		case !r.present:
@@ -510,6 +510,15 @@ func (lw *LogWatcher) pollFallback(ctx context.Context, rels []string, states ma
 			lw.applyChunk(rel, states, r.chunk, true)
 		}
 	}
+}
+
+// clearTailMiss starts rel's count of missed cycles again. The host path and
+// the tail both answer for a log, so an answer from either one ends a run of
+// missed cycles.
+func clearTailMiss(states map[string]logState, rel string) {
+	state := states[rel]
+	state.tailMissed = false
+	states[rel] = state
 }
 
 // containerCannotAnswer reports whether the container cannot answer a log
@@ -635,7 +644,8 @@ type missingWhy int
 const (
 	// missingUnknown: the root itself did not open, so the host knows nothing.
 	missingUnknown missingWhy = iota
-	// missingAbsent: the path is not in the container.
+	// missingAbsent: the path is not in the container, or was created only
+	// after the resolving lookup.
 	missingAbsent
 	// missingDangling: the path is a symlink whose target is gone.
 	missingDangling
@@ -643,15 +653,22 @@ const (
 
 // hostMissingWhy tells an absent log from a dangling symlink after the
 // resolving lookup gave ENOENT: it looks rel up again with the final symlink
-// left as itself, so a hit is a symlink to nothing and ENOENT is no path at
-// all. The root is opened on its own because its own ENOENT (a non-root coi
-// cannot read it, or the init process is gone) says nothing about the log:
-// that comes back as missingUnknown, and the caller asks the container.
+// left as itself, so a symlink there points to nothing and ENOENT is no path
+// at all. Anything else there was created between the two lookups, as a
+// rotation does: this poll has nothing to read and the next one finds the log,
+// so it counts as absent. The root is opened on its own because its own ENOENT
+// (a non-root coi cannot read it, or the init process is gone) says nothing
+// about the log: that comes back as missingUnknown, and the caller asks the
+// container.
 func hostMissingWhy(pid int, rel string) missingWhy {
 	fd, err := openInContainerNoFollow(pid, rel)
 	switch {
 	case err == nil:
-		unix.Close(fd)
+		defer unix.Close(fd)
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFLNK {
+			return missingAbsent
+		}
 		return missingDangling
 	case errors.Is(err, errNoContainerRoot):
 		return missingUnknown

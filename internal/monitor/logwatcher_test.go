@@ -2210,6 +2210,66 @@ func TestPollFallback_OneMissIsNoGap(t *testing.T) {
 	}
 }
 
+// A cycle the host path answers ends a run of missed cycles, whatever the
+// answer is: a miss before it and a miss after it are not two in a row.
+func TestPollCycle_HostAnswerClearsMiss(t *testing.T) {
+	const rel = "var/log/syslog"
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{"read", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("a\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"not regular", func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"absent", func(*testing.T, string) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fakeProcRootPID(t, os.Getpid())
+			if err := os.MkdirAll(filepath.Join(root, "var", "log"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, filepath.Join(root, rel))
+			calls := fakePauseIncus(t, statusListing("Running"),
+				`*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
+			var errs []error
+			lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+			states := map[string]logState{}
+			for _, pid := range []int{0, os.Getpid(), 0} {
+				lw.pollCycle(context.Background(), []string{rel}, states, pid)
+			}
+			if n := execCalls(t, calls); n != 2 {
+				t.Fatalf("tail execs = %d, want one for each cycle without the host path", n)
+			}
+			if n := countContains(errs, "no answer"); n != 0 {
+				t.Errorf("no-answer notices = %d, want none: the host answered in between: %v", n, errs)
+			}
+		})
+	}
+}
+
+// A cycle in which the container cannot answer starts the count again: a miss
+// before a pause and a miss after it are not two in a row.
+func TestPollFallback_PausedClearsMiss(t *testing.T) {
+	var errs []error
+	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+	for _, status := range []string{"Running", "Frozen", "Running"} {
+		fakePauseIncus(t, statusListing(status),
+			`*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
+		lw.pollCycle(context.Background(), logCandidates, states, 0)
+	}
+	if n := countContains(errs, "no answer"); n != 0 {
+		t.Errorf("no-answer notices = %d, want none: the pause came in between: %v", n, errs)
+	}
+}
+
 // The session can end while the status lookup runs: that failure says nothing
 // about the container, so no log of the cycle is a gap even where the log
 // already missed the cycle before.
@@ -2628,6 +2688,49 @@ func TestPollFile_DanglingSymlinkSkip(t *testing.T) {
 	}
 	if n := execCalls(t, calls); n != 0 {
 		t.Errorf("tail execs = %d, want none: the host sees the dangling link", n)
+	}
+}
+
+// A log created between the two host lookups, as a rotation does, is no
+// dangling symlink: that poll says nothing and runs no exec, and the next one
+// reads the log.
+func TestPollFile_CreatedBetweenLookups(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "auth.log")
+	rel := strings.TrimPrefix(logPath, "/")
+	old := openat2
+	t.Cleanup(func() { openat2 = old })
+	lookups := 0
+	openat2 = func(dirfd int, path string, how *unix.OpenHow) (int, error) {
+		lookups++
+		fd, err := old(dirfd, path, how)
+		if lookups == 1 {
+			if werr := os.WriteFile(logPath, []byte(sshLine("1.1.1.1")), 0o644); werr != nil {
+				t.Error(werr)
+			}
+		}
+		return fd, err
+	}
+
+	calls := fakePauseIncus(t)
+	var threats []ThreatEvent
+	var errs []error
+	lw := NewLogWatcher("c1", func(e ThreatEvent) { threats = append(threats, e) },
+		func(e error) { errs = append(errs, e) })
+	states := map[string]logState{}
+
+	pollHost(lw, rel, states)
+	if len(threats) != 0 || lookups != 2 {
+		t.Fatalf("threats = %d, lookups = %d, want the log to appear only for the second lookup", len(threats), lookups)
+	}
+	pollHost(lw, rel, states)
+	if len(threats) != 1 {
+		t.Errorf("threats = %d, want the new log read by the next poll", len(threats))
+	}
+	if len(errs) != 0 {
+		t.Errorf("onError calls: %v, want none for a log that just appeared", errs)
+	}
+	if n := execCalls(t, calls); n != 0 {
+		t.Errorf("tail execs = %d, want none", n)
 	}
 }
 
