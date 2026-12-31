@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,15 +108,31 @@ func TestRelayGitSSHSignedCommit(t *testing.T) {
 }
 
 // TestRelaySSHLogin logs in over SSH with an agent-held key through the relay,
-// against a throwaway sshd. Skipped when sshd cannot run here (it needs to
-// start its privilege-separated child).
+// against a throwaway sshd. sshd runs in the foreground (-D) so the test can
+// reap it, on loopback only, and the port is polled rather than slept on. It
+// skips only when sshd is missing or cannot serve connections here (its
+// privilege-separated child may be blocked in a sandbox); a login that fails
+// against a serving sshd fails the test.
 func TestRelaySSHLogin(t *testing.T) {
-	for _, tool := range []string{"ssh", "sshd"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			if _, err2 := exec.LookPath("/usr/sbin/" + tool); err2 != nil {
-				t.Skip(tool + " missing")
+	sshdPath := ""
+	for _, p := range []string{"sshd", "/usr/sbin/sshd", "/usr/local/sbin/sshd"} {
+		if p == "sshd" {
+			if abs, err := exec.LookPath(p); err == nil {
+				sshdPath = abs
+				break
 			}
+			continue
 		}
+		if _, err := os.Stat(p); err == nil {
+			sshdPath = p
+			break
+		}
+	}
+	if sshdPath == "" {
+		t.Skip("sshd missing")
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh missing")
 	}
 	relaySock, keyPath := startAgentAndRelay(t)
 	dir := shortTempDir(t)
@@ -132,24 +149,55 @@ func TestRelaySSHLogin(t *testing.T) {
 	cfg := filepath.Join(dir, "sshd_config")
 	port := 2200 + os.Getpid()%1000
 	if err := os.WriteFile(cfg, []byte(fmt.Sprintf(
-		"Port %d\nHostKey %s\nAuthorizedKeysFile %s\nPidFile %s\nPasswordAuthentication no\nUsePAM no\nStrictModes no\n",
-		port, hostKey, authKeys, filepath.Join(dir, "pid"))), 0o600); err != nil {
+		"Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPasswordAuthentication no\nUsePAM no\nStrictModes no\n",
+		port, hostKey, authKeys)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sshd := exec.Command("sshd", "-f", cfg, "-E", filepath.Join(dir, "sshd.log"))
+	sshd := exec.Command(sshdPath, "-D", "-f", cfg, "-E", filepath.Join(dir, "sshd.log"))
 	if err := sshd.Start(); err != nil {
-		t.Skipf("sshd: %v", err)
+		t.Skipf("sshd cannot start: %v", err)
 	}
-	t.Cleanup(func() { _ = sshd.Process.Kill() })
-	time.Sleep(500 * time.Millisecond)
+	t.Cleanup(func() {
+		_ = sshd.Process.Kill()
+		_, _ = sshd.Process.Wait()
+	})
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		if sshd.ProcessState != nil && sshd.ProcessState.Exited() {
+			logb, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
+			t.Skipf("sshd exited at once: %s", logb)
+		}
+		if time.Now().After(deadline) {
+			logb, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
+			t.Skipf("sshd never listened on %s: %s", addr, logb)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 
-	user := os.Getenv("USER")
+	u, err := user.Current()
+	if err != nil || u.Username == "" {
+		t.Skipf("cannot determine the current user: %v", err)
+	}
 	probe := exec.Command("ssh", "-p", fmt.Sprint(port), "-o", "UserKnownHostsFile=/dev/null",
 		"-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-		user+"@127.0.0.1", "true")
+		u.Username+"@127.0.0.1", "true")
 	probe.Env = append(os.Environ(), "SSH_AUTH_SOCK="+relaySock)
 	if out, err := probe.CombinedOutput(); err != nil {
-		t.Skipf("sshd unusable here (privsep?): %v\n%s", err, out)
+		s := string(out)
+		// A reset during the handshake means sshd itself cannot serve here
+		// (its unprivileged child is blocked): an environment gap, not a
+		// broken relay. Any other failed login is a real failure.
+		if strings.Contains(s, "kex_exchange_identification") || strings.Contains(s, "Connection reset") {
+			logb, _ := os.ReadFile(filepath.Join(dir, "sshd.log"))
+			t.Skipf("sshd cannot serve connections here (privsep?): %s\nsshd log: %s", s, logb)
+		}
+		t.Fatalf("ssh login through the relay failed: %v\n%s", err, out)
 	}
 }
 
