@@ -121,19 +121,28 @@ func (a *App) attachCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Attach to container (tmux or bash)
-	warnUnfilteredAgentForward(targetContainer)
+	warnUnfilteredAgentForward(targetContainer, container.NewManager(targetContainer))
 	if attachWithBash {
 		return attachToContainerWithBash(targetContainer)
 	}
 	return attachToContainer(container.NewManager(targetContainer), targetContainer)
 }
 
+// agentDeviceReader reads one device's config from the instance config
+// cache; *container.Manager satisfies it and tests fake it.
+type agentDeviceReader interface {
+	DeviceConfig(name string) (map[string]string, bool)
+}
+
 // warnUnfilteredAgentForward warns when a running container's ssh-agent device
 // still points at the host agent directly: a container set up by an older coi
 // and not yet restarted keeps that forward, and attach is where a user meets
 // it. A device that matches the filtering relay's socket is fine, and one that
-// is absent means nothing is forwarded.
-func warnUnfilteredAgentForward(name string) {
+// is absent means nothing is forwarded. The device is read through the plain
+// (non-expanded) config cache: coi adds the device to the instance itself, and
+// the expanded config would be a second Incus call that attach makes even
+// when nothing is forwarded.
+func warnUnfilteredAgentForward(name string, dev agentDeviceReader) {
 	if app.cfg == nil {
 		return
 	}
@@ -141,12 +150,12 @@ func warnUnfilteredAgentForward(name string) {
 	if err != nil {
 		return
 	}
-	state, err := container.NewManager(name).AppliedState()
-	if err != nil {
-		return
+	cfg, ok := dev.DeviceConfig(session.SSHAgentDeviceName)
+	if !ok {
+		return // no device: nothing is forwarded
 	}
-	d, ok := state.Sockets[session.SSHAgentDeviceName]
-	if !ok || filepath.Clean(d.HostPath) == filepath.Clean(relaySock) {
+	connect, ok := strings.CutPrefix(cfg["connect"], "unix:")
+	if !ok || filepath.Clean(connect) == filepath.Clean(relaySock) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "Warning: %s's forwarded SSH agent is not filtered (set up by an older coi); restart the container with 'coi shell' or 'coi run' to filter it\n", name)
