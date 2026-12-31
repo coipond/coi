@@ -100,7 +100,9 @@ var containerStartCmd = &cobra.Command{
 A frozen (paused) coi container resumes only under its network policy, the
 way 'coi unfreeze' does: an intact policy is kept as it is, a torn-down one
 is rebuilt around the resume, and a container whose policy cannot be
-verified or enforced stays frozen and coi exits with an error.`,
+verified or enforced stays frozen and coi exits with an error. A coi
+container whose status Incus cannot report is not started either: it may be
+frozen, and nothing about it can be verified.`,
 	Args: usageArgs(cobra.ExactArgs(1)),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -125,6 +127,12 @@ verified or enforced stays frozen and coi exits with an error.`,
 			disableShift = app.cfg.Incus.DisableShift
 		}
 		status, listed, statusErr := container.ListedStatus(name)
+		if statusErr != nil && isCoiContainerName(name) {
+			// A coi container whose status cannot be read may be frozen, and
+			// `incus start` would resume it before any policy gate could run:
+			// refuse before touching anything, in every mode.
+			return fmt.Errorf("failed to read the status of container %s: %w", name, statusErr)
+		}
 		running := statusErr != nil || listed && container.StatusIsRunning(status)
 		session.ResolveStartUIDMapping(name, running, disableShift, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)

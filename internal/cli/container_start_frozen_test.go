@@ -156,8 +156,9 @@ func TestContainerStart_FrozenRefreezesWhenFullPolicyFails(t *testing.T) {
 	}
 }
 
-// The policy gate is the frozen path only: a stopped or running container
-// starts as before, with no intact-policy check.
+// The policy gate is the frozen path only: only a frozen container can
+// resume without a policy in place, so a stopped or running one never asks
+// the intact-policy check.
 func TestContainerStart_StoppedAndRunningSkipTheFrozenGate(t *testing.T) {
 	for _, status := range []string{"STOPPED", "RUNNING"} {
 		t.Run(status, func(t *testing.T) {
@@ -174,4 +175,81 @@ func TestContainerStart_StoppedAndRunningSkipTheFrozenGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A coi container whose status cannot be read may be frozen, and `incus
+// start` would resume it before any policy gate could run: the command
+// refuses it before touching anything, whatever the caller's mode. A
+// container outside coi's naming scheme has no saved policy to check, so
+// the refusal does not apply to it.
+func TestContainerStart_StatusUnreadableNeverStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wantErr bool
+	}{
+		{name: "coi-abc12345-1", wantErr: true},
+		{name: "web-server", wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\nblock_metadata_endpoint = false\n")
+			logPath := fakeIncusCases(t, tc.name, nicHardenedConfig, "FROZEN", `  *"list "*"--columns=ns"*) exit 1 ;;
+`)
+
+			err := executeArgs(t, "container", "start", tc.name)
+			if tc.wantErr && err == nil {
+				t.Error("want the status-read refusal, got success")
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("err = %v, want success", err)
+			}
+			b, _ := os.ReadFile(logPath)
+			started := callIndex(string(b), "start "+tc.name) >= 0
+			if started == tc.wantErr {
+				t.Errorf("started = %v, want %v; calls:\n%s", started, !tc.wantErr, b)
+			}
+		})
+	}
+}
+
+// A frozen start clears the freeze reason like any other start; a refused
+// one keeps it: the container is still frozen for that reason.
+func TestContainerStart_FrozenStateReason(t *testing.T) {
+	const name = "coi-abc12345-1"
+	reasonCfg := "config:\n  user.coi.state_reason: monitor:Reverse shell detected\n" +
+		"  user.coi.state_reason_at: \"2026-11-28T03:00:00Z\"\n" +
+		"devices:\n  eth0:\n    type: nic\n    network: incusbr0\n" +
+		"    security.ipv4_filtering: \"true\"\n    security.mac_filtering: \"true\"\n    security.port_isolation: \"true\"\n"
+
+	t.Run("resumed clears the reason", func(t *testing.T) {
+		setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
+		logPath := fakeIncusCases(t, name, reasonCfg, "FROZEN", "")
+		writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
+		stubPolicyIntact(t, true, true)
+
+		if err := executeArgs(t, "container", "start", name); err != nil {
+			t.Fatalf("err = %v, want success", err)
+		}
+		b, _ := os.ReadFile(logPath)
+		log := string(b)
+		start := callIndex(log, "start "+name)
+		unset := callIndex(log, "config unset "+name+" user.coi.state_reason")
+		unsetAt := callIndex(log, "config unset "+name+" user.coi.state_reason_at")
+		if start < 0 || unset < start || unsetAt < start {
+			t.Errorf("want both reason keys unset after the resume; calls:\n%s", log)
+		}
+	})
+
+	t.Run("refused keeps the reason", func(t *testing.T) {
+		setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
+		logPath := fakeIncusCases(t, name, reasonCfg, "FROZEN", "")
+		stubPolicyIntact(t, false, true)
+
+		if err := executeArgs(t, "container", "start", name); err == nil {
+			t.Fatal("want the no-saved-policy refusal, got success")
+		}
+		b, _ := os.ReadFile(logPath)
+		if strings.Contains(string(b), "config unset "+name) {
+			t.Errorf("want the freeze reason kept on a refused start; calls:\n%s", b)
+		}
+	})
 }
