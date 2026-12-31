@@ -125,9 +125,11 @@ func forwardConfiguredSockets(mgr socketForwarder, sc *SocketConfig, containerNa
 // session setup). A container with no ssh-agent device is left alone. One that
 // has it is re-forwarded through the relay; if forwarding is off, the agent is
 // gone, or the relay cannot start, the device is removed rather than left
-// pointing at the unfiltered agent or a dead relay. [[sockets]] devices are
-// never touched.
-func ReconcileSSHAgentForward(mgr socketForwarder, containerName string, forward bool, startRelay AgentRelayStarter, logger func(string)) {
+// pointing at the unfiltered agent or a dead relay. resumed tells it the
+// container was resumed from frozen rather than booted: a resume leaves /tmp
+// intact, so a device that already matches the relay is kept without a probe.
+// [[sockets]] devices are never touched.
+func ReconcileSSHAgentForward(mgr socketForwarder, containerName string, forward, resumed bool, startRelay AgentRelayStarter, logger func(string)) {
 	var found bool
 	for _, d := range socketDeviceNames(mgr, logger) {
 		if d == sshAgentDevice {
@@ -140,9 +142,21 @@ func ReconcileSSHAgentForward(mgr socketForwarder, containerName string, forward
 	}
 	if forward {
 		if e, ok := sshAgentSocketEntry(containerName, startRelay, logger); ok {
-			// The container just started: from a stopped state its /tmp is
-			// empty, so a matching device cannot be serving; from a frozen
-			// one it may already serve. Probe once, then rebuild it.
+			// A resume does not boot the guest, so /tmp kept its sockets: a
+			// device that already points at the relay still has its listener
+			// and needs no probe to prove it. A device that does not match
+			// (an older coi's direct forward) is still rebuilt below.
+			if resumed {
+				if r, ok := mgr.(deviceConfigReader); ok {
+					if cfg, found := r.DeviceConfig(e.DeviceName); found &&
+						socketDeviceMatches(cfg, e.deviceConnectPath(), e.ContainerPath) {
+						return
+					}
+				}
+			}
+			// The container booted: from a stopped state its /tmp is empty,
+			// so a matching device cannot be serving. Probe once, then
+			// rebuild it.
 			if _, ok, err := forwardSocket(mgr, e, 0, logger); err == nil && ok {
 				return
 			}

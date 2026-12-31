@@ -139,6 +139,9 @@ frozen, and nothing about it can be verified.`,
 		})
 
 		stopped := listed && container.StatusIsStopped(status)
+		// Set once the frozen resume below succeeds: the guest was not
+		// booted, so its /tmp and its sockets are intact.
+		resumed := false
 		if err := app.reconcileNICSecurityBeforeStart(name, listed, stopped, statusErr); err != nil {
 			return err
 		}
@@ -150,6 +153,7 @@ frozen, and nothing about it can be verified.`,
 			if err := app.resumeFrozenContainer(cmd, name); err != nil {
 				return fmt.Errorf("failed to start container: %w", err)
 			}
+			resumed = true
 		} else {
 			// Recover from the #678 idmapped-mount start failure here too,
 			// rather than handing back a raw Incus error the user can't act
@@ -184,7 +188,7 @@ frozen, and nothing about it can be verified.`,
 		// carries the device too. A warning only: a start must not fail
 		// because the agent forward changed.
 		if app.cfg != nil {
-			session.ReconcileSSHAgentForward(container.NewManager(name), name, config.BoolVal(app.cfg.SSH.ForwardAgent), app.startAgentRelay, func(m string) {
+			session.ReconcileSSHAgentForward(container.NewManager(name), name, config.BoolVal(app.cfg.SSH.ForwardAgent), resumed, app.startAgentRelay, func(m string) {
 				fmt.Fprintln(os.Stderr, m)
 			})
 		}

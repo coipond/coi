@@ -510,7 +510,7 @@ func (m *fakeSocketManager) ExecScript(script string, opts container.ExecCommand
 func TestReconcileSSHAgentForward_NoDeviceDoesNothing(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
 	f := &fakeForwarder{devices: []string{"socket-0", "workspace"}}
-	ReconcileSSHAgentForward(f, "c", true, mustStarter, func(string) {})
+	ReconcileSSHAgentForward(f, "c", true, false, mustStarter, func(string) {})
 	if f.addCalls != 0 || len(f.removed) != 0 {
 		t.Errorf("adds=%d removed=%v, want neither", f.addCalls, f.removed)
 	}
@@ -520,7 +520,7 @@ func TestReconcileSSHAgentForward_ReforwardsThroughRelay(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
 	starter, relay := stubRelay()
 	f := &fakeForwarder{devices: []string{"ssh-agent"}, presentAfter: 1}
-	ReconcileSSHAgentForward(f, "c", true, starter, func(string) {})
+	ReconcileSSHAgentForward(f, "c", true, false, starter, func(string) {})
 	if len(f.added) != 1 || f.added[0].connect != "unix:"+relay {
 		t.Errorf("added=%+v, want the ssh-agent device re-pointed at the relay", f.added)
 	}
@@ -528,7 +528,7 @@ func TestReconcileSSHAgentForward_ReforwardsThroughRelay(t *testing.T) {
 
 func TestReconcileSSHAgentForward_OffRemovesDevice(t *testing.T) {
 	f := &fakeForwarder{devices: []string{"ssh-agent", "socket-0"}}
-	ReconcileSSHAgentForward(f, "c", false, mustStarter, func(string) {})
+	ReconcileSSHAgentForward(f, "c", false, false, mustStarter, func(string) {})
 	if got := strings.Join(f.removed, ","); got != "ssh-agent" {
 		t.Errorf("removed=%q, want only ssh-agent (sockets untouched)", got)
 	}
@@ -541,7 +541,7 @@ func TestReconcileSSHAgentForward_RelayFailureRemovesDevice(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
 	failing := func(string, string) (string, error) { return "", fmt.Errorf("relay down") }
 	f := &fakeForwarder{devices: []string{"ssh-agent"}}
-	ReconcileSSHAgentForward(f, "c", true, failing, func(string) {})
+	ReconcileSSHAgentForward(f, "c", true, false, failing, func(string) {})
 	if got := strings.Join(f.removed, ","); got != "ssh-agent" {
 		t.Errorf("removed=%q, want ssh-agent removed when the relay cannot start", got)
 	}
@@ -562,12 +562,51 @@ func TestReconcileSSHAgentForward_ProbesOnceOnStart(t *testing.T) {
 		fakeForwarder: &fakeForwarder{devices: []string{"ssh-agent"}, presentAfter: 1},
 		devices:       map[string]map[string]string{"ssh-agent": existingSocketDevice(relay, sshAgentContainerPath)},
 	}
-	ReconcileSSHAgentForward(f, "c", true, starter, func(string) {})
+	ReconcileSSHAgentForward(f, "c", true, false, starter, func(string) {})
 	if f.addCalls != 1 {
 		t.Errorf("adds=%d, want the device rebuilt once", f.addCalls)
 	}
 	if f.execCalls != 2 {
 		t.Errorf("socket probes=%d, want 2 (one probe + one post-add check)", f.execCalls)
+	}
+}
+
+// A resume does not boot the guest: /tmp kept its sockets, so a device that
+// already points at the relay still has its listener. It is kept as it is: no
+// probe, no remove-and-add.
+func TestReconcileSSHAgentForward_ResumedMatchingDeviceKept(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, relay := stubRelay()
+	f := &fakeForwarderWithDevices{
+		fakeForwarder: &fakeForwarder{devices: []string{"ssh-agent"}},
+		devices:       map[string]map[string]string{"ssh-agent": existingSocketDevice(relay, sshAgentContainerPath)},
+	}
+	ReconcileSSHAgentForward(f, "c", true, true, starter, func(string) {})
+	if f.addCalls != 0 || len(f.removed) != 0 {
+		t.Errorf("adds=%d removed=%v, want the matching device kept", f.addCalls, f.removed)
+	}
+	if f.execCalls != 0 {
+		t.Errorf("socket probes=%d, want none on a resume", f.execCalls)
+	}
+}
+
+// A resume whose device still points at the agent directly (left by an older
+// coi) is moved to the relay: rebuilt, with only the post-add check left as a
+// probe.
+func TestReconcileSSHAgentForward_ResumedDirectDeviceMoved(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, relay := stubRelay()
+	direct := newTestSocket(t, "agent.sock")
+	f := &fakeForwarderWithDevices{
+		fakeForwarder: &fakeForwarder{devices: []string{"ssh-agent"}, presentAfter: 1},
+		devices:       map[string]map[string]string{"ssh-agent": existingSocketDevice(direct, sshAgentContainerPath)},
+	}
+	ReconcileSSHAgentForward(f, "c", true, true, starter, func(string) {})
+	if len(f.added) != 1 || f.added[0].connect != "unix:"+relay {
+		t.Errorf("added=%+v, want the device re-pointed at the relay", f.added)
+	}
+	if f.execCalls != 1 {
+		t.Errorf("socket probes=%d, want only the post-add check", f.execCalls)
 	}
 }
 
@@ -577,7 +616,7 @@ func TestReconcileSSHAgentForward_AddFailureRemovesDevice(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
 	starter, _ := stubRelay()
 	f := &fakeForwarder{devices: []string{"ssh-agent"}, addErr: fmt.Errorf("already exists")}
-	ReconcileSSHAgentForward(f, "c", true, starter, func(string) {})
+	ReconcileSSHAgentForward(f, "c", true, false, starter, func(string) {})
 	if !strings.Contains(strings.Join(f.removed, ","), "ssh-agent") {
 		t.Errorf("removed=%v, want the failed ssh-agent device removed", f.removed)
 	}
