@@ -37,7 +37,9 @@ def write_trusted_coi_config(content):
     TRUSTED scope. Pass the result to subprocess.run(..., env=env).
 
     Protection-weakening toggles (security.disable_protection / protected_paths /
-    host_immutable, git.writable_hooks) are honored ONLY from trusted-scope config
+    host_immutable, git.writable_hooks) and the trusted-scope-only sections and
+    keys ([incus], forward_env, env_commands, [ssh] forward_agent) are honored
+    ONLY from trusted-scope config
     (~/.coi/config.toml or $COI_CONFIG), never from an untrusted project
     .coi/config.toml — so tests that exercise those toggles must configure them
     this way. The temp file persists for the duration of the test process (it

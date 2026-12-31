@@ -7,7 +7,8 @@ import (
 )
 
 // coi container start reads the container's status once and skips the UID
-// mapping heal of a running container, or one whose status it cannot read.
+// mapping heal of a running container. A coi container whose status it
+// cannot read may be frozen, so the command refuses it: no heal, no start.
 func TestContainerStart_UIDHealUsesStatusRead(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string
@@ -28,12 +29,25 @@ func TestContainerStart_UIDHealUsesStatusRead(t *testing.T) {
 			}
 			logPath := fakeIncusCases(t, "coi-abc12345-2", cfg, tc.status, cases)
 
+			var cmdErr error
 			_ = captureOutput(t, &os.Stderr, func() {
-				_ = executeArgs(t, "container", "start", "coi-abc12345-2")
+				cmdErr = executeArgs(t, "container", "start", "coi-abc12345-2")
 			})
 			b, _ := os.ReadFile(logPath)
 			log := string(b)
 			start := callIndex(log, "start coi-abc12345-2")
+			if tc.listFails {
+				if cmdErr == nil {
+					t.Error("want the status-read refusal, got success")
+				}
+				if start >= 0 {
+					t.Errorf("want no start; calls:\n%s", log)
+				}
+				if strings.Contains(log, "config device show coi-abc12345-2") {
+					t.Errorf("want no heal; calls:\n%s", log)
+				}
+				return
+			}
 			if start < 0 {
 				t.Fatalf("want a start; calls:\n%s", log)
 			}

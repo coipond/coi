@@ -361,6 +361,85 @@ func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) 
 	return output, err
 }
 
+// ErrIncusOutputLimit is returned by IncusOutputLimitedContext when the
+// command wrote more to stdout than the caller's byte limit.
+var ErrIncusOutputLimit = errors.New("incus output over the byte limit")
+
+// limitedStderrKeep is the stderr prefix IncusOutputLimitedContext keeps for
+// the error text; the rest of a large stderr is dropped.
+const limitedStderrKeep = 4096
+
+// limitedWriter collects at most limit bytes and then fails the copy. The
+// onOver callback runs first: cancelling the command's context stops the
+// incus client, which would otherwise block writing into a pipe nobody
+// drains.
+type limitedWriter struct {
+	buf    bytes.Buffer
+	limit  int
+	over   bool
+	onOver func()
+}
+
+// Write collects p and fails the copy with ErrIncusOutputLimit once the
+// limit passes; later writes succeed so the copy drains without a second
+// error.
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if w.over {
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	if w.buf.Len() > w.limit {
+		w.over = true
+		w.buf.Reset()
+		if w.onOver != nil {
+			w.onOver()
+		}
+		return 0, ErrIncusOutputLimit
+	}
+	return len(p), nil
+}
+
+// prefixWriter keeps the first keep bytes it is given and drops the rest
+// without failing.
+type prefixWriter struct {
+	buf  bytes.Buffer
+	keep int
+}
+
+// Write keeps the first keep bytes of everything written and drops the
+// rest.
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	if free := w.keep - w.buf.Len(); free > 0 {
+		w.buf.Write(p[:min(free, len(p))])
+	}
+	return len(p), nil
+}
+
+// IncusOutputLimitedContext executes an Incus command and returns its
+// stdout, not trimmed, failing with ErrIncusOutputLimit when stdout passes
+// limit bytes; the command is stopped at once when it does. stderr is kept
+// only as a bounded prefix, so bounding the output bounds the error text
+// too. Use it whenever the in-container side chooses how much it writes.
+func IncusOutputLimitedContext(ctx context.Context, limit int, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := execIncusCommandContext(ctx, buildIncusCommand(args...))
+
+	out := &limitedWriter{limit: limit, onOver: cancel}
+	errOut := &prefixWriter{keep: limitedStderrKeep}
+	cmd.Stdout = out
+	cmd.Stderr = errOut
+
+	err := runIncus(cmd)
+	if out.over {
+		return nil, ErrIncusOutputLimit
+	}
+	if err != nil {
+		return out.buf.Bytes(), toExitError(err, strings.TrimSpace(errOut.buf.String()))
+	}
+	return out.buf.Bytes(), nil
+}
+
 // incusOutputStreams executes an Incus command and returns its stdout and
 // stderr separately, neither trimmed. On failure the error also carries the
 // trimmed stderr.
@@ -650,7 +729,7 @@ func fallbackShiftToRawIdmap(containerName string) bool {
 func withDisableShiftHint(err error) error {
 	return fmt.Errorf("%w -- this host's kernel can't set up idmapped (\"shift\") mounts and coi's "+
 		"automatic raw.idmap fallback did not recover; set `[incus] disable_shift = true` in "+
-		"~/.coi/config.toml (or your active profile) to use raw.idmap for the workspace mount instead", err)
+		"~/.coi/config.toml (or a profile under ~/.coi/profiles) to use raw.idmap for the workspace mount instead", err)
 }
 
 // startRetryError decides what error a start-retry branch returns. A successful
