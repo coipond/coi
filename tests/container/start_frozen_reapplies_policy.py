@@ -55,7 +55,9 @@ def test_start_frozen_reapplies_policy(coi_binary, cleanup_containers, workspace
     # === Phase 3: start with a caller config in another mode ===
 
     # The policy that goes back up is the one the session saved (restricted),
-    # not the caller's: an `open` caller would re-apply no forward rules.
+    # not the caller's `open` one: open mode accepts everything public and
+    # rejects only the cloud metadata endpoint, so the private-range reject
+    # is in the rules only under the saved restricted policy.
     env = write_trusted_coi_config('[network]\nmode = "open"\n')
     result = subprocess.run(
         [coi_binary, "container", "start", name],
@@ -68,8 +70,9 @@ def test_start_frozen_reapplies_policy(coi_binary, cleanup_containers, workspace
     assert result.returncode == 0, f"coi container start failed:\n{output}"
     assert f"Container {name} started" in output, output
     assert wait_for_incus_status(name, "RUNNING", timeout=30) == "RUNNING"
-    assert container_forward_rules(ip), (
-        f"the saved forward policy of {ip} was not re-applied by start"
+    rules = [text for _, text in container_forward_rules(ip)]
+    assert any("ip daddr 10.0.0.0/8" in text for text in rules), (
+        f"the saved restricted policy of {ip} was not re-applied by start; rules: {rules}"
     )
 
     # === Phase 4: no saved policy and no rules to verify: the start refuses ===
