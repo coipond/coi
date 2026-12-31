@@ -16,6 +16,7 @@ Tests that:
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -94,7 +95,7 @@ def test_run_agent_forward_list_and_sign(coi_binary, cleanup_containers, workspa
        probe lists and signs but remove-all is refused
     3. The host agent still holds the key
     """
-    (workspace_dir / "agent_probe.js").write_text(AGENT_PROBE_JS)
+    (Path(workspace_dir) / "agent_probe.js").write_text(AGENT_PROBE_JS)
     with host_ssh_agent(KEY_COMMENT) as agent_sock:
         env = write_trusted_coi_config("[ssh]\nforward_agent = true\n")
         env["SSH_AUTH_SOCK"] = agent_sock
