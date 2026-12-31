@@ -981,7 +981,8 @@ func pullSessionData(mgr container.ContainerManager, containerName string, sessi
 var containerPullStallTimeout = 15 * time.Second
 
 // pullConfigDir is the file pull fallback of a session save. It prefers the
-// bounded pull that skips special files (see PullDirectoryBounded).
+// bounded pull that skips special files; whole is passed on to it (see
+// PullDirectoryBounded).
 func pullConfigDir(mgr container.ContainerManager, stateDir, stagingDir string, whole bool, logger, debug func(string)) error {
 	if bp, ok := mgr.(boundedPuller); ok {
 		return bp.PullDirectoryBounded(stateDir, stagingDir, containerPullStallTimeout, whole, debug, func(msg string) {
