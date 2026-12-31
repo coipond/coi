@@ -1102,7 +1102,7 @@ func mountEntriesFromMaps(maps []map[string]interface{}, path string) ([]MountEn
 // device (the secret/endpoint stays on the host; only the socket crosses in).
 // It generalizes SSH agent forwarding; the SSH agent (`[ssh] forward_agent`)
 // remains a built-in case synthesized at setup time, forwarded through a host
-// relay that passes only key listing and signing.
+// relay that passes key listing, signing and session binds.
 type SocketEntry struct {
 	Host      string `toml:"host"`      // Host socket path (supports ~ expansion)
 	Container string `toml:"container"` // In-container socket path (must be absolute)

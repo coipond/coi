@@ -5,8 +5,9 @@ End-to-end tests for host Unix socket forwarding (`[[sockets]]` and the built-in
 A forwarded socket is exposed inside the container via an Incus proxy device, so
 the host endpoint never enters the container. `[ssh] forward_agent = true` is the
 simple fast-track (one built-in socket: /tmp/ssh-agent.sock + SSH_AUTH_SOCK); the
-agent is reached through a host relay that passes only key listing and signing,
-so its tests use a real throwaway ssh-agent, not a sentinel socket. Sockets
+agent is reached through a host relay that passes key listing, signing and
+session binds, so its tests use a real throwaway ssh-agent, not a sentinel
+socket. Sockets
 declared by an untrusted project .coi/config.toml are gated behind `coi trust`
 exactly like out-of-workspace mounts (a forwarded host socket exposes a host
 capability), and the trust fingerprint spans both mounts and sockets.

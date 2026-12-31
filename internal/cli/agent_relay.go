@@ -22,8 +22,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// A container's forwarded SSH agent must be filtered so it can list keys and
-// sign but not add, remove or lock them on the host agent. The filter is a host
+// A container's forwarded SSH agent must be filtered so it can list keys,
+// sign and bind its SSH session but not add, remove or lock keys on the host
+// agent. The filter is a host
 // relay (`coi agent-relay`, detached with setsid) that sits between the
 // container's proxy device and $SSH_AUTH_SOCK and lives as long as the
 // container runs. It is its own process, not part of `coi supervise`: the
@@ -50,7 +51,8 @@ const agentRelayDialPoll = 10 * time.Millisecond
 const maxUnixSocketPath = 107
 
 // agentRelayState is what a session hands the agent relay: the container to
-// watch and the host SSH agent socket to forward listing and signing to. Only
+// watch and the host SSH agent socket to forward listing, signing and session
+// binds to. Only
 // the [incus] section is kept, for the same process-wide settings the relay
 // needs to query the container; nothing secret is written.
 type agentRelayState struct {
@@ -183,8 +185,9 @@ func (a *App) startAgentRelay(containerName, agentSocket string) (string, error)
 	}
 }
 
-// runAgentRelay is the relay process body: it forwards only SSH agent listing
-// and signing from the container's proxy device to the host agent, and runs
+// runAgentRelay is the relay process body: it forwards SSH agent listing,
+// signing and session binds from the container's proxy device to the host
+// agent, and runs
 // until its container stops or is deleted, then removes its socket, state and
 // log. A second relay for the same container exits at once.
 func runAgentRelay(statePath string) error {
@@ -317,7 +320,7 @@ var agentRelayStatePath string
 
 var agentRelayCmd = &cobra.Command{
 	Use:    "agent-relay",
-	Short:  "Forward only SSH agent listing and signing to a container (internal)",
+	Short:  "Forward SSH agent listing, signing and session binds to a container (internal)",
 	Hidden: true,
 	Args:   usageArgs(cobra.NoArgs),
 	RunE: func(cmd *cobra.Command, _ []string) error {

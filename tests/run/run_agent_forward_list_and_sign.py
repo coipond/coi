@@ -1,10 +1,12 @@
 """
-Test for coi run - the forwarded SSH agent lists keys and signs, nothing else.
+Test for coi run - the forwarded SSH agent lists keys and signs, and refuses
+the rest.
 
 With [ssh] forward_agent = true the container reaches the host agent through a
-host relay that passes only identity listing (request 11) and signing (request
-13). Every other agent request is answered with SSH_AGENT_FAILURE (5) and never
-reaches the host agent.
+host relay that passes identity listing (request 11), signing (request 13) and
+the session-bind extension (request 27 under the name
+session-bind@openssh.com). Every other agent request is answered with
+SSH_AGENT_FAILURE (5) and never reaches the host agent.
 
 Tests that:
 1. `ssh-add -l` in the container lists the host agent's key

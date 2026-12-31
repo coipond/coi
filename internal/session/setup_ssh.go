@@ -32,10 +32,10 @@ const sessionReuseWait = time.Second
 
 // AgentRelayStarter brings up the host relay that filters the SSH agent
 // protocol for a container and returns the socket the proxy device connects
-// to. It passes only identity listing and signing to the real agent socket, so
-// a container can use the keys but cannot change the host agent. A nil starter
-// means the agent is not forwarded: coi never falls back to the unfiltered
-// agent socket.
+// to. It passes identity listing, signing and session binds to the real agent
+// socket, so a container can use the keys but cannot change the host agent. A
+// nil starter means the agent is not forwarded: coi never falls back to the
+// unfiltered agent socket.
 type AgentRelayStarter func(containerName, agentSocket string) (relaySocket string, err error)
 
 // SetupSSHAgentForwarding forwards the host SSH agent ($SSH_AUTH_SOCK) into the
