@@ -238,7 +238,7 @@ func (f *fakeDiscoveryManager) ExecScript(script string, opts container.ExecComm
 }
 
 // A conversation file left under a name that is not a UUID is not resumed by
-// ID: the name would go unquoted into the launch command.
+// ID: the name would reach the launch command as-is.
 func TestBuildCLICommand_ClaudeResumeTakesOnlyUUIDTranscripts(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "")
 	const valid = "00000000-0000-0000-0000-000000000001"

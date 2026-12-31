@@ -189,6 +189,24 @@ type BuildConfig struct {
 	// its own DHCP config), and it runs on every boot ahead of the network,
 	// delaying each container start. Set true (and rebuild) to keep it.
 	CloudInit *bool `toml:"cloud_init"`
+	// ScriptSource and CommandsSource name the config file that set Script and
+	// Commands, recorded by the loader where it resolves the paths. Not config
+	// keys; they let the auto-build prompt say where the build steps come from.
+	ScriptSource   string `toml:"-" json:"-"`
+	CommandsSource string `toml:"-" json:"-"`
+}
+
+// StepsSource returns the config file that set the build steps: the script's
+// file when Script is set (the script wins over commands), else the
+// commands' file. Empty when neither is set or the source is unknown.
+func (b *BuildConfig) StepsSource() string {
+	if b.Script != "" {
+		return b.ScriptSource
+	}
+	if len(b.Commands) > 0 {
+		return b.CommandsSource
+	}
+	return ""
 }
 
 // IsCloudInitEnabled reports whether the coi image should keep cloud-init
@@ -651,7 +669,10 @@ type PathsConfig struct {
 	PreserveWorkspacePath bool   `toml:"preserve_workspace_path"` // Mount workspace at same path as host (e.g., /home/user/project instead of /workspace)
 }
 
-// IncusConfig contains Incus-specific settings
+// IncusConfig contains Incus-specific settings. The whole section is honored
+// ONLY from trusted-scope config (which Incus project holds the containers and
+// which uid/user the code user maps to are host and identity choices) —
+// stripped from untrusted project config/profiles at load time.
 type IncusConfig struct {
 	Project      string `toml:"project"`
 	Group        string `toml:"group"`
@@ -695,7 +716,9 @@ type NetworkConfig struct {
 	// Mode is the network isolation mode. A mode from an untrusted (project)
 	// source is ignored when it is weaker than the effective mode:
 	// "restricted" over "allowlist" (open public egress), and "allowlist" or
-	// "restricted" over "none". It applies when as strong or stronger.
+	// "restricted" over "none". It applies when as strong or stronger. The
+	// image build container runs under this mode too: "allowlist" and "none"
+	// build in restricted mode with the private-network and metadata blocks on.
 	Mode NetworkMode `toml:"mode"`
 	// modeUntrusted marks Mode as set by an untrusted project profile, so it
 	// is refused wherever the profile is merged (see refusesUntrustedMode).
@@ -1173,6 +1196,24 @@ type LimitsConfig struct {
 	Memory  MemoryLimits  `toml:"memory"`
 	Disk    DiskLimits    `toml:"disk"`
 	Runtime RuntimeLimits `toml:"runtime"`
+	Network NetworkLimits `toml:"network"`
+}
+
+// NetworkLimits caps the traffic of a session. It is enforced on the host side
+// of the instance NIC (Incus limits.egress), where in-container root cannot
+// reach it.
+type NetworkLimits struct {
+	// Egress is the maximum rate of traffic LEAVING the session, summed over
+	// all flows and protocols: "<n>kbit", "<n>Mbit" or "<n>Gbit" (bit/s,
+	// minimum 64kbit), "" = no cap. A policer, not a shaper.
+	Egress string `toml:"egress"`
+
+	// EgressFromProject is true when the Egress in effect was set by an
+	// untrusted source (a project config or profile), false when a trusted one
+	// set it. It is not TOML: whichever source sets the rate sets it, so a later
+	// trusted value clears it. Applying the cap uses it to keep a tighter cap
+	// the user set in Incus itself.
+	EgressFromProject bool `toml:"-"`
 }
 
 // HasAny reports whether any resource limit applied on create
@@ -1197,6 +1238,7 @@ func (c *LimitsConfig) HasAny() bool {
 		c.Disk.Max != "" ||
 		c.Disk.Size != "" ||
 		c.Disk.Priority != 0 ||
+		c.Network.Egress != "" ||
 		IntVal(c.Runtime.MaxProcesses) != 0
 }
 

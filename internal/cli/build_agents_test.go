@@ -92,21 +92,25 @@ func TestPrepareBuildAgents(t *testing.T) {
 }
 
 // coiImageBuildOptions carries a resolved [container.build] — compression,
-// base, agents — into the coi default image build, for both `coi build` and
-// `coi build --all`.
+// base, agents — and the [network] policy into the coi default image build,
+// for both `coi build` and `coi build --all`.
 func TestCoiImageBuildOptions(t *testing.T) {
 	b := &config.BuildConfig{}
 	b.Compression = "none"
 	b.Agents = []string{"claude"}
-	opts := coiImageBuildOptions(b, true, "fast", nil)
+	net := &config.NetworkConfig{Mode: config.NetworkModeRestricted}
+	opts := coiImageBuildOptions(b, net, true, "fast", nil)
 	if opts.Compression != "none" || opts.StoragePool != "fast" || !opts.Force ||
 		opts.ImageType != "coi" || opts.AliasName != image.CoiAlias || opts.BaseImage != image.BaseImage ||
 		len(opts.Agents) != 1 {
 		t.Errorf("unexpected options: %+v", opts)
 	}
+	if opts.Network != net {
+		t.Errorf("Network = %v, want the caller's policy", opts.Network)
+	}
 
 	b.Base = "images:ubuntu/24.04/cloud"
-	if got := coiImageBuildOptions(b, false, "", nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
+	if got := coiImageBuildOptions(b, nil, false, "", nil).BaseImage; got != "images:ubuntu/24.04/cloud" {
 		t.Errorf("base override not applied: %q", got)
 	}
 }

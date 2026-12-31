@@ -10,6 +10,7 @@ import (
 
 	"github.com/coipond/coi/internal/alias"
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/session"
 )
 
@@ -347,5 +348,94 @@ func TestResolveWorkspacePhase_DeletedCwdStillAppliesProjectConfig(t *testing.T)
 		if got := pendingDomainCount(a.cfg, "9.9.9.9:443"); got != 1 {
 			t.Errorf("9.9.9.9:443 listed %d times, want 1 from the workspace overlay", got)
 		}
+	})
+}
+
+// sentinelIncusGlobals sets the container package's [incus] globals to a
+// sentinel and restores them when the test ends, so a launch path that skips
+// its container.Configure call fails the test instead of keeping values an
+// earlier test left behind.
+func sentinelIncusGlobals(t *testing.T) {
+	t.Helper()
+	origProject, origUser, origUID := container.IncusProject, container.CodeUser, container.CodeUID
+	t.Cleanup(func() { container.Configure(origProject, origUser, origUID) })
+	container.Configure("sentinel-project", "sentinel-user", 9999)
+}
+
+// assertIncusConfigured checks that container.Configure last ran with these
+// values.
+func assertIncusConfigured(t *testing.T, project, codeUser string, codeUID int) {
+	t.Helper()
+	if container.IncusProject != project || container.CodeUser != codeUser || container.CodeUID != codeUID {
+		t.Errorf("container globals = %q/%q/%d, want %q/%q/%d",
+			container.IncusProject, container.CodeUser, container.CodeUID, project, codeUser, codeUID)
+	}
+}
+
+// incusScopedSetup points HOME at a user config with its own [incus] values
+// and returns a workspace whose .coi/config.toml sets different ones.
+func incusScopedSetup(t *testing.T) (ws string, cfg *config.Config) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	t.Chdir(t.TempDir())
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, ".coi", "config.toml"), "[incus]\nproject = \"user-proj\"\ncode_user = \"user\"\ncode_uid = 1001\n")
+	ws = t.TempDir()
+	write(filepath.Join(ws, ".coi", "config.toml"), "[incus]\nproject = \"ws-proj\"\ncode_user = \"ws\"\ncode_uid = 2002\n")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ws, cfg
+}
+
+// The resolve-workspace phase must pass the trusted [incus] values to
+// container.Configure whether the workspace came from -w or an alias: the
+// workspace config's [incus] is ignored.
+func TestResolveWorkspacePhase_IncusFromTrustedScopeOnly(t *testing.T) {
+	newCmd := func(a *App) *cobra.Command {
+		cmd := &cobra.Command{Use: "shell"}
+		cmd.Flags().StringVar(&a.profile, "profile", "", "")
+		return cmd
+	}
+
+	t.Run("workspace", func(t *testing.T) {
+		sentinelIncusGlobals(t)
+		ws, cfg := incusScopedSetup(t)
+		a := &App{cfg: cfg, workspace: ws}
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(newCmd(a), &shellState{})); err != nil {
+			t.Fatalf("resolve-workspace: %v", err)
+		}
+		assertIncusConfigured(t, "user-proj", "user", 1001)
+	})
+
+	t.Run("alias", func(t *testing.T) {
+		sentinelIncusGlobals(t)
+		ws, cfg := incusScopedSetup(t)
+		reg, err := alias.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register("proj", ws, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		a := &App{cfg: cfg, workspace: ws}
+		if err := (&session.Pipeline{}).Run(t.Context(), a.resolveWorkspacePhase(newCmd(a), &shellState{aliasArg: "proj"})); err != nil {
+			t.Fatalf("resolve-workspace: %v", err)
+		}
+		assertIncusConfigured(t, "user-proj", "user", 1001)
 	})
 }

@@ -154,7 +154,7 @@ func TestMaybeReexec_NoIncusOrGroup_DoesNotExec(t *testing.T) {
 
 // The environment reaches the re-exec through a 0600 file named on argv by
 // path: no environment value may appear on any argv word, because sudo stays
-// alive for the whole session and any local user can read its command line.
+// alive for the whole session and its command line is world-readable.
 func TestReexecUnderIncusGroup_EnvOffArgv(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	environ := []string{"COI_T_SECRET=" + execEnvSecret, "COI_T_PLAIN=1"}

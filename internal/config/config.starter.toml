@@ -52,6 +52,7 @@
 # logs_dir = "~/.coi/logs"
 
 [incus]
+# Trusted-scope only: ignored (with a warning) in a workspace .coi/config.toml or project profile.
 # project = "default"
 # group = "incus-admin"
 # code_uid = 1000
@@ -61,6 +62,8 @@
 # mode = "restricted"            # restricted | open | allowlist | learn | none
 # none: no outbound network at all (allowlist mode that ignores allowed_domains,
 # [[network.hosts]], allowed_ports, allow_local_network_access, allow_host_access)
+# coi build runs under this mode too: allowlist and none build in restricted
+# mode with the private-network and metadata blocks on, so downloads work
 # block_private_networks = true  # block RFC1918 / 100.64.0.0/10 from the container
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode; needs nft
 # allow_local_network_access = false
@@ -231,6 +234,10 @@
 # tmpfs_size = ""                # opt-in RAM-backed /tmp of this size, e.g. "4GiB"; "" = /tmp stays disk-backed (use size to bound total disk)
 # tmp_max_size = "4GiB"          # above this, the least recently used files in /tmp are removed; "0" = off
 # tmp_max_age = "7d"             # files in /tmp unused this long are removed ("12h", "30d"); "0" = off
+
+[limits.network]
+# egress = ""                    # max rate of traffic leaving the session ("10Mbit"; kbit, Mbit or Gbit, min 64kbit); "" = no cap.
+#                                #   A project config or profile may only lower it; set a higher one here.
 
 # From a project ./.coi/config.toml or project profile a longer max_duration, auto_stop = false, a raised
 # or lifted max_processes, restart_on_max_duration = true or a longer stop_idle_wait / stop_idle_max_wait

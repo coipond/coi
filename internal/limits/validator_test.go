@@ -1,6 +1,9 @@
 package limits
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestValidateDiskIO is the format matrix for disk I/O limit values. This is
 // the authoritative coverage for the syntax; the e2e test
@@ -198,6 +201,7 @@ func TestValidateAllReportsDiskFields(t *testing.T) {
 		MemoryLimits{},
 		DiskLimits{Read: "fast", Write: "10MB/s", Max: "1000", Size: "50%"},
 		RuntimeLimits{},
+		NetworkLimits{},
 	)
 	for _, field := range []string{"disk.read", "disk.write", "disk.max", "disk.size"} {
 		if errs[field] == nil {
@@ -206,5 +210,38 @@ func TestValidateAllReportsDiskFields(t *testing.T) {
 	}
 	if errs["disk.priority"] != nil {
 		t.Errorf("ValidateAll should accept default disk priority, got: %v", errs["disk.priority"])
+	}
+}
+
+func TestValidateNetworkRate(t *testing.T) {
+	for _, ok := range []string{"", "64kbit", "500kbit", "10Mbit", "1Gbit"} {
+		if err := ValidateNetworkRate(ok); err != nil {
+			t.Errorf("ValidateNetworkRate(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"10", "10MB", "10mbit", "10Mbps", "10 Mbit", "0Mbit", "-1Mbit", "1.5Mbit", "63kbit", "10Mibit", "0kbit", "Mbit", "010Mbit", "10Mbit\n"} {
+		if err := ValidateNetworkRate(bad); err == nil || !strings.Contains(err.Error(), "limits.network.egress") {
+			t.Errorf("ValidateNetworkRate(%q) = %v, want an error naming limits.network.egress", bad, err)
+		}
+	}
+}
+
+func TestValidateAllReportsNetworkEgress(t *testing.T) {
+	errs := ValidateAll(CPULimits{}, MemoryLimits{}, DiskLimits{}, RuntimeLimits{}, NetworkLimits{Egress: "10MB"})
+	if errs["network.egress"] == nil {
+		t.Fatalf("ValidateAll should report network.egress, got %v", errs)
+	}
+	if got := FormatValidationErrors(errs); !strings.Contains(got, "network.egress") {
+		t.Errorf("formatted errors must name network.egress: %q", got)
+	}
+	if errs := ValidateAll(CPULimits{}, MemoryLimits{}, DiskLimits{}, RuntimeLimits{}, NetworkLimits{Egress: "10Mbit"}); errs != nil {
+		t.Errorf("valid egress rejected: %v", errs)
+	}
+}
+
+func TestInitConfigPairsRejectsBadEgress(t *testing.T) {
+	_, err := InitConfigPairs(ApplyOptions{ContainerName: "x", Network: NetworkLimits{Egress: "10MB"}})
+	if err == nil || !strings.Contains(err.Error(), "network.egress") {
+		t.Fatalf("want a network.egress validation error, got %v", err)
 	}
 }
