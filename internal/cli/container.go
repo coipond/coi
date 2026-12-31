@@ -676,6 +676,8 @@ var containerMountCmd = &cobra.Command{
 	Long: `Mount a host directory into a container.
 
 A source that contains coi's own directory (~/.coi) or lies in it is refused.
+So is a source that passes through a directory coi cannot read: Incus resolves
+the path as root and can follow links inside it.
 To allow it, set [security] allow_coi_dir_mounts = true in ~/.coi/config.toml,
 in the file $COI_CONFIG points at, or in a profile applied with --profile; this
 command applies no [defaults] profile.

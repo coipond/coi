@@ -562,3 +562,31 @@ func TestLaunchContainerRunPhase_UnapprovedProjectMountNotRefused(t *testing.T) 
 		t.Fatalf("err = %v, want the dropped project mount to pass unchecked", err)
 	}
 }
+
+// The late check honours the setting: with allow_coi_dir_mounts = true a kept
+// ~/.coi mount passes and the launch proceeds.
+func TestLaunchContainerRunPhase_AllowCoiDirMountsKeepsLaunch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeIncusCases(t, "run-mount",
+		"config:\n  user.coi.persistent: \"true\"\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n",
+		"STOPPED", "")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	on := true
+	cfg.Security.AllowCoiDirMounts = &on
+	cfg.Mounts.Default = []config.MountEntry{{
+		Host: filepath.Join(home, ".coi"), Container: "/mnt/coi",
+	}}
+	a := &App{cfg: cfg, persistent: true}
+	s := &runState{absWorkspace: ws, containerName: "run-mount", img: "coi-default", slot: 1}
+
+	if _, err := a.launchContainerRunPhase(s).Run(t.Context()); err != nil {
+		t.Fatalf("err = %v, want the setting to allow the kept ~/.coi mount", err)
+	}
+}

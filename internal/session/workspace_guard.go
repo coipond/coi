@@ -1,10 +1,12 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/coipond/coi/internal/config"
 )
@@ -48,7 +50,9 @@ const mountCoiDirRemedy = "Mount a narrower directory, or set " +
 // expose the contents either way. The caller skips the check when
 // [security] allow_coi_dir_mounts is on. The source is checked as the mount
 // will use it, the string handed to Incus: where the kernel's resolution ends
-// and every position it passes through.
+// and every position it passes through. A source that passes through a
+// directory coi cannot read is refused too: Incus resolves the path as root
+// and can follow links inside it.
 func CheckMountSource(source string) error {
 	coiDir, err := config.UserDir()
 	if err != nil {
@@ -58,8 +62,13 @@ func CheckMountSource(source string) error {
 	if err != nil {
 		return nil // the mount itself fails on the unresolvable path
 	}
-	reason, via := coiDirOverlap(coiDir, source)
-	if reason != "" {
+	reason, via, unreadable := coiDirOverlap(coiDir, source)
+	switch {
+	case unreadable != "":
+		return &config.ConfigError{Err: fmt.Errorf(
+			"refusing to mount %s: it passes through %s, which coi cannot read, so it cannot be checked against coi's own directory %s. %s",
+			abs, unreadable, coiDir, mountCoiDirRemedy)}
+	case reason != "":
 		shown := abs
 		if via != abs {
 			// The text of the source says nothing about where the mount reaches.
@@ -104,18 +113,23 @@ func CheckKeptMountSources(kept *MountConfig) error {
 		}
 		// The parser already made HostPath absolute and clean, so the mount
 		// uses exactly this path.
-		reason, _ := coiDirOverlap(coiDir, m.HostPath)
-		if reason == "" {
+		reason, _, unreadable := coiDirOverlap(coiDir, m.HostPath)
+		if reason == "" && unreadable == "" {
 			continue
 		}
 		from := ""
 		if m.SourcePath != "" {
 			from = fmt.Sprintf(" (from %s)", m.SourcePath)
 		}
+		why := fmt.Sprintf("it %s coi's own directory %s", reason, coiDir)
+		if unreadable != "" {
+			why = fmt.Sprintf("it passes through %s, which coi cannot read, so it cannot be checked against coi's own directory %s",
+				unreadable, coiDir)
+		}
 		return &config.ConfigError{Err: fmt.Errorf(
-			"mount %s -> %s%s: it %s coi's own directory %s. %s. "+
+			"mount %s -> %s%s: %s. %s. "+
 				"A container created with this mount keeps it until it is recreated: coi kill the container, then relaunch it",
-			m.HostPath, m.ContainerPath, from, reason, coiDir, mountCoiDirRemedy)}
+			m.HostPath, m.ContainerPath, from, why, mountCoiDirRemedy)}
 	}
 	return nil
 }
@@ -124,7 +138,10 @@ func CheckKeptMountSources(kept *MountConfig) error {
 // "contains" when the source is or holds it, "lies in" when it sits inside it,
 // and "" when the two are unrelated (a sibling such as ~/.coi-x). It also
 // returns the spelling that overlapped, so a caller can name where the mount
-// reaches when that is not the path it was given.
+// reaches when that is not the path it was given. When the walk cannot examine
+// a position, it returns that position's unreadable directory as its third
+// value instead: the source cannot be checked, and Incus would resolve it as
+// root anyway.
 //
 // The end point of the walk and every position it passes through are compared
 // against the two spellings of the protected directory (its parent resolved,
@@ -133,28 +150,31 @@ func CheckKeptMountSources(kept *MountConfig) error {
 // lie in the protected directory; a position on the way can only lie in it: a
 // step that holds ~/.coi, such as /home, is a normal place to pass through —
 // what gets mounted is where the walk ends, not what it passed.
-func coiDirOverlap(coiDir, rawSource string) (string, string) {
-	steps, end := mountPathSteps(absRaw(rawSource))
+func coiDirOverlap(coiDir, rawSource string) (reason, via, unreadable string) {
+	steps, end, blocked := mountPathSteps(absRaw(rawSource))
 	dirs := []string{
 		filepath.Join(resolvePath(filepath.Dir(coiDir)), filepath.Base(coiDir)),
 		realPath(coiDir),
 	}
 	for _, dir := range dirs {
 		if isWithinWorkspace(end, dir) {
-			return "contains", end
+			return "contains", end, ""
 		}
 		if isWithinWorkspace(dir, end) {
-			return "lies in", end
+			return "lies in", end, ""
 		}
 	}
 	for _, step := range steps {
 		for _, dir := range dirs {
 			if isWithinWorkspace(dir, step) {
-				return "lies in", step
+				return "lies in", step, ""
 			}
 		}
 	}
-	return "", ""
+	if blocked != "" {
+		return "", "", filepath.Dir(blocked)
+	}
+	return "", "", ""
 }
 
 // mountPathSteps walks p the way the kernel resolves a mount path: components
@@ -164,11 +184,14 @@ func coiDirOverlap(coiDir, rawSource string) (string, string) {
 // are the places a mount passes through on its way. p is absolute. The bound
 // counts links followed, not components (255, the limit
 // filepath.EvalSymlinks uses): past it the walk stops, as the kernel would
-// refuse such a path with ELOOP anyway.
-func mountPathSteps(p string) (steps []string, end string) {
+// refuse such a path with ELOOP anyway. blocked is the position whose check
+// failed with an error other than "does not exist" or "not a directory" —
+// Incus resolves the path as root and can still get in, so the caller must
+// refuse. blocked is "" when the walk completed.
+func mountPathSteps(p string) (steps []string, end string, blocked string) {
 	sep := string(filepath.Separator)
 	if p == "" || !strings.HasPrefix(p, sep) {
-		return nil, ""
+		return nil, "", ""
 	}
 	comps := strings.Split(strings.TrimPrefix(p, sep), sep)
 	var resolved []string
@@ -187,16 +210,25 @@ func mountPathSteps(p string) (steps []string, end string) {
 			resolved = append(resolved, c)
 			steps = append(steps, here())
 			fi, err := os.Lstat(here())
-			if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+					continue // not there: the next component is a child of it
+				}
+				return steps, here(), here() // cannot look: Incus resolves as root
+			}
+			if fi.Mode()&os.ModeSymlink == 0 {
 				continue // not a link: the next component is a child of it
 			}
 			target, err := os.Readlink(here())
 			if err != nil {
-				continue
+				if errors.Is(err, os.ErrNotExist) {
+					continue // raced away: the mount itself fails on it
+				}
+				return steps, here(), here()
 			}
 			links++
 			if links > 255 {
-				return steps, here()
+				return steps, here(), ""
 			}
 			// The target is walked in place of the link: an absolute one starts
 			// again from the root, a relative one from the link's directory.
@@ -211,7 +243,7 @@ func mountPathSteps(p string) (steps []string, end string) {
 			comps = append(names, comps...)
 		}
 	}
-	return steps, here()
+	return steps, here(), ""
 }
 
 // absRaw makes a path absolute without cleaning it, so a ".." survives for

@@ -87,6 +87,9 @@ func TestCheckMountSource(t *testing.T) {
 	if err := os.Symlink(home, link); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(home, "notdir"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	coiLink := filepath.Join(root, "coilink")
 	if err := os.Symlink(coi, coiLink); err != nil {
 		t.Fatal(err)
@@ -140,6 +143,8 @@ func TestCheckMountSource(t *testing.T) {
 		{filepath.Join(home, "proj"), ""},
 		{filepath.Join(home, ".cargo"), ""},
 		{filepath.Join(root, "elsewhere"), ""},
+		// below a plain file: the mount itself fails on it
+		{filepath.Join(home, "notdir", "x"), ""},
 	}
 	for _, tt := range tests {
 		err := CheckMountSource(tt.source)
@@ -333,6 +338,43 @@ func TestCheckMountSource_SymlinkedHome(t *testing.T) {
 	}
 }
 
+// A directory coi cannot read hides what it holds, and Incus resolves the
+// source as root: a source below such a directory is refused, naming it.
+func TestCheckMountSource_UnreadableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: chmod 000 does not hide a directory")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home", "u")
+	locked := filepath.Join(home, "proj", "locked")
+	for _, d := range []string{filepath.Join(home, ".coi"), filepath.Join(home, "proj")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".coi"), filepath.Join(locked, "c")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	t.Setenv("HOME", home)
+
+	for _, src := range []string{filepath.Join(locked, "c"), filepath.Join(locked, "new")} {
+		err := CheckMountSource(src)
+		if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+			t.Errorf("CheckMountSource(%q) = %v, want a refusal naming the setting", src, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), locked) {
+			t.Errorf("CheckMountSource(%q) error %q does not name %s", src, err, locked)
+		}
+	}
+}
+
 // ~/.coi itself being a symlink is caught at both ends: the target, a child of
 // it, and the target's parent are all refused.
 func TestCheckMountSource_CoiDirIsSymlink(t *testing.T) {
@@ -388,6 +430,38 @@ func TestCheckMountSource_NoUserDir(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", blocker)
 	if err := CheckMountSource("/"); err != nil {
 		t.Errorf("CheckMountSource(/) = %v, want nil when there is no per-user directory", err)
+	}
+}
+
+// A kept mount below a directory coi cannot read cannot be checked: the
+// launch refuses it, naming the directory and the setting.
+func TestCheckMountSources_UnreadableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: chmod 000 does not hide a directory")
+	}
+	home := t.TempDir()
+	ws := filepath.Join(home, "proj")
+	locked := filepath.Join(home, "locked")
+	for _, d := range []string{filepath.Join(home, ".coi"), ws, locked} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	t.Setenv("HOME", home)
+
+	mc := &MountConfig{Mounts: []MountEntry{
+		{HostPath: filepath.Join(locked, "x"), ContainerPath: "/mnt/x", DeviceName: "mount-0"},
+	}}
+	err := CheckMountSources(TrustedForwarding{Mounts: mc}, ws)
+	if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+		t.Errorf("kept mount below an unreadable directory = %v, want refusal naming the setting", err)
+	}
+	if err != nil && !strings.Contains(err.Error(), locked) {
+		t.Errorf("error %q does not name %s", err, locked)
 	}
 }
 
