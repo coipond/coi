@@ -85,18 +85,19 @@ func checkNotPseudoFS(fd int) error {
 // read can block and never yields log lines.
 var errPseudoFS = errors.New("pseudo-filesystem target")
 
-// openInContainerResolve opens rel as an O_PATH fd inside the container root
-// of pid. Mount crossings are allowed; the callers check the target.
-func openInContainerResolve(pid int, rel string) (int, error) {
-	rootFd, err := unix.Open(fmt.Sprintf(procRootPattern, pid),
+// openContainerRoot opens the root of pid as an O_PATH directory fd; the
+// caller closes it.
+func openContainerRoot(pid int) (int, error) {
+	return unix.Open(fmt.Sprintf(procRootPattern, pid),
 		unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return -1, err
-	}
-	defer unix.Close(rootFd)
+}
 
+// openInRoot opens rel inside the root fd as an O_PATH fd, with extraFlags
+// added to the open. The lookup never leaves the root and refuses magic links;
+// mount crossings are allowed, the callers check the target.
+func openInRoot(rootFd int, rel string, extraFlags uint64) (int, error) {
 	how := &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Flags:   unix.O_PATH | unix.O_CLOEXEC | extraFlags,
 		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
 	}
 	for attempt := 0; ; attempt++ {
@@ -108,6 +109,36 @@ func openInContainerResolve(pid int, rel string) (int, error) {
 			return -1, err
 		}
 	}
+}
+
+// openInContainerResolve opens rel as an O_PATH fd inside the container root
+// of pid. Mount crossings are allowed; the callers check the target.
+func openInContainerResolve(pid int, rel string) (int, error) {
+	rootFd, err := openContainerRoot(pid)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(rootFd)
+	return openInRoot(rootFd, rel, 0)
+}
+
+// errNoContainerRoot marks a container root the host cannot open: a non-root
+// coi cannot read it, or the init process is already gone. Nothing looked up
+// under it says anything about the container, so a caller must not read its
+// failure as a path that is absent.
+var errNoContainerRoot = errors.New("container root not readable")
+
+// openInContainerNoFollow is openInContainerResolve with a final symlink left
+// as itself: the caller asks what the link is, which a resolving lookup cannot
+// answer. A root it cannot open comes back as errNoContainerRoot, so the
+// caller tells it apart from a path that is not there.
+func openInContainerNoFollow(pid int, rel string) (int, error) {
+	rootFd, err := openContainerRoot(pid)
+	if err != nil {
+		return -1, fmt.Errorf("%w: %w", errNoContainerRoot, err)
+	}
+	defer unix.Close(rootFd)
+	return openInRoot(rootFd, rel, unix.O_NOFOLLOW)
 }
 
 // fdPath is the path that reopens fd's target by name. fanotify_mark refuses
