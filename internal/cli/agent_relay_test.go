@@ -13,7 +13,16 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 )
+
+// restoreIncusConfig puts back the package-level Incus settings after a test
+// that runs runAgentRelay, which overwrites them from its state file.
+func restoreIncusConfig(t *testing.T) {
+	t.Helper()
+	project, user, uid := container.IncusProject, container.CodeUser, container.CodeUID
+	t.Cleanup(func() { container.Configure(project, user, uid) })
+}
 
 func TestStartAgentRelay_PathTooLong(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(strings.Repeat("d", 120), "home"))
@@ -98,6 +107,7 @@ func TestStartAgentRelay_ReusesRunningRelay(t *testing.T) {
 
 // The relay removes its socket, state and log when its container is gone.
 func TestRunAgentRelay_RemovesFilesWhenContainerGone(t *testing.T) {
+	restoreIncusConfig(t)
 	t.Setenv("HOME", t.TempDir())
 	prevPoll := agentRelayPollInterval
 	t.Cleanup(func() { agentRelayPollInterval = prevPoll })
@@ -273,7 +283,7 @@ func taggedAgent(t *testing.T, tag byte) string {
 }
 
 // relayProbe dials the relay socket and returns the tag of the agent that
-// answered, or "" when nothing served within the deadline.
+// answered, or 0 when nothing served within the deadline.
 func relayProbe(t *testing.T, relaySock string, deadline time.Duration) byte {
 	t.Helper()
 	end := time.Now().Add(deadline)
@@ -307,6 +317,7 @@ func relayProbe(t *testing.T, relaySock string, deadline time.Duration) byte {
 // and keep serving, now through the rewritten state), and stops again (the
 // relay cleans up and exits).
 func TestRunAgentRelay_ConfirmsGoneAndRereadsState(t *testing.T) {
+	restoreIncusConfig(t)
 	t.Setenv("HOME", t.TempDir())
 	prevPoll := agentRelayPollInterval
 	t.Cleanup(func() { agentRelayPollInterval = prevPoll })
