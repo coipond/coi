@@ -17,6 +17,7 @@ The delegation needs an Incus restart. The test restores /etc/subuid,
 """
 
 import json
+import os
 import shutil
 import time
 
@@ -37,7 +38,9 @@ LARGE_UID = 200000
 USER = "coilargeuid"
 HOME = f"/home/{USER}"
 COI = "/usr/local/bin/coi-largeuid"
-SOCKET = "/var/lib/incus/unix.socket"
+# Fedora's Incus package listens under /run/incus.
+_FEDORA_SOCKET = "/run/incus/unix.socket"
+SOCKET = _FEDORA_SOCKET if os.path.exists(_FEDORA_SOCKET) else "/var/lib/incus/unix.socket"
 SESSION_ID = "3f2a9c1e-7b4d-4e8a-9c6f-1d2e3f4a5b6c"
 # A clean environment: CI runners export XDG_CONFIG_HOME=/home/runner/.config,
 # which the incus client prefers over HOME and cannot read as this user.
