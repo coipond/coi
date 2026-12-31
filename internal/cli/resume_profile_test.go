@@ -239,3 +239,84 @@ func TestResolveResumeAndProfile_RecoversInterruptedSave(t *testing.T) {
 		t.Errorf("recovered copy = %q, want %q", got, "new")
 	}
 }
+
+// A resumed session's saved profile may be a project profile: its [incus] is
+// ignored, so the resume path's container.Configure keeps the trusted values.
+func TestResolveResumeAndProfile_ProjectProfileIncusIgnored(t *testing.T) {
+	sentinelIncusGlobals(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	profDir := filepath.Join(ws, ".coi", "profiles", "resumed")
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profDir, "config.toml"),
+		[]byte("[incus]\nproject = \"repo-proj\"\ncode_user = \"repo\"\ncode_uid = 2002\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadOnDemand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg}
+	cmd := &cobra.Command{Use: "shell"}
+	cmd.Flags().StringVar(&a.profile, "profile", "", "")
+	cmd.Flags().StringVar(&a.resume, "resume", "", "")
+	cmd.Flags().Lookup("resume").NoOptDefVal = "auto"
+	if err := cmd.Flags().Set("resume", "sess1"); err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir := t.TempDir()
+	if err := session.SaveMetadataEarly(sessionsDir, "sess1", "coi-abcd1234-1", ws, false, "resumed", false, session.Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := a.resolveResumeAndProfile(cmd, sessionsDir, ws); err != nil {
+		t.Fatalf("resolve-resume: %v", err)
+	}
+	if a.profile != "resumed" {
+		t.Errorf("a.profile = %q, want resumed", a.profile)
+	}
+	assertIncusConfigured(t, "default", "code", 1000)
+}
+
+// A [defaults] profile naming a project profile: same rule, the fallback's
+// container.Configure keeps the trusted values.
+func TestApplyDefaultProfileFallback_ProjectProfileIncusIgnored(t *testing.T) {
+	sentinelIncusGlobals(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COI_CONFIG", "")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home, ".coi", "config.toml"), "[defaults]\nprofile = \"repo\"\n")
+	write(filepath.Join(ws, ".coi", "profiles", "repo", "config.toml"), "[incus]\nproject = \"repo-proj\"\n")
+	cfg, err := config.LoadOnDemand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg}
+	cmd := &cobra.Command{Use: "shell"}
+	cmd.Flags().StringVar(&a.profile, "profile", "", "")
+
+	applied, err := a.applyDefaultProfileFallback(cmd)
+	if err != nil {
+		t.Fatalf("applyDefaultProfileFallback: %v", err)
+	}
+	if !applied {
+		t.Fatal("expected the default profile to be applied")
+	}
+	assertIncusConfigured(t, "default", "code", 1000)
+}

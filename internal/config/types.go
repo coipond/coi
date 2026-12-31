@@ -647,7 +647,10 @@ type PathsConfig struct {
 	PreserveWorkspacePath bool   `toml:"preserve_workspace_path"` // Mount workspace at same path as host (e.g., /home/user/project instead of /workspace)
 }
 
-// IncusConfig contains Incus-specific settings
+// IncusConfig contains Incus-specific settings. The whole section is honored
+// ONLY from trusted-scope config (which Incus project holds the containers and
+// which uid/user the code user maps to are host and identity choices) —
+// stripped from untrusted project config/profiles at load time.
 type IncusConfig struct {
 	Project      string `toml:"project"`
 	Group        string `toml:"group"`
