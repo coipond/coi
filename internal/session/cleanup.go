@@ -1069,9 +1069,16 @@ func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, 
 	metadataPath := filepath.Join(sessionDir, "metadata.json")
 	// The session start records the provenance and carries the memory match
 	// time across: this launch has not made the container's memory and the
-	// saved copy match or part, a save or a restore is what stamps that.
+	// saved copy match or part, a save or a restore is what stamps that. A
+	// session that never saved in full has no match time yet: its previous
+	// saved_at is the newest moment its copy can claim (as in
+	// saveSessionData), so turns written before a later start stay newer
+	// than a save that stops early.
 	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
 		metadata.MemoryMatchedAt = prev.MemoryMatchedAt
+		if metadata.MemoryMatchedAt == "" {
+			metadata.MemoryMatchedAt = prev.SavedAt
+		}
 	}
 	return saveMetadata(metadataPath, metadata)
 }
