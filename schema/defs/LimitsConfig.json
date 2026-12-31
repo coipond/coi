@@ -6,6 +6,7 @@
     "cpu": { "$ref": "#/$defs/CPULimits" },
     "memory": { "$ref": "#/$defs/MemoryLimits" },
     "disk": { "$ref": "#/$defs/DiskLimits" },
-    "runtime": { "$ref": "#/$defs/RuntimeLimits" }
+    "runtime": { "$ref": "#/$defs/RuntimeLimits" },
+    "network": { "$ref": "#/$defs/NetworkLimits" }
   }
 }

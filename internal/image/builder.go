@@ -44,7 +44,10 @@ type BuildOptions struct {
 	// runs under its policy (see network.BuildPolicy). Nil builds under the
 	// restricted defaults.
 	Network *config.NetworkConfig
-	Logger  func(string)
+	// EgressRate is the [limits.network] egress cap (Rate "" = none), applied
+	// to the build container before it boots.
+	EgressRate container.EgressCap
+	Logger     func(string)
 }
 
 // BuildResult contains the result of an image build
@@ -207,6 +210,39 @@ func (b *Builder) fail(result *BuildResult, err error) {
 	result.Error = err
 }
 
+// launchCapped creates and boots the build container with eth0's anti-spoofing
+// keys and the configured egress cap in place before its first boot. The keys,
+// as in a session launch: the restricted rules are keyed on the container's
+// source IP and a second source IP would bypass them. The cap: the build runs
+// [container.build] commands that can come from an untrusted project config.
+// A cap that is invalid or cannot be applied fails the build, and the instance
+// coi just created is deleted rather than left for a later start to boot uncapped.
+func (b *Builder) launchCapped(baseImage string) error {
+	if err := session.ValidateEgressRate(b.opts.EgressRate.Rate); err != nil {
+		return err
+	}
+	capFailed := false
+	preStart := func() error {
+		if err := session.EnableNICSecurity(b.mgr.ContainerName, b.net.Mode(), b.opts.Logger); err != nil {
+			return err
+		}
+		if err := session.CapNewInstanceEgress(b.mgr.ContainerName, b.opts.EgressRate); err != nil {
+			capFailed = true
+			return err
+		}
+		return nil
+	}
+	if err := b.mgr.LaunchWithPreStartPolicy(baseImage, false, b.opts.StoragePool, preStart, container.DefaultHardeningPolicy()); err != nil {
+		if capFailed {
+			if delErr := b.mgr.Delete(true); delErr != nil {
+				return fmt.Errorf("failed to launch build container: %w (and the created instance could not be deleted: %v)", err, delErr)
+			}
+		}
+		return fmt.Errorf("failed to launch build container: %w", err)
+	}
+	return nil
+}
+
 // launchBuildContainer launches the build container from base image
 func (b *Builder) launchBuildContainer() error {
 	b.opts.Logger(fmt.Sprintf("Launching build container from %s...", b.opts.BaseImage))
@@ -249,14 +285,8 @@ func (b *Builder) launchBuildContainer() error {
 		}
 	}()
 
-	// The NIC anti-spoofing keys go on eth0 before the first boot, as in a
-	// session launch: the restricted rules are keyed on the container's
-	// source IP and a second source IP would bypass them.
-	preStart := func() error {
-		return session.EnableNICSecurity(b.mgr.ContainerName, b.net.Mode(), b.opts.Logger)
-	}
-	if err := b.mgr.LaunchWithPreStart(baseImage, false, b.opts.StoragePool, preStart); err != nil {
-		return fmt.Errorf("failed to launch build container: %w", err)
+	if err := b.launchCapped(baseImage); err != nil {
+		return err
 	}
 
 	// Block the network before the base image's init runs anything; Apply
