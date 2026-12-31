@@ -220,6 +220,9 @@ func extensionBody(name string, payload []byte) []byte {
 
 const testBindName = "session-bind@openssh.com"
 
+// The relay forwards a session-bind@openssh.com extension to the agent and
+// keeps one agent connection for the client: two binds, a list and a sign all
+// reach the agent in order and their replies come back unchanged.
 func TestServe_ForwardsSessionBind(t *testing.T) {
 	agent := newFakeAgent(t, func(c net.Conn, req []byte) bool {
 		return writeFrame(c, []byte{req[0] + 1}) == nil

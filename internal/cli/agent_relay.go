@@ -24,12 +24,12 @@ import (
 
 // A container's forwarded SSH agent must be filtered so it can list keys,
 // sign and bind its SSH session but not add, remove or lock keys on the host
-// agent. The filter is a host
-// relay (`coi agent-relay`, detached with setsid) that sits between the
-// container's proxy device and $SSH_AUTH_SOCK and lives as long as the
-// container runs. It is its own process, not part of `coi supervise`: the
-// supervisor starts only from `coi shell` and only with monitoring or a runtime
-// limit, so it would not run for a plain `coi run` or a re-attach.
+// agent. The filter is a host relay (`coi agent-relay`, detached with setsid)
+// that sits between the container's proxy device and $SSH_AUTH_SOCK and lives
+// as long as the container runs. It is its own process, not part of `coi
+// supervise`: the supervisor starts only from `coi shell` and only with
+// monitoring or a runtime limit, so it would not run for a plain `coi run` or
+// a re-attach.
 
 // agentRelayPollInterval is how often the relay checks whether its container
 // still exists. Each poll is an `incus list`, so it is slower than the
@@ -52,9 +52,8 @@ const maxUnixSocketPath = 107
 
 // agentRelayState is what a session hands the agent relay: the container to
 // watch and the host SSH agent socket to forward listing, signing and session
-// binds to. Only
-// the [incus] section is kept, for the same process-wide settings the relay
-// needs to query the container; nothing secret is written.
+// binds to. Only the [incus] section is kept, for the same process-wide
+// settings the relay needs to query the container; nothing secret is written.
 type agentRelayState struct {
 	ContainerName string             `json:"container_name"`
 	AgentSocket   string             `json:"agent_socket"`
@@ -187,9 +186,8 @@ func (a *App) startAgentRelay(containerName, agentSocket string) (string, error)
 
 // runAgentRelay is the relay process body: it forwards SSH agent listing,
 // signing and session binds from the container's proxy device to the host
-// agent, and runs
-// until its container stops or is deleted, then removes its socket, state and
-// log. A second relay for the same container exits at once.
+// agent, and runs until its container stops or is deleted, then removes its
+// socket, state and log. A second relay for the same container exits at once.
 func runAgentRelay(statePath string) error {
 	lockPath := strings.TrimSuffix(statePath, ".json") + ".lock"
 	held, err := lockSupervisor(lockPath)
