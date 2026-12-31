@@ -659,6 +659,10 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// Layer 1: pin GIT_AUTHOR_*/GIT_COMMITTER_* container-level env so a
 			// `-c user.*` override loses; no-op / unset when identity isn't locked.
 			session.ApplyGitIdentityContainerEnv(ctx, s.containerName, gitID, identityLock, logFn)
+			// The git reflog-expiry keys when this container mounts sibling
+			// worktree admin dirs read-only (no-op and unset otherwise); the
+			// security devices were flushed in the launch phase.
+			session.ApplyWorktreeGCEnv(ctx, s.containerName, logFn)
 			// Claude source-level layer for the same policy
 			// (empty commit/PR attribution via managed settings) — it also covers
 			// the hook's two blind spots (local core.hooksPath repos, commits

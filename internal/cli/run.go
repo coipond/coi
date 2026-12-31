@@ -468,6 +468,9 @@ func (a *App) runExecArgs(ctx context.Context, containerName string, uid int, cw
 	if err != nil {
 		return nil, err
 	}
+	// A forwarded GIT_CONFIG_COUNT would replace coi's container-level one;
+	// fold coi's entries in so neither side is silently lost.
+	session.MergeWorktreeGCEnv(ctx, containerName, env)
 	envArgs, err := container.StageExecEnv(ctx, containerName, &uid, &uid, env)
 	if err != nil {
 		return nil, err

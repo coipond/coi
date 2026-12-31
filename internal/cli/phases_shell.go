@@ -677,7 +677,7 @@ func (a *App) runToolPhase(s *shellState) session.Phase {
 			// Resolve the env once, before the report: env_commands run here, so
 			// the report names what was actually minted, and the tool gets the
 			// same env.
-			containerEnv, userPtr, envSources, err := a.buildContainerEnv(s.result)
+			containerEnv, userPtr, envSources, err := a.buildContainerEnv(ctx, s.result)
 			if err != nil {
 				return nil, err
 			}

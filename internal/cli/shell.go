@@ -358,7 +358,7 @@ var escapedDeclaredToolRemedy = strings.NewReplacer("[", `\[`, "]", `\]`).Replac
 // It sets HOME, TERM (sanitized), IS_SANDBOX, merges config environment, resolves forward_env, and
 // runs env_commands (host commands whose trimmed stdout is injected). A failing env_command is fatal.
 // It also returns the source of each config-set variable, for the grants report.
-func (a *App) buildContainerEnv(result *session.SetupResult) (map[string]string, *int, session.EnvGrants, error) {
+func (a *App) buildContainerEnv(ctx context.Context, result *session.SetupResult) (map[string]string, *int, session.EnvGrants, error) {
 	user := container.CodeUID
 	if result.RunAsRoot {
 		user = 0
@@ -394,6 +394,10 @@ func (a *App) buildContainerEnv(result *session.SetupResult) (map[string]string,
 	if err != nil {
 		return nil, nil, session.EnvGrants{}, err
 	}
+
+	// A forwarded GIT_CONFIG_COUNT would replace coi's container-level one;
+	// fold coi's entries in so neither side is silently lost.
+	session.MergeWorktreeGCEnv(ctx, result.ContainerName, containerEnv)
 
 	// Sanitize TERM if user explicitly provided it via config
 	if userTerm, exists := containerEnv["TERM"]; exists {

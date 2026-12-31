@@ -11,8 +11,8 @@ import (
 // gitIdentityEnvMarkerKey records (comma-separated) which environment.* keys coi
 // set for the locked git identity on the previous setup, so a later run can unset
 // them when the lock is turned off or the identity changes. Kept SEPARATE from
-// toolEnvMarkerKey so the two reconcilers never unset each other's keys (no
-// tool's GetContainerEnv emits GIT_*).
+// toolEnvMarkerKey and worktreeGCEnvConfigKey so the reconcilers never unset
+// each other's keys (no tool's GetContainerEnv emits GIT_*).
 const gitIdentityEnvMarkerKey = "user.coi.git_env_keys"
 
 // ApplyGitIdentityContainerEnv is Layer 1 of the identity lock: it pins

@@ -1165,6 +1165,10 @@ func configureGitIdentity(ctx context.Context, result *SetupResult, opts SetupOp
 	// user.*` overrides lose without rewriting history. No-op (and unsets stale
 	// keys) when the identity isn't locked.
 	ApplyGitIdentityContainerEnv(ctx, result.ContainerName, opts.Git.Identity, identityLock, opts.Logger)
+	// The git reflog-expiry keys, when this container mounts sibling worktree
+	// admin dirs read-only (no-op and unset otherwise). Runs after the security
+	// devices were flushed, so it reads the mounts this session made.
+	ApplyWorktreeGCEnv(ctx, result.ContainerName, opts.Logger)
 	return nil
 }
 

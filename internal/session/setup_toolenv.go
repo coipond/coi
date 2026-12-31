@@ -94,14 +94,15 @@ type toolEnvPlan struct {
 	setKeys []string          // keys of set, sorted (deterministic apply order)
 	unset   []string          // previously-set keys no longer desired, sorted
 	skipped []string          // desired keys dropped for an unsafe value, sorted
-	marker  string            // comma-joined applied keys for toolEnvMarkerKey
+	marker  string            // comma-joined applied keys, for the caller's marker key
 }
 
-// planContainerEnv is the pure decision core shared by applyToolContainerEnv and
-// ApplyGitIdentityContainerEnv: given the previous marker (keys coi set last time)
-// and a desired env map, it decides which environment.* keys to set, which stale
-// ones to unset, which to skip as unsafe, and the new marker value. Kept free of
-// Incus calls so the reconciliation is unit-tested.
+// planContainerEnv is the pure decision core shared by applyToolContainerEnv,
+// ApplyGitIdentityContainerEnv and ApplyWorktreeGCEnv: given the previous
+// marker (keys coi set last time) and a desired env map, it decides which
+// environment.* keys to set, which stale ones to unset, which to skip as
+// unsafe, and the new marker value. Kept free of Incus calls so the
+// reconciliation is unit-tested.
 func planContainerEnv(prevMarker string, desired map[string]string) toolEnvPlan {
 	plan := toolEnvPlan{set: map[string]string{}}
 

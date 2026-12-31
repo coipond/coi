@@ -284,3 +284,51 @@ def test_worktree_add_below_workspace(coi_binary, cleanup_containers, wt_cleanup
         f"worktree add below the workspace must work:\n{result.stdout}{result.stderr}"
     )
     assert "in-sub" in git("-C", str(sub), "log", "--oneline").stdout
+
+
+def test_gc_with_sibling_worktree(coi_binary, cleanup_containers, wt_cleanup, tmp_path):
+    """With a sibling admin dir mounted read-only, coi sets gc.reflogExpire and
+    gc.reflogExpireUnreachable to never for git in the container: `git gc` and
+    `git maintenance run` exit 0 with no reflog errors, the sibling's reflog is
+    untouched, and the host repo keeps its own expiry (coi's keys are container
+    environment only)."""
+    wt, common = _setup_worktree(tmp_path, wt_cleanup)
+    main = common.parent
+    sib = tmp_path / "sib"
+    git("worktree", "add", "-q", str(sib), "-b", "sib", cwd=str(main))
+    wt_cleanup.append(sib)
+    sib_admin = common / "worktrees" / "sib"
+    assert (sib_admin / "logs" / "HEAD").exists(), "test setup: sibling should have a reflog"
+    logs_before = (sib_admin / "logs" / "HEAD").read_bytes()
+
+    gc = _coi_run(coi_binary, wt, f"git -C {wt} gc 2>&1")
+    combined = gc.stdout + gc.stderr
+    assert gc.returncode == 0, f"git gc must succeed with the reflog keys set:\n{combined}"
+    assert "cannot lock ref" not in combined, f"git gc must not touch sibling reflogs:\n{combined}"
+
+    maint = _coi_run(coi_binary, wt, f"git -C {wt} maintenance run 2>&1")
+    combined = maint.stdout + maint.stderr
+    assert maint.returncode == 0, f"git maintenance run must succeed:\n{combined}"
+    assert "task 'gc' failed" not in combined, f"the gc task must not fail:\n{combined}"
+
+    assert (sib_admin / "logs" / "HEAD").read_bytes() == logs_before, "sibling reflog changed"
+
+    cfg = _coi_run(coi_binary, wt, f"git -C {wt} config --get gc.reflogExpire")
+    assert cfg.returncode == 0 and cfg.stdout.strip() == "never", (
+        f"coi's gc.reflogExpire must reach git in the container:\n{cfg.stdout}{cfg.stderr}"
+    )
+    host = git("-C", str(main), "config", "--get", "gc.reflogExpire", check=False)
+    assert host.returncode == 1, (
+        f"the host repo must keep its own expiry:\n{host.stdout}{host.stderr}"
+    )
+
+
+def test_gc_keys_absent_without_sibling(coi_binary, cleanup_containers, wt_cleanup, tmp_path):
+    """Without a read-only sibling admin dir the keys are not set: git inside
+    the container finds no gc.reflogExpire, so reflog expiry stays as git
+    ships it."""
+    wt, _ = _setup_worktree(tmp_path, wt_cleanup)
+    result = _coi_run(coi_binary, wt, f"git -C {wt} config --get gc.reflogExpire")
+    assert result.returncode == 1, (
+        f"gc.reflogExpire must be unset without a sibling:\n{result.stdout}{result.stderr}"
+    )
