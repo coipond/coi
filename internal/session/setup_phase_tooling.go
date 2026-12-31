@@ -161,9 +161,9 @@ func (st *setupState) markMemoryOwner() {
 // for it. When the first probe measured the memory's newest mtime, that
 // comparison runs on the host; only when the age is unknown does a second
 // probe weigh it in the container. A save that cannot finish fails the launch
-// instead of letting the clear eat the conversation. It changes nothing in
-// the sessions dir (saveWholeSessionData), so the retry weighs the memory
-// against the same threshold as this launch.
+// instead of letting the clear eat the conversation. A pull that did not
+// complete changes nothing in the sessions dir (saveWholeSessionData), so the
+// retry weighs the memory against the same threshold as this launch.
 func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 	owner := disp.owner
 	if owner == "" || ValidateSessionID(owner) != nil {

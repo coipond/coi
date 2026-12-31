@@ -779,7 +779,8 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 // saveWholeSessionData is saveSessionData for a caller that deletes the
 // container's copy next: only a complete pull replaces the saved copy, and
 // anything less is an error that leaves the saved copy, an interrupted swap
-// of it and the metadata as they were.
+// of it and the metadata as they were. A metadata write that fails after a
+// complete pull is an error too; the new saved copy stays.
 func saveWholeSessionData(mgr container.ContainerManager, containerName string, sessionID string, persistent bool, profileName string, profileFromDefault bool, workspace string, sessionsDir string, t tool.Tool, logger, debug func(string)) error {
 	err := pullSessionData(mgr, containerName, sessionID, persistent, profileName, profileFromDefault, workspace, sessionsDir, t, logger, debug, true)
 	if err != nil {
