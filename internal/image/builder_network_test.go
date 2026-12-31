@@ -396,32 +396,76 @@ func TestBuild_InterruptAtEachStep(t *testing.T) {
 	}
 }
 
-// The alias update runs after the cleanup, and the cleanup releases the signal
-// watcher, whose cancel lands on the same context a signal does. So a failing
-// `incus image alias create` with no signal at all must keep its own cause:
-// reporting an interrupt there makes `coi build --all` drop the images it has
-// not built yet, and hides what went wrong.
-func TestBuild_AliasErrorAfterCleanup(t *testing.T) {
+// Ctrl-C while the build script finishes anyway: its result is not published.
+func TestBuild_InterruptInFinishedScript(t *testing.T) {
+	fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+	logPath := useFakeNetwork(t, fake,
+		`*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
+*"bash -c /tmp/build.sh"*) kill -TERM $PPID; sleep 0.3 ;;`)
+
+	res := NewBuilder(customBuildOptions(t, logPath)).Build()
+	if !errors.Is(res.Error, ErrInterrupted) {
+		t.Fatalf("err = %v, want ErrInterrupted", res.Error)
+	}
+	if log := readLog(t, logPath); strings.Contains(log, "publish "+BuildContainer) {
+		t.Errorf("an interrupted build must not publish:\n%s", log)
+	}
+}
+
+// publishedBuildCases are incus stub arms for a build that gets as far as its
+// published image: the script exits with scriptExit, and the image list holds
+// the version alias the publish was given.
+func publishedBuildCases(t *testing.T, scriptExit string) string {
+	t.Helper()
 	aliasFile := filepath.Join(t.TempDir(), "alias")
-	failingAlias := `*"image alias create"*) echo "alias create failed" >&2; exit 1 ;;`
-	publishOK := `*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
-*"bash -c /tmp/build.sh"*) exit 0 ;;
+	return `*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
+*"bash -c /tmp/build.sh"*) exit ` + scriptExit + ` ;;
 *"publish ` + BuildContainer + `"*) echo "$*" | sed -n 's/.*--alias \([^ ]*\).*/\1/p' > ` + aliasFile + ` ;;
 *"image list"*) echo "[{\"fingerprint\":\"f00d\",\"aliases\":[{\"name\":\"$(cat ` + aliasFile + `)\"}]}]" ;;
 `
+}
 
-	fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
-	logPath := useFakeNetwork(t, fake, publishOK+failingAlias)
+// The steps after the cleanup run without the signal watcher, and releasing it
+// cancels the same context a signal does. So their failure with no signal at
+// all must keep its own cause: reporting an interrupt there makes
+// `coi build --all` drop the images it has not built yet, and hides what went
+// wrong.
+func TestBuild_ErrorAfterCleanup(t *testing.T) {
+	tests := []struct {
+		name        string
+		aliasCreate string
+		want        string
+	}{
+		{
+			name:        "alias update",
+			aliasCreate: `echo "alias create failed" >&2; exit 1`,
+			want:        "failed to create alias",
+		},
+		{
+			name:        "user-hosts state",
+			aliasCreate: `mkdir -p "$HOME/.coi/network-cache/images-with-hosts"`, // a directory, so the read fails
+			want:        "failed to record user-hosts state",
+		},
+	}
 
-	res := NewBuilder(customBuildOptions(t, logPath)).Build()
-	if errors.Is(res.Error, ErrInterrupted) {
-		t.Fatalf("err = %v, want the alias failure, not an interrupt", res.Error)
-	}
-	if res.Error == nil || !strings.Contains(res.Error.Error(), "failed to create alias") {
-		t.Fatalf("err = %v, want the alias failure", res.Error)
-	}
-	if res.Fingerprint == "" {
-		t.Error("the image was published: the result should carry its fingerprint")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			fake := &fakeBuildNetwork{mode: config.NetworkModeRestricted}
+			logPath := useFakeNetwork(t, fake,
+				publishedBuildCases(t, "0")+`*"image alias create"*) `+tc.aliasCreate+` ;;`)
+
+			res := NewBuilder(customBuildOptions(t, logPath)).Build()
+			if errors.Is(res.Error, ErrInterrupted) {
+				t.Fatalf("err = %v, want the step's own failure, not an interrupt", res.Error)
+			}
+			if res.Error == nil || !strings.Contains(res.Error.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", res.Error, tc.want)
+			}
+			if res.Fingerprint == "" {
+				t.Error("the image was published: the result should carry its fingerprint")
+			}
+		})
 	}
 }
 
@@ -429,7 +473,6 @@ func TestBuild_AliasErrorAfterCleanup(t *testing.T) {
 // still in place, so a signal in it does not end the process: the build has to
 // report it, whether the steps before it worked or failed.
 func TestBuild_InterruptDuringCleanup(t *testing.T) {
-	aliasFile := filepath.Join(t.TempDir(), "alias")
 	tests := []struct {
 		name          string
 		scriptExit    string
@@ -446,11 +489,7 @@ func TestBuild_InterruptDuringCleanup(t *testing.T) {
 				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 				time.Sleep(300 * time.Millisecond) // let the watcher cancel the context
 			}
-			logPath := useFakeNetwork(t, fake,
-				`*"ip -4 addr show"*) echo "inet 10.0.0.2/24 brd +" ;;
-*"bash -c /tmp/build.sh"*) exit `+tc.scriptExit+` ;;
-*"publish `+BuildContainer+`"*) echo "$*" | sed -n 's/.*--alias \([^ ]*\).*/\1/p' > `+aliasFile+` ;;
-*"image list"*) echo "[{\"fingerprint\":\"f00d\",\"aliases\":[{\"name\":\"$(cat `+aliasFile+`)\"}]}]" ;;`)
+			logPath := useFakeNetwork(t, fake, publishedBuildCases(t, tc.scriptExit))
 
 			res := NewBuilder(customBuildOptions(t, logPath)).Build()
 			if !errors.Is(res.Error, ErrInterrupted) {
