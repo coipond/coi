@@ -410,9 +410,10 @@ func TestForwardConfiguredSockets_ListErrorIsLogged(t *testing.T) {
 	}
 }
 
-// forwardSocket removes the old device before a failed add: it is not
-// removed (and warned about) a second time.
-func TestForwardConfiguredSockets_FailedAddRemovesOnce(t *testing.T) {
+// When the add keeps failing, the forward path removes the device (the
+// removal succeeds here, so nothing is warned about): a failed forward never
+// leaves a device behind silently.
+func TestForwardConfiguredSockets_FailedAddRemovesDevice(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	host := newTestSocket(t, "a.sock")
 	f := &fakeForwarder{devices: []string{"socket-0"}, addErr: fmt.Errorf("add failed")}
