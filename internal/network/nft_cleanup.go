@@ -15,6 +15,24 @@ import (
 // NFTCommandTimeout is the maximum time to wait for nft commands
 const NFTCommandTimeout = 10 * time.Second
 
+// Bracketed log-prefix tokens of the nft LOG rules internal/nftmonitor
+// installs: the kernel logs each matched packet as NFT_COI[<ip>],
+// NFT_DNS[<ip>] or NFT_SUSPICIOUS[<ip>]. The rule installer and log readers
+// of internal/nftmonitor, this package's cleaner and internal/cleanup match
+// rules on these exact tokens.
+const (
+	LogPrefixCOI        = "NFT_COI"
+	LogPrefixDNS        = "NFT_DNS"
+	LogPrefixSuspicious = "NFT_SUSPICIOUS"
+)
+
+// LogPrefixes are the bracketed log-prefix tokens of the nft LOG rules.
+var LogPrefixes = []string{
+	LogPrefixCOI + "[",
+	LogPrefixDNS + "[",
+	LogPrefixSuspicious + "[",
+}
+
 // CleanupNFTMonitoringRules removes any NFT monitoring rules for a container IP.
 // This is used during container kill to clean up rules that were added by the
 // nftmonitor package. Returns nil if no rules found (not an error during cleanup).
@@ -38,9 +56,9 @@ func CleanupNFTMonitoringRules(containerIP string) error {
 	lines := strings.Split(string(output), "\n")
 	var errs []error
 	for _, line := range lines {
-		if strings.Contains(line, fmt.Sprintf("NFT_COI[%s]", containerIP)) ||
-			strings.Contains(line, fmt.Sprintf("NFT_DNS[%s]", containerIP)) ||
-			strings.Contains(line, fmt.Sprintf("NFT_SUSPICIOUS[%s]", containerIP)) {
+		if strings.Contains(line, fmt.Sprintf("%s[%s]", LogPrefixCOI, containerIP)) ||
+			strings.Contains(line, fmt.Sprintf("%s[%s]", LogPrefixDNS, containerIP)) ||
+			strings.Contains(line, fmt.Sprintf("%s[%s]", LogPrefixSuspicious, containerIP)) {
 			// Extract handle number from line like: "... # handle 123"
 			if handle := extractNFTHandle(line); handle != "" {
 				// Keep going on a failed delete: the session supervisor removes

@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,5 +74,22 @@ func TestCreateFile_RootOwned(t *testing.T) {
 	if len(logged) != 1 || !strings.HasPrefix(logged[0], "--project "+IncusProject+" file push --uid 0 --gid 0 --mode 0600 ") ||
 		!strings.HasSuffix(logged[0], " c1/etc/x") {
 		t.Errorf("incus calls = %q, want a root-owned 0600 push to c1/etc/x", logged)
+	}
+}
+
+// A failed push classifies a recognized Incus failure with a sentinel while
+// the error keeps its bare text, so `coi file push` exits 3 or 4 unchanged.
+func TestPushFile_ClassifiesIncusFailure(t *testing.T) {
+	fakeIncusScript(t, `echo "Error: Not found: Instance not found" >&2; exit 1`)
+	src := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(src, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := NewManager("c1").PushFile(src, "/x")
+	if !errors.Is(err, ErrContainerNotFound) {
+		t.Errorf("want ErrContainerNotFound, got %v", err)
+	}
+	if err.Error() != "exit status 1" {
+		t.Errorf("error text = %q, want the bare exit status", err)
 	}
 }

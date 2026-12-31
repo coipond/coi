@@ -7,6 +7,8 @@ Tests that:
   check, ordinary agent commands (the workloads of the other false_positives
   tests) and an ESTABLISHED connection to a LAN service leave the container
   running and raise no HIGH or CRITICAL threat, with pause and kill on;
+  every workload is proven to have run (exit code, or the injected process
+  visible in the container) before the threat read;
 - beside them, in each mode, port 4444 on the same LAN host and
   169.254.169.254 are still flagged, and so is a LAN host that is not
   permitted (allowlist and hardened only: open mode allows the LAN)."""
@@ -16,11 +18,13 @@ from pathlib import Path
 
 import pytest
 
-from support.helpers import exec_in, fake_lan
+from support.helpers import fake_lan
 from support.monitoring import (
     AGENT_COMMANDS_NOT_REVERSE_SHELLS,
     assert_established,
     container_absent,
+    container_failure_context,
+    exec_proved,
     get_container_state,
     get_threat_events,
     hold_connect,
@@ -28,7 +32,9 @@ from support.monitoring import (
     is_c2_port_threat,
     is_metadata_threat,
     monitored_shell,
+    wait_for_literal_processes,
     wait_for_threats,
+    which_check_proved,
 )
 
 SUBNET = "192.168.205"
@@ -90,6 +96,12 @@ def _service(mode, lan_host):
     return lan_host if mode == "open" else "service.lan"
 
 
+def _exit_zero(rc, out):
+    """The proof for a benign command that has no output marker of its own: it
+    exited 0."""
+    return None if rc == 0 else "the command did not exit 0"
+
+
 @pytest.mark.parametrize("mode,slot", [("open", 92), ("allowlist", 93), ("hardened", 94)])
 def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
     """Pause and kill on: any false HIGH pauses the container, any false
@@ -108,17 +120,52 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
             holders,
         ),
     ):
-        holders.append(hold_connect(container_name, _service(mode, lan_host), 443))
-        assert_established(container_name, holders[-1], lan_host, 443)
+        # Budget for everything between the holder's start and its re-check at
+        # the read. With every step at its own timeout that is ~195 s: the setup
+        # proof (15 s poll), the four 30 s exec timeouts (120 s), the one
+        # shared 30 s proof exec, the 15 s settle and the re-check's own 15 s
+        # poll; a runner that spends 1 s on each step needs about 25 s of it.
+        # The holder lives 900 s, so even a runner slower than every timeout at
+        # once never sees it expire before the re-check, and each injected
+        # process lives 600 s, so the first of them is still there when the last
+        # inject, the proof and the settle are done.
+        service_holder = hold_connect(container_name, _service(mode, lan_host), 443, seconds=900)
+        holders.append(service_holder)
+        assert_established(container_name, service_holder, lan_host, 443)
         for cmd in (
             "bash /workspace/build.sh",
             "cat /workspace/data.txt",
             "python3 /workspace/benign.py",
-            "which nc || echo 'nc not found'",
         ):
-            exec_in(coi_binary, container_name, cmd, timeout=30)
+            exec_proved(
+                coi_binary,
+                container_name,
+                cmd,
+                _exit_zero,
+                timeout=30,
+                label=f"{mode}: ",
+            )
+        exec_proved(
+            coi_binary,
+            container_name,
+            "which nc",
+            which_check_proved,
+            timeout=30,
+            label=f"{mode}: ",
+        )
         for cmdline in AGENT_COMMANDS_NOT_REVERSE_SHELLS:
-            inject_literal_process(container_name, cmdline)
+            inject_literal_process(container_name, cmdline, seconds=600)
+        # One exec proves the whole batch, under one deadline: proving the 13
+        # separately would add 13 x 30 s of worst-case waiting to the holder's
+        # budget for nothing.
+        missing = wait_for_literal_processes(container_name, AGENT_COMMANDS_NOT_REVERSE_SHELLS)
+        if missing:
+            pytest.fail(
+                f"{mode}: injected commands never started in the container:\n"
+                + "\n".join(f"  {c!r}" for c in missing)
+                + "\n"
+                + container_failure_context(container_name)
+            )
 
         # Several poll cycles for both monitors to (not) react.
         time.sleep(15)
@@ -134,6 +181,9 @@ def test_benign_workloads_not_flagged(test_workspace, coi_binary, mode, slot):
         assert state == "Running", (
             f"{mode}: container should stay Running, got {state}. Events:\n{listing}"
         )
+        # The LAN connection was proven open at the start only: prove it again
+        # at the read, or the assert below passes vacuously on a dead holder.
+        assert_established(container_name, service_holder, lan_host, 443)
         flagged = [e for e in events if e.get("level") in ("high", "critical")]
         assert not flagged, f"{mode}: benign workloads were flagged:\n{listing}"
 
@@ -169,8 +219,12 @@ def test_positive_controls(test_workspace, coi_binary, mode, slot):
             holders,
         ),
     ):
-        holders.append(hold_connect(container_name, _service(mode, hosts[0]), 443))
-        assert_established(container_name, holders[-1], hosts[0], 443)
+        # seconds must exceed the setup proof and the three 45 s control
+        # waits, or the re-check at the final read fails on a slow runner when
+        # nothing is wrong.
+        service_holder = hold_connect(container_name, _service(mode, hosts[0]), 443, seconds=210)
+        holders.append(service_holder)
+        assert_established(container_name, service_holder, hosts[0], 443)
         checks = {}
         for name in controls:
             sockets, match = CONTROLS[name](hosts)
@@ -187,6 +241,10 @@ def test_positive_controls(test_workspace, coi_binary, mode, slot):
             for e in get_threat_events(container_name, nft=True)
             if f"{hosts[0]}:443" in e.get("description", "")
         ]
+        # The service connection was proven open at the start only: prove it
+        # again at the read, or the assert below passes vacuously on a dead
+        # holder.
+        assert_established(container_name, service_holder, hosts[0], 443)
         assert not benign, f"{mode}: the LAN service was flagged: {benign}"
 
 

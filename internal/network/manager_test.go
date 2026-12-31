@@ -529,12 +529,30 @@ func TestSetupForContainer_OpenMetadataRulesFail(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetupForContainer succeeded, want an error when the rules failed")
 	}
-	for _, want := range []string{"cannot block the cloud metadata endpoint", "could not add the nft rules", "block_metadata_endpoint = false"} {
+	for _, want := range []string{"cannot block the cloud metadata endpoint", "could not add the nft rules", "so coi refuses to continue without it", "block_metadata_endpoint = false"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error missing %q:\n%v", want, err)
 		}
 	}
 	if calls := readCalls(t, logPath); strings.Contains(calls, "coi-boot-coi-rules-fail") {
 		t.Errorf("the boot block must stay on failure, got:\n%s", calls)
+	}
+}
+
+// The refresher's answers arrive after the caller has shown the setup
+// warnings: they reach the logger only, never ResolvedHostWarnings.
+func TestRefreshAllowedIPs_DoesNotCollectHostWarnings(t *testing.T) {
+	stubHostAddrs(t, "10.0.0.1")
+	m := newManagerForRefreshTest(t, &stubNft{},
+		map[string][]string{"svc.example.invalid": {"10.0.0.1"}},
+		[]string{"svc.example.invalid"})
+	if _, err := m.refreshAllowedIPs(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.hostAddrWarned["10.0.0.1"] {
+		t.Error("the refresher must still warn in the logger")
+	}
+	if len(m.ResolvedHostWarnings()) != 0 {
+		t.Errorf("a refresh must not add setup warnings, got %q", m.ResolvedHostWarnings())
 	}
 }

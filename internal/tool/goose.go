@@ -87,7 +87,7 @@ func (g *GooseTool) BuildHeadlessCommand(spec LaunchSpec) ([]string, error) {
 // DiscoverSessionID returns the session found by the in-container session
 // list (SetSessionDiscoveryOutput), or "". goose keeps its sessions in a
 // SQLite store in its data dir, not in stateDir.
-func (g *GooseTool) DiscoverSessionID(stateDir string) string { return g.discoveredID }
+func (g *GooseTool) DiscoverSessionID(stateDir, _ string) string { return g.discoveredID }
 
 // SessionDiscoveryCommand implements ToolWithContainerSessionDiscovery: it
 // lists the sessions goose matches to the workspace, newest activity first.

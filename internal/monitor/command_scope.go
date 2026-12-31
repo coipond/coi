@@ -97,12 +97,11 @@ var commandPrefixWords = map[string]bool{
 // The words after argv[0] are quoted as shell words and read as shell code: a
 // shell then takes only the word after -c as code, as it does in reality, and
 // the words after it are the payload's positional arguments. A program that
-// carries a quote is scoped twice: once with the quotes escaped, so it cannot
-// open a shell quote that swallows the rest of the line, and once as shell
+// carries a quote, a backslash or a space is scoped twice: once with those
+// bytes escaped, so a quote cannot open a shell quote that swallows the rest
+// of the line and a space cannot split the program word, and once as shell
 // code, so a process that renames itself to read as a reverse-shell command —
-// also one wrapped in quotes, sh -c "nc -e ..." — is matched on purpose. A
-// path with spaces parses as it did when the whole command line was
-// space-joined.
+// also one wrapped in quotes, sh -c "nc -e ..." — is matched on purpose.
 func newCommandScope(proc Process) commandScope {
 	var s commandScope
 	if len(proc.Argv) > 1 {
@@ -122,20 +121,22 @@ func newCommandScope(proc Process) commandScope {
 	return s
 }
 
-// escapeArgv0 backslash-escapes the quote and backslash bytes of argv[0] so the
-// joined command line keeps the word boundaries the collector recorded: a
-// binary renamed to carry a quote — an evasion — then cannot open a shell quote
-// that swallows the rest of the line. nextShellWord undoes the escapes, so the
-// program name is read unchanged. newCommandScope also scopes the unescaped
-// argv[0], so the escaping never hides a renamed reverse shell.
+// escapeArgv0 backslash-escapes the quote, backslash and whitespace bytes of
+// argv[0] so the joined command line keeps the word boundaries the collector
+// recorded: a binary renamed to carry a quote — an evasion — then cannot open
+// a shell quote that swallows the rest of the line, and a binary whose path
+// carries a space stays the one program word the collector saw. nextShellWord
+// undoes the escapes, so the program name is read unchanged. newCommandScope
+// also scopes the unescaped argv[0], so the escaping never hides a renamed
+// reverse shell.
 func escapeArgv0(s string) string {
-	if !strings.ContainsAny(s, "\"'\\") {
+	if !strings.ContainsAny(s, "\"'\\ \t\n") {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s) + 4)
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c == '"' || c == '\'' || c == '\\' {
+		if c := s[i]; c == '"' || c == '\'' || c == '\\' || isShellSpace(c) {
 			b.WriteByte('\\')
 		}
 		b.WriteByte(s[i])
@@ -247,7 +248,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 	case wholeArgvPrograms[prog] || wholeArgvPrograms[name]:
 		body := strings.ToLower(cmd)
 		if prog == "socat" || name == "socat" {
-			body = stripSocatQuotesShell(body)
+			body = stripSocatEscapesShell(body)
 		}
 		s.bodies = append(s.bodies, body)
 	case isInterp:
@@ -255,19 +256,20 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			s.bodies = append(s.bodies, strings.ToLower(cmd))
 		}
 	case isRenamedSocat(cmd, pos):
-		s.bodies = append(s.bodies, stripSocatQuotesShell(strings.ToLower(cmd)))
+		s.bodies = append(s.bodies, stripSocatEscapesShell(strings.ToLower(cmd)))
 	}
 }
 
-// stripSocatQuotesShell strips matched quote pairs from each shell word of a
-// socat command separately, the way socat strips them within one address
-// argument. Stripping per word, not over the whole line, keeps a quote in one
-// word — argv0, an option value, or a shell-quoted argument — from pairing with
-// a quote in another and mangling both, which is how a single-quoted exec
-// keyword or a quote in argv0 hid the alert. nextShellWord first undoes the
-// shell quoting the collector added, so each word is read as socat sees it.
-func stripSocatQuotesShell(cmd string) string {
-	if !strings.ContainsAny(cmd, "\"'") {
+// stripSocatEscapesShell strips socat's quote pairs and backslash escapes from
+// each shell word of a socat command separately, the way socat strips them
+// within one address argument. Stripping per word, not over the whole line,
+// keeps a quote in one word — argv0, an option value, or a shell-quoted
+// argument — from pairing with a quote in another and mangling both, which is
+// how a single-quoted exec keyword or a quote in argv0 hid the alert.
+// nextShellWord first undoes the shell quoting the collector added, so each
+// word is read as socat sees it.
+func stripSocatEscapesShell(cmd string) string {
+	if !strings.ContainsAny(cmd, "\"'\\") {
 		return cmd
 	}
 	var b strings.Builder
@@ -279,7 +281,7 @@ func stripSocatQuotesShell(cmd string) string {
 		if b.Len() > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(stripSocatQuotes(w))
+		b.WriteString(stripSocatEscapes(w))
 		pos = end
 	}
 	return b.String()
@@ -372,7 +374,7 @@ func isRenamedSocat(cmd string, pos int) bool {
 		}
 	}
 	isExec := func(a string) bool {
-		a = stripSocatQuotes(a)
+		a = stripSocatEscapes(a)
 		return strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:")
 	}
 	return (isSocatNetAddr(addrs[0]) && isExec(addrs[1])) ||
@@ -391,7 +393,7 @@ func isSocatNetAddr(arg string) bool {
 	if strings.ContainsAny(addr, " \t\n") {
 		return false
 	}
-	loc := socatNetAddrRe.FindStringIndex(stripSocatQuotes(addr))
+	loc := socatNetAddrRe.FindStringIndex(stripSocatEscapes(addr))
 	if loc == nil || loc[0] != 0 {
 		return false
 	}

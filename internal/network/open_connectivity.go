@@ -9,14 +9,14 @@ import (
 )
 
 // EnsureOpenConnectivity opens the network path of a container that runs
-// outside a session (the image build container, a health probe): the same
-// open-mode decision a session applies — nft accept rules plus the hairpin
-// block, or the iptables bridge fallback when nft is unusable. Problems are
-// logged to log with Errorf, as in a session. pathOpen reports whether a
-// forward rule was actually put in place; warnings that left the path open
-// (hairpin block, base rules) do not clear it. The returned cleanup removes
-// what was added and is never nil; like a session teardown it keeps the
-// iptables bridge rules while any other container still runs.
+// outside a session (a health probe): the same open-mode decision a session
+// applies — nft accept rules plus the hairpin block, or the iptables bridge
+// fallback when nft is unusable. Problems are logged to log with Errorf, as
+// in a session. pathOpen reports whether a forward rule was actually put in
+// place; warnings that left the path open (hairpin block, base rules) do not
+// clear it. The returned cleanup removes what was added and is never nil;
+// like a session teardown it keeps the iptables bridge rules while any other
+// container still runs.
 func EnsureOpenConnectivity(containerName string, log *logger.SessionLogger) (cleanup func(), pathOpen bool) {
 	useSudo := SudoEnabled()
 	cfg := &config.NetworkConfig{Mode: config.NetworkModeOpen, UseSudo: &useSudo}
@@ -67,7 +67,7 @@ func (m *Manager) applyOpenConnectivity(containerName string) (nftUsable, pathOp
 			if blockMetadata {
 				return false, false, metadataNotEnforced(fmt.Sprintf("could not get the container IP: %v", err))
 			}
-			m.logger.Errorf("Warning: could not get container IP for open mode rules: %v", err)
+			m.logger.Errorf("Warning: %s has no IP address yet, so its open-mode nft rules were not applied: %v", containerName, err)
 			return nftUsable, false, nil
 		}
 		m.containerIP = containerIP

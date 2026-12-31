@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ func monI(i int) *int       { return &i }
 func monS(s string) *string { return &s }
 func monStrict() MonitoringConfig {
 	return MonitoringConfig{
-		Enabled: monB(true), AutoPauseOnHigh: monB(true), AutoKillOnCritical: monB(true), ForensicsOnKill: monB(true),
+		Enabled: monB(true), AutoPauseOnHigh: monB(true), AutoKillOnCritical: monB(true), ForensicsOnKill: monB(true), CanaryFiles: monB(true),
 		ReverseShellOneLiners: monS("critical"), PollIntervalSec: 2, FileReadThresholdMB: 50, FileReadRateMBPerSec: 10,
 		ProcessCountThreshold: 500, ProcessSpawnRateThreshold: monI(100), AuditLogRetentionDays: monI(30),
 		RejectedBurstThreshold: 10, RejectedBurstWindowSec: 60,
@@ -39,6 +40,10 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "pause", in: func(m *MonitoringConfig) { m.AutoPauseOnHigh = monB(false) }, dropped: "auto_pause_on_high"},
 		{name: "kill", in: func(m *MonitoringConfig) { m.AutoKillOnCritical = monB(false) }, dropped: "auto_kill_on_critical"},
 		{name: "forensics", in: func(m *MonitoringConfig) { m.ForensicsOnKill = monB(false) }, dropped: "forensics_on_kill"},
+		{name: "canaries off", in: func(m *MonitoringConfig) { m.CanaryFiles = monB(false) }, dropped: "canary_files"},
+		{name: "canaries on over unset base", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.CanaryFiles = monB(true) }},
+		{name: "canary paths", in: func(m *MonitoringConfig) { m.CanaryPaths = &[]string{"notes.txt"} }, dropped: "canary_paths"},
+		{name: "no canary paths over unset base", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.CanaryPaths = &[]string{} }, dropped: "canary_paths"},
 		{name: "nft enabled", in: func(m *MonitoringConfig) { m.NFT.Enabled = monB(false) }, dropped: "nft.enabled"},
 		{name: "nft log dns", in: func(m *MonitoringConfig) { m.NFT.LogDNSQueries = monB(false) }, dropped: "nft.log_dns_queries"},
 		{name: "one-liners off", in: func(m *MonitoringConfig) { m.ReverseShellOneLiners = monS("off") }, dropped: "reverse_shell_one_liners"},
@@ -48,7 +53,9 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "one-liners warn over off", base: func() MonitoringConfig { return MonitoringConfig{ReverseShellOneLiners: monS("off")} }, in: func(m *MonitoringConfig) { m.ReverseShellOneLiners = monS("Warn") }},
 		{name: "one-liners unknown reads as critical", base: func() MonitoringConfig { return MonitoringConfig{ReverseShellOneLiners: monS("warn")} }, in: func(m *MonitoringConfig) { m.ReverseShellOneLiners = monS("bogus") }},
 		{name: "poll higher", in: func(m *MonitoringConfig) { m.PollIntervalSec = 3600 }, dropped: "poll_interval_sec"},
-		{name: "poll lower", in: func(m *MonitoringConfig) { m.PollIntervalSec = 1 }},
+		{name: "poll lower", in: func(m *MonitoringConfig) { m.PollIntervalSec = 1 }, dropped: "poll_interval_sec"},
+		{name: "poll equal", in: func(m *MonitoringConfig) { m.PollIntervalSec = 2 }},
+		{name: "poll over unset base", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.PollIntervalSec = 5 }},
 		{name: "poll negative", in: func(m *MonitoringConfig) { m.PollIntervalSec = -1 }, dropped: "poll_interval_sec"},
 		{name: "read threshold higher", in: func(m *MonitoringConfig) { m.FileReadThresholdMB = 1e6 }, dropped: "file_read_threshold_mb"},
 		{name: "read threshold lower", in: func(m *MonitoringConfig) { m.FileReadThresholdMB = 5 }},
@@ -92,12 +99,13 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "everything weaker at once", in: func(m *MonitoringConfig) {
 			*m = MonitoringConfig{
 				Enabled: monB(false), AutoPauseOnHigh: monB(false), AutoKillOnCritical: monB(false), ForensicsOnKill: monB(false),
+				CanaryFiles: monB(false), CanaryPaths: &[]string{},
 				ReverseShellOneLiners: monS("off"), PollIntervalSec: 3600, FileReadThresholdMB: 1e6, FileReadRateMBPerSec: 1e6,
 				ProcessCountThreshold: 1e6, ProcessSpawnRateThreshold: monI(0), AuditLogRetentionDays: monI(1),
 				RejectedBurstThreshold: 1e6, RejectedBurstWindowSec: 1,
 				NFT: NFTMonitoringConfig{Enabled: monB(false), RateLimitPerSecond: 1, DNSQueryThreshold: 1e6, LogDNSQueries: monB(false), LimaHost: "x"},
 			}
-		}, dropped: "audit_log_retention_days,auto_kill_on_critical,auto_pause_on_high,enabled,file_read_rate_mb_per_sec,file_read_threshold_mb," +
+		}, dropped: "audit_log_retention_days,auto_kill_on_critical,auto_pause_on_high,canary_files,canary_paths,enabled,file_read_rate_mb_per_sec,file_read_threshold_mb," +
 			"forensics_on_kill,nft.dns_query_threshold,nft.enabled,nft.lima_host,nft.log_dns_queries,nft.rate_limit_per_second,poll_interval_sec," +
 			"process_count_threshold,process_spawn_rate_threshold,rejected_burst_threshold,rejected_burst_window_sec,reverse_shell_one_liners"},
 	}
@@ -165,8 +173,8 @@ func assertNotWeaker(t *testing.T, m, base MonitoringConfig) {
 	if oneLinerRank(StringVal(m.ReverseShellOneLiners)) < oneLinerRank(StringVal(base.ReverseShellOneLiners)) {
 		t.Errorf("one-liners weaker: %v", StringVal(m.ReverseShellOneLiners))
 	}
-	if base.PollIntervalSec > 0 && m.PollIntervalSec > base.PollIntervalSec {
-		t.Errorf("poll_interval_sec raised to %d", m.PollIntervalSec)
+	if base.PollIntervalSec > 0 && m.PollIntervalSec != base.PollIntervalSec {
+		t.Errorf("poll_interval_sec changed to %d, want the base's %d", m.PollIntervalSec, base.PollIntervalSec)
 	}
 	if m.FileReadThresholdMB > base.FileReadThresholdMB || math.IsNaN(m.FileReadThresholdMB) {
 		t.Errorf("file_read_threshold_mb raised to %v", m.FileReadThresholdMB)
@@ -242,6 +250,7 @@ enabled = true
 auto_pause_on_high = true
 auto_kill_on_critical = true
 forensics_on_kill = true
+canary_files = true
 reverse_shell_one_liners = "critical"
 audit_log_retention_days = 30
 [monitoring.nft]
@@ -255,6 +264,8 @@ enabled = false
 auto_pause_on_high = false
 auto_kill_on_critical = false
 forensics_on_kill = false
+canary_files = false
+canary_paths = []
 reverse_shell_one_liners = "off"
 poll_interval_sec = 3600
 file_read_threshold_mb = 1000000.0
@@ -286,8 +297,11 @@ func assertMonitoringStrict(t *testing.T, cfg *Config) {
 	t.Helper()
 	m := cfg.Monitoring
 	if !BoolVal(m.Enabled) || !BoolVal(m.AutoPauseOnHigh) || !BoolVal(m.AutoKillOnCritical) || !BoolVal(m.ForensicsOnKill) ||
-		!BoolVal(m.NFT.Enabled) || !BoolVal(m.NFT.LogDNSQueries) {
+		!BoolVal(m.CanaryFiles) || !BoolVal(m.NFT.Enabled) || !BoolVal(m.NFT.LogDNSQueries) {
 		t.Errorf("a switch was turned off: %+v", m)
+	}
+	if m.CanaryPaths != nil {
+		t.Errorf("canary_paths = %q, want unset", *m.CanaryPaths)
 	}
 	if got := StringVal(m.ReverseShellOneLiners); got != "critical" {
 		t.Errorf("reverse_shell_one_liners = %q", got)
@@ -359,7 +373,6 @@ func TestLoad_ProjectMonitoringStricterApplies(t *testing.T) {
 enabled = true
 auto_kill_on_critical = true
 file_read_threshold_mb = 5.0
-poll_interval_sec = 1
 audit_log_retention_days = 0
 `)
 	var cfg *Config
@@ -370,10 +383,49 @@ audit_log_retention_days = 0
 		}
 	})
 	m := cfg.Monitoring
-	if !BoolVal(m.Enabled) || m.FileReadThresholdMB != 5 || m.PollIntervalSec != 1 || IntVal(m.AuditLogRetentionDays) != 0 {
+	if !BoolVal(m.Enabled) || m.FileReadThresholdMB != 5 || IntVal(m.AuditLogRetentionDays) != 0 {
 		t.Errorf("stricter project values not applied: %+v", m)
 	}
 	if strings.Contains(stderr, "ignoring") || len(cfg.UntrustedRefusals()) != 0 {
 		t.Errorf("stricter values refused:\n%s", stderr)
+	}
+}
+
+// A project config cannot change the poll interval: a value different from
+// the effective one is ignored with a warning, lower as well as raised;
+// the equal value applies silently.
+func TestLoad_ProjectMonitoringCannotChangePollInterval(t *testing.T) {
+	for _, poll := range []int{1, 60, 2} {
+		t.Run(fmt.Sprintf("%ds", poll), func(t *testing.T) {
+			project, userCoi := monSetup(t)
+			writeMonConfig(t, userCoi, "config.toml", "[monitoring]\npoll_interval_sec = 2\n")
+			proj := writeMonConfig(t, project, ".coi/config.toml", fmt.Sprintf("[monitoring]\npoll_interval_sec = %d\n", poll))
+			var cfg *Config
+			stderr := captureStderr(t, func() {
+				var err error
+				if cfg, err = Load(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if cfg.Monitoring.PollIntervalSec != 2 {
+				t.Errorf("poll_interval_sec = %d, want the user's 2", cfg.Monitoring.PollIntervalSec)
+			}
+			var refused bool
+			for _, r := range cfg.UntrustedRefusals() {
+				if r.Source == proj && r.Setting == "monitoring.poll_interval_sec" {
+					refused = true
+				}
+			}
+			warned := strings.Contains(stderr, "ignoring 'monitoring.poll_interval_sec' in project config "+proj)
+			if poll == 2 {
+				if refused || warned {
+					t.Errorf("the equal value was refused or warned about:\n%s", stderr)
+				}
+				return
+			}
+			if !refused || !warned {
+				t.Errorf("poll_interval_sec = %d: refused = %v, warned = %v:\n%s", poll, refused, warned, stderr)
+			}
+		})
 	}
 }

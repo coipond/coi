@@ -15,7 +15,9 @@ import (
 // file if any (rooted at the container home directory rather than under the
 // bundle's config dir, matching StateConfigFileName's existing semantics). An
 // ad-hoc entry expands into exactly one session.CredentialEntry with an
-// absolute container path, used as-is (like ParseMountConfig).
+// absolute container path, used as-is (like ParseMountConfig). Every expanded
+// entry carries its source's trust marks (Untrusted, SourcePath), so a bundle
+// from an untrusted project config is gated like an ad-hoc entry.
 func ParseCredentialConfig(cfg *config.Config) (*session.CredentialConfig, error) {
 	cc := &session.CredentialConfig{Entries: []session.CredentialEntry{}}
 
@@ -31,6 +33,8 @@ func ParseCredentialConfig(cfg *config.Config) (*session.CredentialConfig, error
 					ContainerPath: filepath.Join(bundle.ConfigDir, filename),
 					Mode:          bundle.Mode,
 					BundleName:    entry.Bundle,
+					Untrusted:     entry.Untrusted,
+					SourcePath:    entry.SourcePath,
 				})
 			}
 			if bundle.StateFile != "" {
@@ -39,6 +43,8 @@ func ParseCredentialConfig(cfg *config.Config) (*session.CredentialConfig, error
 					ContainerPath: bundle.StateFile,
 					Mode:          bundle.Mode,
 					BundleName:    entry.Bundle,
+					Untrusted:     entry.Untrusted,
+					SourcePath:    entry.SourcePath,
 				})
 			}
 			continue

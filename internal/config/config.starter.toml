@@ -52,6 +52,7 @@
 # logs_dir = "~/.coi/logs"
 
 [incus]
+# Trusted-scope only: ignored (with a warning) in a workspace .coi/config.toml or project profile.
 # project = "default"
 # group = "incus-admin"
 # code_uid = 1000
@@ -61,6 +62,8 @@
 # mode = "restricted"            # restricted | open | allowlist | learn | none
 # none: no outbound network at all (allowlist mode that ignores allowed_domains,
 # [[network.hosts]], allowed_ports, allow_local_network_access, allow_host_access)
+# coi build runs under this mode too: allowlist and none build in restricted
+# mode with the private-network and metadata blocks on, so downloads work
 # block_private_networks = true  # block RFC1918 / 100.64.0.0/10 from the container
 # block_metadata_endpoint = true # block 169.254.0.0/16 (cloud metadata/IAM), every mode; needs nft
 # allow_local_network_access = false
@@ -197,7 +200,7 @@
 
 [security]
 # Paths mounted read-only so the container can't tamper with host-executed files.
-# protected_paths = [".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json", ".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions"]
+# protected_paths = [".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml", ".claude/hooks", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json", ".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions"]
 # additional_protected_paths = []   # add to (not replace) the defaults above
 # host_immutable = true             # also set chattr +i on protected paths
 # disable_protection = false        # turn protection off entirely (NOT recommended)
@@ -246,7 +249,7 @@
 
 # From a project ./.coi/config.toml or project profile only STRICTER values apply (monitoring on,
 # responses on, a lower threshold, a longer retention); a weaker one is ignored with a warning.
-# nft.lima_host is trusted-scope only. Set a weaker value here or in a profile under ~/.coi/profiles.
+# nft.lima_host, canary_paths and poll_interval_sec are trusted-scope only. Set a weaker value here or in a profile under ~/.coi/profiles.
 [monitoring]
 # enabled = false                # background threat monitoring
 # auto_pause_on_high = true
@@ -259,6 +262,8 @@
 # audit_log_retention_days = 30  # days to keep audit log entries; 0 = keep everything (pruning off)
 # rejected_burst_threshold = 10  # distinct firewall-rejected destinations that make a HIGH (one alone: WARNING)
 # rejected_burst_window_sec = 60 # window for rejected_burst_threshold
+# canary_files = false           # true = plant decoy credential files in the code user's home (needs enabled = true; on in "hardened")
+# canary_paths = ["password.txt", ".aws/credentials.bak", ".ssh/id_rsa_prod"]  # relative to the home; replaces the built-in set, [] = none. Trusted scope only
 
 [monitoring.nft]
 # enabled = false                # nftables-based network monitoring

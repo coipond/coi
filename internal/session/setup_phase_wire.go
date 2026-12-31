@@ -10,7 +10,7 @@ import (
 	"github.com/coipond/coi/internal/network"
 )
 
-// 6.6 Forward host sockets (SSH agent built-in entry plus configured
+// 6.9 Forward host sockets (SSH agent built-in entry plus configured
 // [[sockets]]) to the running container.
 func (st *setupState) phaseForwardSockets(_ context.Context) (Teardown, error) {
 	st.result.SocketEnv, st.forwardedSockets = forwardConfiguredSockets(st.result.Manager, st.opts.Network.Sockets, st.opts.Network.ForwardSSHAgent, st.skipLaunch, st.opts.Logger)
@@ -18,13 +18,13 @@ func (st *setupState) phaseForwardSockets(_ context.Context) (Teardown, error) {
 	return nil, nil
 }
 
-// 6.6.05 Publish configured [ports] on the host (proxy devices).
+// 6.9.1 Publish configured [ports] on the host (proxy devices).
 func (st *setupState) phasePublishPorts(_ context.Context) (Teardown, error) {
 	st.result.PublishedPorts, st.result.PortsEnv = PublishResolvedPorts(st.result.Manager, st.resolvedPorts, st.opts.Logger)
 	return nil, nil
 }
 
-// 6.6.1 Prevent git from guessing a commit identity from the container user
+// 6.6 Prevent git from guessing a commit identity from the container user
 // (and, under git.readonly, mount the identity read-only).
 func (st *setupState) phaseConfigureGit(ctx context.Context) (Teardown, error) {
 	if err := configureGitIdentity(ctx, st.result, st.opts); err != nil {
@@ -33,7 +33,7 @@ func (st *setupState) phaseConfigureGit(ctx context.Context) (Teardown, error) {
 	return nil, nil
 }
 
-// 6.6.2 Claude managed settings: auto-mode prompt suppression and
+// 6.6.1 Claude managed settings: auto-mode prompt suppression and
 // commit/PR attribution handling. No-op for other tools.
 func (st *setupState) phaseClaudeSettings(_ context.Context) (Teardown, error) {
 	if st.opts.Tool != nil && st.opts.Tool.Name() == "claude" {
@@ -132,14 +132,11 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 		// phaseEnsureBridge covered the default profile's bridge; a reused
 		// container can be on another network.
 		if m := st.opts.Network.Config.Mode; m != "" && !m.IsOpen() {
-			if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(st.result.ContainerName); err != nil {
-				st.opts.Logger(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
-			} else if changed {
-				st.opts.Logger(fmt.Sprintf("Added iptables FORWARD rules for %s", bridgeName))
-			}
+			network.EnsureContainerBridgeInTrustedZone(st.result.ContainerName, st.opts.Logger)
 		}
-		st.result.NetworkManager = network.NewManager(st.opts.Network.Config, st.result.Logger)
-		if err := st.result.NetworkManager.SetupForContainer(ctx, st.result.ContainerName); err != nil {
+		nm := network.NewManager(st.opts.Network.Config, st.result.Logger)
+		st.result.NetworkManager = nm
+		if err := nm.SetupForContainer(ctx, st.result.ContainerName); err != nil {
 			if st.opts.Network.Config.Mode.IsOpen() {
 				// Open mode's boot block is best effort, so it may not hold
 				// the container (block_metadata_endpoint without usable nft).
@@ -148,6 +145,9 @@ func (st *setupState) phaseSetupNetwork(ctx context.Context) (Teardown, error) {
 			return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 		}
 		for _, w := range network.EntryWarnings(st.opts.Network.Config) {
+			st.opts.Logger(w)
+		}
+		for _, w := range nm.ResolvedHostWarnings() {
 			st.opts.Logger(w)
 		}
 	}

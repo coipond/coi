@@ -24,6 +24,8 @@ import time
 
 from support.helpers import (
     container_ipv4,
+    exec_status,
+    getent_hosts,
     start_background_shell,
     wait_for_firewall_rules,
     write_trusted_coi_config,
@@ -85,27 +87,29 @@ def _listener(addr, port):
 
 
 def _reaches(coi_binary, name, addr, port):
-    r = _exec(
-        coi_binary,
-        name,
-        "curl",
-        "-s",
-        "-o",
-        "/dev/null",
-        "--connect-timeout",
-        "3",
-        f"http://{addr}:{port}/",
+    # curl's own status, not coi's exit code: 0 reached the listener, 7 is the
+    # input chain's reject. Any other status — a timeout after a silent drop,
+    # or no marker because curl did not run — must fail the test rather than
+    # read as "blocked".
+    status, out = exec_status(
+        coi_binary, name, f"curl -s -o /dev/null --connect-timeout 3 http://{addr}:{port}/"
     )
-    return r.returncode == 0
+    assert status in (0, 7), (
+        f"curl to {addr}:{port} neither connected (0) nor was rejected (7), "
+        f"or did not run (status {status}):\n{out}"
+    )
+    return status == 0
 
 
 def _input_chain():
-    return subprocess.run(
+    r = subprocess.run(
         ["sudo", "-n", "nft", "list", "chain", "ip", "coi", "input"],
         capture_output=True,
         text=True,
         timeout=30,
-    ).stdout
+    )
+    assert r.returncode == 0, f"could not list the input chain: {r.stderr}"
+    return r.stdout
 
 
 def _assert_dhcp_renews(coi_binary, name):
@@ -142,8 +146,8 @@ def test_restricted_refuses_host_listener(coi_binary, workspace_dir, cleanup_con
             f"restricted container must not reach host listener {gw}:{port}"
         )
 
-    r = _exec(coi_binary, name, "getent", "hosts", "github.com")
-    assert r.returncode == 0, f"restricted mode must still resolve names. Got: {r.stderr}"
+    status, out = getent_hosts(coi_binary, name, "github.com")
+    assert status == 0, f"restricted mode must still resolve names. Got:\n{out}"
 
     _assert_dhcp_renews(coi_binary, name)
 

@@ -131,14 +131,14 @@ integrations-setup:
 # Run integration tests (requires Incus)
 integrations: build
 	@echo "Running integration tests..."
-	@incus info >/dev/null 2>&1 || { echo "Error: cannot reach Incus. Ensure you are in the incus-admin group (log out/in after usermod -aG)."; exit 1; }
+	@incus info >/dev/null 2>&1 || { echo "Error: cannot reach Incus. Ensure you are in the incus-admin group (run newgrp incus-admin, or log out and back in after usermod -aG)."; exit 1; }
 	@bash scripts/cleanup-pycache.sh
 	@pytest tests/ -v
 
 # Run integration tests with output (for debugging)
 integrations-debug: build
 	@echo "Running integration tests with output..."
-	@incus info >/dev/null 2>&1 || { echo "Error: cannot reach Incus. Ensure you are in the incus-admin group (log out/in after usermod -aG)."; exit 1; }
+	@incus info >/dev/null 2>&1 || { echo "Error: cannot reach Incus. Ensure you are in the incus-admin group (run newgrp incus-admin, or log out and back in after usermod -aG)."; exit 1; }
 	@bash scripts/cleanup-pycache.sh
 	@pytest tests/ -v -s
 

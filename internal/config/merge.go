@@ -155,6 +155,12 @@ func mergeMonitoring(base *MonitoringConfig, other *MonitoringConfig) {
 	if other.ForensicsOnKill != nil {
 		base.ForensicsOnKill = other.ForensicsOnKill
 	}
+	if other.CanaryFiles != nil {
+		base.CanaryFiles = other.CanaryFiles
+	}
+	if other.CanaryPaths != nil {
+		base.CanaryPaths = other.CanaryPaths
+	}
 	if other.ReverseShellOneLiners != nil {
 		base.ReverseShellOneLiners = other.ReverseShellOneLiners
 	}
@@ -432,6 +438,26 @@ func (c *Config) ResolvedContainer(name string) (ContainerConfig, error) {
 	ctr := c.Container
 	mergeContainerInto(&ctr, &profile.Container)
 	return ctr, nil
+}
+
+// ResolvedNetwork returns the [network] section as ApplyProfile(name) would
+// leave it — the config's network merged with the named profile's — without
+// changing c. It is the read-only resolution `coi build --all` uses to pick
+// the policy each profile's build container runs under, the same way a launch
+// applies them, so build and launch agree on the effective mode.
+func (c *Config) ResolvedNetwork(name string) (NetworkConfig, error) {
+	profile, err := c.LookupProfile(name)
+	if err != nil {
+		return NetworkConfig{}, err
+	}
+	if profile == nil {
+		return NetworkConfig{}, fmt.Errorf("profile '%s' not found", name)
+	}
+	net := c.Network
+	if profile.Network != nil {
+		mergeNetworkInto(&net, profile.Network)
+	}
+	return net, nil
 }
 
 // syncToolAPIDomains adds the configured tool's api_domains to allowed_domains
@@ -830,7 +856,13 @@ func mergeToolInto(dst *ToolConfig, src *ToolConfig) {
 func mergeBuildInto(dst *BuildConfig, src *BuildConfig) {
 	mergeScalar(&dst.Base, src.Base)
 	mergeScalar(&dst.Script, src.Script)
+	if src.Script != "" {
+		dst.ScriptSource = src.ScriptSource
+	}
 	mergeSlice(&dst.Commands, src.Commands)
+	if src.Commands != nil {
+		dst.CommandsSource = src.CommandsSource
+	}
 	mergeScalar(&dst.Compression, src.Compression)
 	if len(src.Agents) > 0 {
 		dst.Agents = src.Agents

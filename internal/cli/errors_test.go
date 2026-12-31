@@ -60,6 +60,17 @@ func TestExitCodeFor_AddressPoolExhausted(t *testing.T) {
 	}
 }
 
+// A started container that never got an address exits its own code (7)
+// through the wraps the start paths really produce.
+func TestExitCodeFor_NoIPv4Address(t *testing.T) {
+	err := fmt.Errorf("failed to apply network isolation, container stopped: %w",
+		fmt.Errorf("container coi-abc12345-1 got no IPv4 address from DHCP after a lease renewal and one restart: %w",
+			container.ErrNoIPv4Address))
+	if got := ExitCodeFor(err); got != 7 {
+		t.Errorf("ExitCodeFor(%v) = %d, want 7", err, got)
+	}
+}
+
 func TestCommandArgsErrorsExitUsage(t *testing.T) {
 	cases := [][]string{
 		{"attach", "a", "b"},

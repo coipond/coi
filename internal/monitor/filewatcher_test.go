@@ -1,11 +1,13 @@
 package monitor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -176,11 +178,18 @@ func TestFileWatcherFireNilCallback(t *testing.T) {
 // pid 1 in it.
 func fakeProcRoot(t *testing.T) string {
 	t.Helper()
+	return fakeProcRootPID(t, 1)
+}
+
+// fakeProcRootPID points procRootPattern at a temp dir and returns the root
+// of pid in it.
+func fakeProcRootPID(t *testing.T, pid int) string {
+	t.Helper()
 	dir := t.TempDir()
 	old := procRootPattern
 	procRootPattern = dir + "/%d"
 	t.Cleanup(func() { procRootPattern = old })
-	root := filepath.Join(dir, "1")
+	root := filepath.Join(dir, strconv.Itoa(pid))
 	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -245,6 +254,77 @@ func TestMarkReplacesInodeMap(t *testing.T) {
 	}
 	if !st.graceUntil.Equal(grace) {
 		t.Error("a pass with the same PID restarted the grace period")
+	}
+}
+
+// TestMarkFilesResolvesInsideContainerRoot checks a mark pass marks the
+// inode the container sees: a watched path resolved through symlinks stays
+// inside the container root, and a file that exists only beside the fake
+// root is not marked. Retargeting a symlink between passes moves the mark.
+func TestMarkFilesResolvesInsideContainerRoot(t *testing.T) {
+	root := fakeProcRoot(t)
+	ifd := fidGroup(t)
+	dir := filepath.Dir(root)
+
+	for _, d := range []string{
+		filepath.Join(root, "data"),
+		filepath.Join(root, "ssh-data"),
+		filepath.Join(root, "root"),
+		filepath.Join(dir, "outside"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, content string) {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "etc", "real"), "in")
+	write(filepath.Join(root, "data", "sudoers"), "in")
+	write(filepath.Join(root, "ssh-data", "authorized_keys"), "in\n")
+	write(filepath.Join(dir, "outside", "crontab"), "out")
+	link("/etc/real", filepath.Join(root, "etc", "shadow"))
+	link("../data/sudoers", filepath.Join(root, "etc", "sudoers"))
+	link("/ssh-data", filepath.Join(root, "root", ".ssh"))
+	link(filepath.Join(dir, "outside", "crontab"), filepath.Join(root, "etc", "crontab"))
+
+	w := NewFileWatcher("test-container", nil, nil)
+	st := watchState{}
+	w.mark(ifd, 1, &st)
+
+	for _, tc := range []struct{ rel, want string }{
+		{"etc/shadow", filepath.Join(root, "etc", "real")},
+		{"etc/sudoers", filepath.Join(root, "data", "sudoers")},
+		{"root/.ssh/authorized_keys", filepath.Join(root, "ssh-data", "authorized_keys")},
+	} {
+		if got := st.inodes[inodeOf(t, tc.want)]; got.file == nil || got.file.rel != tc.rel {
+			t.Errorf("%s: the in-root inode of %s is not marked", tc.rel, tc.want)
+		}
+	}
+	if _, ok := st.inodes[inodeOf(t, filepath.Join(dir, "outside", "crontab"))]; ok {
+		t.Error("the file beside the container root that the crontab symlink names was marked")
+	}
+
+	// Retarget the shadow symlink: the next pass marks the new target and
+	// drops the old inode.
+	write(filepath.Join(root, "etc", "real2"), "in2")
+	if err := os.Remove(filepath.Join(root, "etc", "shadow")); err != nil {
+		t.Fatal(err)
+	}
+	link("/etc/real2", filepath.Join(root, "etc", "shadow"))
+	w.mark(ifd, 1, &st)
+	if _, ok := st.inodes[inodeOf(t, filepath.Join(root, "etc", "real"))]; ok {
+		t.Error("the retargeted-away inode is still in the map")
+	}
+	if got := st.inodes[inodeOf(t, filepath.Join(root, "etc", "real2"))]; got.file == nil || got.file.rel != "etc/shadow" {
+		t.Error("the retargeted inode is not marked")
 	}
 }
 
@@ -416,5 +496,269 @@ func TestSudoEdits(t *testing.T) {
 		if got := sudoEdits(tc.argv); got != tc.want {
 			t.Errorf("sudoEdits(%q) = %v, want %v", tc.argv, got, tc.want)
 		}
+	}
+}
+
+// openFD opens file read-only and returns its raw fd.
+func openFD(t *testing.T, file string) int {
+	t.Helper()
+	fd, err := unix.Open(file, unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fd
+}
+
+// TestFileWatcherHandleEventDropsHostOpens checks the event path drops
+// opens by host processes (coi's own file pushes and pulls through Incus)
+// and keeps every opener it cannot positively place on the host: a gone
+// process, an unresolved container cgroup and a cache left stale by a
+// restart keep their events. A dropped event gets its fd closed.
+func TestFileWatcherHandleEventDropsHostOpens(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+
+	// The init PID the cached cgroup was resolved for: alive inside it, so
+	// a host opener is positively on the host.
+	const initPID = 4240
+	// An init PID that has moved out of the cached cgroup: the container
+	// restarted and the next mark pass has not caught up.
+	const movedPID = 4241
+	// An init PID whose process is gone: the same stale cache, no cgroup file.
+	const gonePID = 4249
+	writeCgroup := func(pid int, cgroup string) {
+		if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, pid), []byte(cgroup), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCgroup(initPID, "0::/lxc.payload.coi-1/init.scope\n")
+	writeCgroup(movedPID, "0::/lxc.payload.coi-1-2/init.scope\n")
+
+	file := filepath.Join(dir, "watched")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Stat(file, &stat); err != nil {
+		t.Fatal(err)
+	}
+	sf := &monitoredFile{
+		rel: "etc/shadow", openLevel: ThreatLevelHigh, category: "credential_access",
+		openTitle: "Shadow password file read", openDesc: "A process opened /etc/shadow",
+	}
+
+	for _, tc := range []struct {
+		name      string
+		pid       int
+		cgroup    string // contents of the opener's cgroup file; "" means no file
+		lastPID   int    // init PID the cached cgroup was resolved for
+		relCgroup string
+		want      bool
+	}{
+		{"container opener", 4242, "0::/lxc.payload.coi-1/init.scope\n", initPID, "/lxc.payload.coi-1", true},
+		{"host opener", 4243, "0::/system.slice/incus.service\n", initPID, "/lxc.payload.coi-1", false},
+		{"sibling container", 4244, "0::/lxc.payload.coi-12\n", initPID, "/lxc.payload.coi-1", false},
+		{"gone opener", 4245, "", initPID, "/lxc.payload.coi-1", true},
+		{"unresolved cgroup", 4246, "0::/system.slice/incus.service\n", initPID, "", true},
+		{"restarted container, init moved", 4247, "0::/lxc.payload.coi-1-2/x\n", movedPID, "/lxc.payload.coi-1", true},
+		{"restarted container, init gone", 4248, "0::/lxc.payload.coi-1-2/x\n", gonePID, "/lxc.payload.coi-1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.cgroup != "" {
+				writeCgroup(tc.pid, tc.cgroup)
+			}
+			var got []ThreatEvent
+			w := NewFileWatcher("coi-1", func(e ThreatEvent) { got = append(got, e) }, nil)
+			st := &watchState{
+				lastPID:   tc.lastPID,
+				relCgroup: tc.relCgroup,
+				inodes:    map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}},
+			}
+			fd := openFD(t, file)
+			w.handleEvent(rawFanEvent{mask: unix.FAN_OPEN, fd: fd, pid: tc.pid}, st, os.Getpid()+1)
+			if (len(got) > 0) != tc.want {
+				t.Errorf("threats %v, want threat %v", got, tc.want)
+			}
+			if len(got) > 0 && got[0].Evidence.SensitiveFile.Access != "read" {
+				t.Errorf("threat access %q, want read", got[0].Evidence.SensitiveFile.Access)
+			}
+			var st2 unix.Stat_t
+			if err := unix.Fstat(fd, &st2); err == nil {
+				t.Error("event fd left open")
+			}
+		})
+	}
+}
+
+// TestFileWatcherMarkResolvesContainerCgroup checks the mark pass resolves
+// the container cgroup from the init PID: the wiring the event path needs
+// to tell host openers from container ones.
+func TestFileWatcherMarkResolvesContainerCgroup(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	if err := os.WriteFile(filepath.Join(dir, "cgroup-42"), []byte("0::/lxc.payload.coi-1/init.scope\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := NewFileWatcher("coi-1", nil, nil)
+	st := watchState{}
+	w.mark(-1, 42, &st)
+	if st.relCgroup != "/lxc.payload.coi-1" {
+		t.Errorf("relCgroup = %q, want /lxc.payload.coi-1", st.relCgroup)
+	}
+}
+
+// TestFileWatcherContainerReadFromAnyPIDPosition flags a container read
+// wherever the PID the mark pass resolved sits in the container's cgroup: a
+// service with a PID below PID 1, a PID 1 moved into a sub-cgroup, or a
+// leftover empty lxc.payload.<name> of an earlier run that pushed the live
+// container to lxc.payload.<name>-1. Narrowing the subtree to the part around
+// that PID would drop every other read of the container.
+func TestFileWatcherContainerReadFromAnyPIDPosition(t *testing.T) {
+	root := fakeProcRoot(t)
+	ifd := fidGroup(t)
+	shadow := filepath.Join(root, "etc", "shadow")
+	if err := os.WriteFile(shadow, []byte("root:!:19000:0:99999:7:::\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	write := func(pid int, cgroup string) {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("cgroup-%d", pid)), []byte("0::"+cgroup+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct{ name, initPID, opener, want string }{
+		{"root", "/lxc.payload.probe", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"init.scope", "/lxc.payload.probe/init.scope", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"service PID below PID 1", "/lxc.payload.probe/system.slice/cron.service", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"PID 1 in a sub-cgroup", "/lxc.payload.probe/evil", "/lxc.payload.probe/.lxc", "/lxc.payload.probe"},
+		{"leftover cgroup, service PID", "/lxc.payload.probe-1/system.slice/cron.service", "/lxc.payload.probe-1/.lxc", "/lxc.payload.probe-1"},
+		{"leftover cgroup, PID 1 in a sub-cgroup", "/lxc.payload.probe-1/evil", "/lxc.payload.probe-1/.lxc", "/lxc.payload.probe-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(1, tc.initPID)
+			write(7, tc.opener)
+			var got []ThreatEvent
+			w := NewFileWatcher("probe", func(e ThreatEvent) { got = append(got, e) }, nil)
+			st := watchState{}
+			w.mark(ifd, 1, &st)
+			if st.relCgroup != tc.want {
+				t.Fatalf("relCgroup = %q, want %q", st.relCgroup, tc.want)
+			}
+			st.graceUntil = time.Time{} // past boot: this test is about the cgroup
+			fd := openFD(t, shadow)
+			w.handleEvent(rawFanEvent{mask: unix.FAN_OPEN, fd: fd, pid: 7}, &st, os.Getpid()+1)
+			if len(got) == 0 {
+				t.Error("a read by a process of the container was dropped")
+			}
+		})
+	}
+}
+
+// TestFileWatcherHandleEventDropsOwnAndGrace checks the event path still
+// drops coi's own opens and events inside the boot grace period.
+func TestFileWatcherHandleEventDropsOwnAndGrace(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+
+	file := filepath.Join(dir, "watched")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Stat(file, &stat); err != nil {
+		t.Fatal(err)
+	}
+	sf := &monitoredFile{
+		rel: "etc/shadow", openLevel: ThreatLevelHigh, category: "credential_access",
+		openTitle: "Shadow password file read", openDesc: "A process opened /etc/shadow",
+	}
+	if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, os.Getpid()), []byte("0::/lxc.payload.coi-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		ev   func() rawFanEvent
+		st   func() *watchState
+	}{
+		{
+			"own pid", func() rawFanEvent { return rawFanEvent{mask: unix.FAN_OPEN, fd: openFD(t, file), pid: os.Getpid()} },
+			func() *watchState {
+				return &watchState{relCgroup: "/lxc.payload.coi-1", inodes: map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}}}
+			},
+		},
+		{
+			"grace period", func() rawFanEvent { return rawFanEvent{mask: unix.FAN_OPEN, fd: openFD(t, file), pid: 4247} },
+			func() *watchState {
+				if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, 4247), []byte("0::/lxc.payload.coi-1\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return &watchState{
+					relCgroup: "/lxc.payload.coi-1", graceUntil: time.Now().Add(time.Minute),
+					inodes: map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}},
+				}
+			},
+		},
+		{
+			"no fd", func() rawFanEvent { return rawFanEvent{mask: unix.FAN_OPEN, fd: -1, pid: 4248} },
+			func() *watchState {
+				return &watchState{relCgroup: "/lxc.payload.coi-1", inodes: map[inodeKey]inodeEntry{{dev: stat.Dev, ino: stat.Ino}: {file: sf}}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []ThreatEvent
+			w := NewFileWatcher("coi-1", func(e ThreatEvent) { got = append(got, e) }, nil)
+			ev := tc.ev()
+			w.handleEvent(ev, tc.st(), os.Getpid())
+			if len(got) > 0 {
+				t.Errorf("threats %v, want none", got)
+			}
+			if ev.fd >= 0 {
+				var st2 unix.Stat_t
+				if err := unix.Fstat(ev.fd, &st2); err == nil {
+					t.Error("event fd left open")
+				}
+			}
+		})
+	}
+}
+
+// TestMarkFilesClosesFds checks a mark pass leaves no descriptors behind:
+// every resolved file fd is closed, whether the file gets marked or skipped.
+func TestMarkFilesClosesFds(t *testing.T) {
+	ifd := fidGroup(t)
+	root := fakeProcRoot(t)
+	for i := range sensitiveFiles {
+		p := filepath.Join(root, sensitiveFiles[i].rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "etc", "gshadow")); err != nil {
+		t.Fatal(err) // one watched file missing: the skip path
+	}
+
+	w := NewFileWatcher("test", nil, nil)
+	before := countOpenFds(t)
+	if len(w.markFiles(ifd, 1)) != len(sensitiveFiles)-1 {
+		t.Fatal("not every present file was marked")
+	}
+	if after := countOpenFds(t); after != before {
+		t.Errorf("a mark pass left fds behind: %d before, %d after", before, after)
 	}
 }

@@ -406,8 +406,9 @@ func toolEnvNames(t tool.Tool, workspacePath string) []string {
 }
 
 // ToolContainerEnv is the env the tool sets for itself (nil for a tool with
-// none). The shell merges it into every exec and the grants report names it,
-// so both get it from here.
+// none). The shell merges it into every exec, the grants report names it, and
+// applyToolContainerEnv reconciles it onto the container, so all get it from
+// here.
 func ToolContainerEnv(t tool.Tool, workspacePath string) map[string]string {
 	if twce, ok := t.(tool.ToolWithContainerEnv); ok {
 		return twce.GetContainerEnv(workspacePath)

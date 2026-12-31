@@ -377,7 +377,7 @@ func TestInstallSh_CheckIncus_StopsOnRefusedKey(t *testing.T) {
 			PKG_MANAGER=apt
 			install_incus_zabbly() { return ` + zabblyRC + `; }
 			prompt_continue() { echo "PROMPTED: $1"; }
-			sudo() { if [ "$1 $2" = "incus version" ] && [ -n "` + incusVersion + `" ]; then echo "Server version: ` + incusVersion + `"; fi; return 0; }
+			sudo() { [ "$1" = env ] && shift 2; if [ "$1 ${2:-}" = "incus version" ] && [ -n "` + incusVersion + `" ]; then echo "Server version: ` + incusVersion + `"; fi; return 0; }
 			command() { if [ "$1" = -v ] && [ "$2" = incus ]; then [ -n "` + incusVersion + `" ]; return; fi; builtin command "$@"; }
 			check_incus
 			echo "===CONTINUED==="

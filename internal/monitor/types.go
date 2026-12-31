@@ -31,6 +31,18 @@ type ThreatEvent struct {
 	Action      string      `json:"action"`      // "logged", "alerted", "paused", "killed"
 }
 
+// dedupeKey returns the key that identifies this threat for deduplication:
+// level, category, title and an evidence summary. The level is in the key,
+// so a HIGH after a WARNING for the same evidence (a rejected-attempt burst)
+// is not deduplicated.
+func (t ThreatEvent) dedupeKey() string {
+	key := string(t.Level) + ":" + t.Category + ":" + t.Title
+	if s := t.Evidence.String(); s != "" {
+		key += ":" + s
+	}
+	return key
+}
+
 // NetworkThreat represents suspicious network activity
 type NetworkThreat struct {
 	Connection Connection `json:"connection"`
@@ -76,6 +88,11 @@ type SensitiveFileThreat struct {
 	Path   string `json:"path"`   // container-relative path, e.g. "etc/shadow"
 	Access string `json:"access"` // "read" or "write"
 	Pid    int    `json:"pid"`    // host PID of the accessing process
+	// The process fields are set by writers that capture the accessing
+	// process; a record without them shows no process line.
+	Comm         string `json:"comm,omitempty"`          // process name as the host sees it
+	ContainerPID int    `json:"container_pid,omitempty"` // PID inside the container
+	Cmdline      string `json:"cmdline,omitempty"`       // full command line
 }
 
 // AuthLogThreat records a security-relevant line from auth.log or syslog.
@@ -185,7 +202,7 @@ type FilesystemStats struct {
 	Available     bool   `json:"available"`
 	WorkspacePath string `json:"workspace_path,omitempty"`
 	// WorkspaceDevice is the io.stat device the I/O counts cover; "" means
-	// the whole container.
+	// the whole container, where I/O on stacked devices counts once.
 	WorkspaceDevice   string  `json:"workspace_device,omitempty"`
 	TotalReadMB       float64 `json:"total_read_mb"`
 	ReadRateMBPerSec  float64 `json:"read_rate_mb_per_sec"`
@@ -240,8 +257,22 @@ type ResourceStats struct {
 	SysCPUSeconds  float64 `json:"sys_cpu_seconds"`
 	MemoryMB       float64 `json:"memory_mb"`
 	MemoryLimitMB  float64 `json:"memory_limit_mb,omitempty"`
-	IOReadMB       float64 `json:"io_read_mb"`
-	IOWriteMB      float64 `json:"io_write_mb"`
+	// IOReadMB and IOWriteMB are cumulative, each device stack counted once;
+	// the collector's snapshot sets them, CollectResourceStats alone does not.
+	IOReadMB  float64 `json:"io_read_mb"`
+	IOWriteMB float64 `json:"io_write_mb"`
+	// IODevices holds the sample's cumulative io.stat counters by
+	// "major:minor", so a caller comparing two samples of one container can
+	// difference them per device and combine the stacks after it (IODeltaMB).
+	// Not reported.
+	IODevices map[string]IOCounters `json:"-"`
+}
+
+// IOCounters are the bytes read and written on one block device, or on several
+// combined.
+type IOCounters struct {
+	Read  float64
+	Write float64
 }
 
 // DaemonConfig configures the security monitor

@@ -1,10 +1,15 @@
 package network
 
 import (
+	"context"
+	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 )
 
 // forwardRulesTo returns the forward rules the batch holds for one destination.
@@ -109,5 +114,36 @@ func TestAllowlistRules_MetadataBlock(t *testing.T) {
 				t.Errorf("metadata reject at %d, first set accept at %d: reject must come first", reject, setAccept)
 			}
 		})
+	}
+}
+
+// A container that stays without a lease fails with the sentinel the CLI maps
+// to its own exit code, and the timeout keeps the message callers and users
+// have always seen. One retry means exactly one instance query.
+func TestGetContainerIPWithRetries_NoAddressSentinel(t *testing.T) {
+	logPath := fakeIncusInstance(t, "ip-sent", "")
+	instanceNetCache.Delete("ip-sent")
+	_, err := GetContainerIPWithRetries("ip-sent", 1)
+	if !errors.Is(err, container.ErrNoIPv4Address) {
+		t.Fatalf("err = %v, want the no-address sentinel", err)
+	}
+	if err.Error() != "timeout waiting for container IP after 1 seconds: no IPv4 address found for container ip-sent" {
+		t.Errorf("message changed: %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if n := strings.Count(string(b), "query /1.0/instances/"); n != 1 {
+		t.Errorf("instance queries = %d, want 1 (one retry is one query)", n)
+	}
+}
+
+// A cancelled ctx stops the poll at once: Ctrl+C must not wait out the window.
+func TestGetContainerIPContext_CancelStopsPoll(t *testing.T) {
+	fakeIncusInstance(t, "ip-cancel", "")
+	instanceNetCache.Delete("ip-cancel")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := GetContainerIPContext(ctx, "ip-cancel", 30*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

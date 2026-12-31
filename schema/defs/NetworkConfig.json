@@ -6,7 +6,7 @@
     "mode": {
       "type": "string",
       "enum": ["open", "restricted", "allowlist", "learn", "none", ""],
-      "description": "Network isolation mode: \"open\" (unrestricted), \"restricted\" (internet only, no LAN), \"allowlist\" (explicit domain list only), \"learn\" (open, and suggests an allowed_domains list from the destinations the session reached), or \"none\" (no outbound network: allowlist mode with allowed_domains, hosts, allowed_ports, dns_servers, allow_local_network_access and allow_host_access ignored). From a project config or project profile, a mode weaker than the effective one is ignored: \"restricted\" over \"allowlist\", and \"allowlist\" or \"restricted\" over \"none\"."
+      "description": "Network isolation mode: \"open\" (unrestricted), \"restricted\" (internet only, no LAN), \"allowlist\" (explicit domain list only), \"learn\" (open, and suggests an allowed_domains list from the destinations the session reached), or \"none\" (no outbound network: allowlist mode with allowed_domains, hosts, allowed_ports, dns_servers, allow_local_network_access and allow_host_access ignored). From a project config or project profile, a mode weaker than the effective one is ignored: \"restricted\" over \"allowlist\", and \"allowlist\" or \"restricted\" over \"none\". The image build container runs under this mode too: \"allowlist\" and \"none\" build in restricted mode with the private-network and metadata blocks forced on, so package downloads still work."
     },
     "block_private_networks": {
       "type": "boolean",
@@ -14,7 +14,7 @@
     },
     "block_metadata_endpoint": {
       "type": "boolean",
-      "description": "Block access to cloud instance metadata endpoints (169.254.0.0/16, e.g. 169.254.169.254) in every network mode, also with allow_local_network_access. Needs nft with passwordless sudo, also in open mode: when coi cannot install the block, the container does not start."
+      "description": "Block access to cloud instance metadata endpoints (169.254.0.0/16, e.g. 169.254.169.254) in every network mode, also with allow_local_network_access. Needs nft with passwordless sudo, also in open mode: when coi cannot install the block, the launch stops."
     },
     "allowed_domains": {
       "type": "array",

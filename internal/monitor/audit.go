@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -527,7 +526,7 @@ func scanAuditPrune(r io.Reader, cutoff time.Time, stop <-chan struct{}) (cut in
 	for {
 		line, rerr := br.ReadBytes('\n')
 		if len(line) > 0 {
-			if !auditLineOlderThan(line, cutoff) {
+			if !auditfile.LineOlderThan(line, cutoff) {
 				return cut, count, nil
 			}
 			cut += int64(len(line))
@@ -610,37 +609,4 @@ func finishAuditPrune(tmp *os.File, tmpName, path string, mode fs.FileMode) erro
 		return fmt.Errorf("replace audit log: %w", err)
 	}
 	return nil
-}
-
-// auditTimestampKey is the JSON key every audit writer emits near the front
-// of a line, and auditTimestampLimit bounds the prefix search for it:
-// monitor.MonitorSnapshot has the field first, and monitor.ThreatEvent and
-// policyaudit.Record after the 36-byte uuid id - always inside the window,
-// so the search can never date a line from a nested field.
-const (
-	auditTimestampKey   = `"timestamp":"`
-	auditTimestampLimit = 64
-)
-
-// auditLineOlderThan reports whether the record's top-level "timestamp" is
-// before cutoff. The value is read from the line's prefix instead of a full
-// json.Unmarshal: a snapshot line is ~9 KB and the prune scan must not pay
-// for parsing the lines it skips. A line without a parseable timestamp is
-// never older than anything: it stops the scan and is kept.
-func auditLineOlderThan(line []byte, cutoff time.Time) bool {
-	limit := min(len(line), auditTimestampLimit)
-	i := bytes.Index(line[:limit], []byte(auditTimestampKey))
-	if i < 0 {
-		return false
-	}
-	rest := line[i+len(auditTimestampKey):]
-	j := bytes.IndexByte(rest, '"')
-	if j < 0 {
-		return false
-	}
-	ts, err := time.Parse(time.RFC3339, string(rest[:j]))
-	if err != nil {
-		return false
-	}
-	return ts.Before(cutoff)
 }

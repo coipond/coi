@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -38,6 +39,16 @@ func TestClassifyIncusErr_IncusUnavailable(t *testing.T) {
 		{"executable file not found text", errors.New(`exec: "incus": executable file not found in $PATH`), ""},
 		{"daemon unreachable", errors.New("exit status 1"), "Error: Cannot connect to Incus: is the daemon running?"},
 		{"connection refused", errors.New("exit status 1: dial unix: connection refused"), ""},
+		// The incus client's own texts for a dead or unusable local socket
+		// (shared/cliconfig/remote.go).
+		{
+			"daemon not started", errors.New("exit status 1"),
+			"Error: The incus daemon doesn't appear to be started (socket path: /var/lib/incus/unix.socket)",
+		},
+		{
+			"daemon socket not usable", errors.New("exit status 1"),
+			"Error: You don't have the needed permissions to talk to the incus daemon (socket path: /var/lib/incus/unix.socket)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,6 +127,31 @@ func TestIncusNotAvailableError_NotInstalled(t *testing.T) {
 	}
 }
 
+// The group hints must name newgrp first: it also works in a hand-made Lima
+// or Colima VM, where a new login session does not activate the group (the
+// SSH connection is reused). The not-a-member intro must not send the user
+// to a re-login before that hint.
+func TestIncusNotAvailableError_GroupHintsNameNewgrpFirst(t *testing.T) {
+	if !strings.Contains(incusGroupNotActiveMsg, "Run newgrp incus-admin, or log out and back in") {
+		t.Errorf("inactive-group hint must name newgrp first: %q", incusGroupNotActiveMsg)
+	}
+	if !strings.Contains(incusGroupNotMemberMsg, "Then run newgrp incus-admin, or log out and back in") {
+		t.Errorf("not-a-member hint must name newgrp first: %q", incusGroupNotMemberMsg)
+	}
+	if strings.Contains(incusGroupNotMemberMsg, "re-login") {
+		t.Errorf("not-a-member intro must not name a re-login before the hint: %q", incusGroupNotMemberMsg)
+	}
+}
+
+// The daemon hint must give the enable-and-start command: a unit that was
+// only started is down again after the next reboot. The installer says the
+// same.
+func TestIncusNotAvailableError_DaemonHintEnablesUnit(t *testing.T) {
+	if !strings.Contains(incusDaemonNotRunningMsg, "sudo systemctl enable --now incus") {
+		t.Errorf("daemon hint must enable and start the unit: %q", incusDaemonNotRunningMsg)
+	}
+}
+
 func TestIsDeleteProtectedErr(t *testing.T) {
 	// The CLI wraps the API refusal: "Failed deleting instance <n> in project
 	// "<p>": Instance has delete protection enabled".
@@ -123,7 +159,7 @@ func TestIsDeleteProtectedErr(t *testing.T) {
 	if !IsDeleteProtectedErr(incusErr) {
 		t.Error("the Incus delete-protection refusal must classify as ErrDeleteProtected")
 	}
-	// Incus 6.1 through 7.0.1 use the shorter wording for the same refusal.
+	// Incus 6.0 through 7.0.1 use the shorter wording for the same refusal.
 	oldIncus := errors.New(`Failed deleting instance c1 in project "default": Instance is protected`)
 	if !IsDeleteProtectedErr(oldIncus) {
 		t.Error("the pre-7.0.2 delete-protection refusal must classify as ErrDeleteProtected")
@@ -134,4 +170,43 @@ func TestIsDeleteProtectedErr(t *testing.T) {
 	if IsDeleteProtectedErr(nil) {
 		t.Error("nil is not a protection refusal")
 	}
+}
+
+func TestClassifyKeepText(t *testing.T) {
+	t.Run("classifies while keeping the text", func(t *testing.T) {
+		orig := errors.New("exit status 1")
+		stderr := "Error: The incus daemon doesn't appear to be started (socket path: /x)"
+		got := classifyKeepText(orig, stderr)
+		if !errors.Is(got, ErrIncusUnavailable) {
+			t.Errorf("want ErrIncusUnavailable, got %v", got)
+		}
+		if got.Error() != orig.Error() {
+			t.Errorf("Error() = %q, want the original %q", got, orig)
+		}
+	})
+
+	t.Run("keeps the ExitError reachable", func(t *testing.T) {
+		exitErr := &ExitError{ExitCode: 1, Err: errors.New("boom"), Stderr: "Error: Instance not found"}
+		got := classifyKeepText(exitErr, exitErr.Stderr)
+		if !errors.Is(got, ErrContainerNotFound) {
+			t.Error("want ErrContainerNotFound")
+		}
+		var target *ExitError
+		if !errors.As(got, &target) || target != exitErr {
+			t.Error("the *ExitError must stay reachable with errors.As")
+		}
+		if got.Error() != exitErr.Error() {
+			t.Errorf("Error() = %q, want %q", got, exitErr)
+		}
+	})
+
+	t.Run("unrecognized and nil pass through", func(t *testing.T) {
+		orig := errors.New("exit status 1: some other failure")
+		if classifyKeepText(orig, "") != orig {
+			t.Error("unrecognized error must be returned unchanged")
+		}
+		if classifyKeepText(nil, "") != nil {
+			t.Error("nil in must be nil out")
+		}
+	})
 }

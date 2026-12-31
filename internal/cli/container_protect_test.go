@@ -66,6 +66,18 @@ func TestContainerUnprotect_ClearsBothKeys(t *testing.T) {
 	}
 }
 
+// The first unset failing stops the pair: the error names exactly the key
+// that failed and the second key is not attempted.
+func TestContainerUnprotect_UnsetFailure(t *testing.T) {
+	fakeDeleteIncus(t, existsN+`  *"config get coi-abc12345-1 security.protection.delete"*) echo true ;;
+  *"config unset coi-abc12345-1 security.protection.delete"*) exit 1 ;;
+`)
+	err := executeWithProfiles(t, nil, noSudoConfig, "container", "unprotect", "coi-abc12345-1")
+	if err == nil || err.Error() != "failed to clear security.protection.delete: exit status 1" {
+		t.Fatalf("err = %v, want exactly the first key's clear failure", err)
+	}
+}
+
 func TestContainerProtect_MissingContainer(t *testing.T) {
 	fakeDeleteIncus(t, "")
 	err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-missing-9")
@@ -86,5 +98,28 @@ func TestContainerProtect_NotesNotPersistent(t *testing.T) {
 	})
 	if !strings.Contains(errMsg, "not marked persistent") || !strings.Contains(errMsg, "coi persist coi-abc12345-1") {
 		t.Errorf("stderr lacks the not-persistent note:\n%s", errMsg)
+	}
+}
+
+// An unreadable persistent mark is not "not marked persistent": the read
+// failure is reported naming the container, and protection is still applied.
+func TestContainerProtect_UnreadableMarkStillProtects(t *testing.T) {
+	logPath := fakeDeleteIncus(t, existsN+
+		`  *"config get coi-abc12345-1 user.coi.persistent"*) echo "Error: The incus daemon doesn't appear to be started (socket path: /x)" >&2; exit 1 ;;
+`)
+	errMsg := captureOutput(t, &os.Stderr, func() {
+		if err := executeWithProfiles(t, nil, noSudoConfig, "container", "protect", "coi-abc12345-1"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(errMsg, "not marked persistent") {
+		t.Errorf("stderr claims not-persistent on an unreadable mark:\n%s", errMsg)
+	}
+	if !strings.Contains(errMsg, "cannot read the persistent mark of container coi-abc12345-1") {
+		t.Errorf("stderr lacks the read failure:\n%s", errMsg)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "config set coi-abc12345-1 security.protection.delete=true") {
+		t.Errorf("protection not applied; calls:\n%s", b)
 	}
 }

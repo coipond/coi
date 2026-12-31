@@ -14,7 +14,7 @@ func TestParseIncusVersion(t *testing.T) {
 		wantErr bool
 	}{
 		{"standard version", "6.20", 6, 20, false},
-		{"minimum version", "6.1", 6, 1, false},
+		{"minimum version", "6.0", 6, 0, false},
 		{"patch version", "6.0.3", 6, 0, false},
 		{"next major", "7.0", 7, 0, false},
 		{"with whitespace", "  6.5  ", 6, 5, false},
@@ -111,10 +111,11 @@ func TestMeetsMinimumVersion(t *testing.T) {
 		minor int
 		want  bool
 	}{
-		{"exact minimum", 6, 1, true},
+		{"exact minimum", 6, 0, true},
+		{"just above minimum", 6, 1, true},
 		{"above minimum", 6, 20, true},
-		{"below minimum", 6, 0, false},
 		{"higher major", 7, 0, true},
+		{"lower major high minor", 5, 21, false},
 		{"lower major", 5, 9, false},
 	}
 
@@ -137,8 +138,9 @@ func TestMeetsRecommendedVersion(t *testing.T) {
 		want  bool
 	}{
 		{"below", 7, 5, false},
+		{"just below", 7, 7, false},
 		{"lower major", 6, 9, false},
-		{"exact", 7, 6, true},
+		{"exact", 7, 8, true},
 		{"higher major", 8, 0, true},
 	}
 
@@ -153,17 +155,18 @@ func TestMeetsRecommendedVersion(t *testing.T) {
 }
 
 func TestFormatMinVersionError(t *testing.T) {
-	v := &IncusVersion{Major: 6, Minor: 0, Raw: "6.0.3"}
+	v := &IncusVersion{Major: 5, Minor: 21, Raw: "5.21"}
 	msg := FormatMinVersionError(v)
 
-	if !strings.Contains(msg, "6.0.3") {
-		t.Error("message should contain the actual version")
+	for _, want := range []string{"5.21", "below the minimum required 6.0", "Incus >= 6.0", "https://github.com/zabbly/incus"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message should contain %q, got %q", want, msg)
+		}
 	}
-	if !strings.Contains(msg, "6.1") {
-		t.Error("message should contain the minimum version")
-	}
-	if !strings.Contains(msg, "zabbly") {
-		t.Error("message should contain zabbly URL")
+	for _, notWant := range []string{"idmapping", "Ubuntu"} {
+		if strings.Contains(msg, notWant) {
+			t.Errorf("message should not contain %q, got %q", notWant, msg)
+		}
 	}
 }
 
@@ -174,10 +177,12 @@ func TestCheckIncusVersion(t *testing.T) {
 		wantErr     bool
 		wantWarning bool
 	}{
-		{"below minimum", "echo 'Server version: 6.0.3'", true, false},
-		{"minimum, below recommended", "echo 'Server version: 6.1'", false, true},
-		{"just below recommended", "printf 'Client version: 7.5\\nServer version: 7.5.1\\n'", false, true},
-		{"recommended", "echo 'Server version: 7.6.0'", false, false},
+		{"below minimum", "echo 'Server version: 5.21'", true, false},
+		{"minimum, below recommended", "echo 'Server version: 6.0.0'", false, true},
+		{"6.0.5, below recommended", "echo 'Server version: 6.0.5'", false, true},
+		{"6.1, below recommended", "echo 'Server version: 6.1'", false, true},
+		{"just below recommended", "printf 'Client version: 7.7\\nServer version: 7.7.0\\n'", false, true},
+		{"recommended", "echo 'Server version: 7.8.0'", false, false},
 		{"newer", "echo 'Server version: 8.0'", false, false},
 		{"incus fails", "exit 1", false, false},
 		{"unparseable", "echo 'Server version: unknown-dev'", false, false},
@@ -200,7 +205,13 @@ func TestCheckIncusVersion(t *testing.T) {
 func TestFormatRecommendedVersionWarning(t *testing.T) {
 	msg := FormatRecommendedVersionWarning(&IncusVersion{Major: 7, Minor: 5, Raw: "7.5.1"})
 
-	for _, want := range []string{"7.5.1", "7.6", "security fixes", "still runs", "zabbly"} {
+	for _, want := range []string{
+		"7.5.1",
+		"older than the recommended 7.8, which includes security fixes",
+		"Coi still runs on it",
+		"Current Zabbly lts-7.0 packages carry backported security fixes.",
+		"zabbly",
+	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("warning should contain %q, got %q", want, msg)
 		}

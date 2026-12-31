@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -143,19 +144,79 @@ func incusExecInput(ctx context.Context, in io.Reader, args ...string) error {
 }
 
 // incusExecWithCause is IncusExec that also puts Incus's message in the
-// error, so a caller that reports the error says why the command failed.
+// error, so a caller that reports the error says why the command failed. A
+// recognized Incus failure additionally matches its sentinel with errors.Is.
 func incusExecWithCause(args ...string) error {
-	cmd := execIncusCommand(buildIncusCommand(args...))
+	stderr, err := runIncusStreaming(args...)
+	if err == nil {
+		return nil
+	}
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return classifyKeepText(fmt.Errorf("%w: %s", err, msg), msg)
+	}
+	return classifyKeepText(err, stderr)
+}
+
+// incusExecClassified is IncusExec whose failure additionally matches a
+// sentinel with errors.Is, so the CLI can map a recognized Incus failure to
+// its exit code. Like IncusExec it streams stdout and stderr to the terminal
+// and returns the bare "exit status N" error, so what a caller prints does not
+// change.
+func incusExecClassified(args ...string) error {
+	stderr, err := runIncusStreaming(args...)
+	if err != nil {
+		return classifyKeepText(err, stderr)
+	}
+	return nil
+}
+
+// runIncusStreaming runs an incus command with stdout on the terminal and
+// stderr streamed to the terminal while a copy is captured for classification.
+// It returns the captured stderr and the command's error.
+func runIncusStreaming(args ...string) (string, error) {
+	return runIncusStreamingInput(context.Background(), nil, args...)
+}
+
+// runIncusStreamingInput is runIncusStreaming with in as the command's stdin.
+func runIncusStreamingInput(ctx context.Context, in io.Reader, args ...string) (string, error) {
+	cmd := execIncusCommandContext(ctx, buildIncusCommand(args...))
 	var stderr bytes.Buffer
+	cmd.Stdin = in
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	if err := runIncus(cmd); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
+		return stderr.String(), err
 	}
-	return nil
+	return "", nil
+}
+
+// seenWriter is an io.Writer that only records whether any non-whitespace
+// byte was written to it, for callers that must know stderr was used but
+// must not hold it: an exec's stderr is the command's own output and can be
+// unbounded.
+type seenWriter bool
+
+// Write records the first chunk holding a non-whitespace byte and drops
+// everything.
+func (w *seenWriter) Write(p []byte) (int, error) {
+	if !*w && len(bytes.TrimSpace(p)) > 0 {
+		*w = true
+	}
+	return len(p), nil
+}
+
+// runIncusStreamingSeen streams an incus command's stdout and stderr to the
+// terminal and reports only whether stderr saw any non-whitespace byte. The
+// exec path uses it instead of runIncusStreaming because the command's
+// stderr is unbounded and only its emptiness matters there.
+func runIncusStreamingSeen(in io.Reader, args ...string) (bool, error) {
+	cmd := execIncusCommand(buildIncusCommand(args...))
+	var seen seenWriter
+	cmd.Stdin = in
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = io.MultiWriter(os.Stderr, &seen)
+	err := runIncus(cmd)
+	return bool(seen), err
 }
 
 // IncusExec executes an Incus command
@@ -300,6 +361,85 @@ func IncusOutputRawContext(ctx context.Context, args ...string) (string, error) 
 	return output, err
 }
 
+// ErrIncusOutputLimit is returned by IncusOutputLimitedContext when the
+// command wrote more to stdout than the caller's byte limit.
+var ErrIncusOutputLimit = errors.New("incus output over the byte limit")
+
+// limitedStderrKeep is the stderr prefix IncusOutputLimitedContext keeps for
+// the error text; the rest of a large stderr is dropped.
+const limitedStderrKeep = 4096
+
+// limitedWriter collects at most limit bytes and then fails the copy. The
+// onOver callback runs first: cancelling the command's context stops the
+// incus client, which would otherwise block writing into a pipe nobody
+// drains.
+type limitedWriter struct {
+	buf    bytes.Buffer
+	limit  int
+	over   bool
+	onOver func()
+}
+
+// Write collects p and fails the copy with ErrIncusOutputLimit once the
+// limit passes; later writes succeed so the copy drains without a second
+// error.
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if w.over {
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	if w.buf.Len() > w.limit {
+		w.over = true
+		w.buf.Reset()
+		if w.onOver != nil {
+			w.onOver()
+		}
+		return 0, ErrIncusOutputLimit
+	}
+	return len(p), nil
+}
+
+// prefixWriter keeps the first keep bytes it is given and drops the rest
+// without failing.
+type prefixWriter struct {
+	buf  bytes.Buffer
+	keep int
+}
+
+// Write keeps the first keep bytes of everything written and drops the
+// rest.
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	if free := w.keep - w.buf.Len(); free > 0 {
+		w.buf.Write(p[:min(free, len(p))])
+	}
+	return len(p), nil
+}
+
+// IncusOutputLimitedContext executes an Incus command and returns its
+// stdout, not trimmed, failing with ErrIncusOutputLimit when stdout passes
+// limit bytes; the command is stopped at once when it does. stderr is kept
+// only as a bounded prefix, so bounding the output bounds the error text
+// too. Use it whenever the in-container side chooses how much it writes.
+func IncusOutputLimitedContext(ctx context.Context, limit int, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := execIncusCommandContext(ctx, buildIncusCommand(args...))
+
+	out := &limitedWriter{limit: limit, onOver: cancel}
+	errOut := &prefixWriter{keep: limitedStderrKeep}
+	cmd.Stdout = out
+	cmd.Stderr = errOut
+
+	err := runIncus(cmd)
+	if out.over {
+		return nil, ErrIncusOutputLimit
+	}
+	if err != nil {
+		return out.buf.Bytes(), toExitError(err, strings.TrimSpace(errOut.buf.String()))
+	}
+	return out.buf.Bytes(), nil
+}
+
 // incusOutputStreams executes an Incus command and returns its stdout and
 // stderr separately, neither trimmed. On failure the error also carries the
 // trimmed stderr.
@@ -431,11 +571,18 @@ func IncusExecStreamedContext(ctx context.Context, args ...string) error {
 	return nil
 }
 
-// IncusFilePushContext pushes a file into a container with context support
+// IncusFilePushContext pushes a file into a container with context support.
+// A failed push keeps its bare error text (incus's stderr is not printed and
+// not appended), but a recognized failure matches its sentinel with errors.Is.
 func IncusFilePushContext(ctx context.Context, source, destination string) error {
 	cmdArgs := buildIncusCommand("file", "push", source, destination)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
-	return runIncus(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := runIncus(cmd); err != nil {
+		return classifyKeepText(err, stderr.String())
+	}
+	return nil
 }
 
 // IncusFilePush pushes a file into a container
@@ -454,14 +601,20 @@ func IncusFilePushWithOwnerContext(ctx context.Context, source, destination stri
 }
 
 // incusFilePushWithOwnerInput is IncusFilePushWithOwnerContext with in as
-// the command's stdin, the content for source "-".
+// the command's stdin, the content for source "-". Like IncusFilePushContext
+// it classifies a failed push without changing the error text.
 func incusFilePushWithOwnerInput(ctx context.Context, in io.Reader, source, destination string, uid, gid int, mode string) error {
 	cmdArgs := buildIncusCommand("file", "push",
 		"--uid", fmt.Sprintf("%d", uid), "--gid", fmt.Sprintf("%d", gid), "--mode", mode,
 		source, destination)
 	cmd := execIncusCommandContext(ctx, cmdArgs)
 	cmd.Stdin = in
-	return runIncus(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := runIncus(cmd); err != nil {
+		return classifyKeepText(err, stderr.String())
+	}
+	return nil
 }
 
 // IncusFilePushWithOwner pushes a file into a container with explicit
@@ -493,7 +646,7 @@ func isIdmapMountUnsupported(err error) bool {
 // wrapper, whatever its cause. No config change on the start paths fixes a
 // NIC failure, so callers that retry return the error to their retry loop
 // instead of running their own fallbacks. The wrapper text is identical in
-// incus 6.1 through 7.x (driver_lxc).
+// incus 6.0 through 7.x (driver_lxc).
 func IsNetworkDeviceStartFailure(err error) bool {
 	if err == nil {
 		return false
@@ -508,7 +661,7 @@ func IsNetworkDeviceStartFailure(err error) bool {
 // `Failed to start device "eth0": No available IP could not be found`. incus
 // counts every instance's static DHCP host file, stopped instances included,
 // so the pool only frees up when those containers are deleted — the failure
-// is transient. The text is identical in incus 6.1 through 7.x (dhcpalloc,
+// is transient. The text is identical in incus 6.0 through 7.x (dhcpalloc,
 // wrapped by driver_lxc).
 func IsAddressPoolExhausted(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no available ip could not be found")
@@ -576,7 +729,7 @@ func fallbackShiftToRawIdmap(containerName string) bool {
 func withDisableShiftHint(err error) error {
 	return fmt.Errorf("%w -- this host's kernel can't set up idmapped (\"shift\") mounts and coi's "+
 		"automatic raw.idmap fallback did not recover; set `[incus] disable_shift = true` in "+
-		"~/.coi/config.toml (or your active profile) to use raw.idmap for the workspace mount instead", err)
+		"~/.coi/config.toml (or a profile under ~/.coi/profiles) to use raw.idmap for the workspace mount instead", err)
 }
 
 // startRetryError decides what error a start-retry branch returns. A successful
@@ -1245,7 +1398,7 @@ func ConfigureNetworkdIPv4Only(containerName string) error {
 
 // StopContainer stops a container
 func StopContainer(containerName string) error {
-	return IncusExec("stop", containerName, "--force")
+	return incusExecClassified("stop", containerName, "--force")
 }
 
 // StopContainerQuiet stops a container while CAPTURING the incus subprocess
@@ -1262,6 +1415,28 @@ func StopContainerQuiet(ctx context.Context, containerName string, force bool) (
 		args = append(args, "--force")
 	}
 	return IncusOutputContext(ctx, args...)
+}
+
+// RestartContainer force-restarts a container through Incus' restart, never
+// stop+start: a coi run or launch --ephemeral container is deleted when it
+// stops, and Incus' restart keeps one alive across the restart (it clears
+// the ephemeral flag, restarts, and sets it back — Incus 6.1 and 7.0.2).
+// On an error that is not a network-device start failure, the container may
+// still have come up: some hosts report a soft start error, so it is polled
+// like a failed start before the error is returned.
+func RestartContainer(containerName string) error {
+	err := IncusExecQuiet("restart", containerName, "--force")
+	if err == nil || IsNetworkDeviceStartFailure(err) {
+		return err
+	}
+	deadline := time.Now().Add(startSettleTimeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(startSettleInterval)
+		if cameUpAnyway(containerName) {
+			return nil
+		}
+	}
+	return err
 }
 
 // DeleteContainer deletes a container forcefully
@@ -1312,16 +1487,92 @@ func ListedStatusContext(ctx context.Context, containerName string) (status stri
 	return "", false, nil
 }
 
-// PublishContainer publishes a stopped container as an image
+// PublishContainer publishes a container as an image and deletes it. A
+// running container is stopped first. An ephemeral one is kept through that
+// stop, and stays when the publish fails. When only the delete fails, the
+// fingerprint is returned with the error.
 func PublishContainer(containerName, aliasName, description, compression string) (string, error) {
 	// Stop container if running (ignore error if already stopped)
 	running, _ := ContainerRunning(containerName)
+	ephemeral := false
 	if running {
-		if err := StopContainer(containerName); err != nil {
+		var err error
+		if ephemeral, err = isEphemeral(context.Background(), containerName); err != nil {
+			return "", err
+		}
+		if ephemeral {
+			err = stopKeepingEphemeral(containerName)
+		} else {
+			err = StopContainer(containerName)
+		}
+		if err != nil {
 			return "", err
 		}
 	}
 
+	fingerprint, err := publishStopped(containerName, aliasName, description, compression)
+	if err != nil {
+		if ephemeral {
+			err = keptContainerError(containerName, err)
+		}
+		return "", err
+	}
+
+	// Not DeleteContainer: its --force would also delete a container that a
+	// new session reused and started while the publish ran.
+	if err := IncusExecQuiet("delete", containerName); err != nil {
+		return fingerprint, fmt.Errorf("image %s was published (fingerprint %s), but container %s was not deleted: %w", aliasName, fingerprint, containerName, err)
+	}
+
+	return fingerprint, nil
+}
+
+// stopKeepingEphemeral stops a running ephemeral container without losing
+// it. Two parties delete it on a stop: Incus, unless the ephemeral property
+// is cleared, and the `coi run` that owns it, unless it is marked persistent
+// (see IsPersistent). A container still running after a failure gets both
+// back.
+func stopKeepingEphemeral(containerName string) error {
+	ctx := context.Background()
+	mark, err := ConfigGetUncached(ctx, containerName, persistentConfigKey)
+	if err != nil {
+		return err
+	}
+	if err = setPersistentMark(ctx, containerName, "true"); err == nil {
+		if err = ClearEphemeral(ctx, containerName); err == nil {
+			err = StopContainer(containerName)
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	if running, rErr := ContainerRunning(containerName); rErr == nil && running &&
+		setEphemeral(ctx, containerName, true) == nil &&
+		setPersistentMark(ctx, containerName, mark) == nil {
+		return err
+	}
+	ephemeral, eErr := isEphemeral(ctx, containerName)
+	switch {
+	case eErr == nil && !ephemeral:
+		return keptContainerError(containerName, err)
+	case errors.Is(eErr, ErrContainerNotFound):
+		return err
+	}
+	return fmt.Errorf("%w\ncontainer %s may be marked persistent now, but Incus may still delete it when it stops: run 'coi persist %s' to keep it", err, containerName, containerName)
+}
+
+// keptContainerError adds to err that an ephemeral container is now kept and
+// how to go on. A container that is already gone is not reported kept.
+func keptContainerError(containerName string, err error) error {
+	if errors.Is(err, ErrContainerNotFound) {
+		return err
+	}
+	return fmt.Errorf("%w\ncontainer %s is no longer ephemeral and is kept: publish it again, or delete it with 'coi container delete --force %s'", err, containerName, containerName)
+}
+
+// publishStopped publishes a stopped container as an image and returns the
+// image's fingerprint.
+func publishStopped(containerName, aliasName, description, compression string) (string, error) {
 	// Build publish command
 	args := []string{"publish", containerName, "--alias", aliasName}
 	if compression != "" {
@@ -1344,14 +1595,7 @@ func PublishContainer(containerName, aliasName, description, compression string)
 		return "", fmt.Errorf("could not extract fingerprint from output")
 	}
 
-	fingerprint := matches[1]
-
-	// Cleanup container after successful publish
-	if err := DeleteContainer(containerName); err != nil {
-		return fingerprint, err // Return fingerprint even if cleanup fails
-	}
-
-	return fingerprint, nil
+	return matches[1], nil
 }
 
 // DeleteImage deletes an image by alias
@@ -1608,6 +1852,22 @@ func ContainerFullJSON(containerName string) (string, error) {
 	return incusQuery(query)
 }
 
+// ImageJSON returns the `/1.0/images/<fingerprint>` JSON of one image (ref: a
+// fingerprint or an alias): its fingerprint, size, architecture, aliases and
+// properties. The endpoint takes a fingerprint only, so an alias is resolved
+// first, the way `incus image info` does; a name with no alias queries as
+// given, so a fingerprint keeps working and an unknown name keeps the
+// endpoint's own not-found error.
+func ImageJSON(ref string) (string, error) {
+	if fp, err := ImageFingerprint(ref); err == nil && fp != "" {
+		ref = fp
+	}
+	// `incus query` rejects --project, so the project goes in the URL.
+	query := fmt.Sprintf("/1.0/images/%s?project=%s",
+		url.PathEscape(ref), url.QueryEscape(IncusProject))
+	return incusQuery(query)
+}
+
 // buildIncusCommand builds the incus argv (project flag first, then args). The
 // result is passed straight to exec.Command — no shell parses it, so arguments
 // need no quoting or escaping regardless of the characters they contain.
@@ -1623,7 +1883,18 @@ func ConfigSet(ctx context.Context, containerName, key, value string) error {
 // ClearEphemeral turns off the container's Incus ephemeral property, so
 // Incus no longer deletes it when it stops.
 func ClearEphemeral(ctx context.Context, containerName string) error {
-	return IncusExecContext(ctx, "config", "set", containerName, "ephemeral=false", "--property")
+	return setEphemeral(ctx, containerName, false)
+}
+
+// setEphemeral sets the container's Incus ephemeral property.
+func setEphemeral(ctx context.Context, containerName string, on bool) error {
+	return IncusExecQuietContext(ctx, "config", "set", containerName, "ephemeral="+strconv.FormatBool(on), "--property")
+}
+
+// isEphemeral reports whether Incus deletes the container when it stops.
+func isEphemeral(ctx context.Context, containerName string) (bool, error) {
+	out, err := incusOutputUncached(ctx, "config", "get", containerName, "ephemeral", "--property")
+	return out == "true", err
 }
 
 // ConfigSetPairs sets several `key=value` pairs on a container in one
@@ -1785,7 +2056,7 @@ func SnapshotCreate(containerName, snapshotName string, stateful bool) error {
 	if stateful {
 		args = append(args, "--stateful")
 	}
-	return IncusExec(args...)
+	return incusExecClassified(args...)
 }
 
 // SnapshotList lists snapshots for a container in JSON format
@@ -1799,10 +2070,10 @@ func SnapshotRestore(containerName, snapshotName string, stateful bool) error {
 	if stateful {
 		args = append(args, "--stateful")
 	}
-	return IncusExec(args...)
+	return incusExecClassified(args...)
 }
 
 // SnapshotDelete deletes a snapshot from a container
 func SnapshotDelete(containerName, snapshotName string) error {
-	return IncusExec("snapshot", "delete", containerName, snapshotName)
+	return incusExecClassified("snapshot", "delete", containerName, snapshotName)
 }

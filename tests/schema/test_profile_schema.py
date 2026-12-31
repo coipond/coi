@@ -224,6 +224,8 @@ def test_full_profile_is_valid(validator):
             "file_read_threshold_mb": 500.0,
             "file_read_rate_mb_per_sec": 100.0,
             "audit_log_retention_days": 30,
+            "canary_files": True,
+            "canary_paths": ["password.txt"],
             "nft": {
                 "enabled": True,
                 "rate_limit_per_second": 100,
@@ -434,6 +436,7 @@ def test_unknown_key_in_nested_section_rejected(validator, profile):
         {"monitoring": {"enabled": "yes"}},
         {"monitoring": {"auto_pause_on_high": 1}},
         {"monitoring": {"auto_kill_on_critical": "true"}},
+        {"monitoring": {"canary_files": "true"}},
         {"monitoring": {"nft": {"enabled": "true"}}},
         {"monitoring": {"nft": {"log_dns_queries": 0}}},
         {"network": {"block_private_networks": "true"}},
