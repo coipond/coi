@@ -341,7 +341,7 @@ func (f *fakeDataDirContainer) PathKind(p string) (container.PathKind, error) {
 	return container.PathNone, nil
 }
 
-func (f *fakeDataDirContainer) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, _ bool, _, warn func(string)) error {
+func (f *fakeDataDirContainer) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, whole bool, _, warn func(string)) error {
 	f.pulls = append(f.pulls, containerPath)
 	f.stall = stall
 	if _, ok := f.devices["tool-data-opencode2-plan"]; ok {
@@ -352,6 +352,9 @@ func (f *fakeDataDirContainer) PullDirectoryBounded(containerPath, localPath str
 	}
 	for name, content := range f.dirs[containerPath] {
 		if slices.Contains(f.special, name) {
+			if whole {
+				return errors.New("the pull stalled on " + name)
+			}
 			warn(fmt.Sprintf("Skipping %s/%s: the pull stalled for %s on it", containerPath, name, stall))
 			continue
 		}

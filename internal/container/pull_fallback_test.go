@@ -306,6 +306,18 @@ func TestPullDirectoryBounded_Whole(t *testing.T) {
 	}
 }
 
+// A device is a special file; a path the container does not have is not.
+func TestIsSpecialFile_Device(t *testing.T) {
+	fakeFileIncus(t, "", true)
+	m := NewManager("c1")
+	if !m.isSpecialFile(t.Context(), "/dev/null") {
+		t.Error("/dev/null must count as special")
+	}
+	if m.isSpecialFile(t.Context(), "/dev/no-such-device") {
+		t.Error("a missing path must not count as special")
+	}
+}
+
 // A slow file that keeps growing is progress: it is pulled whole, even past
 // the stall timeout.
 func TestPullDirectoryBounded_SlowProgressIsNotAStall(t *testing.T) {
