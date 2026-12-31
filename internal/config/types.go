@@ -1123,11 +1123,10 @@ type CredentialEntry struct {
 	Mode      string `toml:"mode"`      // optional chmod mode, e.g. "0600"
 
 	// Untrusted/SourcePath are set programmatically (never from TOML) when
-	// this entry came from an untrusted, project-scope config file. Only
-	// ad-hoc entries (Bundle == "") are ever marked Untrusted. A bundle
-	// reference can only select a name from coi's own vetted catalog, not an
-	// attacker-chosen host path, so it carries the same trust level the
-	// builtin tool credential seeding already has.
+	// this entry came from an untrusted, project-scope config file. Both
+	// forms carry them: a bundle reference names a catalog entry, but the
+	// project still chooses which tool's bundle to pull, so it is gated
+	// behind `coi trust` like an ad-hoc host/container pair.
 	Untrusted  bool   `toml:"-"`
 	SourcePath string `toml:"-"`
 }

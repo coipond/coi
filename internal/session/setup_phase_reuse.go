@@ -170,7 +170,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 }
 
 // 4.6 Defense-in-depth: gate untrusted out-of-workspace mounts, forwarded
-// sockets, ad-hoc credential entries, and port publications at the single
+// sockets, credential entries, and port publications at the single
 // chokepoint every caller passes through. Runs on reuse paths too.
 func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 	gated := GateTrusted(TrustedForwarding{

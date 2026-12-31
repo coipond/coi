@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,8 +132,9 @@ type inotifyRawEvent struct {
 }
 
 // LogWatcher tails auth.log, syslog, and audit.log from the container. It
-// uses inotify for near-instant detection, watching /proc/<initPID>/root/<rel>
-// directly from the host so the incus daemon subprocess is never involved.
+// uses inotify for near-instant detection, watching the log paths resolved
+// inside /proc/<initPID>/root directly from the host, so the incus daemon
+// subprocess is never involved.
 //
 // The inotify approach watches each log file for IN_MODIFY events and the
 // parent directory for IN_CREATE so log rotation (mv + new file) is handled
@@ -297,8 +299,9 @@ func (lw *LogWatcher) runPolling(ctx context.Context, states map[string]logState
 }
 
 // addInotifyWatches registers IN_MODIFY/rotate watches on each log candidate
-// and an IN_CREATE watch on their parent directory. Returns a wd→rel map and
-// the directory watch descriptor (-1 if the watch could not be added).
+// resolved inside the container root of pid, and an IN_CREATE watch on their
+// parent directory. Returns a wd→rel map and the directory watch descriptor
+// (-1 if the watch could not be added).
 func addInotifyWatches(ifd, pid int) (wdToRel map[int32]string, dirWd int32) {
 	wdToRel = make(map[int32]string)
 	dirWd = -1
@@ -306,20 +309,30 @@ func addInotifyWatches(ifd, pid int) (wdToRel map[int32]string, dirWd int32) {
 		return
 	}
 	for _, rel := range logCandidates {
-		hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
-		wd, err := unix.InotifyAddWatch(ifd, hostPath,
+		wd, err := addContainerWatch(ifd, pid, rel,
 			unix.IN_MODIFY|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF)
 		if err == nil {
 			wdToRel[int32(wd)] = rel //nolint:gosec // G115: InotifyAddWatch returns a 32-bit wd
 		}
 	}
 	// Directory watch so we notice when a rotated log file is recreated.
-	dirPath := fmt.Sprintf("/proc/%d/root/var/log", pid)
-	wd, err := unix.InotifyAddWatch(ifd, dirPath, unix.IN_CREATE)
+	wd, err := addContainerWatch(ifd, pid, "var/log", unix.IN_CREATE)
 	if err == nil {
 		dirWd = int32(wd) //nolint:gosec // G115: InotifyAddWatch returns a 32-bit wd
 	}
 	return
+}
+
+// addContainerWatch resolves rel inside the container root of pid and adds
+// an inotify watch with mask on the resolved inode. A log on its own mount is
+// watched too; a procfs or sysfs target is refused.
+func addContainerWatch(ifd, pid int, rel string, mask uint32) (int, error) {
+	fd, err := openLogInContainer(pid, rel)
+	if err != nil {
+		return 0, err
+	}
+	defer unix.Close(fd)
+	return unix.InotifyAddWatch(ifd, fdPath(fd), mask)
 }
 
 // inotifyBufSize is large enough for a burst of 16 maximum-sized inotify events
@@ -390,13 +403,19 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 	hostOK := false
 
 	if pid > 0 {
-		hostPath := fmt.Sprintf("/proc/%d/root/%s", pid, rel)
-		d, b, ino, err := readFileChunk(hostPath, state)
-		if err == nil {
+		d, b, ino, err := readContainerLog(pid, rel, state)
+		switch {
+		case err == nil:
 			hostOK = true
 			newData = d
 			base = b
 			inode = ino
+		case errors.Is(err, errNotRegularFile), errors.Is(err, errPseudoFS):
+			// Return before the fallback: reading a FIFO can block the
+			// poll, and a procfs or sysfs target gives the pull the same
+			// unreadable file. The state is left untouched and the next
+			// poll retries.
+			return
 		}
 	}
 
@@ -456,6 +475,31 @@ func (lw *LogWatcher) pollFile(ctx context.Context, rel string, states map[strin
 			lw.onThreat(*threat)
 		}
 	}
+}
+
+// errNotRegularFile marks a log path that resolved to something a reader
+// must not open: reading a FIFO can block, and the incus pull fails on it
+// (Incus 7.8); a directory is never a log.
+var errNotRegularFile = errors.New("not a regular file")
+
+// readContainerLog reads the bytes appended to rel inside the container root
+// of pid since state.offset. The file-type check and the read use the same
+// lookup, so they use one and the same file.
+func readContainerLog(pid int, rel string, state logState) ([]byte, int64, uint64, error) {
+	fd, err := openLogInContainer(pid, rel)
+	if err != nil {
+		return nil, state.offset, 0, err
+	}
+	defer unix.Close(fd)
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, state.offset, 0, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, state.offset, 0, errNotRegularFile
+	}
+	return readFileChunk(fdPath(fd), state)
 }
 
 // readFileChunk opens path, detects log rotation (inode change or file
