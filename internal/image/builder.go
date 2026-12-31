@@ -86,13 +86,6 @@ type Builder struct {
 	ctx         context.Context
 	stopSignals context.CancelFunc
 	watchDone   chan struct{}
-	// interruptedSeen holds a signal that arrived before cleanup released the
-	// signal handler. Releasing the handler cancels the same context a signal
-	// does, so from then on the context cannot tell the two apart.
-	interruptedSeen bool
-	// signalsStopped marks the handler released; interrupted() then reads
-	// interruptedSeen instead of the context.
-	signalsStopped bool
 }
 
 // NewBuilder creates a new Builder instance
@@ -135,7 +128,6 @@ func (b *Builder) Build() *BuildResult {
 	// Execute build steps
 	if err := b.launchBuildContainer(); err != nil {
 		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 
@@ -146,7 +138,6 @@ func (b *Builder) Build() *BuildResult {
 	b.ensureContainerNetworking()
 	if err := b.interrupted(); err != nil {
 		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 
@@ -154,25 +145,21 @@ func (b *Builder) Build() *BuildResult {
 	// step and before anything downloads; it lifts the boot block.
 	if err := b.net.Apply(b.ctx); err != nil {
 		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 
 	if err := b.waitForNetwork(); err != nil {
 		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 
 	// Run build steps (implemented by specific image types)
 	if err := b.runBuildSteps(); err != nil {
 		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 	if err := b.interrupted(); err != nil {
 		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 
@@ -180,30 +167,26 @@ func (b *Builder) Build() *BuildResult {
 	fingerprint, carriesHosts, err := b.createImage(result.VersionAlias)
 	if err != nil {
 		b.fail(result, err)
-		b.cleanup()
-		return result
-	}
-	// A SIGTERM during the publish: the image is built, but the run was asked
-	// to stop, so it ends here instead of publishing the alias and moving on.
-	if err := b.interrupted(); err != nil {
-		result.Fingerprint = fingerprint
-		b.fail(result, err)
-		b.cleanup()
 		return result
 	}
 	result.Fingerprint = fingerprint
 
-	// Cleanup build container
-	b.cleanup()
+	// Cleanup build container. A signal during the publish or the cleanup:
+	// the image is built, but the run was asked to stop, so it ends here
+	// instead of moving the alias.
+	if err := b.cleanup(); err != nil {
+		result.Error = err
+		return result
+	}
 
 	// Update alias
 	if err := b.updateAlias(result.VersionAlias, b.opts.AliasName); err != nil {
-		b.fail(result, err)
+		result.Error = err
 		return result
 	}
 
 	if err := b.deleteLaunchAliasMark(carriesHosts); err != nil {
-		b.fail(result, fmt.Errorf("failed to record user-hosts state: %w", err))
+		result.Error = fmt.Errorf("failed to record user-hosts state: %w", err)
 		return result
 	}
 
@@ -212,12 +195,13 @@ func (b *Builder) Build() *BuildResult {
 	return result
 }
 
-// fail records err as the build's error, replaced by ErrInterrupted once
-// Ctrl-C or SIGTERM has arrived. Every step can die from the watcher's forced
-// stop, and `coi build --all` only ends the run when it sees ErrInterrupted,
-// so the mapping happens here rather than at one call site.
+// fail cleans up and records err as the build's error, replaced by
+// ErrInterrupted once Ctrl-C or SIGTERM has arrived. Every step can die from
+// the watcher's forced stop, and `coi build --all` only ends the run when it
+// sees ErrInterrupted, so the mapping happens here rather than at one call
+// site, and after the cleanup, which a signal can hit as well.
 func (b *Builder) fail(result *BuildResult, err error) {
-	if ie := b.interrupted(); ie != nil {
+	if ie := b.cleanup(); ie != nil {
 		err = ie
 	}
 	result.Error = err
@@ -292,18 +276,10 @@ func (b *Builder) launchBuildContainer() error {
 // unit test can assert the launch call site without iptables on the host.
 var ensureBridgeInTrustedZone = network.EnsureBridgeInTrustedZone
 
-// interrupted returns ErrInterrupted once Ctrl-C or SIGTERM has arrived.
-// interrupted returns ErrInterrupted once Ctrl-C or SIGTERM has arrived.
-// cleanup releases the signal handler, and that cancels the same context a
-// signal does, so from then on only the flag cleanup recorded counts: an error
-// after the cleanup keeps its own cause instead of reading as an interrupt.
+// interrupted returns ErrInterrupted once Ctrl-C or SIGTERM has arrived. It
+// is meaningful only until cleanup releases the signal handler, which cancels
+// the same context a signal does.
 func (b *Builder) interrupted() error {
-	if b.signalsStopped {
-		if b.interruptedSeen {
-			return ErrInterrupted
-		}
-		return nil
-	}
 	if b.ctx != nil && b.ctx.Err() != nil {
 		return ErrInterrupted
 	}
@@ -817,8 +793,10 @@ func withProgress(logf func(string), interval time.Duration, what string, fn fun
 }
 
 // cleanup removes the build container and its network rules, and releases
-// the signal watcher started at launch.
-func (b *Builder) cleanup() {
+// the signal watcher started at launch. It returns ErrInterrupted when a
+// signal arrived at any time up to that release: from then on a signal ends
+// the process by itself.
+func (b *Builder) cleanup() error {
 	b.opts.Logger("Cleaning up build container...")
 	// Only stop if container is running (avoids spurious error messages)
 	if running, _ := b.mgr.Running(); running {
@@ -829,17 +807,14 @@ func (b *Builder) cleanup() {
 	if b.net != nil {
 		b.net.Teardown()
 	}
-	if b.ctx != nil && b.ctx.Err() != nil {
-		b.interruptedSeen = true
-	}
+	err := b.interrupted()
 	if b.watchDone != nil {
 		close(b.watchDone)
 	}
 	if b.stopSignals != nil {
 		b.stopSignals()
-		b.stopSignals = nil
-		b.signalsStopped = true
 	}
+	return err
 }
 
 // deleteLaunchAliasMark removes an earlier mark on the launch alias after a
