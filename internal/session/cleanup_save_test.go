@@ -77,7 +77,7 @@ type boundedPullFake struct {
 	pulls int
 }
 
-func (f *boundedPullFake) PullDirectoryBounded(_, localPath string, _ time.Duration, _, _ func(string)) error {
+func (f *boundedPullFake) PullDirectoryBounded(_, localPath string, _ time.Duration, _ bool, _, _ func(string)) error {
 	f.pulls++
 	if err := os.MkdirAll(localPath, 0o755); err != nil {
 		return err
@@ -110,7 +110,7 @@ type vanishedEntryFake struct {
 	container.ContainerManager
 }
 
-func (vanishedEntryFake) PullDirectoryBounded(_, _ string, _ time.Duration, _, _ func(string)) error {
+func (vanishedEntryFake) PullDirectoryBounded(_, _ string, _ time.Duration, _ bool, _, _ func(string)) error {
 	return errors.New("Error: not found: exit status 1")
 }
 
@@ -120,6 +120,33 @@ func TestSaveSessionData_BoundedEntryNotFoundFailsSave(t *testing.T) {
 	err := saveSessionData(vanishedEntryFake{}, "coi-test", "abc", false, "", false, "/w", t.TempDir(), tool.NewClaude(), func(string) {}, nil)
 	if err == nil {
 		t.Fatal("saveSessionData succeeded; want the pull error")
+	}
+}
+
+// skippedFileFake is a bounded pull that cannot read history.jsonl, a regular
+// file: it fails when asked for the whole dir, else it warns and pulls the
+// rest.
+type skippedFileFake struct {
+	container.ContainerManager
+}
+
+func (skippedFileFake) PullDirectoryBounded(_, localPath string, _ time.Duration, whole bool, _, warn func(string)) error {
+	const skipped = "the pull stalled for 15s on /home/code/.claude/history.jsonl"
+	if whole {
+		return errors.New(skipped)
+	}
+	warn(skipped)
+	return os.MkdirAll(filepath.Join(localPath, "projects"), 0o755)
+}
+
+// The save at session end keeps the container, so it saves what it can read.
+func TestSaveSessionData_SkippedFileKeepsTheRest(t *testing.T) {
+	sessions := t.TempDir()
+	if err := saveSessionData(skippedFileFake{}, "coi-test", "abc", false, "", false, "/w", sessions, tool.NewClaude(), func(string) {}, nil); err != nil {
+		t.Fatalf("saveSessionData: %v", err)
+	}
+	if !pathExists(filepath.Join(sessions, "abc", ".claude", "projects")) {
+		t.Error("the readable entries were not saved")
 	}
 }
 

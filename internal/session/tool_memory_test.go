@@ -1685,6 +1685,64 @@ func TestPhaseResumeRestore_FreshFailedSaveRetrySavesAgain(t *testing.T) {
 	}
 }
 
+// skippedFileManager is memoryManager with skippedFileFake's bounded pull.
+type skippedFileManager struct{ *memoryManager }
+
+func (skippedFileManager) PullDirectoryBounded(src, dest string, stall time.Duration, whole bool, debug, warn func(string)) error {
+	return skippedFileFake{}.PullDirectoryBounded(src, dest, stall, whole, debug, warn)
+}
+
+// A pull that would skip a regular memory file refuses the resume: the clear
+// would delete the only copy of that file.
+func TestPhaseResumeRestore_FreshSkippedMemoryFileRefuses(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := SaveMetadataEarly(sessions, "s2", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	before := savedTree(t, sessions)
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.0", time.Now().Unix())}
+	st := freshResumeState(t, sessions, m, &logs)
+	st.result.Manager = skippedFileManager{m}
+	_, err := st.phaseResumeRestore(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "/home/code/.claude/history.jsonl") {
+		t.Errorf("err = %v, want the skipped file named", err)
+	}
+	if calls := strings.Join(m.log, "\n"); strings.Contains(calls, "rm -rf -- ") {
+		t.Errorf("the refused resume must not clear: %q", m.log)
+	}
+	if after := savedTree(t, sessions); after != before {
+		t.Errorf("the refused save changed the sessions dir\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// A refused save for a tool with a nested config dir (.config/goose) leaves no
+// part of the new session's directory.
+func TestPhaseResumeRestore_FreshFailedSaveNestedConfigDirLeavesNothing(t *testing.T) {
+	sessions := t.TempDir()
+	goose := mustTool(t, "goose")
+	memory := goose.(tool.ToolWithMemoryPaths).MemoryPaths()[0]
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := os.MkdirAll(filepath.Join(sessions, "s1", goose.ConfigDirName(), memory), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveMetadataEarly(sessions, "s2", "coi-abc-2", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	before := savedTree(t, sessions)
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.0", time.Now().Unix()), pullErr: container.ErrPullStopped}
+	st := freshResumeState(t, sessions, m, &logs)
+	st.opts.Tool = goose
+	if _, err := st.phaseResumeRestore(t.Context()); err == nil {
+		t.Fatal("a save that stopped early must refuse the resume")
+	}
+	if after := savedTree(t, sessions); after != before {
+		t.Errorf("the refused save changed the sessions dir\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // A complete save over an interrupted swap stores the container's memory and
 // leaves no swap sibling behind.
 func TestPhaseResumeRestore_FreshSaveOverInterruptedSwap(t *testing.T) {

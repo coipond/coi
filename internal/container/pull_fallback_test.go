@@ -21,8 +21,8 @@ import (
 // does: a FIFO blocks, a socket fails with an SFTP status, a `*.slow` file
 // is truncated, as Incus opens the target with O_TRUNC, then grows by a byte
 // every 0.2 s for SLOW_TICKS ticks. Each file reached is appended to PULLED
-// if set. Without RUNNING every exec fails, as on a stopped container. VANISH
-// is removed right after the listing.
+// if set. Without RUNNING every exec fails, as on a stopped container; with
+// NOFIND only the listing does. VANISH is removed right after the listing.
 const fakeFileIncusScript = `
 [ "$1" = --project ] && shift 2
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -49,7 +49,10 @@ pull() {
 case "$1" in
 exec)
   [ -n "$RUNNING" ] || { echo "Error: Instance is not running" >&2; exit 1; }
-  shift 3; d=$2; shift 2; find "$ROOT$d" "$@"; rc=$?
+  shift 3
+  [ "$1" = sh ] && exec sh -c "$3" "$4" "$ROOT$5"
+  [ -z "$NOFIND" ] || exit 1
+  d=$2; shift 2; find "$ROOT$d" "$@"; rc=$?
   [ -n "$VANISH" ] && rm -f "$ROOT$VANISH"
   exit $rc ;;
 query)
@@ -138,8 +141,14 @@ func assertAbsent(t *testing.T, dest string, names ...string) {
 // and returns the destination and the debug and warn messages.
 func pullBounded(t *testing.T, stall time.Duration) (dest string, debug, warn []string, err error) {
 	t.Helper()
+	return pullBoundedMode(t, stall, false)
+}
+
+// pullBoundedMode is pullBounded with the whole flag to pull with.
+func pullBoundedMode(t *testing.T, stall time.Duration, whole bool) (dest string, debug, warn []string, err error) {
+	t.Helper()
 	dest = filepath.Join(t.TempDir(), "saved")
-	err = NewManager("c1").PullDirectoryBounded("/home/code/.claude", dest, stall,
+	err = NewManager("c1").PullDirectoryBounded("/home/code/.claude", dest, stall, whole,
 		func(m string) { debug = append(debug, m) }, func(m string) { warn = append(warn, m) })
 	return dest, debug, warn, err
 }
@@ -207,14 +216,7 @@ func TestPullDirectoryBounded_StoppedSkipsStalledEntry(t *testing.T) {
 	writeFiles(t, src, "projects/z.json")
 	fakeFileIncus(t, root, false)
 
-	orig := pullStalledFor
-	pullStalledFor = func(lastSource string, _, _ time.Duration) time.Duration {
-		if lastSource == "/home/code/.claude/projects/a-fifo" {
-			return time.Second
-		}
-		return 0
-	}
-	t.Cleanup(func() { pullStalledFor = orig })
+	stallOn(t, "/home/code/.claude/projects/a-fifo")
 
 	dest, _, warn, err := pullBounded(t, time.Second)
 	if err != nil {
@@ -224,6 +226,83 @@ func TestPullDirectoryBounded_StoppedSkipsStalledEntry(t *testing.T) {
 	assertAbsent(t, dest, "projects/a-fifo")
 	if len(warn) != 1 || !strings.Contains(warn[0], "Skipping /home/code/.claude/projects/a-fifo") {
 		t.Errorf("warn = %q, want the stalled FIFO named", warn)
+	}
+}
+
+// stallOn makes a pull stall as soon as it reaches source.
+func stallOn(t *testing.T, source string) {
+	t.Helper()
+	orig := pullStalledFor
+	pullStalledFor = func(lastSource string, _, _ time.Duration) time.Duration {
+		if lastSource == source {
+			return time.Second
+		}
+		return 0
+	}
+	t.Cleanup(func() { pullStalledFor = orig })
+}
+
+// A whole pull skips only what the container says is a special file, whether
+// or not the listing worked. Anything else it cannot read, and an entry of a
+// container that does not answer, fails it and keeps nothing.
+func TestPullDirectoryBounded_Whole(t *testing.T) {
+	const fifo, slow, socket = "projects/a-fifo", "projects/a.slow", "ide/s"
+	cases := []struct {
+		name    string
+		entry   string
+		noFind  bool
+		stopped bool
+		wantErr bool
+	}{
+		{name: "listed FIFO", entry: fifo},
+		{name: "listed socket", entry: socket},
+		{name: "listed regular file", entry: slow, wantErr: true},
+		{name: "unlisted FIFO", entry: fifo, noFind: true},
+		{name: "unlisted socket", entry: socket, noFind: true},
+		{name: "unlisted regular file", entry: slow, noFind: true, wantErr: true},
+		{name: "no answer", entry: socket, stopped: true, wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, src := configRoot(t)
+			writeFiles(t, src, "projects/z.json")
+			switch p := filepath.Join(src, c.entry); c.entry {
+			case fifo:
+				mkfifo(t, p)
+			case socket:
+				l, err := net.Listen("unix", p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = l.Close() })
+			default:
+				writeFiles(t, src, c.entry)
+			}
+			if c.noFind {
+				t.Setenv("NOFIND", "1")
+			}
+			t.Setenv("SLOW_TICKS", "25")
+			fakeFileIncus(t, root, !c.stopped)
+			if c.entry != socket {
+				stallOn(t, "/home/code/.claude/"+c.entry)
+			}
+
+			dest, _, _, err := pullBoundedMode(t, time.Second, true)
+			if !c.wantErr {
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertRealFiles(t, dest, "history.jsonl", "projects/p/s.jsonl", "projects/z.json")
+				assertAbsent(t, dest, c.entry)
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "/home/code/.claude/"+c.entry) {
+				t.Errorf("err = %v, want the unread entry named", err)
+			}
+			if _, statErr := os.Lstat(dest); !os.IsNotExist(statErr) {
+				t.Errorf("a failed whole pull must keep nothing (stat err %v)", statErr)
+			}
+		})
 	}
 }
 

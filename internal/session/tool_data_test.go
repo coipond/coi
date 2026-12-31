@@ -341,7 +341,7 @@ func (f *fakeDataDirContainer) PathKind(p string) (container.PathKind, error) {
 	return container.PathNone, nil
 }
 
-func (f *fakeDataDirContainer) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, _, warn func(string)) error {
+func (f *fakeDataDirContainer) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, _ bool, _, warn func(string)) error {
 	f.pulls = append(f.pulls, containerPath)
 	f.stall = stall
 	if _, ok := f.devices["tool-data-opencode2-plan"]; ok {

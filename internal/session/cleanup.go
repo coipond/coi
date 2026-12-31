@@ -778,14 +778,19 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 
 // saveWholeSessionData is saveSessionData for a caller that deletes the
 // container's copy next: only a complete pull replaces the saved copy, and
-// anything less is an error that leaves the saved copy, an interrupted swap
-// of it and the metadata as they were. A metadata write that fails after a
+// anything less, a skipped regular file or directory included, is an error
+// that leaves the saved copy, an interrupted swap of it and the metadata as
+// they were. A metadata write that fails after a
 // complete pull is an error too; the new saved copy stays.
 func saveWholeSessionData(mgr container.ContainerManager, containerName string, sessionID string, persistent bool, profileName string, profileFromDefault bool, workspace string, sessionsDir string, t tool.Tool, logger, debug func(string)) error {
 	err := pullSessionData(mgr, containerName, sessionID, persistent, profileName, profileFromDefault, workspace, sessionsDir, t, logger, debug, true)
 	if err != nil {
-		// Drops only an empty dir: coi clean would count it as a session.
-		_ = os.Remove(filepath.Join(sessionsDir, sessionID))
+		// Drops only empty dirs: coi clean would count them as a session.
+		// A nested config dir (.config/goose) has a parent of its own.
+		sessionDir := filepath.Join(sessionsDir, sessionID)
+		for dir := filepath.Dir(filepath.Join(sessionDir, t.ConfigDirName())); len(dir) >= len(sessionDir); dir = filepath.Dir(dir) {
+			_ = os.Remove(dir)
+		}
 	}
 	return err
 }
@@ -869,7 +874,7 @@ func pullSessionData(mgr container.ContainerManager, containerName string, sessi
 			waitForStopped(mgr, 5*time.Second)
 			_ = os.RemoveAll(stagingDir)
 		}
-		pullErr = pullConfigDir(mgr, stateDir, stagingDir, logger, debug)
+		pullErr = pullConfigDir(mgr, stateDir, stagingDir, whole, logger, debug)
 		if pullErr == nil {
 			pulled = true
 			break
@@ -977,9 +982,9 @@ var containerPullStallTimeout = 15 * time.Second
 
 // pullConfigDir is the file pull fallback of a session save. It prefers the
 // bounded pull that skips special files (see PullDirectoryBounded).
-func pullConfigDir(mgr container.ContainerManager, stateDir, stagingDir string, logger, debug func(string)) error {
+func pullConfigDir(mgr container.ContainerManager, stateDir, stagingDir string, whole bool, logger, debug func(string)) error {
 	if bp, ok := mgr.(boundedPuller); ok {
-		return bp.PullDirectoryBounded(stateDir, stagingDir, containerPullStallTimeout, debug, func(msg string) {
+		return bp.PullDirectoryBounded(stateDir, stagingDir, containerPullStallTimeout, whole, debug, func(msg string) {
 			logger("Warning: " + msg)
 		})
 	}
@@ -999,7 +1004,7 @@ func configDirMissing(mgr container.ContainerManager, err error) bool {
 // boundedPuller is implemented by *container.Manager: a stall-bounded
 // directory pull that skips special files (see PullDirectoryBounded).
 type boundedPuller interface {
-	PullDirectoryBounded(containerPath, localPath string, stall time.Duration, debug, warn func(string)) error
+	PullDirectoryBounded(containerPath, localPath string, stall time.Duration, whole bool, debug, warn func(string)) error
 }
 
 // tarPuller is implemented by *container.Manager: a one-stream directory pull

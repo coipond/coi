@@ -189,7 +189,7 @@ func AttachMissingToolDataMounts(mgr container.ContainerDevices, mc *MountConfig
 // exec).
 type containerDirPuller interface {
 	PathKind(p string) (container.PathKind, error)
-	PullDirectoryBounded(containerPath, localPath string, stall time.Duration, debug, warn func(string)) error
+	PullDirectoryBounded(containerPath, localPath string, stall time.Duration, whole bool, debug, warn func(string)) error
 }
 
 // copyContainerDataDir copies m's container dir into its host dir. The host
@@ -229,7 +229,7 @@ func copyContainerDataDir(mgr container.ContainerDevices, m MountEntry, logger f
 	}
 	defer os.RemoveAll(tmp)
 	pulled := filepath.Join(tmp, filepath.Base(m.HostPath))
-	if err := puller.PullDirectoryBounded(m.ContainerPath, pulled, containerPullStallTimeout, nil, func(msg string) {
+	if err := puller.PullDirectoryBounded(m.ContainerPath, pulled, containerPullStallTimeout, false, nil, func(msg string) {
 		logger("Warning: " + msg)
 	}); err != nil {
 		warn(err)
