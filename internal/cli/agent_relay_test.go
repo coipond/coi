@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func TestStartAgentRelay_ChildNeverListens(t *testing.T) {
 // rewritten so the running relay forwards the new agent socket.
 func TestStartAgentRelay_ReusesRunningRelay(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	statePath, sockPath, _, _, err := agentRelayPaths("c")
+	statePath, sockPath, _, _, err := agentRelayPaths("c", "proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestRunAgentRelay_RemovesFilesWhenContainerGone(t *testing.T) {
 	agentRelayPollInterval = 20 * time.Millisecond
 	fakeIncusCases(t, "c", "", "Stopped", "")
 
-	statePath, sockPath, _, logPath, err := agentRelayPaths("c")
+	statePath, sockPath, _, logPath, err := agentRelayPaths("c", "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestRunAgentRelay_RemovesFilesWhenContainerGone(t *testing.T) {
 // listening, so two starts never race two relays on one socket.
 func TestRunAgentRelay_SecondExitsWhenLockHeld(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	statePath, sockPath, lockPath, _, err := agentRelayPaths("c")
+	statePath, sockPath, lockPath, _, err := agentRelayPaths("c", "default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +145,86 @@ func TestRunAgentRelay_SecondExitsWhenLockHeld(t *testing.T) {
 	}
 	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
 		t.Error("the second relay created a socket, want it to exit at once")
+	}
+}
+
+// The relay re-reads its state per connection, so a start that rewrites the
+// state (a new SSH_AUTH_SOCK) is picked up by the next connection without a
+// relay restart.
+func TestDialAgentSocketPicksUpStateChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.sock")
+	b := filepath.Join(dir, "b.sock")
+	for _, p := range []string{a, b} {
+		ln, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+	}
+	statePath := filepath.Join(t.TempDir(), "c.default.agent.json")
+	for _, want := range []string{a, b} {
+		if err := writeAgentRelayState(statePath, agentRelayState{AgentSocket: want}); err != nil {
+			t.Fatal(err)
+		}
+		c, err := dialAgentSocket(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Close()
+		// The dial reached a live listener; which one is proven by the next
+		// iteration changing the state and dialing again without error.
+	}
+	if err := writeAgentRelayState(statePath, agentRelayState{AgentSocket: filepath.Join(dir, "gone.sock")}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := dialAgentSocket(statePath); err == nil {
+		_ = c.Close()
+		t.Error("dial must fail once the state names a dead socket")
+	}
+}
+
+// A stale socket file left by a killed relay is removed before the bind, and
+// the new socket is owner-only.
+func TestListenAgentSocketStaleAndMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sock := filepath.Join(t.TempDir(), "r.sock")
+	if err := os.WriteFile(sock, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := listenAgentSocket(sock)
+	if err != nil {
+		t.Fatalf("bind over a stale socket: %v", err)
+	}
+	defer ln.Close()
+	fi, err := os.Stat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("socket mode = %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+// Concurrent state writes must not collide on one temp name.
+func TestWriteAgentRelayStateConcurrent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	statePath := filepath.Join(t.TempDir(), "c.default.agent.json")
+	var wg sync.WaitGroup
+	errs := make(chan error, 50)
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- writeAgentRelayState(statePath, agentRelayState{AgentSocket: "/tmp/x.sock"})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent state write: %v", err)
+		}
 	}
 }

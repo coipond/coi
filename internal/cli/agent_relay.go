@@ -60,13 +60,15 @@ type agentRelayState struct {
 }
 
 // agentRelayPaths returns the state, socket, lock and log paths for a
-// container's agent relay, all under ~/.coi/run.
-func agentRelayPaths(containerName string) (statePath, sockPath, lockPath, logPath string, err error) {
+// container's agent relay, all under ~/.coi/run. The Incus project is part of
+// the key: the same container name in two projects gets two relays, each
+// watching its own container.
+func agentRelayPaths(containerName, project string) (statePath, sockPath, lockPath, logPath string, err error) {
 	dir, err := coiRunDir()
 	if err != nil {
 		return "", "", "", "", err
 	}
-	base := filepath.Join(dir, containerName+".agent")
+	base := filepath.Join(dir, containerName+"."+project+".agent")
 	return base + ".json", base + ".sock", base + ".lock", base + ".log", nil
 }
 
@@ -90,11 +92,24 @@ func writeAgentRelayState(statePath string, state agentRelayState) error {
 	if err != nil {
 		return err
 	}
-	tmp := statePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(statePath), ".agent-state-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, statePath)
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once the rename succeeds
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, statePath)
 }
 
 // startAgentRelayProcess launches the detached relay process for statePath,
@@ -110,16 +125,16 @@ var startAgentRelayProcess = func(exe, statePath, logPath string) error {
 // listening within agentRelayDialTimeout it returns an error naming the relay
 // log: the caller then forwards no agent rather than the unfiltered socket.
 func (a *App) startAgentRelay(containerName, agentSocket string) (string, error) {
-	statePath, sockPath, lockPath, logPath, err := agentRelayPaths(containerName)
+	var incus config.IncusConfig
+	if a != nil && a.cfg != nil {
+		incus = a.cfg.Incus
+	}
+	statePath, sockPath, lockPath, logPath, err := agentRelayPaths(containerName, incus.Project)
 	if err != nil {
 		return "", err
 	}
 	if len(sockPath) > maxUnixSocketPath {
 		return "", fmt.Errorf("agent relay socket path is too long for a Unix socket (%d bytes, max %d): %s", len(sockPath), maxUnixSocketPath, sockPath)
-	}
-	var incus config.IncusConfig
-	if a != nil && a.cfg != nil {
-		incus = a.cfg.Incus
 	}
 	state := agentRelayState{ContainerName: containerName, AgentSocket: agentSocket, Incus: incus}
 
@@ -190,45 +205,67 @@ func runAgentRelay(statePath string) error {
 	container.Configure(state.Incus.Project, state.Incus.CodeUser, state.Incus.CodeUID)
 
 	log := logger.NewStderr()
-
 	sockPath := strings.TrimSuffix(statePath, ".json") + ".sock"
-	_ = os.Remove(sockPath) // a leftover socket from a killed relay would refuse the bind
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		return fmt.Errorf("listen on %s: %w", sockPath, err)
-	}
-	if err := os.Chmod(sockPath, 0o600); err != nil {
-		_ = ln.Close()
-		return err
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
 
-	serveCtx, cancelServe := context.WithCancel(ctx)
-	var serving sync.WaitGroup
-	serving.Add(1)
-	go func() {
-		defer serving.Done()
-		if err := sshagent.Serve(serveCtx, ln, func() (net.Conn, error) {
-			return dialAgentSocket(statePath)
-		}); err != nil && serveCtx.Err() == nil {
-			log.Errorf("[agent-relay] %v", err)
+	// Serve until the container is gone. The verdict is confirmed after the
+	// listener closed: a start whose dial lands while the last status query is
+	// still in flight must either connect to a relay that keeps serving or
+	// find no socket at all, never a relay that dies right after it answered.
+	for {
+		ln, err := listenAgentSocket(sockPath)
+		if err != nil {
+			return err
 		}
-	}()
-
-	superviseUntilGone(ctx, state.ContainerName, "[agent-relay]", agentRelayPollInterval, supervisorMaxQueryFailure, log)
-	cancelServe()
-	serving.Wait()
+		serveCtx, cancelServe := context.WithCancel(ctx)
+		var serving sync.WaitGroup
+		serving.Add(1)
+		go func() {
+			defer serving.Done()
+			if err := sshagent.Serve(serveCtx, ln, func() (net.Conn, error) {
+				return dialAgentSocket(statePath)
+			}); err != nil && serveCtx.Err() == nil {
+				log.Errorf("[agent-relay] %v", err)
+			}
+		}()
+		superviseUntilGone(ctx, state.ContainerName, "[agent-relay]", agentRelayPollInterval, supervisorMaxQueryFailure, log)
+		cancelServe()
+		serving.Wait()
+		_ = ln.Close()
+		if ctx.Err() != nil {
+			break // signalled: shut down whatever the container does
+		}
+		if gone, _, err := containerGone(state.ContainerName); err == nil && !gone {
+			continue // the container came back while we were stopping: keep serving
+		}
+		break
+	}
 
 	// Remove the relay's files while still holding the lock, so a start that
 	// takes the lock next cannot see a half-removed relay. The lock file stays,
 	// as the supervisor keeps its own.
-	_ = ln.Close()
 	_ = os.Remove(sockPath)
 	_ = os.Remove(statePath)
 	_ = os.Remove(strings.TrimSuffix(statePath, ".json") + ".log")
 	return nil
+}
+
+// listenAgentSocket binds the relay's unix socket: a stale socket file left by
+// a killed relay is removed first (it would refuse the bind), and the socket
+// is owner-only because it forwards the user's agent.
+func listenAgentSocket(sockPath string) (net.Listener, error) {
+	_ = os.Remove(sockPath)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", sockPath, err)
+	}
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
 }
 
 // dialAgentSocket dials the host agent socket named in the current state, so a
