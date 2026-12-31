@@ -489,16 +489,16 @@ func TestEvaluateIncusVersion_BelowRecommendedStaysOK(t *testing.T) {
 	if result.Status != StatusOK {
 		t.Fatalf("status = %s, want ok: %s", result.Status, result.Message)
 	}
-	if !strings.Contains(result.Message, "7.6+ is recommended") {
-		t.Errorf("message should recommend 7.6+, got %q", result.Message)
+	if !strings.Contains(result.Message, "7.8+ is recommended (security fixes)") {
+		t.Errorf("message should give the security-fixes reason, got %q", result.Message)
 	}
-	if !strings.Contains(result.Message, "security fixes") {
-		t.Errorf("message should name the security fixes, got %q", result.Message)
+	if !strings.Contains(result.Message, "current Zabbly lts-7.0 packages carry backported security fixes") {
+		t.Errorf("message should note the Zabbly lts-7.0 backports, got %q", result.Message)
 	}
 
-	result = evaluateIncusVersion("Server version: 7.6.0")
+	result = evaluateIncusVersion("Server version: 7.8.0")
 	if result.Status != StatusOK || strings.Contains(result.Message, "recommended") {
-		t.Errorf("7.6.0 should pass without a note, got %s: %s", result.Status, result.Message)
+		t.Errorf("7.8.0 should pass without a note, got %s: %s", result.Status, result.Message)
 	}
 }
 
@@ -524,8 +524,8 @@ func TestEvaluateIncusVersion_Minimum(t *testing.T) {
 			}
 			switch tt.status {
 			case StatusOK:
-				if !strings.Contains(result.Message, "7.6+ is recommended") {
-					t.Errorf("message should recommend 7.6+, got %q", result.Message)
+				if !strings.Contains(result.Message, "7.8+ is recommended") {
+					t.Errorf("message should recommend 7.8+, got %q", result.Message)
 				}
 			case StatusWarning:
 				if !strings.Contains(result.Message, "below the minimum required 6.0") {

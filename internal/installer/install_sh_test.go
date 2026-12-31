@@ -1239,8 +1239,8 @@ func TestInstallSh_InstallIncusZabbly_WritesSourceAndInstalls(t *testing.T) {
 	}
 }
 
-// check_incus: an Incus at or above the 6.1 minimum but below 7.6 gets a
-// recommendation note with the upgrade hint and the installer continues; 7.6+
+// check_incus: an Incus at or above the 6.1 minimum but below 7.8 gets a
+// recommendation note with the upgrade hint and the installer continues; 7.8+
 // gets none.
 func TestInstallSh_CheckIncus_RecommendsVersion(t *testing.T) {
 	script := installShPath(t)
@@ -1263,7 +1263,7 @@ STUB
 		return runBashSnippet(t, snippet, "NONINTERACTIVE=1", "INCUS_VER="+version)
 	}
 
-	for _, version := range []string{"6.1", "7.5.1"} {
+	for _, version := range []string{"6.1", "7.7.0"} {
 		out, stderr, code := run(version)
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
@@ -1271,15 +1271,18 @@ STUB
 		if !strings.Contains(out, "✓ Incus found:") {
 			t.Errorf("%s: expected the success line; out:\n%s", version, out)
 		}
-		if !strings.Contains(out, "Incus "+version+" works, but 7.6 or newer is recommended (security fixes)") {
+		if !strings.Contains(out, "Incus "+version+" works, but 7.8 or newer is recommended (security fixes)") {
 			t.Errorf("%s: expected the recommendation note; out:\n%s", version, out)
+		}
+		if !strings.Contains(out, "Current Zabbly lts-7.0 packages carry backported security fixes.") {
+			t.Errorf("%s: expected the lts-7.0 backport note; out:\n%s", version, out)
 		}
 		if !strings.Contains(out, "https://github.com/zabbly/incus") {
 			t.Errorf("%s: expected the upgrade hint; out:\n%s", version, out)
 		}
 	}
 
-	for _, version := range []string{"7.6.0", "8.0"} {
+	for _, version := range []string{"7.8.0", "8.0"} {
 		out, stderr, code := run(version)
 		if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 			t.Fatalf("%s: check_incus should continue (code %d); out:\n%s\nstderr:\n%s", version, code, out, stderr)
@@ -1373,7 +1376,7 @@ func TestInstallSh_CheckIncus_SingleLineVersion(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 		t.Fatalf("single-line version output should not stop the installer (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
 	}
-	if !strings.Contains(out, "Incus 6.23 works, but 7.6 or newer is recommended") {
+	if !strings.Contains(out, "Incus 6.23 works, but 7.8 or newer is recommended") {
 		t.Errorf("expected the recommendation note for the single-line client; out:\n%s", out)
 	}
 }
@@ -1405,7 +1408,7 @@ STUB
 	if code != 0 || !strings.Contains(out, "===RC=0===") || stderr != "" {
 		t.Fatalf("translated client should not stop the installer (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
 	}
-	if !strings.Contains(out, "Incus 6.23 works, but 7.6 or newer is recommended") {
+	if !strings.Contains(out, "Incus 6.23 works, but 7.8 or newer is recommended") {
 		t.Errorf("expected the recommendation note for the translated client; out:\n%s", out)
 	}
 }
@@ -1437,6 +1440,67 @@ IDSTUB
 	out, _, _ = runBashSnippet(t, base, "NONINTERACTIVE=1", "ID_NG=")
 	if !strings.Contains(out, "Then run newgrp incus-admin (or log out and back in).") {
 		t.Errorf("not-a-member branch must name newgrp first; out:\n%s", out)
+	}
+}
+
+// check_incus: the below-minimum note names the Ubuntu releases that ship
+// Incus 6.0.x. The branch ends in prompt_continue, which aborts in
+// non-interactive mode, so check_incus runs in a subshell and the texts are
+// pinned there.
+func TestInstallSh_CheckIncus_BelowMinimumTexts(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		printf '#!/bin/bash\nexit 0\n' > "$tmpdir/incus"; chmod +x "$tmpdir/incus"
+		cat > "$tmpdir/sudo" <<'STUB'
+#!/bin/bash
+[ "$1" = "env" ] && shift 2
+[ "$1 $2" = "incus version" ] && printf 'Client version: 6.0.5\nServer version: 6.0.5\n'
+exit 0
+STUB
+		chmod +x "$tmpdir/sudo"
+		export PATH="$tmpdir:$PATH"
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		set +e
+		PKG_MANAGER=none
+		( check_incus )
+		echo "===RC=$?==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=1===") || stderr != "" {
+		t.Fatalf("check_incus should abort at the prompt (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Incus version 6.0.5 is below the minimum required 6.1") {
+		t.Errorf("expected the minimum-version note; out:\n%s", out)
+	}
+	if !strings.Contains(out, "Ubuntu 24.04 and 26.04 ship Incus 6.0.x, which lacks required idmapping support.") {
+		t.Errorf("expected the Ubuntu note naming 24.04 and 26.04; out:\n%s", out)
+	}
+}
+
+// check_incus: with Incus missing, the guidance recommends 7.8 or newer.
+// The branch ends in prompt_continue, which aborts in non-interactive mode,
+// so check_incus runs in a subshell; PATH holds no incus.
+func TestInstallSh_CheckIncus_NotInstalledTexts(t *testing.T) {
+	script := installShPath(t)
+	snippet := `
+		tmpdir=$(mktemp -d); trap "rm -rf $tmpdir" EXIT
+		source <(sed '/^main "\$@"/d; /^trap error_handler ERR/d' "` + script + `")
+		set +e
+		PKG_MANAGER=none
+		orig_path="$PATH"
+		PATH="$tmpdir"
+		( check_incus )
+		rc=$?
+		PATH="$orig_path"
+		echo "===RC=$rc==="
+	`
+	out, stderr, code := runBashSnippet(t, snippet, "NONINTERACTIVE=1")
+	if code != 0 || !strings.Contains(out, "===RC=1===") || stderr != "" {
+		t.Fatalf("check_incus should abort at the prompt (code %d); out:\n%s\nstderr:\n%s", code, out, stderr)
+	}
+	if !strings.Contains(out, "Coi requires Incus (>= 6.1) to be installed; 7.8 or newer is recommended (security fixes).") {
+		t.Errorf("expected the guidance to recommend 7.8+; out:\n%s", out)
 	}
 }
 

@@ -19,11 +19,13 @@ const (
 	// incus check, which stays OK-status (exit code unchanged; nothing
 	// refuses to run): Incus releases carry security fixes that stable
 	// distributions backport late or never, so running behind the
-	// recommended release means known-fixed issues stay live. install.sh
-	// repeats this version. Bump both alongside Incus security releases.
+	// recommended release means known-fixed issues stay live unless the
+	// host's packages carry backports, as current Zabbly lts-7.0 does.
+	// install.sh repeats this version. Bump both alongside Incus security
+	// releases.
 	RecommendedIncusVersionMajor = 7
 	// RecommendedIncusVersionMinor is the recommended Incus minor version.
-	RecommendedIncusVersionMinor = 6
+	RecommendedIncusVersionMinor = 8
 )
 
 // IncusVersion represents a parsed Incus version
@@ -145,6 +147,7 @@ func FormatRecommendedVersionWarning(v *IncusVersion) string {
 	return fmt.Sprintf(
 		"WARNING: Incus %s is older than the recommended %d.%d, "+
 			"which includes security fixes. Coi still runs on it. "+
+			"Current Zabbly lts-7.0 packages carry backported security fixes. "+
 			"Please upgrade Incus to %d.%d or newer, for example from the "+
 			"Zabbly repository: https://github.com/zabbly/incus",
 		v.Raw, RecommendedIncusVersionMajor, RecommendedIncusVersionMinor,

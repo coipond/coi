@@ -138,8 +138,9 @@ func TestMeetsRecommendedVersion(t *testing.T) {
 		want  bool
 	}{
 		{"below", 7, 5, false},
+		{"just below", 7, 7, false},
 		{"lower major", 6, 9, false},
-		{"exact", 7, 6, true},
+		{"exact", 7, 8, true},
 		{"higher major", 8, 0, true},
 	}
 
@@ -180,8 +181,8 @@ func TestCheckIncusVersion(t *testing.T) {
 		{"minimum, below recommended", "echo 'Server version: 6.0.0'", false, true},
 		{"6.0.5, below recommended", "echo 'Server version: 6.0.5'", false, true},
 		{"6.1, below recommended", "echo 'Server version: 6.1'", false, true},
-		{"just below recommended", "printf 'Client version: 7.5\\nServer version: 7.5.1\\n'", false, true},
-		{"recommended", "echo 'Server version: 7.6.0'", false, false},
+		{"just below recommended", "printf 'Client version: 7.7\\nServer version: 7.7.0\\n'", false, true},
+		{"recommended", "echo 'Server version: 7.8.0'", false, false},
 		{"newer", "echo 'Server version: 8.0'", false, false},
 		{"incus fails", "exit 1", false, false},
 		{"unparseable", "echo 'Server version: unknown-dev'", false, false},
@@ -204,7 +205,13 @@ func TestCheckIncusVersion(t *testing.T) {
 func TestFormatRecommendedVersionWarning(t *testing.T) {
 	msg := FormatRecommendedVersionWarning(&IncusVersion{Major: 7, Minor: 5, Raw: "7.5.1"})
 
-	for _, want := range []string{"7.5.1", "7.6", "security fixes", "still runs", "zabbly"} {
+	for _, want := range []string{
+		"7.5.1",
+		"older than the recommended 7.8, which includes security fixes",
+		"Coi still runs on it",
+		"Current Zabbly lts-7.0 packages carry backported security fixes.",
+		"zabbly",
+	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("warning should contain %q, got %q", want, msg)
 		}
