@@ -203,6 +203,7 @@ type memoryManager struct {
 	failAt       string   // a push to this dest fails
 	healErr      error    // returned by an exec holding a heal command
 	pullErr      error    // returned by the save's PullDirectory instead
+	pullFile     string   // content of the history.jsonl the save's PullDirectory writes
 	pullAt       time.Time
 	pullWait     time.Duration // how long the save's pull stands for the walk
 }
@@ -292,6 +293,11 @@ func (m *memoryManager) PullDirectory(src, dest string) error {
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
+	}
+	if m.pullFile != "" {
+		if err := os.WriteFile(filepath.Join(dest, "history.jsonl"), []byte(m.pullFile), 0o600); err != nil {
+			return err
+		}
 	}
 	return m.pullErr
 }
@@ -1508,7 +1514,7 @@ func TestPhaseResumeRestore_FreshFailedSaveRefuses(t *testing.T) {
 	}{
 		{"pull fails", pullFail, "coi shell --resume=s2", pullFail},
 		{"pull stops early", container.ErrPullStopped, "coi shell --resume=s2", nil},
-		{"config dir missing", errors.New("no such file or directory"), "does not carry the container's memory", nil},
+		{"config dir missing", errors.New("no such file or directory"), "failed to pull .claude directory: no such file or directory", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1550,68 +1556,181 @@ func TestPhaseResumeRestore_FreshFailedSaveRefuses(t *testing.T) {
 	}
 }
 
-// A save that stopped early must not leave its partial copy behind as the
-// owner's "saved" copy: the retry has to weigh the container's memory
-// against the same threshold as the refused launch (the epoch, for an owner
-// that had no saved copy) and pull again. If the partial copy and the stamp
-// it wrote stood, the second resume would call the memory already saved and
-// clear the only full copy of it.
+// savedTree returns every path under dir with its mode and, for a readable
+// file, its content.
+func savedTree(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		var content []byte
+		if fi.Mode().IsRegular() && fi.Mode().Perm() != 0 {
+			if content, err = os.ReadFile(p); err != nil {
+				return err
+			}
+		}
+		rel, err := filepath.Rel(dir, p)
+		fmt.Fprintf(&b, "%s %s %q\n", rel, fi.Mode(), content)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// A refused save changes nothing in the sessions dir, whatever the owner had
+// saved, so the retry weighs the memory against the same threshold, pulls
+// again and never clears.
 func TestPhaseResumeRestore_FreshFailedSaveRetrySavesAgain(t *testing.T) {
-	cases := []struct {
-		name  string
-		owner func(t *testing.T, sessions string)
+	start := func(t *testing.T, sessions, containerName string) {
+		if err := SaveMetadataEarly(sessions, "s2", containerName, "/w", true, "", false, Provenance{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savedCopy := func(sessions string) string { return filepath.Join(sessions, "s2", ".claude") }
+	// Older than the saved_at start writes: weighed against that instead of
+	// the epoch, this memory would count as saved and be cleared.
+	hourAgo := time.Now().Add(-time.Hour)
+	owners := []struct {
+		name   string
+		memory time.Time
+		setup  func(t *testing.T, sessions string)
 	}{
-		{"owner without metadata", func(*testing.T, string) {}},
-		{"owner with metadata, never saved", func(t *testing.T, sessions string) {
-			if err := SaveMetadataEarly(sessions, "s2", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		{"no metadata", hourAgo, func(*testing.T, string) {}},
+		{"never saved", hourAgo, func(t *testing.T, sessions string) {
+			start(t, sessions, "coi-abc-1")
+		}},
+		{"saved copy without memory files", hourAgo, func(t *testing.T, sessions string) {
+			start(t, sessions, "coi-abc-1")
+			if err := os.MkdirAll(savedCopy(sessions), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(savedCopy(sessions), "settings.json"), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
+		{"saved copy with an unreadable memory file", hourAgo, func(t *testing.T, sessions string) {
+			if os.Getuid() == 0 {
+				t.Skip("root reads any mode")
+			}
+			start(t, sessions, "coi-abc-1")
+			writeSavedCopy(t, savedCopy(sessions), "saved")
+			writeSavedCopy(t, filepath.Join(savedCopy(sessions), "projects"), "turns")
+			if err := os.Chmod(filepath.Join(savedCopy(sessions), "history.jsonl"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"swap interrupted, previous copy aside", hourAgo, func(t *testing.T, sessions string) {
+			start(t, sessions, "coi-abc-1")
+			writeSavedCopy(t, savedCopy(sessions)+previousSuffix, "saved")
+		}},
+		{"swap interrupted, new copy complete", hourAgo, func(t *testing.T, sessions string) {
+			start(t, sessions, "coi-abc-1")
+			writeSavedCopy(t, savedCopy(sessions)+completeSuffix, "saved")
+		}},
+		{"saved copy, no metadata", hourAgo, func(t *testing.T, sessions string) {
+			writeSavedCopy(t, savedCopy(sessions), "saved")
+		}},
+		{"full saved copy", time.Now().Add(time.Hour), func(t *testing.T, sessions string) {
+			start(t, sessions, "coi-abc-1")
+			writeSavedCopy(t, savedCopy(sessions), "saved")
+		}},
+		{"moved to another container", hourAgo, func(t *testing.T, sessions string) {
+			start(t, sessions, "coi-abc-2")
+			writeSavedCopy(t, savedCopy(sessions), "saved")
+		}},
 	}
-	mt := time.Now().Add(-time.Hour)
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
+	failures := []struct {
+		name    string
+		pullErr error
+	}{
+		{"pull fails", errors.New("connection reset")},
+		{"pull stops early", container.ErrPullStopped},
+		{"config dir missing", errors.New("no such file or directory")},
+	}
+	for _, o := range owners {
+		for _, f := range failures {
+			t.Run(o.name+"/"+f.name, func(t *testing.T) {
+				sessions := t.TempDir()
+				writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+				o.setup(t, sessions)
+				before := savedTree(t, sessions)
+				for attempt := 1; attempt <= 2; attempt++ {
+					var logs []string
+					m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.0", o.memory.Unix()), pullErr: f.pullErr}
+					st := freshResumeState(t, sessions, m, &logs)
+					if _, err := st.phaseResumeRestore(t.Context()); err == nil {
+						t.Fatalf("attempt %d: an unfinished save must refuse the resume", attempt)
+					}
+					calls := strings.Join(m.log, "\n")
+					if !strings.Contains(calls, "pull /home/code/.claude") {
+						t.Errorf("attempt %d: the memory must be pulled: %q", attempt, m.log)
+					}
+					if strings.Contains(calls, "rm -rf -- ") {
+						t.Errorf("attempt %d: the refused resume must not clear: %q", attempt, m.log)
+					}
+					if after := savedTree(t, sessions); after != before {
+						t.Errorf("attempt %d: the refused save changed the sessions dir\nbefore:\n%s\nafter:\n%s", attempt, before, after)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A complete save over an interrupted swap stores the container's memory and
+// leaves no swap sibling behind.
+func TestPhaseResumeRestore_FreshSaveOverInterruptedSwap(t *testing.T) {
+	for _, suffix := range []string{completeSuffix, previousSuffix} {
+		t.Run(suffix, func(t *testing.T) {
 			sessions := t.TempDir()
 			writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
-			c.owner(t, sessions)
-			var prevMD []byte
-			if b, err := os.ReadFile(filepath.Join(sessions, "s2", "metadata.json")); err == nil {
-				prevMD = b
+			if err := SaveMetadataEarly(sessions, "s2", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+				t.Fatal(err)
 			}
+			live := filepath.Join(sessions, "s2", ".claude")
+			writeSavedCopy(t, live+suffix, "saved")
 			var logs []string
-			m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.000000000", mt.Unix()), pullErr: container.ErrPullStopped}
-			for attempt := 1; attempt <= 2; attempt++ {
-				logs = nil
-				m.log = nil
-				st := freshResumeState(t, sessions, m, &logs)
-				if _, err := st.phaseResumeRestore(t.Context()); err == nil {
-					t.Fatalf("attempt %d: a save that stopped early must refuse the resume", attempt)
-				}
-				pulled := false
-				for _, e := range m.log {
-					if strings.HasPrefix(e, "pull ") {
-						pulled = true
-					}
-					if strings.Contains(e, "rm -rf -- ") {
-						t.Fatalf("attempt %d: the refused resume must not clear: %q", attempt, m.log)
-					}
-				}
-				if !pulled {
-					t.Fatalf("attempt %d: the retry must weigh the memory and pull it again, not trust the partial copy: %q", attempt, m.log)
-				}
-				if _, err := os.Stat(filepath.Join(sessions, "s2", ".claude")); !os.IsNotExist(err) {
-					t.Errorf("attempt %d: the refused save must take its partial copy back", attempt)
-				}
-				mdNow, err := os.ReadFile(filepath.Join(sessions, "s2", "metadata.json"))
-				if len(prevMD) == 0 {
-					if err == nil {
-						t.Errorf("attempt %d: the metadata the refused save wrote must be gone: %s", attempt, mdNow)
-					}
-				} else if err != nil || !bytes.Equal(mdNow, prevMD) {
-					t.Errorf("attempt %d: the owner's metadata must stand as before the refused save: %v", attempt, err)
-				}
+			m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.0", time.Now().Unix()), pullFile: "container"}
+			st := freshResumeState(t, sessions, m, &logs)
+			if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+				t.Fatalf("phaseResumeRestore: %v", err)
 			}
+			assertSavedCopy(t, live, "container")
 		})
+	}
+}
+
+// A save whose metadata cannot be written has no match time to weigh the next
+// resume against, so it refuses too.
+func TestPhaseResumeRestore_FreshSaveMetadataUnwritableRefuses(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes any mode")
+	}
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := SaveMetadataEarly(sessions, "s2", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(sessions, "s2", "metadata.json"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.0", time.Now().Unix())}
+	st := freshResumeState(t, sessions, m, &logs)
+	_, err := st.phaseResumeRestore(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "failed to save metadata") {
+		t.Errorf("err = %v, want the failed metadata write", err)
+	}
+	if calls := strings.Join(m.log, "\n"); strings.Contains(calls, "rm -rf -- ") {
+		t.Errorf("the refused resume must not clear: %q", m.log)
 	}
 }
 
@@ -2445,6 +2564,7 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 		{"old then newer", []string{old, fresh}, mark, threshold, "newer", false, false},
 		{"unreadable dir", []string{broken}, mark, threshold, "unknown", os.Getuid() == 0, false},
 		{"unreadable dir hides the age", []string{broken}, other, threshold, "notowner sx", os.Getuid() == 0, true},
+		{"missing path beside an existing one", []string{root + "/gone", old}, other, threshold, "notowner sx 1600000000.", false, false},
 		{"missing path names no age", []string{root + "/gone"}, other, threshold, "notowner sx", false, true},
 		{"fraction: .3 newer than .2", []string{frac}, mark, time.Unix(1750000000, 200000000), "newer", false, false},
 		{"fraction: .3 not newer than .5", []string{frac}, mark, time.Unix(1750000000, 500000000), "older", false, false},

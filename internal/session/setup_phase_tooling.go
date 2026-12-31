@@ -161,11 +161,9 @@ func (st *setupState) markMemoryOwner() {
 // for it. When the first probe measured the memory's newest mtime, that
 // comparison runs on the host; only when the age is unknown does a second
 // probe weigh it in the container. A save that cannot finish fails the launch
-// instead of letting the clear eat the conversation, and takes back what it
-// wrote when the owner had no saved copy: the retry must weigh the memory
-// against the same threshold as this launch, not against the failed save's
-// stamp, or the second resume would trust the partial copy and clear the
-// only full one.
+// instead of letting the clear eat the conversation. It changes nothing in
+// the sessions dir (saveWholeSessionData), so the retry weighs the memory
+// against the same threshold as this launch.
 func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 	owner := disp.owner
 	if owner == "" || ValidateSessionID(owner) != nil {
@@ -191,9 +189,9 @@ func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 			}
 		}
 	case mdErr != nil && os.IsNotExist(mdErr):
-		// No metadata: the owner's setup died before its first write, so
-		// nothing of the owner's can be overwritten; record what the
-		// container holds under the owner's id with this launch's settings.
+		// No metadata: nothing says the owner moved to another container, so
+		// record what this one holds under the owner's id with this launch's
+		// settings.
 	default:
 		// The owner names another container, or its metadata cannot be
 		// read: its saved copy must stay as it is, so this memory goes
@@ -231,60 +229,12 @@ func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 		st.opts.Logger(fmt.Sprintf("Session %s does not name this container, so its saved copy stays as it is: saving this container's memory under new session %s", owner, newID))
 		target = newID
 	}
-	// What the target held before this save, so a save that does not finish
-	// can put it back (undoDisplacedSave): the next resume must weigh the
-	// container's memory against the same threshold this one used.
-	mdPath := filepath.Join(st.opts.SessionsDir, target, "metadata.json")
-	prevMD, prevErr := LoadSessionMetadata(mdPath)
-	_, savedCopy := savedToolMemory(st.opts.SessionsDir, target, st.opts.Tool)
-	hadCopy := savedCopy != ""
 	st.opts.Logger(fmt.Sprintf("Saving the unsaved memory of session %s before clearing it...", owner))
-	before := time.Now()
-	if err := saveSessionData(st.result.Manager, st.result.ContainerName, target, persistent, profileName, profileFromDefault, workspace, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger, st.sessionDebug); err != nil {
-		st.undoDisplacedSave(target, prevMD, prevErr == nil, hadCopy)
+	if err := saveWholeSessionData(st.result.Manager, st.result.ContainerName, target, persistent, profileName, profileFromDefault, workspace, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger, st.sessionDebug); err != nil {
 		return st.displacedSaveError(owner, md, err)
-	}
-	// saveSessionData returns nil for a pull that stopped early and for a
-	// missing config dir: only a match time this save stamped proves the
-	// copy holds what the container had.
-	saved, err := LoadSessionMetadata(mdPath)
-	if err != nil {
-		st.undoDisplacedSave(target, prevMD, prevErr == nil, hadCopy)
-		return st.displacedSaveError(owner, md, err)
-	}
-	if matched, err := time.Parse(time.RFC3339, saved.MemoryMatchedAt); err != nil || matched.Before(before) {
-		st.undoDisplacedSave(target, prevMD, prevErr == nil, hadCopy)
-		return st.displacedSaveError(owner, md, fmt.Errorf("the saved copy does not carry the container's memory"))
 	}
 	st.opts.Logger(fmt.Sprintf("Saved the memory of session %s to session %s: resume it with %s", owner, target, ResumeCommand(target, profileName, profileFromDefault, false)))
 	return nil
-}
-
-// undoDisplacedSave takes back a displaced save that did not finish: it
-// removes the partial copy and the metadata stamp the failed save wrote, so
-// the next resume weighs the container's memory against the same threshold
-// as the refused one - the epoch for an owner that had no saved copy - and
-// saves it again instead of trusting the partial copy and clearing the only
-// full one. An owner that already had a saved copy keeps what the failed
-// save left: its own match time carried across, so its retry already weighs
-// against the last real match.
-func (st *setupState) undoDisplacedSave(target string, prevMD *SessionMetadata, hadPrevMD, hadCopy bool) {
-	if hadCopy {
-		return
-	}
-	if err := os.RemoveAll(filepath.Join(st.opts.SessionsDir, target, st.opts.Tool.ConfigDirName())); err != nil {
-		st.opts.Logger(fmt.Sprintf("Warning: Could not remove the partial save of session %s: %v", target, err))
-	}
-	mdPath := filepath.Join(st.opts.SessionsDir, target, "metadata.json")
-	if hadPrevMD {
-		if err := saveMetadata(mdPath, *prevMD); err != nil {
-			st.opts.Logger(fmt.Sprintf("Warning: Could not restore the metadata of session %s: %v", target, err))
-		}
-		return
-	}
-	if err := os.Remove(mdPath); err != nil && !os.IsNotExist(err) {
-		st.opts.Logger(fmt.Sprintf("Warning: Could not remove the metadata of session %s: %v", target, err))
-	}
 }
 
 // displacedSaveError is the launch error when the memory session owner left

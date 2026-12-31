@@ -769,8 +769,29 @@ func closeSessionLogger(opts CleanupOptions) {
 	}
 }
 
-// saveSessionData saves the tool config directory from the container
+// saveSessionData saves the tool config directory from the container. A pull
+// that stops early still replaces the saved copy with what it got, and a
+// container without the directory is no error.
 func saveSessionData(mgr container.ContainerManager, containerName string, sessionID string, persistent bool, profileName string, profileFromDefault bool, workspace string, sessionsDir string, t tool.Tool, logger, debug func(string)) error {
+	return pullSessionData(mgr, containerName, sessionID, persistent, profileName, profileFromDefault, workspace, sessionsDir, t, logger, debug, false)
+}
+
+// saveWholeSessionData is saveSessionData for a caller that deletes the
+// container's copy next: only a complete pull replaces the saved copy, and
+// anything less is an error that leaves the saved copy, an interrupted swap
+// of it and the metadata as they were.
+func saveWholeSessionData(mgr container.ContainerManager, containerName string, sessionID string, persistent bool, profileName string, profileFromDefault bool, workspace string, sessionsDir string, t tool.Tool, logger, debug func(string)) error {
+	err := pullSessionData(mgr, containerName, sessionID, persistent, profileName, profileFromDefault, workspace, sessionsDir, t, logger, debug, true)
+	if err != nil {
+		// Drops only an empty dir: coi clean would count it as a session.
+		_ = os.Remove(filepath.Join(sessionsDir, sessionID))
+	}
+	return err
+}
+
+// pullSessionData is the save behind saveSessionData and, with whole set,
+// saveWholeSessionData.
+func pullSessionData(mgr container.ContainerManager, containerName string, sessionID string, persistent bool, profileName string, profileFromDefault bool, workspace string, sessionsDir string, t tool.Tool, logger, debug func(string), whole bool) error {
 	// Determine home directory
 	// For coi images, we always use /home/code
 	// For other images, we use /root
@@ -792,8 +813,10 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	// the new one is complete: deleting the old copy up front lost the only
 	// backup whenever the pull then failed.
 	localConfigDir := filepath.Join(localSessionDir, configDirName)
-	if err := finishSavedConfigSwap(localConfigDir); err != nil {
-		return fmt.Errorf("failed to recover interrupted save: %w", err)
+	if !whole {
+		if err := finishSavedConfigSwap(localConfigDir); err != nil {
+			return fmt.Errorf("failed to recover interrupted save: %w", err)
+		}
 	}
 	stagingDir := localConfigDir + pullingSuffix
 	if err := os.RemoveAll(stagingDir); err != nil {
@@ -850,6 +873,9 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 			pulled = true
 			break
 		}
+		if whole && (errors.Is(pullErr, container.ErrPullStopped) || configDirMissing(mgr, pullErr)) {
+			break
+		}
 		if errors.Is(pullErr, container.ErrPullStopped) {
 			logger(fmt.Sprintf("Warning: session save stopped (%v); keeping what was pulled", pullErr))
 			pulled = pathExists(stagingDir)
@@ -880,6 +906,13 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 				_ = os.RemoveAll(stagingDir)
 				return fmt.Errorf("failed to drop %s from saved session: %w", f, err)
 			}
+		}
+	}
+
+	if whole {
+		if err := finishSavedConfigSwap(localConfigDir); err != nil {
+			_ = os.RemoveAll(stagingDir)
+			return fmt.Errorf("failed to recover interrupted save: %w", err)
 		}
 	}
 
@@ -924,6 +957,9 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		metadata.MemoryMatchedAt = matchedAt
 	}
 	if err := saveMetadata(metadataPath, metadata); err != nil {
+		if whole {
+			return fmt.Errorf("failed to save metadata: %w", err)
+		}
 		// Non-fatal - session data is already saved
 		logger(fmt.Sprintf("Warning: Failed to save metadata: %v", err))
 	}
