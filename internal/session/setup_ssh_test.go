@@ -15,16 +15,17 @@ import (
 // It records proxy-device operations and reports a configurable set of
 // in-container socket paths as "present" so waitForContainerSocket succeeds.
 type fakeForwarder struct {
-	added        []addedDevice
-	removed      []string
-	presentAfter int // number of AddProxyDevice calls before a socket "appears"
-	addCalls     int
-	devices      []string // what ListDevices returns
-	listErr      error
-	listCalls    int
-	addsAtList   int // AddProxyDevice calls made before the last ListDevices
-	addErr       error
-	execCalls    int // number of "test -S" probes
+	added          []addedDevice
+	removed        []string
+	presentAfter   int // number of AddProxyDevice calls before a socket "appears"
+	addCalls       int
+	devices        []string // what ListDevices returns
+	listErr        error
+	listCalls      int
+	addsAtList     int // AddProxyDevice calls made before the last ListDevices
+	addErr         error
+	removeFailures int // first N RemoveDevice calls fail
+	execCalls      int // number of "test -S" probes
 }
 
 type addedDevice struct {
@@ -49,6 +50,10 @@ func (f *fakeForwarder) AddHostPortDevice(name, listenAddr string, hostPort, con
 }
 
 func (f *fakeForwarder) RemoveDevice(name string) error {
+	if f.removeFailures > 0 {
+		f.removeFailures--
+		return fmt.Errorf("remove failed")
+	}
 	f.removed = append(f.removed, name)
 	return nil
 }
@@ -414,8 +419,8 @@ func TestForwardConfiguredSockets_FailedAddRemovesOnce(t *testing.T) {
 	sc := &SocketConfig{Sockets: []SocketEntry{{HostPath: host, ContainerPath: "/run/a.sock", DeviceName: "socket-0"}}}
 	var logs []string
 	_, forwarded := forwardConfiguredSockets(f, sc, "c", nil, false, true, func(s string) { logs = append(logs, s) })
-	if len(forwarded) != 0 || strings.Join(f.removed, ",") != "socket-0" {
-		t.Errorf("forwarded=%v removed=%v, want none forwarded and socket-0 removed once", forwarded, f.removed)
+	if len(forwarded) != 0 || len(f.removed) == 0 {
+		t.Errorf("forwarded=%v removed=%v, want none forwarded and socket-0 removed", forwarded, f.removed)
 	}
 	if strings.Contains(strings.Join(logs, "\n"), "could not remove stale socket device") {
 		t.Errorf("logs = %v", logs)
@@ -521,4 +526,51 @@ func TestReconcileSSHAgentForward_RelayFailureRemovesDevice(t *testing.T) {
 // device); it fails loudly if a test wires it up by mistake.
 func mustStarter(string, string) (string, error) {
 	panic("starter must not be called")
+}
+
+// On the container-start path a matching device is probed once (the boot
+// emptied /tmp, so the socket cannot be there yet), then rebuilt.
+func TestReconcileSSHAgentForward_ProbesOnceOnStart(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, relay := stubRelay()
+	f := &fakeForwarderWithDevices{
+		fakeForwarder: &fakeForwarder{devices: []string{"ssh-agent"}, presentAfter: 1},
+		devices:       map[string]map[string]string{"ssh-agent": existingSocketDevice(relay, sshAgentContainerPath)},
+	}
+	ReconcileSSHAgentForward(f, "c", true, starter, func(string) {})
+	if f.addCalls != 1 {
+		t.Errorf("adds=%d, want the device rebuilt once", f.addCalls)
+	}
+	if f.execCalls != 2 {
+		t.Errorf("socket probes=%d, want 2 (one probe + one post-add check)", f.execCalls)
+	}
+}
+
+// When the forward itself fails (the add never succeeds), the device is
+// removed rather than left pointing at the unfiltered agent.
+func TestReconcileSSHAgentForward_AddFailureRemovesDevice(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, _ := stubRelay()
+	f := &fakeForwarder{devices: []string{"ssh-agent"}, addErr: fmt.Errorf("already exists")}
+	ReconcileSSHAgentForward(f, "c", true, starter, func(string) {})
+	if !strings.Contains(strings.Join(f.removed, ","), "ssh-agent") {
+		t.Errorf("removed=%v, want the failed ssh-agent device removed", f.removed)
+	}
+}
+
+// When the add fails even after the remove-and-add retry, forwardSocket does
+// not leave the old device behind: it removes it (and says so if that fails).
+func TestForwardSocket_AddFailureRemovesOldDevice(t *testing.T) {
+	host := newTestSocket(t, "a.sock")
+	// The first remove fails (the reviewer's repro): only the failure path's
+	// own removes can clear the old device.
+	f := &fakeForwarder{addErr: fmt.Errorf("already exists"), removeFailures: 1}
+	e := SocketEntry{HostPath: host, ContainerPath: "/run/x.sock", DeviceName: "socket-0"}
+	_, ok, err := forwardSocket(f, e, sessionReuseWait, func(string) {})
+	if ok || err == nil {
+		t.Fatalf("ok=%v err=%v, want a failed forward", ok, err)
+	}
+	if len(f.removed) == 0 {
+		t.Error("the old device must be removed when the add keeps failing")
+	}
 }

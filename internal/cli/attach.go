@@ -121,10 +121,35 @@ func (a *App) attachCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Attach to container (tmux or bash)
+	warnUnfilteredAgentForward(targetContainer)
 	if attachWithBash {
 		return attachToContainerWithBash(targetContainer)
 	}
 	return attachToContainer(container.NewManager(targetContainer), targetContainer)
+}
+
+// warnUnfilteredAgentForward warns when a running container's ssh-agent device
+// still points at the host agent directly: a container set up by an older coi
+// and not yet restarted keeps that forward, and attach is where a user meets
+// it. A device that matches the filtering relay's socket is fine, and one that
+// is absent means nothing is forwarded.
+func warnUnfilteredAgentForward(name string) {
+	if app.cfg == nil {
+		return
+	}
+	_, relaySock, _, _, err := agentRelayPaths(name, app.cfg.Incus.Project)
+	if err != nil {
+		return
+	}
+	state, err := container.NewManager(name).AppliedState()
+	if err != nil {
+		return
+	}
+	d, ok := state.Sockets[session.SSHAgentDeviceName]
+	if !ok || filepath.Clean(d.HostPath) == filepath.Clean(relaySock) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Warning: %s's forwarded SSH agent is not filtered (set up by an older coi); restart the container with 'coi shell' or 'coi run' to filter it\n", name)
 }
 
 // selectAttachTarget returns the running container names that start with the

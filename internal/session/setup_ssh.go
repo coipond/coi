@@ -15,9 +15,13 @@ import (
 // built-in SSH agent forward, kept stable so persistent containers re-point the
 // same device across sessions.
 const (
-	sshAgentDevice        = "ssh-agent"
+	sshAgentDevice        = SSHAgentDeviceName
 	sshAgentContainerPath = "/tmp/ssh-agent.sock"
 )
+
+// SSHAgentDeviceName is the Incus proxy-device name of the forwarded SSH
+// agent, kept stable so persistent containers re-point the same device.
+const SSHAgentDeviceName = "ssh-agent"
 
 // sessionReuseWait is how long forwardSocket gives an already-matching device
 // to show the container socket during a session launch: the device came up
@@ -290,7 +294,16 @@ func forwardSocket(mgr socketForwarder, e SocketEntry, reuseWait time.Duration, 
 
 	logger(fmt.Sprintf("Forwarding socket: %s -> %s", connectPath, e.ContainerPath))
 	if err := addSocketProxyDevice(mgr, e.DeviceName, connectPath, e.ContainerPath); err != nil {
-		return "", false, fmt.Errorf("failed to add proxy device %q: %w", e.DeviceName, err)
+		// The old device may still be there (its removal failed once), still
+		// forwarding whatever it forwarded before. Try the remove-and-add pair
+		// once more; if that fails too, leave no stale device behind silently.
+		_ = mgr.RemoveDevice(e.DeviceName)
+		if err2 := addSocketProxyDevice(mgr, e.DeviceName, connectPath, e.ContainerPath); err2 != nil {
+			if rerr := mgr.RemoveDevice(e.DeviceName); rerr != nil {
+				logger(fmt.Sprintf("Warning: socket device %s could not be added or removed (add: %v; remove: %v); it may still forward the old socket", e.DeviceName, err2, rerr))
+			}
+			return "", false, fmt.Errorf("failed to add proxy device %q: %w", e.DeviceName, err2)
+		}
 	}
 
 	if waitForContainerSocket(mgr, e.ContainerPath, 5*time.Second) {
