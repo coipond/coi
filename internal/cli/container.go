@@ -151,6 +151,15 @@ var containerStartCmd = &cobra.Command{
 			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to clear the stop reason: %v\n", err)
 			}
+			// A container started outside a session keeps whatever ssh-agent
+			// device it already had: re-point it at the filtering relay, or drop
+			// it when forwarding is off or the relay cannot start. A warning
+			// only: a start must not fail because the agent forward changed.
+			if app.cfg != nil {
+				session.ReconcileSSHAgentForward(container.NewManager(name), name, config.BoolVal(app.cfg.SSH.ForwardAgent), app.startAgentRelay, func(m string) {
+					fmt.Fprintln(os.Stderr, m)
+				})
+			}
 		}
 
 		fmt.Fprintf(os.Stderr, "Container %s started\n", name)

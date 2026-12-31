@@ -772,12 +772,13 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 }
 
 // applyForwardSockets forwards the host SSH agent (when ssh.forward_agent is
-// true) plus every trust-gated [[sockets]] entry into the container. Returns a
-// map of env var name -> container-side socket path for those that declare one.
-// reused is set for a persistent container that existed before this run.
-func (a *App) applyForwardSockets(mgr container.ContainerManager, socketConfig *session.SocketConfig, reused bool) map[string]string {
+// true, through the filtering relay) plus every trust-gated [[sockets]] entry
+// into the container. Returns a map of env var name -> container-side socket
+// path for those that declare one. reused is set for a persistent container
+// that existed before this run.
+func (a *App) applyForwardSockets(mgr container.ContainerManager, socketConfig *session.SocketConfig, containerName string, reused bool) map[string]string {
 	logger := stderrLogFn
-	return session.ForwardConfiguredSockets(mgr, socketConfig, config.BoolVal(a.cfg.SSH.ForwardAgent), reused, logger)
+	return session.ForwardConfiguredSockets(mgr, socketConfig, containerName, a.startAgentRelay, config.BoolVal(a.cfg.SSH.ForwardAgent), reused, logger)
 }
 
 // networkTeardown removes what applyNetworkIsolation installed.

@@ -4,10 +4,12 @@ End-to-end tests for host Unix socket forwarding (`[[sockets]]` and the built-in
 
 A forwarded socket is exposed inside the container via an Incus proxy device, so
 the host endpoint never enters the container. `[ssh] forward_agent = true` is the
-simple fast-track (one built-in socket: /tmp/ssh-agent.sock + SSH_AUTH_SOCK).
-Sockets declared by an untrusted project .coi/config.toml are gated behind
-`coi trust` exactly like out-of-workspace mounts (a forwarded host socket exposes
-a host capability), and the trust fingerprint spans both mounts and sockets.
+simple fast-track (one built-in socket: /tmp/ssh-agent.sock + SSH_AUTH_SOCK); the
+agent is reached through a host relay that passes only key listing and signing,
+so its tests use a real throwaway ssh-agent, not a sentinel socket. Sockets
+declared by an untrusted project .coi/config.toml are gated behind `coi trust`
+exactly like out-of-workspace mounts (a forwarded host socket exposes a host
+capability), and the trust fingerprint spans both mounts and sockets.
 
 These tests are genuinely end-to-end: a host process listens on a Unix socket and
 replies with a sentinel; the container connects to the *forwarded* socket (using
@@ -26,6 +28,8 @@ import threading
 import tomllib
 
 import pytest
+
+from support.helpers import host_ssh_agent
 
 CONTAINER_SOCK = "/tmp/broker.sock"
 ENV_NAME = "BROKER_SOCK"
@@ -109,24 +113,37 @@ def env_gate_active():
     return {k: v for k, v in os.environ.items() if k != "COI_TRUST_ALL"}
 
 
+@pytest.mark.skipif(shutil.which("ssh-agent") is None, reason="ssh-agent not installed on host")
 def test_ssh_forward_agent_regression(coi_binary, workspace_dir, cleanup_containers, tmp_path):
     """`[ssh] forward_agent = true` still forwards $SSH_AUTH_SOCK to the fixed
-    /tmp/ssh-agent.sock — and bytes actually traverse it (read the sentinel back
-    from the host through the forwarded agent socket)."""
-    server = HostSocketServer()
-    try:
+    /tmp/ssh-agent.sock — and the container reaches the host agent through it:
+    `ssh-add -l` there lists the host agent's key (the relay passes listing)."""
+    key_comment = "coi-agent-regression"
+    with host_ssh_agent(key_comment) as agent_sock:
         cfg = tmp_path / "trusted-config.toml"
         cfg.write_text("[ssh]\nforward_agent = true\n")
         env = dict(os.environ)
         env["COI_CONFIG"] = str(cfg)
-        env["SSH_AUTH_SOCK"] = server.path
+        env["SSH_AUTH_SOCK"] = agent_sock
 
-        r = read_through_socket(coi_binary, workspace_dir, env, "/tmp/ssh-agent.sock")
-        assert SENTINEL in r.stdout, (
-            f"SSH agent socket should forward bytes end-to-end. out={r.stdout} err={r.stderr}"
+        r = subprocess.run(
+            [
+                coi_binary,
+                "run",
+                "--",
+                "sh",
+                "-c",
+                "echo sock=[$SSH_AUTH_SOCK]; SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=workspace_dir,
+            env=env,
         )
-    finally:
-        server.close()
+        assert key_comment in r.stdout and "rc=0" in r.stdout, (
+            f"container should reach the host agent through the relay. out={r.stdout} err={r.stderr}"
+        )
 
 
 def _user_config_forwards_agent():

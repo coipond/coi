@@ -292,7 +292,9 @@ func buildGrants(st *setupState) *Grants {
 
 // attachedSockets lists the container's socket devices: this session's
 // forwards first, in config order and with their env var, then any other
-// (a profile's, or one setup could not remove) by device name.
+// (a profile's, or one setup could not remove) by device name. The SSH agent's
+// device connects to the filtering relay, so the report names the real agent
+// socket (the entry's HostPath) rather than the relay socket.
 func attachedSockets(devices map[string]container.SocketDevice, forwarded []SocketEntry) []SocketEntry {
 	var out []SocketEntry
 	listed := make(map[string]bool, len(forwarded))
@@ -302,7 +304,11 @@ func attachedSockets(devices map[string]container.SocketDevice, forwarded []Sock
 			continue
 		}
 		listed[e.DeviceName] = true
-		out = append(out, SocketEntry{HostPath: d.HostPath, ContainerPath: d.ContainerPath, EnvVar: e.EnvVar, DeviceName: e.DeviceName})
+		host := d.HostPath
+		if e.RelayPath != "" && filepath.Clean(d.HostPath) == filepath.Clean(e.RelayPath) {
+			host = e.HostPath
+		}
+		out = append(out, SocketEntry{HostPath: host, ContainerPath: d.ContainerPath, EnvVar: e.EnvVar, DeviceName: e.DeviceName})
 	}
 	var others []string
 	for name := range devices {

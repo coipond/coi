@@ -34,7 +34,7 @@ func TestApplyForwardSockets_ReusedOnly(t *testing.T) {
 	a := &App{cfg: &config.Config{}}
 	for _, reused := range []bool{true, false} {
 		mgr := &fakeSocketDeviceManager{devices: []string{"ssh-agent", "workspace"}}
-		if env := a.applyForwardSockets(mgr, nil, reused); len(env) != 0 {
+		if env := a.applyForwardSockets(mgr, nil, "c", reused); len(env) != 0 {
 			t.Errorf("reused=%v: env = %v", reused, env)
 		}
 		if reused && (mgr.listCalls != 1 || strings.Join(mgr.removed, ",") != "ssh-agent") {

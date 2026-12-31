@@ -3,14 +3,49 @@
 package session
 
 import (
+	"context"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/sshagent"
 )
+
+// inProcessAgentRelay returns a starter that runs the SSH agent relay inside
+// the test process: it listens on a temp socket and forwards listing and
+// signing to the agent socket it is handed, standing in for the detached
+// `coi agent-relay` process.
+func inProcessAgentRelay(t *testing.T) AgentRelayStarter {
+	t.Helper()
+	return func(_ string, agentSocket string) (string, error) {
+		dir, err := os.MkdirTemp("", "relay")
+		if err != nil {
+			return "", err
+		}
+		sock := filepath.Join(dir, "r.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			return "", err
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(func() { cancel(); _ = ln.Close() })
+		go sshagent.Serve(ctx, ln, func() (net.Conn, error) { return net.Dial("unix", agentSocket) })
+		for i := 0; i < 200; i++ {
+			if c, err := net.Dial("unix", sock); err == nil {
+				_ = c.Close()
+				return sock, nil
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return "", fmt.Errorf("relay did not start listening")
+	}
+}
 
 // skipUnlessSSHAgentTestable skips the test if prerequisites are missing.
 func skipUnlessSSHAgentTestable(t *testing.T) {
@@ -130,7 +165,7 @@ func TestSSHAgentForwarding_EndToEnd(t *testing.T) {
 	// Proxy devices must be added to running containers to work
 	t.Setenv("SSH_AUTH_SOCK", agentSocket)
 	logger := func(msg string) { t.Logf("[ssh-agent] %s", msg) }
-	socketPath, err := SetupSSHAgentForwarding(mgr, containerName, logger)
+	socketPath, err := SetupSSHAgentForwarding(mgr, containerName, inProcessAgentRelay(t), logger)
 	if err != nil {
 		t.Fatalf("SetupSSHAgentForwarding failed: %v", err)
 	}
@@ -207,7 +242,7 @@ func TestSSHAgentForwarding_NoSocket(t *testing.T) {
 		t.Logf("[ssh-agent] %s", msg)
 	}
 
-	socketPath, err := SetupSSHAgentForwarding(mgr, containerName, logger)
+	socketPath, err := SetupSSHAgentForwarding(mgr, containerName, inProcessAgentRelay(t), logger)
 	if err != nil {
 		t.Errorf("Expected no error when SSH_AUTH_SOCK is empty, got: %v", err)
 	}
@@ -258,7 +293,7 @@ func TestSSHAgentForwarding_InvalidSocket(t *testing.T) {
 		t.Logf("[ssh-agent] %s", msg)
 	}
 
-	socketPath, err := SetupSSHAgentForwarding(mgr, containerName, logger)
+	socketPath, err := SetupSSHAgentForwarding(mgr, containerName, inProcessAgentRelay(t), logger)
 	if err != nil {
 		t.Errorf("Expected no error when socket doesn't exist, got: %v", err)
 	}
@@ -294,12 +329,12 @@ func TestSSHAgentForwarding_DeviceReplace(t *testing.T) {
 	logger := func(msg string) { t.Logf("[ssh-agent] %s", msg) }
 
 	// First call - add device to running container
-	if _, err := SetupSSHAgentForwarding(mgr, containerName, logger); err != nil {
+	if _, err := SetupSSHAgentForwarding(mgr, containerName, inProcessAgentRelay(t), logger); err != nil {
 		t.Fatalf("First SetupSSHAgentForwarding failed: %v", err)
 	}
 
 	// Second call - should remove and re-add device without error
-	if _, err := SetupSSHAgentForwarding(mgr, containerName, logger); err != nil {
+	if _, err := SetupSSHAgentForwarding(mgr, containerName, inProcessAgentRelay(t), logger); err != nil {
 		t.Fatalf("Second SetupSSHAgentForwarding failed: %v", err)
 	}
 

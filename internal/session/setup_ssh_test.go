@@ -90,6 +90,14 @@ func newTestSocket(t *testing.T, name string) string {
 	return p
 }
 
+// stubRelay returns an AgentRelayStarter that reports a fixed relay socket path
+// (forwardSocket never stats the relay path, only the agent socket) and the
+// path it reports.
+func stubRelay() (AgentRelayStarter, string) {
+	relay := "/tmp/coi-test-relay.sock"
+	return func(string, string) (string, error) { return relay, nil }, relay
+}
+
 func TestForwardSockets_ForwardsAndReturnsEnv(t *testing.T) {
 	host := newTestSocket(t, "broker.sock")
 	f := &fakeForwarder{presentAfter: 1}
@@ -165,20 +173,70 @@ func TestForwardSocket_SkipsNonSocketHostPath(t *testing.T) {
 func TestSSHAgentSocketEntry_UsesFixedDeviceAndEnv(t *testing.T) {
 	host := newTestSocket(t, "agent.sock")
 	t.Setenv("SSH_AUTH_SOCK", host)
+	starter, relay := stubRelay()
 
-	e, ok := sshAgentSocketEntry(func(string) {})
+	e, ok := sshAgentSocketEntry("c", starter, func(string) {})
 	if !ok {
 		t.Fatal("sshAgentSocketEntry should succeed when SSH_AUTH_SOCK is set")
 	}
 	if e.DeviceName != sshAgentDevice || e.ContainerPath != sshAgentContainerPath || e.EnvVar != "SSH_AUTH_SOCK" {
 		t.Fatalf("unexpected SSH agent entry: %+v", e)
 	}
+	if e.HostPath != host || e.RelayPath != relay {
+		t.Fatalf("entry host/relay = %q/%q, want the agent socket and the relay socket", e.HostPath, e.RelayPath)
+	}
 }
 
 func TestSSHAgentSocketEntry_SkipsWhenUnset(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
-	if _, ok := sshAgentSocketEntry(func(string) {}); ok {
+	if _, ok := sshAgentSocketEntry("c", nil, func(string) {}); ok {
 		t.Fatal("sshAgentSocketEntry should report ok=false when SSH_AUTH_SOCK is unset")
+	}
+}
+
+// A relay that cannot start means no forward: coi never falls back to the
+// unfiltered agent socket. Both a nil starter and a starter error do this, and
+// say so.
+func TestSSHAgentSocketEntry_NoRelayMeansNoForward(t *testing.T) {
+	host := newTestSocket(t, "agent.sock")
+	t.Setenv("SSH_AUTH_SOCK", host)
+
+	var logs []string
+	log := func(s string) { logs = append(logs, s) }
+	if _, ok := sshAgentSocketEntry("c", nil, log); ok {
+		t.Error("nil starter must not forward the agent")
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "could not start the agent relay") {
+		t.Errorf("nil starter logs = %v, want the relay message", logs)
+	}
+
+	logs = nil
+	failing := func(string, string) (string, error) { return "", fmt.Errorf("relay down") }
+	if _, ok := sshAgentSocketEntry("c", failing, log); ok {
+		t.Error("a failed relay must not forward the agent")
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "could not start the agent relay: relay down") {
+		t.Errorf("failed starter logs = %v, want the relay message with the cause", logs)
+	}
+}
+
+// The proxy device connects to the relay socket, never the agent socket.
+func TestForwardSocket_ConnectsToRelayNotAgent(t *testing.T) {
+	agent := newTestSocket(t, "agent.sock")
+	relay := newTestSocket(t, "relay.sock")
+	f := &fakeForwarder{presentAfter: 1}
+	e := SocketEntry{HostPath: agent, RelayPath: relay, ContainerPath: sshAgentContainerPath, DeviceName: sshAgentDevice}
+	if _, ok, err := forwardSocket(f, e, func(string) {}); err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if len(f.added) != 1 {
+		t.Fatalf("adds = %d, want 1", len(f.added))
+	}
+	if f.added[0].connect != "unix:"+relay {
+		t.Errorf("device connect = %q, want the relay socket %q", f.added[0].connect, "unix:"+relay)
+	}
+	if strings.Contains(f.added[0].connect, agent) {
+		t.Errorf("device must not connect to the agent socket: %q", f.added[0].connect)
 	}
 }
 
@@ -242,7 +300,7 @@ func TestForwardSocket_ReplacesChangedDevice(t *testing.T) {
 func TestForwardConfiguredSockets_RemovesStaleDevicesWhenNothingForwarded(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
 	f := &fakeForwarder{devices: []string{"workspace", "ssh-agent", "socket-0", "socket-12", "socket-x", "coi-port-web", "mount-0"}}
-	env, forwarded := forwardConfiguredSockets(f, nil, false, true, func(string) {})
+	env, forwarded := forwardConfiguredSockets(f, nil, "c", nil, false, true, func(string) {})
 	if len(env) != 0 || len(forwarded) != 0 || f.addCalls != 0 {
 		t.Fatalf("nothing should be forwarded: env=%v forwarded=%v adds=%d", env, forwarded, f.addCalls)
 	}
@@ -255,11 +313,12 @@ func TestForwardConfiguredSockets_RemovesStaleDevicesWhenNothingForwarded(t *tes
 // config (socket-1) and one whose host socket is gone (socket-2) do not.
 func TestForwardConfiguredSockets_KeepsOnlyForwardedDevices(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, relay := stubRelay()
 	host := newTestSocket(t, "a.sock")
 	f := &fakeForwarderWithDevices{
 		fakeForwarder: &fakeForwarder{devices: []string{"ssh-agent", "socket-0", "socket-1", "socket-2"}},
 		devices: map[string]map[string]string{
-			"ssh-agent": existingSocketDevice(os.Getenv("SSH_AUTH_SOCK"), sshAgentContainerPath),
+			"ssh-agent": existingSocketDevice(relay, sshAgentContainerPath),
 			"socket-0":  existingSocketDevice(host, "/run/a.sock"),
 		},
 	}
@@ -267,7 +326,7 @@ func TestForwardConfiguredSockets_KeepsOnlyForwardedDevices(t *testing.T) {
 		{HostPath: host, ContainerPath: "/run/a.sock", DeviceName: "socket-0"},
 		{HostPath: filepath.Join(t.TempDir(), "gone.sock"), ContainerPath: "/run/gone.sock", DeviceName: "socket-2"},
 	}}
-	env, forwarded := forwardConfiguredSockets(f, sc, true, true, func(string) {})
+	env, forwarded := forwardConfiguredSockets(f, sc, "c", starter, true, true, func(string) {})
 	if env["SSH_AUTH_SOCK"] != sshAgentContainerPath || len(forwarded) != 2 {
 		t.Fatalf("env=%v forwarded=%+v", env, forwarded)
 	}
@@ -284,8 +343,9 @@ func TestForwardConfiguredSockets_KeepsOnlyForwardedDevices(t *testing.T) {
 // The list comes before the device writes even when one is added.
 func TestForwardConfiguredSockets_ListsBeforeAdding(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, _ := stubRelay()
 	f := &fakeForwarder{devices: []string{"socket-0"}}
-	forwardConfiguredSockets(f, nil, true, true, func(string) {})
+	forwardConfiguredSockets(f, nil, "c", starter, true, true, func(string) {})
 	if f.addCalls != 1 || f.listCalls != 1 || f.addsAtList != 0 {
 		t.Errorf("adds=%d lists=%d addsAtList=%d; want the list once, before the add", f.addCalls, f.listCalls, f.addsAtList)
 	}
@@ -299,7 +359,7 @@ func TestForwardConfiguredSockets_ListsBeforeAdding(t *testing.T) {
 func TestForwardConfiguredSockets_FreshContainerSkipsList(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	f := &fakeForwarder{devices: []string{"ssh-agent"}}
-	forwardConfiguredSockets(f, nil, false, false, func(string) {})
+	forwardConfiguredSockets(f, nil, "c", nil, false, false, func(string) {})
 	if f.listCalls != 0 || len(f.removed) != 0 {
 		t.Errorf("lists=%d removed=%v, want neither", f.listCalls, f.removed)
 	}
@@ -310,7 +370,7 @@ func TestForwardConfiguredSockets_ListErrorIsLogged(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	f := &fakeForwarder{listErr: fmt.Errorf("incus down")}
 	var logs []string
-	forwardConfiguredSockets(f, nil, false, true, func(s string) { logs = append(logs, s) })
+	forwardConfiguredSockets(f, nil, "c", nil, false, true, func(s string) { logs = append(logs, s) })
 	if len(f.removed) != 0 {
 		t.Errorf("removed = %v", f.removed)
 	}
@@ -327,7 +387,7 @@ func TestForwardConfiguredSockets_FailedAddRemovesOnce(t *testing.T) {
 	f := &fakeForwarder{devices: []string{"socket-0"}, addErr: fmt.Errorf("add failed")}
 	sc := &SocketConfig{Sockets: []SocketEntry{{HostPath: host, ContainerPath: "/run/a.sock", DeviceName: "socket-0"}}}
 	var logs []string
-	_, forwarded := forwardConfiguredSockets(f, sc, false, true, func(s string) { logs = append(logs, s) })
+	_, forwarded := forwardConfiguredSockets(f, sc, "c", nil, false, true, func(s string) { logs = append(logs, s) })
 	if len(forwarded) != 0 || strings.Join(f.removed, ",") != "socket-0" {
 		t.Errorf("forwarded=%v removed=%v, want none forwarded and socket-0 removed once", forwarded, f.removed)
 	}
@@ -386,4 +446,53 @@ func (f *fakeForwarder) ExecScript(script string, opts container.ExecCommandOpti
 // stdin, the tests inspect the same text.
 func (m *fakeSocketManager) ExecScript(script string, opts container.ExecCommandOptions) (string, error) {
 	return m.ExecCommand(script, opts)
+}
+
+// ReconcileSSHAgentForward (coi container start) leaves a container with no
+// ssh-agent device alone, re-forwards one that exists through the relay, drops
+// it when forwarding is off or the relay fails, and never touches [[sockets]].
+func TestReconcileSSHAgentForward_NoDeviceDoesNothing(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	f := &fakeForwarder{devices: []string{"socket-0", "workspace"}}
+	ReconcileSSHAgentForward(f, "c", true, mustStarter, func(string) {})
+	if f.addCalls != 0 || len(f.removed) != 0 {
+		t.Errorf("adds=%d removed=%v, want neither", f.addCalls, f.removed)
+	}
+}
+
+func TestReconcileSSHAgentForward_ReforwardsThroughRelay(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	starter, relay := stubRelay()
+	f := &fakeForwarder{devices: []string{"ssh-agent"}, presentAfter: 1}
+	ReconcileSSHAgentForward(f, "c", true, starter, func(string) {})
+	if len(f.added) != 1 || f.added[0].connect != "unix:"+relay {
+		t.Errorf("added=%+v, want the ssh-agent device re-pointed at the relay", f.added)
+	}
+}
+
+func TestReconcileSSHAgentForward_OffRemovesDevice(t *testing.T) {
+	f := &fakeForwarder{devices: []string{"ssh-agent", "socket-0"}}
+	ReconcileSSHAgentForward(f, "c", false, mustStarter, func(string) {})
+	if got := strings.Join(f.removed, ","); got != "ssh-agent" {
+		t.Errorf("removed=%q, want only ssh-agent (sockets untouched)", got)
+	}
+	if f.addCalls != 0 {
+		t.Errorf("adds=%d, want none", f.addCalls)
+	}
+}
+
+func TestReconcileSSHAgentForward_RelayFailureRemovesDevice(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", newTestSocket(t, "agent.sock"))
+	failing := func(string, string) (string, error) { return "", fmt.Errorf("relay down") }
+	f := &fakeForwarder{devices: []string{"ssh-agent"}}
+	ReconcileSSHAgentForward(f, "c", true, failing, func(string) {})
+	if got := strings.Join(f.removed, ","); got != "ssh-agent" {
+		t.Errorf("removed=%q, want ssh-agent removed when the relay cannot start", got)
+	}
+}
+
+// mustStarter is a starter for tests that never reach it (forwarding off or no
+// device); it fails loudly if a test wires it up by mistake.
+func mustStarter(string, string) (string, error) {
+	panic("starter must not be called")
 }

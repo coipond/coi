@@ -128,13 +128,23 @@ func readSupervisorState(statePath string) (supervisorState, error) {
 	return state, nil
 }
 
+// coiRunDir is the directory coi keeps per-container runtime state under the
+// user's home: supervisor and agent-relay state files, their locks, and the
+// agent-relay socket and log.
+func coiRunDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".coi", "run"), nil
+}
+
 // supervisorPaths returns the state and lock file paths for a container.
 func supervisorPaths(containerName string) (statePath, lockPath string, err error) {
-	home, err := os.UserHomeDir()
+	dir, err := coiRunDir()
 	if err != nil {
 		return "", "", err
 	}
-	dir := filepath.Join(home, ".coi", "run")
 	return filepath.Join(dir, containerName+".supervisor.json"),
 		filepath.Join(dir, containerName+".supervisor.lock"), nil
 }
@@ -246,15 +256,22 @@ func startSessionSupervisor(state supervisorState, log *logger.SessionLogger) (a
 }
 
 // startSupervisorProcess launches the detached supervisor process for
-// statePath, logging startup failures to logPath. A test seam: the real
-// one execs this binary; a test records the call instead of starting a
-// process.
+// statePath, logging startup failures to logPath. A test seam: a test records
+// the call instead of starting a process.
 var startSupervisorProcess = func(exe, statePath, logPath string) error {
-	cmd := exec.Command(exe, "supervise", "--state", statePath) //nolint:gosec // our own binary
+	return startDetachedProcess(exe, []string{"supervise", "--state", statePath}, logPath)
+}
+
+// startDetachedProcess launches exe with args in a new session (setsid) so it
+// outlives the caller, appending its stdout and stderr to logPath. A test seam:
+// the real one execs this binary; a test records the call instead of starting
+// a process.
+var startDetachedProcess = func(exe string, args []string, logPath string) error {
+	cmd := exec.Command(exe, args...) //nolint:gosec // our own binary
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Dir = "/"
-	// The supervisor writes its diagnostics to the session log itself; its
-	// stdout/stderr only carry a startup failure, so send them there too.
+	// The child writes its diagnostics to the log itself; its stdout/stderr
+	// only carry a startup failure, so send them there too.
 	if out, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
 		cmd.Stdout, cmd.Stderr = out, out
 		defer out.Close()
@@ -385,31 +402,40 @@ func runSupervisor(statePath string) error {
 		defer tm.Stop()
 	}
 
-	log.Printf("[supervisor] supervising %s", state.ContainerName)
-	ticker := time.NewTicker(supervisorPollInterval)
+	superviseUntilGone(ctx, state.ContainerName, "[supervisor]", supervisorPollInterval, supervisorMaxQueryFailure, log)
+	return nil
+}
+
+// superviseUntilGone polls containerGone every interval until the container is
+// gone or deleted, ctx is cancelled, or Incus cannot report its state for
+// maxQueryFailure straight. prefix labels each log line. It returns when
+// supervision ends.
+func superviseUntilGone(ctx context.Context, name, prefix string, interval, maxQueryFailure time.Duration, log *logger.SessionLogger) {
+	log.Printf("%s supervising %s", prefix, name)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var failingSince time.Time
 	for {
 		select {
 		case <-ctx.Done():
-			log.Printf("[supervisor] stopping (signal)")
-			return nil
+			log.Printf("%s stopping (signal)", prefix)
+			return
 		case <-ticker.C:
-			gone, why, err := containerGone(state.ContainerName)
+			gone, why, err := containerGone(name)
 			if err != nil {
 				if failingSince.IsZero() {
 					failingSince = time.Now()
 				}
-				if time.Since(failingSince) > supervisorMaxQueryFailure {
-					log.Errorf("[supervisor] can't query %s for %s (%v), stopping", state.ContainerName, supervisorMaxQueryFailure, err)
-					return nil
+				if time.Since(failingSince) > maxQueryFailure {
+					log.Errorf("%s can't query %s for %s (%v), stopping", prefix, name, maxQueryFailure, err)
+					return
 				}
 				continue
 			}
 			failingSince = time.Time{}
 			if gone {
-				log.Printf("[supervisor] %s %s, stopping", state.ContainerName, why)
-				return nil
+				log.Printf("%s %s %s, stopping", prefix, name, why)
+				return
 			}
 		}
 	}

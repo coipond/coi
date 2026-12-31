@@ -5,23 +5,15 @@ the container must be stopped once the limit passes, even though the
 `coi shell` command itself has already returned.
 """
 
-import json
 import subprocess
 import time
 from pathlib import Path
 
-from support.helpers import calculate_container_name
+from support.helpers import calculate_container_name, container_running
 
 
 def _running(name):
-    result = subprocess.run(
-        ["incus", "list", "--format=json"], capture_output=True, text=True, timeout=30
-    )
-    if result.returncode != 0:
-        return True  # unknown: don't claim it stopped
-    return any(
-        c.get("name") == name and c.get("status") == "Running" for c in json.loads(result.stdout)
-    )
+    return container_running(name)
 
 
 def test_runtime_limit_stops_background_shell(coi_binary, workspace_dir, cleanup_containers):

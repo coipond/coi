@@ -343,7 +343,7 @@ type CleanConfig struct {
 
 // SSHConfig contains SSH-related settings
 type SSHConfig struct {
-	ForwardAgent *bool `toml:"forward_agent"` // Forward host SSH agent to container (default: false)
+	ForwardAgent *bool `toml:"forward_agent"` // Forward host SSH agent to container: list keys and sign only, not add/remove/lock (default: false)
 }
 
 // GitConfig contains git-related security settings
@@ -1078,7 +1078,8 @@ func mountEntriesFromMaps(maps []map[string]interface{}, path string) ([]MountEn
 // SocketEntry forwards a host unix socket into the container via an Incus proxy
 // device (the secret/endpoint stays on the host; only the socket crosses in).
 // It generalizes SSH agent forwarding; the SSH agent (`[ssh] forward_agent`)
-// remains a built-in case synthesized at setup time.
+// remains a built-in case synthesized at setup time, forwarded through a host
+// relay that passes only key listing and signing.
 type SocketEntry struct {
 	Host      string `toml:"host"`      // Host socket path (supports ~ expansion)
 	Container string `toml:"container"` // In-container socket path (must be absolute)

@@ -1574,6 +1574,20 @@ def container_config_get(container_name, key):
 NIC_SECURITY_KEYS = ("security.ipv4_filtering", "security.mac_filtering", "security.port_isolation")
 
 
+def container_running(container_name):
+    """True when `incus list` reports the container as Running. An incus call
+    that fails is reported as running: unknown must not read as stopped."""
+    r = subprocess.run(
+        ["incus", "list", "--format=json"], capture_output=True, text=True, timeout=30
+    )
+    if r.returncode != 0:
+        return True
+    return any(
+        c.get("name") == container_name and c.get("status") == "Running"
+        for c in json.loads(r.stdout)
+    )
+
+
 def container_device_get(container_name, device, key):
     """Return `incus config device get <container> <device> <key>`, or None."""
     r = subprocess.run(
