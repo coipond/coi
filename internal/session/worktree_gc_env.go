@@ -73,14 +73,14 @@ func siblingAdminDirMounted(disks map[string]container.DiskDevice) bool {
 	return false
 }
 
-// ApplyWorktreeGCEnv sets the reflog-expiry keys as container-level
-// environment.* config when the container mounts a sibling worktree admin
-// dir read-only, and removes them when it no longer does (a reused container
-// whose siblings were removed or opted out). Incus injects the keys into
-// every exec, so they reach the tmux session, a `coi run` command and an
-// external `coi container exec` alike, and they beat a repo or user config
-// for these keys. Non-fatal, like the identity and tool env reconcilers it
-// runs beside.
+// ApplyWorktreeGCEnv keeps the reflog-expiry keys as container-level
+// environment.* config in sync with the container's devices: set while it
+// mounts a sibling worktree admin dir read-only, cleared while it does not
+// (a reused container whose siblings were removed or opted out). Incus
+// injects the keys into every exec, so they reach the tmux session, a
+// `coi run` command and an external `coi container exec` alike, and they
+// beat a repo or user config for these keys. Non-fatal, like the identity
+// and tool env reconcilers it runs beside.
 func ApplyWorktreeGCEnv(ctx context.Context, containerName string, logger func(string)) {
 	disks, err := container.NewManager(containerName).DiskDevices()
 	if err != nil {

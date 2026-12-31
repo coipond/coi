@@ -16,8 +16,9 @@ const (
 	gcTestSibRel = "worktrees/sib"
 )
 
-// gcTestSiblingDevice is the whole-dir read-only device SetupCommonDirProtection
-// creates for a sibling admin dir, keyed by the name it gives it.
+// gcTestSiblingDevice is the whole-dir read-only device that
+// SetupCommonDirProtection creates for a sibling admin dir, keyed by the
+// name it gives it.
 func gcTestSiblingDevice(rel string) (string, container.DiskDevice) {
 	p := gcTestCommon + "/" + rel
 	return commonDirDeviceName(rel), container.DiskDevice{Source: p, Path: p, Readonly: true}
@@ -28,7 +29,7 @@ func gcTestCommonDevice() (string, container.DiskDevice) {
 	return "git-worktree-common", container.DiskDevice{Source: gcTestCommon, Path: gcTestCommon}
 }
 
-// gcTestDisksYAML renders the devices: section of the fake's config show answer.
+// gcTestDisksYAML renders the devices: section of a fake config show answer.
 func gcTestDisksYAML(entries map[string]container.DiskDevice) string {
 	if len(entries) == 0 {
 		return "devices: {}\n"
