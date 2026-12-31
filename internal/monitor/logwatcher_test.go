@@ -2313,17 +2313,27 @@ func TestPollFallback_CancelledQuiet(t *testing.T) {
 // A tail exec that fails in a running container is a gap in every log of the
 // cycle: the notice stays, once per log.
 func TestPollCycle_ExecFailureNoticeOnce(t *testing.T) {
-	fakePauseIncus(t, statusListing("Running"), `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
-	rels := []string{"var/log/auth.log", "var/log/syslog"}
+	for _, tc := range []struct {
+		name string
+		pid  int
+	}{
+		{"no pid", 0},
+		{"root does not open", 1 << 30}, // above any pid the kernel hands out
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakePauseIncus(t, statusListing("Running"), `*"exec c1 -- sh -c"*) echo "Error: agent disconnected" >&2; exit 1 ;;`)
+			rels := []string{"var/log/auth.log", "var/log/syslog"}
 
-	var errs []error
-	lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
-	states := map[string]logState{}
-	for i := 0; i < 5; i++ {
-		lw.pollCycle(context.Background(), rels, states, 0)
-	}
-	if n := countContains(errs, "gave no answer"); n != 2 {
-		t.Errorf("no-answer notices = %d, want one per log in 5 polls", n)
+			var errs []error
+			lw := NewLogWatcher("c1", nil, func(e error) { errs = append(errs, e) })
+			states := map[string]logState{}
+			for i := 0; i < 5; i++ {
+				lw.pollCycle(context.Background(), rels, states, tc.pid)
+			}
+			if n := countContains(errs, "gave no answer"); n != 2 {
+				t.Errorf("no-answer notices = %d, want one per log in 5 polls", n)
+			}
+		})
 	}
 }
 
