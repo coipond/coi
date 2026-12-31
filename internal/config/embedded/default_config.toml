@@ -118,6 +118,12 @@ host_immutable = true
 # script or commands). Also turns Docker off (the docker socket gives root).
 # Disabled by the built-in "hardened" profile. Trusted scope only.
 # passwordless_sudo = true
+# allow_coi_dir_mounts: allow a [[mounts]] entry or a `coi container mount`
+# source that contains coi's own directory (~/.coi) or lies in it. Such a
+# mount exposes coi's config, sessions and logs to the container; a writable
+# one lets the agent rewrite trusted config for the next session.
+# Trusted scope only.
+# allow_coi_dir_mounts = false
 
 # Default resource limits keep one session from starving the host, with room
 # for normal builds and Docker in the container.

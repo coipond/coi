@@ -532,12 +532,25 @@ type SecurityConfig struct {
 	// built-in hardened profile sets false). Trusted scope only: stripped from
 	// untrusted repo configs in both directions.
 	PasswordlessSudo *bool `toml:"passwordless_sudo"`
+	// AllowCoiDirMounts allows a [[mounts]] entry or a `coi container mount`
+	// source that contains coi's own directory (~/.coi) or lies in it. Such a
+	// mount hands the container coi's config, sessions and logs, and a
+	// writable one lets the agent rewrite trusted config that the next
+	// session applies. Default: false (refused). Trusted scope only: stripped
+	// from untrusted repo configs in both directions.
+	AllowCoiDirMounts *bool `toml:"allow_coi_dir_mounts"`
 }
 
 // IsPasswordlessSudoEnabled reports whether the code user keeps passwordless
 // sudo. Default true (nil receiver or field).
 func (s *SecurityConfig) IsPasswordlessSudoEnabled() bool {
 	return s == nil || s.PasswordlessSudo == nil || *s.PasswordlessSudo
+}
+
+// IsAllowCoiDirMountsEnabled reports whether a mount source may contain coi's
+// own directory or lie in it. Default false (nil receiver or field).
+func (s *SecurityConfig) IsAllowCoiDirMountsEnabled() bool {
+	return s != nil && s.AllowCoiDirMounts != nil && *s.AllowCoiDirMounts
 }
 
 // IsReduceKernelSurfaceEnabled reports whether kernel attack-surface hardening
@@ -881,7 +894,10 @@ type CodexToolConfig struct {
 
 // MountEntry represents a single directory mount configuration
 type MountEntry struct {
-	Host      string `toml:"host"`      // Host path (supports ~ expansion)
+	// Host path (supports ~ expansion). A source that contains coi's own
+	// directory (~/.coi) or lies in it is refused unless
+	// [security] allow_coi_dir_mounts = true (see CheckMountSource).
+	Host      string `toml:"host"`
 	Container string `toml:"container"` // Container path (must be absolute)
 	Readonly  bool   `toml:"readonly"`  // Mount read-only (default: false)
 

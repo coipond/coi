@@ -675,6 +675,11 @@ var containerMountCmd = &cobra.Command{
 	Short: "Add a disk device to a container",
 	Long: `Mount a host directory into a container.
 
+A source that contains coi's own directory (~/.coi) or lies in it is refused.
+To allow it, set [security] allow_coi_dir_mounts = true in ~/.coi/config.toml,
+in the file $COI_CONFIG points at, or in a profile applied with --profile; this
+command applies no [defaults] profile.
+
 Example:
   coi container mount my-container workspace /home/user/project /workspace --shift`,
 	Args: usageArgs(cobra.ExactArgs(4)),
@@ -686,6 +691,12 @@ Example:
 
 		shift, _ := cmd.Flags().GetBool("shift")
 		readonly, _ := cmd.Flags().GetBool("readonly")
+
+		if !app.cfg.Security.IsAllowCoiDirMountsEnabled() {
+			if err := session.CheckMountSource(source); err != nil {
+				return err
+			}
+		}
 
 		mgr := container.NewManager(name)
 		if err := mgr.MountDisk(deviceName, source, path, shift, readonly); err != nil {

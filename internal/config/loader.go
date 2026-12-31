@@ -505,7 +505,9 @@ func resolvePromptFiles(prompts map[string]PromptEntry, baseDir string) {
 //   - protected_paths (a full replace that drops the defaults; untrusted sources
 //     can still extend via additional_protected_paths),
 //   - writable_paths (subtracts entries),
-//   - host_immutable=false (disables the chattr +i hardening).
+//   - host_immutable=false (disables the chattr +i hardening),
+//   - allow_coi_dir_mounts=true (would let the project mount expose coi's own
+//     directory to the container).
 //
 // nil is a no-op.
 func sanitizeUntrustedSecurity(s *SecurityConfig, src untrustedSource) {
@@ -557,6 +559,20 @@ func sanitizeUntrustedSecurity(s *SecurityConfig, src untrustedSource) {
 		warnUntrustedDowngrade(src, "security.passwordless_sudo")
 	}
 	s.PasswordlessSudo = nil
+	if s.AllowCoiDirMounts != nil && *s.AllowCoiDirMounts {
+		// Only true is a weakening: it lets the project's mounts expose coi's
+		// own directory. false is dropped too: whether such a mount is allowed
+		// is the user's own call, not a cloned repo's. warnUntrustedDowngrade
+		// says "removing read-only protection", which is not what this key
+		// does, so it gets its own message.
+		src.refuse("security.allow_coi_dir_mounts", "it decides whether a mount may expose coi's own directory")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: ignoring '[security] allow_coi_dir_mounts = true' in project config %s; it "+
+				"lets a mount expose coi's own directory to the container. Move it to "+
+				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
+				"COI_CONFIG to apply it.\n", src.path)
+	}
+	s.AllowCoiDirMounts = nil
 }
 
 // sanitizeUntrustedGit drops git settings that weaken protection or would let an

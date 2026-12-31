@@ -949,6 +949,7 @@ func mergeSecurityInto(dst *SecurityConfig, src *SecurityConfig) {
 	mergePtr(&dst.ReduceKernelSurface, src.ReduceKernelSurface)
 	mergePtr(&dst.ReduceKernelSurfaceStrict, src.ReduceKernelSurfaceStrict)
 	mergePtr(&dst.PasswordlessSudo, src.PasswordlessSudo)
+	mergePtr(&dst.AllowCoiDirMounts, src.AllowCoiDirMounts)
 }
 
 func mergeTimezoneInto(dst *TimezoneConfig, src *TimezoneConfig) {

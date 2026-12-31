@@ -333,6 +333,19 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err := session.ValidateMounts(mountConfig); err != nil {
 				return nil, fmt.Errorf("mount validation failed: %w", err)
 			}
+			// Refuse a kept mount that exposes coi's own directory before any
+			// container work (the Setup gate runs after a stopped container
+			// was already restarted).
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				if err := session.CheckMountSources(session.TrustedForwarding{
+					Mounts:      mountConfig,
+					Sockets:     socketConfig,
+					Credentials: credConfig,
+					Ports:       portConfig,
+				}, s.absWorkspace); err != nil {
+					return nil, err
+				}
+			}
 
 			if a.cfg.Container.Alias != "" {
 				if err := alias.ValidateAlias(a.cfg.Container.Alias); err != nil {

@@ -270,6 +270,19 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// One combined trust gate over mounts + sockets + credentials + ports,
 			// so the per-source fingerprint matches what `coi trust` recorded.
 			pc := ParsePortConfig(a.cfg)
+			// Refuse a kept mount that exposes coi's own directory before the
+			// gate's audit writes, the tool-data append and any launch or
+			// restart.
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				if err := session.CheckMountSources(session.TrustedForwarding{
+					Mounts:      mc,
+					Sockets:     sc,
+					Credentials: cc,
+					Ports:       pc,
+				}, s.absWorkspace); err != nil {
+					return nil, err
+				}
+			}
 			// The last config merge is done: add the approved allowed_domains of
 			// project sources before applyNetworkIsolation reads the list.
 			unapprovedDomains := a.gateNetworkDomains(a.cfg)

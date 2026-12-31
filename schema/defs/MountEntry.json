@@ -7,7 +7,7 @@
     "host": {
       "type": "string",
       "minLength": 1,
-      "description": "Host path to mount (supports ~ expansion)"
+      "description": "Host path to mount (supports ~ expansion). A source that contains coi's own directory (~/.coi) or lies in it is refused unless [security] allow_coi_dir_mounts = true."
     },
     "container": {
       "type": "string",
