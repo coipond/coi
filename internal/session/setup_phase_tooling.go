@@ -146,19 +146,6 @@ func (st *setupState) markMemoryOwner() {
 }
 
 // saveDisplacedMemory saves the tool memory a fresh resume is about to
-// clear into the session that owns it: a later session that crashed in this
-// container left its only copy of the turns since its last save here, and
-// the clear would erase it. owner names that session (the container's
-// memory mark, or the newest saved session naming the container); empty
-// means nobody owns the memory and there is nothing to save. The save goes
-// into owner's own session when its metadata names this container; under a
-// fresh id when it names another one or cannot be read, because that
-// session's saved copy may be newer than what stands here and must not be
-// overwritten; and under owner's id with this launch's settings when it
-// has no metadata at all. Memory not newer than the owner's own match time
-// is already saved: nothing is pulled for it. A save that cannot finish
-// fails the launch instead of letting the clear eat the conversation.
-// saveDisplacedMemory saves the tool memory a fresh resume is about to
 // clear into the session that owns it: a later session that crashed here left
 // its only copy of the turns since its last save here, and the clear would
 // erase it. disp comes from containerMemoryNewer: disp.owner names that

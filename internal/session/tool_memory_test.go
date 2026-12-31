@@ -1346,6 +1346,7 @@ func TestPhaseResumeRestore_FreshLaterSessionAlreadySavedAgeKnownNoProbe(t *test
 	}
 }
 
+// The later session crashed twice without ever saving: its saved_at moved
 // to the second start, past the turns written after the first one, so the
 // container's memory is weighed against the epoch and saved whole.
 func TestPhaseResumeRestore_FreshLaterSessionNeverSavedTwoCrashes(t *testing.T) {
