@@ -30,6 +30,7 @@ from support.helpers import (
     exec_in,
     host_ssh_agent,
     run_coi_in_workspace,
+    wait_for_incus_status,
     write_trusted_coi_config,
 )
 
@@ -68,8 +69,8 @@ def test_start_agent_forward_device(coi_binary, cleanup_containers, workspace_di
     """
     Flow:
     1. A persistent container gets the ssh-agent device from a forwarded run
-    2. Stop it and `coi container start`: the device is re-pointed at the relay
-       and the container lists the host agent's key
+    2. The run leaves the container stopped; `coi container start` re-points
+       the device at the relay and the container lists the host agent's key
     3. With forward_agent = false, a start removes the device
     4. A container that never had the device still has none after a start
     """
@@ -92,8 +93,10 @@ def test_start_agent_forward_device(coi_binary, cleanup_containers, workspace_di
             f"the forwarded run should list the key. out: {first.stdout} err: {first.stderr}"
         )
 
-        # === Phase 2: stop + coi container start re-forwards through the relay ===
-        _stop(coi_binary, container_name)
+        # === Phase 2: the run left the container stopped; start re-forwards ===
+        assert wait_for_incus_status(container_name, "STOPPED") == "STOPPED", (
+            "the persistent run should have stopped its container"
+        )
         _start(coi_binary, container_name, on)
         relay_sock = os.path.join(on["HOME"], ".coi", "run", container_name + ".default.agent.sock")
         connect = container_device_get(container_name, "ssh-agent", "connect")
