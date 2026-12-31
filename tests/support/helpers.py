@@ -168,6 +168,11 @@ def fake_lan(subnet, hosts=(20, 21), ports=(443, 8080)):
         sh("ip", "link", "del", host_if, check=False)
 
 
+# AGENT_PROBE lists the agent's keys inside the container through the forwarded
+# socket and echoes the exit status (ssh-add -l exits 2 when it can't connect).
+AGENT_PROBE = "SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?"
+
+
 @contextlib.contextmanager
 def host_ssh_agent(key_comment):
     """Run a throwaway ssh-agent holding a fresh ed25519 key (comment

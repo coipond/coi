@@ -22,6 +22,7 @@ import time
 import pytest
 
 from support.helpers import (
+    AGENT_PROBE,
     calculate_container_name,
     container_device_get,
     container_running,
@@ -32,7 +33,6 @@ from support.helpers import (
 )
 
 KEY_COMMENT = "coi-agent-container-start"
-AGENT_PROBE = "SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?"
 
 
 def _wait_state(coi_binary, name, want_running):

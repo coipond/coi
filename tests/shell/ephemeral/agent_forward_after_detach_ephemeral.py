@@ -20,6 +20,7 @@ import time
 import pytest
 
 from support.helpers import (
+    AGENT_PROBE,
     exec_in,
     host_ssh_agent,
     start_background_shell,
@@ -27,7 +28,6 @@ from support.helpers import (
 )
 
 KEY_COMMENT = "coi-agent-detach-test"
-AGENT_PROBE = "SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?"
 
 
 @pytest.mark.skipif(shutil.which("ssh-agent") is None, reason="ssh-agent not installed on host")

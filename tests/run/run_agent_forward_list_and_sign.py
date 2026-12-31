@@ -19,6 +19,7 @@ import subprocess
 
 import pytest
 
+from support.helpers import AGENT_PROBE as LIST_PROBE
 from support.helpers import (
     host_ssh_agent,
     run_coi_in_workspace,
@@ -29,7 +30,7 @@ KEY_COMMENT = "coi-agent-list-sign-test"
 
 # A node script that speaks the SSH agent protocol straight to the forwarded
 # socket: request identities (11), sign with the first key (13), remove all
-# identities (17). Prints LIST_OK / SIGN_OK / REFUSED, FAIL <why> otherwise.
+# identities (19). Prints LIST_OK / SIGN_OK / REFUSED, FAIL <why> otherwise.
 AGENT_PROBE_JS = """
 const net = require("net");
 const sock = net.connect("/tmp/ssh-agent.sock");
@@ -82,10 +83,7 @@ sock.on("data", (d) => {
 send(11, Buffer.alloc(0));
 """
 
-AGENT_PROBE = (
-    "SSH_AUTH_SOCK=/tmp/ssh-agent.sock ssh-add -l; echo rc=$?; "
-    "node /workspace/agent_probe.js; echo probe_rc=$?"
-)
+PROBE = LIST_PROBE + "; node /workspace/agent_probe.js; echo probe_rc=$?"
 
 
 @pytest.mark.skipif(shutil.which("ssh-agent") is None, reason="ssh-agent not installed on host")
@@ -102,7 +100,7 @@ def test_run_agent_forward_list_and_sign(coi_binary, cleanup_containers, workspa
         env = write_trusted_coi_config("[ssh]\nforward_agent = true\n")
         env["SSH_AUTH_SOCK"] = agent_sock
         r = run_coi_in_workspace(
-            coi_binary, workspace_dir, ["sh", "-c", AGENT_PROBE], env=env, timeout=180
+            coi_binary, workspace_dir, ["sh", "-c", PROBE], env=env, timeout=180
         )
         assert r.returncode == 0, f"run should succeed. stderr: {r.stderr}"
         assert KEY_COMMENT in r.stdout and "rc=0" in r.stdout, (
