@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -467,6 +468,19 @@ func markSessionInContainer(mgr container.ContainerManager, homeDir, sessionID, 
 	return err
 }
 
+// displacedMemory is what containerMemoryNewer learns about the tool memory
+// a fresh resume is about to clear: the session it belongs to, and how new
+// it is. owner is empty when the memory is the resumed session's own or
+// names no safe session id. newest is the newest mtime under the memory
+// paths and newestKnown says the probe measured it; when it did not (no
+// mark, or a find that failed), the caller weighs the age itself before
+// saving.
+type displacedMemory struct {
+	owner       string
+	newest      time.Time
+	newestKnown bool
+}
+
 // containerMemoryNewer decides whether a fresh resume keeps the tool's
 // memory in the container instead of clearing it and restoring the saved
 // copy. The memory counts as the resumed session's when the per-tool mark
@@ -491,25 +505,26 @@ func markSessionInContainer(mgr container.ContainerManager, homeDir, sessionID, 
 // An unreadable mark or age counts as keeping: as in savedToolMemory, a
 // check that cannot confirm must not clear the container. known is false
 // when the keep rests on an unreadable or missing mark rather than on
-// proof. owner names the session the cleared memory belongs to, set only
-// when keep is false: the mark's id for notowner, the newest saved session
+// proof. disp names the session the cleared memory belongs to, set only
+// when keep is false: the mark's id for notowner (with the newest memory
+// mtime, so the caller can weigh it on the host), the newest saved session
 // naming the container for the no-mark verdicts; empty when the memory is
 // the resumed session's own or names no safe session id.
-func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resumeID, containerName string, t tool.Tool) (keep, known bool, owner string) {
+func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resumeID, containerName string, t tool.Tool) (keep, known bool, disp displacedMemory) {
 	tmp, ok := t.(tool.ToolWithMemoryPaths)
 	if !ok {
-		return false, true, ""
+		return false, true, displacedMemory{}
 	}
 	if ValidateSessionID(resumeID) != nil {
-		return true, false, ""
+		return true, false, displacedMemory{}
 	}
 	md, err := LoadSessionMetadata(filepath.Join(sessionsDir, resumeID, "metadata.json"))
 	if err != nil {
-		return true, false, ""
+		return true, false, displacedMemory{}
 	}
 	matched, fromMatched, err := memoryMatchTime(md)
 	if err != nil {
-		return true, false, ""
+		return true, false, displacedMemory{}
 	}
 	dir := filepath.Join(homeDir, t.ConfigDirName())
 	paths := make([]string, 0, len(tmp.MemoryPaths()))
@@ -520,18 +535,18 @@ func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resu
 	out, err := mgr.ExecCommand(containerMemoryNewerProbe(paths, filepath.Join(homeDir, sessionMarkFile(t)), resumeID, matched),
 		container.ExecCommandOptions{User: &uid, Capture: true})
 	if err != nil {
-		return true, false, ""
+		return true, false, displacedMemory{}
 	}
 	// The keep may have weighed the saved_at fallback: record it as the
 	// match time, or a second crash would compare against a saved_at this
 	// resume has already moved on from.
-	keepNewer := func() (bool, bool, string) {
+	keepNewer := func() (bool, bool, displacedMemory) {
 		if !fromMatched {
 			if err := carryMemoryMatched(sessionsDir, resumeID, matched); err != nil {
-				return true, false, ""
+				return true, false, displacedMemory{}
 			}
 		}
-		return true, true, ""
+		return true, true, displacedMemory{}
 	}
 	// unmarkedOwner is the newest saved session of the tool naming this
 	// container, when it is not the resumed one: without a mark it is the
@@ -551,34 +566,47 @@ func containerMemoryNewer(mgr containerCommandRunner, homeDir, sessionsDir, resu
 	case out == "nomark", out == "nomarkolder":
 		owner := unmarkedOwner()
 		if md.ContainerName != containerName || owner != "" {
-			return false, true, owner
+			return false, true, displacedMemory{owner: owner}
 		}
 		if out == "nomarkolder" {
 			// Nothing newer than this session's match time and no other
 			// session names the container: the memory is this session's
 			// own from before the save, so the clear loses nothing.
-			return false, true, ""
+			return false, true, displacedMemory{}
 		}
 		// The keep rests on the age and the metadata naming this very
 		// container, not on a mark: say the check could not compare.
 		if !fromMatched {
 			if err := carryMemoryMatched(sessionsDir, resumeID, matched); err != nil {
-				return true, false, ""
+				return true, false, displacedMemory{}
 			}
 		}
-		return true, false, ""
+		return true, false, displacedMemory{}
 	case out == "older":
-		return false, true, ""
+		return false, true, displacedMemory{}
 	case out == "notowner":
-		return false, true, ""
+		return false, true, displacedMemory{}
 	case strings.HasPrefix(out, "notowner "):
-		id := strings.TrimPrefix(out, "notowner ")
-		if ValidateSessionID(id) != nil {
-			id = ""
+		// The mark names another session and the probe printed its newest
+		// memory mtime: two fields (id and mtime) when the find measured
+		// it, one (id alone) when it found nothing or failed. A mark with
+		// any other shape is not a safe id and owns nothing to save for.
+		rest := strings.TrimPrefix(out, "notowner ")
+		disp := displacedMemory{}
+		if f := strings.Fields(rest); len(f) == 2 {
+			disp.owner = f[0]
+			if newest, ok := parseProbeMtime(f[1]); ok {
+				disp.newest, disp.newestKnown = newest, true
+			}
+		} else {
+			disp.owner = rest
 		}
-		return false, true, id
+		if ValidateSessionID(disp.owner) != nil {
+			return false, true, displacedMemory{}
+		}
+		return false, true, disp
 	}
-	return true, false, ""
+	return true, false, displacedMemory{}
 }
 
 // memoryMatchTime returns when the container's memory and the session's
@@ -603,22 +631,47 @@ func memoryMatchTime(md *SessionMetadata) (time.Time, bool, error) {
 
 // containerMemoryNewerProbe is the in-container check of
 // containerMemoryNewer. It first reads the mark: unreadable prints unknown;
-// present and naming another session prints notowner and the mark content
-// (an empty mark, the one a clear left behind, prints notowner alone);
-// missing prints nothing yet - the age decides, and a newer memory then
-// prints nomark instead of newer. Then it weighs the tool's memory paths
-// against the threshold, printing newer (or nomark) when any file is newer,
-// older (or nomarkolder) when none is (or no path exists), and unknown when
-// a find itself failed. The mark content travels through printf, not echo:
-// dash expands backslashes in echo arguments. The paths are home + config
-// dir + memory paths, shell-safe by Validate like clearToolMemory's, and
-// the session id is shell-safe by ValidateSessionID, so no shell-quoting is
-// needed. find compares fractional seconds (GNU findutils 4.10), so the
-// threshold keeps its fraction.
+// present and naming another session prints notowner, the mark content and
+// the newest mtime under the memory paths (an empty mark, the one a clear
+// left behind, prints notowner alone; a find that finds nothing leaves the
+// mtime empty); missing prints nothing yet - the age decides, and a newer
+// memory then prints nomark instead of newer. Then it weighs the tool's
+// memory paths against the threshold, printing newer (or nomark) when any
+// file is newer, older (or nomarkolder) when none is (or no path exists),
+// and unknown when a find itself failed. The notowner mtime lets the caller
+// weigh that memory against its owner's match time on the host instead of
+// paying a second exec for it: the walk costs no more here, because the
+// second probe already walked every file when none was newer. The mark
+// content travels through printf, not echo: dash expands backslashes in echo
+// arguments. The paths are home + config dir + memory paths, shell-safe by
+// Validate like clearToolMemory's, and the session id is shell-safe by
+// ValidateSessionID, so no shell-quoting is needed. find compares fractional
+// seconds (GNU findutils 4.10), so the threshold keeps its fraction, and
+// LC_ALL=C keeps %T@ and sort on a plain '.' decimal point.
 func containerMemoryNewerProbe(paths []string, markPath, resumeID string, threshold time.Time) string {
 	return fmt.Sprintf(
-		"if [ ! -e %s ]; then v=nomark; o=nomarkolder; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { printf '%%s %%s\\n' notowner \"$m\"; exit; }; v=newer; o=older; fi; for p in %s; do [ -e \"$p\" ] || continue; x=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$x\" ] && { echo $v; exit; }; done; echo $o",
-		markPath, markPath, resumeID, strings.Join(paths, " "), formatProbeTime(threshold))
+		"if [ ! -e %s ]; then v=nomark; o=nomarkolder; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { n=$(LC_ALL=C find %s -printf '%%T@\\n' 2>/dev/null | LC_ALL=C sort -n | tail -n1); printf '%%s %%s %%s\\n' notowner \"$m\" \"$n\"; exit; }; v=newer; o=older; fi; for p in %s; do [ -e \"$p\" ] || continue; x=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$x\" ] && { echo $v; exit; }; done; echo $o",
+		markPath, markPath, resumeID, strings.Join(paths, " "), strings.Join(paths, " "), formatProbeTime(threshold))
+}
+
+// parseProbeMtime reads the newest-mtime field the probe prints with
+// notowner: find's %T@, whole seconds plus a fractional part of any length.
+func parseProbeMtime(s string) (time.Time, bool) {
+	secStr, frac, _ := strings.Cut(s, ".")
+	sec, err := strconv.ParseInt(secStr, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var nanos int64
+	if len(frac) > 9 {
+		frac = frac[:9]
+	}
+	if frac != "" {
+		if nanos, err = strconv.ParseInt(frac+strings.Repeat("0", 9-len(frac)), 10, 64); err != nil {
+			return time.Time{}, false
+		}
+	}
+	return time.Unix(sec, nanos), true
 }
 
 // formatProbeTime renders t for find's -newermt '@...': whole seconds plus

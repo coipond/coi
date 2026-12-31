@@ -1260,7 +1260,92 @@ func TestPhaseResumeRestore_FreshLaterSessionAlreadySavedNotSavedAgain(t *testin
 	}
 }
 
-// The later session crashed twice without ever saving: its saved_at moved
+// The first probe measured the newest memory mtime, so the save decision is
+// made on the host and no second container probe runs. A crashed s2 whose
+// memory is newer than its own match time is saved.
+func TestPhaseResumeRestore_FreshLaterSessionAgeKnownSavesWithoutSecondProbe(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 500000000).Format(time.RFC3339Nano))
+	if err := os.MkdirAll(filepath.Join(sessions, "s2", ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T16:06:40Z", "memory_matched_at": "2025-06-15T16:06:40Z"}`
+	if err := os.WriteFile(filepath.Join(sessions, "s2", "metadata.json"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	// The mark names s2 and its newest memory mtime (1750007200) is after
+	// s2's match time (1750003600): save it, weighing the age on the host.
+	m := &memoryManager{probe: "idle", memProbe: "notowner s2 1750007200.000000000"}
+	st := freshResumeState(t, sessions, m, &logs)
+
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	pulled := false
+	for _, e := range m.log {
+		if strings.HasPrefix(e, "pull /home/code/.claude") {
+			pulled = true
+		}
+		if strings.Contains(e, "newermt") && strings.Contains(e, `[ "$m" = s2 ]`) {
+			t.Errorf("the age was known; no second probe may run: %q", e)
+		}
+	}
+	if !pulled {
+		t.Errorf("s2's newer memory must be saved: %q", m.log)
+	}
+	s2md, err := LoadSessionMetadata(filepath.Join(sessions, "s2", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2md.MemoryMatchedAt == "" {
+		t.Errorf("the save must stamp s2's match time: %+v", s2md)
+	}
+}
+
+// The first probe measured the newest memory mtime and it is no newer than
+// s2's own match time: the saved copy already holds it, so nothing is pulled
+// and no second probe runs.
+func TestPhaseResumeRestore_FreshLaterSessionAlreadySavedAgeKnownNoProbe(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 500000000).Format(time.RFC3339Nano))
+	if err := os.MkdirAll(filepath.Join(sessions, "s2", ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T16:06:40Z", "memory_matched_at": "2025-06-15T16:06:40Z"}`
+	if err := os.WriteFile(filepath.Join(sessions, "s2", "metadata.json"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	// newest mtime 1750000000 is at or before s2's match time 1750003600.
+	m := &memoryManager{probe: "idle", memProbe: "notowner s2 1750000000.000000000"}
+	st := freshResumeState(t, sessions, m, &logs)
+
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	for _, e := range m.log {
+		if strings.HasPrefix(e, "pull ") {
+			t.Errorf("memory no newer than s2's match time must not be saved: %q", m.log)
+		}
+		if strings.Contains(e, "newermt") && strings.Contains(e, `[ "$m" = s2 ]`) {
+			t.Errorf("the age was known; no second probe may run: %q", e)
+		}
+	}
+	rm, push := -1, -1
+	for i, e := range m.log {
+		if rm < 0 && strings.Contains(e, "rm -rf -- ") {
+			rm = i
+		}
+		if push < 0 && e == "push /home/code/.claude/projects" {
+			push = i
+		}
+	}
+	if rm < 0 || push < 0 || rm > push {
+		t.Errorf("the clear and the restore must still run; calls: %q", m.log)
+	}
+}
+
 // to the second start, past the turns written after the first one, so the
 // container's memory is weighed against the epoch and saved whole.
 func TestPhaseResumeRestore_FreshLaterSessionNeverSavedTwoCrashes(t *testing.T) {
@@ -1676,29 +1761,36 @@ func TestPhaseResumeRestore_MissingMarkLaterSessionRestores(t *testing.T) {
 
 // The keep check: the probe verdicts (the mark and the age), an unreadable
 // match time, and the threshold — the match time with its fraction, which
-// find compares exactly. The owner names the session a clear must save for.
+// find compares exactly. The owner names the session a clear must save for,
+// and the newest mtime the notowner probe measured lets the caller weigh
+// that memory on the host.
 func TestContainerMemoryNewer(t *testing.T) {
 	cases := []struct {
-		name      string
-		savedAt   string // saved_at in s1's metadata; "" writes no metadata
-		probe     string
-		probeErr  error
-		wantKeep  bool
-		wantKnown bool
-		wantOwner string
-		wantEpoch string
+		name            string
+		savedAt         string // saved_at in s1's metadata; "" writes no metadata
+		probe           string
+		probeErr        error
+		wantKeep        bool
+		wantKnown       bool
+		wantOwner       string
+		wantNewestKnown bool
+		wantNewest      string // disp.newest as sec.nsec; "" when not measured
+		wantEpoch       string
 	}{
-		{"newer", "2025-06-15T15:06:40Z", "newer", nil, true, true, "", "@1750000000.000000000"},
-		{"older", "2025-06-15T15:06:40Z", "older", nil, false, true, "", "@1750000000.000000000"},
-		{"notowner", "2025-06-15T15:06:40Z", "notowner", nil, false, true, "", "@1750000000.000000000"},
-		{"notowner names a session", "2025-06-15T15:06:40Z", "notowner s2", nil, false, true, "s2", "@1750000000.000000000"},
-		{"notowner names an unsafe id", "2025-06-15T15:06:40Z", "notowner s2;rm", nil, false, true, "", "@1750000000.000000000"},
-		{"nomark names this container", "2025-06-15T15:06:40Z", "nomark", nil, true, false, "", "@1750000000.000000000"},
-		{"nomarkolder names this container", "2025-06-15T15:06:40Z", "nomarkolder", nil, false, true, "", "@1750000000.000000000"},
-		{"fraction passes", "2025-06-15T15:06:40.5Z", "older", nil, false, true, "", "@1750000000.500000000"},
-		{"unparsable answer", "2025-06-15T15:06:40Z", "junk", nil, true, false, "", "@1750000000.000000000"},
-		{"probe fails", "2025-06-15T15:06:40Z", "", errors.New("exec failed"), true, false, "", "@1750000000.000000000"},
-		{"no metadata", "", "newer", nil, true, false, "", ""},
+		{"newer", "2025-06-15T15:06:40Z", "newer", nil, true, true, "", false, "", "@1750000000.000000000"},
+		{"older", "2025-06-15T15:06:40Z", "older", nil, false, true, "", false, "", "@1750000000.000000000"},
+		{"notowner", "2025-06-15T15:06:40Z", "notowner", nil, false, true, "", false, "", "@1750000000.000000000"},
+		{"notowner names a session", "2025-06-15T15:06:40Z", "notowner s2", nil, false, true, "s2", false, "", "@1750000000.000000000"},
+		{"notowner with an mtime", "2025-06-15T15:06:40Z", "notowner s2 1750003600.5", nil, false, true, "s2", true, "1750003600.500000000", "@1750000000.000000000"},
+		{"notowner with an unparseable mtime", "2025-06-15T15:06:40Z", "notowner s2 junk", nil, false, true, "s2", false, "", "@1750000000.000000000"},
+		{"notowner names an unsafe id", "2025-06-15T15:06:40Z", "notowner s2;rm", nil, false, true, "", false, "", "@1750000000.000000000"},
+		{"notowner unsafe id with an mtime", "2025-06-15T15:06:40Z", "notowner s2;rm 1750003600.5", nil, false, true, "", false, "", "@1750000000.000000000"},
+		{"nomark names this container", "2025-06-15T15:06:40Z", "nomark", nil, true, false, "", false, "", "@1750000000.000000000"},
+		{"nomarkolder names this container", "2025-06-15T15:06:40Z", "nomarkolder", nil, false, true, "", false, "", "@1750000000.000000000"},
+		{"fraction passes", "2025-06-15T15:06:40.5Z", "older", nil, false, true, "", false, "", "@1750000000.500000000"},
+		{"unparsable answer", "2025-06-15T15:06:40Z", "junk", nil, true, false, "", false, "", "@1750000000.000000000"},
+		{"probe fails", "2025-06-15T15:06:40Z", "", errors.New("exec failed"), true, false, "", false, "", "@1750000000.000000000"},
+		{"no metadata", "", "newer", nil, true, false, "", false, "", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1707,12 +1799,22 @@ func TestContainerMemoryNewer(t *testing.T) {
 				writeSavedMemorySave(t, sessions, c.savedAt)
 			}
 			m := &memoryManager{memProbe: c.probe, memErr: c.probeErr}
-			keep, known, owner := containerMemoryNewer(m, "/home/code", sessions, "s1", "coi-abc-1", mustTool(t, "claude"))
+			keep, known, disp := containerMemoryNewer(m, "/home/code", sessions, "s1", "coi-abc-1", mustTool(t, "claude"))
 			if keep != c.wantKeep || known != c.wantKnown {
 				t.Errorf("containerMemoryNewer = %v, %v; want %v, %v", keep, known, c.wantKeep, c.wantKnown)
 			}
-			if owner != c.wantOwner {
-				t.Errorf("owner = %q, want %q", owner, c.wantOwner)
+			if disp.owner != c.wantOwner {
+				t.Errorf("owner = %q, want %q", disp.owner, c.wantOwner)
+			}
+			if disp.newestKnown != c.wantNewestKnown {
+				t.Errorf("newestKnown = %v, want %v", disp.newestKnown, c.wantNewestKnown)
+			}
+			if c.wantNewest == "" {
+				if !disp.newest.IsZero() {
+					t.Errorf("no newest expected, got %v", disp.newest)
+				}
+			} else if got := formatProbeTime(disp.newest); got != c.wantNewest {
+				t.Errorf("newest = %s, want %s", got, c.wantNewest)
 			}
 			probe := ""
 			for _, e := range m.execs {
@@ -2070,9 +2172,9 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 		want  string
 		skip  bool
 	}{
-		{"mark names another session", []string{old}, other, threshold, "notowner sx", false},
-		{"mark empty names nobody", []string{fresh}, empty, threshold, "notowner", false},
-		{"mark with a backslash", []string{old}, backslash, threshold, `notowner a\b`, false},
+		{"mark names another session", []string{old}, other, threshold, "notowner sx ", false},
+		{"mark empty names nobody", []string{fresh}, empty, threshold, "notowner  ", false},
+		{"mark with a backslash", []string{old}, backslash, threshold, `notowner a\b `, false},
 		{"mark missing, older memory", []string{old}, root + "/gone-mark", threshold, "nomarkolder", false},
 		{"mark missing, newer memory", []string{fresh}, root + "/gone-mark", threshold, "nomark", false},
 		{"mark unreadable", []string{old}, unreadable, threshold, "unknown", os.Getuid() == 0},
@@ -2094,7 +2196,21 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 			if err != nil {
 				t.Fatalf("probe run: %v", err)
 			}
-			if got := strings.TrimSpace(string(out)); got != c.want {
+			got := strings.TrimSpace(string(out))
+			if strings.HasPrefix(c.want, "notowner") {
+				// notowner prints the mark and the newest mtime: the mark
+				// must travel intact (the backslash especially) and the
+				// trailing field must be an mtime the caller can parse.
+				if !strings.HasPrefix(got, c.want) {
+					t.Errorf("probe = %q, want prefix %q", got, c.want)
+				}
+				f := strings.Fields(got)
+				if _, ok := parseProbeMtime(f[len(f)-1]); !ok {
+					t.Errorf("probe must end in a parseable mtime: %q", got)
+				}
+				return
+			}
+			if got != c.want {
 				t.Errorf("probe = %q, want %q", got, c.want)
 			}
 		})
