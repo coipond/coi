@@ -1463,7 +1463,7 @@ func TestClaudeDiscoverSessionID_ProjectOfWorkspacePath(t *testing.T) {
 	})
 }
 
-// The ID is joined unquoted into the launch command, so a transcript whose
+// The ID is passed to the launch command as-is, so a transcript whose
 // name is not exactly <uuid>.jsonl is ignored, however it is spelled.
 var oddClaudeTranscriptNames = map[string]string{
 	"command separator":  "x; echo MARK > marker; true",
