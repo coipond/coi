@@ -490,3 +490,75 @@ func TestValidateEnvRunRefusesApprovedProjectSourceWithAllKinds(t *testing.T) {
 		t.Fatalf("err = %v, want the refusal of the approved project mount", err)
 	}
 }
+
+// A `coi trust` given after validate-env — an image build can wait minutes for
+// one in another terminal — is caught by the launch's own check of what the
+// gate keeps, before any call for the container.
+func TestLaunchContainerRunPhase_RefusesProjectMountApprovedAfterValidateEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(session.TrustEnvVar, "")
+	ws := t.TempDir()
+	logPath := fakeIncusCases(t, "run-mount",
+		"config:\n  user.coi.persistent: \"true\"\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n",
+		"STOPPED", `*"version"*) printf 'Client version: 7.6.0\nServer version: 7.6.0\n' ;;
+  *"info"*) exit 0 ;;
+  *"image list"*) echo '[{"fingerprint":"aaa","aliases":[{"name":"coi-default"}]}]' ;;
+`)
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Mounts.Default = []config.MountEntry{{
+		Host: filepath.Join(home, ".coi"), Container: "/mnt/coi",
+		Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml"),
+	}}
+	a := &App{cfg: cfg, persistent: true}
+	s := &runState{absWorkspace: ws, containerName: "run-mount", img: "coi-default", slot: 1}
+
+	if err := (&session.Pipeline{}).Run(t.Context(), a.validateEnvRunPhase(s)); err != nil {
+		t.Fatalf("validate-env with the mount unapproved: err = %v, want the gate to drop it unchecked", err)
+	}
+	mc, err := ParseMountConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.TrustSources(mc, nil, nil, nil, ws); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = a.launchContainerRunPhase(s).Run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+		t.Fatalf("err = %v, want the refusal of the mount approved after validate-env", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	for _, verb := range []string{"init run-mount", "start run-mount", "device add run-mount"} {
+		if strings.Contains(string(b), verb) {
+			t.Errorf("want no %q before the refusal; calls:\n%s", verb, b)
+		}
+	}
+}
+
+// At launch the gate's answer still rules: a project mount pointing at ~/.coi
+// that nobody approved is dropped, so the launch is not refused.
+func TestLaunchContainerRunPhase_UnapprovedProjectMountNotRefused(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(session.TrustEnvVar, "")
+	ws := t.TempDir()
+	fakeIncusCases(t, "run-mount",
+		"config:\n  user.coi.persistent: \"true\"\ndevices:\n  workspace:\n    path: /workspace\n    source: "+ws+"\n    type: disk\n",
+		"STOPPED", "")
+	cfg := config.GetDefaultConfig()
+	cfg.Network.Mode = config.NetworkModeOpen
+	cfg.Security.DisableProtection = true
+	cfg.Mounts.Default = []config.MountEntry{{
+		Host: filepath.Join(home, ".coi"), Container: "/mnt/coi",
+		Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml"),
+	}}
+	a := &App{cfg: cfg, persistent: true}
+	s := &runState{absWorkspace: ws, containerName: "run-mount", img: "coi-default", slot: 1}
+
+	if _, err := a.launchContainerRunPhase(s).Run(t.Context()); err != nil {
+		t.Fatalf("err = %v, want the dropped project mount to pass unchecked", err)
+	}
+}

@@ -305,6 +305,14 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			gated := session.GateTrusted(session.TrustedForwarding{Mounts: mc, Sockets: sc, Credentials: cc, Ports: pc},
 				s.absWorkspace, s.containerName, a.cfg.UntrustedRefusals(), unapprovedDomains, s.wasRestarted, stderrLogFn)
 			s.mountConfig, s.socketConfig, s.credentialConfig, s.portConfig = gated.Mounts, gated.Sockets, gated.Credentials, gated.Ports
+			// The approvals may have changed since validate-env: an image build
+			// can wait minutes for a `coi trust` in another terminal. Check what
+			// the gate keeps, before any container is created or restarted.
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				if err := session.CheckKeptMountSources(gated.Mounts); err != nil {
+					return nil, err
+				}
+			}
 			// Tool data (opencode's session DB/snapshots) persists on the host
 			// outside the workspace (#929). coi-generated, so added past the
 			// trust gate.

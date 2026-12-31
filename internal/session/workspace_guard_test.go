@@ -166,6 +166,97 @@ func TestCheckMountSource(t *testing.T) {
 		!strings.Contains(err.Error(), "resolves to "+coi) {
 		t.Errorf("CheckMountSource(proj/link/..) = %v, want the error to name %s", err, coi)
 	}
+	// The same source given relative to the current directory keeps its ".."
+	// for the walk instead of being cleaned away.
+	t.Chdir(filepath.Join(home, "proj"))
+	if err := CheckMountSource("link/.."); err == nil {
+		t.Error(`CheckMountSource("link/..") from the project was allowed, want refusal`)
+	}
+}
+
+// A home reached through a symlink and a ~/.coi that is itself a symlink do not
+// hide each other: the home is refused in both spellings, and so is an entry of
+// it that is a symlink pointing outside (the usual dotfiles ~/.coi/profiles).
+// The dotfiles directory by its real path stays allowed.
+func TestCheckMountSource_SymlinkedHomeAndCoiDir(t *testing.T) {
+	root := t.TempDir()
+	realHome := filepath.Join(root, "real", "u")
+	homes := filepath.Join(root, "homes")
+	elsewhere := filepath.Join(root, "elsewhere", "coi")
+	dot := filepath.Join(root, "dot", "profiles")
+	for _, d := range []string{realHome, elsewhere, dot, filepath.Join(root, "real", "proj")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "real"), homes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(realHome, ".coi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dot, filepath.Join(realHome, ".coi", "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(homes, "u"))
+
+	for _, src := range []string{
+		filepath.Join(homes, "u"),
+		realHome,
+		filepath.Join(homes, "u", ".coi", "profiles"),
+		filepath.Join(homes, "u", ".coi", "profiles", "p"),
+		elsewhere,
+		filepath.Join(elsewhere, "profiles"),
+	} {
+		if err := CheckMountSource(src); err == nil {
+			t.Errorf("CheckMountSource(%q) was allowed, want refusal", src)
+		}
+	}
+	for _, src := range []string{dot, filepath.Join(realHome, "proj"), filepath.Join(homes, "u", "proj")} {
+		if err := CheckMountSource(src); err != nil {
+			t.Errorf("CheckMountSource(%q) = %v, want allowed", src, err)
+		}
+	}
+}
+
+// A link in a project that points at ~/.coi, or at a symlinked entry of it, is
+// refused: the mount enters ~/.coi on its way even when it ends outside it.
+func TestCheckMountSource_LinkIntoCoiDir(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home", "u")
+	coi := filepath.Join(home, ".coi")
+	proj := filepath.Join(root, "proj")
+	dot := filepath.Join(root, "dot", "profiles")
+	for _, d := range []string{coi, proj, dot} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(coi, filepath.Join(proj, "coi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dot, filepath.Join(coi, "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(coi, "profiles"), filepath.Join(proj, "prof")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	for _, src := range []string{
+		filepath.Join(proj, "coi", "profiles"),
+		filepath.Join(proj, "prof"),
+		filepath.Join(proj, "prof", "p"),
+	} {
+		if err := CheckMountSource(src); err == nil {
+			t.Errorf("CheckMountSource(%q) was allowed, want refusal", src)
+		}
+	}
+	for _, src := range []string{dot, proj} {
+		if err := CheckMountSource(src); err != nil {
+			t.Errorf("CheckMountSource(%q) = %v, want allowed", src, err)
+		}
+	}
 }
 
 // ~/.coi itself being a symlink is caught at both ends: the target, a child of
