@@ -17,17 +17,20 @@ import (
 // mountRecorder records the disk mounts coi run makes, single and batched.
 type mountRecorder struct {
 	container.ContainerManager
-	paths []string
+	paths   []string
+	devices []container.DiskMount
 }
 
-func (m *mountRecorder) MountDisk(_, _, path string, _, _ bool) error {
+func (m *mountRecorder) MountDisk(name, source, path string, shift, readonly bool) error {
 	m.paths = append(m.paths, path)
+	m.devices = append(m.devices, container.DiskMount{Name: name, Source: source, Path: path, Shift: shift, Readonly: readonly})
 	return nil
 }
 
 func (m *mountRecorder) MountDisks(mounts []container.DiskMount) error {
 	for _, d := range mounts {
 		m.paths = append(m.paths, d.Path)
+		m.devices = append(m.devices, d)
 	}
 	return nil
 }
@@ -195,11 +198,15 @@ func TestApplySecurityMounts_UnexpectedCommonDir(t *testing.T) {
 }
 
 // coi run mounts a linked worktree checkout's sibling admin dirs read-only as
-// whole dirs, through the same applySecurityMounts path.
+// whole dirs, through the same applySecurityMounts path, and the host-immutable
+// pass never reaches them: the host must still be able to write a real
+// sibling's admin dir while the session runs.
 func TestApplySecurityMounts_SiblingAdminDirMounted(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(func() { session.RemoveImmutable("test-sibling", func(string) {}) })
 	dir := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -213,21 +220,47 @@ func TestApplySecurityMounts_SiblingAdminDirMounted(t *testing.T) {
 	git("-C", main, "commit", "-q", "--allow-empty", "-m", "init")
 	ws := filepath.Join(dir, "wt")
 	git("-C", main, "worktree", "add", "-q", ws, "-b", "br")
+	sibWS := filepath.Join(dir, "sib")
+	git("-C", main, "worktree", "add", "-q", sibWS, "-b", "sib")
 	worktree, err := session.ResolveGitWorktree(ws)
 	if err != nil || worktree == nil {
 		t.Fatalf("ResolveGitWorktree = %v, %v", worktree, err)
 	}
 	sib := filepath.Join(worktree.CommonDir, "worktrees", "sib")
-	if err := os.MkdirAll(sib, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".vscode"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	mgr := &mountRecorder{}
-	app := &App{cfg: &config.Config{}}
-	if err := app.applySecurityMounts(mgr, ws, "/workspace", "test-sibling", false, worktree, session.NestedGitScan{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	cfg := &config.Config{}
+	cfg.Security.ProtectedPaths = []string{".vscode"}
+	app := &App{cfg: cfg}
+	var runErr error
+	stderr := captureOutput(t, &os.Stderr, func() {
+		runErr = app.applySecurityMounts(mgr, ws, "/workspace", "test-sibling", false, worktree, session.NestedGitScan{})
+	})
+	if runErr != nil {
+		t.Fatalf("unexpected error: %v", runErr)
 	}
 	if !slices.Contains(mgr.paths, sib) {
 		t.Errorf("sibling admin dir %s not mounted read-only; got %v", sib, mgr.paths)
 	}
+	// The rw parent pin of the per-file layout also mounts the dir path: only a
+	// single mount there, read-only, is the whole-dir protection.
+	var at, ro int
+	for _, d := range mgr.devices {
+		if d.Path == sib {
+			at++
+			if d.Readonly {
+				ro++
+			}
+		}
+	}
+	if at != 1 || ro != 1 {
+		t.Errorf("sibling admin dir %s: %d mounts, %d read-only; want one read-only mount", sib, at, ro)
+	}
+	if !strings.Contains(stderr, "Host-side immutable protection applied: 1") {
+		t.Skip("CAP_LINUX_IMMUTABLE not available: the immutable flags were never set")
+	}
+	git("-C", sibWS, "commit", "-q", "--allow-empty", "-m", "host-commit")
 }

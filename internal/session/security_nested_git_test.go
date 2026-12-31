@@ -495,17 +495,20 @@ func TestStartSetupNestedGitScan(t *testing.T) {
 // sessionMountRecorder is a ContainerManager that records disk mounts.
 type sessionMountRecorder struct {
 	container.ContainerManager
-	paths []string
+	paths   []string
+	devices []container.DiskMount
 }
 
-func (m *sessionMountRecorder) MountDisk(_, _, path string, _, _ bool) error {
+func (m *sessionMountRecorder) MountDisk(name, source, path string, shift, readonly bool) error {
 	m.paths = append(m.paths, path)
+	m.devices = append(m.devices, container.DiskMount{Name: name, Source: source, Path: path, Shift: shift, Readonly: readonly})
 	return nil
 }
 
 func (m *sessionMountRecorder) MountDisks(mounts []container.DiskMount) error {
 	for _, d := range mounts {
 		m.paths = append(m.paths, d.Path)
+		m.devices = append(m.devices, d)
 	}
 	return nil
 }

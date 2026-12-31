@@ -1213,29 +1213,35 @@ func TestPrepareCommonDirSink_VanishedSiblingNotRecreated(t *testing.T) {
 
 // coi shell mounts a sibling admin dir read-only through the full security
 // setup, and the common-dir paths never join the workspace-relative effective
-// list that drives the host-immutable pass.
+// list that drives the host-immutable pass: the host must still be able to
+// write a real sibling's admin dir while the session runs.
 func TestApplySessionSecurity_SiblingAdminDirMounted(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(func() { RemoveImmutable("c1", func(string) {}) })
 	dir := t.TempDir()
 	main := filepath.Join(dir, "main")
 	gitCmd(t, dir, "init", "-q", main)
 	gitCmd(t, main, "commit", "-q", "--allow-empty", "-m", "init")
 	ws := filepath.Join(dir, "wt")
 	gitCmd(t, main, "worktree", "add", "-q", ws, "-b", "br")
+	sibWS := filepath.Join(dir, "sib")
+	gitCmd(t, main, "worktree", "add", "-q", sibWS, "-b", "sib")
 	layout, err := ResolveGitWorktree(ws)
 	if err != nil || layout == nil {
 		t.Fatalf("ResolveGitWorktree = %v, %v", layout, err)
 	}
 	sib := filepath.Join(layout.CommonDir, "worktrees", "sib")
-	if err := os.MkdirAll(sib, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".vscode"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
+	var logs []string
 	rec := &sessionMountRecorder{}
-	opts := SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
-	opts.Security.ProtectedPaths = []string{".git/hooks"}
+	opts := SetupOptions{WorkspacePath: ws, Logger: func(s string) { logs = append(logs, s) }}
+	opts.Security.ProtectedPaths = []string{".vscode"}
 	opts.Security.HostImmutable = true
 	effective, _, err := applySessionSecurity(rec, opts, "/workspace", false, layout, false, "c1", NestedGitScan{})
 	if err != nil {
@@ -1244,11 +1250,27 @@ func TestApplySessionSecurity_SiblingAdminDirMounted(t *testing.T) {
 	if !slices.Contains(rec.paths, sib) {
 		t.Errorf("sibling admin dir %s not mounted; got %v", sib, rec.paths)
 	}
-	for _, p := range effective {
-		if strings.Contains(p, "worktrees") {
-			t.Errorf("common-dir path %s joined the workspace-relative effective list", p)
+	// The rw parent pin of the per-file layout also mounts the dir path: only a
+	// single mount there, read-only, is the whole-dir protection.
+	var at, ro int
+	for _, d := range rec.devices {
+		if d.Path == sib {
+			at++
+			if d.Readonly {
+				ro++
+			}
 		}
 	}
+	if at != 1 || ro != 1 {
+		t.Errorf("sibling admin dir %s: %d mounts, %d read-only; want one read-only mount", sib, at, ro)
+	}
+	if !slices.Equal(effective, []string{".vscode"}) {
+		t.Errorf("effective = %v, want [.vscode]", effective)
+	}
+	if !slices.Contains(logs, "Host-side immutable protection applied: 1") {
+		t.Skip("CAP_LINUX_IMMUTABLE not available: the immutable flags were never set")
+	}
+	gitCmd(t, sibWS, "commit", "-q", "--allow-empty", "-m", "host-commit")
 }
 
 // The whole-dir sink of a sibling admin dir is marked mustExist: a dir that
