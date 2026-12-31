@@ -235,3 +235,52 @@ func TestConfigureContainer_CodeUserProbe(t *testing.T) {
 		})
 	}
 }
+
+// A caller that passes [limits.network] egress gets a running instance whose
+// cap is missing or different refused before any exec or network setup; a
+// matching cap continues. No rate passed: no check, a coi-set cap included.
+func TestConfigureContainer_EgressCap(t *testing.T) {
+	network.SetSudoAllowed(false)
+	t.Cleanup(func() { network.SetSudoAllowed(true) })
+	tests := []struct {
+		name, yaml, rate string
+		wantErr          bool
+	}{
+		{"missing", nicNoEgressYAML, "10Mbit", true},
+		{"different", nicEgressYAML("20Mbit"), "10Mbit", true},
+		{"matching", nicEgressYAML("10Mbit"), "10Mbit", false},
+		{"invalid", nicNoEgressYAML, "63kbit", true},
+		{"invalid, already on eth0", nicEgressYAML("63kbit"), "63kbit", true},
+		{"no rate, coi cap", nicOwnedEgressYAML("10Mbit"), "", false},
+		{"no rate, operator cap", nicEgressYAML("5Mbit"), "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "cfg-egress-" + strings.ReplaceAll(tt.name, " ", "-")
+			name = strings.ReplaceAll(name, ",", "")
+			logPath := fakeLimitsIncusCases(t, name, tt.yaml, "RUNNING", "  *\" id -u \"*) echo 1000 ;;\n")
+			opts := ConfigureOptions{ContainerName: name, Logger: func(string) {}}
+			if tt.rate != "" || tt.name == "no rate, coi cap" {
+				opts.LimitsConfig = &config.LimitsConfig{}
+				opts.LimitsConfig.Network.Egress = tt.rate
+			}
+			_, err := ConfigureContainer(context.Background(), opts)
+			b, _ := os.ReadFile(logPath)
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "limits.network.egress") {
+					t.Fatalf("want a refusal naming limits.network.egress, got %v", err)
+				}
+				if strings.Contains(string(b), "exec ") || len(limitWrites(t, logPath)) != 0 {
+					t.Errorf("nothing may be applied after the refusal, calls:\n%s", b)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("want to continue, got %v", err)
+			}
+			if !strings.Contains(string(b), "exec ") {
+				t.Errorf("want configure to continue to its execs, calls:\n%s", b)
+			}
+		})
+	}
+}

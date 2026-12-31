@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "description": "Network rate limits for the session",
+  "properties": {
+    "egress": {
+      "type": "string",
+      "pattern": "^$|^(6[4-9]|[7-9][0-9]|[1-9][0-9]{2,})kbit$|^[1-9][0-9]*(Mbit|Gbit)$",
+      "description": "Maximum rate of traffic leaving the session, summed over all flows and protocols, in bit/s with a required unit (kbit, Mbit or Gbit), minimum 64kbit, e.g. \"10Mbit\". Empty means no cap. Enforced on the host side of the instance NIC as a policer with a 200 ms burst; the session fails to start when it cannot be applied."
+    }
+  }
+}

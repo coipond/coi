@@ -5,7 +5,8 @@ Tests that:
 1. Launch a container
 2. Create a local tree with a 0700 dir, a 0664 file and a 0755 script
 3. Push it with -r, under its own name and under another name
-4. Verify each entry in the container has the host mode, UID, GID and mtime
+4. Verify each entry in the container has the host mode, UID and GID, and the mtime
+   when the Incus client can keep it (--archive; Fedora's 6.23 cannot)
 """
 
 import os
@@ -64,10 +65,15 @@ def test_push_directory_preserves_permissions(coi_binary, cleanup_containers, wo
     for rel in [*entries, "private", ""]:
         os.utime(os.path.join(tree, rel), (old_mtime, old_mtime))
 
+    push_help = subprocess.run(["incus", "file", "push", "--help"], capture_output=True, text=True)
+    keeps_mtime = "--archive" in push_help.stdout
+
     expected = {}
     for rel in ["", "private", *entries]:
         st = os.stat(os.path.join(tree, rel))
-        expected[rel] = f"{st.st_mode & 0o777:o} {st.st_uid} {st.st_gid} {int(st.st_mtime)}"
+        expected[rel] = f"{st.st_mode & 0o777:o} {st.st_uid} {st.st_gid} "
+        if keeps_mtime:
+            expected[rel] += str(int(st.st_mtime))
 
     # === Phase 3: Push under the same name and under another name ===
 

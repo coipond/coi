@@ -237,6 +237,10 @@
 # tmp_max_size = "4GiB"          # above this, the least recently used files in /tmp are removed; "0" = off
 # tmp_max_age = "7d"             # files in /tmp unused this long are removed ("12h", "30d"); "0" = off
 
+[limits.network]
+# egress = ""                    # max rate of traffic leaving the session ("10Mbit"; kbit, Mbit or Gbit, min 64kbit); "" = no cap.
+#                                #   A project config or profile may only lower it; set a higher one here.
+
 # From a project ./.coi/config.toml or project profile a longer max_duration, auto_stop = false, a raised
 # or lifted max_processes, restart_on_max_duration = true or a longer stop_idle_wait / stop_idle_max_wait
 # is ignored with a warning when it weakens the value in force.
