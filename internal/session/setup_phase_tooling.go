@@ -152,15 +152,20 @@ func (st *setupState) markMemoryOwner() {
 // session (the container's memory mark, or the newest saved session naming
 // the container); empty means nobody owns the memory and there is nothing to
 // save. The save goes into owner's own session when its metadata names this
-// container; under a fresh id when it names another one or cannot be read,
-// because that session's saved copy may be newer than what stands here and
-// must not be overwritten; and under owner's id with this launch's settings
-// when it has no metadata at all. Memory not newer than the owner's own
-// match time is already saved: nothing is pulled for it. When the first probe
-// measured the memory's newest mtime, that comparison runs on the host; only
-// when the age is unknown does a second probe weigh it in the container. A
-// save that cannot finish fails the launch instead of letting the clear eat
-// the conversation.
+// container; under a fresh id - chosen only once the age check has decided to
+// save, so a launch that saves nothing announces no session - when it names
+// another one or cannot be read, because that session's saved copy may be
+// newer than what stands here and must not be overwritten; and under owner's
+// id with this launch's settings when it has no metadata at all. Memory not
+// newer than the owner's own match time is already saved: nothing is pulled
+// for it. When the first probe measured the memory's newest mtime, that
+// comparison runs on the host; only when the age is unknown does a second
+// probe weigh it in the container. A save that cannot finish fails the launch
+// instead of letting the clear eat the conversation, and takes back what it
+// wrote when the owner had no saved copy: the retry must weigh the memory
+// against the same threshold as this launch, not against the failed save's
+// stamp, or the second resume would trust the partial copy and clear the
+// only full one.
 func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 	owner := disp.owner
 	if owner == "" || ValidateSessionID(owner) != nil {
@@ -171,8 +176,9 @@ func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 		return nil
 	}
 	md, mdErr := LoadSessionMetadata(filepath.Join(st.opts.SessionsDir, owner, "metadata.json"))
-	target, persistent, profileName, profileFromDefault, workspace := owner, st.opts.Persistent, "", false, st.opts.WorkspacePath
+	target, persistent, profileName, profileFromDefault, workspace := owner, st.opts.Persistent, st.opts.ProfileName, st.opts.ProfileFromDefault, st.opts.WorkspacePath
 	threshold := time.Unix(0, 0)
+	freshID := false
 	switch {
 	case mdErr == nil && md.ContainerName == st.result.ContainerName:
 		persistent, profileName, profileFromDefault, workspace = md.Persistent, md.ProfileName, md.ProfileFromDefault, md.Workspace
@@ -192,12 +198,7 @@ func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 		// The owner names another container, or its metadata cannot be
 		// read: its saved copy must stay as it is, so this memory goes
 		// under a fresh id instead.
-		newID, err := GenerateSessionID()
-		if err != nil {
-			return st.displacedSaveError(owner, md, err)
-		}
-		st.opts.Logger(fmt.Sprintf("Session %s does not name this container, so its saved copy stays as it is: saving this container's memory under new session %s", owner, newID))
-		target = newID
+		freshID = true
 	}
 	if disp.newestKnown {
 		if !disp.newest.After(threshold) {
@@ -222,36 +223,93 @@ func (st *setupState) saveDisplacedMemory(disp displacedMemory) error {
 			}
 		}
 	}
+	if freshID {
+		newID, err := GenerateSessionID()
+		if err != nil {
+			return st.displacedSaveError(owner, md, err)
+		}
+		st.opts.Logger(fmt.Sprintf("Session %s does not name this container, so its saved copy stays as it is: saving this container's memory under new session %s", owner, newID))
+		target = newID
+	}
+	// What the target held before this save, so a save that does not finish
+	// can put it back (undoDisplacedSave): the next resume must weigh the
+	// container's memory against the same threshold this one used.
+	mdPath := filepath.Join(st.opts.SessionsDir, target, "metadata.json")
+	prevMD, prevErr := LoadSessionMetadata(mdPath)
+	_, savedCopy := savedToolMemory(st.opts.SessionsDir, target, st.opts.Tool)
+	hadCopy := savedCopy != ""
 	st.opts.Logger(fmt.Sprintf("Saving the unsaved memory of session %s before clearing it...", owner))
 	before := time.Now()
 	if err := saveSessionData(st.result.Manager, st.result.ContainerName, target, persistent, profileName, profileFromDefault, workspace, st.opts.SessionsDir, st.opts.Tool, st.opts.Logger, st.sessionDebug); err != nil {
+		st.undoDisplacedSave(target, prevMD, prevErr == nil, hadCopy)
 		return st.displacedSaveError(owner, md, err)
 	}
 	// saveSessionData returns nil for a pull that stopped early and for a
 	// missing config dir: only a match time this save stamped proves the
 	// copy holds what the container had.
-	saved, err := LoadSessionMetadata(filepath.Join(st.opts.SessionsDir, target, "metadata.json"))
+	saved, err := LoadSessionMetadata(mdPath)
 	if err != nil {
+		st.undoDisplacedSave(target, prevMD, prevErr == nil, hadCopy)
 		return st.displacedSaveError(owner, md, err)
 	}
 	if matched, err := time.Parse(time.RFC3339, saved.MemoryMatchedAt); err != nil || matched.Before(before) {
+		st.undoDisplacedSave(target, prevMD, prevErr == nil, hadCopy)
 		return st.displacedSaveError(owner, md, fmt.Errorf("the saved copy does not carry the container's memory"))
 	}
 	st.opts.Logger(fmt.Sprintf("Saved the memory of session %s to session %s: resume it with %s", owner, target, ResumeCommand(target, profileName, profileFromDefault, false)))
 	return nil
 }
 
+// undoDisplacedSave takes back a displaced save that did not finish: it
+// removes the partial copy and the metadata stamp the failed save wrote, so
+// the next resume weighs the container's memory against the same threshold
+// as the refused one - the epoch for an owner that had no saved copy - and
+// saves it again instead of trusting the partial copy and clearing the only
+// full one. An owner that already had a saved copy keeps what the failed
+// save left: its own match time carried across, so its retry already weighs
+// against the last real match.
+func (st *setupState) undoDisplacedSave(target string, prevMD *SessionMetadata, hadPrevMD, hadCopy bool) {
+	if hadCopy {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(st.opts.SessionsDir, target, st.opts.Tool.ConfigDirName())); err != nil {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not remove the partial save of session %s: %v", target, err))
+	}
+	mdPath := filepath.Join(st.opts.SessionsDir, target, "metadata.json")
+	if hadPrevMD {
+		if err := saveMetadata(mdPath, *prevMD); err != nil {
+			st.opts.Logger(fmt.Sprintf("Warning: Could not restore the metadata of session %s: %v", target, err))
+		}
+		return
+	}
+	if err := os.Remove(mdPath); err != nil && !os.IsNotExist(err) {
+		st.opts.Logger(fmt.Sprintf("Warning: Could not remove the metadata of session %s: %v", target, err))
+	}
+}
+
 // displacedSaveError is the launch error when the memory session owner left
 // in this container cannot be saved before a fresh resume clears it: the
 // container and its memory are left exactly as they are.
 func (st *setupState) displacedSaveError(owner string, md *SessionMetadata, err error) error {
-	remedy := fmt.Sprintf("retry, or resume session %s with a free slot ('coi shell --resume=%s --slot <n>') to leave this container untouched", st.opts.ResumeFromID, st.opts.ResumeFromID)
+	slotCmd := st.resumeCommand(st.opts.ResumeFromID) + " --slot <n>"
+	remedy := fmt.Sprintf("retry, or resume session %s with a free slot ('%s') to leave this container untouched", st.opts.ResumeFromID, slotCmd)
 	if md != nil && md.ContainerName == st.result.ContainerName {
-		remedy = fmt.Sprintf("retry, resume session %s to keep its memory in place ('%s'), or resume session %s with a free slot ('coi shell --resume=%s --slot <n>') to leave this container untouched",
-			owner, ResumeCommand(owner, md.ProfileName, md.ProfileFromDefault, false), st.opts.ResumeFromID, st.opts.ResumeFromID)
+		remedy = fmt.Sprintf("retry, resume session %s to keep its memory in place ('%s'), or resume session %s with a free slot ('%s') to leave this container untouched",
+			owner, st.resumeCommand(owner), st.opts.ResumeFromID, slotCmd)
 	}
 	return fmt.Errorf("failed to save the memory of session %s in container %s before clearing it, leaving it in place (%s): %w",
 		owner, st.result.ContainerName, remedy, err)
+}
+
+// resumeCommand renders the command that resumes sessionID, repeating the
+// profile its metadata recorded: the profile can select the tool, and with
+// it the sessions directory the resume reads, so a printed command that
+// dropped it would not find the session.
+func (st *setupState) resumeCommand(sessionID string) string {
+	if md, err := LoadSessionMetadata(filepath.Join(st.opts.SessionsDir, sessionID, "metadata.json")); err == nil {
+		return ResumeCommand(sessionID, md.ProfileName, md.ProfileFromDefault, false)
+	}
+	return "coi shell --resume=" + sessionID
 }
 
 // phaseSessionMark records a new session as the owner of the tool memory in

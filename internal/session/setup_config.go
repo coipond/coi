@@ -633,8 +633,10 @@ func memoryMatchTime(md *SessionMetadata) (time.Time, bool, error) {
 // containerMemoryNewer. It first reads the mark: unreadable prints unknown;
 // present and naming another session prints notowner, the mark content and
 // the newest mtime under the memory paths (an empty mark, the one a clear
-// left behind, prints notowner alone; a find that finds nothing leaves the
-// mtime empty); missing prints nothing yet - the age decides, and a newer
+// left behind, prints notowner alone; the mtime is left empty when nothing
+// was found or find failed on a path that exists, so a partly unreadable
+// memory is never mistaken for a dated one - a missing path is normal and
+// does not count); missing prints nothing yet - the age decides, and a newer
 // memory then prints nomark instead of newer. Then it weighs the tool's
 // memory paths against the threshold, printing newer (or nomark) when any
 // file is newer, older (or nomarkolder) when none is (or no path exists),
@@ -650,7 +652,7 @@ func memoryMatchTime(md *SessionMetadata) (time.Time, bool, error) {
 // LC_ALL=C keeps %T@ and sort on a plain '.' decimal point.
 func containerMemoryNewerProbe(paths []string, markPath, resumeID string, threshold time.Time) string {
 	return fmt.Sprintf(
-		"if [ ! -e %s ]; then v=nomark; o=nomarkolder; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { n=$(LC_ALL=C find %s -printf '%%T@\\n' 2>/dev/null | LC_ALL=C sort -n | tail -n1); printf '%%s %%s %%s\\n' notowner \"$m\" \"$n\"; exit; }; v=newer; o=older; fi; for p in %s; do [ -e \"$p\" ] || continue; x=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$x\" ] && { echo $v; exit; }; done; echo $o",
+		"if [ ! -e %s ]; then v=nomark; o=nomarkolder; else m=$(cat %s 2>/dev/null) || { echo unknown; exit; }; [ \"$m\" = %s ] || { n=\"\"; fp=\"\"; for p in %s; do [ -e \"$p\" ] && fp=\"$fp $p\"; done; if [ -n \"$fp\" ]; then mo=$(LC_ALL=C find $fp -printf '%%T@\\n' 2>/dev/null) && n=$(printf '%%s\\n' \"$mo\" | LC_ALL=C sort -n | tail -n1); fi; printf '%%s %%s %%s\\n' notowner \"$m\" \"$n\"; exit; }; v=newer; o=older; fi; for p in %s; do [ -e \"$p\" ] || continue; x=$(find \"$p\" -newermt '@%s' -print -quit 2>/dev/null) || { echo unknown; exit; }; [ -n \"$x\" ] && { echo $v; exit; }; done; echo $o",
 		markPath, markPath, resumeID, strings.Join(paths, " "), strings.Join(paths, " "), formatProbeTime(threshold))
 }
 

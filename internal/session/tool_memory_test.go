@@ -1550,6 +1550,264 @@ func TestPhaseResumeRestore_FreshFailedSaveRefuses(t *testing.T) {
 	}
 }
 
+// A save that stopped early must not leave its partial copy behind as the
+// owner's "saved" copy: the retry has to weigh the container's memory
+// against the same threshold as the refused launch (the epoch, for an owner
+// that had no saved copy) and pull again. If the partial copy and the stamp
+// it wrote stood, the second resume would call the memory already saved and
+// clear the only full copy of it.
+func TestPhaseResumeRestore_FreshFailedSaveRetrySavesAgain(t *testing.T) {
+	cases := []struct {
+		name  string
+		owner func(t *testing.T, sessions string)
+	}{
+		{"owner without metadata", func(*testing.T, string) {}},
+		{"owner with metadata, never saved", func(t *testing.T, sessions string) {
+			if err := SaveMetadataEarly(sessions, "s2", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	mt := time.Now().Add(-time.Hour)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessions := t.TempDir()
+			writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+			c.owner(t, sessions)
+			var prevMD []byte
+			if b, err := os.ReadFile(filepath.Join(sessions, "s2", "metadata.json")); err == nil {
+				prevMD = b
+			}
+			var logs []string
+			m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.000000000", mt.Unix()), pullErr: container.ErrPullStopped}
+			for attempt := 1; attempt <= 2; attempt++ {
+				logs = nil
+				m.log = nil
+				st := freshResumeState(t, sessions, m, &logs)
+				if _, err := st.phaseResumeRestore(t.Context()); err == nil {
+					t.Fatalf("attempt %d: a save that stopped early must refuse the resume", attempt)
+				}
+				pulled := false
+				for _, e := range m.log {
+					if strings.HasPrefix(e, "pull ") {
+						pulled = true
+					}
+					if strings.Contains(e, "rm -rf -- ") {
+						t.Fatalf("attempt %d: the refused resume must not clear: %q", attempt, m.log)
+					}
+				}
+				if !pulled {
+					t.Fatalf("attempt %d: the retry must weigh the memory and pull it again, not trust the partial copy: %q", attempt, m.log)
+				}
+				if _, err := os.Stat(filepath.Join(sessions, "s2", ".claude")); !os.IsNotExist(err) {
+					t.Errorf("attempt %d: the refused save must take its partial copy back", attempt)
+				}
+				mdNow, err := os.ReadFile(filepath.Join(sessions, "s2", "metadata.json"))
+				if len(prevMD) == 0 {
+					if err == nil {
+						t.Errorf("attempt %d: the metadata the refused save wrote must be gone: %s", attempt, mdNow)
+					}
+				} else if err != nil || !bytes.Equal(mdNow, prevMD) {
+					t.Errorf("attempt %d: the owner's metadata must stand as before the refused save: %v", attempt, err)
+				}
+			}
+		})
+	}
+}
+
+// After a refused displaced save, resuming the owner itself finds it with no
+// saved copy (the refused save left none): the container's memory is kept,
+// not replaced by a partial copy the failed save would have left.
+func TestPhaseResumeRestore_FreshFailedSaveThenResumeOwnerKeeps(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.000000000", time.Now().Add(-time.Hour).Unix()), pullErr: container.ErrPullStopped}
+	st := freshResumeState(t, sessions, m, &logs)
+	if _, err := st.phaseResumeRestore(t.Context()); err == nil {
+		t.Fatal("a save that stopped early must refuse the resume")
+	}
+	logs = nil
+	m2 := &memoryManager{probe: "idle", memProbe: "older"}
+	st2 := freshResumeState(t, sessions, m2, &logs)
+	st2.opts.ResumeFromID = "s2"
+	if _, err := st2.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	if !logged(logs, "Warning: No saved memory found for session s2; keeping the memory already in the container") {
+		t.Errorf("the owner's resume must keep the container's memory: %q", logs)
+	}
+	for _, e := range m2.log {
+		if strings.Contains(e, "rm -rf -- ") || strings.HasPrefix(e, "pull ") {
+			t.Errorf("the owner's resume may neither clear nor pull: %q", m2.log)
+		}
+	}
+}
+
+// The owner moved to another container and this one holds no memory of it:
+// the age check says there is nothing to save, so the launch must not
+// announce a new session it never creates.
+func TestPhaseResumeRestore_FreshMovedOwnerWithoutMemoryAnnouncesNothing(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := SaveMetadataEarly(sessions, "s2", "coi-abc-2", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: "notowner s2 ", memProbeByID: map[string]string{"s2": "older"}}
+	st := freshResumeState(t, sessions, m, &logs)
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	if all := strings.Join(logs, "\n"); strings.Contains(all, "new session") {
+		t.Errorf("nothing is saved, so no new session may be announced: %q", logs)
+	}
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != "s1" && e.Name() != "s2" {
+			t.Errorf("no new session may be created: %s", e.Name())
+		}
+	}
+}
+
+// The printed resume commands must repeat the profile that selects the
+// tool, or the resume they suggest cannot find the session it names.
+func TestPhaseResumeRestore_FreshSaveRepeatsProfile(t *testing.T) {
+	t.Run("refused save repeats both profiles", func(t *testing.T) {
+		sessions := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(sessions, "s1", ".claude", "projects"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		md1 := `{"session_id": "s1", "container_name": "coi-abc-1", "saved_at": "2025-06-15T16:06:40Z", "profile_name": "cx"}`
+		if err := os.WriteFile(filepath.Join(sessions, "s1", "metadata.json"), []byte(md1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(sessions, "s2", ".claude", "projects"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		md2 := `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T16:06:40Z", "profile_name": "cx"}`
+		if err := os.WriteFile(filepath.Join(sessions, "s2", "metadata.json"), []byte(md2), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var logs []string
+		m := &memoryManager{probe: "idle", memProbe: "notowner s2", memProbeByID: map[string]string{"s2": "newer"}, pullErr: errors.New("pull failed")}
+		st := freshResumeState(t, sessions, m, &logs)
+		_, err := st.phaseResumeRestore(t.Context())
+		if err == nil {
+			t.Fatal("a failed save must refuse the resume")
+		}
+		for _, want := range []string{"coi shell --resume=s1 --profile cx --slot <n>", "coi shell --resume=s2 --profile cx"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the error must carry %q: %v", want, err)
+			}
+		}
+	})
+	t.Run("saved session carries the launch profile", func(t *testing.T) {
+		sessions := t.TempDir()
+		writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+		var logs []string
+		m := &memoryManager{probe: "idle", memProbe: "notowner s2", memProbeByID: map[string]string{"s2": "newer"}}
+		st := freshResumeState(t, sessions, m, &logs)
+		st.opts.ProfileName = "cx"
+		if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+			t.Fatalf("phaseResumeRestore: %v", err)
+		}
+		md, err := LoadSessionMetadata(filepath.Join(sessions, "s2", "metadata.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if md.ProfileName != "cx" {
+			t.Errorf("the saved session must record the launch profile: %+v", md)
+		}
+		if all := strings.Join(logs, "\n"); !strings.Contains(all, "resume it with coi shell --resume=s2 --profile cx") {
+			t.Errorf("the resume line must repeat the profile: %q", logs)
+		}
+	})
+}
+
+// The save into the owner's own session keeps its persistent flag, profile
+// and workspace: the session must resume as it was, not as this launch runs.
+func TestPhaseResumeRestore_FreshSaveKeepsOwnerSettings(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := os.MkdirAll(filepath.Join(sessions, "s2", ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md2 := `{"session_id": "s2", "container_name": "coi-abc-1", "saved_at": "2025-06-15T16:06:40Z", "persistent": false, "profile_name": "work", "workspace": "/other"}`
+	if err := os.WriteFile(filepath.Join(sessions, "s2", "metadata.json"), []byte(md2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: fmt.Sprintf("notowner s2 %d.000000000", time.Now().Unix())}
+	st := freshResumeState(t, sessions, m, &logs)
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	md, err := LoadSessionMetadata(filepath.Join(sessions, "s2", "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.Persistent || md.ProfileName != "work" || md.Workspace != "/other" {
+		t.Errorf("the save must keep the owner's persistent flag, profile and workspace: %+v", md)
+	}
+}
+
+// The owner moved to another container: resuming it in place would not touch
+// this container, so the remedy must not offer it - only the --slot remedy
+// reaches this container's memory.
+func TestPhaseResumeRestore_FreshMovedOwnerRemedySkipsInPlaceResume(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := SaveMetadataEarly(sessions, "s2", "coi-abc-2", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: "notowner s2", memProbeByID: map[string]string{"s2": "newer"}, pullErr: errors.New("pull failed")}
+	st := freshResumeState(t, sessions, m, &logs)
+	_, err := st.phaseResumeRestore(t.Context())
+	if err == nil {
+		t.Fatal("a failed save must refuse the resume")
+	}
+	if strings.Contains(err.Error(), "keep its memory in place") {
+		t.Errorf("resuming the moved owner would not touch this container: %v", err)
+	}
+	if !strings.Contains(err.Error(), "--slot") {
+		t.Errorf("the remedy must offer a free slot: %v", err)
+	}
+}
+
+// The second probe finds the memory not newer than the owner's match time
+// (no mark and nothing newer): the owner's saved copy already holds it, so
+// nothing is pulled for it.
+func TestPhaseResumeRestore_FreshSecondProbeNomarkOlderSkips(t *testing.T) {
+	sessions := t.TempDir()
+	writeSavedMemorySave(t, sessions, time.Unix(1750000000, 0).Format(time.RFC3339Nano))
+	if err := SaveMetadataEarly(sessions, "s2", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	m := &memoryManager{probe: "idle", memProbe: "notowner s2", memProbeByID: map[string]string{"s2": "nomarkolder"}}
+	st := freshResumeState(t, sessions, m, &logs)
+	if _, err := st.phaseResumeRestore(t.Context()); err != nil {
+		t.Fatalf("phaseResumeRestore: %v", err)
+	}
+	cleared := false
+	for _, e := range m.log {
+		if strings.HasPrefix(e, "pull ") {
+			t.Errorf("memory already as new as the owner's copy must not be pulled: %q", m.log)
+		}
+		if strings.Contains(e, "rm -rf -- ") {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Errorf("the clear must still run: %q", m.log)
+	}
+}
+
 // The container cannot tell whether its memory is newer than the owner's
 // saved copy (the probe fails or says unknown): the safe direction is to
 // save it.
@@ -2172,21 +2430,24 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 		thr   time.Time
 		want  string
 		skip  bool
+		noAge bool // the notowner line must carry no mtime at all
 	}{
-		{"mark names another session", []string{old}, other, threshold, "notowner sx ", false},
-		{"mark empty names nobody", []string{fresh}, empty, threshold, "notowner  ", false},
-		{"mark with a backslash", []string{old}, backslash, threshold, `notowner a\b `, false},
-		{"mark missing, older memory", []string{old}, root + "/gone-mark", threshold, "nomarkolder", false},
-		{"mark missing, newer memory", []string{fresh}, root + "/gone-mark", threshold, "nomark", false},
-		{"mark unreadable", []string{old}, unreadable, threshold, "unknown", os.Getuid() == 0},
-		{"missing path", []string{root + "/gone"}, mark, threshold, "older", false},
-		{"nothing newer", []string{old}, mark, threshold, "older", false},
-		{"newer in a subdir", []string{newer}, mark, threshold, "newer", false},
-		{"newer file itself", []string{fresh}, mark, threshold, "newer", false},
-		{"old then newer", []string{old, fresh}, mark, threshold, "newer", false},
-		{"unreadable dir", []string{broken}, mark, threshold, "unknown", os.Getuid() == 0},
-		{"fraction: .3 newer than .2", []string{frac}, mark, time.Unix(1750000000, 200000000), "newer", false},
-		{"fraction: .3 not newer than .5", []string{frac}, mark, time.Unix(1750000000, 500000000), "older", false},
+		{"mark names another session", []string{old}, other, threshold, "notowner sx ", false, false},
+		{"mark empty names nobody", []string{fresh}, empty, threshold, "notowner  ", false, false},
+		{"mark with a backslash", []string{old}, backslash, threshold, `notowner a\b `, false, false},
+		{"mark missing, older memory", []string{old}, root + "/gone-mark", threshold, "nomarkolder", false, false},
+		{"mark missing, newer memory", []string{fresh}, root + "/gone-mark", threshold, "nomark", false, false},
+		{"mark unreadable", []string{old}, unreadable, threshold, "unknown", os.Getuid() == 0, false},
+		{"missing path", []string{root + "/gone"}, mark, threshold, "older", false, false},
+		{"nothing newer", []string{old}, mark, threshold, "older", false, false},
+		{"newer in a subdir", []string{newer}, mark, threshold, "newer", false, false},
+		{"newer file itself", []string{fresh}, mark, threshold, "newer", false, false},
+		{"old then newer", []string{old, fresh}, mark, threshold, "newer", false, false},
+		{"unreadable dir", []string{broken}, mark, threshold, "unknown", os.Getuid() == 0, false},
+		{"unreadable dir hides the age", []string{broken}, other, threshold, "notowner sx", os.Getuid() == 0, true},
+		{"missing path names no age", []string{root + "/gone"}, other, threshold, "notowner sx", false, true},
+		{"fraction: .3 newer than .2", []string{frac}, mark, time.Unix(1750000000, 200000000), "newer", false, false},
+		{"fraction: .3 not newer than .5", []string{frac}, mark, time.Unix(1750000000, 500000000), "older", false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -2198,6 +2459,15 @@ func TestContainerMemoryNewerProbe(t *testing.T) {
 				t.Fatalf("probe run: %v", err)
 			}
 			got := strings.TrimSpace(string(out))
+			if c.noAge {
+				// find failed (or found nothing) on another owner's memory:
+				// no mtime may be printed, so the caller cannot mistake a
+				// partly unreadable memory for a dated one.
+				if got != c.want {
+					t.Errorf("probe = %q, want %q with no mtime", got, c.want)
+				}
+				return
+			}
 			if strings.HasPrefix(c.want, "notowner") {
 				// notowner prints the mark and the newest mtime: the mark
 				// must travel intact (the backslash especially) and the
