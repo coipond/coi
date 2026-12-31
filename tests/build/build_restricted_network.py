@@ -4,8 +4,9 @@ Test for coi build - the build container runs under the [network] policy.
 Tests that:
 1. A build under `[network] mode = "restricted"` reaches public HTTPS but not
    a private network or the cloud metadata endpoint, each refused at once
-2. The host's nft ruleset holds neither the `coi-build` chain nor the
-   `coi-<IP>` forward rules of the build once it ends
+2. Once the build ends the host's nft ruleset holds no rule of that build
+   container: neither its boot, isolation, hairpin or IPv6 chain, nor the
+   forward rules keyed on its address
 """
 
 import re
@@ -17,6 +18,8 @@ from support.helpers import write_trusted_coi_config
 
 BUILD_IMAGE = "coi-test-restricted-build"
 PROFILE = "restricted-build"
+# The container every coi build runs in (image.BuildContainer).
+BUILD_CONTAINER = "coi-build"
 
 
 def _host_ruleset():
@@ -105,16 +108,23 @@ done
 
     ruleset = _host_ruleset()
     assert ruleset is not None, "nft became unreadable mid-test"
-    assert "coi-build" not in ruleset, "the build left its chain behind:\n" + "\n".join(
-        line for line in ruleset.splitlines() if "coi-build" in line
-    )
-    # The forward rules are keyed on the container's address: a leak would name
-    # whatever address the next container gets.
     lease = re.search(r"build ip (\d+\.\d+\.\d+\.\d+)/", output)
     assert lease is not None, f"the build did not report its address: {output}"
     ip = lease.group(1)
-    assert f"coi-{ip}" not in ruleset, f"the build left rules for {ip} behind:\n" + "\n".join(
-        line for line in ruleset.splitlines() if f"coi-{ip}" in line
-    )
+    # Every rule of the build names it exactly: as a chain declaration or as a
+    # quoted comment. A bare substring would also match another container whose
+    # name or address merely starts the same way (coi-10.0.0.2 in coi-10.0.0.23).
+    # The forward rules are keyed on the build's address, so a leak would name
+    # whatever container gets that address next.
+    names = [
+        f"coi-boot-{BUILD_CONTAINER}",
+        f"coi-iso-{BUILD_CONTAINER}",
+        f"coi-hp-{BUILD_CONTAINER}",
+        f"coi6-{BUILD_CONTAINER}",
+        f"coi-{ip}",
+    ]
+    markers = [rendered for name in names for rendered in (f'"{name}"', f"chain {name} {{")]
+    leaked = [line for line in ruleset.splitlines() if any(m in line for m in markers)]
+    assert not leaked, "the build left rules behind:\n" + "\n".join(leaked)
 
     subprocess.run([coi_binary, "image", "delete", BUILD_IMAGE], check=False, capture_output=True)
