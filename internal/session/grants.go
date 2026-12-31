@@ -443,7 +443,7 @@ func configuredDisks(g *Grants, opts SetupOptions, containerWorkspace string, wr
 		g.Mounts = append(g.Mounts, MountGrant{HostPath: layout.CommonDir, ContainerPath: layout.CommonDir})
 		// The same paths setup protects (and the device read lists), so the
 		// row keeps its shape whether or not the devices could be read.
-		for _, rel := range commonDirProtectedPaths(layout.CommonDir, writableHooks, opts.Security.Config) {
+		for _, rel := range commonDirProtectedPaths(layout, opts.WorkspacePath, writableHooks, opts.Security.Config) {
 			g.Protected = append(g.Protected, filepath.Join(layout.CommonDir, rel))
 		}
 	}

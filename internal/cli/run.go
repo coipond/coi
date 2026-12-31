@@ -711,7 +711,7 @@ func (a *App) applySecurityMounts(mgr container.ContainerManager, absWorkspace, 
 	if worktree != nil {
 		commonDir = worktree.CommonDir
 		writableHooks := config.BoolVal(a.cfg.Git.WritableHooks)
-		cProtected, cErr = session.SetupCommonDirProtection(mgr, commonDir, useShift, writableHooks, &a.cfg.Security)
+		cProtected, cErr = session.SetupCommonDirProtection(mgr, worktree, absWorkspace, useShift, writableHooks, &a.cfg.Security)
 		if errors.Is(cErr, session.ErrProtectFailed) {
 			return cErr
 		}

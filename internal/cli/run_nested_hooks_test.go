@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -190,5 +191,43 @@ func TestApplySecurityMounts_UnexpectedCommonDir(t *testing.T) {
 		if strings.Contains(stderr, want) != planted {
 			t.Errorf("planted=%v: stderr has warning=%v, want %v:\n%s", planted, !planted, planted, stderr)
 		}
+	}
+}
+
+// coi run mounts a linked worktree checkout's sibling admin dirs read-only as
+// whole dirs, through the same applySecurityMounts path.
+func TestApplySecurityMounts_SiblingAdminDirMounted(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t.dev", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	main := filepath.Join(dir, "main")
+	git("init", "-q", main)
+	git("-C", main, "commit", "-q", "--allow-empty", "-m", "init")
+	ws := filepath.Join(dir, "wt")
+	git("-C", main, "worktree", "add", "-q", ws, "-b", "br")
+	worktree, err := session.ResolveGitWorktree(ws)
+	if err != nil || worktree == nil {
+		t.Fatalf("ResolveGitWorktree = %v, %v", worktree, err)
+	}
+	sib := filepath.Join(worktree.CommonDir, "worktrees", "sib")
+	if err := os.MkdirAll(sib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &mountRecorder{}
+	app := &App{cfg: &config.Config{}}
+	if err := app.applySecurityMounts(mgr, ws, "/workspace", "test-sibling", false, worktree, session.NestedGitScan{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(mgr.paths, sib) {
+		t.Errorf("sibling admin dir %s not mounted read-only; got %v", sib, mgr.paths)
 	}
 }

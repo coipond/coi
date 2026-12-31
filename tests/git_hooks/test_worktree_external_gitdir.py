@@ -224,3 +224,64 @@ def test_normal_repo_still_protected(coi_binary, cleanup_containers, tmp_path):
     combined = result.stdout + result.stderr
     assert result.returncode != 0, f"normal-repo hook write must still fail:\n{combined}"
     assert_read_only_error(combined, "/workspace/.git/hooks/pre-commit")
+
+
+def test_sibling_worktree_admin_dir_readonly(coi_binary, cleanup_containers, wt_cleanup, tmp_path):
+    """A sibling linked worktree's admin dir is read-only as a whole. Its checkout
+    is not in the container, so git sees the worktree as prunable: `git worktree
+    prune` must fail on the read-only mount and leave every file behind, while a
+    commit in the workspace's own worktree still works."""
+    wt, common = _setup_worktree(tmp_path, wt_cleanup)
+    main = common.parent
+    sib = tmp_path / "sib"
+    git("worktree", "add", "-q", str(sib), "-b", "sib", cwd=str(main))
+    wt_cleanup.append(sib)
+    sib_admin = common / "worktrees" / "sib"
+    head_before = (sib_admin / "HEAD").read_text()
+    assert (sib_admin / "index").exists(), "test setup: sibling should have an index"
+
+    read = _coi_run(coi_binary, wt, f"cat {sib_admin}/HEAD")
+    assert read.returncode == 0, (
+        f"sibling admin dir must be mounted+readable:\n{read.stdout}{read.stderr}"
+    )
+    _assert_write_blocked(_coi_run(coi_binary, wt, f"echo EVIL >> {sib_admin}/HEAD"))
+    assert (sib_admin / "HEAD").read_text() == head_before
+
+    # git must actually consider the sibling prunable (its checkout is not in the
+    # container) — the precondition that made the old per-file coverage dangerous.
+    # Do not assert the exit code: git prints its own delete error and may exit 0.
+    prune = _coi_run(coi_binary, wt, f"git -C {wt} worktree prune -v")
+    assert "Removing worktrees/" in prune.stdout + prune.stderr, (
+        f"precondition: git must have tried to prune the sibling:\n{prune.stdout}{prune.stderr}"
+    )
+    assert (sib_admin / "HEAD").read_text() == head_before, "sibling HEAD damaged by prune"
+    assert (sib_admin / "index").exists(), "sibling index damaged by prune"
+    assert (sib_admin / "gitdir").exists(), "sibling gitdir pointer damaged by prune"
+
+    result = _coi_run(
+        coi_binary,
+        wt,
+        f"git -C {wt} -c user.email=c@c.dev -c user.name=c commit -q --allow-empty -m with-sibling",
+    )
+    assert result.returncode == 0, (
+        f"commit must work with siblings mounted read-only:\n{result.stdout}{result.stderr}"
+    )
+    assert "with-sibling" in git("-C", str(wt), "log", "--oneline").stdout
+
+
+def test_worktree_add_below_workspace(coi_binary, cleanup_containers, wt_cleanup, tmp_path):
+    """`git worktree add` below the workspace keeps working: the new worktree's
+    admin dir is writable (its checkout is in the container) and a commit in the
+    new worktree succeeds."""
+    wt, _ = _setup_worktree(tmp_path, wt_cleanup)
+    sub = wt / "sub"
+    result = _coi_run(
+        coi_binary,
+        wt,
+        f"git -C {wt} worktree add -q {sub} -b sub-br && "
+        f"git -C {sub} -c user.email=c@c.dev -c user.name=c commit -q --allow-empty -m in-sub",
+    )
+    assert result.returncode == 0, (
+        f"worktree add below the workspace must work:\n{result.stdout}{result.stderr}"
+    )
+    assert "in-sub" in git("-C", str(sub), "log", "--oneline").stdout

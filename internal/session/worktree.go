@@ -38,8 +38,10 @@ func WorkspaceUnderSystemDir(absWorkspace string) bool {
 //     (holds HEAD, index, and the per-worktree links). Mounted read-write.
 //   - CommonDir is the shared/common git dir, e.g. <main>/.git (holds objects,
 //     refs, config, hooks, ...). Mounted read-write; its RCE-sink subpaths
-//     (hooks/config/info-attributes/worktrees-config) are re-covered read-only
-//     by SetupCommonDirProtection so this does not reopen issue #474.
+//     (hooks/config/info-attributes) are re-covered read-only by
+//     SetupCommonDirProtection so this does not reopen issue #474. The admin
+//     dirs of the other linked worktrees are mounted read-only there too, so
+//     the container cannot damage them.
 //
 // Both are absolute, symlink-resolved host paths that live OUTSIDE the workspace.
 type GitWorktreeLayout struct {
@@ -223,10 +225,11 @@ func verifyWorktreeBinding(gitDir, commonDir, workspacePath string) error {
 // (<common>/worktrees/<name>) is a subdirectory of the common dir, so the single
 // common-dir mount already covers it.
 //
-// Must run in the pre-start / workspace-mount phase, using the SAME useShift as the
-// workspace mount, and BEFORE SetupCommonDirProtection layers the read-only overlays
-// on top. Its RCE-sink subpaths are re-covered read-only there, so mounting the
-// common dir read-write does not reopen issue #474 (objects/refs are data, not code).
+// Must run in the pre-start / workspace-mount phase, using the SAME useShift as
+// the workspace mount, and BEFORE SetupCommonDirProtection layers the read-only
+// overlays on top. Its RCE-sink subpaths and the admin dirs of the other
+// linked worktrees are re-covered read-only there, so mounting the common dir
+// read-write does not reopen issue #474 (objects/refs are data, not code).
 func MountGitWorktreeDirs(mgr container.ContainerDevices, layout *GitWorktreeLayout, useShift bool) error {
 	if err := mgr.MountDisk("git-worktree-common", layout.CommonDir, layout.CommonDir, useShift, false); err != nil {
 		return fmt.Errorf("mount git common dir %q: %w", layout.CommonDir, err)
@@ -238,37 +241,144 @@ func MountGitWorktreeDirs(mgr container.ContainerDevices, layout *GitWorktreeLay
 type commonDirSink struct {
 	rel   string
 	isDir bool
+	// mustExist marks a sink that must never be synthesized: a sibling admin
+	// dir that vanished after the scan is skipped, not recreated on the host.
+	mustExist bool
+}
+
+// adminCheckoutDir returns the checkout dir of a linked-worktree admin dir,
+// read the way git reads the back pointer: the gitdir file names the checkout's
+// .git path, a relative path resolved against the admin dir. The result is
+// symlink-resolved as far as it exists, so a checkout that is gone still
+// compares lexically.
+func adminCheckoutDir(admin string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+	if err != nil {
+		return "", err
+	}
+	target := strings.TrimRight(string(data), " \t\r\n")
+	if target == "" {
+		return "", fmt.Errorf("empty gitdir pointer")
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(admin, target)
+	}
+	return resolveExistingPrefix(filepath.Dir(target)), nil
+}
+
+// resolveExistingPrefix symlink-resolves the longest existing prefix of dir
+// and re-appends the missing remainder, so a checkout that is gone still
+// compares lexically. It resolves with EvalSymlinks only, never os.Lstat: a
+// path read from a git pointer file must not reach a stat/open sink (gosec
+// taint). A dangling symlink component fails the resolve and stays lexical,
+// which matches git: it stats the checkout and treats a missing one as
+// prunable.
+func resolveExistingPrefix(dir string) string {
+	cur := filepath.Clean(dir)
+	var rest []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			out := resolved
+			for i := len(rest) - 1; i >= 0; i-- {
+				out = filepath.Join(out, rest[i])
+			}
+			return out
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(dir)
+		}
+		rest = append(rest, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// writableAdminDir reports whether writable_paths names the admin dir at rel
+// or anything below it. Entries are common-dir-relative, as the sinks are.
+func writableAdminDir(rel string, sec *config.SecurityConfig) bool {
+	target := filepath.ToSlash(rel)
+	for _, w := range sec.WritablePaths {
+		w = filepath.ToSlash(w)
+		if w == target || strings.HasPrefix(w, target+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// perFileProtectedAdminDir reports whether the linked-worktree admin dir at rel
+// (relative to the common dir) keeps the per-file protection instead of a
+// whole-directory read-only mount: it is the workspace's own admin dir, its
+// checkout resolves at or below the workspace (so the container holds it), or
+// writable_paths names the dir or anything below it — a whole-dir mount would
+// silently undo an existing opt-out. A dir whose checkout cannot be resolved
+// is not writable: fail closed.
+func perFileProtectedAdminDir(layout *GitWorktreeLayout, workspacePath, rel string, sec *config.SecurityConfig) bool {
+	if config.SameDir(filepath.Join(layout.CommonDir, rel), layout.GitDir) {
+		return true
+	}
+	if sec != nil && writableAdminDir(rel, sec) {
+		return true
+	}
+	checkout, err := adminCheckoutDir(filepath.Join(layout.CommonDir, rel))
+	if err != nil {
+		return false
+	}
+	inside, err := pathInsideWorkspace(workspacePath, checkout)
+	return err == nil && inside
 }
 
 // commonDirSinks lists the common-dir paths SetupCommonDirProtection covers
-// read-only: hooks (unless writable), config, info/attributes, commondir,
-// each linked worktree's config.worktree and its existing commondir, and the
-// same entries of each submodule git dir (modules/** and
-// worktrees/<name>/modules/**, materialized as on the workspace side), less
+// read-only: hooks (unless writable), config, info/attributes, commondir, and
+// per linked worktree admin dir either its config.worktree and its existing
+// commondir (the workspace's own, a checkout below the workspace, or opted
+// out via writable_paths) or the whole dir when its checkout is not in the
+// container — git there sees such a worktree as prunable and a plain
+// `git worktree prune` would damage it. Plus the same entries of each
+// submodule git dir (modules/** and worktrees/<name>/modules/** of a
+// writable admin dir, materialized as on the workspace side), less
 // writable_paths.
-func commonDirSinks(commonDir string, writableHooks bool, sec *config.SecurityConfig) []commonDirSink {
+func commonDirSinks(layout *GitWorktreeLayout, workspacePath string, writableHooks bool, sec *config.SecurityConfig) []commonDirSink {
 	if sec != nil && sec.DisableProtection {
 		return nil
 	}
-	sinks := []commonDirSink{{"config", false}, {filepath.Join("info", "attributes"), false}, {"commondir", false}}
+	commonDir := layout.CommonDir
+	sinks := []commonDirSink{{"config", false, false}, {filepath.Join("info", "attributes"), false, false}, {"commondir", false, false}}
 	if !writableHooks {
-		sinks = append([]commonDirSink{{"hooks", true}}, sinks...)
+		sinks = append([]commonDirSink{{"hooks", true, false}}, sinks...)
 	}
+	var siblings []string
 	if entries, e := os.ReadDir(filepath.Join(commonDir, "worktrees")); e == nil {
+		// A symlinked worktrees dir keeps the per-file handling: a whole-dir
+		// mount would follow the link out of the common dir.
+		symlinkedRoot := false
+		if fi, e := os.Lstat(filepath.Join(commonDir, "worktrees")); e == nil {
+			symlinkedRoot = fi.Mode()&os.ModeSymlink != 0
+		}
 		for _, en := range entries {
-			if en.IsDir() {
-				sinks = append(sinks, commonDirSink{filepath.Join("worktrees", en.Name(), "config.worktree"), false})
-				// A placeholder would point the worktree at its own admin dir.
-				if rel := filepath.Join("worktrees", en.Name(), "commondir"); isRegularFile(filepath.Join(commonDir, rel)) {
-					sinks = append(sinks, commonDirSink{rel, false})
-				}
+			if !en.IsDir() {
+				continue
+			}
+			rel := filepath.Join("worktrees", en.Name())
+			if !symlinkedRoot && !perFileProtectedAdminDir(layout, workspacePath, rel, sec) {
+				sinks = append(sinks, commonDirSink{rel, true, true})
+				siblings = append(siblings, rel)
+				continue
+			}
+			sinks = append(sinks, commonDirSink{filepath.Join(rel, "config.worktree"), false, false})
+			// A placeholder would point the worktree at its own admin dir.
+			if cr := filepath.Join(rel, "commondir"); isRegularFile(filepath.Join(commonDir, cr)) {
+				sinks = append(sinks, commonDirSink{cr, false, false})
 			}
 		}
 	}
 	dirs := realDirs{}
 	walkModuleGitDirs(commonDir, ".", func(gitDir string) {
+		if underAny(gitDir, siblings) {
+			return // already covered by the sibling's read-only dir mount
+		}
 		addGitDirEntries(commonDir, gitDir, writableHooks, dirs, func(rel string, isDir bool) {
-			sinks = append(sinks, commonDirSink{rel, isDir})
+			sinks = append(sinks, commonDirSink{rel, isDir, false})
 		})
 	})
 	var out []commonDirSink
@@ -281,9 +391,9 @@ func commonDirSinks(commonDir string, writableHooks bool, sec *config.SecurityCo
 }
 
 // commonDirProtectedPaths is commonDirSinks' paths (relative to commonDir).
-func commonDirProtectedPaths(commonDir string, writableHooks bool, sec *config.SecurityConfig) []string {
+func commonDirProtectedPaths(layout *GitWorktreeLayout, workspacePath string, writableHooks bool, sec *config.SecurityConfig) []string {
 	var out []string
-	for _, s := range commonDirSinks(commonDir, writableHooks, sec) {
+	for _, s := range commonDirSinks(layout, workspacePath, writableHooks, sec) {
 		out = append(out, s.rel)
 	}
 	return out
@@ -303,17 +413,20 @@ func commonDirProtectedPaths(commonDir string, writableHooks bool, sec *config.S
 // absent (createProtectedFilePlaceholder: empty, or commonDirPlaceholder for
 // commondir; like the workspace's ensureProtectedExists). The placeholder is
 // created as the host user (correct ownership, readable/deletable) before the
-// read-only mount blocks writes. config.worktree is covered for EVERY worktree
-// admin dir, since the host may have extensions.worktreeConfig=true and the
-// dir is read-write. The sinks and their parent pins are mounted in one batch,
-// as their number grows with the worktrees.
+// read-only mount blocks writes. A linked worktree admin dir is covered per
+// file (config.worktree and commondir) when it is the workspace's own, its
+// checkout resolves below the workspace, or writable_paths opts it in; every
+// other one is mounted read-only as a whole dir, because its checkout is not
+// in the container and git would prune it (HEAD, index, gitdir and logs must
+// stay unwritable there). The sinks and their parent pins are mounted in one
+// batch, as their number grows with the worktrees.
 //
 // writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns
 // the list of protected relative paths (for logging) and a
 // *ProtectWarningsError naming the refused sinks and other warnings, or an
 // error wrapping ErrProtectFailed when a sink could not be mounted: the
 // caller must abort the session start.
-func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, useShift, writableHooks bool, sec *config.SecurityConfig) ([]string, error) {
+func SetupCommonDirProtection(mgr container.ContainerDevices, layout *GitWorktreeLayout, workspacePath string, useShift, writableHooks bool, sec *config.SecurityConfig) ([]string, error) {
 	if sec != nil && sec.DisableProtection {
 		return nil, nil
 	}
@@ -321,8 +434,8 @@ func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, 
 	var protected []string
 	var refused []ProtectRefusal
 	var mounts []container.DiskMount
-	for _, s := range commonDirSinks(commonDir, writableHooks, sec) {
-		d, err := prepareCommonDirSink(commonDir, s, useShift)
+	for _, s := range commonDirSinks(layout, workspacePath, writableHooks, sec) {
+		d, err := prepareCommonDirSink(layout.CommonDir, s, useShift)
 		if err != nil {
 			refused = append(refused, ProtectRefusal{Path: s.rel, Reason: err.Error()})
 			continue
@@ -330,7 +443,7 @@ func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, 
 		mounts = append(mounts, d)
 		protected = append(protected, s.rel)
 	}
-	pinWarnings, err := mountNestedAndPins(mgr, mounts, parentPinMounts(commonDir, commonDir, protected, nil, useShift))
+	pinWarnings, err := mountNestedAndPins(mgr, mounts, parentPinMounts(layout.CommonDir, layout.CommonDir, protected, nil, useShift))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProtectFailed, err)
 	}
@@ -345,8 +458,9 @@ func SetupCommonDirProtection(mgr container.ContainerDevices, commonDir string, 
 // it is first synthesized as a host-user-owned placeholder (empty, or
 // commonDirPlaceholder for commondir; symlink-safe, via the same primitives
 // the workspace path uses) so the read-write common-dir mount cannot be used
-// to create it. A symlinked or wrong-type sink is refused rather than
-// mounted.
+// to create it; a mustExist sink (a sibling admin dir that vanished after the
+// scan) is refused instead of recreated. A symlinked or wrong-type sink is
+// refused rather than mounted.
 func prepareCommonDirSink(commonDir string, s commonDirSink, useShift bool) (container.DiskMount, error) {
 	var none container.DiskMount
 	path := filepath.Join(commonDir, s.rel)
@@ -360,6 +474,9 @@ func prepareCommonDirSink(commonDir string, s commonDirSink, useShift bool) (con
 			return none, fmt.Errorf("%s exists but is not the expected type", s.rel)
 		}
 	case os.IsNotExist(err):
+		if s.mustExist {
+			return none, fmt.Errorf("%s is gone; refusing to mount", s.rel)
+		}
 		if s.isDir {
 			if e := safeMkdirAll(commonDir, path, s.rel); e != nil {
 				return none, e

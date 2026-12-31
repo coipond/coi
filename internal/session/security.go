@@ -294,7 +294,7 @@ func applySessionSecurity(mgr container.ContainerManager, opts SetupOptions, con
 	var cErr error
 	if worktreeLayout != nil {
 		commonDir = worktreeLayout.CommonDir
-		cProtected, cErr = SetupCommonDirProtection(mgr, commonDir, useShift, worktreeWritableHooks, opts.Security.Config)
+		cProtected, cErr = SetupCommonDirProtection(mgr, worktreeLayout, opts.WorkspacePath, useShift, worktreeWritableHooks, opts.Security.Config)
 		if errors.Is(cErr, ErrProtectFailed) {
 			return effectivePaths, false, cErr
 		}
@@ -1007,19 +1007,24 @@ func materializeNestedGitEntry(workspacePath, rel string, isDir bool, dirs realD
 // of a git dir that names another dir: the root .git and the git dirs below it
 // (effective, relative to workspacePath, as SetupSecurityMounts returns it),
 // and the common dir of a worktree checkout and its submodule git dirs
-// (commonProtected, as SetupCommonDirProtection returns it). git writes a
-// commondir only in a linked worktree's admin dir, and coi keeps an existing
-// file as it is.
+// (commonProtected, as SetupCommonDirProtection returns it; a submodule git
+// dir inside a read-only sibling admin dir is checked too, covered there by
+// the dir mount). git writes a commondir only in a linked worktree's admin
+// dir, and coi keeps an existing file as it is.
 func UnexpectedCommonDirs(workspacePath string, effective []string, scan NestedGitScan, commonDir string, commonProtected []string) []string {
 	out := foreignCommonDirs(workspacePath, "", ".git", effective, func() []string {
 		return scan.resultFor(workspacePath).gitDirs
 	})
 	if commonDir != "" {
-		out = append(out, foreignCommonDirs(commonDir, commonDir, ".", commonProtected, func() []string {
-			var gitDirs []string
-			walkModuleGitDirs(commonDir, ".", func(d string) { gitDirs = append(gitDirs, d) })
-			return gitDirs
-		})...)
+		var gitDirs []string
+		walkModuleGitDirs(commonDir, ".", func(d string) { gitDirs = append(gitDirs, d) })
+		protected := commonProtected
+		for _, d := range gitDirs {
+			if underAny(d, commonProtected) {
+				protected = append(protected, filepath.Join(d, "commondir"))
+			}
+		}
+		out = append(out, foreignCommonDirs(commonDir, commonDir, ".", protected, func() []string { return gitDirs })...)
 	}
 	return out
 }
