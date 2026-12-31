@@ -208,7 +208,7 @@ func (c *ClaudeTool) BuildCommand(sessionID string, resume bool, resumeSessionID
 const uuidPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
 
 // claudeTranscriptFile matches a Claude conversation file name (<uuid>.jsonl)
-// and captures the UUID. The ID goes unquoted into the launch command, so only
+// and captures the UUID. The ID is passed to the launch command as-is, so only
 // a full-name match is accepted: a file the agent left under any other name
 // (`;`, `$(`, quotes, spaces, a leading `-`, a trailing newline) is ignored.
 var claudeTranscriptFile = regexp.MustCompile(`^(` + uuidPattern + `)\.jsonl$`)

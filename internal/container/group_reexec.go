@@ -169,8 +169,8 @@ func MaybeReexecUnderIncusGroup() {
 	}
 
 	// The environment must reach the re-exec'd coi without values on the sudo
-	// argv: sudo stays alive for the whole session and any local user can read
-	// its command line. sudo's env_reset would otherwise strip HTTPS_PROXY,
+	// argv: sudo stays alive for the whole session and its command line is
+	// world-readable. sudo's env_reset would otherwise strip HTTPS_PROXY,
 	// COI_* config vars, the user's PATH, etc. — silently changing
 	// build/config behavior. Re-running as the SAME user is not a privilege
 	// escalation, so forwarding the full environment is safe here.
