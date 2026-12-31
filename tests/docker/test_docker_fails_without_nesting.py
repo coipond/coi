@@ -12,6 +12,9 @@ This is a regression test proving our automatic Docker support fix works.
 
 import subprocess
 import time
+from pathlib import Path
+
+import pytest
 
 from support.helpers import calculate_container_name
 
@@ -29,6 +32,11 @@ def test_docker_fails_without_nesting(coi_binary, cleanup_containers, workspace_
     6. Verify it FAILS with network namespace error
     7. Cleanup
     """
+    # The profile Incus applies without security.nesting is what stops Docker here.
+    apparmor = Path("/sys/module/apparmor/parameters/enabled")
+    if not apparmor.exists() or apparmor.read_text().strip() != "Y":
+        pytest.skip("the host has no AppArmor (Fedora), so Docker runs without the flags")
+
     container_name = calculate_container_name(workspace_dir, 1)
 
     # === Phase 1: Launch container ===

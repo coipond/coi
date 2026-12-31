@@ -2,9 +2,9 @@
 Test for power management commands without sudo.
 
 Tests that:
-1. shutdown, poweroff, and reboot commands work without sudo prefix
-2. Commands don't fail with "Access denied" errors
-3. Wrapper scripts are properly configured in /usr/local/bin
+1. shutdown, poweroff, and reboot resolve to the /usr/local/bin wrappers
+2. poweroff works without a sudo prefix: no "Access denied" error and the
+   container is stopped and removed
 """
 
 import subprocess
@@ -18,6 +18,7 @@ from support.helpers import (
     spawn_coi,
     wait_for_container_ready,
     wait_for_prompt,
+    wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
     with_live_screen,
     write_workspace_container_config,
@@ -26,17 +27,19 @@ from support.helpers import (
 
 def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir, dummy_image):
     """
-    Test that shutdown/poweroff/reboot work without sudo via wrapper scripts.
+    Test that shutdown/poweroff/reboot resolve to the wrapper scripts and that
+    poweroff works without sudo.
 
     Flow:
     1. Start ephemeral session with dummy CLI
     2. Exit CLI to bash
-    3. Verify wrapper scripts exist in /usr/local/bin
-    4. Test shutdown --help without sudo
-    5. Test poweroff --help without sudo
-    6. Test reboot --help without sudo
-    7. Verify no "Access denied" or "Permission denied" errors
-    8. Cleanup with poweroff (tests wrapper works for actual poweroff)
+    3. Verify the wrapper scripts exist in /usr/local/bin
+    4. Verify each command resolves to its wrapper; the wrappers ignore their
+       arguments, so running one with --help would really power the container
+       off - the commands are checked, not run
+    5. Power off without sudo and verify the container is removed - every
+       wrapper runs `sudo /usr/local/libexec/coi-power`, so this proves the
+       sudo path for all three commands
     """
     env = {"COI_USE_DUMMY": "1"}
     container_name = calculate_container_name(workspace_dir, 1)
@@ -64,60 +67,33 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
     with with_live_screen(child) as monitor:
         time.sleep(1)
         child.send(
-            "ls -la /usr/local/bin/shutdown /usr/local/bin/poweroff /usr/local/bin/reboot; echo WRAPPERS_CHECK_DONE"
+            "ls -la /usr/local/bin/shutdown /usr/local/bin/poweroff /usr/local/bin/reboot "
+            "&& echo WRAPPERS_CHECK_DONE_$((90+9))"
         )
         time.sleep(0.5)
         child.send("\x0d")
         time.sleep(2)
 
-        wrappers_exist = wait_for_text_in_monitor(monitor, "WRAPPERS_CHECK_DONE", timeout=20)
+        wrappers_exist = wait_for_text_in_monitor(monitor, "WRAPPERS_CHECK_DONE_99", timeout=20)
 
-    # === Phase 3: Test shutdown --help without sudo ===
+    # === Phase 3: Verify each command resolves to its wrapper ===
 
     with with_live_screen(child) as monitor:
         time.sleep(1)
-        child.send("shutdown --help 2>&1 | head -1; echo SHUTDOWN_TEST_DONE")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-
-        shutdown_ok = wait_for_text_in_monitor(monitor, "SHUTDOWN_TEST_DONE", timeout=20)
-        access_denied_shutdown = wait_for_text_in_monitor(monitor, "Access denied", timeout=1)
-        permission_denied_shutdown = wait_for_text_in_monitor(
-            monitor, "Permission denied", timeout=1
+        child.send(
+            '[ "$(command -v shutdown)" = /usr/local/bin/shutdown ] '
+            '&& [ "$(command -v poweroff)" = /usr/local/bin/poweroff ] '
+            '&& [ "$(command -v reboot)" = /usr/local/bin/reboot ] '
+            "&& echo PATHS_OK_$((90+9))"
         )
-
-    # === Phase 4: Test poweroff --help without sudo ===
-
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("poweroff --help 2>&1 | head -1; echo POWEROFF_TEST_DONE")
         time.sleep(0.5)
         child.send("\x0d")
         time.sleep(2)
 
-        poweroff_ok = wait_for_text_in_monitor(monitor, "POWEROFF_TEST_DONE", timeout=20)
-        access_denied_poweroff = wait_for_text_in_monitor(monitor, "Access denied", timeout=1)
-        permission_denied_poweroff = wait_for_text_in_monitor(
-            monitor, "Permission denied", timeout=1
-        )
+        paths_ok = wait_for_text_in_monitor(monitor, "PATHS_OK_99", timeout=20)
 
-    # === Phase 5: Test reboot --help without sudo ===
+    # === Phase 4: Test actual poweroff without sudo (cleanup) ===
 
-    with with_live_screen(child) as monitor:
-        time.sleep(1)
-        child.send("reboot --help 2>&1 | head -1; echo REBOOT_TEST_DONE")
-        time.sleep(0.5)
-        child.send("\x0d")
-        time.sleep(2)
-
-        reboot_ok = wait_for_text_in_monitor(monitor, "REBOOT_TEST_DONE", timeout=20)
-        access_denied_reboot = wait_for_text_in_monitor(monitor, "Access denied", timeout=1)
-        permission_denied_reboot = wait_for_text_in_monitor(monitor, "Permission denied", timeout=1)
-
-    # === Phase 6: Test actual poweroff without sudo (cleanup) ===
-
-    # This also tests that poweroff works without sudo for real cleanup
     with with_live_screen(child) as monitor:
         time.sleep(1)
         child.send("poweroff")
@@ -140,7 +116,7 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
     except Exception:
         child.close(force=True)
 
-    time.sleep(5)
+    deleted = wait_for_specific_container_deletion(container_name, timeout=60)
 
     subprocess.run(
         [coi_binary, "container", "delete", container_name, "--force"],
@@ -148,26 +124,13 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
         timeout=30,
     )
 
-    # Assert wrapper scripts exist
     assert wrappers_exist, "Wrapper scripts should exist in /usr/local/bin"
-
-    # Assert all commands worked without permission errors
-    assert shutdown_ok, "shutdown --help should complete successfully"
-    assert not access_denied_shutdown, "shutdown --help should not show 'Access denied' error"
-    assert not permission_denied_shutdown, (
-        "shutdown --help should not show 'Permission denied' error"
-    )
-
-    assert poweroff_ok, "poweroff --help should complete successfully"
-    assert not access_denied_poweroff, "poweroff --help should not show 'Access denied' error"
-    assert not permission_denied_poweroff, (
-        "poweroff --help should not show 'Permission denied' error"
-    )
-
-    assert reboot_ok, "reboot --help should complete successfully"
-    assert not access_denied_reboot, "reboot --help should not show 'Access denied' error"
-    assert not permission_denied_reboot, "reboot --help should not show 'Permission denied' error"
+    assert paths_ok, "shutdown/poweroff/reboot should resolve to the /usr/local/bin wrappers"
 
     assert not access_denied_actual_poweroff, (
         "poweroff should work without sudo (no permission errors)"
+    )
+    assert deleted, (
+        "poweroff without sudo should stop the container and ephemeral cleanup "
+        "should remove it (waited 60s)"
     )

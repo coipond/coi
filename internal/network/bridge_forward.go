@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // bridgeForwardState is what the host's FORWARD chain does with traffic
@@ -100,10 +102,11 @@ func inspectForwardThroughNft(bridge string) bridgeForwardState {
 // forwardChainInNft reports whether nft sees the iptables FORWARD chain:
 // iptables is not installed or is the nf_tables variant (not legacy).
 func forwardChainInNft() bool {
-	if !IptablesAvailable() {
+	iptables, err := sysbin.LookPath("iptables")
+	if err != nil {
 		return true
 	}
-	out, err := exec.Command("iptables", "-V").Output()
+	out, err := exec.Command(iptables, "-V").Output()
 	return err == nil && strings.Contains(string(out), "nf_tables")
 }
 
