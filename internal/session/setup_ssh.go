@@ -345,7 +345,7 @@ func hostSocketSkipReason(hostSocket string) string {
 	if hostSocket == "." || hostSocket == "" {
 		return "empty host socket path"
 	}
-	fi, err := os.Stat(hostSocket)
+	fi, err := os.Stat(hostSocket) //nolint:gosec // G703: the host user's own agent or configured socket, only stat'ed
 	if err != nil {
 		return fmt.Sprintf("%s not accessible: %v", hostSocket, err)
 	}

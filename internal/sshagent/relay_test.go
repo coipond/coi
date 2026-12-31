@@ -191,7 +191,6 @@ func TestServe_RefusesEveryOtherRequest(t *testing.T) {
 	// 1,3,7,8,9 are the v1 add/remove/lock requests; 17-27 the v2 add, remove,
 	// smartcard, lock/unlock, constrained and extension requests; 200 unknown.
 	for _, typ := range []byte{1, 3, 7, 8, 9, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 200} {
-		typ := typ
 		t.Run(strconv.Itoa(int(typ)), func(t *testing.T) {
 			agent := newFakeAgent(t, replyWith([]byte{6}))
 			r := startRelay(t, agent.path, nil)

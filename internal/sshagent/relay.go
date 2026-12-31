@@ -272,7 +272,7 @@ func readFrameWithHeader(r io.Reader) ([]byte, error) {
 // writeFrame writes one agent packet: a big-endian length then body.
 func writeFrame(w io.Writer, body []byte) error {
 	frame := make([]byte, 4+len(body))
-	binary.BigEndian.PutUint32(frame, uint32(len(body)))
+	binary.BigEndian.PutUint32(frame, uint32(len(body))) //nolint:gosec // G115: readFrame caps a body at maxFrame
 	copy(frame[4:], body)
 	_, err := w.Write(frame)
 	return err
