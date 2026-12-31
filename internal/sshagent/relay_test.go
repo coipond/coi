@@ -426,9 +426,9 @@ func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 	// Wait until every request sits on the agent before the clients leave:
 	// leaving earlier would free the slot even if the reader never closed
 	// the agent connection.
-	deadline := time.Now().Add(2 * time.Second)
+	pendingDeadline := time.Now().Add(2 * time.Second)
 	for atomic.LoadInt32(&pending) < int32(maxConns) {
-		if time.Now().After(deadline) {
+		if time.Now().After(pendingDeadline) {
 			t.Fatalf("only %d of %d requests reached the agent", atomic.LoadInt32(&pending), maxConns)
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -438,7 +438,7 @@ func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 	}
 	conns = nil
 	// Give the relay a moment to notice each departure.
-	sdeadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		c, err := net.Dial("unix", r.path)
 		if err != nil {
@@ -453,11 +453,30 @@ func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 		if err == nil && len(reply) > 0 && reply[0] != agentFailure {
 			return // served: slots were freed
 		}
-		if time.Now().After(sdeadline) {
+		if time.Now().After(deadline) {
 			t.Fatalf("new client refused after %d departed clients (reply=%v)", maxConns, reply)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// settledGoroutines returns the goroutine count once it has held still for
+// 200 ms: goroutines of earlier tests may still be ending, and a baseline that
+// includes them would hide a leak of the same size.
+func settledGoroutines(t *testing.T) int {
+	t.Helper()
+	n, since := runtime.NumGoroutine(), time.Now()
+	deadline := since.Add(5 * time.Second)
+	for time.Since(since) < 200*time.Millisecond {
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine count never settled (at %d)", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+		if now := runtime.NumGoroutine(); now != n {
+			n, since = now, time.Now()
+		}
+	}
+	return n
 }
 
 // A client that queues a second request and then leaves must not strand the
@@ -466,7 +485,7 @@ func TestServe_ClientLeavesFreesSlot(t *testing.T) {
 func TestServe_ReaderExitsWhenLoopReturns(t *testing.T) {
 	agent := newFakeAgent(t, replyWith([]byte{12, 1}))
 	r := startRelay(t, agent.path, nil)
-	before := runtime.NumGoroutine()
+	before := settledGoroutines(t)
 	big := make([]byte, 200*1024)
 	big[0] = requestIdentities
 	for i := 0; i < 100; i++ {
