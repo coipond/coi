@@ -41,7 +41,7 @@ func WorkspaceUnderSystemDir(absWorkspace string) bool {
 //     (hooks/config/info-attributes) are re-covered read-only by
 //     SetupCommonDirProtection so this does not reopen issue #474. The admin
 //     dirs of the other linked worktrees are mounted read-only there too, so
-//     the container cannot damage them.
+//     `git worktree prune` in the container cannot delete them.
 //
 // Both are absolute, symlink-resolved host paths that live OUTSIDE the workspace.
 type GitWorktreeLayout struct {
@@ -242,7 +242,8 @@ type commonDirSink struct {
 	rel   string
 	isDir bool
 	// mustExist marks a sink that must never be synthesized: a sibling admin
-	// dir that vanished after the scan is skipped, not recreated on the host.
+	// dir that vanished after the scan is refused with a warning, not
+	// recreated on the host.
 	mustExist bool
 }
 
@@ -334,7 +335,7 @@ func perFileProtectedAdminDir(layout *GitWorktreeLayout, workspacePath, rel stri
 // commondir (the workspace's own, a checkout below the workspace, or opted
 // out via writable_paths) or the whole dir when its checkout is not in the
 // container — git there sees such a worktree as prunable and a plain
-// `git worktree prune` would damage it. Plus the same entries of each
+// `git worktree prune` would delete it. Plus the same entries of each
 // submodule git dir (modules/** and worktrees/<name>/modules/** of a
 // writable admin dir, materialized as on the workspace side), less
 // writable_paths.
@@ -415,7 +416,7 @@ func commonDirProtectedPaths(layout *GitWorktreeLayout, workspacePath string, wr
 // created as the host user (correct ownership, readable/deletable) before the
 // read-only mount blocks writes. A linked worktree admin dir is covered per
 // file (config.worktree and commondir) when it is the workspace's own, its
-// checkout resolves below the workspace, or writable_paths opts it in; every
+// checkout resolves below the workspace, or writable_paths opts it out; every
 // other one is mounted read-only as a whole dir, because its checkout is not
 // in the container and git would prune it (HEAD, index, gitdir and logs must
 // stay unwritable there). The sinks and their parent pins are mounted in one

@@ -244,19 +244,19 @@ def test_sibling_worktree_admin_dir_readonly(coi_binary, cleanup_containers, wt_
     assert read.returncode == 0, (
         f"sibling admin dir must be mounted+readable:\n{read.stdout}{read.stderr}"
     )
-    _assert_write_blocked(_coi_run(coi_binary, wt, f"echo EVIL >> {sib_admin}/HEAD"))
+    _assert_write_blocked(_coi_run(coi_binary, wt, f"echo x >> {sib_admin}/HEAD"))
     assert (sib_admin / "HEAD").read_text() == head_before
 
-    # git must actually consider the sibling prunable (its checkout is not in the
-    # container) — the precondition that made the old per-file coverage dangerous.
+    # git must actually consider the sibling prunable (its checkout is not in
+    # the container); without this the prune check proves nothing.
     # Do not assert the exit code: git prints its own delete error and may exit 0.
     prune = _coi_run(coi_binary, wt, f"git -C {wt} worktree prune -v")
     assert "Removing worktrees/" in prune.stdout + prune.stderr, (
         f"precondition: git must have tried to prune the sibling:\n{prune.stdout}{prune.stderr}"
     )
-    assert (sib_admin / "HEAD").read_text() == head_before, "sibling HEAD damaged by prune"
-    assert (sib_admin / "index").exists(), "sibling index damaged by prune"
-    assert (sib_admin / "gitdir").exists(), "sibling gitdir pointer damaged by prune"
+    assert (sib_admin / "HEAD").read_text() == head_before, "sibling HEAD changed by prune"
+    assert (sib_admin / "index").exists(), "sibling index removed by prune"
+    assert (sib_admin / "gitdir").exists(), "sibling gitdir pointer removed by prune"
 
     result = _coi_run(
         coi_binary,
@@ -270,8 +270,7 @@ def test_sibling_worktree_admin_dir_readonly(coi_binary, cleanup_containers, wt_
 
 
 def test_worktree_add_below_workspace(coi_binary, cleanup_containers, wt_cleanup, tmp_path):
-    """`git worktree add` below the workspace keeps working: the new worktree's
-    admin dir is writable (its checkout is in the container) and a commit in the
+    """`git worktree add` below the workspace keeps working and a commit in the
     new worktree succeeds."""
     wt, _ = _setup_worktree(tmp_path, wt_cleanup)
     sub = wt / "sub"

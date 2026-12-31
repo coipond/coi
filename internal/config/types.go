@@ -486,9 +486,10 @@ type SecurityConfig struct {
 	// re-allowing the container to write them (e.g. [".claude/settings.json"] to
 	// let the agent manage its own project settings). It is the generic opt-out
 	// for any protected path. For a linked-worktree checkout it also applies to
-	// the external git common dir, whose entries are named relative to that dir
-	// (e.g. ["worktrees/sib"] keeps another worktree's admin dir writable,
-	// per-file sinks and all). Only honored from trusted-scope config
+	// the external git common dir, whose entries are named relative to that dir:
+	// "worktrees/<name>", or any path below it, keeps that admin dir writable
+	// except its config.worktree and commondir, which need entries of their own.
+	// Only honored from trusted-scope config
 	// (~/.coi/config.toml or $COI_CONFIG) — an untrusted project config cannot
 	// remove protections (see sanitizeUntrustedSecurity), so a cloned repo cannot
 	// turn off read-only protection of host-auto-executing files.
