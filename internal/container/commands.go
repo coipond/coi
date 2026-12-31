@@ -729,7 +729,7 @@ func fallbackShiftToRawIdmap(containerName string) bool {
 func withDisableShiftHint(err error) error {
 	return fmt.Errorf("%w -- this host's kernel can't set up idmapped (\"shift\") mounts and coi's "+
 		"automatic raw.idmap fallback did not recover; set `[incus] disable_shift = true` in "+
-		"~/.coi/config.toml (or your active profile) to use raw.idmap for the workspace mount instead", err)
+		"~/.coi/config.toml (or a profile under ~/.coi/profiles) to use raw.idmap for the workspace mount instead", err)
 }
 
 // startRetryError decides what error a start-retry branch returns. A successful

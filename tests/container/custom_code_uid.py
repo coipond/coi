@@ -11,33 +11,27 @@ Without the fix, the container has:
 - "cannot find name for group ID 1001"
 
 Tests use `coi run` (full session setup → exec → cleanup) to exercise the
-remap logic in internal/session/setup.go.
+remap logic in internal/session/setup.go. code_uid comes from trusted config
+($COI_CONFIG): [incus] is honored from trusted scope only.
 """
 
-import os
 import subprocess
+
+from support.helpers import write_trusted_coi_config
 
 
 def test_custom_code_uid_user_remapped(coi_binary, cleanup_containers, workspace_dir):
     """
     With code_uid = 1001, verify `id code` shows uid=1001(code) gid=1001(code).
     """
-    config_dir = os.path.join(workspace_dir, ".coi")
-    os.makedirs(config_dir, exist_ok=True)
-    config_path = os.path.join(config_dir, "config.toml")
-    with open(config_path, "w") as f:
-        f.write(
-            """
-[incus]
-code_uid = 1001
-"""
-        )
+    env = write_trusted_coi_config("[incus]\ncode_uid = 1001\n")
 
     result = subprocess.run(
         [coi_binary, "run", "--workspace", workspace_dir, "--", "id", "code"],
         capture_output=True,
         text=True,
         timeout=180,
+        env=env,
         cwd=workspace_dir,
     )
 
@@ -56,22 +50,14 @@ def test_custom_code_uid_whoami(coi_binary, cleanup_containers, workspace_dir):
     """
     With code_uid = 1001, verify `whoami` returns 'code' (not 'I have no name!').
     """
-    config_dir = os.path.join(workspace_dir, ".coi")
-    os.makedirs(config_dir, exist_ok=True)
-    config_path = os.path.join(config_dir, "config.toml")
-    with open(config_path, "w") as f:
-        f.write(
-            """
-[incus]
-code_uid = 1001
-"""
-        )
+    env = write_trusted_coi_config("[incus]\ncode_uid = 1001\n")
 
     result = subprocess.run(
         [coi_binary, "run", "--workspace", workspace_dir, "--", "whoami"],
         capture_output=True,
         text=True,
         timeout=180,
+        env=env,
         cwd=workspace_dir,
     )
 
@@ -87,22 +73,14 @@ def test_custom_code_uid_home_ownership(coi_binary, cleanup_containers, workspac
     """
     With code_uid = 1001, verify /home/code is owned by UID 1001.
     """
-    config_dir = os.path.join(workspace_dir, ".coi")
-    os.makedirs(config_dir, exist_ok=True)
-    config_path = os.path.join(config_dir, "config.toml")
-    with open(config_path, "w") as f:
-        f.write(
-            """
-[incus]
-code_uid = 1001
-"""
-        )
+    env = write_trusted_coi_config("[incus]\ncode_uid = 1001\n")
 
     result = subprocess.run(
         [coi_binary, "run", "--workspace", workspace_dir, "--", "stat", "-c", "%u", "/home/code"],
         capture_output=True,
         text=True,
         timeout=180,
+        env=env,
         cwd=workspace_dir,
     )
 
@@ -118,22 +96,14 @@ def test_custom_code_uid_bashrc_readable(coi_binary, cleanup_containers, workspa
     """
     With code_uid = 1001, verify .bashrc is readable (not 'Permission denied').
     """
-    config_dir = os.path.join(workspace_dir, ".coi")
-    os.makedirs(config_dir, exist_ok=True)
-    config_path = os.path.join(config_dir, "config.toml")
-    with open(config_path, "w") as f:
-        f.write(
-            """
-[incus]
-code_uid = 1001
-"""
-        )
+    env = write_trusted_coi_config("[incus]\ncode_uid = 1001\n")
 
     result = subprocess.run(
         [coi_binary, "run", "--workspace", workspace_dir, "--", "cat", "/home/code/.bashrc"],
         capture_output=True,
         text=True,
         timeout=180,
+        env=env,
         cwd=workspace_dir,
     )
 

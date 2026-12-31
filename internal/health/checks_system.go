@@ -73,6 +73,12 @@ func CheckOS() HealthCheck {
 	}
 }
 
+// The WARNING for a user in the group file whose session predates the
+// membership. It names newgrp first: it also works in a hand-made Lima or
+// Colima VM, where a new login session does not activate the group (the SSH
+// connection is reused).
+const permissionsGroupNotReloadedMsgFmt = "User '%s' is in incus-admin group but session not reloaded — run newgrp incus-admin, or log out and back in"
+
 // CheckPermissions verifies user has correct group membership
 func CheckPermissions() HealthCheck {
 	// On macOS, no group check needed
@@ -137,7 +143,7 @@ func CheckPermissions() HealthCheck {
 		return HealthCheck{
 			Name:    "permissions",
 			Status:  StatusWarning,
-			Message: fmt.Sprintf("User '%s' is in incus-admin group but session not reloaded — log out and back in, or run: newgrp incus-admin", currentUser.Username),
+			Message: fmt.Sprintf(permissionsGroupNotReloadedMsgFmt, currentUser.Username),
 		}
 	}
 

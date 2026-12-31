@@ -60,18 +60,8 @@ var policyIntact = network.PolicyIntact
 // var so tests can pin the answer.
 var nftUsable = network.NftUsable
 
-// unfreezeContainer resumes one frozen container. A frozen coi container may
-// hold no nft policy (the kept-after-failed-save cleanup tears it down while
-// the container stays frozen), so the resume is gated on the policy the
-// container's session saved: an intact one is left exactly as it is (it is
-// keyed by the veth and the IP, both kept across a freeze, so it filters
-// from the first packet of the resume), a torn-down one is rebuilt around
-// the resume — block egress while frozen, start, apply the saved policy.
-// With no saved policy at all (an older coi or a non-session container) the
-// resume proceeds only on a verifiably complete policy; with a policy nft
-// cannot enforce the container would run unfiltered: either way the
-// container stays frozen and the error names the cause and the way out.
-// Containers outside coi's naming scheme are resumed as they are.
+// unfreezeContainer resumes one frozen container under its network policy
+// (see resumeFrozenContainer).
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	// Check if container exists and is frozen
 	status, err := getContainerStatus(name)
@@ -83,6 +73,32 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
 
+	if err := a.resumeFrozenContainer(cmd, name); err != nil {
+		return fmt.Errorf("failed to unfreeze container: %w", err)
+	}
+
+	if err := container.ClearStateReason(context.Background(), name); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
+	}
+
+	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
+	return nil
+}
+
+// resumeFrozenContainer resumes one frozen container under its network
+// policy. A frozen coi container may hold no nft policy (the
+// kept-after-failed-save cleanup tears it down while the container stays
+// frozen), so the resume is gated on the policy the container's session
+// saved: an intact one is left exactly as it is (it is keyed by the veth and
+// the IP, both kept across a freeze, so it filters from the first packet of
+// the resume), a torn-down one is rebuilt around the resume — block egress
+// while frozen, start, apply the saved policy. With no saved policy at all
+// (an older coi or a non-session container) the resume proceeds only on a
+// verifiably complete policy; with a policy nft cannot enforce the container
+// would run unfiltered: either way the container stays frozen and the error
+// names the cause and the way out. Containers outside coi's naming scheme
+// are resumed as they are. The caller names the command in the error.
+func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string) error {
 	// The veth exists while the container is frozen, so a missing policy can
 	// start being rebuilt before the resume: the container never runs
 	// unfiltered. An intact policy is not touched — re-applying anything
@@ -98,7 +114,7 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			// policy is verifiably in place — coi cannot rebuild what it does
 			// not know, and must not resume on a half policy.
 			if intact, known := policyIntact(name, config.NetworkModeRestricted); !known || !intact {
-				return fmt.Errorf("failed to unfreeze container: no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: %s", name, unfreezeNoPolicyRemedy(name))
+				return fmt.Errorf("no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: %s", name, noSavedPolicyRemedy(name))
 			}
 		} else {
 			policyCfg = cfg
@@ -109,20 +125,19 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			case nftUsable(&cfg.Network):
 				rebuildPolicy = true
 				if err := preStartIsolation(a, cmd, name, cfg, true); err != nil {
-					return fmt.Errorf("failed to unfreeze container: %w", err)
+					return err
 				}
 			case networkPolicyNeeded(&cfg.Network):
-				return fmt.Errorf("failed to unfreeze container: %w", network.PolicyEnforceError(&cfg.Network))
+				return network.PolicyEnforceError(&cfg.Network)
 				// else: open or learn without the metadata block and no usable
 				// nft — nothing to enforce, resume as before.
 			}
 		}
 	}
 
-	// Unfreeze the container
-	_, err = container.IncusOutput("start", name)
+	_, err := container.IncusOutput("start", name)
 	if err != nil {
-		return fmt.Errorf("failed to unfreeze container: %w", err)
+		return err
 	}
 
 	if rebuildPolicy {
@@ -133,19 +148,15 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			return fmt.Errorf("failed to apply network isolation, container left frozen: %v", err)
 		}
 	}
-
-	if err := container.ClearStateReason(context.Background(), name); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to clear the freeze reason of %s: %v\n", name, err)
-	}
-
-	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
 	return nil
 }
 
-// unfreezeNoPolicyRemedy is the no-saved-policy remedy. The force stop comes
-// first: `coi container start` resumes a frozen container before any rule is
-// in place, so the frozen processes must be gone before it runs.
-func unfreezeNoPolicyRemedy(name string) string {
+// noSavedPolicyRemedy is the no-saved-policy remedy, shared by `coi unfreeze`
+// and `coi container start`. The force stop comes first: neither command can
+// verify a frozen container's rules against a policy that was never saved,
+// so the frozen processes must be gone before a start applies the caller's
+// configured policy.
+func noSavedPolicyRemedy(name string) string {
 	return fmt.Sprintf("run 'coi container stop --force %s' and then 'coi container start %s' to start it with your configured policy (Incus deletes an ephemeral container when it stops: run 'coi persist %s' before the stop to keep it), or 'coi kill %s' to remove it", name, name, name, name)
 }
 

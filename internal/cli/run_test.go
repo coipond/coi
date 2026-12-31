@@ -911,3 +911,22 @@ func TestOverlayWorkspaceConfig_DeletedCwdAppliesProjectConfig(t *testing.T) {
 		t.Errorf("9.9.9.9:443 listed %d times, want 1 from the workspace overlay", got)
 	}
 }
+
+// The workspace overlay's [incus] is ignored: container.Configure keeps the
+// values loaded from trusted scope.
+func TestOverlayWorkspaceConfig_IncusNotOverlaid(t *testing.T) {
+	sentinelIncusGlobals(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".coi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".coi", "config.toml"),
+		[]byte("[incus]\nproject = \"ws-proj\"\ncode_user = \"ws\"\ncode_uid = 2002\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: config.GetDefaultConfig()}
+	if err := a.overlayWorkspaceConfig(dir); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertIncusConfigured(t, "default", "code", 1000)
+}
