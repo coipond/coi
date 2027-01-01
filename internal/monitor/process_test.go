@@ -370,6 +370,8 @@ func TestSocatNetAddrRe(t *testing.T) {
 		"x tcp-listen:' +4455'":       true,
 		"x tcp-listen:'+4455'":        true,
 		"x tcp-listen:\"+4455\"":      true,
+		"x tcp:10.0.0.1:'+4455'":      true,
+		"x tcp:10.0.0.1:\"+4455\"":    true,
 		`x tcp:10.0.0.1:+ 4455`:       false,
 		`x tcp:10.0.0.1:++4455`:       false,
 		"x tcp-listen:++4455":         false,

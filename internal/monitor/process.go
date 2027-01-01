@@ -395,7 +395,7 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 			if reverseShellNeedsNetwork[p.pattern] && !networkRelated {
 				continue
 			}
-			if reverseShellNeedsSocat[p.pattern] && !looksLikeSocat(cmdLower) {
+			if reverseShellNeedsSocat[p.pattern] && !looksLikeSocat(cmdLower) && !scope.renamedSocat {
 				continue
 			}
 			if refine, ok := reverseShellRefine[p.pattern]; ok && !refine(proc, cmdLower) {
@@ -494,9 +494,9 @@ var reverseShellNeedsSocat = map[string]bool{
 var socatNetAddrRe = regexp.MustCompile(
 	`(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?(?:-connect|-sendto|-datagram)?|openssl(?:-connect)?|ssl):` +
 		`(?:(?:\[[^\]]+\]|"\[[^\]]+\]"|'\[[^\]]+\]'|[^\s:,'"\[/]|"[^\s:,'"\[/]*"|'[^:,'"\[/\s]*')+):` +
-		`(?:[ \t\n\v\f\rtrvfn]*\+?[0-9]+|[ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[ \t\n\v\f\rtrvfn]*['"][ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[a-z0-9-]|"[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*"|'[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*')+` +
+		`(?:[ \t\n\v\f\rtrvfn]*\+?[0-9]+|[ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[a-z0-9-]|"[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*"|'[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*')+` +
 		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):` +
-		`(?:[ \t\n\v\f\rtrvfn]*\+?[0-9]+|[ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[ \t\n\v\f\rtrvfn]*['"][ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[a-z0-9-]|"[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*"|'[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*')+`)
+		`(?:[ \t\n\v\f\rtrvfn]*\+?[0-9]+|[ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[a-z0-9-]|"[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*"|'[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*')+`)
 
 // stripSocatEscapes removes the quoting and escape characters socat strips
 // from an address: matched "..." or '...' pairs from anywhere in the address

@@ -32,6 +32,11 @@ type commandScope struct {
 	// substitution runs, and where a redirection then leads, is not readable
 	// from the simple commands splitShellCommands returns.
 	unreadable bool
+	// renamedSocat is set when some scoped command has a socat network
+	// address and an EXEC:/SYSTEM: address as its first two non-option
+	// arguments: the scope read that itself, word by word, so the EXEC: and
+	// SYSTEM: patterns need no whole-line socat check beside it.
+	renamedSocat bool
 }
 
 // interpreterOptions describes the command-line options of an interpreter
@@ -282,6 +287,7 @@ func (s *commandScope) addCommand(cmd, name string, depth int, fromCode bool) {
 			s.bodies = append(s.bodies, strings.ToLower(cmd))
 		}
 	case isRenamedSocat(cmd, pos):
+		s.renamedSocat = true
 		s.bodies = append(s.bodies, stripSocatEscapesShell(strings.ToLower(cmd)))
 	}
 }
@@ -440,8 +446,8 @@ func isSocatNetAddr(arg string) bool {
 	// escapes of both (probed with socat 1.8.1.1): drop those bytes —
 	// stripSocatEscapes has already turned an escape into its bare letter and
 	// may leave a quote unmatched — before refusing whitespace in the address.
-	if strings.ContainsAny(stripped, " \t\n\v\f\r") &&
-		strings.ContainsAny(socatPortLeadRe.ReplaceAllString(stripped, ":$1"), " \t\n\v\f\r") {
+	if strings.ContainsAny(stripped, " \t\n") &&
+		strings.ContainsAny(socatPortLeadRe.ReplaceAllString(stripped, ":$1"), " \t\n") {
 		return false
 	}
 	loc := socatNetAddrRe.FindStringIndex(stripped)
@@ -452,7 +458,7 @@ func isSocatNetAddr(arg string) bool {
 	// rest would mean repeating socat's nesting rules, and a missed reverse
 	// shell costs more than an alert on a command socat itself would reject.
 	name, _, _ := strings.Cut(opts, "=")
-	if name, _, _ = strings.Cut(name, ","); strings.ContainsAny(name, " \t\n\v\f\r") {
+	if name, _, _ = strings.Cut(name, ","); strings.ContainsAny(name, " \t\n") {
 		return false
 	}
 	return true
@@ -462,8 +468,8 @@ func isSocatNetAddr(arg string) bool {
 // port (probed with socat 1.8.1.1): whitespace, then optionally a single '+'.
 // The letters t, r, v, f and n are what stripSocatEscapes leaves of socat's
 // `\t`-style escapes for the whitespace bytes, and a leftover quote is what
-// it leaves of a quote pair split by another pair; the whitespace check in
-// isSocatNetAddr ignores exactly these bytes.
+// it leaves of a quote pair split by another pair; isSocatNetAddr drops
+// exactly these bytes before refusing whitespace in the address.
 var socatPortLeadRe = regexp.MustCompile(`:[ \t\n\v\f\rtrvfn'"]+\+?([0-9])`)
 
 // isShellAssignment reports whether w is a NAME=value prefix of a command.
