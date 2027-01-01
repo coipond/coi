@@ -3,7 +3,8 @@ Test for coi snapshot - main snapshot command help.
 
 Tests that:
 1. Main snapshot command help
-2. Help states that host-mounted paths are not captured or rolled back
+2. Help states that the workspace and other host-mounted paths are not
+   captured or rolled back
 """
 
 import subprocess
@@ -28,6 +29,6 @@ def test_snapshot_help(coi_binary):
     assert "delete" in result.stdout
     assert "info" in result.stdout
 
-    assert "host-mounted" in result.stdout
+    assert "The workspace and other host-mounted directories" in result.stdout
     assert "does not capture" in result.stdout
     assert "does not roll them back" in result.stdout

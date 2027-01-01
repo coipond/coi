@@ -26,7 +26,7 @@ files written inside the container. The workspace and other host-mounted directo
 (extra mounts, some tools' session storage) are not part of the container's disk: a
 snapshot does not capture them and a restore does not roll them back.
 
-This enables agent workflows to experiment with different approaches and roll back
+Snapshots let agent workflows experiment with different approaches and roll back
 if needed.
 
 Examples:
