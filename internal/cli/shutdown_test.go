@@ -222,3 +222,43 @@ func TestShutdown_WaitsOutAMomentaryFreeze(t *testing.T) {
 	}
 	wantFreezeLockFree(t, name)
 }
+
+// A graceful stop that hangs until the timeout is followed by a forced one
+// only when the container still runs. The status read for that must not wait
+// for the freeze lock, which the command itself holds.
+func TestShutdown_Timeout(t *testing.T) {
+	const name = "coi-abc12345-90"
+	for status, want := range map[string]struct { // the status at the timeout
+		forced bool
+		output string
+	}{
+		"RUNNING": {true, "Timeout reached, force-killing"},
+		"STOPPED": {false, "Container stopped during timeout"},
+		"FROZEN":  {false, "Container stopped during timeout"},
+	} {
+		t.Run(status, func(t *testing.T) {
+			setupProfilesHome(t, nil, noSudoConfig+"[container]\nshutdown_timeout = 1\n")
+			stopping := filepath.Join(t.TempDir(), "stopping")
+			logPath := fakeIncusCases(t, name, "config:\n  security.protection.delete: \"true\"\ndevices: {}\n", "RUNNING", `  *" stop "*--force*) ;;
+  *" stop "*) : > `+stopping+`; exec sleep 5 ;;
+  *"list "*"--columns=ns"*) [ -f `+stopping+` ] && echo "`+name+`,`+status+`" || echo "`+name+`,RUNNING" ;;
+`)
+			start := time.Now()
+			out := captureOutput(t, &os.Stdout, func() {
+				if err := executeArgs(t, "shutdown", "--force", name); err != nil {
+					t.Error(err)
+				}
+			})
+			if took := time.Since(start); took > 30*time.Second {
+				t.Errorf("took %s: waited for its own lock", took)
+			}
+			b, _ := os.ReadFile(logPath)
+			if forced := strings.Contains(string(b), "stop "+name+" --force"); forced != want.forced {
+				t.Errorf("forced stop = %v, want %v; calls:\n%s", forced, want.forced, b)
+			}
+			if !strings.Contains(out, want.output) {
+				t.Errorf("output = %q, want %q", out, want.output)
+			}
+		})
+	}
+}

@@ -353,3 +353,31 @@ func TestCacheContainerJSON_DropsAStaleAnswer(t *testing.T) {
 		t.Errorf("cache = %v, want it empty", configCache)
 	}
 }
+
+// The locks are taken in the order of the names, whatever the order of the
+// listing: two callers would otherwise wait for each other.
+func TestSettleStatuses_LocksInNameOrder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fakeIncusScript(t, `printf 'a,RUNNING\nb,RUNNING\n'`)
+	LockFreeze(t.Context(), "b")() // leaves the lock file
+	releaseA := LockFreeze(t.Context(), "a")
+	done := make(chan error, 1)
+	go func() {
+		_, err := SettleStatuses([]ContainerStatus{{Name: "b", Status: "FROZEN"}, {Name: "a", Status: "FROZEN"}})
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // it now waits for a
+	path, err := freezeLockPath("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := flock.TryLock(path); err != nil {
+		t.Errorf("the lock of b is taken before the lock of a: %v", err)
+	} else {
+		_ = f.Close()
+	}
+	releaseA()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
