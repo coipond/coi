@@ -625,12 +625,12 @@ func (a *accountWrites) prune() {
 }
 
 // recordHolders records every listed account tool that holds the inode key
-// open during a mark pass and has no record of it: such a tool opened the
-// file before the inode was watched, so no open was judged while it waited,
-// and its close must still be exempt. A process whose exe, start time or fd list
+// open during a mark pass and has no record of it: such a tool opened the file
+// before the inode was watched, so no open was judged while it waited, and its
+// close must still be exempt. A process whose exe, start time or fd list
 // cannot be read, one over an fd bound, one holding no descriptor on the
-// inode, and one holding a descriptor it may have inherited are not
-// recorded; neither is a process whose own open was judged already.
+// inode, and one holding a descriptor it may have inherited are not recorded;
+// neither is a process whose own open was judged already.
 func (a *accountWrites) recordHolders(key inodeKey) {
 	entries, err := os.ReadDir(procPath)
 	if err != nil {
