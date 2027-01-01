@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/session"
@@ -71,8 +72,8 @@ func TestMonitoringPhasesPrintMonitoringOffHint(t *testing.T) {
 		want := mode != config.NetworkModeOpen
 
 		phases := map[string]session.Phase{
-			"shell": a.startMonitoringPhase(&shellState{result: &session.SetupResult{}}),
-			"run":   a.startMonitoringRunPhase(&runState{}),
+			"shell": a.startMonitoringPhase(&shellState{result: &session.SetupResult{SecurityAppliedAt: time.Now()}}),
+			"run":   a.startMonitoringRunPhase(&runState{securityAppliedAt: time.Now()}),
 		}
 		for name, phase := range phases {
 			t.Run(string(mode)+"/"+name, func(t *testing.T) {

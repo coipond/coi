@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
@@ -121,7 +122,8 @@ var containerStartCmd = &cobra.Command{
 A frozen (paused) coi container resumes only under its network policy, the
 way 'coi unfreeze' does: an intact policy is kept as it is, a torn-down one
 is rebuilt around the resume, and a container whose policy cannot be
-verified or enforced stays frozen and coi exits with an error. A coi
+verified or enforced stays frozen and coi exits with an error. The same goes
+for its [security] secret_paths files: their masks are set again first. A coi
 container whose status Incus cannot report is not started either: it may be
 frozen, and nothing about it can be verified.`,
 	Args: usageArgs(cobra.ExactArgs(1)),
@@ -164,6 +166,7 @@ frozen, and nothing about it can be verified.`,
 			return err
 		}
 
+		var startedAt time.Time
 		if listed && container.StatusIsFrozen(status) {
 			// incus start unfreezes a frozen container, so the policy gate
 			// must run before it: a container whose policy cannot be verified
@@ -178,6 +181,7 @@ frozen, and nothing about it can be verified.`,
 			// command runs against an arbitrary container, and it must not
 			// unset security.idmap.isolated on someone's container as a side
 			// effect of a failed start.
+			startedAt = time.Now()
 			if err := startWithAddressRetry(cmd.Context(), name, container.StartWithIdmapFallback, func(m string) { fmt.Fprintln(os.Stderr, m) }); err != nil {
 				return fmt.Errorf("failed to start container: %w", err)
 			}
@@ -196,6 +200,11 @@ frozen, and nothing about it can be verified.`,
 		if isCoiContainerName(name) {
 			if err := container.ClearStateReason(cmd.Context(), name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to clear the stop reason: %v\n", err)
+			}
+			if stopped && app.cfg != nil {
+				if err := startSecretMaskSupervisor(app, name, startedAt); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: secret_paths files the host replaces are not hidden again: %v\n", err)
+				}
 			}
 		}
 

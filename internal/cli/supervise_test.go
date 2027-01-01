@@ -28,10 +28,13 @@ func TestNeedsSupervisor(t *testing.T) {
 	}
 	for _, tc := range cases {
 		cfg := &config.Config{Monitoring: config.MonitoringConfig{Enabled: tc.monitoring}}
-		got := needsSupervisor(cfg, config.RuntimeLimits{MaxDuration: tc.maxDur})
+		got := needsSupervisor(cfg, config.RuntimeLimits{MaxDuration: tc.maxDur}, nil)
 		if got != tc.want {
 			t.Errorf("%s: needsSupervisor = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	if off := false; !needsSupervisor(&config.Config{Monitoring: config.MonitoringConfig{Enabled: &off}}, config.RuntimeLimits{}, &secretMaskState{}) {
+		t.Error("secret masks: needsSupervisor = false, want true")
 	}
 }
 
@@ -342,38 +345,47 @@ func TestSupervisorNotice(t *testing.T) {
 		name       string
 		monitoring bool
 		maxDur     string
+		masks      bool
 		already    bool
 		logPath    string
 		want       string
 	}{
 		{
-			"monitoring only", true, "", false, log,
+			"monitoring only", true, "", false, false, log,
 			"[supervisor] Running security monitoring until the container stops (log: " + log + ")",
 		},
 		{
-			"runtime limit only", false, "2h", false, log,
+			"runtime limit only", false, "2h", false, false, log,
 			"[supervisor] Running the 2h max_duration limit until the container stops (log: " + log + ")",
 		},
 		{
-			"both", true, "30m", false, log,
+			"both", true, "30m", false, false, log,
 			"[supervisor] Running security monitoring and the 30m max_duration limit until the container stops (log: " + log + ")",
 		},
 		{
-			"re-attach to a running supervisor", true, "", true, log,
+			"re-attach to a running supervisor", true, "", false, true, log,
 			"[supervisor] Already running for this container (security monitoring) (log: " + log + ")",
 		},
 		{
-			"no log path", true, "", false, "",
+			"secret_paths only", false, "", true, false, log,
+			"[supervisor] Running the secret_paths watch until the container stops (log: " + log + ")",
+		},
+		{
+			"all three", true, "30m", true, false, "",
+			"[supervisor] Running security monitoring, the 30m max_duration limit and the secret_paths watch until the container stops",
+		},
+		{
+			"no log path", true, "", false, false, "",
 			"[supervisor] Running security monitoring until the container stops",
 		},
 		{
-			"unparseable limit is not claimed", true, "soon", false, "",
+			"unparseable limit is not claimed", true, "soon", false, false, "",
 			"[supervisor] Running security monitoring until the container stops",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := supervisorNotice(tt.monitoring, tt.maxDur, tt.already, tt.logPath)
+			got := supervisorNotice(tt.monitoring, tt.maxDur, tt.masks, tt.already, tt.logPath)
 			if got != tt.want {
 				t.Errorf("supervisorNotice() =\n  %q\nwant\n  %q", got, tt.want)
 			}

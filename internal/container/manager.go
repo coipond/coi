@@ -110,7 +110,7 @@ func (m *Manager) Stop(force bool) error {
 	if force {
 		return StopContainer(m.ContainerName)
 	}
-	return incusExecClassified("stop", m.ContainerName)
+	return incusExecClassified(stopArgs(context.Background(), m.ContainerName, false)...)
 }
 
 // Delete deletes the container
@@ -181,7 +181,13 @@ const maxDevicePatchBytes = 96 * 1024
 // PATCH merges the devices map into the existing devices, but it resets an
 // omitted description, so the current one is read first and sent back.
 func (m *Manager) MountDisks(mounts []DiskMount) error {
-	if len(mounts) == 0 {
+	return m.MountDisksWithConfig(mounts, nil)
+}
+
+// MountDisksWithConfig is MountDisks that also sets the config keys, in the
+// last PATCH: they are set only together with all devices.
+func (m *Manager) MountDisksWithConfig(mounts []DiskMount, config map[string]string) error {
+	if len(mounts) == 0 && len(config) == 0 {
 		return nil
 	}
 	instanceURL := fmt.Sprintf("/1.0/instances/%s?project=%s",
@@ -199,11 +205,15 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 
 	devices := map[string]map[string]string{}
 	size := 0
-	flush := func() error {
-		if len(devices) == 0 {
+	flush := func(config map[string]string) error {
+		if len(devices) == 0 && len(config) == 0 {
 			return nil
 		}
-		body, err := json.Marshal(map[string]any{"description": inst.Description, "devices": devices})
+		fields := map[string]any{"description": inst.Description, "devices": devices}
+		if len(config) > 0 {
+			fields["config"] = config
+		}
+		body, err := json.Marshal(fields)
 		if err != nil {
 			return err
 		}
@@ -226,14 +236,14 @@ func (m *Manager) MountDisks(mounts []DiskMount) error {
 			return err
 		}
 		if size+len(entry) > maxDevicePatchBytes {
-			if err := flush(); err != nil {
+			if err := flush(nil); err != nil {
 				return err
 			}
 		}
 		devices[d.Name] = dev
 		size += len(entry)
 	}
-	return flush()
+	return flush(config)
 }
 
 // CreatedAt returns when Incus created the container.
@@ -375,6 +385,13 @@ func (m *Manager) DiskDevices() (map[string]DiskDevice, error) {
 		return nil, err
 	}
 	return diskDevicesFrom(devices), nil
+}
+
+// FreshDiskDevices is DiskDevices without the config cache, which does not see
+// what another process changed in the last seconds.
+func (m *Manager) FreshDiskDevices() (map[string]DiskDevice, error) {
+	invalidateConfigCache()
+	return m.DiskDevices()
 }
 
 // AppliedState is what an instance actually runs with, profile-inherited

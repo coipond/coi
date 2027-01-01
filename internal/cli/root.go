@@ -432,7 +432,7 @@ func init() {
 	rootCmd.AddCommand(shutdownCmd)
 	rootCmd.AddCommand(monitorCmd)
 	rootCmd.AddCommand(topCmd)
-	rootCmd.AddCommand(superviseCmd) // hidden: runs a shell session's monitoring + runtime limit
+	rootCmd.AddCommand(superviseCmd) // hidden: runs a shell session's monitoring, runtime limit and secret_paths watch
 
 	// cobra's own completion commands validate their arguments too: added here
 	// rather than at Execute so their errors exit ExitUsage as well.
