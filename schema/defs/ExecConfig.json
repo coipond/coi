@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "description": "coi container exec settings",
+  "properties": {
+    "timeout": {
+      "type": "string",
+      "description": "coi container exec stops a command that runs longer than this Go duration, e.g. \"30s\" or \"5m\", and exits 124. Unset: no time limit."
+    },
+    "max_output": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Maximum bytes coi container exec --capture keeps per stream, keeping the head and the tail of what the command wrote. 0 or unset: keep everything."
+    }
+  }
+}

@@ -128,6 +128,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 	}
 	timezone := cfg.Timezone
 	clean := cfg.Clean
+	exec := cfg.Exec
 
 	container := cfg.Container
 	container.Build.Commands = cloneSlice(cfg.Container.Build.Commands)
@@ -154,6 +155,7 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 		Monitoring:  &monitoring,
 		Timezone:    &timezone,
 		Clean:       &clean,
+		Exec:        &exec,
 		Source:      "(built-in)",
 		Trusted:     true,
 

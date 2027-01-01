@@ -32,6 +32,10 @@ var (
 	// address wait asked for a new DHCP lease (and restarted the container
 	// once, where that was allowed) and the address still never arrived.
 	ErrNoIPv4Address = errors.New("container has no IPv4 address")
+
+	// ErrExecTimedOut means a container command ran past its [exec] timeout
+	// and coi stopped it.
+	ErrExecTimedOut = errors.New("command timed out")
 )
 
 // ClassifyIncusErr wraps err with a sentinel (ErrContainerNotFound or
