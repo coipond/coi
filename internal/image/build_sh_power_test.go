@@ -1,6 +1,7 @@
 package image
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,18 +113,30 @@ func TestPowerWrappers_ShutdownNowForms(t *testing.T) {
 	}
 }
 
-// --help prints the accepted forms on stdout and exits 0 without touching
-// sudo or the power path, whether or not sudo is available.
+// --help prints what the command does and its accepted forms on stdout and
+// exits 0 without touching sudo or the power path, whether or not sudo is
+// available.
 func TestPowerWrappers_Help(t *testing.T) {
 	bin := writePowerWrappers(t, t.TempDir())
 	for _, name := range []string{"poweroff", "halt", "shutdown", "close", "stop", "reboot"} {
+		what := "powers this coi container off"
+		accepted := "no arguments or --help"
+		if name == "reboot" {
+			what = "reboots this coi container"
+		}
+		if name == "shutdown" {
+			accepted = "no arguments, 'now', '-h now' or --help"
+		}
 		for _, sudoOK := range []bool{true, false} {
 			stdout, stderr, calls, code := runWrapper(t, bin, name, sudoOK, "--help")
 			if code != 0 {
 				t.Errorf("%s --help (sudo=%v): exit %d, want 0", name, sudoOK, code)
 			}
-			if !strings.Contains(stdout, name) || !strings.Contains(stdout, "Accepted:") {
-				t.Errorf("%s --help: stdout %q must name the command and the accepted forms", name, stdout)
+			if want := name + ": " + what; !strings.Contains(stdout, want) {
+				t.Errorf("%s --help: stdout %q must say %q", name, stdout, want)
+			}
+			if want := "Accepted: " + accepted; !strings.Contains(stdout, want) {
+				t.Errorf("%s --help: stdout %q must say %q", name, stdout, want)
 			}
 			if stderr != "" {
 				t.Errorf("%s --help: stderr %q, want empty", name, stderr)
@@ -135,8 +148,9 @@ func TestPowerWrappers_Help(t *testing.T) {
 	}
 }
 
-// Any other argument is rejected on stderr naming the accepted forms, exits
-// 2, and never touches sudo or the power path.
+// Any other argument is rejected on stderr naming the command, the rejected
+// arguments and the accepted forms, exits 2, and never touches sudo or the
+// power path.
 func TestPowerWrappers_RejectedArguments(t *testing.T) {
 	bin := writePowerWrappers(t, t.TempDir())
 	cases := []struct {
@@ -145,24 +159,35 @@ func TestPowerWrappers_RejectedArguments(t *testing.T) {
 	}{
 		{"shutdown", []string{"-c"}},
 		{"shutdown", []string{"+10"}},
+		{"shutdown", []string{"0"}},
 		{"shutdown", []string{"-r", "now"}},
 		{"shutdown", []string{"-h"}},
+		{"shutdown", []string{"-h", "+10"}},
 		{"shutdown", []string{"now", "extra"}},
 		{"shutdown", []string{"--help", "extra"}},
 		{"poweroff", []string{"-f"}},
 		{"poweroff", []string{"now"}},
+		{"poweroff", []string{"-h", "now"}},
 		{"reboot", []string{"-f"}},
 		{"reboot", []string{"--help", "extra"}},
+		{"halt", []string{"now"}},
+		{"close", []string{"now"}},
+		{"stop", []string{"now"}},
 	}
 	for _, tc := range cases {
+		accepted := "no arguments or --help"
+		if tc.name == "shutdown" {
+			accepted = "no arguments, 'now', '-h now' or --help"
+		}
+		args := strings.Join(tc.args, " ")
+		want := fmt.Sprintf("%s: unsupported arguments: %s (accepted: %s)", tc.name, args, accepted)
 		for _, sudoOK := range []bool{true, false} {
-			args := strings.Join(tc.args, " ")
 			_, stderr, calls, code := runWrapper(t, bin, tc.name, sudoOK, tc.args...)
 			if code != 2 {
 				t.Errorf("%s %s (sudo=%v): exit %d, want 2", tc.name, args, sudoOK, code)
 			}
-			if !strings.Contains(stderr, "accepted:") {
-				t.Errorf("%s %s: stderr %q must name the accepted forms", tc.name, args, stderr)
+			if !strings.Contains(stderr, want) {
+				t.Errorf("%s %s (sudo=%v): stderr %q, want it to contain %q", tc.name, args, sudoOK, stderr, want)
 			}
 			if calls != "" {
 				t.Errorf("%s %s: sudo must not be called, got %q", tc.name, args, calls)
