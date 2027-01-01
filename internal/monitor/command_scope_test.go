@@ -167,6 +167,8 @@ func TestIsSocatNetAddr(t *testing.T) {
 		{"tcp:10.0.0.1:++4444", false},
 		{"tcp:10.0.0.1:4444 ", false},
 		{"tcp:10.0.0.1:44 44", false},
+		// Only space, tab and newline are refused inside an address, so a
+		// raw CR after the digits keeps the alert.
 		{"tcp:10.0.0.1:4455\rv", true},
 		{"tcp:10.0.0.1:4444,verb\rse=1", true},
 		{"tcp:10.0.0.1: http", false},
