@@ -592,6 +592,46 @@ systemctl --force "$1" || { rc=$?; rm -f "$marker"; exit "$rc"; }
 WRAPPER_EOF
     chmod 755 /usr/local/libexec/coi-power
 
+    # Argument gate shared by the wrappers below. They act on the whole
+    # container at once, so scheduled and forced forms cannot be honored:
+    # anything but the accepted forms is refused here, before sudo or any
+    # power call. Exit codes: 0 run the power action, 10 --help was printed
+    # (the wrapper exits 0), 2 the arguments were rejected.
+    cat > /usr/local/libexec/coi-power-args << 'ARGS_EOF'
+#!/bin/bash
+cmd="$1"
+shift
+what="powers this coi container off"
+accepted="no arguments or --help"
+[ "$cmd" = reboot ] && what="reboots this coi container"
+if [ "$cmd" = shutdown ]; then
+    accepted="no arguments, 'now', '-h now' or --help"
+fi
+case "$#" in
+0)
+    exit 0
+    ;;
+1)
+    if [ "$1" = --help ]; then
+        echo "${cmd}: ${what} immediately."
+        echo "Accepted: ${accepted}."
+        exit 10
+    fi
+    if [ "$cmd" = shutdown ] && [ "$1" = now ]; then
+        exit 0
+    fi
+    ;;
+2)
+    if [ "$cmd" = shutdown ] && [ "$1" = -h ] && [ "$2" = now ]; then
+        exit 0
+    fi
+    ;;
+esac
+echo "${cmd}: unsupported arguments: $* (accepted: ${accepted})" >&2
+exit 2
+ARGS_EOF
+    chmod 755 /usr/local/libexec/coi-power-args
+
     # Power-off wrappers. Without sudo ([security] passwordless_sudo = false)
     # they say how to stop the session instead of failing with a sudo error.
     #
@@ -608,6 +648,12 @@ WRAPPER_EOF
         [ "$cmd" = reboot ] && action=reboot
         cat > "/usr/local/bin/${cmd}" << WRAPPER_EOF
 #!/bin/bash
+/usr/local/libexec/coi-power-args "${cmd}" "\$@"
+case \$? in
+0) ;;
+10) exit 0 ;;
+*) exit 2 ;;
+esac
 if ! sudo -n true 2>/dev/null; then
     echo "${cmd}: no sudo in this session; exit the tool or run 'coi shutdown' on the host" >&2
     exit 1

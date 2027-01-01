@@ -3,7 +3,10 @@ Test for power management commands without sudo.
 
 Tests that:
 1. shutdown, poweroff, and reboot resolve to the /usr/local/bin wrappers
-2. poweroff works without a sudo prefix: no "Access denied" error and the
+2. --help prints the accepted forms and leaves the container running
+3. arguments the wrappers cannot honor exit 2 and the host sees the
+   container still running
+4. poweroff works without a sudo prefix: no "Access denied" error and the
    container is stopped and removed
 """
 
@@ -17,6 +20,7 @@ from support.helpers import (
     exit_tool_to_bash,
     spawn_coi,
     wait_for_container_ready,
+    wait_for_incus_status,
     wait_for_prompt,
     wait_for_specific_container_deletion,
     wait_for_text_in_monitor,
@@ -27,17 +31,20 @@ from support.helpers import (
 
 def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir, dummy_image):
     """
-    Test that shutdown/poweroff/reboot resolve to the wrapper scripts and that
+    Test that shutdown/poweroff/reboot resolve to the wrapper scripts, that
+    --help and rejected arguments leave the container running, and that
     poweroff works without sudo.
 
     Flow:
-    1. Start ephemeral session with dummy CLI
-    2. Exit CLI to bash
-    3. Verify the wrapper scripts exist in /usr/local/bin
-    4. Verify each command resolves to its wrapper; the wrappers ignore their
-       arguments, so running one with --help would really power the container
-       off - the commands are checked, not run
-    5. Power off without sudo and verify the container is removed - every
+    1. Start ephemeral session with dummy CLI and exit the CLI to bash
+    2. Verify the wrapper scripts exist in /usr/local/bin
+    3. Verify each command resolves to its wrapper; a bare wrapper call would
+       power the container off, so the commands are checked, not run
+    4. --help on each wrapper prints the accepted forms and exits 0, and the
+       container is still running
+    5. shutdown -c, shutdown +10, shutdown -r now, poweroff -f and reboot -f
+       each exit 2, and the host sees the container still running
+    6. Power off without sudo and verify the container is removed - every
        wrapper runs `sudo /usr/local/libexec/coi-power`, so this proves the
        sudo path for all three commands
     """
@@ -92,7 +99,46 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
 
         paths_ok = wait_for_text_in_monitor(monitor, "PATHS_OK_99", timeout=20)
 
-    # === Phase 4: Test actual poweroff without sudo (cleanup) ===
+    # === Phase 4: --help prints the accepted forms and does not power off ===
+
+    with with_live_screen(child) as monitor:
+        time.sleep(1)
+        child.send(
+            "shutdown --help | grep -q Accepted && poweroff --help | grep -q Accepted "
+            "&& reboot --help | grep -q Accepted && echo HELP_OK_$((90+9))"
+        )
+        time.sleep(0.5)
+        child.send("\x0d")
+        time.sleep(2)
+
+        help_ok = wait_for_text_in_monitor(monitor, "HELP_OK_99", timeout=20)
+
+    # === Phase 5: arguments the wrappers cannot honor exit 2 ===
+
+    with with_live_screen(child) as monitor:
+        time.sleep(1)
+        child.send(
+            "shutdown -c; a=$?; shutdown +10; b=$?; shutdown -r now; c=$?; "
+            "poweroff -f; d=$?; reboot -f; e=$?; "
+            "[ $a = 2 ] && [ $b = 2 ] && [ $c = 2 ] && [ $d = 2 ] && [ $e = 2 ] "
+            "&& echo REJECTS_OK_$((90+9))"
+        )
+        time.sleep(0.5)
+        child.send("\x0d")
+        time.sleep(2)
+
+        rejects_ok = wait_for_text_in_monitor(monitor, "REJECTS_OK_99", timeout=20)
+
+    # systemctl --force poweroff queues the job and returns, so the marker can
+    # print before a wrongly-accepted form's stop lands. Poll for STOPPED for
+    # 5 s: a queued poweroff arrives inside the window, and the last status
+    # must still be Running.
+    status = wait_for_incus_status(container_name, "STOPPED", timeout=5)
+    assert status == "RUNNING", (
+        f"the rejected forms must not power off the container (status: {status})"
+    )
+
+    # === Phase 6: Test actual poweroff without sudo (cleanup) ===
 
     with with_live_screen(child) as monitor:
         time.sleep(1)
@@ -126,6 +172,11 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
 
     assert wrappers_exist, "Wrapper scripts should exist in /usr/local/bin"
     assert paths_ok, "shutdown/poweroff/reboot should resolve to the /usr/local/bin wrappers"
+    assert help_ok, "--help should print the accepted forms and leave the container running"
+    assert rejects_ok, (
+        "shutdown -c, shutdown +10, shutdown -r now, poweroff -f and reboot -f "
+        "should each exit 2 and leave the container running"
+    )
 
     assert not access_denied_actual_poweroff, (
         "poweroff should work without sudo (no permission errors)"
