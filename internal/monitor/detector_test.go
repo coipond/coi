@@ -570,7 +570,7 @@ func TestDetectReverseShells(t *testing.T) {
 		{name: "a python one-liner with an empty argv[0]", processes: []Process{argvProcess("python3", "", "-c", "import socket;s=socket.socket()")}, wantCount: 1},
 		{name: "an interactive shell with an empty argv[0]", processes: []Process{argvProcess("bash", "", "-i")}, wantCount: 1},
 		// Without a kernel process name nothing records the program: the first
-		// word stays read as one, as before.
+		// word stays read as one.
 		{name: "empty argv[0] with no process name", processes: []Process{argvProcess("", "", "tcp:10.0.0.1:4444", "exec:sh")}, wantCount: 0},
 		// An empty argv[0] does not turn another program's arguments into
 		// code: text that names an address stays benign.
