@@ -193,7 +193,7 @@ def test_full_installation_process(meta_container, coi_binary):
     )
 
     # Phase 2: Install Go. Use the latest stable release rather than a pinned
-    # version: the repo's go.mod sets a minimum (currently `go 1.26.0`) and a
+    # version: the repo's go.mod sets a minimum (currently `go 1.27.0`) and a
     # too-old pinned Go fails the build deterministically with "go.mod requires
     # go >= ...". Fetching latest keeps this smoke test correct across future
     # go.mod bumps; fall back to a known-good version if go.dev is unreachable.

@@ -25,10 +25,10 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"uuid"
 
 	"github.com/coipond/coi/internal/auditfile"
 	"github.com/coipond/coi/internal/config"
-	"github.com/google/uuid"
 )
 
 // Point names the place in coi that made a decision.
