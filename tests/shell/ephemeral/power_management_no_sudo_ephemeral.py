@@ -134,7 +134,7 @@ def test_power_management_no_sudo(coi_binary, cleanup_containers, workspace_dir,
     # 5 s: a queued poweroff arrives inside the window, and the last status
     # must still be Running.
     status = wait_for_incus_status(container_name, "STOPPED", timeout=5)
-    assert status == "Running", (
+    assert status == "RUNNING", (
         f"the rejected forms must not power off the container (status: {status})"
     )
 
