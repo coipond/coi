@@ -133,8 +133,15 @@ func TestExecConfig_UntrustedDropped(t *testing.T) {
 	if err := loadConfigFileScoped(cfg, user, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := loadConfigFileScoped(cfg, project, false); err != nil {
-		t.Fatal(err)
+	stderr := captureStderr(t, func() {
+		if err := loadConfigFileScoped(cfg, project, false); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, key := range []string{"exec.timeout", "exec.max_output"} {
+		if want := "WARNING: ignoring '" + key + "' in project config " + project; !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
 	}
 	if cfg.Exec.Timeout != "5m" || cfg.Exec.MaxOutput != 20000 {
 		t.Errorf("trusted 5m/20000 + project 1s/10: [exec] = %+v, want 5m/20000", cfg.Exec)
