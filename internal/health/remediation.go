@@ -7,6 +7,7 @@ import (
 	"os/user"
 
 	"github.com/coipond/coi/internal/network"
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // FixClass classifies how a remediation may be applied by `coi health --fix`.
@@ -140,7 +141,7 @@ func remediations() []Remediation {
 				return []string{"usermod", "-aG", "incus-admin", u.Username}, nil
 			},
 			Recheck:  func() HealthCheck { return CheckPermissions() },
-			PostNote: "Log out and back in (or run: newgrp incus-admin) for incus-admin membership to take effect.",
+			PostNote: "Run newgrp incus-admin (or log out and back in) for incus-admin membership to take effect.",
 		},
 		{
 			Check:       "ip_forwarding",
@@ -192,7 +193,7 @@ func remediations() []Remediation {
 			},
 			PostNote: "This grants passwordless root-equivalent access to iptables; only run it if you need Coi's bridge FORWARD rule management.",
 			Argv: func() ([]string, error) {
-				p, err := exec.LookPath("iptables")
+				p, err := sysbin.LookPath("iptables")
 				if err != nil {
 					return nil, fmt.Errorf("iptables not found: %w", err)
 				}
@@ -243,7 +244,7 @@ func sudoersDropinArgv(uid int, binPath, path string) []string {
 // nftBinaryPath resolves the nft binary, falling back to its usual location
 // (nft lives in /usr/sbin, which isn't always on a non-root user's PATH).
 func nftBinaryPath() string {
-	if p, err := exec.LookPath("nft"); err == nil {
+	if p, err := sysbin.LookPath("nft"); err == nil {
 		return p
 	}
 	return "/usr/sbin/nft"
@@ -271,7 +272,7 @@ func nftSudoRecheckArgv() []string {
 // recheckIptablesSudo mirrors recheckNftSudo for the iptables drop-in, probing
 // with -k so the credential cached by the fix can't mask a non-working rule.
 func recheckIptablesSudo() HealthCheck {
-	p, err := exec.LookPath("iptables")
+	p, err := sysbin.LookPath("iptables")
 	if err == nil {
 		_, err = runProbe([]string{"sudo", "-k", "-n", p, "-L", "FORWARD", "-n"})
 	}

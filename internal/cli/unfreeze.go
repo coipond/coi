@@ -65,24 +65,10 @@ var policyIntact = network.PolicyIntact
 // var so tests can pin the answer.
 var nftUsable = network.NftUsable
 
-// unfreezeContainer resumes one frozen container. A frozen coi container may
-// hold no nft policy (the kept-after-failed-save cleanup tears it down while
-// the container stays frozen), so the resume is gated on the policy the
-// container's session saved: an intact one is left exactly as it is (it is
-// keyed by the veth and the IP, both kept across a freeze, so it filters
-// from the first packet of the resume), a torn-down one is rebuilt around
-// the resume — block egress while frozen, start, apply the saved policy.
-// With no saved policy at all (an older coi or a non-session container) the
-// resume proceeds only on a verifiably complete policy; with a policy nft
-// cannot enforce the container would run unfiltered: either way the
-// container stays frozen and the error names the cause and the way out.
-// Its secret_paths masks are set again first (rehideBeforeResume).
-// Containers outside coi's naming scheme are resumed as they are.
+// unfreezeContainer resumes one frozen container with its secret_paths files
+// hidden and under its network policy (see resumeFrozenContainer).
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
-	ctx := context.Background() // a cancelled command must still refreeze
-	// Released for a policy rebuild: that takes longer than others wait for the
-	// lock, and the container runs meanwhile.
-	release := container.LockFreeze(ctx, name)
+	release := container.LockFreeze(context.Background(), name)
 	defer func() { release() }()
 
 	// Check if container exists and is frozen
@@ -94,6 +80,36 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	if !container.StatusIsFrozen(status) {
 		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
 	}
+
+	if err := a.resumeFrozenContainer(cmd, name, &release); err != nil {
+		return fmt.Errorf("failed to unfreeze container: %w", err)
+	}
+
+	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
+	return nil
+}
+
+// resumeFrozenContainer resumes one frozen container under its network
+// policy. A frozen coi container may hold no nft policy (the
+// kept-after-failed-save cleanup tears it down while the container stays
+// frozen), so the resume is gated on the policy the container's session
+// saved: an intact one is left exactly as it is (it is keyed by the veth and
+// the IP, both kept across a freeze, so it filters from the first packet of
+// the resume), a torn-down one is rebuilt around the resume — block egress
+// while frozen, start, apply the saved policy. With no saved policy at all
+// (an older coi or a non-session container) the resume proceeds only on a
+// verifiably complete policy; with a policy nft cannot enforce the container
+// would run unfiltered: either way the container stays frozen and the error
+// names the cause and the way out. Its secret_paths masks are set again first
+// (rehideBeforeResume), and its freeze reason is cleared after the resume.
+// Containers outside coi's naming scheme are resumed as they are. The caller
+// names the command in the error.
+//
+// release is the caller's hold on the freeze lock. It is let go during a
+// policy rebuild, which takes longer than others wait for the lock while the
+// container runs, and then replaced by a new one.
+func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string, release *func()) error {
+	ctx := context.Background() // a cancelled command must still refreeze
 
 	// Read once, up front: every change drops the config cache.
 	reason, reasonErr := container.ConfigGet(ctx, name, container.StateReasonConfigKey)
@@ -120,7 +136,7 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			// policy is verifiably in place — coi cannot rebuild what it does
 			// not know, and must not resume on a half policy.
 			if intact, known := policyIntact(name, config.NetworkModeRestricted); !known || !intact {
-				return fmt.Errorf("failed to unfreeze container: no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: %s", name, unfreezeNoPolicyRemedy(name))
+				return fmt.Errorf("no saved network policy for %s and its current rules are not a complete coi policy, so it stays frozen: %s", name, noSavedPolicyRemedy(name))
 			}
 		} else {
 			policyCfg = cfg
@@ -131,20 +147,18 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			case nftUsable(&cfg.Network):
 				rebuildPolicy = true
 				if err := preStartIsolation(a, cmd, name, cfg, true); err != nil {
-					return fmt.Errorf("failed to unfreeze container: %w", err)
+					return err
 				}
 			case networkPolicyNeeded(&cfg.Network):
-				return fmt.Errorf("failed to unfreeze container: %w", network.PolicyEnforceError(&cfg.Network))
+				return network.PolicyEnforceError(&cfg.Network)
 				// else: open or learn without the metadata block and no usable
 				// nft — nothing to enforce, resume as before.
 			}
 		}
 	}
 
-	// Unfreeze the container
-	_, err = container.IncusOutput("start", name)
-	if err != nil {
-		return fmt.Errorf("failed to unfreeze container: %w", err)
+	if _, err := container.IncusOutput("start", name); err != nil {
+		return err
 	}
 	// Before the lock is released: a freeze during the rebuild sets its own
 	// reason, which must stay.
@@ -153,9 +167,9 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	}
 
 	if rebuildPolicy {
-		release()
+		(*release)()
 		err := applyStartedIsolation(cmd, name, policyCfg)
-		release = container.LockFreeze(ctx, name)
+		*release = container.LockFreeze(ctx, name)
 		if err != nil {
 			already, pauseErr := container.Freeze(ctx, name)
 			if pauseErr != nil {
@@ -169,8 +183,6 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 			return fmt.Errorf("failed to apply network isolation, container left frozen: %v", err)
 		}
 	}
-
-	fmt.Fprintf(os.Stderr, "Unfroze container: %s\n", name)
 	return nil
 }
 
@@ -187,10 +199,12 @@ func rehideBeforeResume(name string) error {
 	return nil
 }
 
-// unfreezeNoPolicyRemedy is the no-saved-policy remedy. The force stop comes
-// first: `coi container start` resumes a frozen container before any rule is
-// in place, so the frozen processes must be gone before it runs.
-func unfreezeNoPolicyRemedy(name string) string {
+// noSavedPolicyRemedy is the no-saved-policy remedy, shared by `coi unfreeze`
+// and `coi container start`. The force stop comes first: neither command can
+// verify a frozen container's rules against a policy that was never saved,
+// so the frozen processes must be gone before a start applies the caller's
+// configured policy.
+func noSavedPolicyRemedy(name string) string {
 	return fmt.Sprintf("run 'coi container stop --force %s' and then 'coi container start %s' to start it with your configured policy (Incus deletes an ephemeral container when it stops: run 'coi persist %s' before the stop to keep it), or 'coi kill %s' to remove it", name, name, name, name)
 }
 

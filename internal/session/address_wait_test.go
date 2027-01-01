@@ -217,6 +217,9 @@ func TestEnsureContainerAddress_RenewalFixes(t *testing.T) {
 			t.Errorf("no %q in log:\n%s", want, log)
 		}
 	}
+	if !strings.Contains(strings.Join(lines, "\n"), "Added iptables FORWARD rules for incusbr0") {
+		t.Errorf("the wait must report the rules it added before the lease: %v", lines)
+	}
 	if !strings.Contains(strings.Join(lines, "\n"), "asking eth0 for a new DHCP lease") {
 		t.Errorf("no renewal log line: %v", lines)
 	}

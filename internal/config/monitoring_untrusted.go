@@ -27,6 +27,6 @@ func (s untrustedSource) refuseProfileSetting(setting, why string) {
 		return
 	}
 	if s.refuseOnce(setting, why) {
-		warnUntrustedMonitoring(setting, why, s.path)
+		warnUntrustedIgnored(setting, why, s.path)
 	}
 }

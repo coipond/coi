@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -44,6 +45,21 @@ func TestImagePublish_ExitCodes(t *testing.T) {
 				t.Errorf("err = %q, want the publish failure and %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// A publish whose container could not be deleted is not reported as a failed
+// publish: the image exists.
+func TestImagePublish_DeleteFails(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	fakeIncusCases(t, "pub-c", "", "", `  *"publish "*) echo "fingerprint: abc123" ;;
+`+incusFailCase("delete pub-c", "Instance has delete protection enabled"))
+	err := executeArgs(t, "image", "publish", "pub-c", "pub-alias")
+	if got := ExitCodeFor(err); got != 1 {
+		t.Fatalf("exit code = %d (err %v), want 1", got, err)
+	}
+	if !strings.HasPrefix(err.Error(), "image pub-alias was published (fingerprint abc123), but container pub-c was not deleted") {
+		t.Errorf("err = %q, want it to start with the published image", err)
 	}
 }
 
@@ -134,5 +150,122 @@ func TestImageInfo_ExitCodes(t *testing.T) {
 				t.Errorf("err = %q, want the info failure and %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// imageInfoJSONCases answers like the Incus API: `image list` maps info-alias
+// to abc123 and proj-alias to def456, only those two fingerprints have a
+// record, and any other name gets the endpoint's own not-found error —
+// `/1.0/images/<x>` takes a fingerprint, never an alias. It also fails
+// `--format=json` on `image info` the way the incus client does: that command
+// has no --format flag.
+const imageInfoJSONCases = `  *"image list --format=json"*) echo '[{"fingerprint":"abc123","aliases":[{"name":"info-alias"}]},{"fingerprint":"def456","aliases":[{"name":"proj-alias"}]}]' ;;
+  *"query /1.0/images/abc123"*) echo '{"fingerprint":"abc123","size":10}' ;;
+  *"query /1.0/images/def456"*) echo '{"fingerprint":"def456","size":11}' ;;
+  *"query /1.0/images/"*) n=$(echo "$*" | sed -n 's|.*query /1.0/images/\([^?]*\)?.*|\1|p'); echo "Error: Image \"$n\" not found" >&2; exit 1 ;;
+  *"image info"*"--format=json"*) echo "Error: unknown flag: --format" >&2; exit 1 ;;
+`
+
+func TestImageInfo_JSON(t *testing.T) {
+	for _, flags := range [][]string{{"--format", "json"}, {"--json"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			setupProfilesHome(t, nil, "")
+			logPath := fakeIncusCases(t, "info-c", "", "", imageInfoJSONCases)
+			var err error
+			out := captureOutput(t, &os.Stdout, func() {
+				err = executeArgs(t, append([]string{"image", "info", "info-alias"}, flags...)...)
+			})
+			if err != nil {
+				t.Fatalf("coi image info %v = %v", flags, err)
+			}
+			var img map[string]any
+			if json.Unmarshal([]byte(out), &img) != nil {
+				t.Fatalf("stdout is not valid JSON: %q", out)
+			}
+			if img["fingerprint"] != "abc123" {
+				t.Errorf("fingerprint = %v, want abc123", img["fingerprint"])
+			}
+			b, _ := os.ReadFile(logPath)
+			if !strings.Contains(string(b), "query /1.0/images/abc123?project=default") {
+				t.Errorf("want the alias resolved to its fingerprint, calls:\n%s", b)
+			}
+		})
+	}
+}
+
+func TestImageInfo_JSONFingerprint(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	fakeIncusCases(t, "info-c", "", "", imageInfoJSONCases)
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "image", "info", "abc123", "--json")
+	})
+	if err != nil {
+		t.Fatalf("coi image info by fingerprint = %v", err)
+	}
+	var img map[string]any
+	if json.Unmarshal([]byte(out), &img) != nil {
+		t.Fatalf("stdout is not valid JSON: %q", out)
+	}
+}
+
+func TestImageInfo_JSONUsesConfiguredProject(t *testing.T) {
+	setupProfilesHome(t, nil, "[incus]\nproject = \"p1\"\n")
+	logPath := fakeIncusCases(t, "info-c", "", "", imageInfoJSONCases)
+	var err error
+	captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "image", "info", "proj-alias", "--json")
+	})
+	if err != nil {
+		t.Fatalf("coi image info --json = %v", err)
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "--project p1 image list --format=json") {
+		t.Errorf("want the alias lookup scoped to project p1, calls:\n%s", b)
+	}
+	if !strings.Contains(string(b), "query /1.0/images/def456?project=p1") {
+		t.Errorf("want the query scoped to project p1, calls:\n%s", b)
+	}
+}
+
+func TestImageInfo_JSONEscapesRef(t *testing.T) {
+	setupProfilesHome(t, nil, "")
+	logPath := fakeIncusCases(t, "info-c", "", "", imageInfoJSONCases)
+	var err error
+	captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "image", "info", "x?y", "--json")
+	})
+	if err == nil {
+		t.Fatal("an unknown name must fail")
+	}
+	b, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(b), "query /1.0/images/x%3Fy?project=default") {
+		t.Errorf("want the name escaped in the query path, calls:\n%s", b)
+	}
+}
+
+func TestImageInfo_UnknownAliasMatchesTextMode(t *testing.T) {
+	cases := `  *"image info gone-alias"*) echo "Error: Image \"gone-alias\" not found" >&2; exit 1 ;;
+` + imageInfoJSONCases
+	setupProfilesHome(t, nil, "")
+	fakeIncusCases(t, "info-c", "", "", cases)
+	var textErr, jsonErr error
+	captureOutput(t, &os.Stdout, func() {
+		textErr = executeArgs(t, "image", "info", "gone-alias")
+	})
+	jsonOut := captureOutput(t, &os.Stdout, func() {
+		jsonErr = executeArgs(t, "image", "info", "gone-alias", "--format", "json")
+	})
+	if textErr == nil || jsonErr == nil {
+		t.Fatalf("both modes must fail on an unknown alias: text %v, json %v", textErr, jsonErr)
+	}
+	if ExitCodeFor(textErr) != ExitCodeFor(jsonErr) {
+		t.Errorf("exit codes differ: text %d, json %d", ExitCodeFor(textErr), ExitCodeFor(jsonErr))
+	}
+	if textErr.Error() != jsonErr.Error() {
+		t.Errorf("errors differ:\ntext: %v\njson: %v", textErr, jsonErr)
+	}
+	if jsonOut != "" {
+		t.Errorf("stdout must hold only JSON; on failure got: %q", jsonOut)
 	}
 }

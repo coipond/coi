@@ -30,6 +30,7 @@ storage_dir = "~/.coi/storage"
 logs_dir = "~/.coi/logs"
 
 [incus]
+# Trusted-scope only: ignored (with a warning) in a workspace .coi/config.toml or project profile.
 project = "default"
 group = "incus-admin"
 code_uid = 1000
@@ -84,7 +85,7 @@ writable_hooks = false
 forward_agent = false
 
 [security]
-protected_paths = [".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json", ".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions"]
+protected_paths = [".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".git/commondir", ".husky", ".vscode", ".coi", ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml", ".claude/hooks", ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".lefthook-local.yml", ".lefthook", ".lefthook-local", ".mcp.json", ".gemini/settings.json", ".cursor/hooks.json", ".idea", ".devcontainer", ".devcontainer.json", ".npmrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", ".irbrc", "irbrc", "_irbrc", ".pryrc", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".tool-versions"]
 host_immutable = true
 # In-workspace agent tool config (.claude/settings.json,
 # .claude/settings.local.json, .codex/config.toml) is in protected_paths, so it
@@ -93,11 +94,11 @@ host_immutable = true
 # remove it from the effective list with writable_paths in trusted-scope config
 # (~/.coi/config.toml or $COI_CONFIG):
 # writable_paths = [".claude/settings.json"]
-# The host tool configs listed after .codex/config.toml (pre-commit, lefthook,
-# MCP, Gemini, Cursor, JetBrains, dev container, npm/yarn/pnpm, irb/pry, mise)
-# are run or loaded by host tools without a prompt. They are protected only
-# when present at session start: an absent one is not created, so the
-# container can still create it.
+# The host tool configs listed after .codex/config.toml (Claude hook scripts,
+# pre-commit, lefthook, MCP, Gemini, Cursor, JetBrains, dev container,
+# npm/yarn/pnpm, irb/pry, mise) are run or loaded by host tools without a
+# prompt. They are protected only when present at session start: an absent one
+# is not created, so the container can still create it.
 # reduce_kernel_surface: opt-in kernel attack-surface hardening. Disables
 # Docker/nesting support (wins over [container] docker) and denies the syscall
 # families behind most recent kernel escape chains (io_uring, bpf, userfaultfd,
@@ -145,6 +146,16 @@ size = ""          # whole-container rootfs quota, e.g. "20GiB"; needs a btrfs/z
 tmpfs_size = ""    # opt-in RAM-backed /tmp of this size (e.g. "4GiB"); "" = /tmp stays disk-backed
 tmp_max_size = "4GiB"  # above this, the least recently used files in /tmp are removed; "0" = off
 tmp_max_age = "7d"     # files in /tmp unused this long are removed ("12h", "30d"); "0" = off
+
+[limits.network]
+# Maximum rate of traffic LEAVING the session, summed over all flows and
+# protocols: "<n>kbit", "<n>Mbit" or "<n>Gbit" (bit/s, minimum 64kbit), e.g.
+# "10Mbit". "" = no cap. A host-side policer with a 200 ms burst, applied
+# before first boot; the session fails to start when it cannot be applied.
+# A project config or profile may only lower it (or set one where none is
+# set), and never lifts a tighter limits.egress you set in Incus itself; set
+# a higher cap here or in ~/.coi/config.toml.
+egress = ""
 
 [limits.runtime]
 max_duration = ""

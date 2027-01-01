@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -52,7 +53,9 @@ func TestSanitizeUntrustedMonitoring(t *testing.T) {
 		{name: "one-liners warn over off", base: func() MonitoringConfig { return MonitoringConfig{ReverseShellOneLiners: monS("off")} }, in: func(m *MonitoringConfig) { m.ReverseShellOneLiners = monS("Warn") }},
 		{name: "one-liners unknown reads as critical", base: func() MonitoringConfig { return MonitoringConfig{ReverseShellOneLiners: monS("warn")} }, in: func(m *MonitoringConfig) { m.ReverseShellOneLiners = monS("bogus") }},
 		{name: "poll higher", in: func(m *MonitoringConfig) { m.PollIntervalSec = 3600 }, dropped: "poll_interval_sec"},
-		{name: "poll lower", in: func(m *MonitoringConfig) { m.PollIntervalSec = 1 }},
+		{name: "poll lower", in: func(m *MonitoringConfig) { m.PollIntervalSec = 1 }, dropped: "poll_interval_sec"},
+		{name: "poll equal", in: func(m *MonitoringConfig) { m.PollIntervalSec = 2 }},
+		{name: "poll over unset base", base: func() MonitoringConfig { return MonitoringConfig{} }, in: func(m *MonitoringConfig) { m.PollIntervalSec = 5 }},
 		{name: "poll negative", in: func(m *MonitoringConfig) { m.PollIntervalSec = -1 }, dropped: "poll_interval_sec"},
 		{name: "read threshold higher", in: func(m *MonitoringConfig) { m.FileReadThresholdMB = 1e6 }, dropped: "file_read_threshold_mb"},
 		{name: "read threshold lower", in: func(m *MonitoringConfig) { m.FileReadThresholdMB = 5 }},
@@ -170,8 +173,8 @@ func assertNotWeaker(t *testing.T, m, base MonitoringConfig) {
 	if oneLinerRank(StringVal(m.ReverseShellOneLiners)) < oneLinerRank(StringVal(base.ReverseShellOneLiners)) {
 		t.Errorf("one-liners weaker: %v", StringVal(m.ReverseShellOneLiners))
 	}
-	if base.PollIntervalSec > 0 && m.PollIntervalSec > base.PollIntervalSec {
-		t.Errorf("poll_interval_sec raised to %d", m.PollIntervalSec)
+	if base.PollIntervalSec > 0 && m.PollIntervalSec != base.PollIntervalSec {
+		t.Errorf("poll_interval_sec changed to %d, want the base's %d", m.PollIntervalSec, base.PollIntervalSec)
 	}
 	if m.FileReadThresholdMB > base.FileReadThresholdMB || math.IsNaN(m.FileReadThresholdMB) {
 		t.Errorf("file_read_threshold_mb raised to %v", m.FileReadThresholdMB)
@@ -370,7 +373,6 @@ func TestLoad_ProjectMonitoringStricterApplies(t *testing.T) {
 enabled = true
 auto_kill_on_critical = true
 file_read_threshold_mb = 5.0
-poll_interval_sec = 1
 audit_log_retention_days = 0
 `)
 	var cfg *Config
@@ -381,10 +383,49 @@ audit_log_retention_days = 0
 		}
 	})
 	m := cfg.Monitoring
-	if !BoolVal(m.Enabled) || m.FileReadThresholdMB != 5 || m.PollIntervalSec != 1 || IntVal(m.AuditLogRetentionDays) != 0 {
+	if !BoolVal(m.Enabled) || m.FileReadThresholdMB != 5 || IntVal(m.AuditLogRetentionDays) != 0 {
 		t.Errorf("stricter project values not applied: %+v", m)
 	}
 	if strings.Contains(stderr, "ignoring") || len(cfg.UntrustedRefusals()) != 0 {
 		t.Errorf("stricter values refused:\n%s", stderr)
+	}
+}
+
+// A project config cannot change the poll interval: a value different from
+// the effective one is ignored with a warning, lower as well as raised;
+// the equal value applies silently.
+func TestLoad_ProjectMonitoringCannotChangePollInterval(t *testing.T) {
+	for _, poll := range []int{1, 60, 2} {
+		t.Run(fmt.Sprintf("%ds", poll), func(t *testing.T) {
+			project, userCoi := monSetup(t)
+			writeMonConfig(t, userCoi, "config.toml", "[monitoring]\npoll_interval_sec = 2\n")
+			proj := writeMonConfig(t, project, ".coi/config.toml", fmt.Sprintf("[monitoring]\npoll_interval_sec = %d\n", poll))
+			var cfg *Config
+			stderr := captureStderr(t, func() {
+				var err error
+				if cfg, err = Load(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if cfg.Monitoring.PollIntervalSec != 2 {
+				t.Errorf("poll_interval_sec = %d, want the user's 2", cfg.Monitoring.PollIntervalSec)
+			}
+			var refused bool
+			for _, r := range cfg.UntrustedRefusals() {
+				if r.Source == proj && r.Setting == "monitoring.poll_interval_sec" {
+					refused = true
+				}
+			}
+			warned := strings.Contains(stderr, "ignoring 'monitoring.poll_interval_sec' in project config "+proj)
+			if poll == 2 {
+				if refused || warned {
+					t.Errorf("the equal value was refused or warned about:\n%s", stderr)
+				}
+				return
+			}
+			if !refused || !warned {
+				t.Errorf("poll_interval_sec = %d: refused = %v, warned = %v:\n%s", poll, refused, warned, stderr)
+			}
+		})
 	}
 }

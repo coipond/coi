@@ -46,7 +46,7 @@ func TestOmpTool_BuildCommand_Resume(t *testing.T) {
 
 func TestOmpTool_DiscoverSessionID(t *testing.T) {
 	omp := NewOmp()
-	id := omp.DiscoverSessionID("/some/path")
+	id := omp.DiscoverSessionID("/some/path", "")
 	if id != "" {
 		t.Errorf("DiscoverSessionID() = %q, want %q", id, "")
 	}

@@ -37,7 +37,9 @@ def write_trusted_coi_config(content):
     TRUSTED scope. Pass the result to subprocess.run(..., env=env).
 
     Protection-weakening toggles (security.disable_protection / protected_paths /
-    host_immutable, git.writable_hooks) are honored ONLY from trusted-scope config
+    host_immutable, git.writable_hooks) and the trusted-scope-only sections and
+    keys ([incus], forward_env, env_commands, [ssh] forward_agent) are honored
+    ONLY from trusted-scope config
     (~/.coi/config.toml or $COI_CONFIG), never from an untrusted project
     .coi/config.toml — so tests that exercise those toggles must configure them
     this way. The temp file persists for the duration of the test process (it
@@ -1529,6 +1531,12 @@ def wait_for_pattern_in_monitor(monitor, pattern, timeout=30, poll_interval=0.5)
     return None
 
 
+def run_incus(*args, timeout=120):
+    """Run the raw `incus` CLI with args and return the CompletedProcess
+    (text-captured); the caller checks returncode and output itself."""
+    return subprocess.run(["incus", *args], capture_output=True, text=True, timeout=timeout)
+
+
 def incus_status(container_name):
     """Return the container's status from `incus list` in upper case
     (RUNNING, STOPPED, FROZEN), or "" when it does not exist."""
@@ -2485,6 +2493,12 @@ def incus_host_state():
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always"]
 
 
+def git(*args, cwd=None, check=True):
+    """Run git with the throwaway GIT identity, captured: for local repos and
+    worktrees a test creates on the host."""
+    return subprocess.run([*GIT, *args], cwd=cwd, check=check, capture_output=True, text=True)
+
+
 def init_repo_with_submodule(workspace_dir, tmp_path):
     """Make workspace_dir a repo with submodule `lib`, cloned from tmp_path/lib."""
     lib = tmp_path / "lib"
@@ -3122,6 +3136,18 @@ stop_idle_wait = "{idle_wait}"
 stop_idle_max_wait = "{idle_max_wait}"
 """
     )
+
+
+# Debian's PATH for a regular user (login.defs ENV_PATH, minus the games
+# directories): no /usr/sbin or /sbin, where nft and iptables live (#1370).
+DEBIAN_USER_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def without_sbin_on_path(env, coi_binary):
+    """Return (env with DEBIAN_USER_PATH as PATH, coi_binary runnable with it)."""
+    if os.sep in coi_binary:
+        coi_binary = os.path.abspath(coi_binary)
+    return {**env, "PATH": DEBIAN_USER_PATH}, coi_binary
 
 
 class HostSocket:

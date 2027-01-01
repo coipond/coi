@@ -36,6 +36,7 @@ func LimitsApplyOptions(containerName, project string, cfg *config.LimitsConfig)
 	opts.Runtime = limits.RuntimeLimits{
 		MaxProcesses: config.IntVal(cfg.Runtime.MaxProcesses),
 	}
+	opts.Network = limits.NetworkLimits{Egress: cfg.Network.Egress}
 	return opts
 }
 

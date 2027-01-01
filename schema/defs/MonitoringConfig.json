@@ -18,7 +18,7 @@
     "poll_interval_sec": {
       "type": "integer",
       "minimum": 0,
-      "description": "How often to collect container stats (seconds)"
+      "description": "How often to collect container stats (seconds). A project config or project profile cannot change it: a value different from the one in force is ignored with a warning"
     },
     "file_read_threshold_mb": {
       "type": "number",

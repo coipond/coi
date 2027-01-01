@@ -49,6 +49,11 @@ type CleanupOptions struct {
 	KeepOnFailedSave bool
 }
 
+// profileFlag renders the --profile flag repeating profile, shell-quoted.
+func profileFlag(profile string) string {
+	return "--profile " + container.ShellQuoteArgs([]string{profile})
+}
+
 // ResumeCommand renders the command that resumes sessionID. A profile the
 // session ran under is repeated when the next launch would not re-derive it
 // on its own: the profile may select the tool, and with it the sessions
@@ -59,7 +64,7 @@ type CleanupOptions struct {
 func ResumeCommand(sessionID, profile string, fromDefault, fromResume bool) string {
 	cmd := "coi shell --resume=" + sessionID
 	if profile != "" && !fromDefault && !fromResume {
-		cmd += " --profile " + container.ShellQuoteArgs([]string{profile})
+		cmd += " " + profileFlag(profile)
 	}
 	return cmd
 }
@@ -463,7 +468,11 @@ func Cleanup(opts CleanupOptions) error {
 		// Incus can't answer: the container may still exist. Fail safe as
 		// the state check below does - no save, no network teardown, no
 		// delete.
-		opts.Logger(fmt.Sprintf("Warning: could not check the container (incus unreachable: %v) - leaving it untouched; session data was NOT saved. When incus is back, use 'coi attach' or 'coi shell --resume'", err))
+		resumeHint := "coi shell --resume"
+		if opts.ProfileName != "" {
+			resumeHint = ResumeCommand(opts.SessionID, opts.ProfileName, opts.ProfileFromDefault, opts.ProfileFromResume)
+		}
+		opts.Logger(fmt.Sprintf("Warning: could not check the container (incus unreachable: %v) - leaving it untouched; session data was NOT saved. When incus is back, use 'coi attach' or '%s'", err, resumeHint))
 		closeSessionLogger(opts)
 		return nil
 	}
@@ -712,13 +721,36 @@ func keptAfterFailedSaveReport(opts CleanupOptions, saveErr error, frozen bool) 
 // conversation survived. A frozen container never reaches this helper: clean
 // without --pools does not delete a frozen one, so its kept-report stands.
 // An unreadable re-check keeps the kept-report rather than claiming a
-// removal it did not see.
+// removal it did not see. A resume command is not used here: with
+// `persistent = false` in the config against the kept mark a resume deletes
+// the container (the config wins and the leftover is deleted), and the tool
+// refuses a resume of a session that never held a conversation.
+//
+// A launch that repeats the profile names the container, and so does any
+// launch of a container whose name is not of the slot form. A plain
+// `coi shell` restarts the lowest stopped container marked persistent in the
+// workspace, and only while [container] persistent is not false: with false
+// it allocates the next free slot and leaves the kept one stopped, and with
+// two kept containers it restarts the lower slot, which may be another
+// session's. A --container launch starts the container it names whatever the
+// config says, yet it still runs from a workspace: the protected paths, the
+// project config and the profiles are read from the directory it starts in,
+// so every form of this command keeps the workspace wording.
 func persistentStoppedReport(opts CleanupOptions, saveErr error) string {
 	if _, listed, err := container.ListedStatus(opts.ContainerName); err == nil && !listed {
 		if saveErr != nil {
 			return fmt.Sprintf("Container was removed during the save - session data could NOT be saved (%v): the conversation since the last saved copy is lost", saveErr)
 		}
 		return "Container was removed during the session - session data was saved for --resume or there was nothing to save"
+	}
+	// A [defaults] profile applies to the next launch on its own; a profile
+	// remembered from a resumed session is not: only a resume re-derives it,
+	// and a resume is not what this message prints.
+	if opts.ProfileName != "" && !opts.ProfileFromDefault {
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s %s' in this workspace to start it again", opts.ContainerName, profileFlag(opts.ProfileName))
+	}
+	if !IsContainerName(opts.ContainerName) {
+		return fmt.Sprintf("Container kept (stopped) - run 'coi shell --container %s' in this workspace to start it again", opts.ContainerName)
 	}
 	return "Container kept (stopped) - run 'coi shell' in this workspace to start it again"
 }
@@ -772,10 +804,18 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		return fmt.Errorf("failed to clear staging directory: %w", err)
 	}
 
+	// The moment the saved copy would match the container, if the pull
+	// completes: taken before any pull starts, because a tool that outlives
+	// coi (it keeps running in tmux) can write turns while the pull walks
+	// the tree, and those turns must count as newer than the copy that
+	// missed them.
+	matchedAt := getCurrentTime()
+
 	// Fast path: one tar stream from the running container (seconds faster
 	// than a file-by-file SFTP walk of a busy config dir). It needs a running
 	// container; anything else falls back to `incus file pull` below.
 	pulled := false
+	partial := false
 	if tp, ok := mgr.(tarPuller); ok {
 		if err := tp.PullDirectoryTar(stateDir, stagingDir); err == nil {
 			pulled = true
@@ -817,6 +857,7 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 		if errors.Is(pullErr, container.ErrPullStopped) {
 			logger(fmt.Sprintf("Warning: session save stopped (%v); keeping what was pulled", pullErr))
 			pulled = pathExists(stagingDir)
+			partial = true
 			break
 		}
 		if configDirMissing(mgr, pullErr) {
@@ -867,9 +908,24 @@ func saveSessionData(mgr container.ContainerManager, containerName string, sessi
 	}
 
 	metadataPath := filepath.Join(localSessionDir, "metadata.json")
-	// The session start recorded the provenance; the save keeps it.
+	// The session start recorded the provenance; the save keeps it, and so
+	// it keeps the match time when the pull stopped early: a partial copy
+	// matched nothing, so the match time must not move - the next resume
+	// then weighs the container against the last real match and keeps the
+	// fuller memory instead of replacing it with the partial copy. A
+	// session that never saved in full or restored has no earlier match:
+	// its previous saved_at (the session start, or the last full save's)
+	// is the newest moment its copy can claim, so turns written since
+	// then stay newer than the partial copy too.
 	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
 		metadata.Provenance = prev.Provenance
+		metadata.MemoryMatchedAt = prev.MemoryMatchedAt
+		if metadata.MemoryMatchedAt == "" {
+			metadata.MemoryMatchedAt = prev.SavedAt
+		}
+	}
+	if !partial {
+		metadata.MemoryMatchedAt = matchedAt
 	}
 	if err := saveMetadata(metadataPath, metadata); err != nil {
 		// Non-fatal - session data is already saved
@@ -927,6 +983,16 @@ type SessionMetadata struct {
 	ProfileName   string `json:"profile_name"`
 	Workspace     string `json:"workspace"`
 	SavedAt       string `json:"saved_at"`
+	// MemoryMatchedAt is when the container's tool memory and this saved copy
+	// last matched: a full save or a restore stamps it, a resume that keeps
+	// the container's memory carries it across; a save whose pull stopped
+	// early keeps the previous value, because its partial copy matched
+	// nothing. saved_at is no such thing -
+	// SaveMetadataEarly rewrites it at every session start, including a resume
+	// that changed nothing - so the fresh-resume newer-memory check weighs
+	// against this instead. Empty on sessions saved before coi
+	// tracked it; saved_at is the fallback for those.
+	MemoryMatchedAt string `json:"memory_matched_at,omitempty"`
 	// ProfileFromDefault is set when ProfileName came only from [defaults]
 	// profile.
 	ProfileFromDefault bool `json:"profile_from_default,omitempty"`
@@ -1005,7 +1071,46 @@ func SaveMetadataEarly(sessionsDir, sessionID, containerName, workspace string, 
 	}
 
 	metadataPath := filepath.Join(sessionDir, "metadata.json")
+	// The session start records the provenance and carries the memory match
+	// time across: this launch has not made the container's memory and the
+	// saved copy match or part, a save or a restore is what stamps that.
+	if prev, err := LoadSessionMetadata(metadataPath); err == nil {
+		metadata.MemoryMatchedAt = prev.MemoryMatchedAt
+	}
 	return saveMetadata(metadataPath, metadata)
+}
+
+// stampMemoryMatched sets metadata's memory_matched_at to now: a restore just
+// made the container's memory and the saved copy match at this moment. A
+// failure is the caller's to log: without the stamp the next resume may keep
+// the restored files as if newer (same content, a warning), never lose them.
+func stampMemoryMatched(sessionsDir, sessionID string) error {
+	return rewriteMemoryMatched(sessionsDir, sessionID, getCurrentTime())
+}
+
+// carryMemoryMatched materializes metadata's memory_matched_at from saved_at,
+// the fallback a fresh-resume keep weighed against: a session saved before
+// coi tracked the match time gets it recorded, so the next resume compares
+// against the same moment instead of against a saved_at that a keeping resume
+// has since moved on. An existing value is left alone.
+func carryMemoryMatched(sessionsDir, sessionID string, matched time.Time) error {
+	md, err := LoadSessionMetadata(filepath.Join(sessionsDir, sessionID, "metadata.json"))
+	if err != nil || md.MemoryMatchedAt != "" {
+		return err
+	}
+	return rewriteMemoryMatched(sessionsDir, sessionID, matched.Format(time.RFC3339Nano))
+}
+
+// rewriteMemoryMatched writes memory_matched_at into the session's metadata,
+// keeping every other field as it is.
+func rewriteMemoryMatched(sessionsDir, sessionID, matchedAt string) error {
+	path := filepath.Join(sessionsDir, sessionID, "metadata.json")
+	md, err := LoadSessionMetadata(path)
+	if err != nil {
+		return err
+	}
+	md.MemoryMatchedAt = matchedAt
+	return saveMetadata(path, *md)
 }
 
 // SessionExists checks if a session with the given ID exists and is valid

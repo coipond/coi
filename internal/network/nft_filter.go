@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // NftManager manages nftables rules for container network isolation.
@@ -1115,10 +1116,10 @@ func parseInstanceNet(output string) (instanceNet, error) {
 	return n, nil
 }
 
-// NftInstalled checks if the nft binary is installed
+// NftInstalled checks if the nft binary is installed, also in the sbin
+// directories a regular user's PATH may lack (#1370).
 func NftInstalled() bool {
-	_, err := exec.LookPath("nft")
-	return err == nil
+	return sysbin.Installed("nft")
 }
 
 // NftAvailable checks if nft is available and passwordless sudo is configured.
@@ -1158,10 +1159,9 @@ func NftUsable(cfg *config.NetworkConfig) bool {
 	return cfg.SudoAllowed() && NftAvailable()
 }
 
-// UfwInstalled checks if the ufw binary is installed
+// UfwInstalled checks if the ufw binary is installed (see NftInstalled).
 func UfwInstalled() bool {
-	_, err := exec.LookPath("ufw")
-	return err == nil
+	return sysbin.Installed("ufw")
 }
 
 // UfwActive checks if ufw is active.
@@ -1209,8 +1209,9 @@ func BridgeInTrustedZone() (bool, string, error) {
 // DROP, and reports the outcome to log: a warning when the rules could not be
 // checked or added, a notice when they were missing and were added. When sudo
 // refuses iptables, it asks for nothing if the FORWARD chain already accepts
-// the bridge's traffic. It acts once per process and bridge: later calls
-// report nothing.
+// the bridge's traffic. For a determinable bridge it acts once per process
+// and later calls report nothing; when the name cannot be determined it adds
+// no rules and warns on every call.
 // The bridge is the default profile's, which a container launched next gets;
 // once the container exists, use EnsureContainerBridgeInTrustedZone.
 func EnsureBridgeInTrustedZone(log func(string)) {
@@ -1230,14 +1231,25 @@ func EnsureBridgeInTrustedZone(log func(string)) {
 }
 
 // EnsureContainerBridgeInTrustedZone is EnsureBridgeInTrustedZone for the
-// network the container's eth0 is attached to. When that network cannot be
-// determined, it adds no rules and returns an error.
-func EnsureContainerBridgeInTrustedZone(containerName string) (bool, string, error) {
+// network the container's eth0 is attached to, and reports the outcome to
+// log: a warning when the rules could not be checked or added, a notice when
+// they were missing and were added. For a determinable network it acts once
+// per process and bridge: later calls report nothing. When the network
+// cannot be determined it adds no rules and warns on every call.
+func EnsureContainerBridgeInTrustedZone(containerName string, log func(string)) {
 	bridgeName, err := ContainerNetworkName(containerName)
 	if err != nil {
-		return false, "", fmt.Errorf("could not determine bridge name: %w", err)
+		err = fmt.Errorf("could not determine bridge name: %w", err)
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+		return
 	}
-	return ensureBridgeForwardOnce(bridgeName)
+	changed, _, err := ensureBridgeForwardOnce(bridgeName)
+	switch {
+	case err != nil:
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+	case changed:
+		log(fmt.Sprintf("Added iptables FORWARD rules for %s", bridgeName))
+	}
 }
 
 // ContainerNetworkName returns the Incus network the container's eth0 is
@@ -1253,10 +1265,10 @@ func ContainerNetworkName(containerName string) (string, error) {
 	return n.network, nil
 }
 
-// IptablesAvailable checks if the iptables binary is installed
+// IptablesAvailable checks if the iptables binary is installed (see
+// NftInstalled).
 func IptablesAvailable() bool {
-	_, err := exec.LookPath("iptables")
-	return err == nil
+	return sysbin.Installed("iptables")
 }
 
 // ForwardPolicyIsDrop checks if the iptables FORWARD chain policy is DROP

@@ -213,7 +213,7 @@ func TestEnsureOpenConnectivity_NoIPClosesPath(t *testing.T) {
 	if pathOpen {
 		t.Error("no IP: no forward rule names the container")
 	}
-	if !warnAbout(warns, "could not get container IP") {
+	if !warnAbout(warns, "has no IP address yet") {
 		t.Errorf("the missing IP must be reported, got %q", *warns)
 	}
 	if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "coi-") {

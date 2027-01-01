@@ -388,6 +388,11 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				if err := applyRunPreBootNetwork(s.containerName, a.cfg.Network.Mode, mgr.PreBootApplied, logFn); err != nil {
 					return err
 				}
+				// Cap the traffic leaving the session before first boot (shell
+				// parity). Fatal in every network mode.
+				if err := session.CapNewInstanceEgress(s.containerName, session.EgressRate(limitsConfig)); err != nil {
+					return err
+				}
 				if layout != nil && session.WorkspaceUnderSystemDir(s.absWorkspace) {
 					return fmt.Errorf("git worktree workspace %q is under a system directory; cannot preserve its host path to mount git internals safely", s.absWorkspace)
 				}
@@ -429,6 +434,9 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 					return err
 				}
 				if err := session.ReconcileNICSecurity(s.containerName, a.cfg.Network.Mode, logFn); err != nil {
+					return err
+				}
+				if err := session.ApplyNICEgressLimit(s.containerName, session.EgressRate(&a.cfg.Limits)); err != nil {
 					return err
 				}
 				// A persistent container from an older coi lacks the keys.
@@ -613,8 +621,9 @@ func (a *App) configureContainerRunPhase(s *runState) session.Phase {
 			// Git commit identity + [[credentials]], applied the same way the
 			// shell path does so `coi run -- git commit`/credential-consuming
 			// scripts behave identically (#726 follow-up). Applied on reuse too,
-			// not just fresh launches: the shell path re-applies both on reuse
-			// (setup.go runs them outside its fresh-only block), and the helpers
+			// not just fresh launches: the shell path re-applies the git identity
+			// on reuse (setup.go runs it outside its fresh-only block) but seeds
+			// [[credentials]] only on a fresh, non-resume launch, and the helpers
 			// are idempotent (SetupGitIdentityReadonly re-mounts, SetupGitIdentity
 			// re-writes, SetupCredentials re-pushes) — so a reused persistent
 			// container picks up identity/credential config changes made since it

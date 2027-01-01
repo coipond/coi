@@ -68,11 +68,11 @@ def test_slow_shutdown_exceeding_timeout_is_forced(coi_binary, cleanup_container
         time.sleep(1)
         child.send(
             "sudo systemd-run --unit=coi-test-slowstop -p TimeoutStopSec=45 "
-            "-p ExecStop='/bin/sleep 30' /bin/sleep infinity && echo SLOWSTOP_READY"
+            "-p ExecStop='/bin/sleep 30' /bin/sleep infinity && echo SLOWSTOP_READY_$((90+9))"
         )
         time.sleep(0.5)
         child.send("\x0d")
-        started = wait_for_text_in_monitor(monitor, "SLOWSTOP_READY", timeout=20)
+        started = wait_for_text_in_monitor(monitor, "SLOWSTOP_READY_99", timeout=20)
         assert started, "transient slow-stop unit should start"
 
     assert container_name in get_container_list(), (

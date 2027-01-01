@@ -84,6 +84,10 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 					nicSecurityRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
+				if err := RefuseNICEgressLimitMismatch(st.result.ContainerName, EgressRate(st.opts.LimitsConfig),
+					egressRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
+					return nil, err
+				}
 				st.opts.Logger("Container already running, reusing...")
 				if st.opts.Persistent && st.opts.ContainerName == "" {
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
@@ -134,6 +138,12 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 						nicSecurityRemedy(st.result.ContainerName, true)); err != nil {
 						return nil, err
 					}
+					// coi does not reconcile an explicit --container: its cap
+					// must already be the configured one.
+					if err := RefuseNICEgressLimitMismatch(st.result.ContainerName, EgressRate(st.opts.LimitsConfig),
+						egressRemedy(st.result.ContainerName, true)); err != nil {
+						return nil, err
+					}
 				}
 				if st.opts.ContainerName == "" {
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
@@ -170,7 +180,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 }
 
 // 4.6 Defense-in-depth: gate untrusted out-of-workspace mounts, forwarded
-// sockets, ad-hoc credential entries, and port publications at the single
+// sockets, credential entries, and port publications at the single
 // chokepoint every caller passes through. Runs on reuse paths too.
 func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 	gated := GateTrusted(TrustedForwarding{

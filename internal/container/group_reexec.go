@@ -29,7 +29,8 @@ var (
 	// for it: nil when it exited 0, *exec.ExitError when it ran and failed,
 	// any other error when it could not be started at all. While it waits
 	// it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT to argv's process;
-	// a SIGHUP or SIGINT the caller ignores stays ignored in both.
+	// a SIGHUP or SIGINT the caller ignores stays ignored in the child,
+	// but a SIGINT is caught and forwarded even then (see below).
 	// Overridable in tests.
 	reexecExec = func(path string, argv []string, env []string) error {
 		cmd := exec.Command(path, argv[1:]...)
@@ -52,6 +53,18 @@ var (
 		if err := cmd.Start(); err != nil {
 			return err
 		}
+		// A non-interactive shell starts a backgrounded command with
+		// SIGINT ignored, and a script that stops coi with kill -INT
+		// must still be answered: the waiter catches that SIGINT and
+		// forwards it. sudo forwards a SIGINT it receives whatever
+		// disposition it inherited, so the signal reaches the command
+		// — one that takes SIGINT over stops, one that ignores it
+		// does not, exactly as when the group is active and no re-exec
+		// happens. Catching it only here, after the child started,
+		// keeps the child's inherited ignore: catching it before Start
+		// would hand sudo and the command the default disposition and
+		// Ctrl+C at the terminal would kill a backgrounded coi.
+		signal.Notify(sigs, syscall.SIGINT)
 		waited := make(chan error, 1)
 		go func() { waited <- cmd.Wait() }()
 		for {
@@ -156,8 +169,8 @@ func MaybeReexecUnderIncusGroup() {
 	}
 
 	// The environment must reach the re-exec'd coi without values on the sudo
-	// argv: sudo stays alive for the whole session and any local user can read
-	// its command line. sudo's env_reset would otherwise strip HTTPS_PROXY,
+	// argv: sudo stays alive for the whole session and its command line is
+	// world-readable. sudo's env_reset would otherwise strip HTTPS_PROXY,
 	// COI_* config vars, the user's PATH, etc. — silently changing
 	// build/config behavior. Re-running as the SAME user is not a privilege
 	// escalation, so forwarding the full environment is safe here.
