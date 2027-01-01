@@ -212,7 +212,7 @@ func TestContainerExecCaptureRawTruncationNoteWithFailingCommand(t *testing.T) {
 // A stream that exactly fills the budget is kept whole, not truncated.
 func TestContainerExecCaptureJSONExactBudgetNotTruncated(t *testing.T) {
 	setupProfilesHome(t, nil, "[exec]\nmax_output = 26\n")
-	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'`)
+	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'; printf 'zyxwvutsrqponmlkjihgfedcba' >&2`)
 
 	var err error
 	out := captureOutput(t, &os.Stdout, func() {
@@ -228,8 +228,14 @@ func TestContainerExecCaptureJSONExactBudgetNotTruncated(t *testing.T) {
 	if got["stdout"] != "abcdefghijklmnopqrstuvwxyz" {
 		t.Errorf("stdout = %v, want the whole 26 bytes", got["stdout"])
 	}
+	if got["stderr"] != "zyxwvutsrqponmlkjihgfedcba" {
+		t.Errorf("stderr = %v, want the whole 26 bytes", got["stderr"])
+	}
 	if got["stdout_truncated"] != false || got["stdout_total_bytes"] != float64(26) {
-		t.Errorf("a full-budget stream reported truncation: %v", got)
+		t.Errorf("a full-budget stdout reported truncation: %v", got)
+	}
+	if got["stderr_truncated"] != false || got["stderr_total_bytes"] != float64(26) {
+		t.Errorf("a full-budget stderr reported truncation: %v", got)
 	}
 }
 
