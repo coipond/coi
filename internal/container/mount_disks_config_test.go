@@ -32,7 +32,8 @@ esac
 
 const foldGetJSON = `{"description":"d","config":{"user.coi.x":"1"},` +
 	`"expanded_config":{"environment.FROM_PROFILE":"p"},` +
-	`"devices":{"root":{"type":"disk","path":"/"}}}`
+	`"devices":{"root":{"type":"disk","path":"/"}},` +
+	`"expanded_devices":{"root":{"type":"disk","path":"/"},"eth0":{"type":"nic","network":"coi"}}}`
 
 // The decide callback reads the GET's state, its config rides in the PATCH
 // body next to the devices, and the read cache is seeded with the result:
@@ -87,8 +88,37 @@ func TestMountDisksWithConfig_FoldsConfigAndSeedsCache(t *testing.T) {
 	if err != nil || len(disks) != 3 || disks["root"].Path != "/" || disks["protect-1"].Source != "/host/1" {
 		t.Errorf("seeded devices wrong: %v %v", disks, err)
 	}
+	// The expanded entry must carry the profile's devices too: a seed of
+	// the instance's own devices there answers NIC and root-pool reads
+	// wrong (a profile eth0 would be "has no eth0 device").
+	expCfg, expDevs, err := expandedConfigAndDevices("fold")
+	if err != nil || expCfg["environment.FROM_PROFILE"] != "p" ||
+		expDevs["eth0"]["type"] != "nic" || expDevs["root"]["path"] != "/" ||
+		expDevs["protect-0"]["path"] != "/workspace/0" {
+		t.Errorf("seeded expanded state wrong: %v %v %v", expCfg, expDevs, err)
+	}
 	if got := len(calls(t, logPath)); got != 2 {
 		t.Errorf("seeded reads reached Incus (%d calls): %v", got, calls(t, logPath))
+	}
+}
+
+// A GET that reports no expanded_devices seeds only the local entry: the
+// expanded reads must go to Incus rather than answer from local devices.
+func TestMountDisksWithConfig_NoExpandedDevicesNoExpandedSeed(t *testing.T) {
+	logPath, _ := fakePatchIncus(t, `{"description":"d","config":{},"devices":{}}`)
+	m := &Manager{ContainerName: "fold3"}
+	if err := m.MountDisksWithConfig(diskMounts(1, ""), func(*PatchConfigInfo) map[string]string {
+		return map[string]string{"user.coi.y": "2"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := ConfigGet(context.Background(), "fold3", "user.coi.y"); err != nil || v != "2" {
+		t.Errorf("local seed lost the folded key: %q %v", v, err)
+	}
+	before := len(calls(t, logPath))
+	_, _, _ = expandedConfigAndDevices("fold3")
+	if len(calls(t, logPath)) == before {
+		t.Error("the expanded entry was seeded from a GET that reported no expanded_devices")
 	}
 }
 

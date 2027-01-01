@@ -368,8 +368,9 @@ func TestRestartStoppedContainer_DroppedDeviceRemovedInSameFlush(t *testing.T) {
 // config and the info the decide callback saw.
 type foldFake struct {
 	batchFake
-	gotCfg  map[string]string
-	gotSeen bool
+	gotCfg   map[string]string
+	gotSeen  bool
+	failFold bool // fail the folded call, so the plain retry path runs
 }
 
 func (f *foldFake) MountDisksWithConfig(mounts []container.DiskMount, decide func(*container.PatchConfigInfo) map[string]string) error {
@@ -383,6 +384,9 @@ func (f *foldFake) MountDisksWithConfig(mounts []container.DiskMount, decide fun
 	}
 	f.gotCfg = decide(info)
 	f.gotSeen = true
+	if f.failFold {
+		return errors.New("folded patch rejected")
+	}
 	return f.MountDisks(mounts)
 }
 
@@ -427,5 +431,30 @@ func TestDeviceBatch_NoSiblingNoFold(t *testing.T) {
 	}
 	if b.gcFolded {
 		t.Error("batch reported a fold it did not make")
+	}
+}
+
+// A refused PATCH that carried config may have been refused for the config:
+// the plain devices-only batch retries and lands the devices in one call
+// (the reconciler then writes the config). Flipping retryPlain to !sentCfg
+// skips that retry and drops to per-device calls, which this pins.
+func TestDeviceBatch_RefusedFoldedPatchRetriesPlain(t *testing.T) {
+	f := &foldFake{batchFake: *newBatchFake(), failFold: true}
+	commonName, common := gcTestCommonDevice()
+	sibName, sib := gcTestSiblingDevice(gcTestSibRel)
+	_, err := MountBatched(f, func(string) {}, func(mgr container.ContainerManager) error {
+		return mgr.(diskBatchMounter).MountDisks([]container.DiskMount{
+			{Name: commonName, Source: common.Source, Path: common.Path},
+			{Name: sibName, Source: sib.Source, Path: sib.Path, Readonly: true},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.gotCfg) == 0 {
+		t.Fatal("the fold sent no config: no plain retry would be owed")
+	}
+	if len(f.patches) != 1 || len(f.patches[0]) != 2 {
+		t.Errorf("want one plain batch retry carrying both devices, got %v", f.patches)
 	}
 }

@@ -833,10 +833,10 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	if secErr != nil {
 		return secErr
 	}
-	result.worktreeGCEnvFolded = batch.gcFolded
 	if err := batch.Flush(); err != nil {
 		return err
 	}
+	result.worktreeGCEnvFolded = batch.gcFolded
 
 	// Root disk limits before starting; the instance limits rode on init.
 	if opts.LimitsConfig.HasAny() {

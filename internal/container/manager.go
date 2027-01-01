@@ -212,10 +212,11 @@ func (m *Manager) MountDisksWithConfig(mounts []DiskMount, decide func(*PatchCon
 		return fmt.Errorf("failed to read instance %s: %w", m.ContainerName, err)
 	}
 	var inst struct {
-		Description    string                       `json:"description"`
-		Config         map[string]string            `json:"config"`
-		ExpandedConfig map[string]string            `json:"expanded_config"`
-		Devices        map[string]map[string]string `json:"devices"`
+		Description     string                       `json:"description"`
+		Config          map[string]string            `json:"config"`
+		ExpandedConfig  map[string]string            `json:"expanded_config"`
+		Devices         map[string]map[string]string `json:"devices"`
+		ExpandedDevices map[string]map[string]string `json:"expanded_devices"`
 	}
 	if err := json.Unmarshal([]byte(current), &inst); err != nil {
 		return fmt.Errorf("failed to parse instance %s: %w", m.ContainerName, err)
@@ -269,10 +270,17 @@ func (m *Manager) MountDisksWithConfig(mounts []DiskMount, decide func(*PatchCon
 	if len(cfg) > 0 {
 		// The PATCH merged cfg into the config and the mounts into the
 		// devices, so the post-write state is exactly that: seed it and the
-		// reconciler reads after the start cost no Incus call.
+		// reconciler reads after the start cost no Incus call. The expanded
+		// entry may only carry expanded devices (the profile's included), so
+		// it is seeded only when the GET reported them; without them the
+		// expanded reads go to Incus rather than a wrong answer.
+		var expandedDevices map[string]map[string]string
+		if inst.ExpandedDevices != nil {
+			expandedDevices = mergeDeviceMaps(inst.ExpandedDevices, mounts)
+		}
 		seedInstanceConfig(m.ContainerName,
 			mergeStringMaps(inst.Config, cfg), mergeStringMaps(inst.ExpandedConfig, cfg),
-			mergeDeviceMaps(inst.Devices, mounts))
+			mergeDeviceMaps(inst.Devices, mounts), expandedDevices)
 	}
 	return nil
 }

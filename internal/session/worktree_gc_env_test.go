@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -606,5 +608,97 @@ func TestConfigureGitIdentity_SkipsWhenFolded(t *testing.T) {
 		if strings.Contains(string(body), v) {
 			t.Errorf("folded launch wrote the gc env (%s):\n%s", v, body)
 		}
+	}
+}
+
+// addSiblingWorktree synthesizes a second linked worktree's admin dir under
+// common with its checkout outside the workspace: the fixture for the
+// whole-dir read-only sibling mount.
+func addSiblingWorktree(t *testing.T, common, name string) {
+	t.Helper()
+	admin := filepath.Join(common, "worktrees", name)
+	checkout := filepath.Join(filepath.Dir(common), name+"-checkout")
+	for _, d := range []string{admin, checkout} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, c string) {
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(checkout, ".git"), filepath.Join(admin, "gitdir")+"\n")
+	write(filepath.Join(admin, "HEAD"), "ref: refs/heads/"+name+"\n")
+	write(filepath.Join(admin, "gitdir"), filepath.Join(checkout, ".git")+"\n")
+}
+
+// The fresh-launch create path records the fold on the SetupResult, so the
+// identity phase skips the reconciler write: deleting the
+// result.worktreeGCEnvFolded assignment in createAndStartContainer fails
+// the sibling case here, hardcoding it true fails the plain case.
+func TestCreateAndStartContainer_RecordsGcEnvFold(t *testing.T) {
+	for _, sibling := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sibling=%v", sibling), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws := t.TempDir()
+			if sibling {
+				var common string
+				ws, common, _ = makeWorktree(t, t.TempDir())
+				addSiblingWorktree(t, common, "sib")
+			}
+			name := fmt.Sprintf("csc-fold-%v", sibling)
+			fakeLimitsIncusCases(t, name, "config: {}\ndevices: {}\n", "", "")
+			opts := &SetupOptions{WorkspacePath: ws, Logger: func(string) {}}
+			opts.Security.ProtectedPaths = []string{".husky"}
+			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+			if err := createAndStartContainer(context.Background(), result, opts, "img", name); err != nil {
+				t.Fatal(err)
+			}
+			if result.worktreeGCEnvFolded != sibling {
+				t.Errorf("worktreeGCEnvFolded = %v, want %v", result.worktreeGCEnvFolded, sibling)
+			}
+		})
+	}
+}
+
+// The stopped-restart reconcile records the fold the same way: deleting the
+// result.worktreeGCEnvFolded assignment in restartStoppedContainer fails
+// the sibling case here, hardcoding it true fails the plain case.
+func TestRestartStoppedContainer_RecordsGcEnvFold(t *testing.T) {
+	for _, sibling := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sibling=%v", sibling), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws := t.TempDir()
+			var common string
+			if sibling {
+				ws, common, _ = makeWorktree(t, t.TempDir())
+				addSiblingWorktree(t, common, "sib")
+			}
+			name := fmt.Sprintf("rsc-fold-%v", sibling)
+			// The workspace device sits at the host path: a worktree layout
+			// forces preserve-path, and the restart must see no move. The
+			// instance GET carries the RW common-dir mount a real reused
+			// worktree container has from its creation: the fold's sibling
+			// check reads the container's devices, not the host layout.
+			cases := ""
+			if sibling {
+				cases = `  *"query -X GET /1.0/instances/"*) echo '{"description":"","devices":{"git-worktree-common":{"type":"disk","source":"` +
+					common + `","path":"` + common + `"}}}' ;;
+`
+			}
+			logPath := fakeLimitsIncusCases(t, name,
+				"config: {}\ndevices:\n  workspace:\n    path: "+ws+"\n    source: "+ws+"\n    type: disk\n", "", cases)
+			opts := &SetupOptions{ContainerName: name, WorkspacePath: ws, Logger: func(string) {}}
+			opts.Security.ProtectedPaths = []string{".husky"}
+			result := &SetupResult{ContainerName: name, Manager: container.NewManager(name)}
+			if err := restartStoppedContainer(context.Background(), result, opts, name); err != nil {
+				t.Fatal(err)
+			}
+			if result.worktreeGCEnvFolded != sibling {
+				b, _ := os.ReadFile(logPath)
+				t.Errorf("worktreeGCEnvFolded = %v, want %v; calls:\n%s", result.worktreeGCEnvFolded, sibling, b)
+			}
+		})
 	}
 }

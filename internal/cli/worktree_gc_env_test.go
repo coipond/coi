@@ -191,3 +191,107 @@ func TestConfigureContainerRunPhase_SkipsWhenFolded(t *testing.T) {
 		}
 	}
 }
+
+// gcExecFake puts an incus on PATH whose config show carries coi's gc marker
+// and whose exec saves the env script its stdin carries (both exec branches
+// pass --env entries that way): the fixture for the container exec merge
+// tests.
+func gcExecFake(t *testing.T, name, envPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *"config show "*` + name + `) printf 'config:\n  user.coi.worktree_gc_env_keys: ` + gcTestMarker + `\ndevices: {}\n' ;;
+  *" exec "*|exec*) case "$*" in *eval*) cat > ` + envPath + ` ;; esac ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// An exec-level GIT_CONFIG_COUNT replaces the container-level one Incus
+// injects, so both exec branches fold coi's entries in after the caller's:
+// neither side is silently lost. Deleting the MergeWorktreeGCEnv call in
+// either branch of containerExecCmd fails this test.
+func TestContainerExec_MergesGitConfig(t *testing.T) {
+	for _, capture := range []bool{false, true} {
+		t.Run(fmt.Sprintf("capture=%v", capture), func(t *testing.T) {
+			setupProfilesHome(t, nil, "")
+			name := fmt.Sprintf("exec-gcmerge-%v", capture)
+			envPath := filepath.Join(t.TempDir(), "env")
+			gcExecFake(t, name, envPath)
+			args := []string{"container", "exec", name}
+			if capture {
+				args = append(args, "--capture")
+			}
+			args = append(args,
+				"--env", "GIT_CONFIG_COUNT=1", "--env", "GIT_CONFIG_KEY_0=user.name", "--env", "GIT_CONFIG_VALUE_0=Exec",
+				"--", "true")
+			var err error
+			captureOutput(t, &os.Stdout, func() { err = executeArgs(t, args...) })
+			if err != nil {
+				t.Fatalf("container exec: %v", err)
+			}
+			b, readErr := os.ReadFile(envPath)
+			if readErr != nil {
+				t.Fatalf("the exec carried no env script: %v", readErr)
+			}
+			got := string(b)
+			for _, want := range []string{
+				"export GIT_CONFIG_COUNT='3'", "export GIT_CONFIG_KEY_0='user.name'", "export GIT_CONFIG_VALUE_0='Exec'",
+				"export GIT_CONFIG_KEY_1='gc.reflogExpire'", "export GIT_CONFIG_VALUE_1='never'",
+				"export GIT_CONFIG_KEY_2='gc.reflogExpireUnreachable'", "export GIT_CONFIG_VALUE_2='never'",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("the exec env lost %s:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+// gcTestSiblingAPIJSON is a fake instance GET whose devices carry a read-only
+// sibling worktree admin dir beside the RW common dir: the fold reads the
+// container's devices from this GET.
+func gcTestSiblingAPIJSON() string {
+	n := gcTestDeviceName("worktrees/sib")
+	return `{"description":"","devices":{` +
+		`"git-worktree-common":{"type":"disk","source":"/repo/.git","path":"/repo/.git"},` +
+		`"` + n + `":{"type":"disk","source":"/repo/.git/worktrees/sib","path":"/repo/.git/worktrees/sib","readonly":"true"}}}`
+}
+
+// The run launch records the fold on the runState, so the configure phase
+// skips the reconciler write: deleting the s.worktreeGCEnvFolded assignment
+// in launchContainerRunPhase's preStart hook fails the sibling case here,
+// hardcoding it true fails the plain case.
+func TestLaunchContainerRunPhase_RecordsGcEnvFold(t *testing.T) {
+	for _, sibling := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sibling=%v", sibling), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ws := t.TempDir()
+			name := fmt.Sprintf("run-fold-%v", sibling)
+			cases := ""
+			if sibling {
+				cases = `  *"query -X GET /1.0/instances/"*) echo '` + gcTestSiblingAPIJSON() + `' ;;
+`
+			}
+			fakeIncusCases(t, name, "config: {}\ndevices: {}\n", "", cases)
+			cfg := config.GetDefaultConfig()
+			cfg.Network.Mode = config.NetworkModeOpen
+			cfg.Limits = config.LimitsConfig{}
+			a := &App{cfg: cfg}
+			s := &runState{absWorkspace: ws, containerName: name, img: "coi-default", slot: 1}
+			var err error
+			captureOutput(t, &os.Stderr, func() { _, err = a.launchContainerRunPhase(s).Run(context.Background()) })
+			if err != nil {
+				t.Fatalf("launch: %v", err)
+			}
+			if s.worktreeGCEnvFolded != sibling {
+				t.Errorf("worktreeGCEnvFolded = %v, want %v", s.worktreeGCEnvFolded, sibling)
+			}
+		})
+	}
+}

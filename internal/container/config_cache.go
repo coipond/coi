@@ -62,13 +62,17 @@ func invalidateConfigCache() {
 // known exactly (MountDisksWithConfig's PATCH), so the reads that follow a
 // launch answer from the cache instead of Incus. Call it right after the
 // write returns: the write's own invalidation has run, and nothing else has
-// touched Incus since.
-func seedInstanceConfig(name string, config, expanded map[string]string, devices map[string]map[string]string) {
+// touched Incus since. The expanded entry is seeded only when expandedDevices
+// is known: it must carry the profile-inherited devices too, and a local-only
+// device set there would answer NIC and root-pool reads wrong.
+func seedInstanceConfig(name string, config, expanded map[string]string, devices, expandedDevices map[string]map[string]string) {
 	configCacheMu.Lock()
 	defer configCacheMu.Unlock()
 	now := time.Now()
 	configCache[configCacheKey(name, false)] = &cachedInstanceConfig{at: now, config: config, devices: devices}
-	configCache[configCacheKey(name, true)] = &cachedInstanceConfig{at: now, config: expanded, devices: devices}
+	if expandedDevices != nil {
+		configCache[configCacheKey(name, true)] = &cachedInstanceConfig{at: now, config: expanded, devices: expandedDevices}
+	}
 }
 
 // readOnlyIncusVerbs are incus subcommands that never change instance config

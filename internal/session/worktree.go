@@ -333,9 +333,13 @@ func perFileProtectedAdminDir(layout *GitWorktreeLayout, workspacePath, rel stri
 // read-only: hooks (unless writable), config, info/attributes, commondir, and
 // per linked worktree admin dir either its config.worktree and its existing
 // commondir (the workspace's own, a checkout below the workspace, or opted
-// out via writable_paths) or the whole dir when its checkout is not in the
-// container — git there sees such a worktree as prunable and a plain
-// `git worktree prune` would delete it. Plus the same entries of each
+// out via writable_paths) or the whole dir when the checkout is not below
+// the workspace — usually that means not in the container, where git sees
+// such a worktree as prunable and a plain `git worktree prune` would delete
+// it. When the checkout is in the container after all (a [[mounts]] entry at
+// its path, or a worktree added there in an earlier session), every git
+// command that writes its admin dir fails read-only; writable_paths is its
+// opt-out. Plus the same entries of each
 // submodule git dir (modules/** and worktrees/<name>/modules/** of a
 // writable admin dir, materialized as on the workspace side), less
 // writable_paths.
@@ -417,10 +421,14 @@ func commonDirProtectedPaths(layout *GitWorktreeLayout, workspacePath string, wr
 // read-only mount blocks writes. A linked worktree admin dir is covered per
 // file (config.worktree and commondir) when it is the workspace's own, its
 // checkout resolves below the workspace, or writable_paths opts it out; every
-// other one is mounted read-only as a whole dir, because its checkout is not
-// in the container and git would prune it (HEAD, index, gitdir and logs must
-// stay unwritable there). The sinks and their parent pins are mounted in one
-// batch, as their number grows with the worktrees.
+// other one is mounted read-only as a whole dir, because git would otherwise
+// prune a worktree whose admin dir the container cannot write (HEAD, index,
+// gitdir and logs must stay unwritable there). That usually means the
+// checkout is outside the container; when it is inside after all (a
+// [[mounts]] entry at its path, a worktree added there in an earlier
+// session), git commands in that worktree fail on the read-only admin dir
+// and writable_paths is the opt-out. The sinks and their parent pins are
+// mounted in one batch, as their number grows with the worktrees.
 //
 // writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns
 // the list of protected relative paths (for logging) and a
