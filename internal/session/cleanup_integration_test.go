@@ -113,7 +113,7 @@ func TestEndToEndCleanupWithOpenMode(t *testing.T) {
 	rulesForIP := countRulesForIP(t, containerIP)
 	t.Logf("Rules for container IP after setup: %d", rulesForIP)
 
-	// Simulate the container being stopped (like `sudo shutdown 0`)
+	// Simulate the container being stopped (like `sudo poweroff`)
 	if err := mgr.Stop(true); err != nil {
 		t.Fatalf("Failed to stop container: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestEndToEndCleanupWithRestrictedMode(t *testing.T) {
 	rulesForIP := countRulesForIP(t, containerIP)
 	t.Logf("Rules for container IP after setup: %d", rulesForIP)
 
-	// Simulate the container being stopped (like `sudo shutdown 0`)
+	// Simulate the container being stopped (like `sudo poweroff`)
 	if err := mgr.Stop(true); err != nil {
 		t.Fatalf("Failed to stop container: %v", err)
 	}

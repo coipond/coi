@@ -5,7 +5,7 @@ Tests the complete lifecycle:
 1. Start dummy in ephemeral mode
 2. Send a message and verify response
 3. Exit to bash shell
-4. Issue sudo shutdown 0
+4. Issue sudo poweroff
 5. Verify proper cleanup messages from coi
 6. Verify container is removed
 """
@@ -29,13 +29,13 @@ from support.helpers import (
 
 def test_ephemeral_session_with_shutdown(coi_binary, cleanup_containers, workspace_dir):
     """
-    Test ephemeral session lifecycle with sudo shutdown 0.
+    Test ephemeral session lifecycle with sudo poweroff.
 
     Flow:
     1. Start coi shell (ephemeral mode)
     2. Interact with dummy
     3. Exit claude to get to bash
-    4. Run sudo shutdown 0 to stop container
+    4. Run sudo poweroff to stop container
     5. Verify cleanup messages appear
     6. Verify container is deleted
     """
@@ -69,7 +69,7 @@ def test_ephemeral_session_with_shutdown(coi_binary, cleanup_containers, workspa
     containers = get_container_list()
     assert container_name in containers, f"Container {container_name} should be running"
 
-    # Step 3: Issue sudo poweroff (more immediate than shutdown 0)
+    # Step 3: Issue sudo poweroff
     output = poweroff_session(child)
 
     # Step 5: Wait for container to be deleted (60s to account for network teardown)

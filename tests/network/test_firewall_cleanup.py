@@ -323,7 +323,7 @@ def test_kill_cleans_up_restricted_rules(coi_binary, workspace_dir, cleanup_cont
     2. Clean up nft rules (delete by handle from ip coi forward)
     3. Then delete container
 
-    Note: Testing cleanup after 'sudo shutdown 0' is not possible with --background
+    Note: Testing cleanup after 'sudo poweroff' is not possible with --background
     mode since there's no cleanup loop. The interactive session cleanup is tested
     via the Go integration tests.
     """

@@ -24,7 +24,8 @@ func DeleteProtectionNote(containerName string) string {
 // alias, workspace and persistence metadata for running-container lookup.
 func (st *setupState) phaseCreateContainer(ctx context.Context) (Teardown, error) {
 	// Always launch as non-ephemeral so we can save session data even if container is stopped
-	// (e.g., via 'sudo shutdown 0' from within). Cleanup will delete unless persistent mode is configured.
+	// (e.g., via 'sudo poweroff' from within). Cleanup will delete unless
+	// persistent mode is configured.
 	var teardown Teardown
 	if !st.skipLaunch {
 		teardown = st.launchTeardown(ctx, true)

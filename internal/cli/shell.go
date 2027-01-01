@@ -731,7 +731,7 @@ func (a *App) prepareTmux(result *session.SetupResult, containerEnv map[string]s
 	// is needed. This replaces ~6 sequential incus round trips.
 	// When the tool exits the pane falls back to bash so the user can still
 	// interact: exit (leaves container running), Ctrl+b d (detach), or
-	// sudo shutdown 0 (stop). trap : INT keeps bash alive on Ctrl+C while
+	// sudo poweroff (stop). trap : INT keeps bash alive on Ctrl+C while
 	// Ctrl+C still works in the tool; exec bash avoids nested shells.
 	createCmd := buildTmuxNewSessionCmd(l.session, l.workspacePath, l.cliCmd, containerEnv)
 	prepOut, prepErr := result.Manager.ExecCommand(
