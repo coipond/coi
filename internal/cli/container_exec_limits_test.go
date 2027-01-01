@@ -335,7 +335,10 @@ func TestContainerExec_LimitsKeepExitCodes(t *testing.T) {
 
 func TestContainerExec_TtyIsNotTimedOut(t *testing.T) {
 	setupProfilesHome(t, nil, "[exec]\ntimeout = \"100ms\"\n")
-	fakeExecIncus(t, `case "$*" in *" timeout "*) exit 9 ;; esac; sleep 0.5; exit 3`)
+	fakeIncusCases(t, "c1", "", "RUNNING",
+		`  *"exec "*" timeout "*) exit 9 ;;
+  *"exec "*) sleep 0.5; exit 3 ;;
+`)
 
 	err := executeArgs(t, "container", "exec", "-t", "c1", "--", "x")
 	if got := ExitCodeFor(err); got != 3 {
