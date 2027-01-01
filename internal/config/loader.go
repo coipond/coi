@@ -854,11 +854,11 @@ func sanitizeUntrustedExec(e *ExecConfig, src untrustedSource) {
 		warnUntrustedIgnored("exec.timeout", why, src.path)
 		e.Timeout = ""
 	}
-	if e.MaxOutput != 0 {
+	if e.MaxOutput != nil {
 		const why = "it changes how much command output coi container exec keeps"
 		src.refuse("exec.max_output", why)
 		warnUntrustedIgnored("exec.max_output", why, src.path)
-		e.MaxOutput = 0
+		e.MaxOutput = nil
 	}
 }
 

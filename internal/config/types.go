@@ -368,8 +368,9 @@ type ExecConfig struct {
 	Timeout string `toml:"timeout"`
 	// MaxOutput caps the bytes `coi container exec --capture` keeps per
 	// stream, keeping the head and the tail of what the command wrote.
-	// Unset or 0 = keep everything.
-	MaxOutput int `toml:"max_output"`
+	// Unset or 0 = keep everything; a pointer so an explicit 0 lifts an
+	// earlier limit.
+	MaxOutput *int `toml:"max_output"`
 }
 
 // SSHConfig contains SSH-related settings

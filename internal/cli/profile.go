@@ -916,7 +916,7 @@ func printProfileClean(p *config.ProfileConfig) {
 
 // printProfileExec prints its section of a profile's config, if present.
 func printProfileExec(p *config.ProfileConfig) {
-	if p.Exec == nil || (p.Exec.Timeout == "" && p.Exec.MaxOutput == 0) {
+	if p.Exec == nil || (p.Exec.Timeout == "" && p.Exec.MaxOutput == nil) {
 		return
 	}
 	fmt.Println()
@@ -924,7 +924,7 @@ func printProfileExec(p *config.ProfileConfig) {
 	if p.Exec.Timeout != "" {
 		fmt.Printf("timeout = %q\n", p.Exec.Timeout)
 	}
-	if p.Exec.MaxOutput != 0 {
-		fmt.Printf("max_output = %d\n", p.Exec.MaxOutput)
+	if p.Exec.MaxOutput != nil {
+		fmt.Printf("max_output = %d\n", *p.Exec.MaxOutput)
 	}
 }

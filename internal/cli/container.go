@@ -612,6 +612,7 @@ keeps per stream.`,
 		if err := execCfg.Validate(); err != nil {
 			return &config.ConfigError{Err: err}
 		}
+		maxOutput := config.IntVal(execCfg.MaxOutput)
 
 		if capture {
 			// For capture mode, use ExecArgsCaptureResult (no bash -c
@@ -633,7 +634,7 @@ keeps per stream.`,
 				Cwd:       cwd,
 				Env:       env,
 				Timeout:   timeout,
-				MaxOutput: execCfg.MaxOutput,
+				MaxOutput: maxOutput,
 			}
 
 			if cmd.Flags().Changed("user") {
@@ -650,9 +651,9 @@ keeps per stream.`,
 				fmt.Print(captureResult.Stdout) // No newline, preserve exact output
 				// The truncation note goes out before the exit-code handling:
 				// a truncated command that also fails must still say so.
-				if execCfg.MaxOutput > 0 && captureResult.StdoutTotal > int64(execCfg.MaxOutput) {
+				if maxOutput > 0 && captureResult.StdoutTotal > int64(maxOutput) {
 					fmt.Fprintf(os.Stderr, "coi: stdout truncated to %d of %d bytes ([exec] max_output)\n",
-						execCfg.MaxOutput, captureResult.StdoutTotal)
+						maxOutput, captureResult.StdoutTotal)
 				}
 				if err != nil {
 					if errors.Is(err, container.ErrExecTimedOut) {
@@ -674,9 +675,9 @@ keeps per stream.`,
 			if timeout > 0 {
 				result["timed_out"] = errors.Is(err, container.ErrExecTimedOut)
 			}
-			if execCfg.MaxOutput > 0 {
-				result["stdout_truncated"] = captureResult.StdoutTotal > int64(execCfg.MaxOutput)
-				result["stderr_truncated"] = captureResult.StderrTotal > int64(execCfg.MaxOutput)
+			if maxOutput > 0 {
+				result["stdout_truncated"] = captureResult.StdoutTotal > int64(maxOutput)
+				result["stderr_truncated"] = captureResult.StderrTotal > int64(maxOutput)
 				result["stdout_total_bytes"] = captureResult.StdoutTotal
 				result["stderr_total_bytes"] = captureResult.StderrTotal
 			}

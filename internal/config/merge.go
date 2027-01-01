@@ -1022,7 +1022,7 @@ func mergeCleanInto(dst *CleanConfig, src *CleanConfig) {
 // mergeExecInto merges the [exec] fields src sets into dst.
 func mergeExecInto(dst *ExecConfig, src *ExecConfig) {
 	mergeScalar(&dst.Timeout, src.Timeout)
-	mergeScalar(&dst.MaxOutput, src.MaxOutput)
+	mergePtr(&dst.MaxOutput, src.MaxOutput)
 }
 
 func mergeShellInto(dst *ShellConfig, src *ShellConfig) {

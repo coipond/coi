@@ -345,3 +345,38 @@ func TestContainerExec_TtyIsNotTimedOut(t *testing.T) {
 		t.Fatalf("exit code = %d (err %v), want the command's own 3", got, err)
 	}
 }
+
+// max_output = 0 in a profile lifts the user config's limit: all output is
+// kept and the json has no truncation fields.
+func TestContainerExec_ProfileLiftsMaxOutput(t *testing.T) {
+	setupProfilesHome(t, map[string]string{"full": "[exec]\nmax_output = 0\n"}, "[exec]\nmax_output = 10\n")
+	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'`)
+
+	var err error
+	out := captureOutput(t, &os.Stdout, func() {
+		err = executeArgs(t, "container", "exec", "c1", "--profile", "full", "--capture", "--", "x")
+	})
+	if err != nil {
+		t.Fatalf("exec --capture: %v", err)
+	}
+	var got map[string]any
+	if jerr := json.Unmarshal([]byte(out), &got); jerr != nil {
+		t.Fatalf("output %q is not JSON: %v", out, jerr)
+	}
+	want := map[string]any{"stdout": "abcdefghijklmnopqrstuvwxyz", "stderr": "", "exit_code": float64(0), "error": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("exec --capture JSON = %v, want %v", got, want)
+	}
+}
+
+func TestProfileInfo_PrintsZeroMaxOutput(t *testing.T) {
+	profiles := map[string]string{"full": "[exec]\nmax_output = 0\n"}
+	out := captureOutput(t, &os.Stdout, func() {
+		if err := executeWithProfiles(t, profiles, "", "profile", "info", "full"); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, "[exec]\nmax_output = 0\n") {
+		t.Errorf("coi profile info lacks max_output = 0:\n%s", out)
+	}
+}

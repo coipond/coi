@@ -35,12 +35,12 @@ func TestExecTimeoutDuration(t *testing.T) {
 }
 
 func TestExecValidate_MaxOutput(t *testing.T) {
-	if err := (ExecConfig{MaxOutput: -1}).Validate(); err == nil {
+	if err := (ExecConfig{MaxOutput: new(-1)}).Validate(); err == nil {
 		t.Error("Validate accepted max_output = -1")
 	} else if !strings.HasPrefix(err.Error(), "[exec] max_output") {
 		t.Errorf("error = %v, want the [exec] max_output prefix", err)
 	}
-	for _, ok := range []ExecConfig{{}, {MaxOutput: 1000}, {Timeout: "30s", MaxOutput: 1000}} {
+	for _, ok := range []ExecConfig{{}, {MaxOutput: new(1000)}, {Timeout: "30s", MaxOutput: new(1000)}} {
 		if err := ok.Validate(); err != nil {
 			t.Errorf("Validate(%+v) = %v", ok, err)
 		}
@@ -51,20 +51,21 @@ func TestExecValidate_MaxOutput(t *testing.T) {
 }
 
 func TestExecConfig_ProfileOverridesDefault(t *testing.T) {
-	if got := GetDefaultConfig().Exec; got.Timeout != "" || got.MaxOutput != 0 {
+	if got := GetDefaultConfig().Exec; got.Timeout != "" || got.MaxOutput != nil {
 		t.Fatalf("default [exec] = %+v, want unset", got)
 	}
 	newCfg := func() *Config {
 		cfg := GetDefaultConfig()
-		cfg.Merge(&Config{Exec: ExecConfig{Timeout: "1m", MaxOutput: 5000}})
+		cfg.Merge(&Config{Exec: ExecConfig{Timeout: "1m", MaxOutput: new(5000)}})
 		cfg.Profiles = map[string]ProfileConfig{
 			"quick": {Exec: &ExecConfig{Timeout: "10s"}},
+			"full":  {Exec: &ExecConfig{MaxOutput: new(0)}},
 			"other": {Container: ContainerConfig{Image: "coi-other"}},
 		}
 		return cfg
 	}
 
-	if got := synthesizeDefaultProfile(newCfg()).Exec; got.Timeout != "1m" || got.MaxOutput != 5000 {
+	if got := synthesizeDefaultProfile(newCfg()).Exec; got.Timeout != "1m" || IntVal(got.MaxOutput) != 5000 {
 		t.Errorf("default profile [exec] = %+v, want the config's 1m/5000", got)
 	}
 
@@ -75,13 +76,14 @@ func TestExecConfig_ProfileOverridesDefault(t *testing.T) {
 	}{
 		{"other", "1m", 5000},
 		{"quick", "10s", 5000},
+		{"full", "1m", 0},
 	}
 	for _, tt := range tests {
 		cfg := newCfg()
 		if err := cfg.ApplyProfile(tt.profile); err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Exec.Timeout != tt.wantTime || cfg.Exec.MaxOutput != tt.wantOutput {
+		if cfg.Exec.Timeout != tt.wantTime || IntVal(cfg.Exec.MaxOutput) != tt.wantOutput {
 			t.Errorf("--profile %s: [exec] = %+v, want timeout %q max_output %d",
 				tt.profile, cfg.Exec, tt.wantTime, tt.wantOutput)
 		}
@@ -89,13 +91,17 @@ func TestExecConfig_ProfileOverridesDefault(t *testing.T) {
 }
 
 func TestExecConfig_Inherits(t *testing.T) {
-	parent := ProfileConfig{Exec: &ExecConfig{Timeout: "1m", MaxOutput: 5000}}
-	if got := mergeProfiles(parent, ProfileConfig{}).Exec; got == nil || got.Timeout != "1m" || got.MaxOutput != 5000 {
+	parent := ProfileConfig{Exec: &ExecConfig{Timeout: "1m", MaxOutput: new(5000)}}
+	if got := mergeProfiles(parent, ProfileConfig{}).Exec; got == nil || got.Timeout != "1m" || IntVal(got.MaxOutput) != 5000 {
 		t.Errorf("child without [exec] = %+v, want the parent's 1m/5000", got)
 	}
 	child := ProfileConfig{Exec: &ExecConfig{Timeout: "5s"}}
-	if got := mergeProfiles(parent, child).Exec; got == nil || got.Timeout != "5s" || got.MaxOutput != 5000 {
+	if got := mergeProfiles(parent, child).Exec; got == nil || got.Timeout != "5s" || IntVal(got.MaxOutput) != 5000 {
 		t.Errorf("child [exec] = %+v, want timeout 5s over the parent's max_output", got)
+	}
+	child = ProfileConfig{Exec: &ExecConfig{MaxOutput: new(0)}}
+	if got := mergeProfiles(parent, child).Exec; got == nil || got.MaxOutput == nil || *got.MaxOutput != 0 {
+		t.Errorf("child [exec] = %+v, want its max_output 0 over the parent's 5000", got)
 	}
 	if parent.Exec.Timeout != "1m" {
 		t.Errorf("merge changed the parent: %q", parent.Exec.Timeout)
@@ -107,11 +113,11 @@ func TestProfileValidate_Exec(t *testing.T) {
 	if err := badTime.Validate("p"); err == nil {
 		t.Error("Validate accepted timeout = \"soon\"")
 	}
-	badOutput := ProfileConfig{Exec: &ExecConfig{MaxOutput: -1}}
+	badOutput := ProfileConfig{Exec: &ExecConfig{MaxOutput: new(-1)}}
 	if err := badOutput.Validate("p"); err == nil {
 		t.Error("Validate accepted max_output = -1")
 	}
-	good := ProfileConfig{Exec: &ExecConfig{Timeout: "30s", MaxOutput: 1000}}
+	good := ProfileConfig{Exec: &ExecConfig{Timeout: "30s", MaxOutput: new(1000)}}
 	if err := good.Validate("p"); err != nil {
 		t.Errorf("Validate(30s/1000) = %v", err)
 	}
@@ -143,7 +149,7 @@ func TestExecConfig_UntrustedDropped(t *testing.T) {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
 	}
-	if cfg.Exec.Timeout != "5m" || cfg.Exec.MaxOutput != 20000 {
+	if cfg.Exec.Timeout != "5m" || IntVal(cfg.Exec.MaxOutput) != 20000 {
 		t.Errorf("trusted 5m/20000 + project 1s/10: [exec] = %+v, want 5m/20000", cfg.Exec)
 	}
 	got := map[string]bool{}
@@ -164,9 +170,25 @@ func TestExecConfig_ProjectProfileDropped(t *testing.T) {
 	if err := cfg.ApplyProfile("repo"); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Exec.Timeout != "5m" || cfg.Exec.MaxOutput != 20000 {
+	if cfg.Exec.Timeout != "5m" || IntVal(cfg.Exec.MaxOutput) != 20000 {
 		t.Errorf("trusted 5m/20000 + project profile 1s/10: [exec] = %+v, want 5m/20000", cfg.Exec)
 	}
 	wantRefusal(t, cfg, "exec.timeout")
+	wantRefusal(t, cfg, "exec.max_output")
+}
+
+// An explicit 0 would lift the user's limit, so it is dropped like any other
+// value.
+func TestExecConfig_UntrustedZeroMaxOutputDropped(t *testing.T) {
+	cfg, _ := scopedLoad{
+		user:       "[exec]\nmax_output = 20000\n",
+		projProfls: map[string]string{"repo": "[exec]\nmax_output = 0\n"},
+	}.load(t)
+	if err := cfg.ApplyProfile("repo"); err != nil {
+		t.Fatal(err)
+	}
+	if IntVal(cfg.Exec.MaxOutput) != 20000 {
+		t.Errorf("trusted 20000 + project profile 0: max_output = %d, want 20000", IntVal(cfg.Exec.MaxOutput))
+	}
 	wantRefusal(t, cfg, "exec.max_output")
 }

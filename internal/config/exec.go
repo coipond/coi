@@ -27,8 +27,8 @@ func (e ExecConfig) Validate() error {
 	if _, err := e.TimeoutDuration(); err != nil {
 		return err
 	}
-	if e.MaxOutput < 0 {
-		return fmt.Errorf("[exec] max_output %d: must be 0 (no limit) or more", e.MaxOutput)
+	if IntVal(e.MaxOutput) < 0 {
+		return fmt.Errorf("[exec] max_output %d: must be 0 (no limit) or more", *e.MaxOutput)
 	}
 	return nil
 }

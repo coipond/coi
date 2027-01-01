@@ -288,7 +288,7 @@
 
 [exec]
 # timeout = "30s"                # coi container exec stops a command running longer and exits 124; unset = no time limit
-# max_output = 10000             # coi container exec --capture keeps at most this many bytes per stream (head and tail); unset = keep everything
+# max_output = 10000             # coi container exec --capture keeps at most this many bytes per stream (head and tail); 0 or unset = keep everything
 
 [detection]
 # gtfobins_source = "https://github.com/GTFOBins/GTFOBins.github.io.git"
