@@ -79,7 +79,7 @@ func TestMarkMaskOnlyFdEvents(t *testing.T) {
 		for i := range sensitiveFiles {
 			sf := &sensitiveFiles[i]
 			mask := sf.markMask(perm)
-			if extra := mask &^ (unix.FAN_OPEN | unix.FAN_OPEN_PERM | unix.FAN_CLOSE_WRITE); extra != 0 {
+			if extra := mask &^ (unix.FAN_OPEN | unix.FAN_OPEN_PERM | unix.FAN_CLOSE_WRITE | unix.FAN_CLOSE_NOWRITE); extra != 0 {
 				t.Errorf("%q mark mask has events without an fd: %#x", sf.rel, extra)
 			}
 			open := uint64(unix.FAN_OPEN)
@@ -91,6 +91,12 @@ func TestMarkMaskOnlyFdEvents(t *testing.T) {
 			}
 			if sf.writeLevel != "" && mask&unix.FAN_CLOSE_WRITE == 0 {
 				t.Errorf("%q has writeLevel but no FAN_CLOSE_WRITE", sf.rel)
+			}
+			if perm && sf.authRead && mask&unix.FAN_CLOSE_NOWRITE == 0 {
+				t.Errorf("%q has permission opens but no FAN_CLOSE_NOWRITE to end them", sf.rel)
+			}
+			if (!perm || !sf.authRead) && mask&unix.FAN_CLOSE_NOWRITE != 0 {
+				t.Errorf("%q (perm %v) has FAN_CLOSE_NOWRITE without permission opens", sf.rel, perm)
 			}
 		}
 	}
@@ -819,7 +825,7 @@ func procStatLine(pid int, comm string, start uint64) string {
 // with an unreadable /proc is not; a close matches only its own recorded
 // open; and a record of a gone process is pruned while a live one is kept.
 func TestAccountWrites(t *testing.T) {
-	_, mk := fakeProcPid(t)
+	procDir, mk := fakeProcPid(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "shadow")
 	other := filepath.Join(dir, "passwd")
@@ -899,6 +905,30 @@ func TestAccountWrites(t *testing.T) {
 			t.Error("an open by a same-named binary elsewhere was exempted")
 		}
 	})
+	t.Run("open by another program drops the record", func(t *testing.T) {
+		mk(26, tool, procStatLine(26, "useradd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(26, key)
+		mk(26, "/bin/cat", procStatLine(26, "cat", 5000), empty)
+		if a.opened(26, key) {
+			t.Error("an open by another program was exempted")
+		}
+		if a.closed(26, key) {
+			t.Error("the old record exempted a write after another program's open")
+		}
+	})
+	t.Run("unreadable start time drops the record", func(t *testing.T) {
+		mk(27, tool, procStatLine(27, "useradd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(27, key)
+		mk(27, tool, "", empty)
+		if a.opened(27, key) {
+			t.Error("an open with an unreadable start time was exempted")
+		}
+		if a.closed(27, key) {
+			t.Error("the old record exempted a write after the unreadable open")
+		}
+	})
 	t.Run("unreadable exe refused", func(t *testing.T) {
 		mk(17, "", procStatLine(17, "useradd", 5000), empty)
 		a := newAccountWrites()
@@ -965,8 +995,8 @@ func TestAccountWrites(t *testing.T) {
 		}
 	})
 	t.Run("bound stays small", func(t *testing.T) {
-		// The point of the bound is that one scan stays quick: a bound this
-		// large would let a single check read a million entries.
+		// The bound's point is that one scan stays quick; a much
+		// larger bound defeats it.
 		if maxFDScanEntries > 4096 {
 			t.Errorf("maxFDScanEntries = %d, the fd scan must stay bounded", maxFDScanEntries)
 		}
@@ -982,6 +1012,43 @@ func TestAccountWrites(t *testing.T) {
 			t.Error("a second close of the same pid was exempted")
 		}
 	})
+	t.Run("read-only close consumes the record", func(t *testing.T) {
+		mk(34, tool, procStatLine(34, "passwd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(34, key)
+		a.closedNowrite(34, key)
+		if a.closed(34, key) {
+			t.Error("a write close was exempted after the read-only close ended the record")
+		}
+	})
+	t.Run("recycled pid cannot use the record at close", func(t *testing.T) {
+		mk(35, tool, procStatLine(35, "passwd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(35, key)
+		mk(35, "/bin/bash", procStatLine(35, "bash", 6000), map[string]string{"7": target})
+		if a.closed(35, key) {
+			t.Error("a live process with a recycled pid used the old record")
+		}
+		if _, ok := a.records[35]; ok {
+			t.Error("the stale record was kept")
+		}
+	})
+	t.Run("overlapping opens are both consumed", func(t *testing.T) {
+		mk(36, tool, procStatLine(36, "usermod", 5000), empty)
+		a := newAccountWrites()
+		a.opened(36, key)
+		mk(36, tool, procStatLine(36, "usermod", 5000), map[string]string{"3": target})
+		if !a.opened(36, key) {
+			t.Fatal("the second open while the first was held was not exempted")
+		}
+		a.closedNowrite(36, key)
+		if !a.closed(36, key) {
+			t.Error("the writable close after the read-only close was not exempted")
+		}
+		if a.closed(36, key) {
+			t.Error("a second writable close was exempted")
+		}
+	})
 	t.Run("close of another inode keeps record", func(t *testing.T) {
 		mk(23, tool, procStatLine(23, "useradd", 5000), empty)
 		a := newAccountWrites()
@@ -994,6 +1061,20 @@ func TestAccountWrites(t *testing.T) {
 		}
 		if !a.closed(23, key) {
 			t.Error("the shadow close after another file's close was not exempted")
+		}
+	})
+	t.Run("open of another inode replaces the record", func(t *testing.T) {
+		mk(28, tool, procStatLine(28, "useradd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(28, key)
+		if !a.opened(28, otherKey) {
+			t.Error("the open of another inode was not exempted")
+		}
+		if a.closed(28, key) {
+			t.Error("the first inode's close was exempted after the record moved")
+		}
+		if !a.closed(28, otherKey) {
+			t.Error("the close of the recorded inode was not exempted")
 		}
 	})
 	t.Run("close without record", func(t *testing.T) {
@@ -1023,13 +1104,49 @@ func TestAccountWrites(t *testing.T) {
 			t.Error("the live process's old record was pruned")
 		}
 	})
+	t.Run("fresh record of a gone process survives prune", func(t *testing.T) {
+		mk(37, tool, procStatLine(37, "useradd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(37, key)
+		if err := os.RemoveAll(filepath.Join(procDir, "37")); err != nil {
+			t.Fatal(err)
+		}
+		mk(38, tool, procStatLine(38, "useradd", 5000), empty)
+		a.opened(38, key) // the insert prunes: 37's record is fresh and must stay
+		if !a.closed(37, key) {
+			t.Error("the exited tool lost its record before its close was read")
+		}
+	})
+	t.Run("every listed tool is exempt", func(t *testing.T) {
+		// The paths are spelled out, not read back from accountTools:
+		// dropping an entry from the list must fail here.
+		want := []string{
+			"/usr/sbin/useradd", "/usr/sbin/usermod", "/usr/sbin/userdel",
+			"/usr/sbin/newusers", "/usr/sbin/pwconv", "/usr/sbin/pwck",
+			"/usr/sbin/chpasswd", "/usr/bin/passwd", "/usr/bin/chage",
+		}
+		pid := 40
+		for _, exe := range want {
+			if !accountTools[exe] {
+				t.Errorf("%s is not in accountTools", exe)
+				continue
+			}
+			mk(pid, exe, procStatLine(pid, filepath.Base(exe), 5000), empty)
+			a := newAccountWrites()
+			if !a.opened(pid, key) {
+				t.Errorf("%s opening the file itself was not exempted", exe)
+			}
+			pid++
+		}
+	})
 }
 
 // TestReadEventsJudgesAccountTools checks the readEvents wiring over a
 // socketpair: an account tool's open is exempted and answered before the
 // reply, its close stays exempt after the tool's /proc is gone, another
-// program's open and close are not exempted, and a close of another file
-// keeps the record for the shadow close that follows.
+// program's open and close are not exempted, a close of another file keeps
+// the record for the shadow close that follows, and a read-only close
+// consumes the record.
 func TestReadEventsJudgesAccountTools(t *testing.T) {
 	procDir, mk := fakeProcPid(t)
 	dir := t.TempDir()
@@ -1141,6 +1258,26 @@ func TestReadEventsJudgesAccountTools(t *testing.T) {
 		t.Error("the shadow close after another file's close was not exempt")
 	}
 
+	// A read-only close ends the record: the write close that follows is
+	// judged on its own, and a tool that has exited by then is not exempt.
+	mk(4245, "/usr/bin/passwd", procStatLine(4245, "passwd", 5000), map[string]string{})
+	send(unix.FAN_OPEN_PERM, shadowFd, 4245)
+	if ev := next("passwd open"); !ev.accountTool {
+		t.Fatal("the account tool's open was not flagged exempt")
+	}
+	nextAllow("passwd open", shadowFd)
+	send(unix.FAN_CLOSE_NOWRITE, shadowFd, 4245)
+	if ev := next("shadow read close"); ev.accountTool {
+		t.Error("the read-only close was flagged exempt")
+	}
+	if err := os.RemoveAll(filepath.Join(procDir, "4245")); err != nil {
+		t.Fatal(err)
+	}
+	send(unix.FAN_CLOSE_WRITE, shadowFd, 4245)
+	if ev := next("shadow write close after read close"); ev.accountTool {
+		t.Error("the write close was exempt after the read-only close consumed the record")
+	}
+
 	// An event fd that cannot be fstat-ed: not approved, but its opener
 	// must still get its reply.
 	send(unix.FAN_OPEN_PERM, 999999, 4244)
@@ -1150,36 +1287,151 @@ func TestReadEventsJudgesAccountTools(t *testing.T) {
 	nextAllow("open with unreadable fd", 999999)
 }
 
+// TestReadEventsAnswersAfterJudging checks that a permission event is
+// answered only after the opener was judged: the fake process's stat is a
+// FIFO, so the judgement waits for the test to write it, and no reply may
+// reach the group before that.
+func TestReadEventsAnswersAfterJudging(t *testing.T) {
+	procDir, mk := fakeProcPid(t)
+	dir := t.TempDir()
+	shadow := filepath.Join(dir, "shadow")
+	if err := os.WriteFile(shadow, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shadowFd, err := unix.Open(shadow, unix.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(shadowFd)
+
+	const pid = 4250
+	mk(pid, "/usr/sbin/useradd", "", map[string]string{})
+	statFifo := filepath.Join(procDir, strconv.Itoa(pid), "stat")
+	if err := unix.Mkfifo(statFifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	evCh := make(chan rawFanEvent, 4)
+	w := NewFileWatcher("test-container", nil, nil)
+	go w.readEvents(ctx, fds[0], evCh)
+
+	var buf [24]byte
+	binary.NativeEndian.PutUint32(buf[0:], 24)
+	buf[4] = 1 // vers
+	binary.NativeEndian.PutUint16(buf[6:], 24)
+	binary.NativeEndian.PutUint64(buf[8:], unix.FAN_OPEN_PERM)
+	binary.NativeEndian.PutUint32(buf[16:], uint32(shadowFd))
+	binary.NativeEndian.PutUint32(buf[20:], pid)
+	if _, err := unix.Write(fds[1], buf[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	// The judgement waits at the FIFO: no reply may be written yet.
+	pfds := []unix.PollFd{{Fd: int32(fds[1]), Events: unix.POLLIN}}
+	n, err := unix.Poll(pfds, 300 /* ms */)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Error("the permission event was answered before the opener was judged")
+	}
+
+	// Write the start time: the judgement finishes and the reply follows.
+	go func() {
+		f, err := os.OpenFile(statFifo, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		_, _ = f.WriteString(procStatLine(pid, "useradd", 5000))
+		_ = f.Close()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n, err := unix.Poll(pfds, 100 /* ms */)
+		if err == nil && n > 0 {
+			var resp [8]byte
+			rn, rerr := unix.Read(fds[1], resp[:])
+			if rerr != nil || rn != 8 {
+				t.Fatalf("allow response: n=%d err=%v", rn, rerr)
+			}
+			if r := binary.NativeEndian.Uint32(resp[4:]); r != unix.FAN_ALLOW {
+				t.Errorf("allow response %d, want FAN_ALLOW", r)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no allow response after the judgement was released")
+		}
+	}
+	select {
+	case ev := <-evCh:
+		if !ev.accountTool {
+			t.Error("the judged open was not flagged exempt")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event for the judged open")
+	}
+}
+
 // TestHandleAccountToolEvents checks the exemption in handle: an exempted
 // open or close of /etc/shadow raises nothing, an unexempted one raises the
-// file's own level, and the exemption never covers another file or a
-// fallback FAN_OPEN event.
+// file's own level, the exemption never covers another file or a fallback
+// FAN_OPEN event, and in permission mode a live account tool's write is
+// exempt without a record while an unknown program's is not.
 func TestHandleAccountToolEvents(t *testing.T) {
 	old := procPidPattern
-	procPidPattern = t.TempDir() + "/%d"
+	procDir := t.TempDir()
+	procPidPattern = procDir + "/%d"
 	t.Cleanup(func() { procPidPattern = old })
+	// pid 31: a live account tool; pid 32: no /proc at all.
+	if err := os.MkdirAll(filepath.Join(procDir, "31"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/sbin/useradd", filepath.Join(procDir, "31", "exe")); err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]*monitoredFile{}
 	for i := range sensitiveFiles {
 		files[sensitiveFiles[i].rel] = &sensitiveFiles[i]
 	}
 	var got []ThreatEvent
 	w := NewFileWatcher("test-container", func(e ThreatEvent) { got = append(got, e) }, nil)
+	wPerm := NewFileWatcher("test-container", func(e ThreatEvent) { got = append(got, e) }, nil)
+	wPerm.permEvents = true
 	for _, tc := range []struct {
 		name string
 		rel  string
 		ev   rawFanEvent
+		perm bool        // the group takes permission events
 		want ThreatLevel // "" = no threat
 	}{
-		{"shadow perm open exempt", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN_PERM, pid: 30, accountTool: true}, ""},
-		{"shadow write exempt", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, ""},
-		{"shadow perm open flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN_PERM, pid: 30}, ThreatLevelHigh},
-		{"shadow write flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30}, ThreatLevelCritical},
-		{"passwd write still flagged", "etc/passwd", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, ThreatLevelHigh},
-		{"gshadow write still flagged", "etc/gshadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, ThreatLevelHigh},
-		{"fallback open flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN, pid: 30}, ThreatLevelHigh},
+		{"shadow perm open exempt", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN_PERM, pid: 30, accountTool: true}, true, ""},
+		{"shadow write exempt", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, true, ""},
+		{"shadow perm open flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN_PERM, pid: 30}, true, ThreatLevelHigh},
+		{"shadow write flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30}, true, ThreatLevelCritical},
+		{"shadow read close ignored", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_NOWRITE, pid: 30}, true, ""},
+		{"shadow write live tool exempt", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 31}, true, ""},
+		{"shadow write live unknown flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 32}, true, ThreatLevelCritical},
+		{"passwd write still flagged", "etc/passwd", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, true, ThreatLevelHigh},
+		{"gshadow write still flagged", "etc/gshadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, true, ThreatLevelHigh},
+		{"fallback open flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN, pid: 30}, false, ThreatLevelHigh},
+		{"fallback write live tool flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 31}, false, ThreatLevelCritical},
 	} {
 		got = nil
-		w.handle(inodeEntry{file: files[tc.rel]}, tc.ev)
+		h := w
+		if tc.perm {
+			h = wPerm
+		}
+		h.handle(inodeEntry{file: files[tc.rel]}, tc.ev)
 		switch {
 		case tc.want == "" && len(got) > 0:
 			t.Errorf("%s: threats %v, want none", tc.name, got)

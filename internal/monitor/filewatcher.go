@@ -317,6 +317,14 @@ func (w *FileWatcher) readEvents(ctx context.Context, ifd int, evCh chan<- rawFa
 				if key, ok := fdInode(fd); ok {
 					ev.accountTool = account.closed(pid, key)
 				}
+			} else if mask&unix.FAN_CLOSE_NOWRITE != 0 && fd >= 0 {
+				// A read-only open of the file ends here: its record is
+				// consumed so a recycled PID cannot reuse it. The close
+				// itself raises nothing; the event is forwarded like the
+				// rest, and handle ignores its mask.
+				if key, ok := fdInode(fd); ok {
+					account.closedNowrite(pid, key)
+				}
 			}
 
 			select {
@@ -377,7 +385,9 @@ func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 // flagged on a file marked authRead. ev.accountTool carries the open-time
 // decision for the tool; a FAN_OPEN_PERM event was checked while the opener
 // waited, a FAN_OPEN one (no permission events) is checked now, if the
-// process is still there.
+// process is still there. A live tool's close of a file it opened before
+// that inode was marked has no record: while it lives, its /proc identifies
+// it.
 func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 	mask, pid := ev.mask, ev.pid
 	authHelper := ev.authHelper
@@ -390,8 +400,9 @@ func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 			entry.file.openTitle, entry.file.openDesc,
 			entry.file.rel, "read", pid)
 	}
+	exempt := ev.accountTool || (w.permEvents && liveAccountTool(pid))
 	if mask&unix.FAN_CLOSE_WRITE != 0 && entry.file.writeLevel != "" &&
-		(!entry.file.authRead || !ev.accountTool) {
+		(!entry.file.authRead || !exempt) {
 		w.fire(entry.file.writeLevel, entry.file.category,
 			entry.file.writeTitle, entry.file.writeDesc,
 			entry.file.rel, "write", pid)
@@ -434,9 +445,10 @@ func isAuthHelper(pid int) bool {
 
 // accountTools are the container paths of the account-management programs
 // that rewrite /etc/shadow as part of their normal work: useradd, usermod,
-// userdel and newusers create or remove accounts, passwd and chage change
-// password data, pwconv and pwck convert or check the databases. Each opens
-// /etc/shadow read-write (shadow 4.17.4, the spw_open call in its src).
+// userdel and newusers create or remove accounts, passwd, chage and chpasswd
+// change password data, pwconv and pwck convert or check the databases. Each
+// opens /etc/shadow read-write (shadow 4.17.4, the spw_open call in its src;
+// chpasswd does it whenever it skips PAM, as with -e and -c).
 var accountTools = map[string]bool{
 	"/usr/sbin/useradd":  true,
 	"/usr/sbin/usermod":  true,
@@ -444,15 +456,20 @@ var accountTools = map[string]bool{
 	"/usr/sbin/newusers": true,
 	"/usr/sbin/pwconv":   true,
 	"/usr/sbin/pwck":     true,
+	"/usr/sbin/chpasswd": true,
 	"/usr/bin/passwd":    true,
 	"/usr/bin/chage":     true,
 }
 
 // accountRecord is one exempted account-tool open: the opener's start time
-// (a recycled PID must not reuse the record) and the inode it opened.
+// (compared at every close while its /proc is readable, so a recycled PID
+// cannot reuse the record), the inode it opened, and how many opens of it
+// are still outstanding: a tool may open the file twice and close the
+// read-only handle after the writable one.
 type accountRecord struct {
 	start uint64
 	key   inodeKey
+	opens int
 	at    time.Time
 }
 
@@ -491,6 +508,8 @@ func (a *accountWrites) opened(pid int, key inodeKey) bool {
 		return false
 	}
 	if rec, ok := a.records[pid]; ok && rec.start == start && rec.key == key {
+		rec.opens++
+		a.records[pid] = rec
 		return true
 	}
 	if holds, err := holdsInode(dir, key); err != nil || holds {
@@ -498,19 +517,58 @@ func (a *accountWrites) opened(pid int, key inodeKey) bool {
 		return false
 	}
 	a.prune()
-	a.records[pid] = accountRecord{start: start, key: key, at: time.Now()}
+	a.records[pid] = accountRecord{start: start, key: key, opens: 1, at: time.Now()}
 	return true
 }
 
 // closed reports whether host process pid closing a write on the inode key
-// is the close of a recorded account-tool open, and forgets the record.
+// is the close of a recorded account-tool open, and consumes one recorded
+// open. A record left by an earlier process that shared the PID is dropped,
+// not used.
 func (a *accountWrites) closed(pid int, key inodeKey) bool {
 	rec, ok := a.records[pid]
 	if !ok || rec.key != key {
 		return false
 	}
+	if a.stale(pid, rec) {
+		return false
+	}
+	a.consume(pid, rec)
+	return true
+}
+
+// closedNowrite consumes one recorded open when host process pid closes the
+// inode key without writing: the read-only open of the file ends here, and
+// its record must not outlive the close for a recycled PID to reuse.
+func (a *accountWrites) closedNowrite(pid int, key inodeKey) {
+	rec, ok := a.records[pid]
+	if !ok || rec.key != key || a.stale(pid, rec) {
+		return
+	}
+	a.consume(pid, rec)
+}
+
+// stale reports whether the record belongs to an earlier process that
+// shared the PID: while the process's /proc is readable its start time
+// says, and the record is dropped. A process whose /proc is gone cannot be
+// told apart and keeps its record.
+func (a *accountWrites) stale(pid int, rec accountRecord) bool {
+	start, err := procStartTime(fmt.Sprintf(procPidPattern, pid))
+	if err != nil || start == rec.start {
+		return false
+	}
 	delete(a.records, pid)
 	return true
+}
+
+// consume retires one outstanding open of the record.
+func (a *accountWrites) consume(pid int, rec accountRecord) {
+	rec.opens--
+	if rec.opens <= 0 {
+		delete(a.records, pid)
+		return
+	}
+	a.records[pid] = rec
 }
 
 // prune drops records older than accountRecordAge whose process is gone.
@@ -525,6 +583,15 @@ func (a *accountWrites) prune() {
 		}
 		delete(a.records, pid)
 	}
+}
+
+// liveAccountTool reports whether host process pid is right now one of the
+// account tools: its /proc is readable and its exe is a listed path. A tool
+// that opened the file before the inode was marked has no record; while it
+// lives its /proc identifies it.
+func liveAccountTool(pid int) bool {
+	exe, err := os.Readlink(fmt.Sprintf(procPidPattern, pid) + "/exe")
+	return err == nil && accountTools[exe]
 }
 
 // procStartTime returns the start time of the process whose /proc directory
@@ -721,7 +788,9 @@ func (sf *monitoredFile) markMask(perm bool) uint64 {
 	var mask uint64
 	switch {
 	case sf.openLevel != "" && sf.authRead && perm:
-		mask |= unix.FAN_OPEN_PERM
+		// FAN_CLOSE_NOWRITE tells the account-tool tracker that a
+		// read-only open of the file has ended.
+		mask |= unix.FAN_OPEN_PERM | unix.FAN_CLOSE_NOWRITE
 	case sf.openLevel != "":
 		mask |= unix.FAN_OPEN
 	}

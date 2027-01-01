@@ -336,17 +336,18 @@ class TestFileWatcherFanotify:
             )
 
     def test_account_tools_shadow_write_not_flagged(self, coi_binary, workspace_dir):
-        """useradd/userdel rewriting /etc/shadow raise no /etc/shadow threat; a
-        plain append does.
+        """useradd/userdel/chpasswd rewriting /etc/shadow raise no /etc/shadow
+        threat; a plain append does.
 
         The account tools open /etc/shadow read-write and rename a new file
-        over it on every run. The watcher exempts their open and the close of
-        that open, judged while the opener waits in open(). useradd still
-        raises threats for /etc/passwd and /etc/gshadow, so the checks filter
-        on the shadow path. Each rename replaces the watched inode and only
-        the first tool run after a backstop cycle is seen, so the loop spans
-        the grace period and two backstop cycles. After it, an append by bash
-        is detected as CRITICAL, so the watcher was live while the tools ran.
+        over it on every run (chpasswd -e does it directly, skipping PAM).
+        The watcher exempts their open and the close of that open, judged
+        while the opener waits in open(). useradd still raises threats for
+        /etc/passwd and /etc/gshadow, so the checks filter on the shadow
+        path. Each rename replaces the watched inode and only the first tool
+        run after a backstop cycle is seen, so the loop spans the grace
+        period and two backstop cycles. After it, an append by bash is
+        detected as CRITICAL, so the watcher was live while the tools ran.
         """
 
         def is_shadow(e):
@@ -361,9 +362,12 @@ class TestFileWatcherFanotify:
             while time.monotonic() < deadline:
                 rc = _incus_exec(
                     container_name,
-                    "useradd -M coi-shadow-test && userdel coi-shadow-test",
+                    "useradd -M coi-shadow-test && printf 'coi-shadow-test:"
+                    "$6$abc$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' "
+                    "| chpasswd -e && userdel coi-shadow-test",
                 )
-                assert rc == 0, f"useradd/userdel failed with exit code {rc}"
+                assert rc == 0, f"useradd/chpasswd -e/userdel failed with exit code {rc}"
                 tool_ok += 1
                 flagged = [e for e in get_threat_events(container_name) if is_shadow(e)]
                 assert not flagged, f"an account tool's /etc/shadow access was flagged: {flagged}"
