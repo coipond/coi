@@ -511,13 +511,26 @@ func TestContainerStart_ReleasesTheFreezeLock(t *testing.T) {
 	}
 }
 
+// frozenWithReason is the config of a container that both coi unfreeze and coi
+// container start resume.
+const frozenWithReason = "config:\n  user.coi.state_reason: monitor:x\ndevices:\n  eth0:\n    type: nic\n    network: incusbr0\n" +
+	"    security.ipv4_filtering: \"true\"\n    security.mac_filtering: \"true\"\n    security.port_isolation: \"true\"\n"
+
 // The container runs while its network policy is rebuilt, so the freeze lock
 // is free then. A failed rebuild takes it again to refreeze the container,
 // which keeps its reason.
-func TestUnfreeze_FreezeLockDuringARebuild(t *testing.T) {
-	const name = "coi-abc12345-4"
+func TestResume_FreezeLockDuringARebuild(t *testing.T) {
+	for cmd, name := range map[string]string{"unfreeze": "coi-abc12345-4", "container start": "coi-abc12345-6"} {
+		t.Run(cmd, func(t *testing.T) { testFreezeLockDuringARebuild(t, cmd, name) })
+	}
+}
+
+// testFreezeLockDuringARebuild is TestResume_FreezeLockDuringARebuild for one
+// command.
+func testFreezeLockDuringARebuild(t *testing.T, cmd, name string) {
+	t.Helper()
 	setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
-	logPath := fakeIncusCases(t, name, "config:\n  user.coi.state_reason: monitor:x\ndevices: {}\n", "FROZEN", "")
+	logPath := fakeIncusCases(t, name, frozenWithReason, "FROZEN", "")
 	writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
 	stubPolicyIntact(t, false, true)
 	stubNftUsable(t, true)
@@ -536,7 +549,7 @@ func TestUnfreeze_FreezeLockDuringARebuild(t *testing.T) {
 		}()
 		return errors.New("setup failed")
 	}
-	if err := executeArgs(t, "unfreeze", name); err == nil || !strings.Contains(err.Error(), "container left frozen") {
+	if err := executeArgs(t, append(strings.Fields(cmd), name)...); err == nil || !strings.Contains(err.Error(), "container left frozen") {
 		t.Errorf("err = %v, want the left-frozen error", err)
 	}
 	if calls := <-released; strings.Contains(calls, "pause "+name) {
@@ -546,6 +559,33 @@ func TestUnfreeze_FreezeLockDuringARebuild(t *testing.T) {
 	unset, pause, set := strings.Index(string(b), "config unset "+name), strings.Index(string(b), "pause "+name), strings.Index(string(b), "config set "+name+" user.coi.state_reason=monitor:x")
 	if unset < 0 || pause < unset || set < pause {
 		t.Errorf("want the reason cleared at %d, a freeze at %d and the reason set at %d, in this order:\n%s", unset, pause, set, b)
+	}
+}
+
+// Someone freezes the container while its network policy is rebuilt: their
+// reason stays when the rebuild succeeds.
+func TestResume_KeepsTheReasonOfALaterFreeze(t *testing.T) {
+	for cmd, name := range map[string]string{"unfreeze": "coi-abc12345-7", "container start": "coi-abc12345-8"} {
+		t.Run(cmd, func(t *testing.T) {
+			setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
+			logPath := fakeIncusCases(t, name, frozenWithReason, "FROZEN", "")
+			writeUnfreezeState(t, name, config.NetworkConfig{Mode: config.NetworkModeRestricted})
+			stubPolicyIntact(t, false, true)
+			stubNftUsable(t, true)
+			prevPre, prevApply := preStartIsolation, applyStartedIsolation
+			t.Cleanup(func() { preStartIsolation, applyStartedIsolation = prevPre, prevApply })
+			preStartIsolation = func(*App, *cobra.Command, string, *config.Config, bool) error { return nil }
+			applyStartedIsolation = func(*cobra.Command, string, *config.Config) error {
+				return container.SetStateReason(t.Context(), name, container.StateReasonUser)
+			}
+			if err := executeArgs(t, append(strings.Fields(cmd), name)...); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(logPath)
+			if set := strings.Index(string(b), "config set "+name); set < 0 || strings.LastIndex(string(b), "config unset "+name) > set {
+				t.Errorf("want no reason cleared after the later freeze:\n%s", b)
+			}
+		})
 	}
 }
 
@@ -590,7 +630,7 @@ func TestListOutput_SecretsRehidden(t *testing.T) {
 
 func TestSecretsExposedMessage(t *testing.T) {
 	err := errors.New("no space")
-	if got := secretsExposedMessage("c1", err, true); !strings.Contains(got, "Container c1 is FROZEN") || !strings.Contains(got, "(no space)") || !strings.HasSuffix(got, "coi unfreeze c1") {
+	if got := secretsExposedMessage("c1", err, true); !strings.Contains(got, "Container c1 is FROZEN") || !strings.Contains(got, "(no space)") || !strings.HasSuffix(got, "To set it and resume: coi unfreeze c1") {
 		t.Errorf("frozen message = %q", got)
 	}
 	if got := secretsExposedMessage("c1", err, false); !strings.Contains(got, "it can read the file") || !strings.HasSuffix(got, "coi shutdown c1") {

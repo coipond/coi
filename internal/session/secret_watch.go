@@ -242,8 +242,10 @@ func (s *secretMaskSet) splitUnsure(masked []string) (replaced, unsure []string)
 
 // maskStale masks every stale path and returns the paths it masked. It ends
 // only once no path is stale, so a file replaced during the change is masked
-// too. The caller has frozen the container.
-func (s *secretMaskSet) maskStale() (masked []string, err error) {
+// too. The caller has frozen the container. report is for a container that ran
+// until then: the update of a path that was replaced for sure then also sets
+// SecretsRehiddenAtConfigKey.
+func (s *secretMaskSet) maskStale(report bool) (masked []string, err error) {
 	for attempt := 0; ; attempt++ {
 		stale := s.stale()
 		if len(stale) == 0 {
@@ -256,7 +258,7 @@ func (s *secretMaskSet) maskStale() (masked []string, err error) {
 			}
 			return nil, err
 		}
-		if err = s.mask(stale); err != nil {
+		if err = s.mask(stale, report); err != nil {
 			time.Sleep(secretMaskRetryWait)
 			continue
 		}
@@ -268,8 +270,8 @@ func (s *secretMaskSet) maskStale() (masked []string, err error) {
 
 // mask makes Incus mount the masks of the files in stale again, in one update
 // of their devices: the devices never leave the container's config, where
-// RehideSecrets and the next start find them.
-func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
+// RehideSecrets and the next start find them. See maskStale for report.
+func (s *secretMaskSet) mask(stale map[string]maskedFile, report bool) error {
 	emptyFile, emptyDir, err := ensureMaskSources()
 	if err != nil {
 		return err
@@ -280,8 +282,13 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 		return fmt.Errorf("read the devices of %s: %w", s.mgr.ContainerName, err)
 	}
 	var devices []container.DiskMount
+	var config map[string]string
 	for path, f := range stale {
 		s.covered[path] = f
+		if report && !s.unsure[path] {
+			// A write of its own would hold up the next replacement, or a stop.
+			config = map[string]string{container.SecretsRehiddenAtConfigKey: time.Now().UTC().Format(time.RFC3339)}
+		}
 	}
 	for _, f := range stale {
 		// Incus cannot mount on a path inside the empty directory.
@@ -302,7 +309,7 @@ func (s *secretMaskSet) mask(stale map[string]maskedFile) error {
 		}
 		devices = append(devices, d)
 	}
-	if err := s.mgr.MountDisks(devices); err != nil {
+	if err := s.mgr.MountDisksWithConfig(devices, config); err != nil {
 		for path := range stale {
 			delete(s.covered, path)
 		}
@@ -328,7 +335,7 @@ func RehideSecrets(containerName string) error {
 	if err != nil {
 		return err
 	}
-	_, err = masks.maskStale()
+	_, err = masks.maskStale(false)
 	return err
 }
 
@@ -473,7 +480,7 @@ func (w *SecretMaskWatcher) check(ctx context.Context) {
 		return
 	}
 	// Not frozen, the masks are still set again: that ends the exposure.
-	masked, err := w.masks.maskStale()
+	masked, err := w.masks.maskStale(true)
 	switch {
 	case freezeErr != nil:
 	case err == nil && !alreadyFrozen:
@@ -497,15 +504,9 @@ func (w *SecretMaskWatcher) check(ctx context.Context) {
 	if len(replaced) == 0 {
 		return
 	}
-	// In the background: the next replacement must not wait for it.
+	// In the background and without the freeze lock: the next replacement must
+	// not wait for it.
 	w.reports.Go(func() {
-		// Incus refuses a stop while it changes the config.
-		release := container.LockFreeze(ctx, w.ContainerName)
-		err := container.SetSecretsRehiddenAt(ctx, w.ContainerName)
-		release()
-		if err != nil {
-			w.Warn(fmt.Sprintf("Warning: failed to record that secret_paths files were hidden again: %v", err))
-		}
 		policyaudit.WriteOrWarn(w.Warn, w.ContainerName, secretMaskDecision(replaced, policyaudit.ActionApplied, "the host replaced the file; it is hidden again and may have been readable for a moment"))
 		w.OnRehidden(replaced)
 	})

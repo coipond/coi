@@ -177,7 +177,7 @@ func secretsExposedMessage(containerName string, err error, frozen bool) string 
 	if !frozen {
 		return fmt.Sprintf("A secret_paths mask could not be set again after a change on the host (%v), and container %s could not be frozen: it can read the file. Stop it with: coi shutdown %s", err, containerName, containerName)
 	}
-	return fmt.Sprintf("Container %s is FROZEN: a secret_paths mask could not be set again after a change on the host (%v). To set it it and resume: coi unfreeze %s", containerName, err, containerName)
+	return fmt.Sprintf("Container %s is FROZEN: a secret_paths mask could not be set again after a change on the host (%v). To set it and resume: coi unfreeze %s", containerName, err, containerName)
 }
 
 // writeTerminal writes msg to the terminal at path, if it still exists.

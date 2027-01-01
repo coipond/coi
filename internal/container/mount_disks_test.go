@@ -159,3 +159,37 @@ func TestMountDisk_ClassifiesRecognizedFailure(t *testing.T) {
 		t.Errorf("error text = %q, want the Incus message", err)
 	}
 }
+
+// The config keys go into the last PATCH only: a failure before it must not
+// leave them set.
+func TestMountDisksWithConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mounts []DiskMount
+	}{
+		{"one body", diskMounts(1, "")},
+		{"split bodies", diskMounts(2000, strings.Repeat("x", 60))},
+		{"no devices", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logPath, bodyDir := fakeQueryIncus(t)
+			m := &Manager{ContainerName: "c1"}
+			if err := m.MountDisksWithConfig(tt.mounts, map[string]string{"user.k": "v"}); err != nil {
+				t.Fatal(err)
+			}
+			patches := len(calls(t, logPath)) - 1
+			if patches < 1 {
+				t.Fatal("no PATCH")
+			}
+			for i := range patches {
+				b, err := os.ReadFile(filepath.Join(bodyDir, strconv.Itoa(i)+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := strings.Contains(string(b), `"config":{"user.k":"v"}`), i == patches-1; got != want {
+					t.Errorf("PATCH %d of %d sets the config = %v, want %v", i+1, patches, got, want)
+				}
+			}
+		})
+	}
+}

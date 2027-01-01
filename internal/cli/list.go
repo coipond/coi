@@ -170,7 +170,8 @@ type ContainerInfo struct {
 	StateReason   string
 	StateReasonAt string
 	// SecretsRehiddenAt is when coi last hid a replaced secret_paths file
-	// again (UTC, RFC 3339).
+	// again (UTC, RFC 3339); "" while the container is frozen because that
+	// failed.
 	SecretsRehiddenAt string
 	// DiskUsage is the root disk usage in bytes (state.disk.root.usage); nil
 	// when the storage pool does not report it.
@@ -242,6 +243,9 @@ func listActiveContainers() ([]ContainerInfo, error) {
 		stateReason, _ := config[container.StateReasonConfigKey].(string)
 		stateReasonAt, _ := config[container.StateReasonAtConfigKey].(string)
 		secretsRehiddenAt, _ := config[container.SecretsRehiddenAtConfigKey].(string)
+		if container.StatusIsFrozen(status) && stateReason == string(container.StateReasonSecretPaths) {
+			secretsRehiddenAt = "" // from an earlier change: a mask is missing now
+		}
 
 		// Parse created_at time
 		createdTime := ""

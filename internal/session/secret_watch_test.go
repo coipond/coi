@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,6 @@ func newWatchFixture(t *testing.T, name string, files ...string) *watchFixture {
 	}
 	logPath := fakeLimitsIncusCases(t, name, yaml, "", `  *" pause `+name+`"*|"pause `+name+`") [ -f $d/pause-fails ] && { echo "Error: refused" >&2; exit 1; }
     [ -f $d/frozen ] && { echo "Error: The container is already frozen" >&2; exit 1; }; touch $d/frozen ;;
-  *"config set "*) [ -f $d/on-config-set ] && sh $d/on-config-set ;;
   *"stop `+name+` --force"*) [ -f $d/stop-fails ] && { echo "Error: refused" >&2; exit 1; }; rm -f $d/frozen $d/stopping; echo Stopped > $d/status ;;
   *'"action":"unfreeze"'*) [ -f $d/frozen ] && [ ! -f $d/stopping ] || { echo "Error: The container is already running" >&2; exit 1; }; rm $d/frozen ;;
   *"-X PATCH"*) [ -f $d/on-patch ] && sh $d/on-patch; [ -f $d/patch-fails ] && { echo "Error: no space" >&2; exit 1; } ;;
@@ -211,7 +211,7 @@ func TestSecretMaskWatcher_MasksAReplacedFileWhileFrozen(t *testing.T) {
 	calls := f.calls()
 	for _, want := range []string{
 		`"` + maskDeviceName("conf/.env") + `":{`, `"path":"/workspace/conf/.env"`, `"readonly":"true"`, `"shift":"true"`, `/masks/empty-file"`,
-		container.SecretsRehiddenAtConfigKey + "=",
+		`"config":{"` + container.SecretsRehiddenAtConfigKey + `":"`,
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("no %s in the incus calls:\n%s", want, calls)
@@ -414,22 +414,65 @@ func TestSecretMaskWatcher_FreezeFails(t *testing.T) {
 	})
 }
 
-// Incus refuses a stop while it changes the config, so the record of the
-// change is written under the freeze lock too.
-func TestSecretMaskWatcher_RecordsUnderTheFreezeLock(t *testing.T) {
-	f := newWatchFixture(t, "watch-record-lock", ".env")
-	w := f.loaded()
-	f.touch("on-config-set", "flock -n $HOME/.coi/run/"+f.name+".freeze.lock true && touch $d/unlocked")
-	t.Setenv("d", f.dir)
-	f.replace(".env")
-	w.check(t.Context())
-	receive(t, f.rehidden, "report")
-	if !strings.Contains(f.calls(), "config set ") {
-		t.Errorf("no record of the change:\n%s", f.calls())
+// The time of the change goes into the update of the mask, only when the host
+// replaced a file for sure. The watch makes no other config change, which
+// would hold up the next replacement.
+func TestSecretMaskWatcher_RecordsInTheMaskUpdate(t *testing.T) {
+	recorded := func(f *watchFixture) (out []bool) {
+		f.t.Helper()
+		if strings.Contains(f.calls(), "config set ") {
+			f.t.Errorf("a config change of its own:\n%s", f.calls())
+		}
+		for _, c := range strings.Split(f.calls(), "\n") {
+			if strings.Contains(c, "-X PATCH") {
+				_, rest, ok := strings.Cut(c, `"`+container.SecretsRehiddenAtConfigKey+`":"`)
+				at, _, _ := strings.Cut(rest, `"`)
+				if _, err := time.Parse(time.RFC3339, at); ok && err != nil {
+					f.t.Errorf("recorded time: %v", err)
+				}
+				out = append(out, ok)
+			}
+		}
+		return out
 	}
-	if _, err := os.Stat(filepath.Join(f.dir, "unlocked")); err == nil {
-		t.Error("the freeze lock was free during the config change")
-	}
+	t.Run("second replacement while the first is reported", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-record", ".env")
+		w := f.loaded()
+		reporting, goOn := make(chan bool), make(chan bool)
+		w.OnRehidden = func([]string) { reporting <- true; <-goOn }
+		defer w.reports.Wait()
+		defer close(goOn)
+		for range 2 {
+			f.replace(".env")
+			w.check(t.Context())
+			receive(t, reporting, "report")
+		}
+		if got := recorded(f); !slices.Equal(got, []bool{true, true}) {
+			t.Errorf("recorded = %v, want both", got)
+		}
+	})
+	t.Run("one of two files may not be replaced", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-record-mixed", "a/.env", "b/.env")
+		w := f.loaded()
+		w.masks.covered = map[string]maskedFile{}
+		w.masks.unsure = map[string]bool{"a/.env": true}
+		w.check(t.Context())
+		if got := receive(t, f.rehidden, "report"); !slices.Equal(got, []string{"b/.env"}) {
+			t.Errorf("reported %q, want only b/.env", got)
+		}
+		if got := recorded(f); !slices.Equal(got, []bool{true}) {
+			t.Errorf("recorded = %v, want one update that records it", got)
+		}
+	})
+	t.Run("coi unfreeze", func(t *testing.T) {
+		f := newWatchFixture(t, "watch-record-unfreeze", ".env")
+		if err := RehideSecrets(f.name); err != nil {
+			t.Fatal(err)
+		}
+		if got := recorded(f); !slices.Equal(got, []bool{false}) {
+			t.Errorf("recorded = %v, want one update that records nothing", got)
+		}
+	})
 }
 
 // Someone who holds the freeze lock is changing the frozen state: the watcher
