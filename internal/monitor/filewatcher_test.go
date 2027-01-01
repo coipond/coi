@@ -773,7 +773,8 @@ func TestMarkFilesClosesFds(t *testing.T) {
 
 // fakeProcPid points procPidPattern at a temp dir and returns it with a
 // builder for fake /proc entries: an exe symlink ("" for unreadable), a stat
-// file ("" for unreadable) and an fd dir (nil for unreadable) of symlinks.
+// file ("" for unreadable) and an fd dir (nil for unreadable) of symlinks,
+// each close-on-exec in fdinfo as the account tools open the file.
 func fakeProcPid(t *testing.T) (string, func(pid int, exe, stat string, fds map[string]string)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -802,11 +803,17 @@ func fakeProcPid(t *testing.T) (string, func(pid int, exe, stat string, fds map[
 		}
 		if fds != nil {
 			fddir := filepath.Join(pdir, "fd")
-			if err := os.MkdirAll(fddir, 0o755); err != nil {
-				t.Fatal(err)
+			infodir := filepath.Join(pdir, "fdinfo")
+			for _, d := range []string{fddir, infodir} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for name, target := range fds {
 				if err := os.Symlink(target, filepath.Join(fddir, name)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(infodir, name), []byte("pos:\t0\nflags:\t02100002\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1299,6 +1306,30 @@ func TestAccountWritesRecordHolders(t *testing.T) {
 			t.Error("the scan kept a gone process's old record")
 		}
 	})
+	for name, info := range map[string]string{
+		"not close-on-exec": "pos:\t0\nflags:\t0100002\n",
+		"no flags line":     "pos:\t0\n",
+		"bad flags":         "flags:\t02100009\n",
+		"unreadable fdinfo": "",
+	} {
+		t.Run("holder with a descriptor not its own: "+name, func(t *testing.T) {
+			mk(63, tool, procStatLine(63, "useradd", 5000), map[string]string{"4": target, "5": target})
+			file := filepath.Join(procDir, "63", "fdinfo", "5")
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if info != "" {
+				if err := os.WriteFile(file, []byte(info), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := newAccountWrites()
+			a.recordHolders(key)
+			if rec, ok := a.records[63]; ok {
+				t.Errorf("record %+v, want none", rec)
+			}
+		})
+	}
 	t.Run("non-numeric proc entries skipped", func(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(procDir, "self"), 0o755); err != nil {
 			t.Fatal(err)
@@ -1306,6 +1337,115 @@ func TestAccountWritesRecordHolders(t *testing.T) {
 		a := newAccountWrites()
 		a.recordHolders(key)
 	})
+}
+
+// TestAccountWritesRecordHoldersBudget checks the bound over all processes:
+// the holder that uses up the last entry is recorded, the next one is not.
+func TestAccountWritesRecordHoldersBudget(t *testing.T) {
+	_, mk := fakeProcPid(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shadow")
+	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const tool = "/usr/sbin/useradd"
+	const perTool = 1000
+	// The scan reads /proc in name order: four tools of perTool entries,
+	// one that takes what is left of the 4096, and one past it.
+	pids := []int{70, 71, 72, 73, 74, 75}
+	for i, pid := range pids {
+		n := perTool
+		switch i {
+		case 4:
+			n = 4096 - 4*perTool
+		case 5:
+			n = 1
+		}
+		fds := map[string]string{"3": target}
+		for fd := 4; len(fds) < n; fd++ {
+			fds[strconv.Itoa(fd)] = os.DevNull
+		}
+		mk(pid, tool, procStatLine(pid, "useradd", 5000), fds)
+	}
+	a := newAccountWrites()
+	a.recordHolders(inodeOf(t, target))
+	for _, pid := range pids[:5] {
+		if _, ok := a.records[pid]; !ok {
+			t.Errorf("holder %d within the bound was not recorded", pid)
+		}
+	}
+	if _, ok := a.records[75]; ok {
+		t.Error("a holder past the bound was recorded")
+	}
+
+	// One entry too many for what is left: refused, not cut short.
+	mk(74, tool, procStatLine(74, "useradd", 5000), map[string]string{"3": target})
+	fds := map[string]string{"3": target}
+	for fd := 4; len(fds) < 4096-4*perTool; fd++ {
+		fds[strconv.Itoa(fd)] = os.DevNull
+	}
+	mk(75, tool, procStatLine(75, "useradd", 5000), fds)
+	a = newAccountWrites()
+	a.recordHolders(inodeOf(t, target))
+	if _, ok := a.records[74]; !ok {
+		t.Error("a small holder within the bound was not recorded")
+	}
+	if _, ok := a.records[75]; ok {
+		t.Error("a holder whose list crosses the bound was recorded")
+	}
+}
+
+// TestAccountWritesJudgesDuringHolderScan checks that an open is judged
+// while a holder scan is still running: the first process's stat is a FIFO,
+// so the scan waits in the middle until the test writes it.
+func TestAccountWritesJudgesDuringHolderScan(t *testing.T) {
+	procDir, mk := fakeProcPid(t)
+	target := filepath.Join(t.TempDir(), "shadow")
+	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := inodeOf(t, target)
+	const tool = "/usr/sbin/useradd"
+	mk(80, tool, "", map[string]string{"4": target})
+	statFifo := filepath.Join(procDir, "80", "stat")
+	if err := unix.Mkfifo(statFifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mk(81, tool, procStatLine(81, "useradd", 5000), map[string]string{})
+
+	a := newAccountWrites()
+	scanned := make(chan struct{})
+	go func() {
+		a.recordHolders(key)
+		close(scanned)
+	}()
+	// Opening the write end returns once the scan has opened the other.
+	fifo, err := os.OpenFile(statFifo, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := make(chan bool, 1)
+	go func() { judged <- a.opened(81, key) }()
+	select {
+	case ok := <-judged:
+		if !ok {
+			t.Error("the open judged during the scan was not exempted")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the open waited for the holder scan")
+	}
+	if _, err := fifo.WriteString(procStatLine(80, "useradd", 5000)); err != nil {
+		t.Fatal(err)
+	}
+	fifo.Close()
+	select {
+	case <-scanned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the holder scan did not finish")
+	}
+	if _, ok := a.records[80]; !ok {
+		t.Error("the holder found by the scan was not recorded")
+	}
 }
 
 // TestReadEventsJudgesAccountTools checks the readEvents wiring over a

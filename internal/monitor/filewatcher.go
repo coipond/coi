@@ -623,18 +623,22 @@ func (a *accountWrites) prune() {
 // open when a mark pass first marks it: such a tool opened the file before
 // the inode was watched, so no open was judged while it waited, and its
 // close must still be exempt. A process whose exe, start time or fd list
-// cannot be read, one over the fd bound, and one holding no descriptor on
-// the inode are not recorded; neither is a process whose own open was
-// judged already.
+// cannot be read, one over an fd bound, one holding no descriptor on the
+// inode, and one holding a descriptor it may have inherited are not
+// recorded; neither is a process whose own open was judged already.
 func (a *accountWrites) recordHolders(key inodeKey) {
 	entries, err := os.ReadDir(procPath)
 	if err != nil {
 		return
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.prune()
+	a.mu.Unlock()
+	budget := maxHolderScanEntries
 	for _, d := range entries {
+		if budget <= 0 {
+			return
+		}
 		pid, err := strconv.Atoi(d.Name())
 		if err != nil {
 			continue
@@ -648,15 +652,31 @@ func (a *accountWrites) recordHolders(key inodeKey) {
 		if err != nil {
 			continue
 		}
-		if rec, ok := a.records[pid]; ok && rec.start == start && rec.key == key {
-			continue
-		}
-		n, err := countHolds(dir, key)
-		if err != nil || n == 0 {
-			continue
-		}
-		a.records[pid] = accountRecord{start: start, key: key, opens: n, at: time.Now()}
+		budget -= a.recordHolder(pid, dir, start, key, min(budget, maxFDScanEntries))
 	}
+}
+
+// recordHolder records the process if it holds the inode key through its own
+// opens, and returns how many fd entries it read, at most limit+1. The lock
+// is taken per process: an opener waits for it in readEvents. It covers the
+// fd scan too, so a close cannot be handled between the count and the insert.
+func (a *accountWrites) recordHolder(pid int, dir string, start uint64, key inodeKey, limit int) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if rec, ok := a.records[pid]; ok && rec.start == start && rec.key == key {
+		return 0
+	}
+	held, scanned, err := heldFDs(dir, key, limit)
+	if err != nil || len(held) == 0 {
+		return scanned
+	}
+	for _, fd := range held {
+		if !closeOnExec(dir, fd) {
+			return scanned
+		}
+	}
+	a.records[pid] = accountRecord{start: start, key: key, opens: len(held), at: time.Now()}
+	return scanned
 }
 
 // procStartTime returns the start time of the process whose /proc directory
@@ -679,51 +699,73 @@ func procStartTime(dir string) (uint64, error) {
 	return strconv.ParseUint(fields[19], 10, 64)
 }
 
-// maxFDScanEntries bounds how many entries of a process's fd list holdsInode
-// inspects. A process with more open files than this is not treated as the
+// maxFDScanEntries bounds how many entries of one process's fd list are
+// inspected. A process with more open files than this is not treated as the
 // tool's own open, which keeps the check's cost bounded; no account tool
 // holds anywhere near this many open files.
 const maxFDScanEntries = 1024
 
+// maxHolderScanEntries bounds the fd entries one holder scan inspects over
+// all processes. Tools past it are not recorded; a real one holds a handful
+// of open files, so this covers hundreds of them.
+const maxHolderScanEntries = 4 * maxFDScanEntries
+
 // holdsInode reports whether the process whose /proc directory is dir
 // already has an open file on the inode.
 func holdsInode(dir string, key inodeKey) (bool, error) {
-	n, err := countHolds(dir, key)
-	return n > 0, err
+	held, _, err := heldFDs(dir, key, maxFDScanEntries)
+	return len(held) > 0, err
 }
 
-// countHolds returns how many of the open files of the process whose /proc
-// directory is dir are on the inode. A descriptor that vanished during the
-// scan (ENOENT) is skipped; any other error means the list cannot be read.
-// A process with more than maxFDScanEntries open files is refused.
-func countHolds(dir string, key inodeKey) (int, error) {
+// heldFDs returns the descriptors on the inode held by the process whose
+// /proc directory is dir, and how many fd entries it read. A descriptor that
+// vanished during the scan (ENOENT) is skipped; any other error means the
+// list cannot be read. A process with more than limit open files is refused.
+func heldFDs(dir string, key inodeKey, limit int) (held []string, scanned int, err error) {
 	f, err := os.Open(dir + "/fd")
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	defer f.Close()
 
-	names, err := f.Readdirnames(maxFDScanEntries + 1)
-	if len(names) > maxFDScanEntries {
-		return 0, fmt.Errorf("%s/fd: more than %d open files", dir, maxFDScanEntries)
+	names, err := f.Readdirnames(limit + 1)
+	if len(names) > limit {
+		return nil, len(names), fmt.Errorf("%s/fd: more than %d open files", dir, limit)
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, err
+		return nil, len(names), err
 	}
-	n := 0
 	for _, name := range names {
 		var stat unix.Stat_t
 		if err := unix.Stat(filepath.Join(dir, "fd", name), &stat); err != nil {
 			if err == unix.ENOENT {
 				continue
 			}
-			return 0, err
+			return nil, len(names), err
 		}
 		if stat.Dev == key.dev && stat.Ino == key.ino {
-			n++
+			held = append(held, name)
 		}
 	}
-	return n, nil
+	return held, len(names), nil
+}
+
+// closeOnExec reports whether descriptor fd of the process whose /proc
+// directory is dir is close-on-exec. The account tools open /etc/shadow that
+// way (shadow 4.17.4, commonio_open), and such a descriptor cannot have come
+// through the exec that started the tool.
+func closeOnExec(dir, fd string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, "fdinfo", fd))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "flags:"); ok {
+			flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+			return err == nil && flags&unix.O_CLOEXEC != 0
+		}
+	}
+	return false
 }
 
 // fdInode returns the (device, inode) pair of an open file.
