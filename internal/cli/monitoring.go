@@ -145,13 +145,13 @@ func allowlistCIDRsProvider(cfg *config.Config, containerName string, getIP func
 // built in open mode. The rules are refreshed in the background until the
 // returned stop is called; the returned channel is closed once the first
 // refresh has finished (nil without a check).
-func (a *App) startEgressPermits(ctx context.Context, containerName string) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
+func (a *App) startEgressPermits(ctx context.Context, containerName string) (monitor.PermittedDestinationFunc, <-chan struct{}, func()) {
 	return runEgressPermits(ctx, a.newEgressPermits(containerName, network.GetContainerIP))
 }
 
 // runEgressPermits starts the background refresh of permits (nil: no check)
 // for startEgressPermits.
-func runEgressPermits(ctx context.Context, permits *network.EgressPermits) (func(proto, ip string, port int) bool, <-chan struct{}, func()) {
+func runEgressPermits(ctx context.Context, permits *network.EgressPermits) (monitor.PermittedDestinationFunc, <-chan struct{}, func()) {
 	if permits == nil {
 		return nil, nil, func() {}
 	}

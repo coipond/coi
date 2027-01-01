@@ -19,7 +19,7 @@ type Collector struct {
 	allowedCIDRsFn    func() []string
 	permitted         PermittedDestinationFunc
 	permittedReady    <-chan struct{} // nil once waited for
-	portPermitted     PermittedDestinationFunc
+	portPermitted     ExplicitPortPermitFunc
 	gateway           func() string
 	filesystemMonitor *FilesystemMonitor
 	// permittedFlows holds the flows the previous poll did not flag, keyed by
@@ -95,7 +95,7 @@ func AwaitPermitsReady(ctx context.Context, ready <-chan struct{}) error {
 
 // SetExplicitPortPermit supplies the explicit port-permit check (see
 // DaemonConfig.ExplicitPortPermit).
-func (c *Collector) SetExplicitPortPermit(fn PermittedDestinationFunc) {
+func (c *Collector) SetExplicitPortPermit(fn ExplicitPortPermitFunc) {
 	c.portPermitted = fn
 }
 

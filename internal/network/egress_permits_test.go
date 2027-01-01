@@ -177,7 +177,7 @@ func TestLocalAccessFromRules(t *testing.T) {
 func TestEgressPermits_LiveRulesAuthoritative(t *testing.T) {
 	hosts := []config.HostEntry{{IP: "10.0.0.5", Hostnames: []string{"stale"}}}
 	p := NewEgressPermits("10.1.2.3", hosts, nil)
-	if !p.Permits("TCP", "10.0.0.5", 22) {
+	if !p.Permits("TCP", "10.0.0.5", 22, false) {
 		t.Fatal("before any read, the configured host should be permitted")
 	}
 	rules, err := parseContainerEgressRules(allowlistChain, "10.1.2.3")
@@ -185,10 +185,10 @@ func TestEgressPermits_LiveRulesAuthoritative(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.rules = rules
-	if p.Permits("tcp", "10.0.0.5", 22) {
+	if p.Permits("tcp", "10.0.0.5", 22, false) {
 		t.Error("a host the live chain rejects must not be permitted from config")
 	}
-	if !p.Permits("tcp6", "192.168.1.20", 443) {
+	if !p.Permits("tcp6", "192.168.1.20", 443, false) {
 		t.Error("tcp6 should be treated as tcp")
 	}
 }
@@ -215,26 +215,26 @@ func TestEgressPermits_OwnAddress(t *testing.T) {
 "nft -j list chain ip coi input") echo "No such file or directory (cannot find specified path)" >&2; exit 1 ;;`)
 
 	p := NewEgressPermits("10.1.2.3", nil, nil)
-	if p.Permits("tcp", "10.1.2.3", 3000) {
+	if p.Permits("tcp", "10.1.2.3", 3000, false) {
 		t.Error("before the first read, the own address must not be permitted")
 	}
 	p.Refresh()
 	for _, proto := range []string{"tcp", "udp", "tcp6"} {
 		for _, port := range []int{3000, 22, 8080} {
-			if !p.Permits(proto, "10.1.2.3", port) {
+			if !p.Permits(proto, "10.1.2.3", port, false) {
 				t.Errorf("%s to 10.1.2.3:%d: want permitted", proto, port)
 			}
 		}
 	}
 	for _, ip := range []string{"10.1.2.4", "10.1.2.30", "10.1.2.1"} {
-		if p.Permits("tcp", ip, 3000) {
+		if p.Permits("tcp", ip, 3000, false) {
 			t.Errorf("tcp to %s:3000: want the chain's reject", ip)
 		}
 	}
 
 	other := NewEgressPermits("10.1.2.4", nil, nil) // no rules for it in the chain
 	other.Refresh()
-	if other.Permits("tcp", "10.1.2.4", 3000) {
+	if other.Permits("tcp", "10.1.2.4", 3000, false) {
 		t.Error("an address with no rules in the chain must not be permitted")
 	}
 }
@@ -245,7 +245,7 @@ func TestEgressPermits_OwnAddressListingFails(t *testing.T) {
 	fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi forward") exit 1 ;;`)
 	p := NewEgressPermits("10.1.2.3", nil, nil)
 	p.Refresh()
-	if p.Permits("tcp", "10.1.2.3", 3000) {
+	if p.Permits("tcp", "10.1.2.3", 3000, false) {
 		t.Error("own address must not be permitted when the rules cannot be read")
 	}
 }
@@ -337,9 +337,9 @@ func TestParseContainerInputRules(t *testing.T) {
 	})
 }
 
-// A missing input chain holds no rules and is not an error (allow_host_access
-// containers get no input rules, and a host that never set one up has no
-// chain); any other failure is an error the refresh must not swallow.
+// A missing input chain holds no rules and is not an error (a host that never
+// set one up has no chain); any other failure is an error the refresh must not
+// swallow.
 func TestReadContainerInputRules(t *testing.T) {
 	t.Run("missing chain", func(t *testing.T) {
 		fakeForwardHost(t, nftIptables, `"nft -j list chain ip coi input") echo "Error: No such file or directory" >&2; exit 1 ;;`)
@@ -458,10 +458,12 @@ func TestEgressPermits_HostProxyUsesInputChain(t *testing.T) {
 	})
 }
 
-// Without input rules for the container (allow_host_access opens the host and
-// emits none, and an old host may have no coi input chain at all) the forward
-// verdict stands for host addresses: a failed or empty input read must not
-// turn accepted host traffic into "rejected".
+// Without input rules for the container (a host that never set up a coi input
+// chain, or one holding only other containers' rules) the forward verdict
+// stands for host addresses: an empty input read must not turn accepted host
+// traffic into "rejected". (allow_host_access skips the host-input rules, but
+// blockDNS still adds its port-53 rejects, so the container's input rules are
+// rarely empty — see TestEgressPermits_InputPolicyAccept.)
 func TestEgressPermits_NoInputRulesForwardStands(t *testing.T) {
 	otherContainer := rule("coi-10.9.9.9",
 		`{"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "10.9.9.9"}}`,
@@ -479,7 +481,7 @@ func TestEgressPermits_NoInputRulesForwardStands(t *testing.T) {
 			stubHostAddrs(t, "10.1.2.1")
 			p := NewEgressPermits("10.1.2.3", nil, nil)
 			p.Refresh()
-			if !p.Permits("tcp", "10.1.2.1", 8080) {
+			if !p.Permits("tcp", "10.1.2.1", 8080, false) {
 				t.Error("the forward gateway accept must stand without input rules")
 			}
 		})
@@ -494,17 +496,17 @@ func TestEgressPermits_FailedInputReadKeepsSnapshot(t *testing.T) {
 	stubHostAddrs(t, "10.1.2.1")
 	p := NewEgressPermits("10.1.2.3", nil, nil)
 	p.Refresh()
-	if p.Permits("tcp", "10.1.2.1", 8080) {
+	if p.Permits("tcp", "10.1.2.1", 8080, false) {
 		t.Fatal("the rejected attempt must start out not permitted")
 	}
 	if err := os.WriteFile(failInput, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p.Refresh()
-	if p.Permits("tcp", "10.1.2.1", 8080) {
+	if p.Permits("tcp", "10.1.2.1", 8080, false) {
 		t.Error("a failed input read must keep the last verdict, not fall back to forward")
 	}
-	if !p.Permits("tcp", "8.8.8.8", 443) {
+	if !p.Permits("tcp", "8.8.8.8", 443, false) {
 		t.Error("the forward verdict must survive too")
 	}
 }
@@ -512,8 +514,85 @@ func TestEgressPermits_FailedInputReadKeepsSnapshot(t *testing.T) {
 func checkPermitsVia(t *testing.T, p *EgressPermits, cases []permitCase) {
 	t.Helper()
 	for _, tc := range cases {
-		if got := p.Permits(tc.proto, tc.ip, tc.port); got != tc.want {
+		if got := p.Permits(tc.proto, tc.ip, tc.port, false); got != tc.want {
 			t.Errorf("%s %s:%d permitted=%v, want %v", tc.proto, tc.ip, tc.port, got, tc.want)
 		}
+	}
+}
+
+// dnsRejectsOnly is the input chain of an allow_host_access container: coi
+// skips the host-input rules there, but blockDNS still adds its two port-53
+// rejects, so the container's input rules are not empty even though the host
+// is open.
+var dnsRejectsOnly = chainJSON(
+	rule("coi-10.1.2.3", saddrMatch, l4TCPUDP, dport("th", `53`), tcpResetVerdct),
+	rule("coi-10.1.2.3", saddrMatch, l4TCPUDP, dport("th", `53`), rejectVerdct),
+)
+
+// The coi input chain's policy is accept: its rules only close ports, so a
+// destination none of them matches is permitted. With allow_host_access the
+// chain holds only the DNS rejects, and the forward chain's private-range
+// reject must not make the host read as blocked: port 53 stays rejected.
+func TestEgressPermits_InputPolicyAccept(t *testing.T) {
+	// allowlist-mode forward: the private range (the gateway) is rejected.
+	forward := chainJSON(
+		rule("coi-10.1.2.3", saddrMatch, daddr(`{"prefix": {"addr": "10.0.0.0", "len": 8}}`), rejectVerdct),
+		rule("coi-10.1.2.3", saddrMatch, rejectVerdct),
+	)
+	fakePermitHost(t, string(forward), string(dnsRejectsOnly))
+	stubHostAddrs(t, "10.1.2.1")
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	checkPermitsVia(t, p, []permitCase{
+		{"tcp", "10.1.2.1", 3000, true}, // the host is open: no input rule closes it
+		{"udp", "10.1.2.1", 8080, true},
+		{"tcp", "10.1.2.1", 53, false}, // blockDNS still rejects DNS
+		{"udp", "10.1.2.1", 53, false},
+	})
+}
+
+// A TCP connection past its handshake got through the firewall: for a host
+// address the input chain accepted it — its first rule accepts established
+// traffic, which the parser skips — so the reject the parsed rules end with
+// cannot be the verdict. This is a connection the host opened into the
+// container: the remote address is the gateway on an ephemeral port.
+func TestEgressPermits_InboundHostConnection(t *testing.T) {
+	fakePermitHost(t, string(restrictedForward), string(restrictedInputChain))
+	stubHostAddrs(t, "10.1.2.1")
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	// established: the reply direction of a connection the host opened.
+	for _, port := range []int{59322, 3000} {
+		if !p.Permits("tcp", "10.1.2.1", port, true) {
+			t.Errorf("an established connection to the host on :%d must read as permitted", port)
+		}
+	}
+	// A fresh attempt (SYN_SENT) is still the input chain's own verdict.
+	if p.Permits("tcp", "10.1.2.1", 8080, false) {
+		t.Error("a new attempt to a rejected host port must stay not permitted")
+	}
+	// A non-host destination keeps the forward verdict whatever the state.
+	if !p.Permits("tcp", "8.8.8.8", 443, true) {
+		t.Error("the forward verdict must not change with the state")
+	}
+}
+
+// A failed read of the host's addresses (an empty list) keeps the last good
+// one: it must not read every host destination as a foreign address and let
+// the forward chain's gateway accept exempt a rejected attempt to the host.
+func TestEgressPermits_FailedHostAddrsKeepsSnapshot(t *testing.T) {
+	fakePermitHost(t, string(restrictedForward), string(restrictedInputChain))
+	prev := hostIPv4Addrs
+	t.Cleanup(func() { hostIPv4Addrs = prev })
+	hostIPv4Addrs = func() map[string]bool { return map[string]bool{"10.1.2.1": true} }
+	p := NewEgressPermits("10.1.2.3", nil, nil)
+	p.Refresh()
+	if p.Permits("tcp", "10.1.2.1", 8080, false) {
+		t.Fatal("the rejected attempt must start out not permitted")
+	}
+	hostIPv4Addrs = func() map[string]bool { return map[string]bool{} } // the read failed
+	p.Refresh()
+	if p.Permits("tcp", "10.1.2.1", 8080, false) {
+		t.Error("a failed address read must keep the last verdict, not fall back to forward")
 	}
 }

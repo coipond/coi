@@ -231,7 +231,7 @@ func TestCheckSuspicious_RFC1918_RestrictedMode(t *testing.T) {
 
 func TestCheckSuspicious_RFC1918_ByMode(t *testing.T) {
 	conn := Connection{Protocol: "tcp", LocalAddr: "10.0.0.2:51820", RemoteAddr: "192.168.1.1:80", State: "ESTABLISHED"}
-	permitted := func(_, ip string, port int) bool { return ip == "192.168.1.1" && port == 80 }
+	permitted := func(_, ip string, port int, _ bool) bool { return ip == "192.168.1.1" && port == 80 }
 	for _, tc := range []struct {
 		mode      config.NetworkMode
 		allowed   []string
@@ -257,7 +257,7 @@ func TestCheckSuspicious_RFC1918_ByMode(t *testing.T) {
 // flagged, and the other checks (C2 ports) still apply to the permitted host.
 func TestCheckSuspicious_FirewallPermittedDestination(t *testing.T) {
 	allowed := []string{"140.82.112.3/32"}
-	permitted := func(_, ip string, port int) bool { return ip == "10.50.0.100" && (port == 443 || port == 4444) }
+	permitted := func(_, ip string, port int, _ bool) bool { return ip == "10.50.0.100" && (port == 443 || port == 4444) }
 	check := func(remote string) string {
 		return checkSuspicious(Connection{Protocol: "tcp", LocalAddr: "10.0.0.2:51820", RemoteAddr: remote, State: "ESTABLISHED"}, config.NetworkModeAllowlist, allowed, permitted, nil, nil)
 	}
@@ -275,13 +275,47 @@ func TestCheckSuspicious_FirewallPermittedDestination(t *testing.T) {
 	}
 }
 
+// A connection the host opened into the container has the host as its remote
+// address; past its handshake it proves the firewall accepted it, so the permit
+// check is asked with established=true and the destination is exempt. A
+// SYN_SENT attempt to the same address is not.
+func TestCheckSuspicious_EstablishedHostConnection(t *testing.T) {
+	permitted := func(_, ip string, _ int, established bool) bool {
+		return ip == "10.47.0.1" && established
+	}
+	for _, tc := range []struct {
+		state   string
+		flagged bool
+	}{
+		{"ESTABLISHED", false},
+		{"TIME_WAIT", false},
+		{"SYN_SENT", true},
+	} {
+		conn := Connection{Protocol: "tcp", LocalAddr: "10.47.0.5:3000", RemoteAddr: "10.47.0.1:59322", State: tc.state}
+		reason := checkSuspicious(conn, config.NetworkModeRestricted, nil, permitted, nil, nil)
+		if flagged := strings.Contains(reason, "Private address"); flagged != tc.flagged {
+			t.Errorf("%s: got %q, want flagged=%t", tc.state, reason, tc.flagged)
+		}
+	}
+	// firewallRejects keeps its own rule: only a SYN_SENT attempt rejects.
+	est := Connection{Protocol: "tcp", LocalAddr: "10.47.0.5:3000", RemoteAddr: "10.47.0.1:59322", State: "ESTABLISHED"}
+	if firewallRejects(est, permitted) {
+		t.Error("an established connection is not a rejection")
+	}
+	sent := est
+	sent.State = "SYN_SENT"
+	if !firewallRejects(sent, permitted) {
+		t.Error("a SYN_SENT attempt the permits do not accept is a rejection")
+	}
+}
+
 // An explicit permit for host:port skips the suspicious-port check for that
 // exact host:port only, in every mode.
 func TestCheckSuspicious_ExplicitPortPermit(t *testing.T) {
 	portPermitted := func(_, ip string, port int) bool {
 		return (ip == "203.0.113.10" || ip == "192.168.1.50") && port == 8080
 	}
-	firewall := func(_, ip string, _ int) bool { return ip == "192.168.1.50" || ip == "192.168.1.60" }
+	firewall := func(_, ip string, _ int, _ bool) bool { return ip == "192.168.1.50" || ip == "192.168.1.60" }
 	for _, tc := range []struct {
 		mode    config.NetworkMode
 		remote  string

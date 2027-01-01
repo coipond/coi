@@ -59,7 +59,7 @@ func (f *fakeEgressPermits) Start(context.Context, time.Duration) { f.started++ 
 func (f *fakeEgressPermits) Ready() <-chan struct{} { return f.ready }
 
 // Permits accepts 10.0.0.20 only.
-func (f *fakeEgressPermits) Permits(_, ip string, _ int) bool { return ip == "10.0.0.20" }
+func (f *fakeEgressPermits) Permits(_, ip string, _ int, _ bool) bool { return ip == "10.0.0.20" }
 
 // A one-shot coi monitor reads the permit rules before it collects; watch mode
 // leaves the first read to Start, and its first collection waits for that
@@ -79,7 +79,7 @@ func TestMonitorPermitted_ReadsRules(t *testing.T) {
 		if ready != wantReady {
 			t.Errorf("watch=%t: ready %v, want %v", watch, ready, wantReady)
 		}
-		if permitted == nil || !permitted("udp", "10.0.0.20", 8080) || permitted("udp", "10.0.0.1", 8080) {
+		if permitted == nil || !permitted("udp", "10.0.0.20", 8080, false) || permitted("udp", "10.0.0.1", 8080, false) {
 			t.Errorf("watch=%t: permitted is not the permits' check", watch)
 		}
 	}
@@ -182,10 +182,10 @@ func TestMonitorSetup_OwnAddress(t *testing.T) {
 				t.Fatal("ready not closed after the first refresh")
 			}
 		}
-		if !got.PermittedDestination("tcp", "10.99.0.5", 3000) {
+		if !got.PermittedDestination("tcp", "10.99.0.5", 3000, false) {
 			t.Errorf("watch=%t: a connection to the container's own address must be permitted", watch)
 		}
-		if got.PermittedDestination("tcp", "10.99.0.9", 3000) {
+		if got.PermittedDestination("tcp", "10.99.0.9", 3000, false) {
 			t.Errorf("watch=%t: another private address must stay rejected", watch)
 		}
 		stop()
@@ -219,10 +219,10 @@ func TestStartSessionMonitoring_OwnAddress(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("ready not closed after the first refresh")
 	}
-	if !got.PermittedDestination("tcp", "10.99.0.5", 3000) {
+	if !got.PermittedDestination("tcp", "10.99.0.5", 3000, false) {
 		t.Error("a connection to the container's own address must be permitted")
 	}
-	if got.PermittedDestination("tcp", "10.99.0.9", 3000) {
+	if got.PermittedDestination("tcp", "10.99.0.9", 3000, false) {
 		t.Error("another private address must stay rejected")
 	}
 }

@@ -5,7 +5,10 @@ Tests that:
   input chain rejects, is a WARNING marked "rejected by the firewall" in the
   session monitor and in `coi monitor`, not a HIGH that pauses the container:
   for addresses of the host the verdict reads the input chain, as it reads the
-  forward chain for every other destination."""
+  forward chain for every other destination;
+- the same on a port that is not suspicious: the old forward-only verdict raised
+  nothing there, the input verdict rates the rejected attempt like any other
+  blocked address."""
 
 from support.monitoring import (
     get_threat_events,
@@ -51,3 +54,12 @@ def test_restricted_blocked_host_attempt_warning(test_workspace, coi_binary):
         assert mon, f"coi monitor reported no threat about {dest}"
         assert mon[0].get("level") == "warning", mon
         assert "rejected by the firewall" in mon[0].get("description", ""), mon
+        # A port that is not suspicious: the old forward-only verdict raised
+        # nothing here (the forward gateway accept exempted the host); the
+        # input verdict rates this rejected attempt like any other blocked one.
+        plain = f"{gw}:3000"
+        holders.append(hold_connect(container_name, gw, 3000, proto="udp"))
+        found = wait_for_threats(container_name, lambda e: plain in e.get("description", ""))
+        assert found, f"no threat about {plain}; events: {get_threat_events(container_name)}"
+        assert found[0].get("level") == "warning", found
+        assert "rejected by the firewall" in found[0].get("description", ""), found

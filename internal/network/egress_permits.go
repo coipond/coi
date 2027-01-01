@@ -423,12 +423,16 @@ func localAccessFromRules(rules []egressRule) (on, ok bool) {
 // runtime changes and a blocked probe of another port on the same host is still
 // flagged. For an address of the host itself the container's input-chain rules
 // decide: that traffic never traverses the forward chain, whose gateway accept
-// would otherwise read a rejected attempt to the host as accepted. The rules
-// are re-read in the background (Start), so Permits never blocks a monitor on
-// nft. Until they have been read — or if they cannot be read, or hold nothing
-// for this container — the configured host entries answer instead: each on its
-// own ports, else the global allowed_ports, else all ports. Ready tells when
-// the first read has finished.
+// would otherwise read a rejected attempt to the host as accepted. The input
+// chain's policy is accept — its rules only close ports — so there a
+// destination no rule matches is permitted, and a TCP connection past its
+// handshake was accepted by the chain's established rule whatever the parsed
+// rules say. The rules are re-read in the background (Start), so Permits
+// never blocks a monitor on nft. Until they have been read — or if they
+// cannot be read, or hold nothing for this container — the configured host
+// entries answer instead: each on its own ports, else the global
+// allowed_ports, else all ports. Ready tells when the first read has
+// finished.
 type EgressPermits struct {
 	containerIP  string
 	hosts        []config.HostEntry
@@ -437,11 +441,13 @@ type EgressPermits struct {
 	mu sync.RWMutex
 	// rules: nil until a read returned rules for this container.
 	rules []egressRule
-	// input: the container's input-chain rules; empty when it has none
-	// (allow_host_access, or no coi input chain), which leaves the forward
-	// verdict standing for host addresses.
+	// input: the container's input-chain rules; empty only when the coi input
+	// chain holds none for it (a host that never set one up: allow_host_access
+	// skips the host-input rules, but blockDNS still adds its port-53 rejects).
+	// Empty leaves the forward verdict standing for host addresses.
 	input []egressRule
-	// hostAddrs: the host's IPv4 addresses at the last successful read.
+	// hostAddrs: the host's IPv4 addresses at the last successful read; a
+	// failed read (empty) keeps the previous ones.
 	hostAddrs map[string]bool
 
 	ready     chan struct{}
@@ -488,17 +494,26 @@ func (p *EgressPermits) Refresh() {
 		// the last good snapshot whole.
 		return
 	}
+	// An empty address list means the read failed (every host has at least the
+	// loopback); keeping the last one stops a failed read from reading every
+	// host destination as a foreign address again.
+	addrs := hostIPv4Addrs()
 	p.mu.Lock()
 	p.rules = rules
 	p.input = input
-	p.hostAddrs = hostIPv4Addrs()
+	if len(addrs) > 0 {
+		p.hostAddrs = addrs
+	}
 	p.mu.Unlock()
 }
 
 // Permits reports whether the firewall accepts proto ("tcp"/"udp", any case;
 // "tcp6"/"udp6" too) traffic to ip:port, or ip is the container's own address,
-// which never crosses the forward chain.
-func (p *EgressPermits) Permits(proto, ipStr string, port int) bool {
+// which never crosses the forward chain. established says the socket is a TCP
+// connection past SYN_SENT: its handshake got through the firewall, so for an
+// address of the host the input chain accepted it (its first rule accepts
+// established traffic) whatever the parsed rules say.
+func (p *EgressPermits) Permits(proto, ipStr string, port int, established bool) bool {
 	ip := net.ParseIP(ipStr).To4()
 	if ip == nil {
 		return false
@@ -519,17 +534,32 @@ func (p *EgressPermits) Permits(proto, ipStr string, port int) bool {
 		if net.ParseIP(p.containerIP).Equal(ip) {
 			return true
 		}
-		// A connection to an address the host owns is delivered through the
-		// input hook and never traverses the forward chain, so the container's
-		// input rules decide it. Without input rules for this container
-		// (allow_host_access, or no coi input chain) the forward verdict
-		// stands.
+		// The input chain decides host addresses only when the container has
+		// rules there: without them (no coi input chain) the forward verdict
+		// stands, because the input chain's accept policy would then answer
+		// for traffic it never saw.
 		if len(input) > 0 && hostAddrs[ip.String()] {
-			return firstMatchPermits(input, proto, ip, port)
+			if established {
+				return true
+			}
+			return inputPermits(input, proto, ip, port)
 		}
 		return firstMatchPermits(rules, proto, ip, port)
 	}
 	return hostEntriesPermit(p.hosts, p.allowedPorts, proto, ip, port)
+}
+
+// inputPermits is firstMatchPermits for the coi input chain, whose policy is
+// accept: its rules only ever close ports, so a destination none of them
+// matches — a reply the chain's established rule accepts (the parser skips
+// that rule), DHCP, a port only another container's rules touch — is permitted.
+func inputPermits(rules []egressRule, proto string, ip net.IP, port int) bool {
+	for _, r := range rules {
+		if r.matches(proto, ip, port) {
+			return r.accept
+		}
+	}
+	return true
 }
 
 func hostEntriesPermit(hosts []config.HostEntry, allowedPorts []int, proto string, ip net.IP, port int) bool {
