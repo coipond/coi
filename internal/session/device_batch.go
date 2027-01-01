@@ -45,6 +45,8 @@ type configPatchMounter interface {
 	MountDisksWithConfig(mounts []container.DiskMount, decide func(*container.PatchConfigInfo) map[string]string) error
 }
 
+var _ configPatchMounter = (*container.Manager)(nil)
+
 // newDeviceBatch wraps mgr. It needs mgr's MountDisks (one PATCH per batch);
 // without it the changes are applied one call each, as before.
 func newDeviceBatch(mgr container.ContainerManager, logger func(string)) *deviceBatch {
