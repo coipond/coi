@@ -293,6 +293,26 @@ func TestIsLoopbackHost(t *testing.T) {
 	}
 }
 
+// isStrictLoopbackHost names this machine alone: unlike isLoopbackHost the
+// unspecified addresses (0.0.0.0, ::, 0) are not loopback, because a
+// listener bound to one answers on every interface and can reach an
+// attacker.
+func TestIsStrictLoopbackHost(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost": true, "localhost.": true, "127.0.0.1": true, "127.1": true,
+		"127.0.1": true, "127.255.255.254": true, "0x7f.1": true,
+		"0177.0.0.1": true, "::1": true, "[::1]": true,
+		"0": false, "0.0": false, "0.0.0.0": false, "::": false,
+		"127.0.0.256": false, "127.": false, "127..1": false, "128.0.0.1": false,
+		"127.0.0.1.evil.com": false, "localhost.evil.com": false, "": false,
+		"10.0.0.1": false,
+	} {
+		if got := isStrictLoopbackHost(host); got != want {
+			t.Errorf("isStrictLoopbackHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
 // socatNetAddrRe recognizes socat address forms (including -L/-RECVFROM
 // aliases, service-name ports and quote pairs anywhere in the host or the
 // port) but not look-alike words, URLs, mismatched quote pairs or a quoted ':'.

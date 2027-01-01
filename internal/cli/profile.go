@@ -864,6 +864,9 @@ func printProfileSecurity(p *config.ProfileConfig) {
 		if p.Security.PasswordlessSudo != nil {
 			fmt.Printf("passwordless_sudo = %v\n", *p.Security.PasswordlessSudo)
 		}
+		if p.Security.AllowCoiDirMounts != nil {
+			fmt.Printf("allow_coi_dir_mounts = %v\n", *p.Security.AllowCoiDirMounts)
+		}
 	}
 }
 
