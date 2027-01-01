@@ -214,6 +214,10 @@
 # passwordless_sudo = true          # false: no sudo for the code user (no root, no apt in the
 #                                   #   session; packages come from the image) and no Docker
 #                                   #   (its socket gives root). Trusted scope only; off in "hardened"
+# allow_coi_dir_mounts = false      # true: allow a [[mounts]] source that contains ~/.coi, lies
+#                                   #   in it, or passes through a directory coi cannot read (it
+#                                   #   cannot be checked) — it exposes coi's own config and sessions.
+#                                   #   Trusted scope only
 
 [limits.cpu]
 # count = ""                     # "2", "0-3", "0,1,3" ("" = unlimited)
@@ -293,7 +297,10 @@
 # sigma_dir = "~/.coi/sigma"
 
 # Extra host directories to mount into the container (host paths OUTSIDE the
-# workspace from an untrusted project config require `coi trust`):
+# workspace from an untrusted project config require `coi trust`; a source
+# that contains ~/.coi, lies in it, or passes through a directory coi cannot
+# read is refused unless the [security]
+# allow_coi_dir_mounts above is true):
 # [[mounts.default]]
 # host = "~/.cargo"
 # container = "/home/code/.cargo"
