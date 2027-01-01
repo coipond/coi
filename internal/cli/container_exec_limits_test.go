@@ -291,18 +291,40 @@ func TestContainerExecCaptureJSONEarlyExitWithTimeout(t *testing.T) {
 // raw mode stays quiet when nothing was cut: the note is about truncation,
 // not about max_output being set.
 func TestContainerExecCaptureRawNoNoteWithoutTruncation(t *testing.T) {
-	setupProfilesHome(t, nil, "[exec]\nmax_output = 100\n")
-	fakeExecIncus(t, `printf 'abcdefghijklmnopqrstuvwxyz'`)
-
-	var err error
-	out := captureOutput(t, &os.Stderr, func() {
-		err = executeArgs(t, "container", "exec", "c1", "--capture", "--format", "raw", "--", "sh", "-c", "x")
-	})
-	if err != nil {
-		t.Fatalf("exec --capture --format raw: %v", err)
+	const output = "abcdefghijklmnopqrstuvwxyz"
+	profiles := map[string]string{"full": "[exec]\nmax_output = 0\n"}
+	tests := []struct {
+		name   string
+		config string
+		flags  []string
+	}{
+		{"no [exec]", "", nil},
+		{"output fills the limit", "[exec]\nmax_output = 26\n", nil},
+		{"profile lifts the limit", "[exec]\nmax_output = 10\n", []string{"--profile", "full"}},
 	}
-	if strings.Contains(out, "truncated") {
-		t.Errorf("stderr carries a truncation note for a stream that fits:\n%s", out)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupProfilesHome(t, profiles, tt.config)
+			fakeExecIncus(t, "printf "+output)
+
+			args := append([]string{"container", "exec", "c1", "--capture", "--format", "raw"}, tt.flags...)
+			var err error
+			var stdout string
+			stderr := captureOutput(t, &os.Stderr, func() {
+				stdout = captureOutput(t, &os.Stdout, func() {
+					err = executeArgs(t, append(args, "--", "x")...)
+				})
+			})
+			if err != nil {
+				t.Fatalf("exec --capture --format raw: %v", err)
+			}
+			if stdout != output {
+				t.Errorf("stdout = %q, want %q", stdout, output)
+			}
+			if strings.Contains(stderr, "truncated") {
+				t.Errorf("stderr carries a truncation note for a whole stream:\n%s", stderr)
+			}
+		})
 	}
 }
 
