@@ -421,13 +421,13 @@ func commonDirProtectedPaths(layout *GitWorktreeLayout, workspacePath string, wr
 // read-only mount blocks writes. A linked worktree admin dir is covered per
 // file (config.worktree and commondir) when it is the workspace's own, its
 // checkout resolves below the workspace, or writable_paths opts it out; every
-// other one is mounted read-only as a whole dir, because git would otherwise
-// prune a worktree whose admin dir the container cannot write (HEAD, index,
-// gitdir and logs must stay unwritable there). That usually means the
-// checkout is outside the container; when it is inside after all (a
-// [[mounts]] entry at its path, a worktree added there in an earlier
-// session), git commands in that worktree fail on the read-only admin dir
-// and writable_paths is the opt-out. The sinks and their parent pins are
+// other one is mounted read-only as a whole dir, because its checkout is
+// usually not in the container, where git then sees the worktree as prunable
+// and a plain `git worktree prune` would delete its admin files (HEAD, index,
+// gitdir and logs must stay unwritable there). When the checkout is inside
+// after all (a [[mounts]] entry at its path, a worktree added there in an
+// earlier session), git commands in that worktree fail on the read-only admin
+// dir and writable_paths is the opt-out. The sinks and their parent pins are
 // mounted in one batch, as their number grows with the worktrees.
 //
 // writableHooks mirrors the workspace `git.writable_hooks` opt-out. Returns
