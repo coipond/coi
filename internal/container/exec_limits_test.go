@@ -296,8 +296,21 @@ func requireExecTimeoutTools(t *testing.T) {
 // host and returns its stdout, stderr, exit code and run time. A sig other
 // than 0 goes to timeout(1), as the incus client forwards it, once the command
 // has created the file $READY.
+//
+// incus exec hands a command only its three std fds, but a child here also
+// inherits what the test process was started with, such as the fds a CI runner
+// leaves open: those are marked close-on-exec first.
 func runExecTimeoutScript(t *testing.T, d time.Duration, sig syscall.Signal, command ...string) (string, string, int, time.Duration) {
 	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range fds {
+		if fd, _ := strconv.Atoi(e.Name()); fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
 	argv := append(timeoutWords(d), command...)
 	// A leaked process holds the output open: bound the wait for it.
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -324,7 +337,7 @@ func runExecTimeoutScript(t *testing.T, d time.Duration, sig syscall.Signal, com
 			t.Fatal(err)
 		}
 	}
-	err := cmd.Wait()
+	err = cmd.Wait()
 	elapsed := time.Since(start)
 	var ee *exec.ExitError
 	if err != nil && !errors.As(err, &ee) {
