@@ -520,7 +520,7 @@ const frozenWithReason = "config:\n  user.coi.state_reason: monitor:x\ndevices:\
 // is free then. A failed rebuild takes it again to refreeze the container,
 // which keeps its reason.
 func TestResume_FreezeLockDuringARebuild(t *testing.T) {
-	for cmd, name := range map[string]string{"unfreeze": "coi-abc12345-4", "container start": "coi-abc12345-6"} {
+	for cmd, name := range map[string]string{"unfreeze": "coi-abc12345-41", "container start": "coi-abc12345-42"} {
 		t.Run(cmd, func(t *testing.T) { testFreezeLockDuringARebuild(t, cmd, name) })
 	}
 }
@@ -555,6 +555,7 @@ func testFreezeLockDuringARebuild(t *testing.T, cmd, name string) {
 	if calls := <-released; strings.Contains(calls, "pause "+name) {
 		t.Errorf("refrozen without the lock:\n%s", calls)
 	}
+	wantFreezeLockFree(t, name) // released again
 	b, _ := os.ReadFile(logPath)
 	unset, pause, set := strings.Index(string(b), "config unset "+name), strings.Index(string(b), "pause "+name), strings.Index(string(b), "config set "+name+" user.coi.state_reason=monitor:x")
 	if unset < 0 || pause < unset || set < pause {
@@ -565,7 +566,7 @@ func testFreezeLockDuringARebuild(t *testing.T, cmd, name string) {
 // Someone freezes the container while its network policy is rebuilt: their
 // reason stays when the rebuild succeeds.
 func TestResume_KeepsTheReasonOfALaterFreeze(t *testing.T) {
-	for cmd, name := range map[string]string{"unfreeze": "coi-abc12345-7", "container start": "coi-abc12345-8"} {
+	for cmd, name := range map[string]string{"unfreeze": "coi-abc12345-43", "container start": "coi-abc12345-44"} {
 		t.Run(cmd, func(t *testing.T) {
 			setupProfilesHome(t, nil, "[network]\nmode = \"restricted\"\nuse_sudo = false\n")
 			logPath := fakeIncusCases(t, name, frozenWithReason, "FROZEN", "")
