@@ -244,6 +244,44 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				s.sessionID = id
 			}
 
+			// The mount, socket, credential and port config is parsed and checked
+			// before the launch lock, the slot choice and the image build below:
+			// a build can take minutes and would only end in a refusal.
+			mountConfig, err := ParseMountConfig(a.cfg)
+			if err != nil {
+				return nil, fmt.Errorf("invalid mount configuration: %w", err)
+			}
+			// Tool data (opencode's session DB/snapshots) persists on the host
+			// outside the workspace (#929).
+			mountConfig = session.WithToolDataMounts(mountConfig, baseDir, ti, s.absWorkspace)
+			socketConfig, err := ParseSocketConfig(a.cfg)
+			if err != nil {
+				return nil, fmt.Errorf("invalid socket configuration: %w", err)
+			}
+			credConfig, err := ParseCredentialConfig(a.cfg)
+			if err != nil {
+				return nil, fmt.Errorf("invalid credential configuration: %w", err)
+			}
+			portConfig := ParsePortConfig(a.cfg)
+			// Untrusted mounts/sockets are gated at the session.Setup chokepoint
+			// (combined trust fingerprint over both); pass them through unfiltered.
+			if err := session.ValidateMounts(mountConfig); err != nil {
+				return nil, fmt.Errorf("mount validation failed: %w", err)
+			}
+			// Refuse a kept mount that exposes coi's own directory before any
+			// container work (the Setup gate runs after a stopped container
+			// was already restarted).
+			if !a.cfg.Security.IsAllowCoiDirMountsEnabled() {
+				if err := session.CheckMountSources(session.TrustedForwarding{
+					Mounts:      mountConfig,
+					Sockets:     socketConfig,
+					Credentials: credConfig,
+					Ports:       portConfig,
+				}, s.absWorkspace); err != nil {
+					return nil, err
+				}
+			}
+
 			// Serialise slot selection with concurrent launches of the same
 			// workspace/session_name until our container is up (see
 			// session.AcquireLaunchLock); released via SetupOptions.OnContainerUp,
@@ -311,28 +349,6 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 
 			resolvedForwardedEnvVars := resolveForwardedEnvVarNames(a.cfg.Defaults.ForwardEnv)
 			resolvedTimezone := resolveTimezone(a.cfg)
-
-			mountConfig, err := ParseMountConfig(a.cfg)
-			if err != nil {
-				return nil, fmt.Errorf("invalid mount configuration: %w", err)
-			}
-			// Tool data (opencode's session DB/snapshots) persists on the host
-			// outside the workspace (#929).
-			mountConfig = session.WithToolDataMounts(mountConfig, baseDir, ti, s.absWorkspace)
-			socketConfig, err := ParseSocketConfig(a.cfg)
-			if err != nil {
-				return nil, fmt.Errorf("invalid socket configuration: %w", err)
-			}
-			credConfig, err := ParseCredentialConfig(a.cfg)
-			if err != nil {
-				return nil, fmt.Errorf("invalid credential configuration: %w", err)
-			}
-			portConfig := ParsePortConfig(a.cfg)
-			// Untrusted mounts/sockets are gated at the session.Setup chokepoint
-			// (combined trust fingerprint over both); pass them through unfiltered.
-			if err := session.ValidateMounts(mountConfig); err != nil {
-				return nil, fmt.Errorf("mount validation failed: %w", err)
-			}
 
 			if a.cfg.Container.Alias != "" {
 				if err := alias.ValidateAlias(a.cfg.Container.Alias); err != nil {

@@ -1,0 +1,59 @@
+package session
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/coipond/coi/internal/config"
+)
+
+// A `coi trust` given after the launch's early check — an image build can wait
+// minutes for one in another terminal — is caught by the gate's own check,
+// before the container is created; the trusted setting allows the mount.
+func TestPhaseFilterTrusted_RefusesMountApprovedAfterEarlyCheck(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(TrustEnvVar, "")
+	ws := t.TempDir()
+	mc := &MountConfig{Mounts: []MountEntry{{
+		HostPath: filepath.Join(home, ".coi"), ContainerPath: "/mnt/coi",
+		DeviceName: "mount-0", Untrusted: true, SourcePath: filepath.Join(ws, ".coi", "config.toml"),
+	}}}
+	st := &setupState{
+		opts:   SetupOptions{MountConfig: mc, WorkspacePath: ws, Logger: func(string) {}},
+		result: &SetupResult{ContainerName: "coi-abc12345-1"},
+	}
+	runPhase := func() error {
+		st.opts.MountConfig = mc
+		for _, p := range st.phases() {
+			if p.Name() == "filter-trusted" {
+				_, err := p.Run(context.Background())
+				return err
+			}
+		}
+		t.Fatal("no filter-trusted phase")
+		return nil
+	}
+
+	if err := runPhase(); err != nil {
+		t.Fatalf("unapproved mount: err = %v, want the gate to drop it unchecked", err)
+	}
+	if _, err := TrustSources(mc, nil, nil, nil, ws); err != nil {
+		t.Fatal(err)
+	}
+	err := runPhase()
+	if err == nil || !strings.Contains(err.Error(), "allow_coi_dir_mounts") {
+		t.Fatalf("err = %v, want the refusal of the mount approved after the early check", err)
+	}
+
+	on := true
+	st.opts.Security.Config = &config.SecurityConfig{AllowCoiDirMounts: &on}
+	if err := runPhase(); err != nil {
+		t.Errorf("with allow_coi_dir_mounts = true: err = %v, want the mount kept", err)
+	}
+	if st.opts.MountConfig == nil || len(st.opts.MountConfig.Mounts) != 1 {
+		t.Errorf("kept mounts %+v, want the approved mount", st.opts.MountConfig)
+	}
+}
