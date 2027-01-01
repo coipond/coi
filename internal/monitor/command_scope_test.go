@@ -144,6 +144,8 @@ func TestIsSocatNetAddr(t *testing.T) {
 		{"tcp:10.0.0.1:\f4444", true},
 		{"tcp:10.0.0.1:\n4444", true},
 		{"tcp:10.0.0.1: \r4444", true},
+		{"tcp:10.0.0.1: \v4444", true},
+		{"tcp:10.0.0.1: \f4444", true},
 		{"tcp:10.0.0.1:\r+4444", true},
 		{"tcp:10.0.0.1:\"\r4444\"", true},
 		{`tcp:10.0.0.1:\ 4444`, true},

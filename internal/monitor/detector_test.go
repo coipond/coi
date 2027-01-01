@@ -115,6 +115,11 @@ func TestDetectReverseShells(t *testing.T) {
 		// Benign agent commands that used to auto-kill the container (CRITICAL).
 		{name: "rg for socat exec: in source", processes: []Process{{PID: 1, User: "1000", Command: `rg -n "exec:" internal/`}}, wantCount: 0},
 		{name: "bash wrapper running rg exec:", processes: []Process{{PID: 1, User: "1000", Command: `/bin/bash -c source /tmp/snap.sh && rg -n "EXEC:" internal/monitor`}}, wantCount: 0},
+		// The EXEC: gate asks the scope's word-by-word socat reading and the
+		// whole-line check; interpreter code that merely carries exec: in a
+		// string or a hash key passes neither and stays silent.
+		{name: "python one-liner printing exec: text", processes: []Process{argvProcess("python3", "python3", "-c", "print('exec: done')")}, wantCount: 0},
+		{name: "ruby one-liner with an exec: hash key", processes: []Process{argvProcess("ruby", "ruby", "-e", "puts({exec: 1})")}, wantCount: 0},
 		{name: "grep for /dev/tcp/ in docs", processes: []Process{{PID: 1, User: "1000", Command: `grep -rn /dev/tcp/ docs`}}, wantCount: 0},
 		{name: "loopback port probe via /dev/tcp", processes: []Process{{PID: 1, User: "1000", Command: `bash -c </dev/tcp/localhost/5432`}}, wantCount: 0},
 		{name: "loopback /dev/tcp write probe", processes: []Process{{PID: 1, User: "1000", Command: `timeout 1 bash -c cat < /dev/null > /dev/tcp/127.0.0.1/8080`}}, wantCount: 0},
