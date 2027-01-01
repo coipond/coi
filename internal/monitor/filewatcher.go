@@ -400,9 +400,9 @@ func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 			entry.file.openTitle, entry.file.openDesc,
 			entry.file.rel, "read", pid)
 	}
-	exempt := ev.accountTool || (w.permEvents && liveAccountTool(pid))
 	if mask&unix.FAN_CLOSE_WRITE != 0 && entry.file.writeLevel != "" &&
-		(!entry.file.authRead || !exempt) {
+		(!entry.file.authRead ||
+			!ev.accountTool && (!w.permEvents || !liveAccountTool(pid))) {
 		w.fire(entry.file.writeLevel, entry.file.category,
 			entry.file.writeTitle, entry.file.writeDesc,
 			entry.file.rel, "write", pid)
@@ -550,8 +550,8 @@ func (a *accountWrites) closedNowrite(pid int, key inodeKey) {
 
 // stale reports whether the record belongs to an earlier process that
 // shared the PID: while the process's /proc is readable its start time
-// says, and the record is dropped. A process whose /proc is gone cannot be
-// told apart and keeps its record.
+// settles it, and a mismatch drops the record. A process whose /proc is
+// gone cannot be told apart and keeps its record.
 func (a *accountWrites) stale(pid int, rec accountRecord) bool {
 	start, err := procStartTime(fmt.Sprintf(procPidPattern, pid))
 	if err != nil || start == rec.start {
