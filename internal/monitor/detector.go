@@ -85,7 +85,9 @@ func (d *Detector) WithRejectedBurst(threshold int, window time.Duration) *Detec
 //   - "off":                not reported at all.
 //
 // Unknown/empty values fall back to the safe default (critical). The unambiguous
-// reverse-shell class is unaffected and always stays CRITICAL.
+// reverse-shell class is unaffected and always stays CRITICAL, except a Python
+// one-liner that shows loopback addresses only: that one never rises above HIGH
+// (see ProcessThreat.PythonLoopback).
 func (d *Detector) WithReverseShellOneLinerPolicy(policy string) *Detector {
 	// Accept only the values the JSON schema enum allows ("critical", "warn",
 	// "off") plus the empty string (field unset). Anything else falls through to

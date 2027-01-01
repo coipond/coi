@@ -706,7 +706,9 @@ func TestReverseShellPythonLoopbackLevels(t *testing.T) {
 
 // TestReverseShellOneLinerPolicy verifies the #842 knob: the interpreter
 // one-liner class (python -c, perl -e, ...) can be downgraded/disabled, while
-// the unambiguous class (nc -e, /dev/tcp/, ...) always stays critical.
+// the unambiguous class (nc -e, /dev/tcp/, ...) always stays critical. Every
+// command here reaches a remote address, so none of them is the loopback Python
+// case, which TestReverseShellPythonLoopbackLevels covers.
 func TestReverseShellOneLinerPolicy(t *testing.T) {
 	// A PURE interpreter one-liner: matches `python3 -c` and carries a network
 	// indicator (a host:port endpoint) but NO unambiguous socket indicator, so
