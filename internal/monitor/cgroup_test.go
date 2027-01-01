@@ -3,6 +3,8 @@ package monitor
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -337,7 +339,216 @@ func TestCollectIOStatsUnreadableIsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readable io.stat: %v", err)
 	}
-	if got.read != 100 || got.write != 200 {
-		t.Errorf("got %+v, want read=100 write=200", got)
+	if !maps.Equal(got, map[string]IOCounters{"259:0": {Read: 100, Write: 200}}) {
+		t.Errorf("got %+v, want one 259:0 line with read=100 write=200", got)
+	}
+}
+
+// The snapshot reports the container's cumulative I/O with a stack of loop and
+// dm lines counted once, not once per layer. The sample coi top takes carries
+// only the per-device counters, so it does not pay for walking the stack.
+func TestCollectorResourcesCountStackOnce(t *testing.T) {
+	fakeDfIncus(t, `exit 1`)
+	root := fakeCgroupRoot(t)
+	dir := filepath.Join(root, "lxc.payload.c1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cpu := "usage_usec 1000000\nuser_usec 600000\nsystem_usec 400000\n"
+	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte(cpu), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.current"), []byte("1048576\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newLoopFixture(t)
+	low1, low2 := f.dev(1), f.dev(2)
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.pool): {slaves: []string{deviceName(low1), deviceName(low2)}},
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(low1):   {},
+		deviceName(low2):   {},
+	})
+	const mb = 1024 * 1024
+	writeIOStat(t, filepath.Join(dir, "io.stat"), map[string]IOCounters{
+		deviceName(f.loop): {Read: 30 * mb, Write: 10 * mb},
+		deviceName(f.pool): {Read: 32 * mb, Write: 10 * mb},
+		deviceName(low1):   {Read: 30 * mb, Write: 10 * mb},
+		deviceName(low2):   {Read: 2 * mb},
+	})
+
+	stats, err := CollectResourceStats(t.Context(), "c1")
+	if err != nil {
+		t.Fatalf("CollectResourceStats: %v", err)
+	}
+	if stats.IOReadMB != 0 || stats.IOWriteMB != 0 {
+		t.Errorf("sample I/O totals = %v MB read, %v MB write, want them left unset",
+			stats.IOReadMB, stats.IOWriteMB)
+	}
+	if len(stats.IODevices) != 4 {
+		t.Errorf("IODevices = %d entries, want 4 (the per-device counters a caller differences)",
+			len(stats.IODevices))
+	}
+
+	snapshot, err := NewCollector("c1", "", "", nil).Collect(t.Context())
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if got := snapshot.Resources; got.IOReadMB != 32 || got.IOWriteMB != 10 {
+		t.Errorf("snapshot I/O = %v MB read, %v MB write, want 32 and 10 (the stack counted once)",
+			got.IOReadMB, got.IOWriteMB)
+	}
+}
+
+// Comparing two samples takes the delta per device and combines the stacks
+// after it, so new I/O on a device whose counter is behind is not hidden by a
+// larger device above it, and a topology that turns unreadable between the
+// samples cannot invent I/O.
+func TestIODeltaMBPerDeviceDelta(t *testing.T) {
+	f := newLoopFixture(t)
+	const mb = 1024 * 1024
+	fakeSysDevBlock(t, map[string]fakeBlockDev{
+		deviceName(f.loop): {backingFile: f.image},
+		deviceName(f.pool): {},
+	})
+	behind := ResourceStats{IODevices: map[string]IOCounters{
+		deviceName(f.loop): {Read: 1000 * mb, Write: 10 * mb},
+		deviceName(f.pool): {Read: 100 * mb, Write: 20 * mb},
+	}}
+	ahead := ResourceStats{IODevices: map[string]IOCounters{
+		deviceName(f.loop): {Read: 1000 * mb, Write: 40 * mb},
+		deviceName(f.pool): {Read: 500 * mb, Write: 50 * mb},
+	}}
+	read, write := IODeltaMB(behind, ahead)
+	if read != 400 {
+		t.Errorf("IODeltaMB = %v MB read, want 400 (the lower device's new I/O shows)", read)
+	}
+	if write != 30 {
+		t.Errorf("IODeltaMB = %v MB written, want 30 (a write on both layers counts once)", write)
+	}
+	if read, _ := IODeltaMB(ahead, behind); read != 0 {
+		t.Errorf("IODeltaMB backwards = %v MB read, want 0", read)
+	}
+
+	// With the loop's backing file unreadable, its line stands on its own beside
+	// the disk under it. Nothing was read between the samples, so the delta is
+	// 0, where the difference of the two combined totals jumps by 1000 MB.
+	same := map[string]IOCounters{
+		deviceName(f.loop): {Read: 1000 * mb},
+		deviceName(f.pool): {Read: 1000 * mb},
+	}
+	before := ResourceStats{IODevices: same}
+	before.IOReadMB = countStackedOnce(same).Read / mb
+	fakeSysDevBlock(t, map[string]fakeBlockDev{deviceName(f.pool): {}})
+	after := ResourceStats{IODevices: same}
+	after.IOReadMB = countStackedOnce(same).Read / mb
+	if read, write := IODeltaMB(before, after); read != 0 || write != 0 {
+		t.Errorf("IODeltaMB over a topology change = %v, %v, want 0 and 0", read, write)
+	}
+	if after.IOReadMB-before.IOReadMB == 0 {
+		t.Error("the combined totals did not move: the test no longer covers the difference of totals")
+	}
+
+	// A sample without per-device counters (io.stat unreadable) reports none.
+	if read, write := IODeltaMB(ResourceStats{}, after); read != 0 || write != 0 {
+		t.Errorf("IODeltaMB without a baseline = %v, %v, want 0 and 0", read, write)
+	}
+}
+
+// TestRelCgroupFor checks the container cgroup the watchers compare openers
+// against: the container's own cgroup, wherever the PID they resolved for the
+// container sits inside it, so a service with a lower PID than PID 1, a PID 1
+// moved into a sub-cgroup, or a leftover empty lxc.payload.<name> of an
+// earlier run never narrows or shadows the subtree. A path that is not the
+// container's is unresolved rather than guessed, and the resolved value is
+// kept while the PID does not change and re-resolved for a new PID.
+func TestRelCgroupFor(t *testing.T) {
+	dir := t.TempDir()
+	old := procCgroupFmt
+	procCgroupFmt = dir + "/cgroup-%d"
+	t.Cleanup(func() { procCgroupFmt = old })
+	write := func(pid int, cgroup string) {
+		if err := os.WriteFile(fmt.Sprintf(procCgroupFmt, pid), []byte(cgroup), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range []string{
+		"/lxc.payload.probe",
+		"/lxc.payload.probe/init.scope",
+		// A service with a PID below PID 1, and PID 1 moved into a
+		// sub-cgroup: neither position is the container's root.
+		"/lxc.payload.probe/system.slice/cron.service",
+		"/lxc.payload.probe/.lxc",
+		"/lxc.payload.probe/a/b",
+		// liblxc 7.0 starts over a leftover empty lxc.payload.probe.
+		"/lxc.payload.probe-1/system.slice/cron.service",
+		"/lxc.payload.probe-1/.lxc",
+		// Not the container's cgroup: a host path, a sibling container,
+		// and two names that only start alike.
+		"/system.slice/incus.service",
+		"/lxc.payload.other/a",
+		"/lxc.payload.probeX/a",
+		"/lxc.payload.probe-x/a",
+	} {
+		write(10+i, "0::"+c+"\n")
+	}
+	// A restart into a fresh cgroup re-resolves.
+	write(30, "0::/lxc.payload.probe-2\n")
+
+	for _, tc := range []struct {
+		pid  int
+		want string
+	}{
+		{10, "/lxc.payload.probe"},
+		{11, "/lxc.payload.probe"},
+		{12, "/lxc.payload.probe"},
+		{13, "/lxc.payload.probe"},
+		{14, "/lxc.payload.probe"},
+		{15, "/lxc.payload.probe-1"},
+		{16, "/lxc.payload.probe-1"},
+		{17, ""},
+		{18, ""},
+		{19, ""},
+		{20, ""},
+		{21, ""}, // no such PID
+	} {
+		if got := relCgroupFor("probe", tc.pid, 0, ""); got != tc.want {
+			t.Errorf("relCgroupFor(pid %d) = %q, want %q", tc.pid, got, tc.want)
+		}
+	}
+
+	// A container name that ends in a number keeps its own cgroup: the -<N>
+	// suffix liblxc adds is a restart, not part of the name.
+	write(40, "0::/lxc.payload.coi-1/system.slice/x.service\n")
+	if got := relCgroupFor("coi-1", 40, 0, ""); got != "/lxc.payload.coi-1" {
+		t.Errorf("container named coi-1 = %q, want /lxc.payload.coi-1", got)
+	}
+
+	if got := relCgroupFor("probe", 10, 10, "/kept"); got != "/kept" {
+		t.Errorf("unchanged PID = %q, want the kept /kept", got)
+	}
+	if got := relCgroupFor("probe", 30, 10, "/lxc.payload.probe"); got != "/lxc.payload.probe-2" {
+		t.Errorf("restarted container = %q, want /lxc.payload.probe-2", got)
+	}
+}
+
+// TestRelContainerRoot checks the leaf strip containerRelCgroup does on the
+// cgroup GetCgroupPath found in cgroupfs: exactly one systemd scope or service
+// segment goes, and a leaf under the root stays, because an empty subtree
+// matches every process. The file watchers do not use it; they resolve the
+// container's own cgroup (TestRelCgroupFor).
+func TestRelContainerRoot(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"/lxc.payload.c1/init.scope", "/lxc.payload.c1"},
+		{"/lxc.payload.c1/init.service", "/lxc.payload.c1"},
+		{"/lxc.payload.c1-2", "/lxc.payload.c1-2"},
+		{"/lxc.payload.c1/system.slice/x.service", "/lxc.payload.c1/system.slice"},
+		{"/init.scope", "/init.scope"},
+		{"", ""},
+	} {
+		if got := relContainerRoot(tc.in); got != tc.want {
+			t.Errorf("relContainerRoot(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

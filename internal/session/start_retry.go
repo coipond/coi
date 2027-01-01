@@ -46,8 +46,9 @@ var sweptContainerManager = func(name string) container.ContainerManager {
 // across the attempts and waits, so a sweep from another start — which
 // skips containers whose cleanup lock is held — never saves and deletes this
 // container between attempts, and a concurrent Cleanup of the same container
-// waits for the retry up to cleanupLockTimeout (60 s) before continuing
-// without the lock. The sweep only ever handles slot names, so the lock is
+// waits for the retry up to cleanupLockTimeout and then saves its session
+// and leaves the container alone rather than deleting it between attempts.
+// The sweep only ever handles slot names, so the lock is
 // taken only for them: taking it for any other name would leave a lock file
 // behind for a container no sweep can touch. If the lock is already held,
 // its holder is deciding the container's fate and the attempts' own errors
@@ -98,13 +99,13 @@ func StartWithAddressRetry(ctx context.Context, containerName string, start func
 	return lastErr
 }
 
-// listPrefixInstances lists the names, statuses and PersistentConfigKey of
+// listPrefixInstances lists the names, statuses and persistence key of
 // every instance whose name starts with the coi container prefix, across all
 // session identities: the address sweep looks past this identity's slots.
 // Name and status columns only (CSV), like listSlotInstances. A variable so
 // tests can stub Incus.
 var listPrefixInstances = func() ([]container.ContainerStatus, error) {
-	return container.ListContainerStatusesKey("^"+regexp.QuoteMeta(GetContainerPrefix()), PersistentConfigKey)
+	return container.ListContainerPersistence(context.Background(), "^"+regexp.QuoteMeta(GetContainerPrefix()))
 }
 
 // reclaimStaleContainerAddresses frees the network addresses of stopped coi

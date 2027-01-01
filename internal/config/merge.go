@@ -72,8 +72,22 @@ func (c *Config) Merge(other *Config) {
 	expandConfigPaths(c)
 }
 
-// mergeLimits merges limit configurations (other takes precedence)
+// mergeLimits merges limit configurations into the effective config (other
+// takes precedence). A project's egress rate that lands on a trusted one only
+// lowers it (it passed the untrusted check), so the result counts as trusted:
+// EgressFromProject stays true only when no trusted rate is in effect.
 func mergeLimits(base *LimitsConfig, other *LimitsConfig) {
+	trustedInEffect := base.Network.Egress != "" && !base.Network.EgressFromProject
+	mergeLimitsInherit(base, other)
+	if other.Network.Egress != "" && trustedInEffect {
+		base.Network.EgressFromProject = false
+	}
+}
+
+// mergeLimitsInherit is mergeLimits for profile inheritance: the marker is
+// copied with the rate, whatever the parent had. (Inheritance marks an
+// untrusted profile's resolved rate as the project's afterwards.)
+func mergeLimitsInherit(base *LimitsConfig, other *LimitsConfig) {
 	// Merge CPU limits
 	if other.CPU.Count != "" {
 		base.CPU.Count = other.CPU.Count
@@ -122,6 +136,12 @@ func mergeLimits(base *LimitsConfig, other *LimitsConfig) {
 		base.Disk.TmpMaxAge = other.Disk.TmpMaxAge
 	}
 
+	// Merge network limits
+	if other.Network.Egress != "" {
+		base.Network.Egress = other.Network.Egress
+		base.Network.EgressFromProject = other.Network.EgressFromProject
+	}
+
 	// Merge runtime limits
 	if other.Runtime.MaxDuration != "" {
 		base.Runtime.MaxDuration = other.Runtime.MaxDuration
@@ -155,6 +175,12 @@ func mergeMonitoring(base *MonitoringConfig, other *MonitoringConfig) {
 	}
 	if other.ForensicsOnKill != nil {
 		base.ForensicsOnKill = other.ForensicsOnKill
+	}
+	if other.CanaryFiles != nil {
+		base.CanaryFiles = other.CanaryFiles
+	}
+	if other.CanaryPaths != nil {
+		base.CanaryPaths = other.CanaryPaths
 	}
 	if other.ReverseShellOneLiners != nil {
 		base.ReverseShellOneLiners = other.ReverseShellOneLiners
@@ -436,6 +462,26 @@ func (c *Config) ResolvedContainer(name string) (ContainerConfig, error) {
 	ctr := c.Container
 	mergeContainerInto(&ctr, &profile.Container)
 	return ctr, nil
+}
+
+// ResolvedNetwork returns the [network] section as ApplyProfile(name) would
+// leave it — the config's network merged with the named profile's — without
+// changing c. It is the read-only resolution `coi build --all` uses to pick
+// the policy each profile's build container runs under, the same way a launch
+// applies them, so build and launch agree on the effective mode.
+func (c *Config) ResolvedNetwork(name string) (NetworkConfig, error) {
+	profile, err := c.LookupProfile(name)
+	if err != nil {
+		return NetworkConfig{}, err
+	}
+	if profile == nil {
+		return NetworkConfig{}, fmt.Errorf("profile '%s' not found", name)
+	}
+	net := c.Network
+	if profile.Network != nil {
+		mergeNetworkInto(&net, profile.Network)
+	}
+	return net, nil
 }
 
 // syncToolAPIDomains adds the configured tool's api_domains to allowed_domains
@@ -735,6 +781,13 @@ func mergeProfiles(parent, child ProfileConfig) ProfileConfig {
 
 	// Struct pointers: deep field-by-field merge if child defines section
 	result.Limits = mergeStructPtr(parent.Limits, result.Limits, mergeLimitsInto)
+	// An untrusted profile's resolved rate is the project's, own or inherited,
+	// at any depth of the chain: the project chose it.
+	if !child.Trusted && result.Limits != nil && result.Limits.Network.Egress != "" && !result.Limits.Network.EgressFromProject {
+		l := *result.Limits
+		l.Network.EgressFromProject = true
+		result.Limits = &l
+	}
 	result.Tool = mergeStructPtr(parent.Tool, result.Tool, mergeToolInto)
 	if parent.networkFromConfig {
 		result.networkFromConfig = true
@@ -812,7 +865,7 @@ func mergeFlag(dst *bool, src bool) {
 }
 
 func mergeLimitsInto(dst *LimitsConfig, src *LimitsConfig) {
-	mergeLimits(dst, src)
+	mergeLimitsInherit(dst, src)
 }
 
 func mergeToolInto(dst *ToolConfig, src *ToolConfig) {
@@ -835,7 +888,13 @@ func mergeToolInto(dst *ToolConfig, src *ToolConfig) {
 func mergeBuildInto(dst *BuildConfig, src *BuildConfig) {
 	mergeScalar(&dst.Base, src.Base)
 	mergeScalar(&dst.Script, src.Script)
+	if src.Script != "" {
+		dst.ScriptSource = src.ScriptSource
+	}
 	mergeSlice(&dst.Commands, src.Commands)
+	if src.Commands != nil {
+		dst.CommandsSource = src.CommandsSource
+	}
 	mergeScalar(&dst.Compression, src.Compression)
 	if len(src.Agents) > 0 {
 		dst.Agents = src.Agents

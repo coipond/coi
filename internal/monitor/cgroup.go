@@ -64,6 +64,29 @@ func getInitPIDViaIncus(ctx context.Context, containerName string) (int, error) 
 // cgroupRoot is the cgroup v2 mount; tests point it at a fake tree.
 var cgroupRoot = "/sys/fs/cgroup"
 
+// cgroupLayouts are the places a container's own cgroup sits under cgroupRoot,
+// relative to it, in the order GetCgroupPath probes them. A container's cgroup
+// is the layout plus the container's cgroup name.
+var cgroupLayouts = []string{
+	"/lxc.payload.",
+	"/incus.payload/",
+	"/lxc.payload/",
+	"/lxc/",
+	"/incus/",
+	"/incus.monitor/",
+	"/lxc.monitor/",
+}
+
+// cgroupContainerName is the name the container's cgroup carries. Outside the
+// default Incus project the LXC name is <project>_<name>; the bare name would
+// find a same-named container of the default project.
+func cgroupContainerName(containerName string) string {
+	if container.IncusProject != "" && container.IncusProject != "default" {
+		return container.IncusProject + "_" + containerName
+	}
+	return containerName
+}
+
 // wellKnownCgroupPaths returns the candidate cgroup v2 paths for a container
 // in the order they should be probed. Shared with GetCgroupPath so both
 // functions check exactly the same list without duplicating it.
@@ -80,22 +103,14 @@ var cgroupRoot = "/sys/fs/cgroup"
 // (lxc.payload.<name>) comes first: Incus 7.5 on cgroup2 names the payload
 // cgroup that way, and missing it sends every lookup to the incus info
 // fallback. Non-existent candidates are Stat-probed and skipped, so listing
-// extra forms is always safe. Outside the default Incus project the LXC
-// name is <project>_<name>; the bare name would find a same-named
-// container of the default project.
+// extra forms is always safe.
 func wellKnownCgroupPaths(containerName string) []string {
-	if container.IncusProject != "" && container.IncusProject != "default" {
-		containerName = container.IncusProject + "_" + containerName
+	name := cgroupContainerName(containerName)
+	paths := make([]string, 0, len(cgroupLayouts))
+	for _, layout := range cgroupLayouts {
+		paths = append(paths, cgroupRoot+layout+name)
 	}
-	return []string{
-		fmt.Sprintf("%s/lxc.payload.%s", cgroupRoot, containerName),
-		fmt.Sprintf("%s/incus.payload/%s", cgroupRoot, containerName),
-		fmt.Sprintf("%s/lxc.payload/%s", cgroupRoot, containerName),
-		fmt.Sprintf("%s/lxc/%s", cgroupRoot, containerName),
-		fmt.Sprintf("%s/incus/%s", cgroupRoot, containerName),
-		fmt.Sprintf("%s/incus.monitor/%s", cgroupRoot, containerName),
-		fmt.Sprintf("%s/lxc.monitor/%s", cgroupRoot, containerName),
-	}
+	return paths
 }
 
 // cgroupTaskList names the file of a cgroup that lists its tasks.
@@ -213,6 +228,129 @@ func cgroupPathOfPID(pid int) (string, error) {
 	return "", fmt.Errorf("could not parse cgroup path from %s", cgroupFile)
 }
 
+// procCgroupFmt is the host path of a process's cgroup file; tests point it
+// at a temp dir.
+var procCgroupFmt = "/proc/%d/cgroup"
+
+// procRelCgroup returns the cgroup v2 subtree of host pid, relative to
+// /sys/fs/cgroup, read from /proc/<pid>/cgroup. It reports false for a gone
+// process, an unreadable file and a file without a v2 line.
+func procRelCgroup(pid int) (string, bool) {
+	data, err := os.ReadFile(fmt.Sprintf(procCgroupFmt, pid))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rel, ok := strings.CutPrefix(line, "0::"); ok {
+			return strings.TrimSpace(rel), true
+		}
+	}
+	return "", false
+}
+
+// inCgroupSubtree reports whether the cgroup path rel is relRoot itself or
+// below it. The slash on the prefix keeps coi-1 from matching coi-11.
+func inCgroupSubtree(rel, relRoot string) bool {
+	return rel == relRoot || strings.HasPrefix(rel, relRoot+"/")
+}
+
+// relContainerRoot strips a trailing systemd scope or service leaf from a
+// cgroup path relative to /sys/fs/cgroup, so the subtree covers every
+// container process and not only those under the init slice. Exactly one leaf
+// goes. A leaf directly under the root is kept: an empty subtree would match
+// every process on the host.
+func relContainerRoot(rel string) string {
+	idx := strings.LastIndex(rel, "/")
+	if idx <= 0 {
+		return rel
+	}
+	if last := rel[idx+1:]; strings.HasSuffix(last, ".scope") || strings.HasSuffix(last, ".service") {
+		return rel[:idx]
+	}
+	return rel
+}
+
+// fromHost reports whether host process pid runs outside the container's
+// cgroup subtree relCgroup, as Incus does for coi's file pushes. A process
+// that is gone counts as in the container.
+func fromHost(pid int, relCgroup string) bool {
+	rel, ok := procRelCgroup(pid)
+	if !ok {
+		return false
+	}
+	return !inCgroupSubtree(rel, relCgroup)
+}
+
+// containerCgroupIn returns the container's own cgroup inside rel, the cgroup
+// path of one of its processes relative to /sys/fs/cgroup: a layout prefix and
+// the container's cgroup name, with the -<N> suffix liblxc gives a container
+// started while an earlier run left an empty cgroup under the plain name. It
+// returns "" when rel is not inside that cgroup. Nothing is guessed from where
+// the PID sits: taking a part of the container's subtree as its root would make
+// every other container process look like a host one.
+func containerCgroupIn(containerName, rel string) string {
+	name := cgroupContainerName(containerName)
+	for _, layout := range cgroupLayouts {
+		root := layout + name
+		if !strings.HasPrefix(rel, root) {
+			continue
+		}
+		rest := rel[len(root):]
+		if rest == "" || strings.HasPrefix(rest, "/") {
+			return root
+		}
+		if !strings.HasPrefix(rest, "-") {
+			continue
+		}
+		// <name>-<N>: the digits end the container-name segment.
+		tail := rest[1:]
+		if i := strings.Index(tail, "/"); i >= 0 {
+			tail = tail[:i]
+		}
+		if tail != "" && strings.Trim(tail, "0123456789") == "" {
+			return root + "-" + tail
+		}
+	}
+	return ""
+}
+
+// relCgroupFor returns the container's cgroup subtree, relative to
+// /sys/fs/cgroup, that the file watchers compare an opener's cgroup against:
+// the container's own cgroup, read out of the cgroup path of pid, the PID the
+// caller resolved for the container (GetContainerInitPID gives the lowest PID
+// of its tree, which is not always PID 1). The cgroup resolved for lastPID is
+// kept while that PID does not change; a new PID (first pass, container
+// restart) re-resolves it. An unresolved cgroup counts every process as in the
+// container. The path comes from the PID, not from a cgroupfs lookup by
+// container name: liblxc 7.0 starts a container in lxc.payload.<name>-1 when a
+// leftover empty lxc.payload.<name> of an earlier run is still there, and the
+// name would resolve to the leftover and make every container process look
+// like a host one.
+func relCgroupFor(containerName string, pid, lastPID int, resolved string) string {
+	if pid == lastPID && resolved != "" {
+		return resolved
+	}
+	rel, ok := procRelCgroup(pid)
+	if !ok {
+		return ""
+	}
+	return containerCgroupIn(containerName, rel)
+}
+
+// hostOpener reports whether the process pid is positively on the host: it
+// runs outside the container's cgroup subtree relCgroup, and lastPID, the PID
+// that subtree was resolved for, is still inside it. A gone opener, an
+// unresolved subtree and a subtree a container restart has left stale all
+// count as not on the host, so their events are kept; the next mark pass
+// re-resolves it.
+func hostOpener(pid int, relCgroup string, lastPID int) bool {
+	if !fromHost(pid, relCgroup) {
+		return false
+	}
+	initRel, ok := procRelCgroup(lastPID)
+	return ok && inCgroupSubtree(initRel, relCgroup)
+}
+
 // stripSystemdScopeSuffix removes a single trailing systemd scope/service
 // segment (e.g. "/init.scope") from a cgroup path, so reads hit the container's
 // top-level cgroup, whose cgroup v2 counters (memory.current, cpu.stat,
@@ -236,7 +374,10 @@ func stripSystemdScopeSuffix(cgroupPath string) string {
 	return cgroupPath
 }
 
-// CollectResourceStats reads resource usage from cgroup
+// CollectResourceStats reads resource usage from cgroup. It leaves IOReadMB and
+// IOWriteMB to fillIOTotals: combining the device stacks reads sysfs, and coi
+// top, which samples every running container twice per refresh, needs only
+// IODevices.
 func CollectResourceStats(ctx context.Context, containerName string) (ResourceStats, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
@@ -272,27 +413,46 @@ func CollectResourceStats(ctx context.Context, containerName string) (ResourceSt
 	// climbed one level to compensate — no longer needed now that cgroupPath is
 	// already the container root. Climbing further would reach the grouping
 	// cgroup shared by every container and over-count.)
-	ioStats, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
-	if err != nil {
-		// I/O stats might not be available, don't fail
-		stats.IOReadMB = 0
-		stats.IOWriteMB = 0
-	} else {
-		stats.IOReadMB = ioStats.read / 1024.0 / 1024.0
-		stats.IOWriteMB = ioStats.write / 1024.0 / 1024.0
+	devices, err := readIOStats(filepath.Join(cgroupPath, "io.stat"), "")
+	if err == nil { // I/O stats might not be available, don't fail
+		stats.IODevices = devices
 	}
 
 	return stats, nil
 }
 
-// collectIOStats reads the container's cgroup io.stat, counting only the
-// device ("major:minor") when it is set. A failed read is an error, not zero
-// counters: a zero sample would re-baseline the caller's delta, so the next
-// readable sample would report the whole cumulative counter as one interval.
-func collectIOStats(ctx context.Context, containerName, device string) (ioStats, error) {
+// fillIOTotals sets IOReadMB and IOWriteMB from the per-device counters,
+// counting each device stack once.
+func (s *ResourceStats) fillIOTotals() {
+	total := countStackedOnce(s.IODevices)
+	s.IOReadMB = total.Read / 1024.0 / 1024.0
+	s.IOWriteMB = total.Write / 1024.0 / 1024.0
+}
+
+// IODeltaMB reports the I/O between two cumulative samples of one container, in
+// read and write MB, counting each device stack once. The delta is taken per
+// device and the stacks combined after it, exactly as the monitor's poll does:
+// subtracting two combined totals would hide new I/O on a device whose counter
+// is behind until it caught up, and a topology that turns unreadable between
+// the samples would report I/O that never happened. A sample without per-device
+// counters (io.stat unreadable) reports nothing.
+func IODeltaMB(previous, current ResourceStats) (readMB, writeMB float64) {
+	if previous.IODevices == nil || current.IODevices == nil {
+		return 0, 0
+	}
+	combined := countStackedOnce(deviceDeltas(previous.IODevices, current.IODevices))
+	return combined.Read / 1024.0 / 1024.0, combined.Write / 1024.0 / 1024.0
+}
+
+// collectIOStats reads the container's cgroup io.stat into per-device
+// counters, counting only the device ("major:minor") when it is set. A failed
+// read is an error, not zero counters: a zero sample would re-baseline the
+// caller's delta, so the next readable sample would report the whole cumulative
+// counter as one interval.
+func collectIOStats(ctx context.Context, containerName, device string) (map[string]IOCounters, error) {
 	rawPath, err := GetCgroupPath(ctx, containerName)
 	if err != nil {
-		return ioStats{}, fmt.Errorf("failed to get cgroup path: %w", err)
+		return nil, fmt.Errorf("failed to get cgroup path: %w", err)
 	}
 	return readIOStats(filepath.Join(stripSystemdScopeSuffix(rawPath), "io.stat"), device)
 }
@@ -368,21 +528,16 @@ func readMemoryStats(currentPath, maxPath string) (memoryStats, error) {
 	return stats, nil
 }
 
-type ioStats struct {
-	read  float64
-	write float64
-}
-
-// readIOStats sums rbytes and wbytes over io.stat, or over the line of the
-// device ("major:minor") alone when it is set.
-func readIOStats(path, device string) (ioStats, error) {
+// readIOStats reads io.stat into per-device counters keyed by "major:minor",
+// or only the line of the device when it is set.
+func readIOStats(path, device string) (map[string]IOCounters, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ioStats{}, err
+		return nil, err
 	}
 	defer file.Close()
 
-	var stats ioStats
+	stats := map[string]IOCounters{}
 	scanner := bufio.NewScanner(file)
 
 	for scanner.Scan() {
@@ -393,6 +548,7 @@ func readIOStats(path, device string) (ioStats, error) {
 		}
 
 		// Format: <major>:<minor> rbytes=X wbytes=Y ...
+		counters := stats[fields[0]]
 		for i := 1; i < len(fields); i++ {
 			parts := strings.Split(fields[i], "=")
 			if len(parts) != 2 {
@@ -406,15 +562,16 @@ func readIOStats(path, device string) (ioStats, error) {
 
 			switch parts[0] {
 			case "rbytes":
-				stats.read += value
+				counters.Read += value
 			case "wbytes":
-				stats.write += value
+				counters.Write += value
 			}
 		}
+		stats[fields[0]] = counters
 	}
 
 	if err := scanner.Err(); err != nil {
-		return ioStats{}, err
+		return nil, err
 	}
 
 	return stats, nil

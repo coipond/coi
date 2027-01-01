@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -147,6 +148,11 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	}
 
 	if mode == loadAllProfiles {
+		// The trusted config is merged now, so the cap an untrusted profile may
+		// not raise is final.
+		if err := cfg.checkUntrustedProfileEgress(nil); err != nil {
+			return nil, err
+		}
 		// Resolve profile inheritance after all profiles are loaded from all levels
 		if err := cfg.ResolveProfileInheritance(); err != nil {
 			return nil, fmt.Errorf("profile inheritance error: %w", err)
@@ -186,6 +192,20 @@ func load(mode profileLoadMode) (_ *Config, err error) {
 	return cfg, nil
 }
 
+// foreignWarned remembers the foreign config locations already reported, so
+// a command that loads the config a second time (coi build --all --profile)
+// prints each warning once per run, not once per load.
+var foreignWarned sync.Map
+
+// warnForeign prints one foreign-owner warning line for path, at most once
+// per run.
+func warnForeign(path, format string, args ...any) {
+	if _, dup := foreignWarned.LoadOrStore(path, true); dup {
+		return
+	}
+	fmt.Fprintf(os.Stderr, format, args...)
+}
+
 // warnForeignProjectDir reports whether dir, a project .coi location, belongs
 // to another user, printing the skip warning naming its path and owner. No
 // warning when $COI_CONFIG names a file inside the directory: the user
@@ -199,16 +219,22 @@ func warnForeignProjectDir(dir string) bool {
 	// calls GetConfigPaths and must not warn, and load calls both, so
 	// printing in either would emit this line twice per load.
 	if !envConfigInDir(dir) {
-		fmt.Fprintf(os.Stderr, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
+		warnForeign(dir, "WARNING: project config %s not loaded: it belongs to %s, not to the current user or root\n",
 			dir, describeUID(uid))
 	}
 	return true
 }
 
 // SameDir reports whether two paths name the same directory, following
-// symlinks: a symlinked cwd and the registry's or -w path can be two
-// spellings of one directory, so string equality is not enough.
+// symlinks: a symlinked cwd, an alias path or a bind mount can be two
+// spellings of one directory, so string equality is not enough. Paths equal
+// after cleaning are one directory without touching the disk, so a
+// temporarily missing path (an unmounted disk, a moved checkout) never looks
+// like a different one; any other pair must both exist and be one directory.
 func SameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
 	ia, err := os.Stat(a)
 	if err != nil {
 		return false
@@ -278,6 +304,7 @@ func isTrustedConfigPath(path string) bool {
 // dropped with a warning. This prevents a malicious repo — or an in-container
 // agent that planted a .coi/config.toml — from silently turning off the
 // private-network / metadata blocks or the monitors on the next launch.
+// Sections honored from trusted scope only, such as [incus], are dropped too.
 func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Check if file exists
 	if _, err := os.Stat(path); err != nil {
@@ -297,16 +324,22 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	}
 
 	// Refuse keys coi does not know, like a profile's schema validation does,
-	// so a typo or a renamed key fails loudly instead of being ignored.
-	if err := rejectUnknownConfigKeys(md); err != nil {
+	// so a typo or a renamed key fails loudly instead of being ignored. The
+	// mount decoder collected the unknown keys of [mounts], which Undecoded
+	// cannot see.
+	if err := rejectUnknownConfigKeys(md, fileCfg.Mounts.rejectedKeys); err != nil {
 		return err
 	}
 
 	if err := validatePorts(&fileCfg.Ports); err != nil {
 		return err
 	}
+	fileCfg.Limits.Network.EgressFromProject = !trusted && fileCfg.Limits.Network.Egress != ""
 
 	if !trusted {
+		if err := checkUntrustedEgress(cfg.Limits.Network.Egress, &fileCfg.Limits, path); err != nil {
+			return err
+		}
 		sanitizeUntrustedConfig(&fileCfg, untrustedSource{path: path, cfg: cfg})
 		markUntrustedMounts(fileCfg.Mounts.Default, path)
 		markUntrustedSockets(fileCfg.Sockets, path)
@@ -319,6 +352,10 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	// Resolve build script path relative to config file location
 	if fileCfg.Container.Build.Script != "" {
 		fileCfg.Container.Build.Script = resolveRelativePath(configDir, fileCfg.Container.Build.Script)
+		fileCfg.Container.Build.ScriptSource = path
+	}
+	if fileCfg.Container.Build.Commands != nil {
+		fileCfg.Container.Build.CommandsSource = path
 	}
 
 	// Resolve [prompts] file= paths relative to the config file dir, like the
@@ -337,10 +374,142 @@ func loadConfigFileScoped(cfg *Config, path string, trusted bool) error {
 	return nil
 }
 
+// checkUntrustedEgress refuses an untrusted source (a project config or a
+// project-scoped profile; the agent can write both) whose [limits.network]
+// egress would raise the trusted cap. It may only tighten it: set a lower rate,
+// or set one where the trusted value is "". The rates are compared numerically
+// across kbit/Mbit/Gbit. current is the effective cap so far; lc may be nil.
+// It is an error, not a warning: a silently ignored cap is a cap the user
+// believes is there.
+func checkUntrustedEgress(current string, lc *LimitsConfig, path string) error {
+	if lc == nil || lc.Network.Egress == "" {
+		return nil
+	}
+	proposed := lc.Network.Egress
+	proposedBits, err := limits.NetworkRateBits(proposed)
+	if err != nil {
+		return fmt.Errorf("untrusted config %s: %w", path, err)
+	}
+	if current == "" {
+		return nil
+	}
+	currentBits, err := limits.NetworkRateBits(current)
+	if err != nil {
+		return fmt.Errorf("trusted limits.network.egress: %w", err)
+	}
+	if proposedBits > currentBits {
+		return fmt.Errorf("untrusted config %s: limits.network.egress %q would raise the trusted cap %q; "+
+			"a project config may only lower it. Set it in ~/.coi/config.toml (or $COI_CONFIG) to raise it",
+			path, proposed, current)
+	}
+	return nil
+}
+
+// checkUntrustedProfileEgress refuses a project-scoped (untrusted) profile whose
+// limits.network.egress would raise the cap it inherits: the tightest of the
+// global cap and that of every trusted profile in its inherit chain. It runs on
+// the profiles as read, before inheritance is resolved, and after the trusted
+// config is merged. names limits the check; nil checks every profile.
+func (c *Config) checkUntrustedProfileEgress(names []string) error {
+	if names == nil {
+		for n := range c.Profiles {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+	}
+	for _, n := range names {
+		p, ok := c.Profiles[n]
+		if !ok || p.Trusted {
+			continue
+		}
+		if p.Limits == nil || p.Limits.Network.Egress == "" {
+			if err := c.checkInheritedEgress(n, p); err != nil {
+				return err
+			}
+			continue
+		}
+		ceiling := c.Limits.Network.Egress
+		var ceilBits uint64
+		hasCeil := false
+		if ceiling != "" {
+			bits, err := limits.NetworkRateBits(ceiling)
+			if err != nil {
+				return fmt.Errorf("trusted limits.network.egress: %w", err)
+			}
+			ceilBits, hasCeil = bits, true
+		}
+		seen := map[string]bool{n: true}
+		for parent := p.Inherits; parent != "" && !seen[parent]; {
+			seen[parent] = true
+			pp, ok := c.Profiles[parent]
+			if !ok {
+				break
+			}
+			if pp.Trusted && pp.Limits != nil && pp.Limits.Network.Egress != "" {
+				bits, err := limits.NetworkRateBits(pp.Limits.Network.Egress)
+				if err != nil {
+					return fmt.Errorf("trusted profile %q limits.network.egress: %w", parent, err)
+				}
+				if !hasCeil || bits < ceilBits {
+					ceiling, ceilBits, hasCeil = pp.Limits.Network.Egress, bits, true
+				}
+			}
+			parent = pp.Inherits
+		}
+		if err := checkUntrustedEgress(ceiling, p.Limits, p.Source); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkInheritedEgress refuses an untrusted profile that sets no egress of its
+// own but resolves to a trusted parent's rate above the global cap: inheriting
+// it would hand a project the faster rate. The nearest rate in the inherit
+// chain is the one that applies; an untrusted profile in the chain that sets a
+// rate is checked by itself. It compares with the global cap only: a trusted
+// profile may deliberately raise over its own trusted parent. No global cap:
+// nothing to exceed.
+func (c *Config) checkInheritedEgress(name string, p ProfileConfig) error {
+	if c.Limits.Network.Egress == "" {
+		return nil
+	}
+	seen := map[string]bool{name: true}
+	for parent := p.Inherits; parent != "" && !seen[parent]; {
+		seen[parent] = true
+		pp, ok := c.Profiles[parent]
+		if !ok {
+			return nil
+		}
+		if pp.Limits != nil && pp.Limits.Network.Egress != "" {
+			if !pp.Trusted {
+				return nil
+			}
+			bits, err := limits.NetworkRateBits(pp.Limits.Network.Egress)
+			if err != nil {
+				return fmt.Errorf("trusted profile %q limits.network.egress: %w", parent, err)
+			}
+			capBits, err := limits.NetworkRateBits(c.Limits.Network.Egress)
+			if err != nil {
+				return fmt.Errorf("trusted limits.network.egress: %w", err)
+			}
+			if bits > capBits {
+				return fmt.Errorf("untrusted profile %q (%s) inherits limits.network.egress %q from trusted profile %q, which would raise the trusted cap %q; "+
+					"a project profile may only lower it. Set limits.network.egress in the profile itself, or in ~/.coi/config.toml to raise it",
+					name, p.Source, pp.Limits.Network.Egress, parent, c.Limits.Network.Egress)
+			}
+			return nil
+		}
+		parent = pp.Inherits
+	}
+	return nil
+}
+
 // sanitizeUntrustedConfig hardens a project-scoped (untrusted) config before it
 // is merged. It refuses settings that would weaken network isolation or
 // security monitoring relative to the secure defaults, leaving the stronger
-// built-in/user values in place. Strengthening values are left intact.
+// built-in/user values in place, and drops sections honored from trusted scope
+// only, such as [incus]. Strengthening values are left intact.
 func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedNetwork(&fileCfg.Network, src)
 	sanitizeUntrustedMode(&fileCfg.Network, src)
@@ -356,6 +525,7 @@ func sanitizeUntrustedConfig(fileCfg *Config, src untrustedSource) {
 	sanitizeUntrustedPrompts(fileCfg.Prompts, src)
 	sanitizeUntrustedClean(&fileCfg.Clean, src)
 	sanitizeUntrustedExec(&fileCfg.Exec, src)
+	sanitizeUntrustedIncus(&fileCfg.Incus, src)
 	sanitizeUntrustedMonitoring(fileCfg, src)
 
 	// Persistence is honored from project scope (not a protection downgrade —
@@ -679,28 +849,46 @@ func sanitizeUntrustedExec(e *ExecConfig, src untrustedSource) {
 		return
 	}
 	if e.Timeout != "" {
-		src.refuse("exec.timeout", "it changes when coi container exec stops a command")
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring '[exec] timeout' in project config %s; it changes "+
-				"when coi container exec stops a command. Move it to "+
-				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
-				"COI_CONFIG to apply it.\n", src.path)
+		const why = "it changes when coi container exec stops a command"
+		src.refuse("exec.timeout", why)
+		warnUntrustedIgnored("exec.timeout", why, src.path)
 		e.Timeout = ""
 	}
 	if e.MaxOutput != 0 {
-		src.refuse("exec.max_output", "it changes how much command output coi container exec keeps")
-		fmt.Fprintf(os.Stderr,
-			"WARNING: ignoring '[exec] max_output' in project config %s; it changes "+
-				"how much command output coi container exec keeps. Move it to "+
-				"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
-				"COI_CONFIG to apply it.\n", src.path)
+		const why = "it changes how much command output coi container exec keeps"
+		src.refuse("exec.max_output", why)
+		warnUntrustedIgnored("exec.max_output", why, src.path)
 		e.MaxOutput = 0
 	}
 }
 
-// warnUntrustedMonitoring prints that an untrusted source's monitoring
-// setting was ignored.
-func warnUntrustedMonitoring(setting, why, path string) {
+// sanitizeUntrustedIncus drops the whole [incus] section from an untrusted
+// source: which Incus project holds the containers and which uid/user the code
+// user maps to are host and identity choices, so they are honored from trusted
+// scope only. Each key set to a non-zero value is refused and warned about
+// once; zero values never had an effect (mergeScalar skips them) and a bare
+// [incus] header is a no-op. nil is a no-op.
+func sanitizeUntrustedIncus(ic *IncusConfig, src untrustedSource) {
+	if ic == nil {
+		return
+	}
+	const why = "[incus] settings are trusted-scope only"
+	drop := func(setting string, set bool) {
+		if set {
+			src.refuse(setting, why)
+			warnUntrustedIgnored(setting, why, src.path)
+		}
+	}
+	drop("incus.project", ic.Project != "")
+	drop("incus.group", ic.Group != "")
+	drop("incus.code_uid", ic.CodeUID != 0)
+	drop("incus.code_user", ic.CodeUser != "")
+	drop("incus.disable_shift", ic.DisableShift)
+	*ic = IncusConfig{}
+}
+
+// warnUntrustedIgnored prints that an untrusted source's setting was ignored.
+func warnUntrustedIgnored(setting, why, path string) {
 	fmt.Fprintf(os.Stderr,
 		"WARNING: ignoring '%s' in project config %s; %s. Move it to "+
 			"~/.coi/config.toml (or a profile under ~/.coi/profiles) or set "+
@@ -723,6 +911,7 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 	dropFalse("monitoring.auto_pause_on_high", &m.AutoPauseOnHigh, BoolVal(cur.AutoPauseOnHigh))
 	dropFalse("monitoring.auto_kill_on_critical", &m.AutoKillOnCritical, BoolVal(cur.AutoKillOnCritical))
 	dropFalse("monitoring.forensics_on_kill", &m.ForensicsOnKill, BoolVal(cur.ForensicsOnKill))
+	dropFalse("monitoring.canary_files", &m.CanaryFiles, BoolVal(cur.CanaryFiles))
 	dropFalse("monitoring.nft.enabled", &m.NFT.Enabled, BoolVal(cur.NFT.Enabled))
 	dropFalse("monitoring.nft.log_dns_queries", &m.NFT.LogDNSQueries, BoolVal(cur.NFT.LogDNSQueries))
 
@@ -739,7 +928,13 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 			*v = 0
 		}
 	}
-	dropRaised("monitoring.poll_interval_sec", &m.PollIntervalSec, cur.PollIntervalSec)
+	// poll_interval_sec is set by trusted config only: any value other
+	// than the effective one is dropped. A negative value is invalid, as
+	// in raisedWeaker.
+	if v := m.PollIntervalSec; v < 0 || (v != 0 && cur.PollIntervalSec != 0 && v != cur.PollIntervalSec) {
+		refuse("monitoring.poll_interval_sec", "it would change how often monitoring collects stats")
+		m.PollIntervalSec = 0
+	}
 	dropRaised("monitoring.process_count_threshold", &m.ProcessCountThreshold, cur.ProcessCountThreshold)
 	dropRaised("monitoring.rejected_burst_threshold", &m.RejectedBurstThreshold, cur.RejectedBurstThreshold)
 	dropRaised("monitoring.nft.dns_query_threshold", &m.NFT.DNSQueryThreshold, cur.NFT.DNSQueryThreshold)
@@ -775,6 +970,11 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 		}
 	}
 
+	if m.CanaryPaths != nil {
+		refuse("monitoring.canary_paths", "it would choose which decoy files are planted")
+		m.CanaryPaths = nil
+	}
+
 	if m.NFT.LimaHost != "" {
 		refuse("monitoring.nft.lima_host", "it points the nft monitor at a host of the project's choice")
 		m.NFT.LimaHost = ""
@@ -789,13 +989,16 @@ func sanitizeMonitoringSection(m *MonitoringConfig, cur MonitoringConfig, refuse
 // one-liner mode, shorten the session limit or keep audit evidence longer.
 // Weaker values are dropped so the user's own settings stay in force:
 //   - enabled, auto_pause_on_high, auto_kill_on_critical, forensics_on_kill,
-//     nft.enabled, nft.log_dns_queries: false over an effective true;
+//     canary_files, nft.enabled, nft.log_dns_queries: false over an effective
+//     true;
+//   - canary_paths: any value, it replaces the decoys to plant;
 //   - reverse_shell_one_liners: a mode ranked below the effective one;
-//   - poll_interval_sec, file_read_threshold_mb, file_read_rate_mb_per_sec,
+//   - poll_interval_sec: any value different from the effective one (a
+//     negative value panics the monitor's ticker);
+//   - file_read_threshold_mb, file_read_rate_mb_per_sec,
 //     process_count_threshold, rejected_burst_threshold,
 //     nft.dns_query_threshold: raised over the effective value, or negative
-//     (a negative poll interval panics the monitor's ticker, a negative
-//     threshold switches a detector off);
+//     (a negative threshold switches a detector off);
 //   - process_spawn_rate_threshold: disabled, raised, or negative;
 //   - rejected_burst_window_sec, nft.rate_limit_per_second: lowered, or
 //     negative;
@@ -829,7 +1032,7 @@ func sanitizeUntrustedMonitoring(fileCfg *Config, src untrustedSource) {
 	}
 	refuse := func(setting, why string) {
 		src.refuse(setting, why)
-		warnUntrustedMonitoring(setting, why, src.path)
+		warnUntrustedIgnored(setting, why, src.path)
 	}
 	sanitizeMonitoringSection(&fileCfg.Monitoring, cur, refuse)
 
@@ -935,7 +1138,7 @@ func oneLinerRank(mode string) int {
 
 // raisedWeaker reports whether a project config's numeric monitoring value
 // delays an alert over the effective one. A negative value is invalid and
-// always weakens: it switches a detector off or panics the poll ticker.
+// always weakens: it switches a detector off.
 // A NaN float compares false against everything and would slip a disabled
 // detector through; x != x is its only true test. A 0 on either side is
 // "unset": merging never applies a project 0 over a set value.
@@ -1024,6 +1227,28 @@ func validateDeleteProtection(c *ContainerConfig) error {
 // persistent = false.
 func (c *Config) ValidateContainer() error {
 	return validateDeleteProtection(&c.Container)
+}
+
+// ValidateCanaryPaths checks [monitoring] canary_paths of a fully merged
+// config for a session on workspace (an absolute host path): each names a file
+// below the code user's home, outside the workspace. A path under the
+// workspace's host path is refused even when the workspace is mounted at
+// /workspace: a git worktree is mounted at its host path without
+// preserve_workspace_path.
+func (c *Config) ValidateCanaryPaths(workspace string) error {
+	if c.Monitoring.CanaryPaths == nil {
+		return nil
+	}
+	home := filepath.Join("/home", c.Incus.CodeUser)
+	for _, p := range *c.Monitoring.CanaryPaths {
+		if p == "." || strings.HasPrefix(p, "~") || !filepath.IsLocal(p) || filepath.Clean(p) != p {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: must be a file path relative to the code user's home, without \"~\", \".\" or \"..\" elements", p)}
+		}
+		if rel, err := filepath.Rel(workspace, filepath.Join(home, p)); err == nil && filepath.IsLocal(rel) {
+			return &ConfigError{Err: fmt.Errorf("invalid [monitoring] canary_paths entry %q: it is in the workspace %s", p, workspace)}
+		}
+	}
+	return nil
 }
 
 // validateToolMemory rejects a [tool] memory value other than "keep" or
@@ -1276,13 +1501,13 @@ func markUntrustedPorts(ports *PortsConfig, path string) {
 }
 
 // markUntrustedCredentials tags credential entries from an untrusted source so
-// ad-hoc entries are gated behind explicit trust at apply time
+// they are gated behind explicit trust at apply time
 // (internal/session/trust.go). Like markUntrustedMounts, a path-resolution
 // error falls back to the raw path rather than failing open and copying an
 // ungated host credential file. Catalog-referenced entries (Bundle != "") are
-// also marked Untrusted here for consistency, but the trust-gating logic in
-// internal/session/trust.go never gates on Bundle-sourced entries regardless
-// of this flag — see CredentialEntry's own doc comment for why.
+// marked too: the project still chooses which tool's bundle to pull, so the
+// trust gate treats them like an ad-hoc entry once ParseCredentialConfig
+// expands them.
 func markUntrustedCredentials(creds []CredentialEntry, path string) {
 	src := path
 	if abs, err := filepath.Abs(path); err == nil {
@@ -1580,6 +1805,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 	// Resolve paths relative to profile directory
 	if profileCfg.Container.Build.Script != "" {
 		profileCfg.Container.Build.Script = resolveRelativePath(profileDir, profileCfg.Container.Build.Script)
+		profileCfg.Container.Build.ScriptSource = profileConfigPath
+	}
+	if profileCfg.Container.Build.Commands != nil {
+		profileCfg.Container.Build.CommandsSource = profileConfigPath
 	}
 	if profileCfg.Context != "" {
 		profileCfg.Context = resolveRelativePath(profileDir, profileCfg.Context)
@@ -1588,12 +1817,17 @@ func (c *Config) readPendingProfile(profileName string) error {
 	// Tag with source location and the scan root's trust
 	profileCfg.Source = profileConfigPath
 	profileCfg.Trusted = trusted
+	if profileCfg.Limits != nil {
+		profileCfg.Limits.Network.EgressFromProject = !trusted && profileCfg.Limits.Network.Egress != ""
+	}
 
 	// A project-scoped profile (under the workspace ./.coi) is untrusted — a
 	// cloned repo can ship it. Apply the same hardening as an untrusted
 	// top-level config: refuse network downgrades and tag its mounts so
 	// escaping host mounts are gated behind `coi trust`.
 	if !trusted {
+		// limits.network.egress is checked by checkUntrustedProfileEgress once
+		// the trusted cap is final (Load reads profiles before the config).
 		src := untrustedSource{path: profileConfigPath, cfg: c}
 		sanitizeUntrustedNetwork(profileCfg.Network, src)
 		markUntrustedNetworkMode(profileCfg.Network)
@@ -1615,6 +1849,10 @@ func (c *Config) readPendingProfile(profileName string) error {
 		sanitizeUntrustedSSH(profileCfg.SSH, src)
 		sanitizeUntrustedClean(profileCfg.Clean, src)
 		sanitizeUntrustedExec(profileCfg.Exec, src)
+		sanitizeUntrustedIncus(profileCfg.Incus, src)
+		// Drop the section, do not keep it as an empty one: coi profile info
+		// prints a section whenever the pointer is set.
+		profileCfg.Incus = nil
 		markUntrustedMounts(profileCfg.Mounts, profileConfigPath)
 		markUntrustedSockets(profileCfg.Sockets, profileConfigPath)
 		markUntrustedPorts(profileCfg.Ports, profileConfigPath)
@@ -1686,6 +1924,10 @@ func (c *Config) loadProfile(name string) (err error) {
 		current = p.Inherits
 	}
 
+	if err := c.checkUntrustedProfileEgress(chain); err != nil {
+		return err
+	}
+
 	resolved := make(map[string]bool, len(c.Profiles))
 	for n := range c.Profiles {
 		resolved[n] = true
@@ -1724,7 +1966,10 @@ func ensureDirectories(cfg *Config) error {
 }
 
 // checkDeprecatedConfig checks for the deprecated .coi.toml file in the current directory.
-// Returns an error with migration instructions if found.
+// Returns an error with migration instructions if found. One owned by neither
+// the current user nor root is skipped with a warning: the caller cannot act
+// on the migration instructions for another user's file, and in a shared
+// directory such as /tmp that error would stop coi for everyone.
 func checkDeprecatedConfig() error {
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -1732,14 +1977,24 @@ func checkDeprecatedConfig() error {
 	}
 
 	oldPath := filepath.Join(workDir, ".coi.toml")
-	if _, err := os.Stat(oldPath); err == nil {
-		return fmt.Errorf(
-			"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
-				"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
-		)
+	if _, err := os.Stat(oldPath); err != nil {
+		return nil
 	}
-
-	return nil
+	if uid, foreign := foreignProjectDir(oldPath); foreign {
+		// $COI_CONFIG naming this file: the user pointed coi at it, so it
+		// loads as trusted and the skip is no surprise, as for a file
+		// inside a foreign project .coi. The paths are compared as files:
+		// cwd and $COI_CONFIG can spell one file through symlinks.
+		if !SameDir(envConfigPath(), oldPath) {
+			warnForeign(oldPath, "WARNING: deprecated project config %s ignored: it belongs to %s, not to the current user or root\n",
+				oldPath, describeUID(uid))
+		}
+		return nil
+	}
+	return fmt.Errorf(
+		"found .coi.toml in project root. As of this version, project config must be placed in .coi/config.toml. " +
+			"Please move your config: mkdir -p .coi && mv .coi.toml .coi/config.toml",
+	)
 }
 
 // resolveRelativePath resolves a path relative to a base directory.

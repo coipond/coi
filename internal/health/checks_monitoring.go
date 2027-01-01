@@ -10,12 +10,13 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/nftmonitor"
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // CheckNFTables checks if nftables is available and properly configured
 func CheckNFTables() HealthCheck {
 	// Check if nftables binary exists
-	nftPath, err := exec.LookPath("nft")
+	nftPath, err := sysbin.LookPath("nft")
 	if err != nil {
 		return HealthCheck{
 			Name:    "nftables",
@@ -28,7 +29,7 @@ func CheckNFTables() HealthCheck {
 	}
 
 	// Check nft version
-	versionCmd := exec.Command("nft", "--version")
+	versionCmd := exec.Command(nftPath, "--version")
 	versionOutput, vErr := versionCmd.CombinedOutput()
 
 	var nftVersion string

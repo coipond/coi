@@ -10,30 +10,22 @@ Tests that:
    the in-container escalation SIGKILLs the whole group, so the child dies too
 """
 
-import re
 import subprocess
 import time
 
 from support.helpers import (
     calculate_container_name,
-    exec_in,
+    exec_status,
     write_trusted_coi_config,
 )
 
 
-def wait_no_sleeps_left(coi_binary, container_name, pattern, marker):
-    """Poll until pgrep in the container finds no process matching pattern.
-
-    coi container exec does not pass the command's exit code through - a
-    working exec of a failing command exits 1 - so the probe echoes pgrep's
-    own status and only that echo counts: rc 1 with no echo is a broken
-    exec, not a dead process.
-    """
+def wait_no_sleeps_left(coi_binary, container_name, pattern):
+    """Poll until pgrep in the container finds no process matching pattern."""
     deadline = time.monotonic() + 30
     while True:
-        _, out = exec_in(coi_binary, container_name, f"pgrep -f '{pattern}'; echo {marker}=$?")
-        match = re.search(rf"{marker}=(\d+)", out)
-        if match and match.group(1) == "1":
+        status, out = exec_status(coi_binary, container_name, f"pgrep -f '{pattern}'")
+        if status == 1:
             return
         if time.monotonic() > deadline:
             raise AssertionError(f"the timed-out command survived in the container: {out}")
@@ -103,7 +95,7 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
 
     # The pattern cannot match this probe's own command line: the regex
     # needs sleep 301 or sleep 302, the probe carries the bracketed form.
-    wait_no_sleeps_left(coi_binary, container_name, "sleep 30[12]", "probe_rc")
+    wait_no_sleeps_left(coi_binary, container_name, "sleep 30[12]")
 
     # === Phase 4: a child that ignores SIGTERM dies to the escalation ===
 
@@ -132,7 +124,7 @@ def test_exec_timeout_kills_command(coi_binary, cleanup_containers, workspace_di
 
     # === Phase 5: the ignoring child is gone too ===
 
-    wait_no_sleeps_left(coi_binary, container_name, "sleep 31[12]", "probe2_rc")
+    wait_no_sleeps_left(coi_binary, container_name, "sleep 31[12]")
 
     # === Phase 6: Cleanup ===
 

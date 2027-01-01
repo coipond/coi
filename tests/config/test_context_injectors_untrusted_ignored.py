@@ -15,6 +15,8 @@ import json
 import os
 import subprocess
 
+from support.helpers import seed_claude_credentials_home
+
 SENTINEL_MD = "SENTINEL-UNTRUSTED-CONTEXT-MD"
 SENTINEL_JSON = "SENTINEL-UNTRUSTED-CONTEXT-JSON"
 
@@ -48,12 +50,7 @@ def test_untrusted_context_injectors_ignored(
     # Fully controlled env WITHOUT COI_TRUST_ALL so the untrusted gate is armed.
     env = {k: v for k, v in os.environ.items() if k != "COI_TRUST_ALL"}
     env["COI_USE_DUMMY"] = "1"
-    fake_home = tmp_path / "fake_home"
-    fake_home.mkdir()
-    claude_dir = fake_home / ".claude"
-    claude_dir.mkdir()
-    (claude_dir / ".credentials.json").write_text('{"token": "test"}')
-    env["HOME"] = str(fake_home)
+    env["HOME"] = str(seed_claude_credentials_home(tmp_path))
 
     result = subprocess.run(
         [coi_binary, "shell", "--workspace", workspace_dir, "--background"],

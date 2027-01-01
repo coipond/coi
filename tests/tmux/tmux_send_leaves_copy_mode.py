@@ -24,6 +24,7 @@ from support.helpers import (
     session_for_container,
     tmux_as_code_user,
     tmux_pane_in_mode,
+    wait_for,
     write_trusted_coi_config,
 )
 
@@ -51,13 +52,6 @@ def _enter_copy_mode(coi_binary, container_name, target):
     assert tmux_pane_in_mode(coi_binary, container_name, target) == "1", (
         "the pane should be in copy mode"
     )
-
-
-def _wait_for(predicate, timeout=60):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and not predicate():
-        time.sleep(1)
-    return predicate()
 
 
 def _agent_runs(workspace_dir):
@@ -98,7 +92,7 @@ def test_tmux_send_leaves_copy_mode(coi_binary, cleanup_containers, workspace_di
 
     result = _shell(coi_binary, workspace_dir, env, "--slot", "1")
     assert result.returncode == 0, f"coi shell --background failed:\n{result.stderr}"
-    assert _wait_for(lambda: _agent_runs(workspace_dir) == 1), "the tool never started"
+    assert wait_for(lambda: _agent_runs(workspace_dir) == 1), "the tool never started"
     time.sleep(1)
 
     # === Phase 2: coi tmux send to a pane in copy mode ===
@@ -113,7 +107,7 @@ def test_tmux_send_leaves_copy_mode(coi_binary, cleanup_containers, workspace_di
     )
     assert result.returncode == 0, f"Tmux send should succeed. stderr: {result.stderr}"
 
-    assert _wait_for(lambda: (Path(workspace_dir) / SEND_MARKER).exists(), timeout=15), (
+    assert wait_for(lambda: (Path(workspace_dir) / SEND_MARKER).exists(), timeout=15), (
         "coi tmux send to a pane in copy mode must run the command"
     )
     assert tmux_pane_in_mode(coi_binary, container_name, pane) == "0", (
@@ -133,7 +127,7 @@ def test_tmux_send_leaves_copy_mode(coi_binary, cleanup_containers, workspace_di
         f"coi shell should send the tool command into the running session:\n{result.stderr}"
     )
 
-    assert _wait_for(lambda: _agent_runs(workspace_dir) == 2, timeout=15), (
+    assert wait_for(lambda: _agent_runs(workspace_dir) == 2, timeout=15), (
         "coi shell --background into a pane in copy mode must start the tool"
     )
     assert tmux_pane_in_mode(coi_binary, container_name, pane) == "0", (

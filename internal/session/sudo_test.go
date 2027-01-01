@@ -67,7 +67,7 @@ func TestConfigureTimezoneAndMiseTrust_RestoresSudo(t *testing.T) {
 		{false, false, false},
 	} {
 		r := &guestOpsRecorder{}
-		ConfigureTimezoneAndMiseTrust(r, "", "/workspace", nil, tc.newContainer, tc.passwordless, func(string) {})
+		ConfigureTimezoneAndMiseTrust(context.Background(), r, "", "/workspace", nil, tc.newContainer, tc.passwordless, nil, func(string) {})
 		if got := strings.Contains(r.scripts[0], sudoRestoreFailedMarker); got != tc.want {
 			t.Errorf("new=%v passwordless=%v: restore op present = %v, want %v", tc.newContainer, tc.passwordless, got, tc.want)
 		}

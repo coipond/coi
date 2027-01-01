@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/session"
 	"github.com/coipond/coi/internal/tool"
 )
 
@@ -45,7 +46,8 @@ func stoppedForRestart(ctx context.Context, s *shellState) bool {
 // tool would refuse the resume and leave a bash prompt.
 func restartShellSession(s *shellState) error {
 	if !waitSupervisorExit(s.result.ContainerName, supervisorExitTimeout) {
-		return fmt.Errorf("max_duration restart: the supervisor of %s did not exit; start the session again with: coi shell --resume=%s", s.result.ContainerName, s.sessionID)
+		resumeCommand := session.ResumeCommand(s.sessionID, app.profile, app.profileFromDefault, app.profileFromResume)
+		return fmt.Errorf("max_duration restart: the supervisor of %s did not exit; start the session again with: %s", s.result.ContainerName, resumeCommand)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -63,7 +65,9 @@ func restartShellSession(s *shellState) error {
 // conversation. Only a tool that can tell (tool.ConversationChecker) and a
 // save that exists count: a missing or failed save, or a tool that resumes
 // "the latest" with no ID, keeps the resume, so a conversation is never
-// dropped.
+// dropped. The check looks in the project of the container's own workspace
+// path: a conversation saved under another one counts as nothing to resume,
+// because coi does not resume another project's conversation.
 func nothingToResume(s *shellState) bool {
 	checker, ok := s.toolInstance.(tool.ConversationChecker)
 	if !ok || s.sessionsDir == "" || s.sessionID == "" || s.toolInstance.ConfigDirName() == "" {
@@ -73,7 +77,7 @@ func nothingToResume(s *shellState) bool {
 	if info, err := os.Stat(stateDir); err != nil || !info.IsDir() {
 		return false
 	}
-	return !checker.HasConversation(stateDir)
+	return !checker.HasConversation(stateDir, session.ContainerWorkspace(s.result))
 }
 
 // freshArgs is argv with --slot=<slot> added the way restartArgs adds it and

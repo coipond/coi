@@ -72,6 +72,9 @@ Examples:
 		// Publish container
 		fingerprint, err := container.PublishContainer(containerName, aliasName, description, compression)
 		if err != nil {
+			if fingerprint != "" {
+				return err
+			}
 			return fmt.Errorf("failed to publish container: %w", err)
 		}
 
@@ -193,7 +196,7 @@ var imageInfoCmd = &cobra.Command{
 		var err error
 
 		if format == "json" {
-			output, err = container.IncusOutput("image", "info", alias, "--format=json")
+			output, err = container.ImageJSON(alias)
 		} else {
 			output, err = container.IncusOutput("image", "info", alias)
 		}

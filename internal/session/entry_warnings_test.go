@@ -61,3 +61,44 @@ func TestNetworkSetup_WarnsClosedHostAddress(t *testing.T) {
 		})
 	}
 }
+
+// coi shell shows, once, an allowlisted name that resolves to an address of
+// this host, on screen and in the session log. ConfigureContainer shows it
+// too.
+func TestNetworkSetup_WarnsResolvedHostAddress(t *testing.T) {
+	const want = "Warning: allowed_domains name localhost resolves to 127.0.0.1, an address of this host"
+	cfg := config.NetworkConfig{Mode: config.NetworkModeAllowlist, AllowedDomains: []string{"localhost"}}
+	assertOne := func(where, out string) {
+		t.Helper()
+		if strings.Count(out, want) != 1 {
+			t.Errorf("%s: want one warning, got:\n%s", where, out)
+		}
+	}
+	var shown []string
+	show := func(msg string) { shown = append(shown, msg) }
+
+	fakeBridgeHost(t, "coi-warn-2", "incusbr0")
+	sessionLog := logger.New("coi-warn-2", t.TempDir())
+	st := &setupState{
+		opts:   SetupOptions{Logger: show, Network: NetworkOptions{Config: &cfg}},
+		result: &SetupResult{ContainerName: "coi-warn-2", Logger: sessionLog},
+	}
+	if _, err := st.phaseSetupNetwork(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = sessionLog.Close()
+	logged, err := os.ReadFile(sessionLog.ErrPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOne("coi shell output", strings.Join(shown, "\n"))
+	assertOne("session log", string(logged))
+
+	shown = nil
+	if _, err := ConfigureContainer(t.Context(), ConfigureOptions{
+		ContainerName: "coi-warn-2", NetworkConfig: &cfg, Logger: show,
+	}); err != nil && !strings.Contains(err.Error(), "probe container") {
+		t.Fatal(err)
+	}
+	assertOne("ConfigureContainer output", strings.Join(shown, "\n"))
+}

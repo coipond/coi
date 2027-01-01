@@ -176,6 +176,9 @@ func (a *App) runCommand(cmd *cobra.Command, args []string) error {
 	} else if applied {
 		a.persistent = a.cfg.Container.IsPersistentEnabled()
 	}
+	if err := a.cfg.ValidateCanaryPaths(absWorkspace); err != nil {
+		return err
+	}
 	if a.cfg.Limits.Runtime.MaxDuration != "" {
 		if _, err := limits.ParseDuration(a.cfg.Limits.Runtime.MaxDuration); err != nil {
 			return fmt.Errorf("invalid max_duration: %w", err)
@@ -411,17 +414,6 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 	return nil
 }
 
-// ensureBridgeTrustedZone ensures the Incus bridge has iptables FORWARD ACCEPT
-// rules before launching a container. Without this, DHCP replies are dropped and
-// the container never gets an IP when the FORWARD policy is DROP.
-func ensureBridgeTrustedZone() {
-	if changed, bridgeName, err := network.EnsureBridgeInTrustedZone(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s (was missing — containers could not get IPs)\n", bridgeName)
-	}
-}
-
 // runEnv returns the environment of a coi run exec: config environment and
 // forward_env over the baseline identity.
 // tz is the resolved timezone name (may be empty).
@@ -548,15 +540,7 @@ func applyContainerAlias(effectiveAlias, containerName, absWorkspace string) err
 // config.Load() already loads <CWD>/.coi/config.toml, so skipping the overlay
 // when they match avoids doubling entries like AdditionalProtectedPaths.
 func (a *App) overlayWorkspaceConfig(absWorkspace string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("failed to get working directory: %w", err)
-	}
-	absCWD, err := filepath.Abs(cwd)
-	if err != nil {
-		return fmt.Errorf("failed to resolve working directory: %w", err)
-	}
-	if config.SameDir(absWorkspace, absCWD) {
+	if sameDirAsCwd(absWorkspace) {
 		return nil
 	}
 	if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
@@ -818,7 +802,8 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		// covers open; coi run short-circuits here, so apply them explicitly.)
 		// With no entries configured the call reconciles a block a previous
 		// session may have left.
-		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
+		if err := network.ApplyUserHosts(containerName, networkConfig.Mode, config.BoolVal(networkConfig.AllowLocalNetworkAccess),
+			config.BoolVal(networkConfig.AllowHostAccess), networkConfig.Hosts, networkConfig.AllowedPorts); err != nil {
 			return nil, fmt.Errorf("failed to apply [[network.hosts]]: %w", err)
 		}
 		var block *network.OpenMetadataBlock
@@ -834,17 +819,16 @@ func (a *App) applyNetworkIsolation(ctx context.Context, containerName string) (
 		}
 		return block, nil
 	}
-	if changed, bridgeName, err := network.EnsureContainerBridgeInTrustedZone(containerName); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not ensure bridge forwarding rules: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(os.Stderr, "Added iptables FORWARD rules for %s\n", bridgeName)
-	}
+	network.EnsureContainerBridgeInTrustedZone(containerName, stderrLogFn)
 	nm := network.NewManager(&networkConfig, logger.NewDiscard())
 	if err := nm.SetupForContainer(ctx, containerName); err != nil {
 		return nil, fmt.Errorf("failed to setup network isolation: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Network isolation applied: %s\n", networkConfig.Mode)
 	for _, w := range network.EntryWarnings(&networkConfig) {
+		fmt.Fprintln(os.Stderr, w)
+	}
+	for _, w := range nm.ResolvedHostWarnings() {
 		fmt.Fprintln(os.Stderr, w)
 	}
 	return nm, nil

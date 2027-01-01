@@ -7,6 +7,7 @@ Tests that:
 2. `coi shell <alias> -w B` starts A's container, none for B, and prints
    "Warning: alias '<alias>' uses workspace <A>; ignoring -w <B>" on stderr
 3. `coi shell <alias> -w A` prints no such warning
+4. `coi shell <alias> -w <symlink to A>` prints no such warning
 
 A fake HOME keeps the alias registry (~/.coi/aliases.json) to this test.
 """
@@ -35,6 +36,7 @@ def test_alias_ignores_other_workspace(coi_binary, cleanup_containers, workspace
     2. coi shell --background <alias> -w B from B: the warning, A's container,
        no container for B
     3. coi shell --background <alias> -w A from B: no warning
+    4. coi shell --background <alias> -w <symlink to A> from B: no warning
     """
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir()
@@ -76,6 +78,18 @@ def test_alias_ignores_other_workspace(coi_binary, cleanup_containers, workspace
         )
         assert "ignoring -w" not in result.stderr, (
             f"-w naming the alias's own workspace should not warn:\n{result.stderr}"
+        )
+        kill_workspace_containers(coi_binary, workspace_dir, env)
+
+        # === Phase 4: -w a symlink to A prints no warning ===
+
+        link = tmp_path / "a-link"
+        link.symlink_to(workspace_dir)
+        _, result = start_background_shell(
+            coi_binary, str(link), env, cwd=other, extra_args=(ALIAS,)
+        )
+        assert "ignoring -w" not in result.stderr, (
+            f"-w naming the alias's workspace through a symlink should not warn:\n{result.stderr}"
         )
         kill_workspace_containers(coi_binary, workspace_dir, env)
     finally:

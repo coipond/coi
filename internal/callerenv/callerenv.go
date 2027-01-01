@@ -30,7 +30,8 @@ const (
 	// ReexecEnvFile names the variable that carries the path of the 0600
 	// file the re-exec parent writes the caller's environment into. Only
 	// the path goes on the sudo argv; the values stay in the file, which
-	// the re-executed coi reads once and deletes.
+	// the re-executed coi reads once and deletes, and which the parent
+	// removes when sudo fails before the child starts.
 	ReexecEnvFile = "COI_INCUS_GROUP_REEXEC_ENV"
 )
 

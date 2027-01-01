@@ -122,6 +122,10 @@ func synthesizeDefaultProfile(cfg *Config) ProfileConfig {
 	security.WritablePaths = cloneSlice(cfg.Security.WritablePaths)
 	security.SecretPaths = cloneSlice(cfg.Security.SecretPaths)
 	monitoring := cfg.Monitoring
+	if cfg.Monitoring.CanaryPaths != nil {
+		cp := cloneSlice(*cfg.Monitoring.CanaryPaths)
+		monitoring.CanaryPaths = &cp
+	}
 	timezone := cfg.Timezone
 	clean := cfg.Clean
 	exec := cfg.Exec
@@ -220,6 +224,7 @@ func synthesizeHardenedProfile() ProfileConfig {
 			Enabled:            &t,
 			AutoPauseOnHigh:    &t,
 			AutoKillOnCritical: &t,
+			CanaryFiles:        &t,
 			NFT:                NFTMonitoringConfig{Enabled: &t},
 		},
 		// Bound the session: the Trail of Bits agent-escape report's chains
@@ -311,19 +316,20 @@ func GetProfileParentDirs() []string {
 	return uniquePaths(dirs)
 }
 
-// foreignProjectDir reports whether dir, a project's .coi location, belongs
-// to a user other than the current one or root, and returns that owner's uid
-// for the warning. A missing dir is not foreign. When dir is a symlink the
-// owners of the entry and of the target both count; a dangling symlink is not
-// foreign.
-func foreignProjectDir(dir string) (int, bool) {
-	info, err := os.Lstat(dir) //nolint:gosec // G703: cwd + fixed ".coi" suffix
+// foreignProjectDir reports whether path, a project config location (the .coi
+// directory or the deprecated .coi.toml file), belongs to a user other than
+// the current one or root, and returns that owner's uid for the warning. A
+// missing path is not foreign. When path is a symlink the owners of the entry
+// and of the target both count; for a dangling symlink only the link's own
+// owner counts.
+func foreignProjectDir(path string) (int, bool) {
+	info, err := os.Lstat(path) //nolint:gosec // G703: cwd + fixed ".coi" or ".coi.toml" suffix
 	if err != nil {
 		return 0, false
 	}
 	infos := []os.FileInfo{info}
 	if info.Mode()&os.ModeSymlink != 0 {
-		if target, err := os.Stat(dir); err == nil { //nolint:gosec // G703: same path
+		if target, err := os.Stat(path); err == nil { //nolint:gosec // G703: same path
 			infos = append(infos, target)
 		}
 	}
@@ -347,9 +353,11 @@ func IsForeignProjectDir(dir string) bool {
 }
 
 // envConfigInDir reports whether $COI_CONFIG points at a file inside dir.
+// The directories are compared as files: a symlinked cwd and a $COI_CONFIG
+// naming the file by its real path spell one directory two ways.
 func envConfigInDir(dir string) bool {
 	env := envConfigPath()
-	return env != "" && filepath.Dir(env) == filepath.Clean(dir)
+	return env != "" && SameDir(filepath.Dir(env), dir)
 }
 
 // describeUID names a uid for the user: "<name> (uid N)", or "uid N" when no

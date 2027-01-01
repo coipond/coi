@@ -14,6 +14,7 @@ import (
 
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	"github.com/coipond/coi/internal/sysbin"
 )
 
 // NftManager manages nftables rules for container network isolation.
@@ -968,28 +969,43 @@ func GetContainerIPFast(containerName string) (string, error) {
 }
 
 // GetContainerIPWithRetries retrieves the IPv4 address, waiting up to
-// maxRetries seconds for DHCP. It polls every ipPollInterval rather than once
-// a second: on a just-(re)started container the lease usually lands a few
-// hundred ms after start, and a 1 s step turned that into a full extra second
-// of every launch.
+// maxRetries seconds for DHCP.
 func GetContainerIPWithRetries(containerName string, maxRetries int) (string, error) {
-	deadline := time.Now().Add(time.Duration(maxRetries) * time.Second)
+	return GetContainerIPContext(context.Background(), containerName, time.Duration(maxRetries)*time.Second)
+}
+
+// GetContainerIPContext retrieves the IPv4 address, waiting up to timeout for
+// DHCP and returning ctx.Err() as soon as ctx is done. It polls every
+// ipPollInterval rather than once a second: on a just-(re)started container
+// the lease usually lands a few hundred ms after start, and a 1 s step turned
+// that into a full extra second of every launch. A container that stays
+// without a lease fails with container.ErrNoIPv4Address; an Incus failure is
+// returned unchanged.
+func GetContainerIPContext(ctx context.Context, containerName string, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		ip, err := getContainerIPOnce(containerName)
 		if err == nil {
 			return ip, nil
 		}
 		lastErr = err
-		if maxRetries <= 1 || !time.Now().Add(ipPollInterval).Before(deadline) {
+		if timeout <= time.Second || !time.Now().Add(ipPollInterval).Before(deadline) {
 			break
 		}
-		time.Sleep(ipPollInterval)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(ipPollInterval):
+		}
 	}
-	return "", fmt.Errorf("timeout waiting for container IP after %d seconds: %w", maxRetries, lastErr)
+	return "", fmt.Errorf("timeout waiting for container IP after %d seconds: %w", int(timeout/time.Second), lastErr)
 }
 
-// ipPollInterval is how often GetContainerIPWithRetries re-checks for a lease.
+// ipPollInterval is how often GetContainerIPContext re-checks for a lease.
 const ipPollInterval = 200 * time.Millisecond
 
 func getContainerIPOnce(containerName string) (string, error) {
@@ -998,7 +1014,8 @@ func getContainerIPOnce(containerName string) (string, error) {
 		return "", err
 	}
 	if n.ip == "" {
-		return "", fmt.Errorf("no IPv4 address found for container %s", containerName)
+		return "", container.SentinelError(container.ErrNoIPv4Address,
+			fmt.Sprintf("no IPv4 address found for container %s", containerName))
 	}
 	return n.ip, nil
 }
@@ -1099,10 +1116,10 @@ func parseInstanceNet(output string) (instanceNet, error) {
 	return n, nil
 }
 
-// NftInstalled checks if the nft binary is installed
+// NftInstalled checks if the nft binary is installed, also in the sbin
+// directories a regular user's PATH may lack (#1370).
 func NftInstalled() bool {
-	_, err := exec.LookPath("nft")
-	return err == nil
+	return sysbin.Installed("nft")
 }
 
 // NftAvailable checks if nft is available and passwordless sudo is configured.
@@ -1142,10 +1159,9 @@ func NftUsable(cfg *config.NetworkConfig) bool {
 	return cfg.SudoAllowed() && NftAvailable()
 }
 
-// UfwInstalled checks if the ufw binary is installed
+// UfwInstalled checks if the ufw binary is installed (see NftInstalled).
 func UfwInstalled() bool {
-	_, err := exec.LookPath("ufw")
-	return err == nil
+	return sysbin.Installed("ufw")
 }
 
 // UfwActive checks if ufw is active.
@@ -1189,30 +1205,51 @@ func BridgeInTrustedZone() (bool, string, error) {
 }
 
 // EnsureBridgeInTrustedZone ensures the Incus bridge has iptables FORWARD ACCEPT
-// rules so containers can obtain IPs via DHCP even when the FORWARD policy is DROP.
-// When sudo refuses iptables, it asks for nothing if the FORWARD chain already
-// accepts the bridge's traffic. It acts once per process and bridge: later
-// calls return (false, bridgeName, nil).
+// rules so containers can obtain IPs via DHCP even when the FORWARD policy is
+// DROP, and reports the outcome to log: a warning when the rules could not be
+// checked or added, a notice when they were missing and were added. When sudo
+// refuses iptables, it asks for nothing if the FORWARD chain already accepts
+// the bridge's traffic. For a determinable bridge it acts once per process
+// and later calls report nothing; when the name cannot be determined it adds
+// no rules and warns on every call.
 // The bridge is the default profile's, which a container launched next gets;
 // once the container exists, use EnsureContainerBridgeInTrustedZone.
-// Returns (changed, bridgeName, error).
-func EnsureBridgeInTrustedZone() (bool, string, error) {
+func EnsureBridgeInTrustedZone(log func(string)) {
 	bridgeName, err := GetIncusBridgeName()
 	if err != nil {
-		return false, "", fmt.Errorf("could not determine bridge name: %w", err)
+		err = fmt.Errorf("could not determine bridge name: %w", err)
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+		return
 	}
-	return ensureBridgeForwardOnce(bridgeName)
+	changed, _, err := ensureBridgeForwardOnce(bridgeName)
+	switch {
+	case err != nil:
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+	case changed:
+		log(fmt.Sprintf("Added iptables FORWARD rules for %s (was missing — containers could not get IPs)", bridgeName))
+	}
 }
 
 // EnsureContainerBridgeInTrustedZone is EnsureBridgeInTrustedZone for the
-// network the container's eth0 is attached to. When that network cannot be
-// determined, it adds no rules and returns an error.
-func EnsureContainerBridgeInTrustedZone(containerName string) (bool, string, error) {
+// network the container's eth0 is attached to, and reports the outcome to
+// log: a warning when the rules could not be checked or added, a notice when
+// they were missing and were added. For a determinable network it acts once
+// per process and bridge: later calls report nothing. When the network
+// cannot be determined it adds no rules and warns on every call.
+func EnsureContainerBridgeInTrustedZone(containerName string, log func(string)) {
 	bridgeName, err := ContainerNetworkName(containerName)
 	if err != nil {
-		return false, "", fmt.Errorf("could not determine bridge name: %w", err)
+		err = fmt.Errorf("could not determine bridge name: %w", err)
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+		return
 	}
-	return ensureBridgeForwardOnce(bridgeName)
+	changed, _, err := ensureBridgeForwardOnce(bridgeName)
+	switch {
+	case err != nil:
+		log(fmt.Sprintf("Warning: could not ensure bridge forwarding rules: %v", err))
+	case changed:
+		log(fmt.Sprintf("Added iptables FORWARD rules for %s", bridgeName))
+	}
 }
 
 // ContainerNetworkName returns the Incus network the container's eth0 is
@@ -1228,10 +1265,10 @@ func ContainerNetworkName(containerName string) (string, error) {
 	return n.network, nil
 }
 
-// IptablesAvailable checks if the iptables binary is installed
+// IptablesAvailable checks if the iptables binary is installed (see
+// NftInstalled).
 func IptablesAvailable() bool {
-	_, err := exec.LookPath("iptables")
-	return err == nil
+	return sysbin.Installed("iptables")
 }
 
 // ForwardPolicyIsDrop checks if the iptables FORWARD chain policy is DROP

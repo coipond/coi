@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,5 +132,48 @@ func TestCleanup_IncusUnreachableLeavesContainerUntouched(t *testing.T) {
 				t.Errorf("persistent=%v: unexpected incus call %q", persistent, line)
 			}
 		}
+	}
+}
+
+// The unreachable-incus resume hint repeats the profile the session ran
+// under, except one that came only from [defaults] or from the resumed
+// session's metadata: the next launch applies or re-derives those. Without a
+// profile the bare auto-resume command already finds this session, so the
+// text stays as it is.
+func TestCleanup_IncusUnreachableResumeHintCarriesProfile(t *testing.T) {
+	for i, tc := range []struct {
+		name        string
+		profile     string
+		fromDefault bool
+		fromResume  bool
+		want        string
+	}{
+		{"no profile", "", false, false, "use 'coi attach' or 'coi shell --resume'"},
+		{"chosen profile", "work", false, false, "use 'coi attach' or 'coi shell --resume=s1 --profile work'"},
+		{"profile is shell-quoted", "my work", false, false, "use 'coi attach' or 'coi shell --resume=s1 --profile 'my work''"},
+		{"[defaults] profile", "work", true, false, "use 'coi attach' or 'coi shell --resume=s1'"},
+		{"remembered profile", "work", false, true, "use 'coi attach' or 'coi shell --resume=s1'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeUnreachableIncus(t)
+			var logs []string
+			err := Cleanup(CleanupOptions{
+				ContainerName:      fmt.Sprintf("coi-unreachable-prof-%d", i),
+				SessionID:          "s1",
+				SaveSession:        true,
+				SessionsDir:        t.TempDir(),
+				Tool:               tool.NewClaude(),
+				ProfileName:        tc.profile,
+				ProfileFromDefault: tc.fromDefault,
+				ProfileFromResume:  tc.fromResume,
+				Logger:             func(msg string) { logs = append(logs, msg) },
+			})
+			if err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			if out := strings.Join(logs, "\n"); !strings.Contains(out, tc.want) {
+				t.Errorf("missing %q in:\n%s", tc.want, out)
+			}
+		})
 	}
 }

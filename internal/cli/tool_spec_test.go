@@ -1,15 +1,20 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
+	"github.com/spf13/cobra"
 )
 
 func TestBuildToolSpecCommand_ClaudeNative(t *testing.T) {
@@ -32,6 +37,101 @@ func TestBuildToolSpecCommand_ClaudeNative(t *testing.T) {
 	// Claude embeds the prompt, so there's no out-of-band prompt.
 	if prompt != "" {
 		t.Errorf("embedding tool must not surface an out-of-band prompt, got %q", prompt)
+	}
+}
+
+// --continue discovery looks in the projects directory of the container's
+// workspace path: a session saved with the workspace at its host path is
+// found by that path, and not from /workspace.
+func TestDiscoverResumeSessionID_ClaudeHostPathProject(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000001"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+	cl := tool.NewClaude()
+	sessions := t.TempDir()
+	saveClaudeTranscript(t, sessions, "coi-id", "-home-code-proj", message)
+	if got := discoverResumeSessionID(cl, sessions, "coi-id", "/home/code/proj"); got != id {
+		t.Errorf("discoverResumeSessionID() = %q, want %q", got, id)
+	}
+	if got := discoverResumeSessionID(cl, sessions, "coi-id", "/workspace"); got != "" {
+		t.Errorf("discoverResumeSessionID() = %q, want \"\" from another project", got)
+	}
+}
+
+// `coi tool spec --continue` discovers against the container's workspace
+// device path: a session saved with the workspace mounted at its host path
+// is resumed by that path; from a /workspace device the same save is not
+// found and the spec starts fresh.
+func TestToolSpecCommand_ClaudeContinuePerWorkspaceDevicePath(t *testing.T) {
+	t.Setenv("COI_USE_DUMMY", "")
+	const id = "00000000-0000-0000-0000-000000000001"
+	message := `{"type":"user","timestamp":"2026-12-10T10:00:00.000Z","message":{"content":"x"}}` + "\n"
+
+	tests := []struct {
+		name       string
+		devicePath string // "" leaves the device unread: the /workspace fallback
+		wantResume bool
+	}{
+		{"host-path device", "/home/code/proj", true},
+		{"default device", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			cases := `  *"exec spec-1 -- id -u code"*) echo 1000 ;;
+`
+			if tt.devicePath != "" {
+				cases += `  *"config device get spec-1 workspace path"*) echo ` + tt.devicePath + ` ;;
+`
+			}
+			fakeIncusCases(t, "spec-1", "", "RUNNING", cases)
+
+			sessions := filepath.Join(home, ".coi", "sessions-claude")
+			saveClaudeTranscript(t, sessions, "coi-id", "-home-code-proj", message)
+
+			toolSpecContainer, toolSpecSessionID, toolSpecContinue, toolSpecJSON = "spec-1", "sid", "coi-id", true
+			t.Cleanup(func() {
+				toolSpecContainer, toolSpecSessionID, toolSpecContinue, toolSpecResumeID, toolSpecJSON = "", "", "", "", false
+			})
+			cmd := &cobra.Command{}
+			cmd.Flags().String("continue", "", "")
+			cmd.Flags().String("resume-id", "", "")
+			cmd.Flags().Bool("resume", false, "")
+			if err := cmd.Flags().Set("continue", "coi-id"); err != nil {
+				t.Fatal(err)
+			}
+
+			pr, pw, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := os.Stdout
+			os.Stdout = pw
+			callErr := (&App{cfg: config.GetDefaultConfig()}).toolSpecCommand(cmd)
+			os.Stdout = old
+			pw.Close()
+			out, readErr := io.ReadAll(pr)
+			pr.Close()
+			if callErr != nil {
+				t.Fatalf("toolSpecCommand() error = %v", callErr)
+			}
+			if readErr != nil {
+				t.Fatalf("reading stdout: %v", readErr)
+			}
+
+			var res toolSpecResult
+			if err := json.Unmarshal(bytes.TrimSpace(out), &res); err != nil {
+				t.Fatalf("spec output is not the JSON spec: %q: %v", out, err)
+			}
+			joined := strings.Join(res.Command, " ")
+			if tt.wantResume {
+				if !strings.Contains(joined, "--resume "+id) {
+					t.Errorf("spec command = %q, want the resume of %s from the host-path project", joined, id)
+				}
+			} else if strings.Contains(joined, "--resume") {
+				t.Errorf("spec command = %q, want a fresh start: the save is not of the /workspace project", joined)
+			}
+		})
 	}
 }
 

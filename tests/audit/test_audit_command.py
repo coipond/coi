@@ -7,9 +7,13 @@ reads an arbitrary JSONL file and re-emits each parsed event — a host-only pat
 the command's real render pipeline (audit.HostAuditTail -> StreamEvents/ParseLine).
 """
 
+import array
+import fcntl
 import json
 import signal
 import subprocess
+import termios
+import time
 
 import pytest
 
@@ -104,4 +108,54 @@ def test_audit_file_follow_stops_on_signal(coi_binary, tmp_path, sig):
             proc.wait()
     assert proc.returncode == 0, (
         f"a signal-driven stop should exit 0, got {proc.returncode}. stderr:\n{proc.stderr.read()}"
+    )
+
+
+def _pipe_bytes_pending(fd):
+    """Bytes sitting unread in the pipe at fd."""
+    buf = array.array("i", [0])
+    fcntl.ioctl(fd, termios.FIONREAD, buf)
+    return buf[0]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["SIGINT", "SIGTERM"])
+def test_audit_file_stops_on_signal_with_paused_reader(coi_binary, tmp_path, sig):
+    """`coi audit --file <jsonl>` whose reader never reads (a paused `| less`)
+    stops on Ctrl+C (SIGINT) or SIGTERM instead of blocking in the write."""
+    # One monitor-style record (no `type`, printed verbatim) larger than the
+    # pipe buffer, so printing it blocks once the pipe is full.
+    big = json.dumps({"id": "big", "pad": "x" * (128 * 1024)})
+    log = tmp_path / "session.jsonl"
+    log.write_text(big + "\n")
+
+    proc = subprocess.Popen(
+        [coi_binary, "audit", "--file", str(log)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        # The write blocks once the pipe holds a full buffer and nobody reads
+        # it: wait for exactly that state, then signal.
+        capacity = fcntl.fcntl(proc.stdout.fileno(), fcntl.F_GETPIPE_SZ)
+        deadline = time.monotonic() + 30
+        while _pipe_bytes_pending(proc.stdout.fileno()) < capacity:
+            if proc.poll() is not None:
+                raise AssertionError(
+                    f"coi audit exited early. stderr:\n{proc.stderr.read().decode()}"
+                )
+            if time.monotonic() > deadline:
+                raise AssertionError("the output never filled the pipe buffer")
+            time.sleep(0.05)
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(f"coi audit kept running after {sig.name}") from None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 0, (
+        f"a signal-driven stop should exit 0, got {proc.returncode}. "
+        f"stderr:\n{proc.stderr.read().decode()}"
     )

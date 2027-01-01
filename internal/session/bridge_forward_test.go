@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,17 +81,56 @@ func assertBridgeRules(t *testing.T, sudoLog, bridge string) {
 	}
 }
 
-// coi shell adds the FORWARD rules for the network a reused container is on.
+// coi shell's prepare phase ensures the default profile's bridge before any
+// container starts: a fresh container gets its IP via DHCP there.
+func TestPhaseEnsureBridge_DefaultBridge(t *testing.T) {
+	sudoLog := fakeBridgeHost(t, "coi-br-prep", "incusbr0")
+	var logged []string
+	st := &setupState{opts: SetupOptions{Logger: func(msg string) { logged = append(logged, msg) }}}
+	if _, err := st.phaseEnsureBridge(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const want = "Added iptables FORWARD rules for incusbr0 (was missing — containers could not get IPs)"
+	if len(logged) != 1 || logged[0] != want {
+		t.Errorf("want %q, logged %q", want, logged)
+	}
+	assertBridgeRules(t, sudoLog, "incusbr0")
+}
+
+// The bridge ensure must run before the container is created and started:
+// without the FORWARD rules a fresh container never gets an IP.
+func TestSetupPhases_BridgeBeforeContainer(t *testing.T) {
+	st := &setupState{}
+	pos := map[string]int{}
+	for i, p := range st.phases() {
+		pos[p.Name()] = i
+	}
+	bridge, ok := pos["ensure-bridge"]
+	if !ok {
+		t.Fatal("Setup must run the ensure-bridge phase")
+	}
+	if bridge > pos["create-container"] || bridge > pos["container-up"] {
+		t.Error("ensure-bridge must run before create-container and container-up")
+	}
+}
+
+// coi shell adds the FORWARD rules for the network a reused container is on
+// and reports the notice through the setup logger.
 func TestPhaseSetupNetwork_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-1", "coinetshell")
+	var logged []string
 	st := &setupState{
 		opts: SetupOptions{
-			Logger:  func(string) {},
+			Logger:  func(msg string) { logged = append(logged, msg) },
 			Network: NetworkOptions{Config: &config.NetworkConfig{Mode: config.NetworkModeRestricted}},
 		},
 		result: &SetupResult{ContainerName: "coi-br-1", Logger: logger.NewDiscard()},
 	}
 	_, _ = st.phaseSetupNetwork(context.Background())
+	const want = "Added iptables FORWARD rules for coinetshell"
+	if !slices.Contains(logged, want) {
+		t.Errorf("want %q in the setup log, logged %q", want, logged)
+	}
 	assertBridgeRules(t, sudoLog, "coinetshell")
 }
 
@@ -173,10 +213,15 @@ func TestPhaseSetupNetwork_OpenMetadataNotEnforced(t *testing.T) {
 
 func TestConfigureContainer_ContainerBridge(t *testing.T) {
 	sudoLog := fakeBridgeHost(t, "coi-br-2", "coinetconfigure")
+	var logged []string
 	_, _ = ConfigureContainer(context.Background(), ConfigureOptions{
 		ContainerName: "coi-br-2",
 		NetworkConfig: &config.NetworkConfig{Mode: config.NetworkModeRestricted},
-		Logger:        func(string) {},
+		Logger:        func(msg string) { logged = append(logged, msg) },
 	})
+	const want = "Added iptables FORWARD rules for coinetconfigure"
+	if !slices.Contains(logged, want) {
+		t.Errorf("want %q in the configure log, logged %q", want, logged)
+	}
 	assertBridgeRules(t, sudoLog, "coinetconfigure")
 }

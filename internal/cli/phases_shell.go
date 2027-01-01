@@ -48,6 +48,25 @@ type shellState struct {
 	restartAtMaxDuration bool
 }
 
+// sameDirAsCwd reports whether absPath names the current working directory.
+// config.Load has then already read that directory's project config, and
+// overlaying it again would merge the same file a second time, doubling list
+// settings such as [[mounts]] entries that then conflict with themselves.
+// A cwd that cannot be read (a deleted directory, e.g. a removed worktree)
+// matches nothing: config.Load read no project config there, so overlaying
+// the workspace's is correct and cannot load the same file twice.
+func sameDirAsCwd(absPath string) bool {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	absCWD, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	return config.SameDir(absPath, absCWD)
+}
+
 // resolveWorkspacePhase resolves the absolute workspace path from --workspace
 // or alias, overlays the workspace's project config, and applies any alias
 // profile/slot inherited from the registry.
@@ -65,15 +84,11 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 
 			// When no alias is given, overlay the workspace's project config when it
 			// differs from CWD (config.Load only reads from CWD).
-			if s.aliasArg == "" {
-				if cwd, err := os.Getwd(); err == nil {
-					if absCWD, err := filepath.Abs(cwd); err == nil && !config.SameDir(absWorkspace, absCWD) {
-						if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
-							return nil, err
-						}
-						container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
-					}
+			if s.aliasArg == "" && !sameDirAsCwd(absWorkspace) {
+				if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
+					return nil, err
 				}
+				container.Configure(a.cfg.Incus.Project, a.cfg.Incus.CodeUser, a.cfg.Incus.CodeUID)
 			}
 
 			// Alias resolution overrides workspace and may apply a saved profile/slot.
@@ -82,13 +97,15 @@ func (a *App) resolveWorkspacePhase(cmd *cobra.Command, s *shellState) session.P
 				if err != nil {
 					return nil, err
 				}
-				if cmd.Flags().Changed("workspace") && absWorkspace != resolved.Workspace {
+				if cmd.Flags().Changed("workspace") && !config.SameDir(absWorkspace, resolved.Workspace) {
 					fmt.Fprintf(os.Stderr, "Warning: alias '%s' uses workspace %s; ignoring -w %s\n", s.aliasArg, resolved.Workspace, a.workspace)
 				}
 				absWorkspace = resolved.Workspace
 
-				if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
-					return nil, err
+				if !sameDirAsCwd(absWorkspace) {
+					if err := a.cfg.OverlayProjectConfig(absWorkspace); err != nil {
+						return nil, err
+					}
 				}
 
 				if resolved.Profile != "" && !cmd.Flags().Changed("profile") {
@@ -188,6 +205,10 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err != nil {
 				return nil, err
 			}
+			// The last profile is applied: canary_paths is final.
+			if err := a.cfg.ValidateCanaryPaths(s.absWorkspace); err != nil {
+				return nil, err
+			}
 			s.resumeID = resumeID
 			resumeFlagSet := cmd.Flags().Changed("resume") || cmd.Flags().Changed("continue")
 
@@ -248,7 +269,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			if err := AutoBuildIfNeeded(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
-			if err := CheckAndReportStaleBase(a.cfg, img); err != nil {
+			if err := CheckAndReportStaleBase(a.cfg, a.autoBuildProfile(), img); err != nil {
 				return nil, err
 			}
 			// Validate the configured storage pool up front (matching coi run),
@@ -261,7 +282,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 			// Build config-derived options. The last config merge is done: add the
 			// approved allowed_domains of project sources before the network
 			// config is read.
-			unapprovedDomains := a.gateNetworkDomains()
+			unapprovedDomains := a.gateNetworkDomains(a.cfg)
 			networkConfig := a.cfg.Network
 			limitsConfig := &a.cfg.Limits
 			var protectedPaths []string
@@ -319,6 +340,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				}
 			}
 
+			cfgEnvValues, cfgEnvNames := a.configEnv()
 			s.setupOpts = session.SetupOptions{
 				OnContainerUp:         releaseLaunchLock,
 				WorkspacePath:         s.absWorkspace,
@@ -329,12 +351,15 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 				DeleteProtection:      a.cfg.Container.IsDeleteProtectionEnabled(),
 				FreshToolMemory:       a.cfg.Tool.Memory == config.ToolMemoryFresh,
 				Skills:                a.cfg.Tool.Skills,
+				SessionID:             s.sessionID,
 				ResumeFromID:          resumeID,
 				Slot:                  slotNum,
 				MountConfig:           mountConfig,
 				UntrustedRefusals:     a.cfg.UntrustedRefusals(),
 				UnapprovedDomains:     unapprovedDomains,
 				CredentialConfig:      credConfig,
+				ConfigEnv:             cfgEnvValues,
+				ConfigEnvNames:        cfgEnvNames,
 				SessionsDir:           sessionsDir,
 				CLIConfigPath:         cliConfigPath,
 				Tool:                  ti,
@@ -378,6 +403,7 @@ func (a *App) configureSessionPhase(cmd *cobra.Command, s *shellState) session.P
 					JSONFilePath:     a.cfg.Tool.ContextJSONFile,
 					ForwardedEnvVars: resolvedForwardedEnvVars,
 				},
+				Canaries: canaryOptions(a.cfg),
 			}
 			warnDockerHardeningConflict(a.cfg)
 			// Teardown releases the lock if setup never reached container-up.
@@ -462,6 +488,7 @@ func (a *App) shellCleanupOptions(s *shellState) session.CleanupOptions {
 		// same budget graceful shutdowns get everywhere else.
 		ShutdownTimeout:    a.cfg.Container.ShutdownTimeoutSeconds(),
 		ProfileFromDefault: a.profileFromDefault,
+		ProfileFromResume:  a.profileFromResume,
 		KeepOnFailedSave:   a.cfg.Container.IsKeepOnFailedSaveEnabled(),
 	}
 }
@@ -505,6 +532,11 @@ func (a *App) startMonitoringPhase(s *shellState) session.Phase {
 				}
 				fmt.Fprintf(os.Stderr, "Warning: could not start the session supervisor (%v); monitoring and the runtime limit stop when this command exits\n", err)
 			}
+			// No supervisor means no state write: record the policy this
+			// session applies so `coi unfreeze` can rebuild it later.
+			if err := writeSavedPolicy(a.cfg, s.result.ContainerName); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not save the session's network policy for coi unfreeze: %v\n", err)
+			}
 			teardown := a.startSessionMonitoring(ctx, s.result.ContainerName, s.absWorkspace, true, s.result.Logger, &s.monitorDaemon, &s.nftDaemon)
 			return teardown, nil
 		},
@@ -520,7 +552,9 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 	switch {
 	case resumeSlot > 0 && slotNum == 0:
 		fmt.Fprintf(os.Stderr, "Reusing original slot %d from session\n", resumeSlot)
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), resumeSlot))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), resumeSlot)); err != nil {
+			return 0, err
+		}
 		return resumeSlot, nil
 	case slotNum == 0:
 		return a.autoAllocateSlot(workspace, "Reusing stopped persistent container on slot %d\n")
@@ -530,7 +564,9 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("failed to check slot availability: %w", err)
 	}
 	if available {
-		a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), slotNum))
+		if err := a.inheritPersistedContainer(session.ContainerName(workspace, a.sessionName(), slotNum)); err != nil {
+			return 0, err
+		}
 		return slotNum, nil
 	}
 	next, err := session.AllocateSlotFrom(workspace, a.sessionName(), slotNum+1, session.MaxSlots)
@@ -538,7 +574,7 @@ func (a *App) chooseShellSlot(workspace string, resumeSlot int) (int, error) {
 		return 0, fmt.Errorf("slot %d is occupied and failed to find next available slot: %w", slotNum, err)
 	}
 	fmt.Fprintf(os.Stderr, "Slot %d is occupied, using slot %d instead\n", slotNum, next)
-	warnNamedSessionFork(workspace, a.sessionName(), next)
+	warnNamedSessionFork(workspace, a.sessionName(), next, a.cfg.Container)
 	return next, nil
 }
 
@@ -567,7 +603,7 @@ func (a *App) autoAllocateSlot(workspace, reuseFormat string) (int, error) {
 		return slotNum, nil
 	}
 	fmt.Fprintf(os.Stderr, "Auto-allocated slot %d\n", slotNum)
-	warnNamedSessionFork(workspace, a.sessionName(), slotNum)
+	warnNamedSessionFork(workspace, a.sessionName(), slotNum, a.cfg.Container)
 	return slotNum, nil
 }
 
@@ -585,13 +621,22 @@ func (a *App) allocateSlot(workspace string) (slot int, persisted bool, err erro
 // inheritPersistedContainer makes the launch persistent when config does not
 // set [container] persistent and containerName is marked persistent (by
 // `coi persist` or a persistent launch), so the launch restarts the container
-// instead of deleting it as a leftover.
-func (a *App) inheritPersistedContainer(containerName string) {
-	if a.persistent || a.cfg.Container.Persistent != nil || !session.ContainerMarkedPersistent(containerName) {
-		return
+// instead of deleting it as a leftover. A mark that cannot be read stops the
+// launch: treating it as unmarked would delete a kept container.
+func (a *App) inheritPersistedContainer(containerName string) error {
+	if a.persistent || a.cfg.Container.Persistent != nil {
+		return nil
+	}
+	persistent, err := container.IsPersistent(context.Background(), containerName)
+	if err != nil {
+		return err
+	}
+	if !persistent {
+		return nil
 	}
 	a.persistent = true
 	fmt.Fprintf(os.Stderr, "Inherited persistent mode from container %s\n", containerName)
+	return nil
 }
 
 // resumePersistence decides a resumed session's persistence: an explicitly
@@ -830,6 +875,7 @@ func (a *App) resolveResumeAndProfile(cmd *cobra.Command, sessionsDir, absWorksp
 	if a.profile == "" && !cmd.Flags().Changed("profile") && metadata != nil && metadata.ProfileName != "" {
 		a.profile = metadata.ProfileName
 		a.profileFromDefault = metadata.ProfileFromDefault
+		a.profileFromResume = true
 		if err := a.cfg.ApplyProfile(a.profile); err != nil {
 			return "", nil, fmt.Errorf("failed to apply saved profile '%s': %w", a.profile, err)
 		}

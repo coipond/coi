@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/network"
 )
 
 // sudoNftAvailable reports whether real nft can be driven via passwordless sudo.
@@ -23,7 +25,7 @@ func countMonitorRulesForIP(t *testing.T, ip string) int {
 	}
 	n := 0
 	for _, line := range strings.Split(string(out), "\n") {
-		for _, prefix := range []string{"NFT_COI[", "NFT_DNS[", "NFT_SUSPICIOUS["} {
+		for _, prefix := range network.LogPrefixes {
 			if strings.Contains(line, prefix+ip+"]") {
 				n++
 				break

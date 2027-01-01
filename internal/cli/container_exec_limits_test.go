@@ -305,3 +305,40 @@ func TestContainerExecCaptureRawNoNoteWithoutTruncation(t *testing.T) {
 		t.Errorf("stderr carries a truncation note for a stream that fits:\n%s", out)
 	}
 }
+
+// With [exec] limits in effect a failed exec still exits with the command's
+// own code, or with the code of a failed Incus call.
+func TestContainerExec_LimitsKeepExitCodes(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+		cases  string
+		want   int
+	}{
+		{"command exits 42", "RUNNING", exitCase(42), 42},
+		{"command exits 1 with empty stderr and container gone exits 1", "", exitCase(1), 1},
+		{"exec fails with container gone exits 4", "", execFailCase("Instance not found"), 4},
+	}
+	for _, mode := range [][]string{{"ex-c"}, {"--capture", "--format=raw", "ex-c"}} {
+		for _, tt := range tests {
+			t.Run(strings.Join(mode, " ")+"/"+tt.name, func(t *testing.T) {
+				setupProfilesHome(t, nil, "[exec]\ntimeout = \"30s\"\nmax_output = 10\n")
+				fakeIncusCases(t, "ex-c", "", tt.status, tt.cases)
+				err := executeArgs(t, append(append([]string{"container", "exec"}, mode...), "--", "true")...)
+				if got := ExitCodeFor(err); got != tt.want {
+					t.Errorf("exit code = %d (err %v), want %d", got, err, tt.want)
+				}
+			})
+		}
+	}
+}
+
+func TestContainerExec_TtyIsNotTimedOut(t *testing.T) {
+	setupProfilesHome(t, nil, "[exec]\ntimeout = \"100ms\"\n")
+	fakeExecIncus(t, `case "$*" in *" timeout "*) exit 9 ;; esac; sleep 0.5; exit 3`)
+
+	err := executeArgs(t, "container", "exec", "-t", "c1", "--", "x")
+	if got := ExitCodeFor(err); got != 3 {
+		t.Fatalf("exit code = %d (err %v), want the command's own 3", got, err)
+	}
+}

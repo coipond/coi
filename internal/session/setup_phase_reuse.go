@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/tool"
 )
@@ -57,7 +58,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				if st.opts.ContainerName == "" {
 					if src := st.result.Manager.GetWorkspaceSource(); src == "" {
 						st.opts.Logger("Warning: could not determine the running container's workspace source; skipping the workspace-match check")
-					} else if !SameDir(src, st.opts.WorkspacePath) {
+					} else if !config.SameDir(src, st.opts.WorkspacePath) {
 						return nil, fmt.Errorf(
 							"container %s is running with a different workspace mounted (%s); "+
 								"stop that session first (coi container stop %s) or launch from that workspace",
@@ -81,6 +82,10 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				// (applying port_isolation re-plugs eth0 mid-session).
 				if err := RefuseMissingNICSecurity(st.result.ContainerName, networkMode(st.opts.Network.Config),
 					nicSecurityRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
+					return nil, err
+				}
+				if err := RefuseNICEgressLimitMismatch(st.result.ContainerName, EgressRate(st.opts.LimitsConfig),
+					egressRemedy(st.result.ContainerName, st.opts.ContainerName != "")); err != nil {
 					return nil, err
 				}
 				st.opts.Logger("Container already running, reusing...")
@@ -133,6 +138,12 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 						nicSecurityRemedy(st.result.ContainerName, true)); err != nil {
 						return nil, err
 					}
+					// coi does not reconcile an explicit --container: its cap
+					// must already be the configured one.
+					if err := RefuseNICEgressLimitMismatch(st.result.ContainerName, EgressRate(st.opts.LimitsConfig),
+						egressRemedy(st.result.ContainerName, true)); err != nil {
+						return nil, err
+					}
 				}
 				if st.opts.ContainerName == "" {
 					WarnOutdatedImage(st.result.ContainerName, st.opts.Logger)
@@ -143,6 +154,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 				}
 				st.skipLaunch = true
 				st.restarted = st.opts.ContainerName == ""
+				st.containerStarted = true
 				return teardown, nil
 			} else {
 				// A protected container is never deleted as a leftover, even
@@ -168,7 +180,7 @@ func (st *setupState) phaseReconcileExisting(ctx context.Context) (Teardown, err
 }
 
 // 4.6 Defense-in-depth: gate untrusted out-of-workspace mounts, forwarded
-// sockets, ad-hoc credential entries, and port publications at the single
+// sockets, credential entries, and port publications at the single
 // chokepoint every caller passes through. Runs on reuse paths too.
 func (st *setupState) phaseFilterTrusted(_ context.Context) (Teardown, error) {
 	gated := GateTrusted(TrustedForwarding{

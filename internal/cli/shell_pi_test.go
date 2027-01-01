@@ -10,7 +10,7 @@ import (
 // command when starting a new session (no resume flags).
 func TestBuildCLICommand_Pi_NewSession(t *testing.T) {
 	pi := tool.NewPi()
-	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", pi)
+	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", "/workspace", pi)
 	if cmd != "pi" {
 		t.Errorf("buildCLICommand(new session) = %q, want %q", cmd, "pi")
 	}
@@ -20,7 +20,7 @@ func TestBuildCLICommand_Pi_NewSession(t *testing.T) {
 // when resuming without a specific session ID.
 func TestBuildCLICommand_Pi_Resume(t *testing.T) {
 	pi := tool.NewPi()
-	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", pi)
+	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", "/workspace", pi)
 	if cmd != "pi --continue" {
 		t.Errorf("buildCLICommand(resume) = %q, want %q", cmd, "pi --continue")
 	}
@@ -30,7 +30,7 @@ func TestBuildCLICommand_Pi_Resume(t *testing.T) {
 // when restoring from saved state (ephemeral container recreation).
 func TestBuildCLICommand_Pi_RestoreOnly(t *testing.T) {
 	pi := tool.NewPi()
-	cmd := buildCLICommand("", false, true, "/tmp/sessions", "prev-session", pi)
+	cmd := buildCLICommand("", false, true, "/tmp/sessions", "prev-session", "/workspace", pi)
 	if cmd != "pi --continue" {
 		t.Errorf("buildCLICommand(restoreOnly) = %q, want %q", cmd, "pi --continue")
 	}
@@ -42,7 +42,7 @@ func TestBuildCLICommand_Pi_DummyMode(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "1")
 
 	pi := tool.NewPi()
-	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", pi)
+	cmd := buildCLICommand("session-1", false, false, "/tmp/sessions", "", "/workspace", pi)
 	if cmd != "dummy" {
 		t.Errorf("buildCLICommand(dummy) = %q, want %q", cmd, "dummy")
 	}
@@ -54,7 +54,7 @@ func TestBuildCLICommand_Pi_DummyModeResume(t *testing.T) {
 	t.Setenv("COI_USE_DUMMY", "1")
 
 	pi := tool.NewPi()
-	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", pi)
+	cmd := buildCLICommand("", true, false, "/tmp/sessions", "prev-session", "/workspace", pi)
 	if cmd != "dummy --continue" {
 		t.Errorf("buildCLICommand(dummy resume) = %q, want %q", cmd, "dummy --continue")
 	}

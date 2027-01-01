@@ -121,7 +121,9 @@ func RunAllChecks(cfg *config.Config, verbose bool) *HealthResult {
 	checks["secret_masking"] = CheckSecretMasking(cfg.Container.Image, probePolicy)
 
 	// Runtime isolation proof: verify host home/credentials are not reachable
-	// inside the container (Coi's "credentials never exposed" guarantee).
+	// inside the container: host credentials outside the project never enter
+	// it unless you mount or forward them, and by default, only the AI tool's
+	// own credentials are copied in.
 	checks["host_credential_isolation"] = CheckHostCredentialIsolation(cfg.Container.Image, probePolicy)
 
 	// NFT monitoring checks (only if enabled in config)

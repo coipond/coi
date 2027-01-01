@@ -215,7 +215,7 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 	}
 
 	state := t.TempDir()
-	if id := got.DiscoverSessionID(state); id != "" {
+	if id := got.DiscoverSessionID(state, ""); id != "" {
 		t.Errorf("empty state: DiscoverSessionID = %q, want empty", id)
 	}
 
@@ -233,7 +233,7 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if id := got.DiscoverSessionID(state); id != "newer" {
+	if id := got.DiscoverSessionID(state, ""); id != "newer" {
 		t.Errorf("DiscoverSessionID = %q, want newer", id)
 	}
 
@@ -245,7 +245,7 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 	if err := os.Chtimes(dirMatch, later, later); err != nil {
 		t.Fatal(err)
 	}
-	if id := got.DiscoverSessionID(state); id != "newer" {
+	if id := got.DiscoverSessionID(state, ""); id != "newer" {
 		t.Errorf("newest match a directory: DiscoverSessionID = %q, want newer", id)
 	}
 
@@ -257,7 +257,7 @@ func TestDeclaredTool_DiscoverSessionID(t *testing.T) {
 	if err := os.Chtimes(unsafe, future, future); err != nil {
 		t.Fatal(err)
 	}
-	if id := got.DiscoverSessionID(state); id != "" {
+	if id := got.DiscoverSessionID(state, ""); id != "" {
 		t.Errorf("unsafe newest name: DiscoverSessionID = %q, want empty", id)
 	}
 }

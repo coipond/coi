@@ -31,7 +31,9 @@ def test_exec_nonexistent_container(coi_binary, cleanup_containers):
 
     # === Phase 2: Verify failure ===
 
-    assert result.returncode != 0, "Exec in nonexistent container should fail"
+    assert result.returncode == 4, (
+        "Exec in nonexistent container should exit 4 (container not found)"
+    )
 
     combined_output = result.stdout + result.stderr
     has_error = (

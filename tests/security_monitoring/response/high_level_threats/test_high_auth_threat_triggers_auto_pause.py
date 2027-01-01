@@ -27,12 +27,7 @@ def test_high_auth_threat_triggers_auto_pause(test_workspace, coi_binary):
     action="paused" audit event driven by a HIGH threat. This is an
     unconditional assertion — a broken auto-pause fails the whole run red.
     """
-    config_path = Path.home() / ".coi" / "config.toml"
-    backup = config_path.read_text() if config_path.exists() else None
-
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(
-        """
+    config = """
 [network]
 mode = "open"
 
@@ -46,18 +41,20 @@ file_read_rate_mb_per_sec = 1000
 process_count_threshold = 9999
 process_spawn_rate_threshold = 9999
 """
-    )
-
+    config_path = Path.home() / ".coi" / "config.toml"
+    backup = config_path.read_text() if config_path.exists() else None
     container_name = (
         get_container_name_from_workspace(str(test_workspace)).rsplit("-", 1)[0] + "-62"
     )
-    proc = subprocess.Popen(
-        [coi_binary, "shell", "--workspace", str(test_workspace), "--slot", "62", "--debug"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
+    proc = None
     try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(config)
+        proc = subprocess.Popen(
+            [coi_binary, "shell", "--workspace", str(test_workspace), "--slot", "62", "--debug"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         assert wait_for_container_running(container_name), (
             f"Container {container_name} did not start"
         )
@@ -96,16 +93,21 @@ process_spawn_rate_threshold = 9999
         assert paused_events, f"Expected an action='paused' audit event. Events: {events}"
         assert high_threats, f"Expected a HIGH threat to drive the pause. Events: {events}"
     finally:
-        # A frozen container must be unfrozen before it can be torn down cleanly.
-        subprocess.run(
-            [coi_binary, "unfreeze", container_name],
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        proc.terminate()
-        if backup:
-            config_path.write_text(backup)
-        elif config_path.exists():
-            config_path.unlink()
-        cleanup_container(container_name, coi_binary)
+        try:
+            # A frozen container must be unfrozen before it can be torn down cleanly.
+            subprocess.run(
+                [coi_binary, "unfreeze", container_name],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            if proc is not None:
+                proc.terminate()
+            cleanup_container(container_name, coi_binary)
+        finally:
+            # unfreeze and cleanup_container can raise; the config must still
+            # be restored.
+            if backup is not None:
+                config_path.write_text(backup)
+            elif config_path.exists():
+                config_path.unlink()

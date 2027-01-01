@@ -1065,7 +1065,7 @@ func foreignCommonDir(gitDir string) (string, bool) {
 	if err != nil {
 		return target, true
 	}
-	if SameDir(resolved, gitDir) {
+	if config.SameDir(resolved, gitDir) {
 		return "", false
 	}
 	return resolved, true

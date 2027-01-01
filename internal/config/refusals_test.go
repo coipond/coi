@@ -126,6 +126,11 @@ func TestUntrustedRefusals_EachSetting(t *testing.T) {
 		"git.protected_branches": "[git]\nprotected_branches = []\n",
 		"prompts (fix)":          "[prompts]\nfix = \"do it\"\n",
 		"network.hosts":          "[[network.hosts]]\nip = \"203.0.113.5\"\nhostnames = [\"api.example.com\"]\n",
+		"incus.project":          "[incus]\nproject = \"other\"\n",
+		"incus.group":            "[incus]\ngroup = \"g\"\n",
+		"incus.code_uid":         "[incus]\ncode_uid = 1234\n",
+		"incus.code_user":        "[incus]\ncode_user = \"someone\"\n",
+		"incus.disable_shift":    "[incus]\ndisable_shift = true\n",
 	}
 	for setting, body := range projectCases {
 		t.Run(setting, func(t *testing.T) {
@@ -148,6 +153,11 @@ func TestUntrustedRefusals_EachSetting(t *testing.T) {
 		"forward_env":            "forward_env = [\"GITHUB_TOKEN\"]\n",
 		"ssh.forward_agent=true": "[ssh]\nforward_agent = true\n",
 		"container.session_name": "[container]\nsession_name = \"other\"\n",
+		"incus.project":          "[incus]\nproject = \"other\"\n",
+		"incus.group":            "[incus]\ngroup = \"g\"\n",
+		"incus.code_uid":         "[incus]\ncode_uid = 1234\n",
+		"incus.code_user":        "[incus]\ncode_user = \"someone\"\n",
+		"incus.disable_shift":    "[incus]\ndisable_shift = true\n",
 	}
 	for setting, body := range profileCases {
 		t.Run("profile "+setting, func(t *testing.T) {

@@ -98,3 +98,26 @@ func TestValidateProfileMap_AcceptsModeNoneAndEmptyAllowlist(t *testing.T) {
 		t.Error(`mode "offline" should not validate`)
 	}
 }
+
+// [limits.network] egress is a bit-rate with a required unit; the schema must
+// accept the shapes the validator accepts and reject the rest, and unknown
+// keys under [limits.network].
+func TestValidateProfileMap_LimitsNetworkEgress(t *testing.T) {
+	ok := []string{"", "64kbit", "99kbit", "100kbit", "500kbit", "1Mbit", "10Mbit", "1Gbit"}
+	for _, v := range ok {
+		p := map[string]any{"limits": map[string]any{"network": map[string]any{"egress": v}}}
+		if err := schema.ValidateProfileMap(p); err != nil {
+			t.Errorf("egress %q should validate, got: %v", v, err)
+		}
+	}
+	for _, v := range []string{"1kbit", "9kbit", "63kbit", "10", "10MB", "10mbit", "10Mbps", "0Mbit", "-1Mbit", "1.5Mbit", "10Mibit"} {
+		p := map[string]any{"limits": map[string]any{"network": map[string]any{"egress": v}}}
+		if err := schema.ValidateProfileMap(p); err == nil {
+			t.Errorf("egress %q should be rejected", v)
+		}
+	}
+	p := map[string]any{"limits": map[string]any{"network": map[string]any{"egres": "1Mbit"}}}
+	if err := schema.ValidateProfileMap(p); err == nil {
+		t.Error("unknown key under limits.network should be rejected")
+	}
+}

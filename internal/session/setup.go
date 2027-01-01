@@ -76,14 +76,19 @@ type ContextOptions struct {
 // related settings live in sub-structs (Git, Security, Network, Context); the
 // remaining fields are session/container basics that don't cluster.
 type SetupOptions struct {
-	WorkspacePath         string
-	SessionName           string // [container] session_name: keys the session identity instead of the workspace path when set
-	Image                 string
-	StoragePool           string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
-	Persistent            bool     // Keep container between sessions (don't delete on cleanup)
-	DeleteProtection      bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
-	FreshToolMemory       bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
-	Skills                []string // [tool] skills: host skill folders copied into the tool's skills dir
+	WorkspacePath    string
+	SessionName      string // [container] session_name: keys the session identity instead of the workspace path when set
+	Image            string
+	StoragePool      string   // [container] storage_pool: Incus storage pool for the container (empty = Incus default pool)
+	Persistent       bool     // Keep container between sessions (don't delete on cleanup)
+	DeleteProtection bool     // [container] delete_protection: protect the container from deletion (implies Persistent when persistent is unset)
+	FreshToolMemory  bool     // [tool] memory = "fresh": drop the tool's memory files on a new session in a reused persistent container
+	Skills           []string // [tool] skills: host skill folders copied into the tool's skills dir
+	// SessionID identifies this launch (a new id, or the resumed one). The
+	// session-mark phase records a new session's id in a container the launch
+	// creates, so a later fresh resume can tell whose memory the container
+	// holds; empty skips the mark.
+	SessionID             string
 	ResumeFromID          string
 	Slot                  int
 	MountConfig           *MountConfig              // Multi-mount support
@@ -92,6 +97,8 @@ type SetupOptions struct {
 	CredentialConfig      *CredentialConfig         // Configured [[credentials]] entries (catalog + ad-hoc)
 	SessionsDir           string                    // e.g., ~/.coi/sessions-claude
 	CLIConfigPath         string                    // e.g., ~/.claude (host CLI config to copy credentials from)
+	ConfigEnv             map[string]string         // container env values from [defaults.environment] and forward_env; the Bedrock check reads its sign-in variables from them and passes only the resolved AWS_PROFILE on, never prints them
+	ConfigEnvNames        []string                  // env_commands names delivered to the container; values unknown until start, the Bedrock check reads names only
 	Tool                  tool.Tool                 // AI coding tool being used
 	PermissionMode        string                    // Tool permission mode: "bypass" (default) or "interactive"; gates Claude auto-mode suppression (#764)
 	DisableShift          bool                      // Disable UID shifting (for Colima/Lima environments)
@@ -113,6 +120,7 @@ type SetupOptions struct {
 	Security SecurityOptions // Read-only/masked paths, host immutability, docker/kernel-surface hardening
 	Network  NetworkOptions  // Network isolation + host<->container forwarding (ports, sockets, ssh-agent)
 	Context  ContextOptions  // Sandbox-context file injection
+	Canaries CanaryOptions   // Decoy files planted in the session user's home
 }
 
 // SetupResult contains the result of setup
@@ -557,6 +565,9 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 		if err := ReconcileNICSecurity(result.ContainerName, networkMode(opts.Network.Config), opts.Logger); err != nil {
 			return err
 		}
+		if err := ApplyNICEgressLimit(result.ContainerName, EgressRate(opts.LimitsConfig)); err != nil {
+			return err
+		}
 	}
 	// Decide the shift flag the same way a fresh launch does (issue
 	// #685). The old `!opts.DisableShift` ignored both cases that turn
@@ -636,19 +647,28 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 	// planted startup scripts (systemd units, cron jobs, shell hooks) that
 	// would otherwise phone home during the boot window before
 	// SetupForContainer installs proper isolation rules.
-	if opts.Network.Config != nil {
-		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
-			// Fail closed in restricted/allowlist mode: rather than let
-			// the container run unblocked during the boot window, stop it
-			// and abort. Open mode opts into unrestricted egress.
-			if !opts.Network.Config.Mode.IsOpen() {
-				_ = result.Manager.Stop(true)
-				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
-			}
-			opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
-		} else {
-			opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
+	return applyBootIsolation(result, opts)
+}
+
+// applyBootIsolation blocks the container's network right after its start,
+// until SetupForContainer installs the real isolation rules: a malicious
+// base image runs something on init, and a previous session may have planted
+// startup scripts that run at every boot. Fail closed in restricted/allowlist
+// mode — stop the just-started container rather than leave an unprotected
+// boot window. Open mode opts into unrestricted egress, so a failure there
+// only warns.
+func applyBootIsolation(result *SetupResult, opts *SetupOptions) error {
+	if opts.Network.Config == nil {
+		return nil
+	}
+	if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
+		if !opts.Network.Config.Mode.IsOpen() {
+			_ = result.Manager.Stop(true)
+			return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
 		}
+		opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
+	} else {
+		opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
 	}
 	return nil
 }
@@ -658,12 +678,7 @@ func restartStoppedContainer(ctx context.Context, result *SetupResult, opts *Set
 // workspace, persistence and mount-source keys ride on init, so a launch pays
 // no extra Incus call for them.
 func containerInitConfig(opts *SetupOptions) []string {
-	config := []string{PersistentConfigKey + "=" + strconv.FormatBool(opts.Persistent)}
-	if opts.DeleteProtection {
-		config = append(config,
-			container.IncusDeleteProtectionConfigKey+"=true",
-			DeleteProtectionConfigKey+"=true")
-	}
+	config := container.ProtectionInitConfig(opts.Persistent, opts.DeleteProtection)
 	if opts.WorkspacePath != "" {
 		config = append(config, WorkspaceConfigKey+"="+opts.WorkspacePath)
 	}
@@ -715,6 +730,15 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 		if err := container.IncusExec(initArgs...); err != nil {
 			return fmt.Errorf("failed to create container: %w", err)
 		}
+	}
+
+	// Fail closed BEFORE first boot when an attached Incus profile pins a key
+	// the policy needs unset: the instance-local values written at init cannot
+	// override profile config, and booting anyway would silently defeat the
+	// requested hardening. The create-container phase's teardown removes the
+	// container init above created when this fails.
+	if err := container.VerifyKernelSurfacePolicy(result.ContainerName, policy); err != nil {
+		return err
 	}
 
 	// Detect a git worktree checkout (.git is a file whose real git internals
@@ -839,6 +863,11 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 			return err
 		}
 	}
+	// Cap the traffic leaving the session (host-side policer on the NIC).
+	// Fatal in every mode: a session told to be capped never starts uncapped.
+	if err := CapNewInstanceEgress(result.ContainerName, EgressRate(opts.LimitsConfig)); err != nil {
+		return err
+	}
 
 	// For restricted/allowlist modes, disable IPv6 from the kernel's first
 	// instant so there is no IPv6 egress window before the host-side ip6 drop
@@ -876,21 +905,7 @@ func createAndStartContainer(ctx context.Context, result *SetupResult, opts *Set
 	}
 	// Block network immediately after first boot as well: defence-in-depth
 	// against a malicious base image that runs something on init.
-	if opts.Network.Config != nil {
-		if err := network.ApplyBootIsolation(result.ContainerName, opts.Network.Config.Mode); err != nil {
-			// Fail closed in restricted/allowlist mode: stop the just-started
-			// container and abort rather than leave an unprotected boot window.
-			// Open mode opts into unrestricted egress.
-			if !opts.Network.Config.Mode.IsOpen() {
-				_ = result.Manager.Stop(true)
-				return fmt.Errorf("boot network block failed in %s mode; stopped container to avoid an unprotected boot window: %w", opts.Network.Config.Mode, err)
-			}
-			opts.Logger(fmt.Sprintf("Warning: boot block not applied (open mode): %v", err))
-		} else {
-			opts.Logger("Boot network block applied (lifted after isolation rules are set up)")
-		}
-	}
-	return nil
+	return applyBootIsolation(result, opts)
 }
 
 // injectSandboxContext builds the tool.ContextInfo from the resolved session
@@ -1016,10 +1031,10 @@ func contextInfoFor(result *SetupResult, opts SetupOptions) tool.ContextInfo {
 // auto-load file, all in ONE exec. Runs for both new and resumed sessions so
 // dynamic info stays current.
 //
-// preOps run first in the same exec (other phases' deferred steps); the
+// preOps run first and postOps last in the same exec (other steps' work); the
 // combined output is returned so their callers can report what happened,
 // along with the context facts the files were written from.
-func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ...guestOp) (string, tool.ContextInfo) {
+func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps, postOps []guestOp) (string, tool.ContextInfo) {
 	contextContent, contextOps, ctxInfo := sandboxContextOps(result, opts)
 	ops := append(append([]guestOp{}, preOps...), contextOps...)
 
@@ -1032,6 +1047,7 @@ func injectSandboxContextFiles(result *SetupResult, opts SetupOptions, preOps ..
 			}
 		}
 	}
+	ops = append(ops, postOps...)
 	if len(ops) == 0 {
 		return "", ctxInfo
 	}
@@ -1108,7 +1124,7 @@ func RemapContainerUser(mgr container.ContainerExecution, logger func(string), w
 // configureGitIdentity locks the commit identity read-only when git.readonly
 // is set with a complete identity (fail-closed), otherwise installs the
 // useConfigOnly guard and writes the identity. Extracted verbatim from Setup
-// (§6.6.1). Also installs the [git] strip_attribution hook (#788): on the
+// (§6.6). Also installs the [git] strip_attribution hook (#788): on the
 // readonly path core.hooksPath rides inside the mounted gitconfig (a live
 // `git config --global` would fail read-only), on the writable path the hook
 // setup writes it itself.
@@ -1170,14 +1186,16 @@ func (st *setupState) phases() []Phase {
 		phase("detect-user", st.phaseDetectUser),
 		phase("remap-uid", st.phaseRemapUID),
 		phase("sudo-policy", st.phaseSudoPolicy),
-		phase("forward-sockets", st.phaseForwardSockets),
-		phase("publish-ports", st.phasePublishPorts),
 		phase("configure-git", st.phaseConfigureGit),
 		phase("claude-settings", st.phaseClaudeSettings),
 		phase("configure-timezone", st.phaseConfigureTimezone),
+		phase("wait-address", st.phaseWaitAddress),
+		phase("forward-sockets", st.phaseForwardSockets),
+		phase("publish-ports", st.phasePublishPorts),
 		phase("start-timeout-monitor", st.phaseStartTimeoutMonitor),
 		phase("setup-network", st.phaseSetupNetwork),
 		phase("resume-restore", st.phaseResumeRestore),
+		phase("session-mark", st.phaseSessionMark),
 		phase("mounts-context-path", st.phaseMountsAndContextPath),
 		phase("setup-cli-config", st.phaseSetupCLIConfig),
 		phase("install-skills", st.phaseInstallSkills),

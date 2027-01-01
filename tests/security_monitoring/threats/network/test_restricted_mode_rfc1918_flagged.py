@@ -50,8 +50,12 @@ def test_restricted_mode_rfc1918_flagged(test_workspace, coi_binary):
             holders,
         ),
     ):
-        holders.append(hold_connect(container_name, service, 443))
-        assert_established(container_name, holders[-1], service, 443)
+        # seconds must exceed the setup proof, the 45 s control wait and the
+        # settle sleep, or the re-check at the final read fails on a slow
+        # runner when nothing is wrong.
+        service_holder = hold_connect(container_name, service, 443, seconds=125)
+        holders.append(service_holder)
+        assert_established(container_name, service_holder, service, 443)
 
         holders.append(hold_connect(container_name, blocked, 443, proto="udp"))
         threats = wait_for_threats(
@@ -73,4 +77,8 @@ def test_restricted_mode_rfc1918_flagged(test_workspace, coi_binary):
             for e in get_threat_events(container_name)
             if f"{service}:443" in e.get("description", "")
         ]
+        # The permitted connection was proven open at the start only: prove it
+        # again at the read, or the assert below passes vacuously on a dead
+        # holder.
+        assert_established(container_name, service_holder, service, 443)
         assert not flagged, f"the permitted {service}:443 must not be flagged, got: {flagged}"

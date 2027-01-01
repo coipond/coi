@@ -110,7 +110,7 @@ func (m *Manager) Stop(force bool) error {
 	if force {
 		return StopContainer(m.ContainerName)
 	}
-	return IncusExec("stop", m.ContainerName)
+	return incusExecClassified("stop", m.ContainerName)
 }
 
 // Delete deletes the container
@@ -118,7 +118,7 @@ func (m *Manager) Delete(force bool) error {
 	if force {
 		return DeleteContainer(m.ContainerName)
 	}
-	return IncusExec("delete", m.ContainerName)
+	return incusExecClassified("delete", m.ContainerName)
 }
 
 // Running checks if the container is running
@@ -545,6 +545,16 @@ func isTrue(v string) bool {
 	return false
 }
 
+// isFalse reads an Incus boolean config value. An unset one is neither true
+// nor false: the key's default applies.
+func isFalse(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "false", "0", "no", "off":
+		return true
+	}
+	return false
+}
+
 // buildTmpMountUnit returns a systemd tmp.mount unit that mounts /tmp as a
 // tmpfs of the given size in bytes. Kept pure so it is unit-testable.
 func buildTmpMountUnit(sizeBytes int64) string {
@@ -810,9 +820,6 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 	}
 	args = append(args, "--")
 	args = append(args, envArgs...)
-	if !opts.Interactive && opts.Timeout > 0 {
-		args = append(args, timeoutWords(opts.Timeout)...)
-	}
 	args = append(args, commandArgs...)
 
 	// Support interactive mode
@@ -820,14 +827,38 @@ func (m *Manager) ExecArgs(commandArgs []string, opts ExecCommandOptions) error 
 		return IncusExecInteractive(args...)
 	}
 
-	if opts.Timeout > 0 {
-		timedOut, err := runExecLimited(envIn, os.Stderr, os.Stderr, opts.Timeout, args...)
-		if timedOut {
-			return SentinelError(ErrExecTimedOut, "command timed out after "+opts.Timeout.String())
-		}
-		return err
-	}
 	return incusExecInput(context.Background(), envIn, args...)
+}
+
+// ExecArgsStreamed is the non-interactive ExecArgs that reports whether the
+// command wrote anything to stderr while its output streamed to the
+// terminal. The CLI uses the flag to tell an Incus failure (the incus client
+// prints its error on stderr) from the command's own exit 1 without asking
+// Incus again; the stderr itself is not kept, because the command's output
+// has no size bound. On a [exec] timeout the error matches ErrExecTimedOut.
+func (m *Manager) ExecArgsStreamed(commandArgs []string, opts ExecCommandOptions) (bool, error) {
+	args := []string{"exec", m.ContainerName}
+	args = appendExecOpts(args, opts)
+	envArgs, envIn, err := m.execEnv(opts, true)
+	if err != nil {
+		return false, err
+	}
+	args = append(args, "--")
+	args = append(args, envArgs...)
+	if opts.Timeout > 0 {
+		args = append(args, timeoutWords(opts.Timeout)...)
+	}
+	args = append(args, commandArgs...)
+	if opts.Timeout == 0 {
+		return runIncusStreamingSeen(envIn, args...)
+	}
+
+	var seen seenWriter
+	timedOut, err := runExecLimited(envIn, os.Stderr, io.MultiWriter(os.Stderr, &seen), opts.Timeout, args...)
+	if timedOut {
+		err = SentinelError(ErrExecTimedOut, "command timed out after "+opts.Timeout.String())
+	}
+	return bool(seen), err
 }
 
 // ExecArgsCapture executes a command with raw arguments and captures output (no bash -c wrapping, preserves whitespace)
@@ -900,7 +931,7 @@ type ExecCommandOptions struct {
 	// Stdin is the command's input; used only with Capture.
 	Stdin io.Reader
 	// Timeout bounds the command's run; on expiry the command is stopped and
-	// the error matches ErrExecTimedOut. Ignored with Interactive: killing an
+	// the error matches ErrExecTimedOut. ExecArgs ignores it: killing an
 	// attached exec would leave the caller's terminal in raw mode. 0 = no limit.
 	Timeout time.Duration
 	// MaxOutput caps the bytes kept per captured stream, head and tail
@@ -1040,9 +1071,9 @@ func (m *Manager) PullDirectory(containerPath, localPath string) error {
 	if err := runIncus(cmd); err != nil {
 		stderrMsg := strings.TrimSpace(stderr.String())
 		if stderrMsg == "" {
-			return err
+			return classifyKeepText(err, "")
 		}
-		return fmt.Errorf("%s: %w", stderrMsg, err)
+		return classifyKeepText(fmt.Errorf("%s: %w", stderrMsg, err), stderrMsg)
 	}
 
 	// Find the pulled directory (it will be the only item in tempDir)
@@ -1119,15 +1150,22 @@ func (m *Manager) PullFile(containerPath, localPath string) error {
 	cmd.Stderr = &stderr
 	if err := runIncus(cmd); err != nil {
 		stderrMsg := strings.TrimSpace(stderr.String())
+		joined := err
+		if stderrMsg != "" {
+			joined = fmt.Errorf("%s: %w", stderrMsg, err)
+		}
+		// Classify before the directory sniff below: an unavailable-daemon
+		// text can name a directory (a socket path) and would otherwise read
+		// as "use -r".
+		if classified := classifyKeepText(joined, stderrMsg); classified != joined {
+			return classified
+		}
 		// incus reports a non-recursive pull of a directory via stderr; surface it as
 		// a typed error so the CLI can suggest -r without sniffing text itself.
 		if strings.Contains(stderrMsg, "directory") || strings.Contains(stderrMsg, "recursive") {
 			return fmt.Errorf("%s: %w", stderrMsg, ErrRemoteIsDirectory)
 		}
-		if stderrMsg == "" {
-			return err
-		}
-		return fmt.Errorf("%s: %w", stderrMsg, err)
+		return joined
 	}
 
 	// Take whatever incus staged rather than assuming its basename: a single-file
@@ -1345,7 +1383,7 @@ func (m *Manager) PushDirectory(localPath, containerPath string) error {
 	}
 	target := path.Clean("/" + containerPath)
 	if target == "/" {
-		return IncusExec(append(args, localPath, m.ContainerName+"/")...)
+		return incusExecClassified(append(args, localPath, m.ContainerName+"/")...)
 	}
 	parent, name := path.Dir(target), path.Base(target)
 	if !strings.HasSuffix(parent, "/") {
@@ -1372,7 +1410,7 @@ func (m *Manager) PushDirectory(localPath, containerPath string) error {
 			return fmt.Errorf("failed to stage %s for the push: %w", localPath, err)
 		}
 	}
-	return IncusExec(append(args, src, m.ContainerName+parent)...)
+	return incusExecClassified(append(args, src, m.ContainerName+parent)...)
 }
 
 // PathKind is what a container path is, as reported by Manager.PathKind.
@@ -1441,6 +1479,21 @@ func Available() bool {
 	return runIncus(cmd) == nil
 }
 
+// The group-activation hints name newgrp first: it also works in a
+// hand-made Lima or Colima VM, where a new login session does not activate
+// the group (the SSH connection is reused).
+const (
+	incusGroupNotActiveMsg = "you have been added to the incus-admin group but your current session does not have it active yet\n" +
+		"Run newgrp incus-admin, or log out and back in"
+	incusGroupNotMemberMsg = "incus is not available — please add your user to the incus-admin group:\n" +
+		"  sudo usermod -aG incus-admin $USER\n" +
+		"Then run newgrp incus-admin, or log out and back in"
+)
+
+// The daemon hint enables and starts in one command: a unit that was only
+// started is down again after the next reboot. The installer says the same.
+const incusDaemonNotRunningMsg = "incus is not available — please check that the Incus daemon is running (sudo systemctl enable --now incus)"
+
 // IncusNotAvailableError returns a descriptive error explaining why Incus is not
 // accessible. It distinguishes the following cases so the user knows exactly
 // what to do:
@@ -1477,24 +1530,17 @@ func IncusNotAvailableError() error {
 		for _, gid := range activeGIDs {
 			if gid == incusGID {
 				// Group is active but incus still doesn't work — daemon issue.
-				return incusUnavailable("incus is not available — please check that the Incus daemon is running (sudo systemctl start incus)")
+				return incusUnavailable(incusDaemonNotRunningMsg)
 			}
 		}
 	}
 
 	// Group exists but is not active — check whether it's in /etc/group.
 	if UserInGroupFile(currentUser.Username, "incus-admin") {
-		return incusUnavailable(
-			"you have been added to the incus-admin group but your current session does not have it active yet\n" +
-				"Log out and back in, or run: newgrp incus-admin",
-		)
+		return incusUnavailable(incusGroupNotActiveMsg)
 	}
 
-	return incusUnavailable(
-		"incus is not available — please add your user to the incus-admin group and re-login:\n" +
-			"  sudo usermod -aG incus-admin $USER\n" +
-			"Then log out and back in, or run: newgrp incus-admin",
-	)
+	return incusUnavailable(incusGroupNotMemberMsg)
 }
 
 // incusUnavailable returns msg as an error matching ErrIncusUnavailable.

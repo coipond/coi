@@ -2,6 +2,7 @@ package policyaudit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -118,7 +119,7 @@ func TestWrite_CoiAuditPrintsRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := audit.HostAuditDump(paths, "coi-test-1", "coi-test-1", &out); err != nil {
+	if err := audit.HostAuditDump(context.Background(), paths, "coi-test-1", "coi-test-1", &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"category":"policy"`) || !strings.Contains(out.String(), `"resource":".git/hooks"`) {

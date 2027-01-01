@@ -40,7 +40,7 @@ PLANT_DECOYS = (
     f"""printf '%s\\n' '{{"type":"user","content":"{STALE}","timestamp":"2020-01-01T00:00:00.000Z"}}' """
     f"> $D/{STALE_ID}.jsonl && "
     f"""printf '%s\\n' '{{"type":"mode","mode":"normal"}}' > $D/{STUB_ID}.jsonl && """
-    f"touch $D/{STALE_ID}.jsonl $D/{STUB_ID}.jsonl && echo DECOYS_OK_4c"
+    f"touch $D/{STALE_ID}.jsonl $D/{STUB_ID}.jsonl && echo DECOYS_OK_$((40+4))"
 )
 
 
@@ -67,7 +67,7 @@ def test_ephemeral_resume_picks_latest_conversation(coi_binary, cleanup_containe
         child.send(PLANT_DECOYS)
         time.sleep(0.5)
         child.send("\x0d")
-        assert wait_for_text_in_monitor(monitor, "DECOYS_OK_4c", timeout=20), (
+        assert wait_for_text_in_monitor(monitor, "DECOYS_OK_44", timeout=20), (
             "planting the decoy transcripts should succeed"
         )
 

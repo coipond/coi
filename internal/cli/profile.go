@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/coipond/coi/internal/config"
 	"github.com/coipond/coi/internal/container"
+	coischema "github.com/coipond/coi/schema"
 	"github.com/spf13/cobra"
 )
 
@@ -485,14 +486,33 @@ func (a *App) profileEditRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("editor exited with error: %w", err)
 	}
 
-	// Re-parse and validate
-	var profileCfg config.ProfileConfig
-	if _, err := toml.DecodeFile(sourcePath, &profileCfg); err != nil {
+	// Re-parse and validate. Parse once; the struct decode and the schema
+	// check each decode that one parse (same pattern as the profile loader).
+	var doc toml.Primitive
+	md, err := toml.DecodeFile(sourcePath, &doc)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %s contains invalid TOML: %v\n", sourcePath, err)
 		return nil
 	}
-	if err := profileCfg.Validate(name); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", err)
+	var profileCfg config.ProfileConfig
+	if err := md.PrimitiveDecode(doc, &profileCfg); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %s contains invalid TOML: %v\n", sourcePath, err)
+		return nil
+	}
+	// The struct decode cannot see unknown keys inside [mounts] — its custom
+	// decoder collects them without failing — so run the loader's schema
+	// check. It goes first and Validate follows only when the schema passed:
+	// Validate stops at its first finding and misjudges the documented
+	// relative script/context paths (only the loader resolves them), so
+	// behind it the schema would never name a typo; this order still warns
+	// once per problem.
+	var rawMap map[string]any
+	if err := md.PrimitiveDecode(doc, &rawMap); err == nil {
+		if schemaErr := coischema.ValidateProfileMap(rawMap); schemaErr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", schemaErr)
+		} else if err := profileCfg.Validate(name); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: profile validation failed: %v\n", err)
+		}
 	}
 
 	return nil
@@ -861,6 +881,12 @@ func printProfileMonitoring(p *config.ProfileConfig) {
 		}
 		if p.Monitoring.AutoKillOnCritical != nil {
 			fmt.Printf("auto_kill_on_critical = %v\n", *p.Monitoring.AutoKillOnCritical)
+		}
+		if p.Monitoring.CanaryFiles != nil {
+			fmt.Printf("canary_files = %v\n", *p.Monitoring.CanaryFiles)
+		}
+		if p.Monitoring.CanaryPaths != nil {
+			fmt.Printf("canary_paths = [%s]\n", formatStringSlice(*p.Monitoring.CanaryPaths))
 		}
 	}
 }

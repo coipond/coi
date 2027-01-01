@@ -117,7 +117,7 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 	t.Cleanup(func() { instanceNetCache.Delete(c) })
 
 	entry := config.HostEntry{IP: "192.168.1.50", Hostnames: []string{"svc.lan"}, Ports: []int{8080}}
-	if err := AddUserHost(c, config.NetworkModeRestricted, false, entry, nil); err != nil {
+	if err := AddUserHost(c, config.NetworkModeRestricted, false, false, entry, nil); err != nil {
 		log, _ := os.ReadFile(logPath)
 		t.Fatalf("AddUserHost: %v\nincus calls:\n%s", err, log)
 	}
@@ -130,7 +130,7 @@ func TestAddUserHost_RecordsPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry = config.HostEntry{IP: "192.168.1.60", Hostnames: []string{"other.lan"}}
-	if err := AddUserHost(c, config.NetworkModeRestricted, false, entry, []int{443}); err != nil {
+	if err := AddUserHost(c, config.NetworkModeRestricted, false, false, entry, []int{443}); err != nil {
 		t.Fatal(err)
 	}
 	if got := readRecord(t, c); got != "" {
@@ -230,7 +230,7 @@ func TestAddUserHost_RefusesNoneContainer(t *testing.T) {
 	t.Cleanup(func() { instanceNetCache.Delete(c) })
 
 	entry := config.HostEntry{IP: "192.168.1.50", Hostnames: []string{"svc.lan"}, Ports: []int{8080}}
-	err := AddUserHost(c, config.NetworkModeAllowlist, false, entry, nil)
+	err := AddUserHost(c, config.NetworkModeAllowlist, false, false, entry, nil)
 	if err == nil || !strings.Contains(err.Error(), `network mode "none"`) {
 		t.Fatalf("AddUserHost = %v, want a none-mode refusal", err)
 	}

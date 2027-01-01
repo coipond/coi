@@ -216,7 +216,7 @@ func TestTimeoutWords_FractionalLimit(t *testing.T) {
 	}
 }
 
-func TestExecArgs_Timeout(t *testing.T) {
+func TestExecArgsStreamed_Timeout(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
@@ -232,7 +232,7 @@ func TestExecArgs_Timeout(t *testing.T) {
 			log := fakeIncusScript(t, execTimeoutFake)
 			termPath := fireExecTimeoutOnReady(t, dir)
 
-			err := NewManager("c1").ExecArgs([]string{"sh", "-c", "x"}, ExecCommandOptions{Timeout: 30 * time.Second, Env: tt.env})
+			_, err := NewManager("c1").ExecArgsStreamed([]string{"sh", "-c", "x"}, ExecCommandOptions{Timeout: 30 * time.Second, Env: tt.env})
 			if !errors.Is(err, ErrExecTimedOut) {
 				t.Fatalf("err = %v, want ErrExecTimedOut", err)
 			}
@@ -247,6 +247,34 @@ func TestExecArgs_Timeout(t *testing.T) {
 				t.Errorf("incus calls = %q, want %q", calls, tt.want)
 			}
 		})
+	}
+}
+
+// Under a timeout a command that ends in time keeps its own exit status and
+// still has its stderr watched and shown.
+func TestExecArgsStreamed_EarlyExitWithTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		body string
+		want bool
+	}{
+		{"echo out; exit 3", false},
+		{"echo out; echo err >&2; exit 3", true},
+	} {
+		fakeIncusScript(t, tt.body)
+		var saw bool
+		var err error
+		out := captureStderr(t, func() {
+			saw, err = NewManager("c1").ExecArgsStreamed([]string{"x"}, ExecCommandOptions{Timeout: 30 * time.Second})
+		})
+		if err == nil || err.Error() != "exit status 3" {
+			t.Errorf("%q: err = %v, want the bare exit status 3", tt.body, err)
+		}
+		if saw != tt.want {
+			t.Errorf("%q: saw stderr = %v, want %v", tt.body, saw, tt.want)
+		}
+		if !strings.Contains(out, "out\n") || strings.Contains(out, "err\n") != tt.want {
+			t.Errorf("%q: streamed output = %q", tt.body, out)
+		}
 	}
 }
 
