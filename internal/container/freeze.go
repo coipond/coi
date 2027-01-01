@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,34 +89,70 @@ func LockFreezeForStop(ctx context.Context, containerName string, force bool) (r
 	return LockFreeze(ctx, containerName)
 }
 
-// SettleStatus returns the status to act on for a container that Incus just
-// listed with status. A holder of the freeze lock can keep a running container
+// SettleStatuses returns the statuses to act on for containers that Incus just
+// listed as statuses. A holder of the freeze lock can keep a running container
 // frozen for a moment: read as not running, it would be deleted, restarted or
-// skipped. So a frozen status is read again under the lock. A container that
-// is frozen for good costs that one read. It fails when the lock stays held
-// (stopLockWait) and the container frozen. The caller must not hold the lock.
-func SettleStatus(containerName, status string) (settled string, listed bool, err error) {
-	if !StatusIsFrozen(status) || !freezeLockUsed(containerName) {
-		return status, true, nil
+// skipped. So the frozen ones are listed again under their locks, all with one
+// Incus call; one that is gone then has an empty status. It fails when a lock
+// stays held (stopLockWait) and the container frozen. The caller must hold none
+// of the locks. They are taken in the order of the names, so that two callers
+// cannot block each other.
+func SettleStatuses(statuses []ContainerStatus) ([]ContainerStatus, error) {
+	var frozen []string
+	for _, c := range statuses {
+		if StatusIsFrozen(c.Status) && freezeLockUsed(c.Name) {
+			frozen = append(frozen, c.Name)
+		}
 	}
+	if len(frozen) == 0 {
+		return statuses, nil
+	}
+	slices.Sort(frozen)
 	ctx, cancel := context.WithTimeout(context.Background(), stopLockWait)
 	defer cancel()
-	release, busy := lockFreeze(ctx, containerName)
-	defer release()
-	settled, listed, err = ListedStatus(containerName)
-	if err == nil && busy && listed && StatusIsFrozen(settled) {
-		return "", true, fmt.Errorf("container %s is frozen while another coi process changes it", containerName)
+	busy := make(map[string]bool)
+	for _, name := range frozen {
+		release, gaveUp := lockFreeze(ctx, name)
+		defer release()
+		busy[name] = gaveUp
 	}
-	return settled, listed, err
+	filter := ""
+	if len(frozen) == 1 {
+		filter = "^" + regexp.QuoteMeta(frozen[0]) + "$"
+	}
+	listed, err := ListContainerStatuses(filter)
+	if err != nil {
+		return nil, err
+	}
+	now := make(map[string]string, len(listed))
+	for _, c := range listed {
+		now[c.Name] = c.Status
+	}
+	settled := slices.Clone(statuses)
+	for i, c := range settled {
+		gaveUp, again := busy[c.Name]
+		if !again {
+			continue
+		}
+		if gaveUp && StatusIsFrozen(now[c.Name]) {
+			return nil, fmt.Errorf("container %s is frozen while another coi process changes it", c.Name)
+		}
+		settled[i].Status = now[c.Name]
+	}
+	return settled, nil
 }
 
-// SettledStatus is ListedStatus with SettleStatus applied.
+// SettledStatus is ListedStatus with SettleStatuses applied.
 func SettledStatus(containerName string) (status string, listed bool, err error) {
 	status, listed, err = ListedStatus(containerName)
 	if err != nil || !listed {
 		return status, listed, err
 	}
-	return SettleStatus(containerName, status)
+	settled, err := SettleStatuses([]ContainerStatus{{Name: containerName, Status: status}})
+	if err != nil {
+		return "", true, err
+	}
+	return settled[0].Status, settled[0].Status != "", nil
 }
 
 // freezeLockUsed reports whether anyone ever took the container's freeze lock.

@@ -214,13 +214,17 @@ func getRunningContainerIPs() ([]string, error) {
 		return nil, err
 	}
 
+	statuses := make([]container.ContainerStatus, len(containers))
+	for i, c := range containers {
+		statuses[i] = container.ContainerStatus{Name: c.Name, Status: c.State.Status}
+	}
+	if statuses, err = container.SettleStatuses(statuses); err != nil {
+		return nil, err
+	}
+
 	var ips []string
-	for _, c := range containers {
-		status, _, err := container.SettleStatus(c.Name, c.State.Status)
-		if err != nil {
-			return nil, err
-		}
-		if !container.StatusIsRunning(status) {
+	for i, c := range containers {
+		if !container.StatusIsRunning(statuses[i].Status) {
 			continue
 		}
 		if eth0, ok := c.State.Network["eth0"]; ok {

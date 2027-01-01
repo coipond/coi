@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1308,14 +1309,14 @@ func otherContainersRunning(jsonOutput, excludeName string) bool {
 	if err := json.Unmarshal([]byte(jsonOutput), &containers); err != nil {
 		return true // conservative: can't confirm no other containers, keep rules
 	}
+	var statuses []container.ContainerStatus
 	for _, c := range containers {
-		if c.Name == excludeName {
-			continue
-		}
-		status, _, err := container.SettleStatus(c.Name, c.State.Status)
-		if err != nil || container.StatusIsRunning(status) {
-			return true
+		if c.Name != excludeName {
+			statuses = append(statuses, container.ContainerStatus{Name: c.Name, Status: c.State.Status})
 		}
 	}
-	return false
+	statuses, err := container.SettleStatuses(statuses)
+	return err != nil || slices.ContainsFunc(statuses, func(c container.ContainerStatus) bool {
+		return container.StatusIsRunning(c.Status)
+	})
 }

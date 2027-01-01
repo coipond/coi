@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"sync"
@@ -56,6 +57,31 @@ func invalidateConfigCache() {
 	configCache = map[string]*cachedInstanceConfig{}
 	configCacheGen++
 	configCacheMu.Unlock()
+}
+
+// configCacheGeneration returns the current configCacheGen.
+func configCacheGeneration() uint64 {
+	configCacheMu.Lock()
+	defer configCacheMu.Unlock()
+	return configCacheGen
+}
+
+// cacheInstanceJSON keeps the own config and devices of name from output, its
+// `/1.0/instances/<name>` JSON. gen is the generation from before that read.
+func cacheInstanceJSON(name, output string, gen uint64) {
+	var inst struct {
+		Config  map[string]string            `json:"config"`
+		Devices map[string]map[string]string `json:"devices"`
+	}
+	// Devices are always there, so an answer without them is not complete.
+	if err := json.Unmarshal([]byte(output), &inst); err != nil || inst.Devices == nil {
+		return
+	}
+	configCacheMu.Lock()
+	defer configCacheMu.Unlock()
+	if configCacheGen == gen {
+		configCache[configCacheKey(name, false)] = &cachedInstanceConfig{at: time.Now(), config: inst.Config, devices: inst.Devices}
+	}
 }
 
 // readOnlyIncusVerbs are incus subcommands that never change instance config

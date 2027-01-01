@@ -111,12 +111,17 @@ func (m *Manager) Stop(force bool) error {
 		return StopContainer(m.ContainerName)
 	}
 	defer LockFreezeForStop(context.Background(), m.ContainerName, false)()
-	return m.StopLocked(false)
+	return incusExecClassified(stopArgs(context.Background(), m.ContainerName, false)...)
 }
 
-// StopLocked is Stop for a caller that holds the freeze lock.
+// StopLocked is Stop for a caller that holds the freeze lock and knows that
+// the container runs, or forces the stop: a graceful stop resumes a frozen
+// container (see stopArgs).
 func (m *Manager) StopLocked(force bool) error {
-	return incusExecClassified(stopArgs(context.Background(), m.ContainerName, force)...)
+	if force {
+		return incusExecClassified("stop", m.ContainerName, "--force")
+	}
+	return incusExecClassified("stop", m.ContainerName)
 }
 
 // Delete deletes the container

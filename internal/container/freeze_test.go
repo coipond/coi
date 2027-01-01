@@ -273,3 +273,83 @@ func TestGracefulStop_ForcesAFrozenContainerWithMasks(t *testing.T) {
 		}
 	}
 }
+
+// Frozen containers in a listing cost one more Incus call together, not one
+// each, and the ones whose lock nobody ever took cost none.
+func TestSettleStatuses_OneCallForAll(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	log := fakeIncusScript(t, `printf 'a,FROZEN\nb,RUNNING\nd,RUNNING\n'`)
+	listed := []ContainerStatus{{Name: "d", Status: "FROZEN"}, {Name: "b", Status: "FROZEN"}, {Name: "gone", Status: "FROZEN"}, {Name: "a", Status: "FROZEN"}, {Name: "e", Status: "STOPPED"}}
+	settle := func(wantCalls int, want ...string) {
+		t.Helper()
+		before, _ := os.ReadFile(log)
+		got, err := SettleStatuses(listed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range got {
+			if c.Name != listed[i].Name || c.Status != want[i] {
+				t.Errorf("%d = %+v, want %s %q", i, c, listed[i].Name, want[i])
+			}
+		}
+		after, _ := os.ReadFile(log)
+		if n := strings.Count(string(after[len(before):]), "\n"); n != wantCalls {
+			t.Errorf("%d Incus calls, want %d:\n%s", n, wantCalls, after)
+		}
+	}
+	settle(0, "FROZEN", "FROZEN", "FROZEN", "FROZEN", "STOPPED")
+	for _, name := range []string{"a", "b", "gone"} { // not d
+		LockFreeze(t.Context(), name)()
+	}
+	settle(1, "FROZEN", "RUNNING", "", "FROZEN", "STOPPED")
+	for _, name := range []string{"a", "b", "gone"} {
+		held, err := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", name+".freeze.lock"))
+		if err != nil {
+			t.Fatalf("the lock of %s is still held: %v", name, err)
+		}
+		_ = held.Close()
+	}
+}
+
+// coi container stop reads the whole instance for its IP, so the check for
+// secret masks needs no Incus call of its own.
+func TestContainerFullJSON_FillsTheConfigCache(t *testing.T) {
+	for name, tt := range map[string]struct {
+		json      string
+		wantCalls int
+	}{
+		"complete":   {`{"config":{"k":"v"},"devices":{"mask-1":{"type":"disk"}}}`, 1},
+		"no devices": {`{"config":{"k":"v"}}`, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalidateConfigCache()
+			t.Cleanup(invalidateConfigCache)
+			log := fakeIncusScript(t, `case "$*" in
+  *query*) echo '`+tt.json+`' ;;
+  *"config show"*) printf 'devices:\n  mask-1:\n    type: disk\n' ;;
+esac`)
+			if _, err := ContainerFullJSON("c1"); err != nil {
+				t.Fatal(err)
+			}
+			if !HasSecretMasks("c1") {
+				t.Error("the mask was not found")
+			}
+			if b, _ := os.ReadFile(log); strings.Count(string(b), "\n") != tt.wantCalls {
+				t.Errorf("want %d calls:\n%s", tt.wantCalls, b)
+			}
+		})
+	}
+}
+
+// An answer that a config change overtook is not kept.
+func TestCacheInstanceJSON_DropsAStaleAnswer(t *testing.T) {
+	gen := configCacheGeneration()
+	invalidateConfigCache()
+	t.Cleanup(invalidateConfigCache)
+	cacheInstanceJSON("c1", `{"devices":{}}`, gen)
+	configCacheMu.Lock()
+	defer configCacheMu.Unlock()
+	if len(configCache) != 0 {
+		t.Errorf("cache = %v, want it empty", configCache)
+	}
+}

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,5 +193,65 @@ func TestContainerStart_RunningGetsNoSecondSupervisor(t *testing.T) {
 	}
 	if len(*states) != 0 {
 		t.Errorf("supervisor states = %+v, want none", *states)
+	}
+}
+
+// The containers that someone froze with coi cost the commands that read a
+// listing one more Incus call together, not one each.
+func TestListings_CallsDoNotGrowWithFrozenContainers(t *testing.T) {
+	calls := func(frozen int, args ...string) int {
+		t.Helper()
+		setupProfilesHome(t, nil, "[network]\nmode = \"open\"\nuse_sudo = false\n")
+		var csv, json []string
+		for i := range frozen {
+			name := fmt.Sprintf("coi-abc12345-%d", i+1)
+			container.LockFreeze(t.Context(), name)() // leaves the lock file
+			csv = append(csv, name+",FROZEN")
+			json = append(json, `{"name":"`+name+`","status":"Frozen","state":{"status":"Frozen"},"config":{}}`)
+		}
+		logPath := fakeIncusCases(t, "none", "config: {}\ndevices: {}\n", "", `  *"list "*json*) echo '[`+strings.Join(json, ",")+`]' ;;
+  *"list "*) printf '`+strings.Join(csv, `\n`)+`\n' ;;
+`)
+		captureOutput(t, &os.Stderr, func() { _ = executeArgs(t, args...) })
+		b, _ := os.ReadFile(logPath)
+		return strings.Count(string(b), "list ")
+	}
+	for _, args := range [][]string{{"attach"}, {"freeze"}, {"unfreeze", "nosuchalias"}, {"shutdown", "nosuchalias"}} {
+		none, one, five := calls(0, args...), calls(1, args...), calls(5, args...)
+		if none == 0 || one != none+1 || five != one {
+			t.Errorf("%v: %d, %d and %d list calls with 0, 1 and 5 frozen containers, want one more as soon as there is any", args, none, one, five)
+		}
+	}
+}
+
+// A graceful stop of a running container makes no Incus call for a check of
+// its secret masks: coi container stop has read its devices with the IP, and
+// coi shutdown knows that it runs.
+func TestGracefulStop_ReadsNoConfigForMasks(t *testing.T) {
+	for name, tt := range map[string]struct { // the config cache is per name
+		args   []string
+		config string
+	}{
+		"coi-abc12345-69": {[]string{"container", "stop"}, "[network]\nmode = \"open\"\n"},
+		"coi-abc12345-70": {[]string{"shutdown", "--force"}, noSudoConfig}, // no IP lookup
+	} {
+		t.Run(tt.args[0], func(t *testing.T) {
+			setupProfilesHome(t, nil, tt.config)
+			logPath := fakeIncusCases(t, name, "config: {}\ndevices: {}\n", "RUNNING", `  *"query /1.0/instances/`+name+`?"*) echo '{"config":{},"devices":{},"state":{"network":{"eth0":{"host_name":"vethx","addresses":[{"family":"inet","address":"10.0.0.5"}]}}}}' ;;
+`)
+			// nft works, so coi container stop looks up the IP.
+			if err := os.WriteFile(filepath.Join(filepath.Dir(logPath), "sudo"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			captureOutput(t, &os.Stderr, func() {
+				if err := executeArgs(t, append(tt.args, name)...); err != nil {
+					t.Error(err)
+				}
+			})
+			b, _ := os.ReadFile(logPath)
+			if before, _, found := strings.Cut(string(b), " stop "+name); !found || strings.Contains(before, "config show") {
+				t.Errorf("want a stop without a config read before it:\n%s", b)
+			}
+		})
 	}
 }

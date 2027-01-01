@@ -238,7 +238,8 @@ func (cs aliasedContainers) has(name string) bool {
 	return false
 }
 
-// coiContainers lists Coi containers with their aliases in one Incus call.
+// coiContainers lists Coi containers with their aliases in one Incus call, or
+// two when some are frozen (see container.SettleStatuses).
 func coiContainers() (aliasedContainers, error) {
 	output, err := container.IncusOutput("list", session.ContainerPattern(), "--format=json")
 	if err != nil {
@@ -251,20 +252,24 @@ func coiContainers() (aliasedContainers, error) {
 	}
 
 	var all aliasedContainers
+	var statuses []container.ContainerStatus
 	for _, c := range containers {
 		name, _ := c["name"].(string)
 		status, _ := c["status"].(string)
 		cfg, _ := c["config"].(map[string]interface{})
 		containerAlias, _ := cfg["user.coi.alias"].(string)
-		if settled, _, err := container.SettleStatus(name, status); err == nil {
-			status = settled
-		}
 
 		all = append(all, aliasedContainer{
 			name:   name,
 			alias:  containerAlias,
 			status: status,
 		})
+		statuses = append(statuses, container.ContainerStatus{Name: name, Status: status})
+	}
+	if settled, err := container.SettleStatuses(statuses); err == nil {
+		for i := range all {
+			all[i].status = settled[i].Status
+		}
 	}
 
 	return all, nil

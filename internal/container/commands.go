@@ -1759,7 +1759,7 @@ func DeleteContainer(containerName string) error {
 // name and status columns only (CSV): `--format=json` makes the daemon fetch
 // the full instance state (disk usage, network counters, processes), which
 // was a measurable part of every launch and exit for a yes/no answer. A
-// container that is frozen only for a moment is running (see SettleStatus).
+// container that is frozen only for a moment is running (see SettleStatuses).
 func ContainerRunning(containerName string) (bool, error) {
 	status, listed, err := SettledStatus(containerName)
 	return listed && StatusIsRunning(status), err
@@ -2144,13 +2144,12 @@ func ListRunningContainerNames(filter string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if statuses, err = SettleStatuses(statuses); err != nil {
+		return nil, err
+	}
 	var names []string
 	for _, c := range statuses {
-		status, _, err := SettleStatus(c.Name, c.Status)
-		if err != nil {
-			return nil, err
-		}
-		if StatusIsRunning(status) {
+		if StatusIsRunning(c.Status) {
 			names = append(names, c.Name)
 		}
 	}
@@ -2160,12 +2159,18 @@ func ListRunningContainerNames(filter string) ([]string, error) {
 // ContainerFullJSON returns the `/1.0/instances/<name>?recursion=1` JSON of
 // one container: its config, expanded devices and state. Unlike
 // `incus list <name> --format=json`, which loads the full state of every
-// instance whose name the filter matches, it fetches one.
+// instance whose name the filter matches, it fetches one. The config cache
+// keeps the config and devices of the answer.
 func ContainerFullJSON(containerName string) (string, error) {
 	// `incus query` rejects --project, so the project goes in the URL.
 	query := fmt.Sprintf("/1.0/instances/%s?recursion=1&project=%s",
 		url.PathEscape(containerName), url.QueryEscape(IncusProject))
-	return incusQuery(query)
+	gen := configCacheGeneration()
+	output, err := incusQuery(query)
+	if err == nil {
+		cacheInstanceJSON(containerName, output, gen)
+	}
+	return output, err
 }
 
 // ImageJSON returns the `/1.0/images/<fingerprint>` JSON of one image (ref: a

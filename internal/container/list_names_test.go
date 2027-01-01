@@ -151,6 +151,7 @@ func TestListContainerStatusesKey(t *testing.T) {
 }
 
 func TestListRunningContainerNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // no freeze locks
 	logPath := fakeListIncus(t, "c1,RUNNING\r\n\nbad\nc2,FROZEN\nc3,RUNNING\n")
 
 	names, err := ListRunningContainerNames("")

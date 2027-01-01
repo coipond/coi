@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -65,6 +66,10 @@ var policyIntact = network.PolicyIntact
 // var so tests can pin the answer.
 var nftUsable = network.NftUsable
 
+// errNotFrozen is the error of unfreezeContainer for a container in any other
+// state.
+var errNotFrozen = errors.New("not frozen")
+
 // unfreezeContainer resumes one frozen container with its secret_paths files
 // hidden and under its network policy (see resumeFrozenContainer).
 func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
@@ -78,7 +83,7 @@ func (a *App) unfreezeContainer(cmd *cobra.Command, name string) error {
 	}
 
 	if !container.StatusIsFrozen(status) {
-		return fmt.Errorf("container %s is not frozen (status: %s)", name, status)
+		return fmt.Errorf("container %s is %w (status: %s)", name, errNotFrozen, status)
 	}
 
 	if err := a.resumeFrozenContainer(cmd, name, &release); err != nil {
@@ -239,11 +244,12 @@ func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 			continue
 		}
 
-		if settled, _, err := container.SettleStatus(name, status); err == nil {
-			status = settled
-		}
 		if container.StatusIsFrozen(status) {
-			if err := a.unfreezeContainer(cmd, name); err != nil {
+			err := a.unfreezeContainer(cmd, name)
+			if errors.Is(err, errNotFrozen) {
+				continue // it was frozen only for a moment
+			}
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to unfreeze %s: %v\n", name, err)
 				failedNames = append(failedNames, name)
 			} else {
