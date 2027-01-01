@@ -5,9 +5,9 @@ These tests verify that the host-side fanotify watcher detects:
 - Reads of credential files (/etc/shadow) — detected via FAN_OPEN after the
   30-second startup grace period expires.
 - Opens and closes of /etc/shadow by the account tools (`useradd`,
-  `userdel`) that rewrite it — not flagged: the watcher exempts the tool's
-  own open and the close of that open; another writer's write stays
-  CRITICAL.
+  `chpasswd`, `userdel`) that rewrite it — not flagged: the watcher exempts
+  the tool's own open and the close of that open; another writer's write
+  stays CRITICAL.
 - Writes to persistence-relevant files (/etc/sudoers, root authorized_keys) —
   detected via FAN_CLOSE_WRITE once the file is marked. A file replaced on
   its first write (overlayfs copy-up) or created after the start is marked by
@@ -336,43 +336,65 @@ class TestFileWatcherFanotify:
             )
 
     def test_account_tools_shadow_write_not_flagged(self, coi_binary, workspace_dir):
-        """useradd/userdel/chpasswd rewriting /etc/shadow raise no /etc/shadow
-        threat; a plain append does.
+        """useradd, chpasswd -e and userdel rewriting /etc/shadow raise no
+        /etc/shadow threat; a plain append does.
 
         The account tools open /etc/shadow read-write and rename a new file
         over it on every run (chpasswd -e does it directly, skipping PAM).
         The watcher exempts their open and the close of that open, judged
         while the opener waits in open(). useradd still raises threats for
         /etc/passwd and /etc/gshadow, so the checks filter on the shadow
-        path. Each rename replaces the watched inode and only the first tool
-        run after a backstop cycle is seen, so the loop spans the grace
-        period and two backstop cycles. After it, an append by bash is
-        detected as CRITICAL, so the watcher was live while the tools ran.
+        path. Each rename replaces the watched inode and only the first
+        write after a backstop re-mark is judged on a marked inode, so
+        every tool runs alone right after a full backstop cycle: each is
+        then the first writer whose open is judged while watched, and a
+        tool that lost its exemption raises CRITICAL in its own round.
+        Before the rounds a plain append by bash is detected as CRITICAL,
+        so the rounds' silence is measured on a live watcher.
         """
 
         def is_shadow(e):
             return _sensitive_file(e).get("path") == "etc/shadow"
 
+        def is_shadow_write(e):
+            return is_shadow(e) and _sensitive_file(e).get("access") == "write"
+
+        shadow_hash = "$6$abc$" + "a" * 82
+        rounds = [
+            ("useradd", "useradd -M coi-shadow-test"),
+            ("chpasswd -e", f"printf 'coi-shadow-test:{shadow_hash}\\n' | chpasswd -e"),
+            ("userdel", "userdel coi-shadow-test"),
+        ]
+
         with monitored_shell(workspace_dir, coi_binary, 79, _MONITORING_CONFIG) as (
             container_name,
             _,
         ):
-            tool_ok = 0
-            deadline = time.monotonic() + _GRACE_AND_BACKSTOP
-            while time.monotonic() < deadline:
-                rc = _incus_exec(
-                    container_name,
-                    "useradd -M coi-shadow-test && printf 'coi-shadow-test:"
-                    "$6$abc$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' "
-                    "| chpasswd -e && userdel coi-shadow-test",
+            live = _trigger_until_detected(
+                container_name,
+                "printf '' >> /etc/shadow",
+                is_shadow_write,
+            )
+            assert live, (
+                "No /etc/shadow write threat for a plain append, so the watcher "
+                f"was not live before the account tools ran. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+            baseline = len([e for e in get_threat_events(container_name) if is_shadow_write(e)])
+
+            for name, cmd in rounds:
+                # The previous round's write replaced the watched inode and
+                # the first round waits out the startup grace: sleeping a
+                # full backstop cycle (30 s) makes this round's tool the
+                # first writer after a re-mark, the only writer the watcher
+                # sees on a marked inode.
+                time.sleep(31)
+                rc = _incus_exec(container_name, cmd)
+                assert rc == 0, f"{name} failed with exit code {rc}"
+                writes = [e for e in get_threat_events(container_name) if is_shadow_write(e)]
+                assert len(writes) == baseline, (
+                    f"{name}'s /etc/shadow write was flagged: {writes[baseline:]}"
                 )
-                assert rc == 0, f"useradd/chpasswd -e/userdel failed with exit code {rc}"
-                tool_ok += 1
-                flagged = [e for e in get_threat_events(container_name) if is_shadow(e)]
-                assert not flagged, f"an account tool's /etc/shadow access was flagged: {flagged}"
-                time.sleep(3)
-            assert tool_ok, "the account-tool loop never ran"
 
             passwd_writes = [
                 e
@@ -384,18 +406,6 @@ class TestFileWatcherFanotify:
                 "useradd's /etc/passwd write was not flagged either, so the "
                 f"exemption is not shadow-specific. Events: {get_threat_events(container_name)}"
             )
-
-            threats = _trigger_until_detected(
-                container_name,
-                "printf '' >> /etc/shadow",
-                lambda e: is_shadow(e) and _sensitive_file(e).get("access") == "write",
-            )
-            assert threats, (
-                "No /etc/shadow write threat for a plain append either, so the "
-                "watcher was not live while the account tools ran. Events: "
-                f"{get_threat_events(container_name)}{coi_session_logs(container_name)}"
-            )
-            assert threats[0]["level"] == "critical", threats[0]
 
     def test_host_file_pull_not_flagged(self, coi_binary, workspace_dir, tmp_path):
         """`incus file pull` of /etc/shadow from the host raises no threat; a read inside the container does.

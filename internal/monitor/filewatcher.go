@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,6 +161,7 @@ type FileWatcher struct {
 	onThreat      func(ThreatEvent)
 	onError       func(error)
 	permEvents    bool // the group takes FAN_OPEN_PERM (FAN_CLASS_CONTENT)
+	account       *accountWrites
 }
 
 // NewFileWatcher creates a new FileWatcher for containerName.
@@ -168,6 +170,7 @@ func NewFileWatcher(containerName string, onThreat func(ThreatEvent), onError fu
 		containerName: containerName,
 		onThreat:      onThreat,
 		onError:       onError,
+		account:       newAccountWrites(),
 	}
 }
 
@@ -270,7 +273,7 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 // cancelled. The caller is responsible for closing each ev.fd after use.
 func (w *FileWatcher) readEvents(ctx context.Context, ifd int, evCh chan<- rawFanEvent) {
 	buf := make([]byte, 4096)
-	account := newAccountWrites()
+	account := w.account
 	pfds := []unix.PollFd{{Fd: int32(ifd), Events: unix.POLLIN}} //nolint:gosec // fanotify fd fits in int32
 
 	for {
@@ -369,7 +372,18 @@ type watchState struct {
 // cron) open /etc/shadow and other sensitive files during boot.
 func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	st.relCgroup = relCgroupFor(w.containerName, pid, st.lastPID, st.relCgroup)
+	old := st.inodes
 	st.inodes = w.markFiles(ifd, pid)
+	// A tool that opened the file before its inode was watched has no
+	// judged open: the pass that first marks a new authRead inode records
+	// the listed tools holding it then, so their closes stay exempt.
+	for key, entry := range st.inodes {
+		if entry.file.authRead {
+			if _, seen := old[key]; !seen {
+				w.account.recordHolders(key)
+			}
+		}
+	}
 	if pid != st.lastPID {
 		st.lastPID = pid
 		st.graceUntil = time.Now().Add(30 * time.Second)
@@ -388,8 +402,10 @@ func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 // decision for the tool; a FAN_OPEN_PERM event was checked while the opener
 // waited, a FAN_OPEN one (no permission events) is checked now, if the
 // process is still there. A live tool's close of a file it opened before
-// that inode was marked has no record: while it lives, its /proc identifies
-// it.
+// that inode was marked has no record and is not exempt on what its /proc
+// says at close: an exec keeps the PID and switches /proc/<pid>/exe before
+// it closes close-on-exec descriptors, so the closer's program says nothing
+// about the opener's.
 func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 	mask, pid := ev.mask, ev.pid
 	authHelper := ev.authHelper
@@ -403,19 +419,20 @@ func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 			entry.file.rel, "read", pid)
 	}
 	if mask&unix.FAN_CLOSE_WRITE != 0 && entry.file.writeLevel != "" &&
-		(!entry.file.authRead ||
-			!ev.accountTool && (!w.permEvents || !liveAccountTool(pid))) {
+		(!entry.file.authRead || !ev.accountTool) {
 		w.fire(entry.file.writeLevel, entry.file.category,
 			entry.file.writeTitle, entry.file.writeDesc,
 			entry.file.rel, "write", pid)
 	}
 }
 
-// procRootPattern and procPidPattern are the host paths of a process's root
-// and of its /proc directory; tests point them at a temp dir.
+// procRootPattern, procPidPattern and procPath are the host paths of a
+// process's root, of its /proc directory, and of the proc filesystem the
+// holder scan lists; tests point them at a temp dir.
 var (
 	procRootPattern = "/proc/%d/root"
 	procPidPattern  = "/proc/%d"
+	procPath        = "/proc"
 )
 
 // authHelpers are the container paths of the programs that read /etc/shadow
@@ -483,8 +500,16 @@ const accountRecordAge = time.Minute
 // permission event until the tool closes the file. The close event can be
 // read after the tool exited, when its /proc is gone, so the open is judged
 // while the opener waits and the close only matches the remembered open.
-// The readEvents goroutine owns it; no locking.
+// A tool that opened the file before its inode was watched has no open to
+// judge: a mark pass that first marks such an inode records the listed
+// tools holding it then (recordHolders). A close with no record is never
+// exempt: what a process is when it closes says nothing about what opened
+// the file, because an exec keeps the PID and switches /proc/<pid>/exe
+// before it closes close-on-exec descriptors.
 type accountWrites struct {
+	// mu guards records: readEvents owns the opens and closes, while a
+	// mark pass adds the holders it finds (recordHolders).
+	mu      sync.Mutex
 	records map[int]accountRecord
 }
 
@@ -498,6 +523,8 @@ func newAccountWrites() *accountWrites {
 // The record belongs to this process and inode: an open by a process that
 // already held the file, or whose /proc cannot be read, is not exempted.
 func (a *accountWrites) opened(pid int, key inodeKey) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	dir := fmt.Sprintf(procPidPattern, pid)
 	exe, err := os.Readlink(dir + "/exe")
 	if err != nil || !accountTools[exe] {
@@ -528,6 +555,8 @@ func (a *accountWrites) opened(pid int, key inodeKey) bool {
 // open. A record left by an earlier process that shared the PID is dropped,
 // not used.
 func (a *accountWrites) closed(pid int, key inodeKey) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	rec, ok := a.records[pid]
 	if !ok || rec.key != key {
 		return false
@@ -543,6 +572,8 @@ func (a *accountWrites) closed(pid int, key inodeKey) bool {
 // inode key without writing: the read-only open of the file ends here, and
 // its record must not outlive the close for a recycled PID to reuse.
 func (a *accountWrites) closedNowrite(pid int, key inodeKey) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	rec, ok := a.records[pid]
 	if !ok || rec.key != key || a.stale(pid, rec) {
 		return
@@ -553,7 +584,7 @@ func (a *accountWrites) closedNowrite(pid int, key inodeKey) {
 // stale reports whether the record belongs to an earlier process that
 // shared the PID: while the process's /proc is readable its start time
 // settles it, and a mismatch drops the record. A process whose /proc is
-// gone cannot be told apart and keeps its record.
+// gone cannot be told apart and keeps its record. The caller holds a.mu.
 func (a *accountWrites) stale(pid int, rec accountRecord) bool {
 	start, err := procStartTime(fmt.Sprintf(procPidPattern, pid))
 	if err != nil || start == rec.start {
@@ -563,7 +594,7 @@ func (a *accountWrites) stale(pid int, rec accountRecord) bool {
 	return true
 }
 
-// consume retires one outstanding open of the record.
+// consume retires one outstanding open of the record. The caller holds a.mu.
 func (a *accountWrites) consume(pid int, rec accountRecord) {
 	rec.opens--
 	if rec.opens <= 0 {
@@ -575,6 +606,7 @@ func (a *accountWrites) consume(pid int, rec accountRecord) {
 
 // prune drops records older than accountRecordAge whose process is gone.
 // A live process keeps its record: passwd and chage can wait at a prompt.
+// The caller holds a.mu.
 func (a *accountWrites) prune() {
 	for pid, rec := range a.records {
 		if time.Since(rec.at) < accountRecordAge {
@@ -587,13 +619,44 @@ func (a *accountWrites) prune() {
 	}
 }
 
-// liveAccountTool reports whether host process pid is right now one of the
-// account tools: its /proc is readable and its exe is a listed path. A tool
-// that opened the file before the inode was marked has no record; while it
-// lives its /proc identifies it.
-func liveAccountTool(pid int) bool {
-	exe, err := os.Readlink(fmt.Sprintf(procPidPattern, pid) + "/exe")
-	return err == nil && accountTools[exe]
+// recordHolders records every listed account tool that holds the inode key
+// open when a mark pass first marks it: such a tool opened the file before
+// the inode was watched, so no open was judged while it waited, and its
+// close must still be exempt. A process whose exe, start time or fd list
+// cannot be read, one over the fd bound, and one holding no descriptor on
+// the inode are not recorded; neither is a process whose own open was
+// judged already.
+func (a *accountWrites) recordHolders(key inodeKey) {
+	entries, err := os.ReadDir(procPath)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.prune()
+	for _, d := range entries {
+		pid, err := strconv.Atoi(d.Name())
+		if err != nil {
+			continue
+		}
+		dir := procPath + "/" + d.Name()
+		exe, err := os.Readlink(dir + "/exe")
+		if err != nil || !accountTools[exe] {
+			continue
+		}
+		start, err := procStartTime(dir)
+		if err != nil {
+			continue
+		}
+		if rec, ok := a.records[pid]; ok && rec.start == start && rec.key == key {
+			continue
+		}
+		n, err := countHolds(dir, key)
+		if err != nil || n == 0 {
+			continue
+		}
+		a.records[pid] = accountRecord{start: start, key: key, opens: n, at: time.Now()}
+	}
 }
 
 // procStartTime returns the start time of the process whose /proc directory
@@ -623,36 +686,44 @@ func procStartTime(dir string) (uint64, error) {
 const maxFDScanEntries = 1024
 
 // holdsInode reports whether the process whose /proc directory is dir
-// already has an open file on the inode. A descriptor that vanished during
-// the scan (ENOENT) is skipped; any other error means the list cannot be
-// read. A process with more than maxFDScanEntries open files is refused.
+// already has an open file on the inode.
 func holdsInode(dir string, key inodeKey) (bool, error) {
+	n, err := countHolds(dir, key)
+	return n > 0, err
+}
+
+// countHolds returns how many of the open files of the process whose /proc
+// directory is dir are on the inode. A descriptor that vanished during the
+// scan (ENOENT) is skipped; any other error means the list cannot be read.
+// A process with more than maxFDScanEntries open files is refused.
+func countHolds(dir string, key inodeKey) (int, error) {
 	f, err := os.Open(dir + "/fd")
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	defer f.Close()
 
 	names, err := f.Readdirnames(maxFDScanEntries + 1)
 	if len(names) > maxFDScanEntries {
-		return false, fmt.Errorf("%s/fd: more than %d open files", dir, maxFDScanEntries)
+		return 0, fmt.Errorf("%s/fd: more than %d open files", dir, maxFDScanEntries)
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
+		return 0, err
 	}
-	for _, n := range names {
+	n := 0
+	for _, name := range names {
 		var stat unix.Stat_t
-		if err := unix.Stat(filepath.Join(dir, "fd", n), &stat); err != nil {
+		if err := unix.Stat(filepath.Join(dir, "fd", name), &stat); err != nil {
 			if err == unix.ENOENT {
 				continue
 			}
-			return false, err
+			return 0, err
 		}
 		if stat.Dev == key.dev && stat.Ino == key.ino {
-			return true, nil
+			n++
 		}
 	}
-	return false, nil
+	return n, nil
 }
 
 // fdInode returns the (device, inode) pair of an open file.

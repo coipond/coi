@@ -779,7 +779,9 @@ func fakeProcPid(t *testing.T) (string, func(pid int, exe, stat string, fds map[
 	dir := t.TempDir()
 	old := procPidPattern
 	procPidPattern = dir + "/%d"
-	t.Cleanup(func() { procPidPattern = old })
+	oldPath := procPath
+	procPath = dir
+	t.Cleanup(func() { procPidPattern = old; procPath = oldPath })
 	mk := func(pid int, exe, stat string, fds map[string]string) {
 		pdir := filepath.Join(dir, strconv.Itoa(pid))
 		if err := os.RemoveAll(pdir); err != nil {
@@ -1049,6 +1051,32 @@ func TestAccountWrites(t *testing.T) {
 			t.Error("a second writable close was exempted")
 		}
 	})
+	t.Run("recycled pid cannot use the record at read close", func(t *testing.T) {
+		mk(44, tool, procStatLine(44, "passwd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(44, key)
+		mk(44, tool, procStatLine(44, "passwd", 5000), map[string]string{"3": target})
+		if !a.opened(44, key) {
+			t.Fatal("the second open was not exempted")
+		}
+		mk(44, tool, procStatLine(44, "passwd", 6000), empty)
+		a.closedNowrite(44, key)
+		if _, ok := a.records[44]; ok {
+			t.Error("the read close of a recycled pid left the old record")
+		}
+	})
+	t.Run("read-only close of another inode keeps the record", func(t *testing.T) {
+		mk(45, tool, procStatLine(45, "passwd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(45, key)
+		a.closedNowrite(45, otherKey)
+		if _, ok := a.records[45]; !ok {
+			t.Fatal("a close of another inode consumed the shadow record")
+		}
+		if !a.closed(45, key) {
+			t.Error("the shadow close after another inode's read close was not exempted")
+		}
+	})
 	t.Run("close of another inode keeps record", func(t *testing.T) {
 		mk(23, tool, procStatLine(23, "useradd", 5000), empty)
 		a := newAccountWrites()
@@ -1141,11 +1169,151 @@ func TestAccountWrites(t *testing.T) {
 	})
 }
 
+// TestAccountWritesRecordHolders checks the mark-pass holder scan: a listed
+// tool holding the inode when a mark pass first marks it gets a record of
+// one open per held descriptor, so its later closes stay exempt; a process
+// that is not a listed tool, holds nothing, cannot be read, or is over the
+// fd bound does not; and a record from the tool's own judged open survives
+// the scan untouched.
+func TestAccountWritesRecordHolders(t *testing.T) {
+	procDir, mk := fakeProcPid(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shadow")
+	other := filepath.Join(dir, "passwd")
+	for _, f := range []string{target, other} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, otherKey := inodeOf(t, target), inodeOf(t, other)
+	const tool = "/usr/sbin/useradd"
+	empty := map[string]string{}
+
+	t.Run("holder recorded, closes exempt", func(t *testing.T) {
+		mk(50, tool, procStatLine(50, "useradd", 5000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if !a.closed(50, key) {
+			t.Error("the close of a holder found at mark time was not exempted")
+		}
+		if a.closed(50, key) {
+			t.Error("a second close of one held descriptor was exempted")
+		}
+	})
+	t.Run("two descriptors two closes", func(t *testing.T) {
+		mk(51, tool, procStatLine(51, "useradd", 5000), map[string]string{"4": target, "5": target})
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if !a.closed(51, key) {
+			t.Error("the first held descriptor was not exempted")
+		}
+		if !a.closed(51, key) {
+			t.Error("the second held descriptor was not exempted")
+		}
+		if a.closed(51, key) {
+			t.Error("a third close was exempted")
+		}
+	})
+	t.Run("other inode not recorded", func(t *testing.T) {
+		mk(52, tool, procStatLine(52, "useradd", 5000), map[string]string{"4": other})
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if _, ok := a.records[52]; ok {
+			t.Error("a holder of another inode was recorded")
+		}
+	})
+	t.Run("tool holding nothing not recorded", func(t *testing.T) {
+		mk(53, tool, procStatLine(53, "useradd", 5000), empty)
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if _, ok := a.records[53]; ok {
+			t.Error("a tool holding nothing was recorded")
+		}
+	})
+	t.Run("unlisted holder not recorded", func(t *testing.T) {
+		mk(54, "/bin/bash", procStatLine(54, "bash", 5000), map[string]string{"7": target})
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if _, ok := a.records[54]; ok {
+			t.Error("an unlisted holder was recorded")
+		}
+	})
+	t.Run("unreadable exe or stat skipped", func(t *testing.T) {
+		mk(55, "", procStatLine(55, "useradd", 5000), map[string]string{"4": target})
+		mk(56, tool, "", map[string]string{"4": target})
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if _, ok := a.records[55]; ok {
+			t.Error("a holder with an unreadable exe was recorded")
+		}
+		if _, ok := a.records[56]; ok {
+			t.Error("a holder with an unreadable stat was recorded")
+		}
+	})
+	t.Run("holder over the fd bound not recorded", func(t *testing.T) {
+		fds := map[string]string{"4": target}
+		for i := 1; i <= maxFDScanEntries; i++ {
+			fds[strconv.Itoa(i+10)] = other
+		}
+		mk(57, tool, procStatLine(57, "useradd", 5000), fds)
+		a := newAccountWrites()
+		a.recordHolders(key)
+		if _, ok := a.records[57]; ok {
+			t.Error("a holder over the fd bound was recorded")
+		}
+	})
+	t.Run("judged open survives the scan", func(t *testing.T) {
+		mk(58, tool, procStatLine(58, "useradd", 5000), empty)
+		a := newAccountWrites()
+		a.opened(58, key)
+		mk(58, tool, procStatLine(58, "useradd", 5000), map[string]string{"4": target, "5": target})
+		a.recordHolders(key)
+		if rec := a.records[58]; rec.opens != 1 {
+			t.Errorf("record %+v: the scan overwrote the judged open", rec)
+		}
+	})
+	t.Run("recycled pid record replaced", func(t *testing.T) {
+		mk(59, tool, procStatLine(59, "useradd", 6000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.records[59] = accountRecord{start: 111, key: otherKey, opens: 1}
+		a.recordHolders(key)
+		if rec := a.records[59]; rec.start != 6000 || rec.key != key {
+			t.Errorf("record %+v, want the live process's start and inode", rec)
+		}
+	})
+	t.Run("record of another inode replaced", func(t *testing.T) {
+		mk(60, tool, procStatLine(60, "useradd", 5000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.records[60] = accountRecord{start: 5000, key: otherKey, opens: 1}
+		a.recordHolders(key)
+		if rec := a.records[60]; rec.key != key || rec.opens != 1 {
+			t.Errorf("record %+v, want the held inode with one open", rec)
+		}
+	})
+	t.Run("scan prunes gone records", func(t *testing.T) {
+		mk(61, tool, procStatLine(61, "useradd", 5000), map[string]string{"4": target})
+		a := newAccountWrites()
+		a.records[62] = accountRecord{start: 1, key: otherKey, opens: 1, at: time.Now().Add(-2 * accountRecordAge)}
+		a.recordHolders(key)
+		if _, ok := a.records[62]; ok {
+			t.Error("the scan kept a gone process's old record")
+		}
+	})
+	t.Run("non-numeric proc entries skipped", func(t *testing.T) {
+		if err := os.MkdirAll(filepath.Join(procDir, "self"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		a := newAccountWrites()
+		a.recordHolders(key)
+	})
+}
+
 // TestReadEventsJudgesAccountTools checks the readEvents wiring over a
 // socketpair: an account tool's open is exempted and answered before the
 // reply, its close stays exempt after the tool's /proc is gone, another
-// program's open and close are not exempted, a close of another file keeps
-// the record for the shadow close that follows, and a read-only close
+// program's open and close are not exempted, a live tool's exe does not
+// exempt a close that has no record, a close of another file keeps the
+// record for the shadow close that follows, and a read-only close
 // consumes the record.
 func TestReadEventsJudgesAccountTools(t *testing.T) {
 	procDir, mk := fakeProcPid(t)
@@ -1241,6 +1409,17 @@ func TestReadEventsJudgesAccountTools(t *testing.T) {
 	send(unix.FAN_CLOSE_WRITE, shadowFd, 4243)
 	if ev := next("bash close"); ev.accountTool {
 		t.Error("another program's close was flagged exempt")
+	}
+
+	// A live tool's exe alone does not exempt: a process that exec'd
+	// into a tool after opening the file has no record of that open,
+	// and an exec switches /proc/<pid>/exe before close-on-exec
+	// descriptors are closed, so the close must be judged like any
+	// other program's.
+	mk(4246, "/usr/sbin/useradd", procStatLine(4246, "useradd", 5000), map[string]string{})
+	send(unix.FAN_CLOSE_WRITE, shadowFd, 4246)
+	if ev := next("close by a tool exe with no record"); ev.accountTool {
+		t.Error("a close with no record was flagged exempt on the live exe alone")
 	}
 
 	mk(4244, "/usr/sbin/useradd", procStatLine(4244, "useradd", 5000), map[string]string{})
@@ -1395,14 +1574,15 @@ func TestReadEventsAnswersAfterJudging(t *testing.T) {
 // TestHandleAccountToolEvents checks the exemption in handle: an exempted
 // open or close of /etc/shadow raises nothing, an unexempted one raises the
 // file's own level, the exemption never covers another file or a fallback
-// FAN_OPEN event, and in permission mode a live account tool's write is
-// exempt without a record while an unknown program's is not.
+// FAN_OPEN event, and a write close with no record is flagged even when the
+// writer's /proc names a listed tool: only a recorded open exempts, because
+// an exec keeps the PID and what closes need not be what opened.
 func TestHandleAccountToolEvents(t *testing.T) {
 	old := procPidPattern
 	procDir := t.TempDir()
 	procPidPattern = procDir + "/%d"
 	t.Cleanup(func() { procPidPattern = old })
-	// pid 31: a live account tool; pid 32: no /proc at all.
+	// pid 31: a live account tool's exe; pid 32: no /proc at all.
 	if err := os.MkdirAll(filepath.Join(procDir, "31"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1429,7 +1609,7 @@ func TestHandleAccountToolEvents(t *testing.T) {
 		{"shadow perm open flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_OPEN_PERM, pid: 30}, true, ThreatLevelHigh},
 		{"shadow write flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30}, true, ThreatLevelCritical},
 		{"shadow read close ignored", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_NOWRITE, pid: 30}, true, ""},
-		{"shadow write live tool exempt", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 31}, true, ""},
+		{"shadow write live tool exe no record flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 31}, true, ThreatLevelCritical},
 		{"shadow write live unknown flagged", "etc/shadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 32}, true, ThreatLevelCritical},
 		{"passwd write still flagged", "etc/passwd", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, true, ThreatLevelHigh},
 		{"gshadow write still flagged", "etc/gshadow", rawFanEvent{mask: unix.FAN_CLOSE_WRITE, pid: 30, accountTool: true}, true, ThreatLevelHigh},
