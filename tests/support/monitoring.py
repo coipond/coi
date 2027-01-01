@@ -136,23 +136,29 @@ def wait_for_container_running(name, timeout=60):
 
 def append_sudoers_line(container_name):
     """Write a HIGH auth-log threat (sudo "not in the sudoers file") to the
-    container's /var/log/auth.log."""
-    subprocess.run(
-        [
-            "incus",
-            "exec",
-            container_name,
-            "--",
-            "bash",
-            "-c",
-            "mkdir -p /var/log && "
-            "echo 'Jun  5 12:00:01 coi sudo: hacker is not in the sudoers file. "
-            "This incident will be reported.' >> /var/log/auth.log",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+    container's /var/log/auth.log.
+
+    The line makes coi freeze the container, and an `incus exec` the freeze
+    catches mid-command never returns, so it is given up after 10 seconds: the
+    callers check the container's state themselves."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        subprocess.run(
+            [
+                "incus",
+                "exec",
+                container_name,
+                "--",
+                "bash",
+                "-c",
+                "mkdir -p /var/log && "
+                "echo 'Jun  5 12:00:01 coi sudo: hacker is not in the sudoers file. "
+                "This incident will be reported.' >> /var/log/auth.log",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
 
 
 def _day_of(name, stem):
