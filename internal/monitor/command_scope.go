@@ -98,9 +98,10 @@ var commandPrefixWords = map[string]bool{
 
 // newCommandScope builds the scope of a process from its argv, or from its
 // command line and kernel process name when argv is missing or a single word.
-// A process started with an empty argv[0] leaves the kernel process name as
-// the only record of the program: the command is scoped once more with that
-// name as its program word, so the arguments are read as its own.
+// A process started with an empty argv[0] carries no program word: the
+// command is scoped once more with an empty quoted first word, so the
+// remaining words are read as its arguments and the kernel process name
+// still records the program.
 // Options are parsed in their original case (python -W takes a value, -w does
 // not); heads and bodies are stored lower-cased, except an interpreter's
 // value-option letters in a head (foldHeadArg).
@@ -118,8 +119,8 @@ func newCommandScope(proc Process) commandScope {
 	if len(proc.Argv) > 1 {
 		rest := container.ShellQuoteArgs(proc.Argv[1:])
 		name := programName(proc.Name)
-		if proc.Argv[0] == "" && name != "" {
-			s.addCommand(escapeArgv0(name)+" "+rest, name, 0, true)
+		if proc.Argv[0] == "" {
+			s.addCommand("'' "+rest, name, 0, true)
 		}
 		esc := escapeArgv0(proc.Argv[0])
 		s.addCommand(esc+" "+rest, name, 0, true)
@@ -427,18 +428,20 @@ func isRenamedSocat(cmd string, pos int) bool {
 // may carry spaces: text that only mentions an address (`printf 'db at
 // tcp:h:p'`, `'tcp:h:p is up'`) is not one. The shape checked is socat's own:
 // it refuses whitespace in the address and in its first option name, except
-// before a numeric port, where its number parser skips whitespace and a
-// single '+'; past that socat parses the value itself, which may carry spaces
+// before a numeric port, where socat's number parser skips whitespace and a
+// single '+' and reads their `\t`-style escapes there too (probed with socat
+// 1.8.1.1); past that socat parses the value itself, which may carry spaces
 // and nest commas at `\x`, in quotes or in brackets
 // (`tcp:h:p,setsockopt-string=1:7:x\, y`).
 func isSocatNetAddr(arg string) bool {
 	addr, opts, _ := strings.Cut(arg, ",")
 	stripped := stripSocatEscapes(addr)
-	// socat reads a numeric port past leading whitespace and a single '+'
-	// (probed with socat 1.8.1.1): drop exactly those bytes before refusing
-	// whitespace in the address.
-	if strings.ContainsAny(stripped, " \t\n") &&
-		strings.ContainsAny(socatPortLeadRe.ReplaceAllString(stripped, ":$1"), " \t\n") {
+	// socat reads a numeric port past whitespace, a single '+' and the
+	// escapes of both (probed with socat 1.8.1.1): drop those bytes —
+	// stripSocatEscapes has already turned an escape into its bare letter and
+	// may leave a quote unmatched — before refusing whitespace in the address.
+	if strings.ContainsAny(stripped, " \t\n\v\f\r") &&
+		strings.ContainsAny(socatPortLeadRe.ReplaceAllString(stripped, ":$1"), " \t\n\v\f\r") {
 		return false
 	}
 	loc := socatNetAddrRe.FindStringIndex(stripped)
@@ -449,16 +452,19 @@ func isSocatNetAddr(arg string) bool {
 	// rest would mean repeating socat's nesting rules, and a missed reverse
 	// shell costs more than an alert on a command socat itself would reject.
 	name, _, _ := strings.Cut(opts, "=")
-	if name, _, _ = strings.Cut(name, ","); strings.ContainsAny(name, " \t\n") {
+	if name, _, _ = strings.Cut(name, ","); strings.ContainsAny(name, " \t\n\v\f\r") {
 		return false
 	}
 	return true
 }
 
-// socatPortLeadRe is socat's number parser skipping whitespace and a single
-// '+' before a numeric port (probed with socat 1.8.1.1): the whitespace check
-// in isSocatNetAddr ignores exactly these bytes.
-var socatPortLeadRe = regexp.MustCompile(`:[ \t\n]+\+?([0-9])`)
+// socatPortLeadRe is the lead socat's number parser skips before a numeric
+// port (probed with socat 1.8.1.1): whitespace, then optionally a single '+'.
+// The letters t, r, v, f and n are what stripSocatEscapes leaves of socat's
+// `\t`-style escapes for the whitespace bytes, and a leftover quote is what
+// it leaves of a quote pair split by another pair; the whitespace check in
+// isSocatNetAddr ignores exactly these bytes.
+var socatPortLeadRe = regexp.MustCompile(`:[ \t\n\v\f\rtrvfn'"]+\+?([0-9])`)
 
 // isShellAssignment reports whether w is a NAME=value prefix of a command.
 func isShellAssignment(w string) bool {

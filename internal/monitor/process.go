@@ -477,8 +477,10 @@ var reverseShellNeedsSocat = map[string]bool{
 // connecting address (TCP:host:port, TCP4-CONNECT:, UDP-SENDTO:, OPENSSL:,
 // SSL:) or a listening one (TCP-LISTEN:port, TCP-L:, UDP-RECVFROM:,
 // OPENSSL-LISTEN:, SSL-L:), with numeric or service-name ports. socat's
-// number parser reads a numeric port past leading whitespace and a single
-// '+' (probed with 1.8.1.1), so a port may lead with them. socat strips
+// number parser reads a numeric port past whitespace and a single '+' and
+// their `\t`-style escapes (probed with 1.8.1.1), so a port may lead with
+// them; the pattern reads the address after stripSocatEscapes, where an
+// escape is left as its bare letter. socat strips
 // a matched quote pair anywhere in the address, so a renamed binary using
 // tcp:"h":'p', tcp:127."0.0".1:p or "tcp":h:p must alert like the bare form;
 // a mismatched pair matches nothing. The host and port carry their quote pairs
@@ -492,9 +494,9 @@ var reverseShellNeedsSocat = map[string]bool{
 var socatNetAddrRe = regexp.MustCompile(
 	`(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?(?:-connect|-sendto|-datagram)?|openssl(?:-connect)?|ssl):` +
 		`(?:(?:\[[^\]]+\]|"\[[^\]]+\]"|'\[[^\]]+\]'|[^\s:,'"\[/]|"[^\s:,'"\[/]*"|'[^:,'"\[/\s]*')+):` +
-		`(?:[ \t\n]*\+?[0-9]+|[a-z0-9-]|"[ \t\n]*\+?[a-z0-9-]*"|'[ \t\n]*\+?[a-z0-9-]*')+` +
+		`(?:[ \t\n\v\f\rtrvfn]*\+?[0-9]+|[ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[ \t\n\v\f\rtrvfn]*['"][ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[a-z0-9-]|"[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*"|'[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*')+` +
 		`|(?:^|[\s'"])(?:(?:tcp|udp|sctp)[46]?-(?:listen|l|recvfrom|recv)|openssl-listen|ssl-l):` +
-		`(?:[ \t\n]*\+?[0-9]+|[a-z0-9-]|"[ \t\n]*\+?[a-z0-9-]*"|'[ \t\n]*\+?[a-z0-9-]*')`)
+		`(?:[ \t\n\v\f\rtrvfn]*\+?[0-9]+|[ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[ \t\n\v\f\rtrvfn]*['"][ \t\n\v\f\r][ \t\n\v\f\rtrvfn'"]*\+?[0-9]+|[a-z0-9-]|"[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*"|'[ \t\n\v\f\rtrvfn]*\+?[a-z0-9-]*')+`)
 
 // stripSocatEscapes removes the quoting and escape characters socat strips
 // from an address: matched "..." or '...' pairs from anywhere in the address

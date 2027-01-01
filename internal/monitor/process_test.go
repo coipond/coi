@@ -354,16 +354,25 @@ func TestSocatNetAddrRe(t *testing.T) {
 		`x tcp6:[2001:db8::1]"":4455`: true,
 		`x tcp:127.0.0.1:""4455`:      true,
 		`x tcp-l:""4455`:              true,
-		// socat's number parser reads a numeric port past leading whitespace
-		// and a single '+' (probed with socat 1.8.1.1); it refuses them
-		// before a service name or a second '+'.
+		// socat's number parser reads a numeric port past whitespace and a
+		// single '+' (probed with socat 1.8.1.1); it refuses them before a
+		// service name or a second '+'.
 		`x tcp:10.0.0.1:+4455`:        true,
 		`x tcp:10.0.0.1: 4455`:        true,
 		`x tcp:10.0.0.1:  +4455`:      true,
+		"x tcp:10.0.0.1:\r4455":       true,
+		"x tcp:10.0.0.1:\v4455":       true,
+		"x tcp:10.0.0.1:\"\r4455\"":   true,
 		`x tcp-listen:+4455`:          true,
 		`x tcp-listen: 4455`:          true,
+		"x tcp-listen:\r4455":         true,
+		"x tcp-listen:\" 4455\"":      true,
+		"x tcp-listen:' +4455'":       true,
+		"x tcp-listen:'+4455'":        true,
+		"x tcp-listen:\"+4455\"":      true,
 		`x tcp:10.0.0.1:+ 4455`:       false,
 		`x tcp:10.0.0.1:++4455`:       false,
+		"x tcp-listen:++4455":         false,
 		`x tcp:10.0.0.1: http`:        false,
 		`x tcp:10.0.0.1:+http`:        false,
 		`x tcp6:"["::1]:4455`:         false,
