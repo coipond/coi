@@ -273,49 +273,109 @@ func loopbackSocatAddrOptsOk(listen bool, opts string) bool {
 	return !listen || bind
 }
 
-// pythonStringHostRe finds a string literal that is a whole host: the way a
-// Python one-liner spells a socket address (`connect(("127.0.0.1", 8000))`,
-// `('localhost', 22)`). The literal must be host bytes and carry a dot or a
-// colon, or be the word localhost, so a bare word, a path or a sentence is not
-// read as an address. The caller has lower-cased the command.
+// pythonURLHostRe finds the host of a URL: what follows "://" up to the first
+// quote, escape or space. A URL names a host with or without a port and with or
+// without a dot, so `urlopen("http://localhost/health")` and
+// `urlopen("http://evil.example/x")` both show one; the caller cuts the path.
+var pythonURLHostRe = regexp.MustCompile(`://([^"'\\\s]+)`)
+
+// pythonAddrCallRe is a call whose first argument is a socket address. The
+// literal that opens it names a host whatever it looks like: a socket address
+// is neither a file name nor a printed label, so `connect(("evil.sh", 4444))`
+// and `connect(("attacker", 4444))` name hosts a pattern could not pick out,
+// while `print("open:", 1)` prints a label.
+var pythonAddrCallRe = regexp.MustCompile(`(?:connect|connect_ex|bind|sendto|create_connection)\(\s*\(?\s*["']([^"',()]+)["']`)
+
+// pythonStringHostRe finds a string literal that reads as a whole host: host
+// bytes with a dot or a colon, or the word localhost, so a bare word, a path or
+// a sentence is not read as an address. Reading only host bytes keeps a quote
+// that a wrapper mispaired from turning a whole payload into one host.
 var pythonStringHostRe = regexp.MustCompile(`["']([a-z0-9._:\[\]-]*[.:][a-z0-9._:\[\]-]*|localhost)["']`)
 
 // pythonWildcardBindRe finds an empty host in a socket address: `bind(("",
-// 8000))` listens on every interface, so it can reach an attacker.
-var pythonWildcardBindRe = regexp.MustCompile(`["']['"]\s*,`)
+// 8000))`, `bind(host="")`, `f(port=80, host="")`. An empty host listens on
+// every interface, so it is not this machine only.
+var pythonWildcardBindRe = regexp.MustCompile(`["']['"]\s*[,\)]`)
 
-// pythonVisibleHosts returns the hosts a Python one-liner shows, each with a
-// port it carries removed: every host:port endpoint in the line (a URL, a bare
-// argument) and every string literal that is a whole host. A literal whose
-// last label is a source or data extension is a file name, not a host, as the
-// network gate already reads it. A wildcard bind is returned as "", so the
-// caller sees an address that is not loopback.
+// pythonShellUnquotes undoes the shell quoting that hides a literal's quotes
+// from a reader of /proc/<pid>/cmdline. An agent's own wrapper re-quotes the
+// command it evals, so `'127.0.0.1'` arrives as `'"'"'127.0.0.1'"'"'` or
+// `'\'127.0.0.1'\'`, and a payload in double quotes carries `\"`. Left as they
+// are, the quote pairs before a port read as a wildcard bind and the address
+// itself is not read at all, which is the false alarm this is for.
+var pythonShellUnquotes = strings.NewReplacer(
+	`'"'"'`, `'`,
+	`'\''`, `'`,
+	`\"`, `"`,
+	`\'`, `'`,
+)
+
+// pythonHostOf reads the host a piece of a Python one-liner names: a path is
+// cut where it starts, a colon with nothing after it labels a value
+// (`print("README.md:", 12)`) rather than naming an endpoint, and a bare host
+// keeps itself without a numeric port. ok is false when the piece names no
+// host, which the caller then leaves out of the list.
+func pythonHostOf(piece string) (string, bool) {
+	if j := strings.IndexAny(piece, "/?#@"); j >= 0 {
+		piece = piece[:j]
+	}
+	if piece == "" || strings.HasSuffix(piece, ":") {
+		return "", false
+	}
+	if h, _, err := net.SplitHostPort(piece); err == nil {
+		piece = h
+	}
+	return piece, piece != ""
+}
+
+// pythonVisibleHosts returns the hosts a Python one-liner shows: every
+// host:port endpoint in the line, the host of every URL, the literal that opens
+// a socket-address call, and every other literal that reads as host bytes. A
+// literal that is not a socket address whose last label is a source or data
+// extension is a file name, as the network gate already reads it, and one whose
+// colon carries no port labels a value rather than naming an endpoint. A
+// wildcard bind is returned as "", so the caller sees an address that is not
+// loopback.
 func pythonVisibleHosts(cmdLower string) []string {
-	hosts := hostPortHosts(cmdLower)
-	for _, m := range pythonStringHostRe.FindAllStringSubmatch(cmdLower, -1) {
-		host := m[1]
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		if !hostIsFileName(host) {
+	cmd := pythonUnquoteShell(cmdLower)
+	hosts := hostPortHosts(cmd)
+	for _, m := range pythonURLHostRe.FindAllStringSubmatch(cmd, -1) {
+		if host, ok := pythonHostOf(m[1]); ok {
 			hosts = append(hosts, host)
 		}
 	}
-	if pythonWildcardBindRe.MatchString(cmdLower) {
+	for _, m := range pythonAddrCallRe.FindAllStringSubmatch(cmd, -1) {
+		if host, ok := pythonHostOf(m[1]); ok {
+			hosts = append(hosts, host)
+		}
+	}
+	for _, m := range pythonStringHostRe.FindAllStringSubmatch(cmd, -1) {
+		host, ok := pythonHostOf(m[1])
+		if !ok || hostIsFileName(host) {
+			continue
+		}
+		hosts = append(hosts, host)
+	}
+	if pythonWildcardBindRe.MatchString(cmd) {
 		hosts = append(hosts, "")
 	}
 	return hosts
+}
+
+// pythonUnquoteShell rewrites the shell quoting pythonShellUnquotes knows. One
+// pass is enough: the pairs it knows never recombine into a new one, so a
+// wrapper that quotes a payload twice is read as far as one layer of it.
+func pythonUnquoteShell(cmd string) string {
+	return pythonShellUnquotes.Replace(cmd)
 }
 
 // isLoopbackPython reports whether a Python one-liner shows at least one
 // address and every address it shows is a literal loopback one: a probe of the
 // agent's own services. The answer is false, which keeps the CRITICAL level,
 // when no address is visible, when one is not loopback (a remote name or IP, a
-// wildcard bind) or when one does not read as a literal host. It reads what the
-// command line shows and nothing else, which is what makes it decidable: the
-// lower level it answers for takes the cost of a false alarm away (the
-// container is paused, not killed) and never lets a flagged command go
-// unreported.
+// wildcard bind) or when one does not read as a host: what the command line
+// cannot be shown to reach is treated as reachable, because the check only ever
+// lowers the level and a name it cannot read is a name it cannot rule out.
 func isLoopbackPython(cmdLower string) bool {
 	hosts := pythonVisibleHosts(cmdLower)
 	if len(hosts) == 0 {

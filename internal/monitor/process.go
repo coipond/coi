@@ -443,8 +443,12 @@ func DetectReverseShells(processes []Process) []ProcessThreat {
 				Pattern:    p.pattern,
 				Indicators: p.indicators,
 				Class:      p.class,
-				PythonLoopback: scope.pythonCode && pythonPatterns[p.pattern] &&
-					isLoopbackPython(cmdLower),
+				// A process whose stdin or stdout is already a TCP socket carries
+				// evidence of its own, so the loopback level is not for it: the
+				// command line naming only this machine says nothing once a
+				// socket is open on the shell's own file descriptors.
+				PythonLoopback: !proc.StdioTCPSocket && scope.pythonCode &&
+					pythonPatterns[p.pattern] && isLoopbackPython(cmdLower),
 			})
 		}
 	}

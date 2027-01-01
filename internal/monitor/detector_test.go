@@ -669,6 +669,20 @@ func TestReverseShellPythonLoopbackLevels(t *testing.T) {
 		{"python in a shell payload", snapshotWithProcess(argvProcess("sh", "sh", "-c",
 			`python3 -c "import socket; s=socket.socket(); s.connect(('127.0.0.1',8000))"`)), ThreatLevelHigh},
 		{"pypy one-liner", snapshotWith(`pypy -c import socket; s=socket.socket(); s.connect(('127.0.0.1',8000))`), ThreatLevelHigh},
+		// A URL is an address with or without a port, and the pattern that
+		// matched need not name Python: `python -c` alone is enough.
+		{"url without a port", snapshotWith(
+			`python3 -c import socket, urllib.request; urllib.request.urlopen("http://localhost:3000/health")`), ThreatLevelHigh},
+		{"python -c without the socket API", snapshotWith(
+			`python -c import socket; socket.create_connection(("127.0.0.1",8000))`), ThreatLevelHigh},
+		// The wrapper an agent runs its commands through re-quotes the command:
+		// its own command line is flagged too, and it shows the same address.
+		{"agent shell wrapper", snapshotWith(`bash -c source /tmp/snap.sh 2>/dev/null || true && eval 'python3 -c "import socket; s=socket.socket(); print(s.connect_ex((` +
+			`'"'"'127.0.0.1'"'"'` + `,8000)))"' < /dev/null && pwd -P >| /tmp/cwd`), ThreatLevelHigh},
+		{"agent shell wrapper without the socket API", snapshotWith(`bash -c source /tmp/snap.sh 2>/dev/null || true && eval 'python3 -c "import socket; socket.create_connection((` +
+			`'"'"'127.0.0.1'"'"'` + `, 8000))"' < /dev/null && pwd -P >| /tmp/cwd`), ThreatLevelHigh},
+		{"remote host:port next to a loopback literal", snapshotWith(
+			`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); print("see 10.0.0.9:4444")`), ThreatLevelCritical},
 		{"remote address", snapshotWith(remote), ThreatLevelCritical},
 		{"no address", snapshotWith(noAddr), ThreatLevelCritical},
 		{"loopback and remote", snapshotWith(mixed), ThreatLevelCritical},
@@ -687,6 +701,14 @@ func TestReverseShellPythonLoopbackLevels(t *testing.T) {
 		if got := one(tc.snap)[0].Level; got != tc.want {
 			t.Errorf("%s: level = %s, want %s", tc.id, got, tc.want)
 		}
+	}
+	// A shell whose stdin or stdout is already a TCP socket is evidence of its
+	// own: naming only this machine does not lower it.
+	onSocket := snapshotWithProcess(argvProcess("bash", "bash", "-c",
+		`python3 -c "import socket; s=socket.socket(); s.connect(('127.0.0.1',8000))"`))
+	onSocket.Processes.Processes[0].StdioTCPSocket = true
+	if got := one(onSocket)[0].Level; got != ThreatLevelCritical {
+		t.Errorf("shell on a tcp socket: level = %s, want %s", got, ThreatLevelCritical)
 	}
 	warn := NewDetector(0, 0).WithReverseShellOneLinerPolicy("warn")
 	if got := reverseShellThreats(warn.Analyze(snapshotWith(oneLiner))); len(got) != 1 || got[0].Level != ThreatLevelWarning {

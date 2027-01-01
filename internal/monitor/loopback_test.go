@@ -1,6 +1,10 @@
 package monitor
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // isLoopbackSocat exempts only a socat that carries exactly two recognized
 // addresses with at least one TCP or UDP address among them, every host a
@@ -166,13 +170,17 @@ func TestLoopbackExemptionScenarios(t *testing.T) {
 }
 
 // isLoopbackPython reads the addresses a Python one-liner shows: a socket tuple
-// (`("127.0.0.1", 8000)`), a host:port endpoint (a URL, a bare argument) and
-// the word localhost. Every one of them must be a literal loopback host, so a
-// remote name or IP, a wildcard bind (0.0.0.0, ::, an empty host), an address
-// that does not read as a host, and showing no address at all all answer false.
+// (`("127.0.0.1", 8000)`), the host of a URL with or without a port, a
+// host:port endpoint anywhere in the line, and the word localhost. Every one of
+// them must be a literal loopback host, so a remote name or IP — however it is
+// spelled — a wildcard bind (0.0.0.0, ::, an empty host), an address that does
+// not read as a host, and showing no address at all all answer false.
 func TestIsLoopbackPython(t *testing.T) {
 	socket := func(addr string) string {
 		return `python3 -c import socket; s=socket.socket(); s.connect(` + addr + `)`
+	}
+	probe := func(rest string) string {
+		return `python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); ` + rest
 	}
 	for _, tc := range []struct {
 		cmd  string
@@ -187,6 +195,23 @@ func TestIsLoopbackPython(t *testing.T) {
 		{`python3 -c import socket; print(socket.socket().connect_ex(("localhost",3000))) # 127.0.0.1:3000`, true},
 		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); t.connect(("localhost",5432))`, true},
 		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); open("config.json")`, true},
+		// A URL shows a host with or without a port, and localhost and ::1 need
+		// no dot to be read as one.
+		{probe(`urlopen("http://localhost:3000/health")`), true},
+		{probe(`urlopen("http://localhost/")`), true},
+		{probe(`urlopen("http://[::1]:3000/health")`), true},
+		{probe(`urlopen("http://127.0.0.1:8000/api", timeout=5)`), true},
+		{socket(`("http://localhost:3000/x",1)`), true},
+		{socket(`("http://localhost/x",1)`), true},
+		// A literal that labels a value or names a file is no address, so it
+		// does not hide the loopback one next to it.
+		{probe(`print("open:", s)`), true},
+		{probe(`print("ok", 1)`), true},
+		{probe(`print("README.md:", 12)`), true},
+		{probe(`print("README.md:12")`), true},
+		{probe(`print("".join(["127.0.0.1","8000"]))`), true},
+		// A host the code keeps in a variable is still the host it shows.
+		{`python3 -c import socket; s=socket.socket(); h="localhost"; s.connect((h,8000))`, true},
 		{socket(`("10.0.0.1",4444)`), false},
 		{`python3 -c import socket; s=socket.socket(); s.connect(("127.0.0.1",8000)); r.connect(("evil.example.com",4444))`, false},
 		{`python3 -c import socket; s=socket.socket()`, false},
@@ -196,13 +221,66 @@ func TestIsLoopbackPython(t *testing.T) {
 		{`python3 -c import socket; s=socket.socket(); s.bind(("::",8000))`, false},
 		{`python3 -c import socket; s=socket.socket(); s.bind(("",8000))`, false},
 		{`python3 -c import socket; s=socket.socket(); s.bind(("",8000)); s.connect(("127.0.0.1",8000))`, false},
+		{socket(`f(port=80,host="")`), false},
 		{socket(`("127.0.0.1.evil.com",1)`), false},
 		{socket(`("localhost.example.com",1)`), false},
 		{socket(`("127.0.0.256",1)`), false},
 		{socket(`("evil.com:4444")`), false},
+		// A remote host is visible whatever it looks like: a name without a dot,
+		// a name whose last label is a source extension, a decimal address, an
+		// IPv6 zone, a name no pattern would call host bytes.
+		{probe(`urlopen("http://evil.example.com/x")`), false},
+		{probe(`urlopen('https://10.0.0.5/x')`), false},
+		{probe(`urlopen("http://127.0.0.1:8000/"); urlopen("https://example.com/")`), false},
+		{socket(`("attacker",4444)`), false},
+		{socket(`("db",5432)`), false},
+		{probe(`socket.create_connection(("db",5432))`), false},
+		{probe(`r.connect_ex(("db",5432))`), false},
+		{socket(`("evil.sh",4444)`), false},
+		{socket(`("docs.rs",443)`), false},
+		{socket(`("167772161",4444)`), false},
+		{socket(`("fe80::1%eth0",4444)`), false},
+		{socket(`("évil.com",4444)`), false},
+		{socket(`("<broadcast>",80)`), false},
+		{probe(`r.connect("evil.sh:4444")`), false},
+		{probe(`print("see 10.0.0.9:4444")`), false},
+		// An unclear literal is no proof of a loopback address either.
+		{probe(`print("a:b")`), false},
+		{probe(`print("1.0")`), false},
+		{probe(`print("...")`), false},
+		{probe(`print("")`), false},
 	} {
 		if got := isLoopbackPython(tc.cmd); got != tc.want {
 			t.Errorf("isLoopbackPython(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+// isLoopbackPython reads the addresses through the quoting a wrapper puts on
+// them: an agent's shell re-quotes the command it evals, and a reader that only
+// saw the raw bytes would find a wildcard bind where the address is.
+func TestIsLoopbackPythonQuoted(t *testing.T) {
+	const inner = `python3 -c "import socket; s=socket.socket(); print(s.connect_ex(%s127.0.0.1%s,8000))"`
+	for _, tc := range []struct {
+		id  string
+		cmd string
+	}{
+		{"double quotes", fmt.Sprintf(inner, `"`, `"`)},
+		{"single quotes", fmt.Sprintf(inner, `'`, `'`)},
+		{"escaped double quotes", fmt.Sprintf(inner, `\"`, `\"`)},
+		{"escaped single quotes", fmt.Sprintf(inner, `\'`, `\'`)},
+		{"shell single-quote splice", fmt.Sprintf(inner, `'"'"'`, `'"'"'`)},
+		{"shell backslash splice", fmt.Sprintf(inner, `'\''`, `'\''`)},
+	} {
+		for _, wrap := range []string{
+			`bash -c %s`,
+			`bash -c eval %s`,
+			`bash -c source /tmp/snap.sh 2>/dev/null || true && eval %s < /dev/null && pwd -P >| /tmp/cwd`,
+		} {
+			cmd := strings.ToLower(fmt.Sprintf(wrap, tc.cmd))
+			if !isLoopbackPython(cmd) {
+				t.Errorf("%s inside %s: isLoopbackPython = false, want true", tc.id, wrap)
+			}
 		}
 	}
 }
