@@ -4,6 +4,10 @@ Integration tests for FileWatcher fanotify-based sensitive file monitoring.
 These tests verify that the host-side fanotify watcher detects:
 - Reads of credential files (/etc/shadow) — detected via FAN_OPEN after the
   30-second startup grace period expires.
+- Opens and closes of /etc/shadow by the account tools (`useradd`,
+  `chpasswd`, `chage`, `userdel`) that rewrite it — not flagged: the watcher
+  exempts the tool's own open and the close of that open; another writer's
+  write stays CRITICAL.
 - Writes to persistence-relevant files (/etc/sudoers, root authorized_keys) —
   detected via FAN_CLOSE_WRITE once the file is marked. A file replaced on
   its first write (overlayfs copy-up) or created after the start is marked by
@@ -77,11 +81,11 @@ def _trigger_until_detected(container_name: str, cmd: str, predicate) -> list[di
     )
 
 
-def _incus_exec(container_name: str, cmd: str) -> int:
+def _incus_exec(container_name: str, cmd: str, timeout: int = 15) -> int:
     result = subprocess.run(
         ["incus", "exec", container_name, "--", "bash", "-c", cmd],
         capture_output=True,
-        timeout=15,
+        timeout=timeout,
     )
     return result.returncode
 
@@ -328,6 +332,101 @@ class TestFileWatcherFanotify:
             assert threats, (
                 "No /etc/shadow read threat for cat either, so the watcher was not "
                 f"live while sudo ran. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+    def test_account_tools_shadow_write_not_flagged(self, coi_binary, workspace_dir):
+        """Account tools rewriting /etc/shadow raise no /etc/shadow threat; a
+        plain append does.
+
+        The tools open /etc/shadow read-write and rename a new file over it
+        (chpasswd -e does it directly, skipping PAM). The new file is not
+        watched until the next backstop re-mark, so each round starts after a
+        full backstop cycle and its first tool opens a watched file. The
+        second chage opens the file the first one just put in place and waits
+        at its prompt through a re-mark: it holds the file when that is first
+        watched. useradd still raises threats for /etc/passwd and
+        /etc/gshadow, so the checks filter on the shadow path.
+
+        Threats are logged in the order they happen, but with a delay. A read
+        of a root SSH key, which no tool touches, shows the watcher is live
+        before the rounds; once a read of another key after them is logged,
+        so is everything the tools raised.
+
+        Flow:
+        1. Create two root SSH keys; read one until the read is flagged
+        2. Run the account tools, one round per backstop cycle
+        3. Read the other key until the read is flagged
+        4. Verify no /etc/shadow threat, but one for useradd's /etc/passwd write
+        5. Append to /etc/shadow until a CRITICAL write threat is logged
+        """
+
+        def is_shadow(e):
+            return _sensitive_file(e).get("path") == "etc/shadow"
+
+        def assert_key_read_flagged(container_name, key):
+            assert _trigger_until_detected(
+                container_name,
+                f"cat /{key}",
+                lambda e: _sensitive_file(e).get("path") == key,
+            ), (
+                f"No threat for a read of /{key}. Events: {get_threat_events(container_name)}"
+                f"{coi_session_logs(container_name)}"
+            )
+
+        shadow_hash = "$6$abc$" + "a" * 82
+        user = "coi-shadow-test"
+        rounds = [
+            f"useradd -M {user}",
+            f"printf '{user}:{shadow_hash}\\n' | chpasswd -e",
+            f"chage -M 90 {user} && (sleep 35; printf '\\n\\n\\n\\n\\n\\n\\n') | chage {user}",
+            f"userdel {user}",
+        ]
+
+        with monitored_shell(workspace_dir, coi_binary, 79, _MONITORING_CONFIG) as (
+            container_name,
+            _,
+        ):
+            setup = _incus_exec(
+                container_name,
+                "mkdir -p /root/.ssh && touch /root/.ssh/id_rsa /root/.ssh/id_ecdsa",
+            )
+            assert setup == 0, "creating the root SSH keys failed"
+            assert_key_read_flagged(container_name, "root/.ssh/id_rsa")
+
+            for cmd in rounds:
+                # A full backstop cycle (30 s): nothing visible in the
+                # container or the log tells that a re-mark has happened.
+                time.sleep(31)
+                rc = _incus_exec(container_name, cmd, timeout=60)
+                assert rc == 0, f"{cmd!r} failed with exit code {rc}"
+
+            assert_key_read_flagged(container_name, "root/.ssh/id_ecdsa")
+            events = get_threat_events(container_name)
+            flagged = [e for e in events if is_shadow(e)]
+            assert not flagged, f"An account tool's /etc/shadow access was flagged: {flagged}"
+            assert [
+                e
+                for e in events
+                if _sensitive_file(e).get("path") == "etc/passwd"
+                and _sensitive_file(e).get("access") == "write"
+            ], (
+                "useradd's /etc/passwd write was not flagged either, so the "
+                f"exemption is not shadow-specific. Events: {events}"
+            )
+
+            threats = _trigger_until_detected(
+                container_name,
+                "printf '' >> /etc/shadow",
+                lambda e: (
+                    is_shadow(e)
+                    and e.get("level") == "critical"
+                    and _sensitive_file(e).get("access") == "write"
+                ),
+            )
+            assert threats, (
+                "No CRITICAL /etc/shadow write threat for a plain append. "
+                f"Events: {get_threat_events(container_name)}"
                 f"{coi_session_logs(container_name)}"
             )
 

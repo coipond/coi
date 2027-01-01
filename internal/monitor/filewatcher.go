@@ -3,10 +3,14 @@ package monitor
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,7 +28,7 @@ type monitoredFile struct {
 	openDesc   string
 	writeTitle string
 	writeDesc  string
-	authRead   bool // reads by an authentication helper are not flagged
+	authRead   bool // auth-helper reads and account-tool opens are not flagged
 }
 
 // sensitiveFiles is the list of files watched inside every monitored container.
@@ -137,6 +141,9 @@ type rawFanEvent struct {
 	// authHelper is isAuthHelper(pid) for a FAN_OPEN_PERM event, checked
 	// while the opener still waits in open() for the reply.
 	authHelper bool
+	// accountTool is set in readEvents for an exempted account-tool open
+	// and for the close of that open; see accountWrites.
+	accountTool bool
 }
 
 // FileWatcher monitors sensitive files inside a container via fanotify.
@@ -154,6 +161,7 @@ type FileWatcher struct {
 	onThreat      func(ThreatEvent)
 	onError       func(error)
 	permEvents    bool // the group takes FAN_OPEN_PERM (FAN_CLASS_CONTENT)
+	account       *accountWrites
 }
 
 // NewFileWatcher creates a new FileWatcher for containerName.
@@ -162,6 +170,7 @@ func NewFileWatcher(containerName string, onThreat func(ThreatEvent), onError fu
 		containerName: containerName,
 		onThreat:      onThreat,
 		onError:       onError,
+		account:       newAccountWrites(),
 	}
 }
 
@@ -251,11 +260,11 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 	if time.Now().Before(st.graceUntil) {
 		return
 	}
-	var stat unix.Stat_t
-	if err := unix.Fstat(ev.fd, &stat); err != nil {
+	key, ok := fdInode(ev.fd)
+	if !ok {
 		return
 	}
-	if entry, ok := st.inodes[inodeKey{dev: stat.Dev, ino: stat.Ino}]; ok {
+	if entry, ok := st.inodes[key]; ok {
 		w.handle(entry, ev)
 	}
 }
@@ -264,6 +273,7 @@ func (w *FileWatcher) handleEvent(ev rawFanEvent, st *watchState, selfPID int) {
 // cancelled. The caller is responsible for closing each ev.fd after use.
 func (w *FileWatcher) readEvents(ctx context.Context, ifd int, evCh chan<- rawFanEvent) {
 	buf := make([]byte, 4096)
+	account := w.account
 	pfds := []unix.PollFd{{Fd: int32(ifd), Events: unix.POLLIN}} //nolint:gosec // fanotify fd fits in int32
 
 	for {
@@ -297,9 +307,29 @@ func (w *FileWatcher) readEvents(ctx context.Context, ifd int, evCh chan<- rawFa
 			ev := rawFanEvent{mask: mask, fd: fd, pid: pid}
 			if mask&unix.FAN_OPEN_PERM != 0 && fd >= 0 {
 				// sudo is gone by the time a notification is read, and its
-				// /proc/<pid>/exe with it: check while it waits, then allow.
+				// /proc/<pid>/exe with it: judge the opener while it waits,
+				// then allow.
 				ev.authHelper = isAuthHelper(pid)
+				if key, ok := fdInode(fd); ok {
+					ev.accountTool = account.opened(pid, key)
+				}
 				allow(ifd, fd)
+			} else if mask&unix.FAN_CLOSE_WRITE != 0 && fd >= 0 {
+				// The account tool may have exited by now: the close is
+				// matched against the open recorded while it waited.
+				if key, ok := fdInode(fd); ok {
+					ev.accountTool = account.closed(pid, key)
+				}
+			} else if mask&unix.FAN_CLOSE_NOWRITE != 0 && fd >= 0 {
+				// A read-only open of the file ends here: its record is
+				// consumed so a recycled PID cannot reuse it. The close
+				// itself raises nothing: the event is consumed here, its
+				// fd closed, and it never reaches the main loop.
+				if key, ok := fdInode(fd); ok {
+					account.closedNowrite(pid, key)
+				}
+				unix.Close(fd)
+				continue
 			}
 
 			select {
@@ -343,6 +373,7 @@ type watchState struct {
 func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	st.relCgroup = relCgroupFor(w.containerName, pid, st.lastPID, st.relCgroup)
 	st.inodes = w.markFiles(ifd, pid)
+	w.recordHolders(st.inodes)
 	if pid != st.lastPID {
 		st.lastPID = pid
 		st.graceUntil = time.Now().Add(30 * time.Second)
@@ -354,34 +385,59 @@ func (w *FileWatcher) mark(ifd, pid int, st *watchState) {
 	}
 }
 
+// recordHolders records the account tools that hold a marked authRead file: a
+// tool that opened it before its inode was marked has no judged open. It runs
+// on every pass: a replaced file can get the inode number of the one before
+// it, so a known key does not mean a known file. Without permission events
+// no open is judged and no close is exempt.
+func (w *FileWatcher) recordHolders(inodes map[inodeKey]inodeEntry) {
+	if !w.permEvents {
+		return
+	}
+	for key, entry := range inodes {
+		if entry.file.authRead {
+			w.account.recordHolders(key)
+		}
+	}
+}
+
 // handle raises the threat for one event on a watched file. An
 // authentication helper (sudo, su, PAM's unix_chkpwd) reads /etc/shadow on
-// every use, so its reads of a file marked authRead do not count. A
-// FAN_OPEN_PERM event was checked while the opener waited; a FAN_OPEN one
-// (no permission events) is checked now, if the process is still there.
+// every use, and an account tool (useradd, passwd) rewrites it: neither is
+// flagged on a file marked authRead. ev.accountTool carries the open-time
+// decision for the tool; a FAN_OPEN_PERM event was checked while the opener
+// waited, a FAN_OPEN one (no permission events) is checked now, if the
+// process is still there. A close with no record is not exempt on what the
+// closer's /proc says: an exec keeps the PID and switches /proc/<pid>/exe
+// before it closes close-on-exec descriptors, so the closer's program says
+// nothing about the opener's.
 func (w *FileWatcher) handle(entry inodeEntry, ev rawFanEvent) {
 	mask, pid := ev.mask, ev.pid
 	authHelper := ev.authHelper
 	if mask&unix.FAN_OPEN_PERM == 0 && entry.file.authRead {
 		authHelper = isAuthHelper(pid)
 	}
-	if mask&(unix.FAN_OPEN|unix.FAN_OPEN_PERM) != 0 && entry.file.openLevel != "" && (!entry.file.authRead || !authHelper) {
+	if mask&(unix.FAN_OPEN|unix.FAN_OPEN_PERM) != 0 && entry.file.openLevel != "" &&
+		!ev.accountTool && (!entry.file.authRead || !authHelper) {
 		w.fire(entry.file.openLevel, entry.file.category,
 			entry.file.openTitle, entry.file.openDesc,
 			entry.file.rel, "read", pid)
 	}
-	if mask&unix.FAN_CLOSE_WRITE != 0 && entry.file.writeLevel != "" {
+	if mask&unix.FAN_CLOSE_WRITE != 0 && entry.file.writeLevel != "" &&
+		(!entry.file.authRead || !ev.accountTool) {
 		w.fire(entry.file.writeLevel, entry.file.category,
 			entry.file.writeTitle, entry.file.writeDesc,
 			entry.file.rel, "write", pid)
 	}
 }
 
-// procRootPattern and procPidPattern are the host paths of a process's root
-// and of its /proc directory; tests point them at a temp dir.
+// procRootPattern, procPidPattern and procPath are the host paths of a
+// process's root, of its /proc directory, and of the proc filesystem the
+// holder scan lists; tests point them at a temp dir.
 var (
 	procRootPattern = "/proc/%d/root"
 	procPidPattern  = "/proc/%d"
+	procPath        = "/proc"
 )
 
 // authHelpers are the container paths of the programs that read /etc/shadow
@@ -409,6 +465,321 @@ func isAuthHelper(pid int) bool {
 		return false
 	}
 	return !sudoEdits(splitCmdline(cmdline))
+}
+
+// accountTools are the container paths of the account-management programs
+// that rewrite /etc/shadow as part of their normal work: useradd, usermod,
+// userdel and newusers create or remove accounts, passwd, chage and chpasswd
+// change password data, pwconv and pwck convert or check the databases. Each
+// opens /etc/shadow read-write (shadow 4.17.4, the spw_open call in its src;
+// chpasswd does it whenever it skips PAM, as with -e and -c).
+var accountTools = map[string]bool{
+	"/usr/sbin/useradd":  true,
+	"/usr/sbin/usermod":  true,
+	"/usr/sbin/userdel":  true,
+	"/usr/sbin/newusers": true,
+	"/usr/sbin/pwconv":   true,
+	"/usr/sbin/pwck":     true,
+	"/usr/sbin/chpasswd": true,
+	"/usr/bin/passwd":    true,
+	"/usr/bin/chage":     true,
+}
+
+// accountRecord is one exempted account-tool open: the opener's start time
+// (compared at every close while its /proc is readable, so a recycled PID
+// cannot reuse the record), the inode it opened, and how many opens of it
+// are still outstanding: a tool may open the file twice and close the
+// read-only handle after the writable one.
+type accountRecord struct {
+	start uint64
+	key   inodeKey
+	opens int
+	at    time.Time
+}
+
+// accountRecordAge is the age past which a record whose process is gone is
+// dropped on the next insert.
+const accountRecordAge = time.Minute
+
+// accountWrites tracks account-tool opens of the shadow file from the
+// permission event until the tool closes the file. The close event can be
+// read after the tool exited, when its /proc is gone, so the open is judged
+// while the opener waits and the close only matches the remembered open.
+// A tool that opened the file before its inode was watched has no open to
+// judge: each mark pass records the listed tools holding it then
+// (recordHolders). A close with no record is never
+// exempt: what a process is when it closes says nothing about what opened
+// the file, because an exec keeps the PID and switches /proc/<pid>/exe
+// before it closes close-on-exec descriptors.
+type accountWrites struct {
+	// mu guards records: readEvents owns the opens and closes, while a
+	// mark pass adds the holders it finds (recordHolders).
+	mu      sync.Mutex
+	records map[int]accountRecord
+}
+
+// newAccountWrites returns an empty tracker.
+func newAccountWrites() *accountWrites {
+	return &accountWrites{records: make(map[int]accountRecord)}
+}
+
+// opened reports whether host process pid opening the inode key is an
+// account tool opening the file itself, and records the open when it is.
+// The record belongs to this process and inode: an open by a process that
+// already held the file, or whose /proc cannot be read, is not exempted.
+func (a *accountWrites) opened(pid int, key inodeKey) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dir := fmt.Sprintf(procPidPattern, pid)
+	exe, err := os.Readlink(dir + "/exe")
+	if err != nil || !accountTools[exe] {
+		delete(a.records, pid)
+		return false
+	}
+	start, err := procStartTime(dir)
+	if err != nil {
+		delete(a.records, pid)
+		return false
+	}
+	if rec, ok := a.records[pid]; ok && rec.start == start && rec.key == key {
+		rec.opens++
+		a.records[pid] = rec
+		return true
+	}
+	if holds, err := holdsInode(dir, key); err != nil || holds {
+		delete(a.records, pid)
+		return false
+	}
+	a.prune()
+	a.records[pid] = accountRecord{start: start, key: key, opens: 1, at: time.Now()}
+	return true
+}
+
+// closed reports whether host process pid closing a write on the inode key
+// is the close of a recorded account-tool open, and consumes one recorded
+// open. A record left by an earlier process that shared the PID is dropped,
+// not used.
+func (a *accountWrites) closed(pid int, key inodeKey) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.records[pid]
+	if !ok || rec.key != key {
+		return false
+	}
+	if a.stale(pid, rec) {
+		return false
+	}
+	a.consume(pid, rec)
+	return true
+}
+
+// closedNowrite consumes one recorded open when host process pid closes the
+// inode key without writing: the read-only open of the file ends here, and
+// its record must not outlive the close for a recycled PID to reuse.
+func (a *accountWrites) closedNowrite(pid int, key inodeKey) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rec, ok := a.records[pid]
+	if !ok || rec.key != key || a.stale(pid, rec) {
+		return
+	}
+	a.consume(pid, rec)
+}
+
+// stale reports whether the record belongs to an earlier process that
+// shared the PID: while the process's /proc is readable its start time
+// settles it, and a mismatch drops the record. A process whose /proc is
+// gone cannot be told apart and keeps its record. The caller holds a.mu.
+func (a *accountWrites) stale(pid int, rec accountRecord) bool {
+	start, err := procStartTime(fmt.Sprintf(procPidPattern, pid))
+	if err != nil || start == rec.start {
+		return false
+	}
+	delete(a.records, pid)
+	return true
+}
+
+// consume retires one outstanding open of the record. The caller holds a.mu.
+func (a *accountWrites) consume(pid int, rec accountRecord) {
+	rec.opens--
+	if rec.opens <= 0 {
+		delete(a.records, pid)
+		return
+	}
+	a.records[pid] = rec
+}
+
+// prune drops records older than accountRecordAge whose process is gone.
+// A live process keeps its record: passwd and chage can wait at a prompt.
+// The caller holds a.mu.
+func (a *accountWrites) prune() {
+	for pid, rec := range a.records {
+		if time.Since(rec.at) < accountRecordAge {
+			continue
+		}
+		if _, err := os.Stat(fmt.Sprintf(procPidPattern, pid)); err == nil {
+			continue
+		}
+		delete(a.records, pid)
+	}
+}
+
+// recordHolders records every listed account tool that holds the inode key
+// open during a mark pass and has no record of it: such a tool opened the file
+// before the inode was watched, so no open was judged while it waited, and its
+// close must still be exempt. A process whose exe, start time or fd list
+// cannot be read, one over an fd bound, one holding no descriptor on the
+// inode, and one holding a descriptor it may have inherited are not recorded;
+// neither is a process whose own open was judged already.
+func (a *accountWrites) recordHolders(key inodeKey) {
+	entries, err := os.ReadDir(procPath)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.prune()
+	a.mu.Unlock()
+	budget := maxHolderScanEntries
+	for _, d := range entries {
+		if budget <= 0 {
+			return
+		}
+		pid, err := strconv.Atoi(d.Name())
+		if err != nil {
+			continue
+		}
+		dir := procPath + "/" + d.Name()
+		exe, err := os.Readlink(dir + "/exe")
+		if err != nil || !accountTools[exe] {
+			continue
+		}
+		start, err := procStartTime(dir)
+		if err != nil {
+			continue
+		}
+		budget -= a.recordHolder(pid, dir, start, key, min(budget, maxFDScanEntries))
+	}
+}
+
+// recordHolder records the process if it holds the inode key through its own
+// opens, and returns how many fd entries it read, at most limit+1. The lock
+// is taken per process: an opener waits for it in readEvents. It covers the
+// fd scan too, so a close cannot be handled between the count and the insert.
+func (a *accountWrites) recordHolder(pid int, dir string, start uint64, key inodeKey, limit int) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if rec, ok := a.records[pid]; ok && rec.start == start && rec.key == key {
+		return 0
+	}
+	held, scanned, err := heldFDs(dir, key, limit)
+	if err != nil || len(held) == 0 {
+		return scanned
+	}
+	for _, fd := range held {
+		if !closeOnExec(dir, fd) {
+			return scanned
+		}
+	}
+	a.records[pid] = accountRecord{start: start, key: key, opens: len(held), at: time.Now()}
+	return scanned
+}
+
+// procStartTime returns the start time of the process whose /proc directory
+// is dir, in clock ticks since boot. The comm field may contain spaces and
+// parentheses, so the fields are read after the last ')'.
+func procStartTime(dir string) (uint64, error) {
+	b, err := os.ReadFile(dir + "/stat")
+	if err != nil {
+		return 0, err
+	}
+	st := string(b)
+	closeIdx := strings.LastIndexByte(st, ')')
+	if closeIdx < 0 {
+		return 0, fmt.Errorf("%s/stat: no comm field", dir)
+	}
+	fields := strings.Fields(st[closeIdx+1:])
+	if len(fields) < 20 { // starttime is field 22 overall = index 19 here
+		return 0, fmt.Errorf("%s/stat: too few fields", dir)
+	}
+	return strconv.ParseUint(fields[19], 10, 64)
+}
+
+// maxFDScanEntries bounds how many entries of one process's fd list are
+// inspected. A process with more open files than this is not treated as the
+// tool's own open, which keeps the check's cost bounded; no account tool
+// holds anywhere near this many open files.
+const maxFDScanEntries = 1024
+
+// maxHolderScanEntries bounds the fd entries one holder scan inspects over
+// all processes. Tools past it are not recorded; a real one holds a handful
+// of open files, so this covers hundreds of them.
+const maxHolderScanEntries = 4 * maxFDScanEntries
+
+// holdsInode reports whether the process whose /proc directory is dir
+// already has an open file on the inode.
+func holdsInode(dir string, key inodeKey) (bool, error) {
+	held, _, err := heldFDs(dir, key, maxFDScanEntries)
+	return len(held) > 0, err
+}
+
+// heldFDs returns the descriptors on the inode held by the process whose
+// /proc directory is dir, and how many fd entries it read. A descriptor that
+// vanished during the scan (ENOENT) is skipped; any other error means the
+// list cannot be read. A process with more than limit open files is refused.
+func heldFDs(dir string, key inodeKey, limit int) (held []string, scanned int, err error) {
+	f, err := os.Open(dir + "/fd")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+
+	names, err := f.Readdirnames(limit + 1)
+	if len(names) > limit {
+		return nil, len(names), fmt.Errorf("%s/fd: more than %d open files", dir, limit)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, len(names), err
+	}
+	for _, name := range names {
+		var stat unix.Stat_t
+		if err := unix.Stat(filepath.Join(dir, "fd", name), &stat); err != nil {
+			if err == unix.ENOENT {
+				continue
+			}
+			return nil, len(names), err
+		}
+		if stat.Dev == key.dev && stat.Ino == key.ino {
+			held = append(held, name)
+		}
+	}
+	return held, len(names), nil
+}
+
+// closeOnExec reports whether descriptor fd of the process whose /proc
+// directory is dir is close-on-exec. The account tools open /etc/shadow that
+// way (shadow 4.17.4, commonio_open), and such a descriptor cannot have come
+// through the exec that started the tool.
+func closeOnExec(dir, fd string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, "fdinfo", fd))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "flags:"); ok {
+			flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+			return err == nil && flags&unix.O_CLOEXEC != 0
+		}
+	}
+	return false
+}
+
+// fdInode returns the (device, inode) pair of an open file.
+func fdInode(fd int) (inodeKey, bool) {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return inodeKey{}, false
+	}
+	return inodeKey{dev: stat.Dev, ino: stat.Ino}, true
 }
 
 // sudo's option tables (sudo_short_opts and sudo_long_opts in sudo 1.9's
@@ -537,7 +908,9 @@ func (sf *monitoredFile) markMask(perm bool) uint64 {
 	var mask uint64
 	switch {
 	case sf.openLevel != "" && sf.authRead && perm:
-		mask |= unix.FAN_OPEN_PERM
+		// FAN_CLOSE_NOWRITE tells the account-tool tracker that a
+		// read-only open of the file has ended.
+		mask |= unix.FAN_OPEN_PERM | unix.FAN_CLOSE_NOWRITE
 	case sf.openLevel != "":
 		mask |= unix.FAN_OPEN
 	}
