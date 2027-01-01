@@ -1312,23 +1312,26 @@ func TestAccountWritesRecordHolders(t *testing.T) {
 		"bad flags":         "flags:\t02100009\n",
 		"unreadable fdinfo": "",
 	} {
-		t.Run("holder with a descriptor not its own: "+name, func(t *testing.T) {
-			mk(63, tool, procStatLine(63, "useradd", 5000), map[string]string{"4": target, "5": target})
-			file := filepath.Join(procDir, "63", "fdinfo", "5")
-			if err := os.Remove(file); err != nil {
-				t.Fatal(err)
-			}
-			if info != "" {
-				if err := os.WriteFile(file, []byte(info), 0o644); err != nil {
+		// Either descriptor may be listed first, so each is tried.
+		for _, fd := range []string{"4", "5"} {
+			t.Run("holder with a descriptor not its own: "+name+", fd "+fd, func(t *testing.T) {
+				mk(63, tool, procStatLine(63, "useradd", 5000), map[string]string{"4": target, "5": target})
+				file := filepath.Join(procDir, "63", "fdinfo", fd)
+				if err := os.Remove(file); err != nil {
 					t.Fatal(err)
 				}
-			}
-			a := newAccountWrites()
-			a.recordHolders(key)
-			if rec, ok := a.records[63]; ok {
-				t.Errorf("record %+v, want none", rec)
-			}
-		})
+				if info != "" {
+					if err := os.WriteFile(file, []byte(info), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a := newAccountWrites()
+				a.recordHolders(key)
+				if rec, ok := a.records[63]; ok {
+					t.Errorf("record %+v, want none", rec)
+				}
+			})
+		}
 	}
 	t.Run("non-numeric proc entries skipped", func(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(procDir, "self"), 0o755); err != nil {
@@ -1339,59 +1342,56 @@ func TestAccountWritesRecordHolders(t *testing.T) {
 	})
 }
 
-// TestAccountWritesRecordHoldersBudget checks the bound over all processes:
-// the holder that uses up the last entry is recorded, the next one is not.
+// TestAccountWritesRecordHoldersBudget checks the bound of 4096 fd entries
+// over all processes. The scan reads /proc in name order.
 func TestAccountWritesRecordHoldersBudget(t *testing.T) {
-	_, mk := fakeProcPid(t)
-	dir := t.TempDir()
-	target := filepath.Join(dir, "shadow")
+	target := filepath.Join(t.TempDir(), "shadow")
 	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const tool = "/usr/sbin/useradd"
-	const perTool = 1000
-	// The scan reads /proc in name order: four tools of perTool entries,
-	// one that takes what is left of the 4096, and one past it.
-	pids := []int{70, 71, 72, 73, 74, 75}
-	for i, pid := range pids {
-		n := perTool
-		switch i {
-		case 4:
-			n = 4096 - 4*perTool
-		case 5:
-			n = 1
-		}
-		fds := map[string]string{"3": target}
-		for fd := 4; len(fds) < n; fd++ {
-			fds[strconv.Itoa(fd)] = os.DevNull
-		}
-		mk(pid, tool, procStatLine(pid, "useradd", 5000), fds)
-	}
-	a := newAccountWrites()
-	a.recordHolders(inodeOf(t, target))
-	for _, pid := range pids[:5] {
-		if _, ok := a.records[pid]; !ok {
-			t.Errorf("holder %d within the bound was not recorded", pid)
-		}
-	}
-	if _, ok := a.records[75]; ok {
-		t.Error("a holder past the bound was recorded")
-	}
+	key := inodeOf(t, target)
+	for _, tc := range []struct {
+		name    string
+		entries []int // fd entries of each holder, in scan order
+		want    []bool
+	}{
+		{"last entry used", []int{1000, 1000, 1000, 1000, 95, 1}, []bool{true, true, true, true, true, true}},
+		{"list crosses the bound", []int{1000, 1000, 1000, 1000, 1, 96}, []bool{true, true, true, true, true, false}},
+		{"refused lists count", []int{1025, 1025, 1025, 1025, 1}, []bool{false, false, false, false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			procDir, mk := fakeProcPid(t)
+			for i, n := range tc.entries {
+				fds := map[string]string{"3": target}
+				for fd := 4; len(fds) < n; fd++ {
+					fds[strconv.Itoa(fd)] = os.DevNull
+				}
+				mk(70+i, "/usr/sbin/useradd", procStatLine(70+i, "useradd", 5000), fds)
+			}
+			// A tool past the bound must not be read at all: its stat is a
+			// FIFO nobody writes, so a scan that goes on never returns.
+			mk(79, "/usr/sbin/useradd", "", map[string]string{"3": target})
+			if err := unix.Mkfifo(filepath.Join(procDir, "79", "stat"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 
-	// One entry too many for what is left: refused, not cut short.
-	mk(74, tool, procStatLine(74, "useradd", 5000), map[string]string{"3": target})
-	fds := map[string]string{"3": target}
-	for fd := 4; len(fds) < 4096-4*perTool; fd++ {
-		fds[strconv.Itoa(fd)] = os.DevNull
-	}
-	mk(75, tool, procStatLine(75, "useradd", 5000), fds)
-	a = newAccountWrites()
-	a.recordHolders(inodeOf(t, target))
-	if _, ok := a.records[74]; !ok {
-		t.Error("a small holder within the bound was not recorded")
-	}
-	if _, ok := a.records[75]; ok {
-		t.Error("a holder whose list crosses the bound was recorded")
+			a := newAccountWrites()
+			scanned := make(chan struct{})
+			go func() {
+				a.recordHolders(key)
+				close(scanned)
+			}()
+			select {
+			case <-scanned:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the scan went on past the bound")
+			}
+			for i, want := range tc.want {
+				if _, ok := a.records[70+i]; ok != want {
+					t.Errorf("holder %d recorded = %v, want %v", 70+i, ok, want)
+				}
+			}
+		})
 	}
 }
 
