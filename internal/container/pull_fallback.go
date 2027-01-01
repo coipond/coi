@@ -83,7 +83,12 @@ var pullStalledFor = func(lastSource string, sinceLastProgress, stall time.Durat
 // and the error wraps ErrPullStopped. Past maxPullBytes of file content
 // written on the host, or maxPullEntries entries created on it, the pull
 // fails and nothing is kept.
-func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, debug, warn func(string)) error {
+//
+// With whole set, for a caller that deletes the container's copy next, the
+// pull fails and keeps nothing instead of skipping an entry that is not
+// provably a FIFO, socket or device: a skipped regular file or directory
+// would be lost.
+func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall time.Duration, whole bool, debug, warn func(string)) error {
 	if !strings.HasPrefix(containerPath, "/") {
 		containerPath = "/" + containerPath
 	}
@@ -133,7 +138,7 @@ func (m *Manager) PullDirectoryBounded(containerPath, localPath string, stall ti
 		if !errors.As(pullErr, &se) || ctx.Err() != nil {
 			break
 		}
-		if se.path == containerPath || p.skip[se.path] {
+		if se.path == containerPath || p.skip[se.path] || (whole && !m.isSpecialFile(ctx, se.path)) {
 			return fmt.Errorf("pull of %s: %s on %s", containerPath, se.reason, se.path)
 		}
 		if se.waited == 0 {
@@ -579,6 +584,17 @@ func (m *Manager) listTree(ctx context.Context, containerPath string) *pulledTre
 		return nil
 	}
 	return parseTreeListing(stdout.Bytes())
+}
+
+// isSpecialFile reports whether p is a FIFO, socket or device in the
+// container. It asks the container instead of the listing, which can have
+// failed or predate the entry; no answer counts as no.
+func (m *Manager) isSpecialFile(ctx context.Context, p string) bool {
+	ctx, cancel := context.WithTimeout(ctx, treeListTimeout)
+	defer cancel()
+	argv := buildIncusCommand("exec", m.ContainerName, "--", "sh", "-c",
+		`[ -p "$1" ] || [ -S "$1" ] || [ -b "$1" ] || [ -c "$1" ]`, "coi-special-file", p)
+	return runIncus(execIncusCommandContext(ctx, argv)) == nil
 }
 
 // parseTreeListing parses find's `%y/%P\0` records (see listTree).

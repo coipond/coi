@@ -243,6 +243,48 @@ func TestSaveMetadataEarly_Overwrites(t *testing.T) {
 	}
 }
 
+// A session start carries the memory match time across: an existing value
+// wins, and a session that never saved in full falls back to the previous
+// saved_at - the newest moment its copy can claim - so turns written before
+// a later start stay newer than a save that stops early.
+func TestSaveMetadataEarly_CarriesMemoryMatchTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s", "metadata.json")
+	if err := SaveMetadataEarly(dir, "s", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := LoadSessionMetadata(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.MemoryMatchedAt != "" {
+		t.Errorf("a first start has no match time: %+v", first)
+	}
+	if err := SaveMetadataEarly(dir, "s", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadSessionMetadata(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.MemoryMatchedAt != first.SavedAt {
+		t.Errorf("the second start must carry the previous saved_at: got %q, want %q", second.MemoryMatchedAt, first.SavedAt)
+	}
+	if err := rewriteMemoryMatched(dir, "s", "2025-06-15T15:06:40Z"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveMetadataEarly(dir, "s", "coi-abc-1", "/w", true, "", false, Provenance{}); err != nil {
+		t.Fatal(err)
+	}
+	third, err := LoadSessionMetadata(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.MemoryMatchedAt != "2025-06-15T15:06:40Z" {
+		t.Errorf("an existing match time must survive: %q", third.MemoryMatchedAt)
+	}
+}
+
 func TestDisplaySavedAt(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{in: "2026-03-29T09:00:00.123456789Z", want: "2026-03-29T09:00:00Z"},
