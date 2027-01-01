@@ -348,8 +348,15 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		// came-up-anyway poll would misread "already running" as success and let
 		// two sessions share one container — the first to exit would stop it
 		// under the second.
-		if running, _ := mgr.Running(); running {
+		running, err := mgr.Running()
+		if err != nil {
+			return fmt.Errorf("failed to check if container is running: %w", err)
+		}
+		if running {
 			return fmt.Errorf("container %s is already running — another session may be using it; pick a different --slot or stop it first", containerName)
+		}
+		if err := session.RefuseFrozenWithMasks(containerName); err != nil {
+			return err
 		}
 		// Reconcile start-time-only state on the STOPPED container before starting:
 		// the workspace-sourced security devices are stripped and re-established
@@ -383,8 +390,15 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		// session_name the identical name resolves from EVERY checkout — an
 		// ephemeral `coi run --slot N` must not be able to kill another
 		// checkout's live named session mid-flight.
-		if running, _ := mgr.Running(); running {
+		running, err := mgr.Running()
+		if err != nil {
+			return fmt.Errorf("failed to check if container is running: %w", err)
+		}
+		if running {
 			return fmt.Errorf("container %s is already running — another session may be using it; pick a different --slot or stop it first", containerName)
+		}
+		if err := session.RefuseFrozenWithMasks(containerName); err != nil {
+			return err
 		}
 		if container.DeleteProtected(context.Background(), containerName) {
 			return errors.New(container.DeleteProtectedRefusal(containerName))
@@ -406,7 +420,7 @@ func launchOrReuseContainer(ctx context.Context, mgr container.ContainerManager,
 		// persistent corpse would be reused broken by the next run). Never
 		// delete a RUNNING container — if a concurrent invocation won the name
 		// race (our init failed with "already exists"), it is theirs.
-		if running, _ := mgr.Running(); !running {
+		if running, rErr := mgr.Running(); rErr == nil && !running {
 			_ = mgr.Delete(true)
 		}
 		return fmt.Errorf("failed to launch container: %w", err)

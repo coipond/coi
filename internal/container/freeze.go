@@ -36,31 +36,38 @@ const freezeLockPoll = 5 * time.Millisecond
 // ends, the caller goes on without the lock: a freeze must not fail because
 // of it.
 func LockFreeze(ctx context.Context, containerName string) (release func()) {
+	release, _ = lockFreeze(ctx, containerName)
+	return release
+}
+
+// lockFreeze is LockFreeze that also reports whether it gave up while someone
+// else held the lock.
+func lockFreeze(ctx context.Context, containerName string) (release func(), busy bool) {
 	path, err := freezeLockPath(containerName)
 	if err != nil {
-		return func() {}
+		return func() {}, false
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return func() {}
+		return func() {}, false
 	}
 	askAt := time.Now().Add(freezeLockWait)
 	for {
 		f, err := flock.TryLock(path)
 		if err == nil {
-			return func() { _ = f.Close() }
+			return func() { _ = f.Close() }, false
 		}
 		if !errors.Is(err, flock.ErrBusy) {
-			return func() {}
+			return func() {}, false
 		}
 		select {
 		case <-ctx.Done():
-			return func() {}
+			return func() {}, true
 		case <-time.After(freezeLockPoll):
 		}
 		if time.Now().After(askAt) {
 			status, listed, err := ListedStatusContext(ctx, containerName)
 			if err != nil || !listed || !StatusIsFrozen(status) {
-				return func() {}
+				return func() {}, true
 			}
 			askAt = time.Now().Add(freezeLockWait)
 		}
@@ -72,18 +79,52 @@ func LockFreeze(ctx context.Context, containerName string) (release func()) {
 // takes no lock that nobody ever took: it also works on a frozen container,
 // and containers that are never frozen (image builds, probes) get no file.
 func LockFreezeForStop(ctx context.Context, containerName string, force bool) (release func()) {
-	if force {
-		path, err := freezeLockPath(containerName)
-		if err != nil {
-			return func() {}
-		}
-		if _, err := os.Stat(path); err != nil {
-			return func() {}
-		}
+	if force && !freezeLockUsed(containerName) {
+		return func() {}
 	}
 	ctx, cancel := context.WithTimeout(ctx, stopLockWait)
 	defer cancel()
 	return LockFreeze(ctx, containerName)
+}
+
+// SettleStatus returns the status to act on for a container that Incus just
+// listed with status. A holder of the freeze lock can keep a running container
+// frozen for a moment: read as not running, it would be deleted, restarted or
+// skipped. So a frozen status is read again under the lock. A container that
+// is frozen for good costs that one read. It fails when the lock stays held
+// (stopLockWait) and the container frozen. The caller must not hold the lock.
+func SettleStatus(containerName, status string) (settled string, listed bool, err error) {
+	if !StatusIsFrozen(status) || !freezeLockUsed(containerName) {
+		return status, true, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stopLockWait)
+	defer cancel()
+	release, busy := lockFreeze(ctx, containerName)
+	defer release()
+	settled, listed, err = ListedStatus(containerName)
+	if err == nil && busy && listed && StatusIsFrozen(settled) {
+		return "", true, fmt.Errorf("container %s is frozen while another coi process changes it", containerName)
+	}
+	return settled, listed, err
+}
+
+// SettledStatus is ListedStatus with SettleStatus applied.
+func SettledStatus(containerName string) (status string, listed bool, err error) {
+	status, listed, err = ListedStatus(containerName)
+	if err != nil || !listed {
+		return status, listed, err
+	}
+	return SettleStatus(containerName, status)
+}
+
+// freezeLockUsed reports whether anyone ever took the container's freeze lock.
+func freezeLockUsed(containerName string) bool {
+	path, err := freezeLockPath(containerName)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(path)
+	return err == nil
 }
 
 // freezeLockPath returns the file of the container's freeze lock.

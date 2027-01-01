@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/coipond/coi/internal/container"
 )
 
 func TestLoadProjectAlias(t *testing.T) {
@@ -620,5 +622,27 @@ func TestResolveAliasForLaunch_CWDFallback_ForeignProjectDirSkipped(t *testing.T
 	}
 	if entry := reg.Lookup("foreignalias"); entry != nil {
 		t.Errorf("foreign alias auto-registered: %+v", entry)
+	}
+}
+
+// A container that is frozen only for a moment resolves as running.
+func TestResolveAliasForRunning_ShortFreeze(t *testing.T) {
+	t.Setenv("COI_CONTAINER_PREFIX", "")
+	withTempHome(t)
+	const name = "coi-aaaaaaaa-1"
+	container.LockFreeze(t.Context(), name)() // leaves the lock file
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *--format=json) echo '[{"name":"` + name + `","status":"Frozen","config":{"user.coi.alias":"app"}}]' ;;
+  *) echo ` + name + `,RUNNING ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := ResolveAliasForRunning("app"); err != nil || got != name {
+		t.Errorf("got %q, %v, want %q", got, err, name)
 	}
 }

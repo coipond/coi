@@ -119,7 +119,8 @@ func shutdownCommand(cmd *cobra.Command, args []string) error {
 				}
 			case <-time.After(time.Duration(shutdownTimeout) * time.Second):
 				// Check if container stopped during timeout (avoids spurious errors)
-				if stillRunning, _ := mgr.Running(); stillRunning {
+				// Not Running(): it waits for the lock held here.
+				if status, _, _ := container.ListedStatus(name); container.StatusIsRunning(status) {
 					fmt.Printf("  Timeout reached, force-killing...\n")
 					if err := mgr.StopLocked(true); err != nil {
 						fmt.Fprintf(os.Stderr, "  Warning: Force stop failed: %v\n", err)

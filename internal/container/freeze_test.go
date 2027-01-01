@@ -168,3 +168,108 @@ func TestLockFreezeForStop(t *testing.T) {
 	freezeLockWait, stopLockWait = 10*time.Millisecond, 50*time.Millisecond
 	LockFreezeForStop(context.Background(), "c1", true)() // must not wait forever
 }
+
+// statusFile puts an incus on PATH that lists c1 with the status in the
+// returned file, and with config as its config.
+func statusFile(t *testing.T, status, config string) (path, log string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "status")
+	if err := os.WriteFile(path, []byte(status), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log = fakeIncusScript(t, `case "$*" in
+  *" list "*) echo "c1,$(cat `+path+`)" ;;
+  *"config show "*) printf '`+config+`' ;;
+esac`)
+	return path, log
+}
+
+// A container that is frozen only while someone holds the lock is running.
+func TestSettledStatus(t *testing.T) {
+	prevLock, prevStop := freezeLockWait, stopLockWait
+	t.Cleanup(func() { freezeLockWait, stopLockWait = prevLock, prevStop })
+
+	t.Run("momentary freeze", func(t *testing.T) {
+		for name, running := range map[string]func() (bool, error){
+			"ContainerRunning": func() (bool, error) { return ContainerRunning("c1") },
+			"ListRunningContainerNames": func() (bool, error) {
+				names, err := ListRunningContainerNames("")
+				return len(names) == 1, err
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				path, _ := statusFile(t, "FROZEN", "")
+				release := LockFreeze(t.Context(), "c1")
+				go func() {
+					time.Sleep(100 * time.Millisecond)
+					_ = os.WriteFile(path, []byte("RUNNING"), 0o600)
+					release()
+				}()
+				if got, err := running(); err != nil || !got {
+					t.Errorf("running = %v, %v", got, err)
+				}
+				held, err := flock.TryLock(filepath.Join(os.Getenv("HOME"), ".coi", "run", "c1.freeze.lock"))
+				if err != nil {
+					t.Fatalf("the lock is still held: %v", err)
+				}
+				_ = held.Close()
+			})
+		}
+	})
+	t.Run("frozen for good", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		_, log := statusFile(t, "FROZEN", "")
+		if status, listed, err := SettledStatus("c1"); err != nil || !listed || status != "FROZEN" {
+			t.Errorf("status = %q, %v, %v", status, listed, err)
+		}
+		if b, _ := os.ReadFile(log); strings.Count(string(b), " list ") != 1 {
+			t.Errorf("want one read for a container whose lock nobody took:\n%s", b)
+		}
+		LockFreeze(t.Context(), "c1")()
+		if status, listed, err := SettledStatus("c1"); err != nil || !listed || status != "FROZEN" {
+			t.Errorf("status = %q, %v, %v with a free lock", status, listed, err)
+		}
+	})
+	t.Run("held too long", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		statusFile(t, "FROZEN", "")
+		defer LockFreeze(t.Context(), "c1")()
+		freezeLockWait, stopLockWait = 10*time.Millisecond, 50*time.Millisecond
+		if running, err := ContainerRunning("c1"); err == nil {
+			t.Errorf("running = %v without an error", running)
+		}
+	})
+}
+
+// A graceful stop would resume a frozen container with a replaced file
+// readable, so one with secret masks is stopped by force.
+func TestGracefulStop_ForcesAFrozenContainerWithMasks(t *testing.T) {
+	const masked = `devices:\n  mask-1:\n    type: disk\n`
+	for name, tt := range map[string]struct {
+		status, config string
+		force          bool
+	}{
+		"frozen, masks":    {"FROZEN", masked, true},
+		"frozen, no masks": {"FROZEN", `devices: {}\n`, false},
+		"running, masks":   {"RUNNING", masked, false},
+	} {
+		for how, stop := range map[string]func() error{
+			"Stop":               func() error { return NewManager("c1").Stop(false) },
+			"StopContainerQuiet": func() error { _, err := StopContainerQuiet(t.Context(), "c1", false); return err },
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				invalidateConfigCache()
+				_, log := statusFile(t, tt.status, tt.config)
+				if err := stop(); err != nil {
+					t.Fatal(err)
+				}
+				b, _ := os.ReadFile(log)
+				if !strings.Contains(string(b), "stop c1") || strings.Contains(string(b), "stop c1 --force") != tt.force {
+					t.Errorf("want force = %v; calls:\n%s", tt.force, b)
+				}
+			})
+		}
+	}
+}

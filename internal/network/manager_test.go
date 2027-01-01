@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coipond/coi/internal/config"
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 )
 
@@ -554,5 +556,28 @@ func TestRefreshAllowedIPs_DoesNotCollectHostWarnings(t *testing.T) {
 	}
 	if len(m.ResolvedHostWarnings()) != 0 {
 		t.Errorf("a refresh must not add setup warnings, got %q", m.ResolvedHostWarnings())
+	}
+}
+
+// A container that is frozen only for a moment still needs the bridge rules.
+func TestOtherContainersRunning_ShortFreeze(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const frozen = `[{"name":"c1","state":{"status":"Frozen"}}]`
+	if otherContainersRunning(frozen, "c2") {
+		t.Error("a container that is frozen for good counts as running")
+	}
+	container.LockFreeze(t.Context(), "c1")() // leaves the lock file
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, body := range []string{"echo c1,RUNNING", "exit 1"} {
+		if err := os.WriteFile(filepath.Join(dir, "incus"), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !otherContainersRunning(frozen, "c2") {
+			t.Errorf("%q: the container does not count as running", body)
+		}
+		if otherContainersRunning(frozen, "c1") {
+			t.Errorf("%q: the excluded container counts", body)
+		}
 	}
 }

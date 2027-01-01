@@ -190,7 +190,7 @@ func (a *App) resumeFrozenContainer(cmd *cobra.Command, name string, release *fu
 // again: the host may have replaced a file since. On an error the container
 // must stay frozen. The caller holds the freeze lock.
 func rehideBeforeResume(name string) error {
-	if !session.HasSecretMasks(name) {
+	if !container.HasSecretMasks(name) {
 		return nil
 	}
 	if err := session.RehideSecrets(name); err != nil {
@@ -239,6 +239,9 @@ func (a *App) unfreezeAllFrozen(cmd *cobra.Command) error {
 			continue
 		}
 
+		if settled, _, err := container.SettleStatus(name, status); err == nil {
+			status = settled
+		}
 		if container.StatusIsFrozen(status) {
 			if err := a.unfreezeContainer(cmd, name); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: Failed to unfreeze %s: %v\n", name, err)

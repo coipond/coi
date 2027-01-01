@@ -1688,11 +1688,42 @@ func StopContainer(containerName string) error {
 // subprocess stderr, so the caller can route both to the session log.
 func StopContainerQuiet(ctx context.Context, containerName string, force bool) (string, error) {
 	defer LockFreezeForStop(ctx, containerName, force)()
-	args := []string{"stop", containerName}
-	if force {
-		args = append(args, "--force")
+	return IncusOutputContext(ctx, stopArgs(ctx, containerName, force)...)
+}
+
+// stopArgs returns the `incus stop` arguments. A graceful stop resumes a
+// frozen container first, which would show a secret_paths file that the host
+// replaced meanwhile, so one with secret masks is stopped by force. The caller
+// holds the freeze lock: a container that is frozen only for a moment gets the
+// graceful stop.
+func stopArgs(ctx context.Context, containerName string, force bool) []string {
+	if !force && HasSecretMasks(containerName) {
+		status, listed, err := ListedStatusContext(ctx, containerName)
+		force = err == nil && listed && StatusIsFrozen(status)
 	}
-	return IncusOutputContext(ctx, args...)
+	if force {
+		return []string{"stop", containerName, "--force"}
+	}
+	return []string{"stop", containerName}
+}
+
+// SecretMaskDevicePrefix starts the names of the devices that hide the
+// secret_paths files.
+const SecretMaskDevicePrefix = "mask-"
+
+// HasSecretMasks reports whether the container has secret mask devices. A
+// container whose devices cannot be read counts as having some.
+func HasSecretMasks(containerName string) bool {
+	disks, err := NewManager(containerName).DiskDevices()
+	if err != nil {
+		return true
+	}
+	for name := range disks {
+		if strings.HasPrefix(name, SecretMaskDevicePrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // RestartContainer force-restarts a container through Incus' restart, never
@@ -1727,9 +1758,10 @@ func DeleteContainer(containerName string) error {
 // ContainerRunning checks if a container is running. It asks Incus for the
 // name and status columns only (CSV): `--format=json` makes the daemon fetch
 // the full instance state (disk usage, network counters, processes), which
-// was a measurable part of every launch and exit for a yes/no answer.
+// was a measurable part of every launch and exit for a yes/no answer. A
+// container that is frozen only for a moment is running (see SettleStatus).
 func ContainerRunning(containerName string) (bool, error) {
-	status, listed, err := ListedStatus(containerName)
+	status, listed, err := SettledStatus(containerName)
 	return listed && StatusIsRunning(status), err
 }
 
@@ -2114,7 +2146,11 @@ func ListRunningContainerNames(filter string) ([]string, error) {
 	}
 	var names []string
 	for _, c := range statuses {
-		if StatusIsRunning(c.Status) {
+		status, _, err := SettleStatus(c.Name, c.Status)
+		if err != nil {
+			return nil, err
+		}
+		if StatusIsRunning(status) {
 			names = append(names, c.Name)
 		}
 	}

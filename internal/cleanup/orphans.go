@@ -216,7 +216,11 @@ func getRunningContainerIPs() ([]string, error) {
 
 	var ips []string
 	for _, c := range containers {
-		if !container.StatusIsRunning(c.State.Status) {
+		status, _, err := container.SettleStatus(c.Name, c.State.Status)
+		if err != nil {
+			return nil, err
+		}
+		if !container.StatusIsRunning(status) {
 			continue
 		}
 		if eth0, ok := c.State.Network["eth0"]; ok {

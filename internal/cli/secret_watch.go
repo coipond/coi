@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coipond/coi/internal/container"
 	"github.com/coipond/coi/internal/logger"
 	"github.com/coipond/coi/internal/session"
 )
@@ -32,7 +33,7 @@ func (a *App) secretMaskState(containerName string, since time.Time) *secretMask
 	recorded, _ := recordedSecretMasks(containerName)
 	// Without secret_paths a start sets no masks: do not ask Incus then.
 	noMasks := len(a.cfg.Security.SecretPaths) == 0 && recorded == nil && !since.IsZero()
-	if noMasks || !session.HasSecretMasks(containerName) {
+	if noMasks || !container.HasSecretMasks(containerName) {
 		if recorded != nil {
 			recordSecretMasks(containerName, nil)
 		}
@@ -114,7 +115,7 @@ func isTerminalPath(path string) bool {
 // supervisor lock, so a session's own supervisor can still start. It takes
 // over from the one of an earlier start (secretMasksChanged).
 func startSecretMaskSupervisor(a *App, containerName string, since time.Time) error {
-	if !session.HasSecretMasks(containerName) {
+	if !container.HasSecretMasks(containerName) {
 		return nil
 	}
 	path, err := secretMaskRecordPath(containerName)

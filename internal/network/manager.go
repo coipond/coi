@@ -1296,7 +1296,8 @@ func lookupNetworkGateway(networkName string) (string, error) {
 
 // otherContainersRunning parses the JSON output of `incus list --format=json`
 // and reports whether any container other than excludeName is currently Running.
-// On JSON parse failure it returns true (conservative: keep bridge rules).
+// On JSON parse failure, or when a status cannot be settled, it returns true
+// (conservative: keep bridge rules).
 func otherContainersRunning(jsonOutput, excludeName string) bool {
 	var containers []struct {
 		Name  string `json:"name"`
@@ -1308,7 +1309,11 @@ func otherContainersRunning(jsonOutput, excludeName string) bool {
 		return true // conservative: can't confirm no other containers, keep rules
 	}
 	for _, c := range containers {
-		if c.Name != excludeName && container.StatusIsRunning(c.State.Status) {
+		if c.Name == excludeName {
+			continue
+		}
+		status, _, err := container.SettleStatus(c.Name, c.State.Status)
+		if err != nil || container.StatusIsRunning(status) {
 			return true
 		}
 	}

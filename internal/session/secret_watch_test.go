@@ -693,15 +693,15 @@ func TestRehideSecrets(t *testing.T) {
 
 func TestHasSecretMasks(t *testing.T) {
 	newWatchFixture(t, "has-masks", ".env")
-	if !HasSecretMasks("has-masks") {
+	if !container.HasSecretMasks("has-masks") {
 		t.Error("HasSecretMasks = false with a mask device")
 	}
 	newWatchFixture(t, "has-none")
-	if HasSecretMasks("has-none") {
+	if container.HasSecretMasks("has-none") {
 		t.Error("HasSecretMasks = true without a mask device")
 	}
 	fakeLimitsIncusCases(t, "unreadable", "", "", "  *\"config show \"*) exit 1 ;;\n")
-	if !HasSecretMasks("unreadable") {
+	if !container.HasSecretMasks("unreadable") {
 		t.Error("HasSecretMasks = false for unreadable devices")
 	}
 }

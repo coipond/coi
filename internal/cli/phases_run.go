@@ -309,6 +309,14 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 				mgr.PreBootArgs = container.PreBootInitArgs()
 			}
 
+			// Before anything of a frozen container changes;
+			// launchOrReuseContainer checks again right before it acts.
+			if s.wasRestarted {
+				if err := session.RefuseFrozenWithMasks(s.containerName); err != nil {
+					return nil, err
+				}
+			}
+
 			// A reused persistent container still carries the previous
 			// session's port devices; strip them while it is STOPPED so they
 			// neither fail the start (a stale device whose old host port is
@@ -319,7 +327,7 @@ func (a *App) launchContainerRunPhase(s *runState) session.Phase {
 			// session — launchOrReuseContainer refuses it below — and its live
 			// port forwards must not be yanked here.)
 			if s.wasRestarted {
-				if running, _ := mgr.Running(); !running {
+				if running, err := mgr.Running(); err == nil && !running {
 					logFn := stderrLogFn
 					session.RemoveStalePortDevices(mgr, logFn)
 				}

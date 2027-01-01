@@ -78,19 +78,23 @@ type secretMaskSet struct {
 	dirs   *dirWatch // nil without file events
 }
 
-// HasSecretMasks reports whether the container has secret mask devices. A
-// container whose devices cannot be read counts as having some.
-func HasSecretMasks(containerName string) bool {
-	disks, err := container.NewManager(containerName).DiskDevices()
+// RefuseFrozenWithMasks refuses a launch on a frozen container that has
+// secret masks. A start would resume it, although the host may have replaced a
+// file: only `coi unfreeze` and `coi container start` set the masks first. And
+// it is no leftover to delete: coi itself leaves a container frozen when a
+// mask cannot be set again.
+func RefuseFrozenWithMasks(containerName string) error {
+	if !container.HasSecretMasks(containerName) {
+		return nil
+	}
+	status, _, err := container.SettledStatus(containerName)
 	if err != nil {
-		return true
+		return fmt.Errorf("failed to check if container is frozen: %w", err)
 	}
-	for name := range disks {
-		if strings.HasPrefix(name, maskDevicePrefix) {
-			return true
-		}
+	if !container.StatusIsFrozen(status) {
+		return nil
 	}
-	return false
+	return fmt.Errorf("container %[1]s is frozen: run 'coi unfreeze %[1]s' to hide its secret_paths files again and resume it, or 'coi kill %[1]s' to remove it", containerName)
 }
 
 // loadSecretMasks reads the container's secret masks. Every path is stale.

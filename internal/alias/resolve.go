@@ -256,6 +256,9 @@ func coiContainers() (aliasedContainers, error) {
 		status, _ := c["status"].(string)
 		cfg, _ := c["config"].(map[string]interface{})
 		containerAlias, _ := cfg["user.coi.alias"].(string)
+		if settled, _, err := container.SettleStatus(name, status); err == nil {
+			status = settled
+		}
 
 		all = append(all, aliasedContainer{
 			name:   name,
