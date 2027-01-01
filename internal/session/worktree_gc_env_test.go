@@ -517,6 +517,12 @@ func TestWorktreeGCEnvPatchConfig(t *testing.T) {
 			map[string]string{worktreeGCEnvConfigKey: gcTestMarkerValue + ",SOMETHING_ELSE"},
 			nil, false, false, false,
 		},
+		{
+			"a non-disk device at a sibling path is not a sibling mount",
+			map[string]map[string]string{commonName: gcTestAPI(common),
+				sibName: {"type": "proxy", "listen": "x", "path": sib.Path, "readonly": "true"}},
+			nil, nil, nil, false, false, false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
